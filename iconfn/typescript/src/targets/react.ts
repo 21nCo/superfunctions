@@ -21,7 +21,7 @@ const types = [
 
 function component({
   name, icon, license, instanceParts, tokenStroke, scopedStroke, revealedParts, visibleScopedStroke, rootWidth, timedIds = false, family,
-}: PreparedIcon): string {
+}: PreparedIcon, extension: string): string {
   const styles = family && familyComponentData(family);
   const revealed = !styles && scopedStroke;
   const legacyRevealed = !styles && revealedParts;
@@ -46,8 +46,8 @@ function component({
     header,
     ...(styles?.attribution ?? [attribution(license)]).map((detail) => `// ${detail}`),
     'import * as React from "react";',
-    'import type { IconProps } from "./types.js";',
-    ...(styles ? ['import { layoutFlags, renderInlineStates } from "./iconfn-interaction.js";'] : []),
+    `import type { IconProps } from "./types${extension}";`,
+    ...(styles ? [`import { layoutFlags, renderInlineStates } from "./iconfn-interaction${extension}";`] : []),
     "",
     styles?.declaration ?? (withIds || legacyRevealed
       ? `const bodyParts = ${JSON.stringify(instanceParts)};`
@@ -119,16 +119,17 @@ function component({
   ].join("\n");
 }
 
-export const emitReact: Emitter = (icons) => {
+export const emitReact: Emitter = (icons, { extensionlessImports }) => {
+  const extension = extensionlessImports ? "" : ".js";
   return [
-    ...icons.map((icon) => ({ path: componentFile("react", icon.name), contents: component(icon) })),
+    ...icons.map((icon) => ({ path: componentFile("react", icon.name), contents: component(icon, extension) })),
     ...(icons.some(({ family }) => family) ? interactionFiles(icons) : []),
     { path: "types.ts", contents: types },
     {
       path: "index.ts",
       contents: [
         header,
-        ...icons.map(({ name }) => `export { ${name} } from "./${name}.js";`),
+        ...icons.map(({ name }) => `export { ${name} } from "./${name}${extension}";`),
         `export type IconName = ${icons.map(({ name }) => JSON.stringify(name)).join(" | ") || "never"};`,
         "",
       ].join("\n"),
