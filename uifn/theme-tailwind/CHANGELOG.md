@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.19
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.18
 
 - Align the exact dependency on @uifn/recipes.

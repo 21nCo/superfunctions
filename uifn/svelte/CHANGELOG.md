@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.39
+## 0.0.40
 
 - Input and Textarea: typing in the middle of a bound value no longer moves the caret, breaks undo or clears a half-typed date or number. A value the app takes away empties the field.
 - What a person types, ticks or picks in a server-rendered Input, Textarea, Checkbox, RadioGroup or `Select.Native` before the scripts load stays, and the app is told once. A Textarea's text is in the server HTML.
@@ -16,6 +16,10 @@
     <Textarea.Root bind:value={note} />
   </form>
   ```
+
+## 0.0.39
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
 
 ## 0.0.38
 

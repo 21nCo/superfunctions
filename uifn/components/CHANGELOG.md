@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.25
+## 0.0.26
 
 - Button: a link with the button look (`<a>`) has no underline, except in the `link` variant.
+
+## 0.0.25
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
 
 ## 0.0.24
 

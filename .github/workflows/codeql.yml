@@ -3,8 +3,10 @@ name: CodeQL
 # Mirrors the former code scanning default setup (same languages, default
 # query suite, weekly scan), with one difference: on pull requests each
 # language's analysis only starts when the PR changes files that language's
-# extractor reads (the Swift analysis also needs a macOS runner). Pushes to dev
-# and main, the weekly scan and manual runs always analyze every language.
+# extractor reads (the Swift analysis also needs a macOS runner). A push to dev
+# analyzes every other language, and Swift when a file it reads changed since the
+# last Swift analysis of dev. Pushes to main, the weekly scan and manual runs
+# always analyze every language.
 
 on:
   push:
@@ -35,12 +37,13 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      security-events: read # To find the last Swift analysis of dev.
     outputs:
       changed: ${{ steps.detect.outputs.changed }}
       matrix: ${{ steps.detect.outputs.matrix }}
     steps:
-      - name: Checkout the pull request merge commit and its base
-        if: github.event_name == 'pull_request'
+      - name: Checkout the commit to analyze (a pull request's merge commit with its base)
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' && github.event_name == 'push'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
@@ -50,6 +53,8 @@ jobs:
         id: detect
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           all='actions javascript-typescript python rust swift'
@@ -65,18 +70,38 @@ jobs:
             echo "changed=$swift" >> "$GITHUB_OUTPUT"
             echo "Languages to analyze: ${1:-none}"
           }
-          if [ "$EVENT_NAME" != "pull_request" ]; then
+          dev_push=false
+          if [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/dev ]; then
+            dev_push=true
+            # Compare with the last commit of dev whose Swift analysis was
+            # uploaded, not with the commit before this push: a waiting run is
+            # replaced by a newer one, and a run can fail, so the Swift changes
+            # of earlier pushes may not have been analyzed yet.
+            base=''
+            for page in 1 2 3 4 5 6 7 8 9 10; do
+              base=$(gh api "repos/$GITHUB_REPOSITORY/code-scanning/analyses?ref=refs/heads/dev&tool_name=CodeQL&per_page=100&page=$page" \
+                --jq '[.[] | select(.category == "/language:swift" and .error == "") | .commit_sha][0] // ""') || { base=''; break; } # An older analysis on a later page is no starting point.
+              [ -z "$base" ] || break
+            done
+            if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || ! git fetch --quiet --no-tags --depth=1 origin "$base"; then
+              echo "No earlier Swift analysis to compare with; analyzing every language."
+              emit "$all"
+              exit 0
+            fi
+          elif [ "$EVENT_NAME" = pull_request ]; then
+            # The checkout is the merge commit this run analyzes; its first
+            # parent is the base branch, so the diff is exactly what the PR
+            # changes at this commit (re-runs of older commits included).
+            base=HEAD^1
+          else
             echo "Event $EVENT_NAME always analyzes every language."
             emit "$all"
             exit 0
           fi
-          # The checkout is the merge commit this run analyzes; its first
-          # parent is the base branch, so the diff is exactly what the PR
-          # changes at this commit (re-runs of older commits included).
           # --no-renames lists both the old and the new path of a rename.
           # -z prints raw NUL-separated paths (no quoting of unusual names).
-          if ! git diff -z --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/pr-files"; then
-            echo "Could not diff the merge commit; analyzing every language."
+          if ! git diff -z --no-renames --name-only "$base" HEAD > "$RUNNER_TEMP/changed-files"; then
+            echo "Could not compare the commits; analyzing every language."
             emit "$all"
             exit 0
           fi
@@ -96,6 +121,7 @@ jobs:
               datafn/examples/apple-webview-host/*)
                 swift=true ;;
             esac
+            [ "$dev_push" = true ] && [ "$f" = .github/workflows/codeql.yml ] && swift=true
             case "$f" in
               .cargo/* | */.cargo/*)
                 rust=true ;;
@@ -110,8 +136,8 @@ jobs:
             # By file type. Only types this list knows narrow the analysis: a
             # file of any other type (including a file name without an
             # extension, such as a shebang script) analyzes every language.
-            # Edits to this workflow alone start the analyses that read
-            # workflow YAML: the push to dev after merge always analyzes every
+            # On a pull request, edits to this workflow alone start the analyses
+            # that read workflow YAML; the push to dev after merge analyzes every
             # language.
             case "$f" in
               # Read by no extractor.
@@ -140,7 +166,11 @@ jobs:
                 actions=true js=true python=true rust=true swift=true
                 break ;;
             esac
-          done < "$RUNNER_TEMP/pr-files"
+          done < "$RUNNER_TEMP/changed-files"
+          if [ "$dev_push" = true ]; then
+            # Only the Swift analysis depends on what a push to dev changed.
+            actions=true js=true python=true rust=true
+          fi
           langs=''
           [ "$actions" = true ] && langs="$langs actions"
           [ "$js" = true ] && langs="$langs javascript-typescript"
