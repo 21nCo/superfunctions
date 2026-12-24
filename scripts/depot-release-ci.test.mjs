@@ -93,14 +93,14 @@ test('generate refuses a ci.yml it cannot port faithfully', () => {
   }
   // The dropped job must stay pull-request-only; a push check would otherwise vanish from the Depot workflow.
   const pushToo = source.replace(
-    "if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev')",
-    "if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push')",
+    "if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'sfns-524-queue-trial')",
+    "if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'sfns-524-queue-trial' || github.event_name == 'push')",
   );
   assert.notEqual(pushToo, source);
   assert.throws(() => generate(pushToo), /job uifn-version-bump no longer runs only on pull requests/);
   const negated = source.replace(
-    "(github.event_name == 'pull_request' && github.base_ref == 'dev')",
-    "(github.event_name == 'pull_request' && github.base_ref == 'dev') == false && (github.event_name == 'push')",
+    "(github.event_name == 'pull_request' && github.base_ref == 'sfns-524-queue-trial')",
+    "(github.event_name == 'pull_request' && github.base_ref == 'sfns-524-queue-trial') == false && (github.event_name == 'push')",
   );
   assert.throws(() => generate(negated), /job uifn-version-bump no longer runs only on pull requests/);
   // A dropped step that changes (a check added to it) or disappears needs a fresh look at the port.
@@ -173,7 +173,7 @@ const evaluateField = (block, key, context) => {
 };
 
 const REPO = '21nCo/superfunctions';
-const pullRequest = ({ action = 'synchronize', base = 'dev', head = REPO, on = 'true' } = {}) => ({
+const pullRequest = ({ action = 'synchronize', base = 'sfns-524-queue-trial', head = REPO, on = 'true' } = {}) => ({
   github: { repository: REPO, event_name: 'pull_request', base_ref: base, run_id: 7, event: { action, pull_request: { number: 12, head: { repo: { full_name: head } } } } },
   vars: on === null ? {} : { CI_PR_CHECKS_ON_DEPOT: on },
 });
@@ -188,7 +188,7 @@ test('the pull request workflow runs the required checks of ci.yml and only thos
   const text = generatePullRequest(source);
   const ids = [...text.slice(text.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)].map(match => match[1]);
   assert.deepEqual(ids, ['plan', 'javascript', 'javascript-result', 'python', 'python-result']);
-  assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[dev\]\n {4}types: \[opened, synchronize, reopened\]\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
+  assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[sfns-524-queue-trial\]\n {4}types: \[opened, synchronize, reopened\]\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
   assert.doesNotMatch(text, /secrets\.|depot_run|SELECT_ONLY|\n{3}/);
   // Each job keeps every step of ci.yml's job but the cross-run cache ones, and the affected-package selection.
   const dropped = /Refresh common target branches|Turbo cache( key)?$|the restored (Turbo )?cache|this push was already tested/;
@@ -290,7 +290,7 @@ test('neither Depot workflow has the already tested dev push of ci.yml, and a ch
 });
 
 test('generate refuses a change to how ci.yml hands its checks to Depot CI that the port does not know', () => {
-  const changed = source.replace("vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev'", "vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref != 'main'");
+  const changed = source.replace("vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial'", "vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref != 'main'");
   assert.notEqual(changed, source);
   for (const port of [generate, generatePullRequest]) {
     assert.throws(() => port(changed), /line about Depot CI pull requests the port does not know/);

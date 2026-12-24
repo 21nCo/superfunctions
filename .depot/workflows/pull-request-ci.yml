@@ -24,7 +24,7 @@ name: Pull request CI
 
 on:
   pull_request:
-    branches: [dev]
+    branches: [sfns-524-queue-trial]
     types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
@@ -40,8 +40,8 @@ concurrency:
 
 jobs:
   plan:
-    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && 'Plan' || 'Plan (not run)' }}
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository)
+    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial' && github.event.pull_request.head.repo.full_name == github.repository) && 'Plan' || 'Plan (not run)' }}
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: depot-ubuntu-24.04
     outputs:
       plan_mode: ${{ steps.plan.outputs.plan_mode }}
@@ -168,7 +168,7 @@ jobs:
   javascript:
     name: JavaScript packages
     needs: plan
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial' && github.event.pull_request.head.repo.full_name == github.repository) && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
     runs-on: depot-ubuntu-24.04-4
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
     timeout-minutes: 90
@@ -329,9 +329,9 @@ jobs:
           exit "$status"
 
   javascript-result:
-    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && 'JavaScript' || 'JavaScript (not run)' }}
+    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial' && github.event.pull_request.head.repo.full_name == github.repository) && 'JavaScript' || 'JavaScript (not run)' }}
     needs: [plan, javascript]
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && (always())
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial' && github.event.pull_request.head.repo.full_name == github.repository) && (always())
     runs-on: depot-ubuntu-24.04
     env:
       TURBO_CACHE: local:rw
@@ -351,7 +351,7 @@ jobs:
   python:
     name: Python package (${{ matrix.package.path }})
     needs: plan
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && (needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true')
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial' && github.event.pull_request.head.repo.full_name == github.repository) && (needs.plan.outputs.run_python == 'true' && needs.plan.outputs.mcpfn_only != 'true')
     runs-on: depot-ubuntu-24.04
     strategy:
       fail-fast: false
@@ -421,9 +421,9 @@ jobs:
           done
 
   python-result:
-    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && 'Python' || 'Python (not run)' }}
+    name: ${{ (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial' && github.event.pull_request.head.repo.full_name == github.repository) && 'Python' || 'Python (not run)' }}
     needs: [plan, python]
-    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && (always())
+    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial' && github.event.pull_request.head.repo.full_name == github.repository) && (always())
     runs-on: depot-ubuntu-24.04
     env:
       TURBO_CACHE: local:rw

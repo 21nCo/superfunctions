@@ -64,7 +64,7 @@ const REQUIRED_JOBS = Object.freeze(['plan', 'javascript-result', 'python-result
 /** Jobs a push never runs; generate checks that each still runs only on pull requests. */
 export const DROPPED_JOBS = Object.freeze(['uifn-version-bump']);
 const PULL_REQUEST_ONLY = Object.freeze({
-  'uifn-version-bump': "    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev')",
+  'uifn-version-bump': "    if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'sfns-524-queue-trial')",
 });
 
 /**
@@ -108,7 +108,7 @@ const LOCAL_TURBO = 'TURBO_CACHE: local:rw';
 const RUN_GUARD = "needs.plan.outputs.depot_run == 'true'";
 
 /** ci.yml's condition for a pull request whose required checks run on Depot CI: its Depot copies carry none of it. */
-const ON_DEPOT = "vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository";
+const ON_DEPOT = "vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'sfns-524-queue-trial' && github.event.pull_request.head.repo.full_name == github.repository";
 /** A merge queue's group: a branch GitHub builds in this repository from pull requests whose required checks passed. */
 const QUEUED = "vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group'";
 const PR_IN_SCOPE = `(github.event_name == 'workflow_dispatch' || ${QUEUED} || ${ON_DEPOT})`;
@@ -169,7 +169,7 @@ name: Pull request CI
 
 on:
   pull_request:
-    branches: [dev]
+    branches: [sfns-524-queue-trial]
     types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
