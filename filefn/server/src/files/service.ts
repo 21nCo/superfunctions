@@ -18,6 +18,7 @@ import {
 } from '../processing/service.js';
 import { findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
+import { isUploadKey } from '../ids.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
@@ -1583,7 +1584,7 @@ export function createFileService(config: FileServiceConfig) {
           namespace,
         });
 
-        if (session.uploadMode === 'proxy') {
+        if (session.uploadMode === 'proxy' && isUploadKey(proxyPartKey(session.storageKey, 1))) {
           for (const part of parts) {
             try {
               await storage.deleteObject({ key: proxyPartKey(session.storageKey, part.partNumber), target: sessionStorageTarget });

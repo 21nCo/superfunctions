@@ -6,13 +6,19 @@ import {
   createPdfPreviewProcessor,
   createSvgRasterProcessor,
   createThumbnailProcessor,
-  type Processor,
 } from '@filefn/processing';
-import { createFileFn, createProcessingJobHandler } from '@filefn/server';
+import { createFileFn, createProcessingJobHandler, type Processor } from '@filefn/server';
 import type { Adapter } from '@superfunctions/db';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createR2StorageAdapter } from '@superfunctions/storage-r2';
-import { ContainerConfigError, readContainerConfig, type ContainerConfig, type ContainerEnv } from './config.js';
+import {
+  ContainerConfigError,
+  readContainerConfig,
+  resolveHostProcessors,
+  type ContainerConfig,
+  type ContainerEnv,
+  type ContainerProcessorName,
+} from './config.js';
 import { createJobServer, type ContainerJobHandler } from './server.js';
 import { createTesseractCliOCRProvider } from './tesseract-cli.js';
 
@@ -36,6 +42,14 @@ export interface RunningContainer {
 }
 
 export interface StartContainerOptions {
+  /**
+   * The host's own processors, instead of the stock ones `FILEFN_PROCESSORS`
+   * selects. The list is the complete set, copied at startup, and
+   * `FILEFN_PROCESSORS` is not read. Leave the option out to run the stock
+   * selection: passing it with an empty or invalid value, `undefined` included,
+   * rejects with a `ContainerConfigError` before the database is loaded.
+   */
+  processors?: readonly Processor[];
   /** Replaces the FileFn processing job handler; for tests. */
   handler?: ContainerJobHandler;
 }
@@ -63,8 +77,8 @@ export async function loadDatabase(specifier: string, env: ContainerEnv): Promis
   return database;
 }
 
-function buildProcessors(config: ContainerConfig): Processor[] {
-  return config.processors.map((name) => {
+function buildStockProcessors(config: ContainerConfig): Processor[] {
+  return (config.processors as ContainerProcessorName[]).map((name) => {
     switch (name) {
       case 'thumbnail':
         return createThumbnailProcessor();
@@ -78,16 +92,20 @@ function buildProcessors(config: ContainerConfig): Processor[] {
   });
 }
 
-/** Starts the container's job server from its environment. */
+/**
+ * Starts the container's job server from its environment, with the stock
+ * processors it selects or the host's own `options.processors`.
+ */
 export async function startContainer(env: ContainerEnv, options: StartContainerOptions = {}): Promise<RunningContainer> {
-  const config = readContainerConfig(env);
+  const hostProcessors = 'processors' in options ? resolveHostProcessors(options.processors) : undefined;
+  const config = readContainerConfig(env, hostProcessors);
   const database = await loadDatabase(config.database, env);
   try {
     const fileFn = createFileFn({
       database,
       storage: createR2StorageAdapter(config.storage),
       namespace: config.namespace,
-      processing: { enabled: true, processors: buildProcessors(config) },
+      processing: { enabled: true, processors: hostProcessors ?? buildStockProcessors(config) },
     });
     const handler = options.handler ?? createProcessingJobHandler(fileFn, { maxRetries: config.maxRetries });
     const server = createJobServer({
