@@ -5,7 +5,7 @@ export type SarifUriRejection =
   | "over-budget"
   /** Not a URI: a character it cannot hold, a broken percent escape or a broken authority. */
   | "malformed-uri"
-  /** A path segment that is empty, is not UTF-8, or hides a separator or control character behind an escape. */
+  /** A path segment that is not UTF-8 or hides a control character or, in a file path, is empty or hides a separator. */
   | "unreadable-path"
   /** A local path that is not in the committed workspace. */
   | "outside-repository";
@@ -21,7 +21,8 @@ export type SarifUriPlacement =
 // `URL` drops or rewrites these instead of refusing them, so they are refused before it sees the text.
 const forbiddenPattern = /[\s"<>\\`{}\p{Cc}\p{Cs}]/u;
 const brokenEscapePattern = /%(?![0-9a-f]{2})/i;
-const unreadablePattern = /[/\\\p{Cc}\p{Zl}\p{Zp}]/u;
+const controlPattern = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+const separatorPattern = /[/\\]/;
 
 function rejected(reason: SarifUriRejection): SarifUriPlacement {
   return { status: "rejected", reason };
@@ -37,17 +38,24 @@ function hostOf(uri: string): string | undefined {
 function decodeSegments(path: string): string[] | undefined {
   try {
     const segments = path.split("/").map(decodeURIComponent);
-    // Only the last segment may be empty, where it marks a directory.
-    return segments.some((segment, index) => unreadablePattern.test(segment) || (!segment && index < segments.length - 1)) ? undefined : segments;
+    return segments.some(segment => controlPattern.test(segment)) ? undefined : segments;
   } catch { return undefined; }
 }
 
-/** Resolve dot segments, or return undefined when they climb above where the path starts, which `URL` would ignore. */
-function resolveDots(segments: readonly string[]): string[] | undefined {
+/** The segments of a file path, without the slash that starts an absolute one. */
+function decodeFilePath(path: string): string[] | undefined {
+  const segments = decodeSegments(path.replace(/^\//, ""));
+  // Only the last segment may be empty, where it marks a directory.
+  return segments?.some((segment, index) => separatorPattern.test(segment) || (!segment && index < segments.length - 1)) ? undefined : segments;
+}
+
+/** Resolve dot segments, or return undefined when they climb above the filesystem root or out of `workspace`. */
+function resolveDots(segments: readonly string[], workspace: readonly string[]): string[] | undefined {
   const resolved: string[] = [];
   for (const segment of segments) {
     if (segment === "..") {
-      if (resolved.pop() === undefined) return undefined;
+      const atWorkspace = resolved.length === workspace.length && workspace.every((name, index) => resolved[index] === name);
+      if (atWorkspace || resolved.pop() === undefined) return undefined;
     } else if (segment && segment !== ".") resolved.push(segment);
   }
   return resolved;
@@ -60,14 +68,11 @@ function rootSegments(root: string): readonly string[] {
 }
 
 /** Place a local path. An absolute path is one on the machine that ran the tool, where the workspace was at `root`. */
-function placeLocal(path: string, root: readonly string[]): SarifUriPlacement {
-  const absolute = path.startsWith("/");
-  if (!path) return { status: "unplaced", reason: "directory" };
-  const segments = decodeSegments(absolute ? path.slice(1) : path);
-  if (!segments) return rejected("unreadable-path");
-  const resolved = resolveDots(segments);
-  if (!resolved || (absolute && root.some((segment, index) => resolved[index] !== segment))) return rejected("outside-repository");
-  const relative = absolute ? resolved.slice(root.length) : resolved;
+function placeLocal(segments: readonly string[], absolute: boolean, root: readonly string[]): SarifUriPlacement {
+  const start = absolute ? root : [];
+  const resolved = resolveDots(segments, start);
+  if (!resolved || start.some((segment, index) => resolved[index] !== segment)) return rejected("outside-repository");
+  const relative = resolved.slice(start.length);
   // Git never commits an entry with this name, in any case.
   if (relative.some(segment => segment.toLowerCase() === ".git")) return rejected("outside-repository");
   if (!relative.length || ["", ".", ".."].includes(segments[segments.length - 1])) return { status: "unplaced", reason: "directory" };
@@ -87,7 +92,10 @@ export function classifySarifUri(uri: string, root: string): SarifUriPlacement {
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(uri)?.[1].toLowerCase();
   if (scheme === "https") {
     // `URL` would also find a host in "https:host" and "https:///host".
-    return /^https:\/\/[^/?#]/i.test(uri) && hostOf(uri) ? { status: "external", scheme } : rejected("malformed-uri");
+    const remotePath = /^https:\/\/[^/?#]+([^?#]*)/i.exec(uri)?.[1];
+    if (remotePath === undefined || !hostOf(uri)) return rejected("malformed-uri");
+    // A server may give an empty segment or an escaped separator a meaning, so only the text has to be readable.
+    return decodeSegments(remotePath) ? { status: "external", scheme } : rejected("unreadable-path");
   }
   if (scheme !== undefined && scheme !== "file") return { status: "unplaced", reason: "unsupported-form" };
 
@@ -95,11 +103,13 @@ export function classifySarifUri(uri: string, root: string): SarifUriPlacement {
   const rest = scheme === undefined ? uri : uri.slice("file:".length);
   const authority = /^\/\/([^/?#]*)/.exec(rest)?.[1];
   // Compared as written, because `URL` also reads a drive letter in this position as a local path.
-  if (authority && authority.toLowerCase() !== "localhost") {
-    return hostOf(`file:${rest}`) ? { status: "external", scheme: "file" } : rejected("malformed-uri");
-  }
+  const remote = Boolean(authority) && authority?.toLowerCase() !== "localhost";
+  if (remote && !hostOf(`file:${rest}`)) return rejected("malformed-uri");
   const path = authority === undefined ? rest : rest.slice(2 + authority.length) || "/";
+  const segments = decodeFilePath(path.replace(/[?#].*$/, ""));
+  if (!segments) return rejected("unreadable-path");
+  if (remote) return { status: "external", scheme: "file" };
   // A file has no query or fragment. An unescaped "?" or "#" in a file name looks the same, so neither is guessed.
   if (/[?#]/.test(path) || (scheme === "file" && !path.startsWith("/"))) return { status: "unplaced", reason: "unsupported-form" };
-  return placeLocal(path, workspace);
+  return placeLocal(segments, path.startsWith("/"), workspace);
 }

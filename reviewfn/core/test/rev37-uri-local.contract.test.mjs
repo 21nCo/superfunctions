@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { classifySarifUri, SARIF_URI_CHARACTERS } from "../src/panel/sarif/uri.ts";
 
-const { root, cases } = JSON.parse(readFileSync(new URL("./fixtures/rev37-uris.json", import.meta.url), "utf8"));
+const { root, cases, otherRoots, invalidRoots } = JSON.parse(readFileSync(new URL("./fixtures/rev37-uris.json", import.meta.url), "utf8"));
 
 for (const [name, table] of Object.entries(cases)) {
   test(name, () => {
@@ -24,21 +24,14 @@ test("every repository path stays below the root when it is read as a file path"
 });
 
 test("a relative reference does not depend on the root, and an absolute one does", () => {
-  for (const other of ["/", "/elsewhere/", "/work/repo/nested"]) {
-    assert.deepEqual(classifySarifUri("src/a.ts", other), { status: "repository", path: "src/a.ts" });
-    assert.deepEqual(classifySarifUri("../a.ts", other), { status: "rejected", reason: "outside-repository" });
-  }
-  assert.deepEqual(classifySarifUri("file:///work/repo/a.ts", "/"), { status: "repository", path: "work/repo/a.ts" });
-  assert.deepEqual(classifySarifUri("file:///work/repo/a.ts", "/work/repo/"), { status: "repository", path: "a.ts" });
-  assert.deepEqual(classifySarifUri("file:///work/repo/a.ts", "/work/repo/nested"), { status: "rejected", reason: "outside-repository" });
-  // The root is a file path, not a URI, so a percent sign in it is literal.
-  assert.deepEqual(classifySarifUri("file:///w%2520x/a.ts", "/w%20x"), { status: "repository", path: "a.ts" });
+  assert.ok(otherRoots.length);
+  // A root is a file path, not a URI, so a percent sign in it is literal.
+  for (const [other, uri, expected] of otherRoots) assert.deepEqual(classifySarifUri(uri, other), expected, `${uri} from ${other}`);
 });
 
 test("a root that is not a normalized absolute path is a caller error", () => {
-  for (const invalid of ["", "work/repo", "/work/../repo", "/work//repo", "/work/./repo", "file:///work/repo"]) {
-    assert.throws(() => classifySarifUri("src/a.ts", invalid), TypeError, invalid);
-  }
+  assert.ok(invalidRoots.length);
+  for (const invalid of invalidRoots) assert.throws(() => classifySarifUri("src/a.ts", invalid), TypeError, invalid);
 });
 
 test("the length bound applies before anything is parsed", () => {

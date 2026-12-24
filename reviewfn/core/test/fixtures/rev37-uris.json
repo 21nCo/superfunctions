@@ -19,7 +19,9 @@
       ["//localhost/work/repo/src/a.ts",{"status":"repository","path":"src/a.ts"}],
       ["///work/repo/src/a.ts",{"status":"repository","path":"src/a.ts"}],
       ["file:///work/other/../repo/src/a.ts",{"status":"repository","path":"src/a.ts"}],
-      ["file:///work/%72epo/src/a.ts",{"status":"repository","path":"src/a.ts"}]
+      ["file:///work/%72epo/src/a.ts",{"status":"repository","path":"src/a.ts"}],
+      ["file:///work/repo/src/../lib/a.ts",{"status":"repository","path":"lib/a.ts"}],
+      ["file:///work/repo/src/lib/../../a.ts",{"status":"repository","path":"a.ts"}]
     ],
     "escaped and literal segments": [
       ["src/a%20b.ts",{"status":"repository","path":"src/a b.ts"}],
@@ -40,7 +42,12 @@
       ["file://127.0.0.1/work/repo/src/a.ts",{"status":"external","scheme":"file"}],
       ["file://localhost.example.test/work/repo/src/a.ts",{"status":"external","scheme":"file"}],
       ["file://server.example.test/../work/repo/src/a.ts",{"status":"external","scheme":"file"}],
-      ["file://..%2e/work/repo/src/a.ts",{"status":"external","scheme":"file"}]
+      ["file://..%2e/work/repo/src/a.ts",{"status":"external","scheme":"file"}],
+      ["file://server.example.test",{"status":"external","scheme":"file"}],
+      ["file://server.example.test/src/a.ts?raw",{"status":"external","scheme":"file"}],
+      ["https://example.test",{"status":"external","scheme":"https"}],
+      ["https://example.test/caf%C3%A9.ts",{"status":"external","scheme":"https"}],
+      ["https://example.test//group%2Fproject/a.ts",{"status":"external","scheme":"https"}]
     ],
     "paths outside the committed workspace": [
       ["../a.ts",{"status":"rejected","reason":"outside-repository"}],
@@ -56,6 +63,9 @@
       ["file://localhost",{"status":"rejected","reason":"outside-repository"}],
       ["file:///etc/hosts",{"status":"rejected","reason":"outside-repository"}],
       ["file:///work/repo/../secret.ts",{"status":"rejected","reason":"outside-repository"}],
+      ["file:///work/repo/../repo/a.ts",{"status":"rejected","reason":"outside-repository"}],
+      ["/work/repo/src/../../repo/a.ts",{"status":"rejected","reason":"outside-repository"}],
+      ["file:///work/repo/%2E%2e/repo/a.ts",{"status":"rejected","reason":"outside-repository"}],
       ["file:///work/repo-other/a.ts",{"status":"rejected","reason":"outside-repository"}],
       ["file:///Work/repo/a.ts",{"status":"rejected","reason":"outside-repository"}],
       ["file:///work",{"status":"rejected","reason":"outside-repository"}],
@@ -77,7 +87,15 @@
       ["src//a.ts",{"status":"rejected","reason":"unreadable-path"}],
       ["file:///work/repo//src/a.ts",{"status":"rejected","reason":"unreadable-path"}],
       ["file:////server/share/a.ts",{"status":"rejected","reason":"unreadable-path"}],
-      ["../%FF.ts",{"status":"rejected","reason":"unreadable-path"}]
+      ["../%FF.ts",{"status":"rejected","reason":"unreadable-path"}],
+      ["src/%FF.ts?raw",{"status":"rejected","reason":"unreadable-path"}],
+      ["src/%FF.ts#L1",{"status":"rejected","reason":"unreadable-path"}],
+      ["file:src/%FF.ts",{"status":"rejected","reason":"unreadable-path"}],
+      ["https://example.test/src/%FF.ts",{"status":"rejected","reason":"unreadable-path"}],
+      ["https://example.test/src/a%00.ts?raw",{"status":"rejected","reason":"unreadable-path"}],
+      ["file://server.example.test/src/%FF.ts",{"status":"rejected","reason":"unreadable-path"}],
+      ["//server.example.test/src/%FF.ts#L1",{"status":"rejected","reason":"unreadable-path"}],
+      ["file://server.example.test/src%2Fa.ts",{"status":"rejected","reason":"unreadable-path"}]
     ],
     "malformed URIs": [
       ["src/%.ts",{"status":"rejected","reason":"malformed-uri"}],
@@ -128,5 +146,18 @@
       ["file:///work/repo",{"status":"unplaced","reason":"directory"}],
       ["file:///work/repo/",{"status":"unplaced","reason":"directory"}]
     ]
-  }
+  },
+  "otherRoots": [
+    ["/","src/a.ts",{"status":"repository","path":"src/a.ts"}],
+    ["/","../a.ts",{"status":"rejected","reason":"outside-repository"}],
+    ["/elsewhere/","src/a.ts",{"status":"repository","path":"src/a.ts"}],
+    ["/elsewhere/","../a.ts",{"status":"rejected","reason":"outside-repository"}],
+    ["/work/repo/nested","src/a.ts",{"status":"repository","path":"src/a.ts"}],
+    ["/work/repo/nested","../a.ts",{"status":"rejected","reason":"outside-repository"}],
+    ["/","file:///work/repo/a.ts",{"status":"repository","path":"work/repo/a.ts"}],
+    ["/work/repo/","file:///work/repo/a.ts",{"status":"repository","path":"a.ts"}],
+    ["/work/repo/nested","file:///work/repo/a.ts",{"status":"rejected","reason":"outside-repository"}],
+    ["/w%20x","file:///w%2520x/a.ts",{"status":"repository","path":"a.ts"}]
+  ],
+  "invalidRoots": ["","work/repo","/work/../repo","/work//repo","/work/./repo","file:///work/repo"]
 }
