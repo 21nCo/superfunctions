@@ -325,11 +325,11 @@ Use a fresh Python 3.12 virtual environment **per package**:
 python3.12 -m venv /tmp/superfunctions-python-release
 /tmp/superfunctions-python-release/bin/python -m pip install build twine packaging
 /tmp/superfunctions-python-release/bin/python -m unittest discover -s scripts -p test_python_release.py
-/tmp/superfunctions-python-release/bin/python scripts/python_release.py resolve python-apifn-v0.0.1
+/tmp/superfunctions-python-release/bin/python scripts/python_release.py resolve python-apifn-v0.1.0
 # Read-only network gate; fails if this version is occupied or regressive:
-/tmp/superfunctions-python-release/bin/python scripts/python_release.py check-registry python-apifn-v0.0.1
+/tmp/superfunctions-python-release/bin/python scripts/python_release.py check-registry python-apifn-v0.1.0
 # Build/test current sources without uploading, even for occupied versions:
-/tmp/superfunctions-python-release/bin/python scripts/python_release.py build python-apifn-v0.0.1 --out-dir /tmp/apifn-release-artifacts
+/tmp/superfunctions-python-release/bin/python scripts/python_release.py build python-apifn-v0.1.0 --out-dir /tmp/apifn-release-artifacts
 ```
 
 The build command requires a nonexistent output directory, builds an sdist and

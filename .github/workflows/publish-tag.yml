@@ -165,6 +165,22 @@ jobs:
           overwrite: true
           retention-days: 7
 
+      # Report only, so it can't stop the release: compares the entry points of the artifact handed over above with the
+      # version on npm. It runs no package code, and the publish job starts after it. The result goes to the summary only:
+      # the runner would act on a workflow command inside printed text.
+      - name: Compare the packed exports with npm (report only)
+        if: '!inputs.channel_only'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          PACKAGE_NAME: ${{ steps.resolve.outputs.pkg_name }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          node ./scripts/architecture/public-api.mjs 0 1 "${PACKAGE_NAME}" "${TARBALL}" > "${RUNNER_TEMP}/architecture.log" || true
+          result="$(grep -E '^(PASS|FLAG|WARN) ' "${RUNNER_TEMP}/architecture.log" | grep -v '^WARN unsupported' || echo "WARN ${PACKAGE_NAME}: the comparison did not finish")"
+          printf '### Architecture report (report only)\n\n%s\n' "${result}" >> "${GITHUB_STEP_SUMMARY}"
+          if [[ "${result}" == FLAG* ]]; then echo "::warning::Architecture report: entry points are missing, see the run summary. This does not stop the release."; fi
+
   publish:
     needs: build
     if: '!inputs.channel_only'
