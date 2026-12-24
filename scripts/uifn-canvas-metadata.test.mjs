@@ -278,6 +278,11 @@ test('package peer ranges accept only SemVer ranges for the known framework peer
       '1.9.x/example-repo',
       '1.9.x ||',
       '>=99999999999999999999.0.0',
+      '>=0.0.0',
+      '> 1.9.0',
+      '>=1.x',
+      '>=1.9.0 >1.9.5',
+      '>=1.9.0 <2 || >=3.0.0',
       1,
     ].map((range) => ({ 'solid-js': range })),
   ]) {
@@ -294,6 +299,9 @@ test('package peer ranges accept only SemVer ranges for the known framework peer
     '1.x || 2.0.*',
     '1.9 - 2.x||~3.1',
     '>= 1.9.0  < 2',
+    '<2',
+    '>=1.9.0 ^1.9.5',
+    '~>1.9.0',
   ]) {
     setPackagePeers('solid', { 'solid-js': range });
     generate('--write', '--package-peer-ranges');

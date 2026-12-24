@@ -24,6 +24,8 @@ const wildcard = '[xX*]';
 const partialVersion = `v?${smallNumber}(?:\\.${wildcard}(?:\\.${wildcard})?|\\.${smallNumber}(?:\\.${wildcard}|\\.${smallNumber}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)?)?`;
 const comparator = `(?:(?:~>|[<>]=?|[=~^]) *)?${partialVersion}`;
 const semverRangeSet = new RegExp(`^(?:${partialVersion} +- +${partialVersion}|${comparator}(?: +${comparator})*)$`);
+const lowerBound = `>=? *${partialVersion}`;
+const lowerBoundsOnly = new RegExp(`^${lowerBound}(?: +${lowerBound})*$`);
 
 // Preserve provenance only when generation reproduces an exact previously signed
 // payload. This lets changes to the trusted generator land before KMS signs again.
@@ -95,10 +97,11 @@ function runtimeDependency(packageDir) {
 
 // npm also accepts aliases, URLs, git and file specs here. Only version ranges may
 // reach the signed catalog, because uifn add copies them into a consumer's manifest.
-function isSemverRange(range) {
+// Every alternative needs an upper bound, so a new major is never admitted unreviewed.
+function isBoundedSemverRange(range) {
   return typeof range === 'string'
     && range.length <= 256
-    && range.split(/ *\|\| */).every((set) => semverRangeSet.test(set));
+    && range.split(/ *\|\| */).every((set) => semverRangeSet.test(set) && !lowerBoundsOnly.test(set));
 }
 
 function peerRanges(framework) {
@@ -106,8 +109,8 @@ function peerRanges(framework) {
   if (!usePackagePeerRanges) return signed;
   const ranges = readUifnPackage(framework).peerDependencies ?? {};
   const names = Object.keys(signed);
-  if (Object.keys(ranges).length !== names.length || !names.every((name) => Object.hasOwn(ranges, name) && isSemverRange(ranges[name]))) {
-    throw new Error(`Expected peer dependency ranges in uifn/${framework}/package.json: SemVer ranges for exactly ${names.join(', ')}`);
+  if (Object.keys(ranges).length !== names.length || !names.every((name) => Object.hasOwn(ranges, name) && isBoundedSemverRange(ranges[name]))) {
+    throw new Error(`Expected peer dependency ranges in uifn/${framework}/package.json: bounded SemVer ranges for exactly ${names.join(', ')}`);
   }
   return Object.fromEntries(names.map((name) => [name, ranges[name]]));
 }
