@@ -139,8 +139,9 @@ const descriptor = await descriptors.resolve({ fileId: 'file_123', versionId: 'v
 With `getAuthHeaders` alone the cache loads through `downloadDescriptor`. To load another way, pass `resolve` in the options, or a loader as the second argument of `resolve`:
 
 ```ts
-const descriptor = await descriptors.resolve(request, async ({ scope, signal }) => {
-  const answer = await loadDescriptor(request, { signal });
+const descriptor = await descriptors.resolve(request, async ({ scope, fileId, versionId, variant, intent, signal }) => {
+  // Use these values, not `request`: they are the ones the descriptor is cached under.
+  const answer = await loadDescriptor({ fileId, versionId, variant, intent }, { signal });
   return { descriptor: answer.descriptor, authenticatedScope: scope, expiresAt: answer.expiresAt };
 });
 ```
@@ -149,7 +150,7 @@ Report as `authenticatedScope` the scope your server authorized; pass the reques
 
 Limits and behavior:
 
-- A resolver always returns `{ descriptor }`, with `authenticatedScope`, `expiresAt` and `ttlMs` as the only other fields. A bare descriptor is refused, and so is an answer with any other field (a `traceId`, for example), because the two could not be told apart safely.
+- A resolver always returns `{ descriptor }`, with `authenticatedScope`, `expiresAt` and `ttlMs` as the only other fields. They must be the object's own fields; inherited ones are ignored. A bare descriptor is refused, and so is an answer with any other field (a `traceId`, for example), because the two could not be told apart safely.
 - `getScope` must only report the scope. If a change is announced through `subscribeScope` while it runs, its result is discarded and it is called again, at most three times in all. A `getScope` that announces a change on every call signs the cache out, and the lookup fails.
 - Descriptors must be plain data: primitives, arrays, plain objects and dates, with enumerable string-named fields only. Anything else is refused. The cache makes its own copies, so changing a returned descriptor never changes the cached one.
 - A request without a `versionId` or `variant` means the current version. It is loaded every time and never cached.

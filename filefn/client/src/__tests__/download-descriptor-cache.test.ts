@@ -2045,6 +2045,18 @@ describe('createDownloadDescriptorCache', () => {
       expect(cache.size).toBe(0);
     });
 
+    it('ignores a binding and expiry that a resolver answer only inherits', async () => {
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now });
+      const inherited = { authenticatedScope: SCOPE_A, expiresAt: 0, ttlMs: 60_000 };
+      const answer = (own: Partial<ResolvedDownloadDescriptor>): ResolvedDownloadDescriptor =>
+        Object.assign(Object.create(inherited), { descriptor: makeDescriptor('inherited'), ...own });
+      const req = { fileId: 'file_inherited', versionId: 'ver_1', intent: 'preview' as const };
+      await expect(cache.resolve(req, () => answer({}))).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_BINDING_REQUIRED' });
+      // Bound by its own scope: neither expired by the inherited `expiresAt` nor stored for the inherited `ttlMs`.
+      expect(await cache.resolve(req, () => answer({ authenticatedScope: SCOPE_A }))).toEqual(makeDescriptor('inherited'));
+      expect(cache.size).toBe(0);
+    });
+
     it('refuses a bare descriptor from a resolver by type', () => {
       const cache = createDownloadDescriptorCache({ scope: SCOPE_A });
       const typed: DownloadDescriptor = { ...makeDescriptor('outer'), descriptor: makeDescriptor('inner') } as DownloadDescriptor;

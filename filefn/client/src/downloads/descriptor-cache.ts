@@ -615,12 +615,14 @@ function captureWrapper<TDescriptor>(wrapper: ResolvedDownloadDescriptor<TDescri
       'A download descriptor resolver must return { descriptor } with no fields but authenticatedScope, expiresAt and ttlMs',
     );
   }
-  const { descriptor, authenticatedScope, expiresAt, ttlMs } = wrapper;
+  // Own fields only, like the check above: a binding or expiry inherited from a prototype was never stated.
+  const own = <K extends keyof ResolvedDownloadDescriptor<TDescriptor>>(key: K) => (keys.includes(key) ? wrapper[key] : undefined);
+  const expiresAt = own('expiresAt');
   return {
-    descriptor,
-    authenticatedScope: captureScope(authenticatedScope),
+    descriptor: wrapper.descriptor,
+    authenticatedScope: captureScope(own('authenticatedScope')),
     expiresAt: expiresAt instanceof Date ? new Date(expiresAt.getTime()) : expiresAt,
-    ttlMs,
+    ttlMs: own('ttlMs'),
   };
 }
 
