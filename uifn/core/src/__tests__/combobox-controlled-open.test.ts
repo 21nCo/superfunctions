@@ -9,7 +9,7 @@ describe('Combobox with a controlled open state', () => {
   it('asks the owner to close once when several handlers of one event close it', () => {
     vi.useFakeTimers();
     const onOpenChange = vi.fn();
-    const combobox = createComboboxController({ items, open: true, onOpenChange });
+    const combobox = createComboboxController({ items, open: true, onOpenChange }, { scopeId: 'test-combobox' });
     combobox.actions.setOpen(false);
     combobox.actions.handleKeyDown('Escape');
     expect(onOpenChange.mock.calls).toEqual([[false]]);
@@ -19,7 +19,7 @@ describe('Combobox with a controlled open state', () => {
   it('asks again on a later event when the owner kept it open', () => {
     vi.useFakeTimers();
     const onOpenChange = vi.fn();
-    const combobox = createComboboxController({ items, open: true, onOpenChange });
+    const combobox = createComboboxController({ items, open: true, onOpenChange }, { scopeId: 'test-combobox' });
     combobox.actions.setOpen(false);
     vi.runAllTimers();
     combobox.actions.handleKeyDown('Escape');
@@ -30,7 +30,7 @@ describe('Combobox with a controlled open state', () => {
   it('asks again once the owner syncs its state', () => {
     vi.useFakeTimers();
     const onOpenChange = vi.fn();
-    const combobox = createComboboxController({ items, open: true, onOpenChange });
+    const combobox = createComboboxController({ items, open: true, onOpenChange }, { scopeId: 'test-combobox' });
     combobox.actions.setOpen(false);
     combobox.actions.syncOpen(true);
     combobox.actions.setOpen(false);
