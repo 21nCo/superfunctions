@@ -245,10 +245,10 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       arrow: options.arrow,
       placement: state().placement,
       strategy: options.strategy,
-      // Read on every computation, so a later change needs only a recompute.
-      sideOffset: () => positionOffsets().sideOffset,
-      alignOffset: () => positionOffsets().alignOffset,
-      collisionPadding: () => positionOffsets().collisionPadding,
+      // Getters: the positioner reads its options on every computation, so a later change needs only a recompute.
+      get sideOffset() { return positionOffsets().sideOffset; },
+      get alignOffset() { return positionOffsets().alignOffset; },
+      get collisionPadding() { return positionOffsets().collisionPadding; },
       autoUpdate: true,
       onUpdate(result) {
         options.onPosition?.({ x: result.x, y: result.y, placement: result.placement });

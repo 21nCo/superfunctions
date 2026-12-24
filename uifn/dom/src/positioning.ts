@@ -86,10 +86,9 @@ export interface UIFnPositionerOptions {
   readonly arrow?: HTMLElement | (() => HTMLElement | null) | null;
   readonly placement?: UIFnPlacement;
   readonly strategy?: UIFnPositionStrategy;
-  /** A number, or a reader called on every computation so callers can follow live state. */
-  readonly sideOffset?: number | (() => number | undefined);
-  readonly alignOffset?: number | (() => number | undefined);
-  readonly collisionPadding?: number | (() => number | undefined);
+  readonly sideOffset?: number;
+  readonly alignOffset?: number;
+  readonly collisionPadding?: number;
   readonly boundary?: Element | readonly Element[] | 'clippingAncestors';
   readonly flip?: boolean;
   readonly shift?: boolean;
@@ -115,10 +114,6 @@ export interface UIFnPositioner {
 
 function resolve<T>(value: T | (() => T | null) | null | undefined): T | null {
   return typeof value === 'function' ? (value as () => T | null)() : value ?? null;
-}
-
-function readNumber(value: number | (() => number | undefined) | undefined): number | undefined {
-  return typeof value === 'function' ? value() : value;
 }
 
 function numberCss(value: number | undefined): string {
@@ -247,18 +242,15 @@ export function createUIFnPositioner(
     } else {
       boundary = Array.from(configuredBoundary);
     }
-    const sideOffset = readNumber(options.sideOffset);
-    const alignOffset = readNumber(options.alignOffset);
-    const collisionPadding = readNumber(options.collisionPadding);
     const overflowOptions = {
-      padding: collisionPadding ?? 8,
+      padding: options.collisionPadding ?? 8,
       boundary,
     } as const;
     const referenceHide = hide({ ...overflowOptions, strategy: 'referenceHidden' });
     const escapedHide = hide({ ...overflowOptions, strategy: 'escaped' });
     const middleware: Array<Middleware | null | false | undefined> = [
       options.inline ? inline() : null,
-      offset({ mainAxis: sideOffset ?? 0, crossAxis: alignOffset ?? 0 }),
+      offset({ mainAxis: options.sideOffset ?? 0, crossAxis: options.alignOffset ?? 0 }),
       options.flip === false || !hasCollisionGeometry ? null : flip(overflowOptions),
       options.shift === false || !hasCollisionGeometry
         ? null
@@ -270,7 +262,7 @@ export function createUIFnPositioner(
           sizeData.availableHeight = availableHeight;
         },
       }) : null,
-      arrowElement ? arrow({ element: arrowElement, padding: collisionPadding ?? 4 }) : null,
+      arrowElement ? arrow({ element: arrowElement, padding: options.collisionPadding ?? 4 }) : null,
       options.hideWhenDetached === false || !hasCollisionGeometry
         ? null
         : { ...referenceHide, name: 'referenceHide' },

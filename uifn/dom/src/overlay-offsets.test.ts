@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { createHoverCardController } from '@uifn/core/primitives/hover-card';
 import { createPopoverController } from '@uifn/core/primitives/popover';
 import { createTooltipController } from '@uifn/core/primitives/tooltip';
@@ -28,6 +28,7 @@ vi.mock('@floating-ui/dom', () => floating);
 
 import { uifnOverlayAdapterBinding, type UIFnAdapterDomBindingContext } from './adapter-bindings';
 import { createUIFnOverlayDomBinding } from './overlay';
+import type { UIFnPositionerOptions } from './positioning';
 
 function fakeElement(): HTMLElement {
   return {
@@ -162,6 +163,20 @@ describe('overlay binding reads the offsets from controller state', () => {
     bindings.forEach((binding) => binding.destroy());
   });
 
+  it('applies an offset that changed while closed when it opens', async () => {
+    const props = { sideOffset: 4 };
+    const controller = createPopoverController(props, ids);
+    const binding = bindDirectly(controller);
+
+    props.sideOffset = 16;
+    controller.update({ sideOffset: 16 });
+    controller.actions.setOpen(true, 'open-programmatic');
+    await flush();
+
+    expect(lastCall(floating.offset)).toEqual({ mainAxis: 16, crossAxis: 0 });
+    binding.destroy();
+  });
+
   it('recomputes the position when the controller offset changes while open', async () => {
     const props = { defaultOpen: true, sideOffset: 4 };
     const controller = createPopoverController(props, ids);
@@ -247,4 +262,9 @@ describe('a direct createUIFnOverlayDomBinding call', () => {
     expect(platform.layers.register).not.toHaveBeenCalled();
     expect(platform.scope.track).not.toHaveBeenCalled();
   });
+});
+
+it('keeps the public positioner offsets plain numbers', () => {
+  type Offsets = Pick<UIFnPositionerOptions, 'sideOffset' | 'alignOffset' | 'collisionPadding'>;
+  expectTypeOf<Offsets[keyof Offsets]>().toEqualTypeOf<number | undefined>();
 });
