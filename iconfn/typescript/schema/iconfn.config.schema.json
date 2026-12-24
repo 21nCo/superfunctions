@@ -65,7 +65,11 @@
         "properties": {
           "framework": { "enum": ["svg", "react", "svelte", "sprite"] },
           "outDir": { "$ref": "#/definitions/path" },
-          "importPath": { "type": "string", "minLength": 1 }
+          "importPath": { "type": "string", "minLength": 1 },
+          "extensionlessImports": { "type": "boolean" }
+        },
+        "dependencies": {
+          "extensionlessImports": { "properties": { "framework": { "const": "react" } } }
         }
       }
     },
