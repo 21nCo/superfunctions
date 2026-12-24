@@ -29,7 +29,7 @@ import {
   JSON_ARRAY_CONTAINS_ANY,
   rejectJsonArrayMembershipInDeleteReturning,
 } from "./json-array-membership.js";
-import { assertIcontainsClause, ICONTAINS, MATCHES_NOTHING, rejectIcontainsInDeleteReturning } from "./icontains.js";
+import { assertIcontainsClause, DECLARED_TEXT, ICONTAINS, MATCHES_NOTHING, rejectIcontainsInDeleteReturning } from "./icontains.js";
 import { listSupportedWhereClauses, mapWhereClauses } from "./where-groups.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
@@ -186,7 +186,9 @@ export function transformWhereForStorage(
     }
     if (clause.operator === ICONTAINS) {
       // The value is search text, never a stored date or boolean to encode.
-      return field && field.type !== "string" ? { ...clause, value: MATCHES_NOTHING } : clause;
+      return field.type === "string"
+        ? Object.assign({ ...clause }, { [DECLARED_TEXT]: true as const })
+        : { ...clause, value: MATCHES_NOTHING };
     }
     const integerBoolean = field?.type === "boolean" && field.booleanStorageType === "integer";
     if (!isDateField(field) && !jsonText && !integerBoolean) {

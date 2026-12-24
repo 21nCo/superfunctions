@@ -205,8 +205,12 @@ const books = await adapter.findMany({
 - `NULL` and fields that hold no text, such as numbers and dates, never match.
   A field the adapter schema declares as anything but `string` never matches,
   even when it is stored as text. Without that schema, Drizzle goes by the
-  column's own type, so `text({ mode: 'json' })` never matches; Kysely, and Drizzle
-  for a `customType` column, can only check how the database stores the value.
+  column's own type, so `text({ mode: 'json' })` never matches, and Kysely goes by
+  how the database stores the value.
+- A Drizzle `customType` column, and any field on a Kysely connection whose plugins
+  can change result values (such as `ParseJSONResultsPlugin` or your own plugin),
+  can turn stored text into another type. There, `icontains` throws a `TypeError`
+  unless an adapter schema (`wrapWithSchema`) declares the field.
 - When the adapter schema declares the model, name the field exactly as declared.
   Any other name, including a qualified one such as `books.title`, is rejected
   with a `TypeError`.

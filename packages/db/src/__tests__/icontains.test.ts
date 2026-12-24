@@ -5,7 +5,8 @@ import { integer as pgInteger, pgTable, text as pgText } from 'drizzle-orm/pg-co
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { customType, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import {
-  DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, PostgresDialect, SqliteDialect,
+  CamelCasePlugin, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, ParseJSONResultsPlugin,
+  PostgresDialect, SqliteDialect, type KyselyPlugin,
 } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { OperationNotSupportedError, SchemaValidationError } from '../adapter/errors.js';
@@ -323,9 +324,8 @@ it('reports an unsupported operation before the schema checks a JSON text field'
 it('never matches a Drizzle SQLite JSON column stored as text, without an adapter schema', async () => {
   const sqlite = new Database(':memory:');
   sqlite.exec('CREATE TABLE books (id TEXT PRIMARY KEY, extra TEXT, code TEXT)');
-  const code = customType<{ data: string }>({ dataType: () => 'text' });
   const books = sqliteTable(model, {
-    id: text('id').primaryKey(), extra: text('extra', { mode: 'json' }), code: code('code'),
+    id: text('id').primaryKey(), extra: text('extra', { mode: 'json' }), code: text('code'),
   });
   const adapter = drizzleAdapter({ db: drizzleSqlite(sqlite, { schema: { books } }), dialect: 'sqlite' });
   try {
@@ -340,6 +340,102 @@ it('never matches a Drizzle SQLite JSON column stored as text, without an adapte
       .toEqual([{ id: 'one', extra: { category: 'Atomic' }, code: 'Atomic' }]);
   } finally {
     sqlite.close();
+  }
+});
+
+// Each connection stores objects as JSON text and parses them again when it reads a row.
+const decodingFixtures: Array<[name: string, open: () => Fixture]> = [
+  ['a Drizzle custom type', () => {
+    const sqlite = openSqlite();
+    const json = customType<{ data: unknown; driverData: string }>({
+      dataType: () => 'text',
+      toDriver: (value) => JSON.stringify(value),
+      fromDriver: (value) => JSON.parse(value),
+    });
+    const books = sqliteTable(model, { id: text('id').primaryKey(), title: json('title'), pages: integer('pages') });
+    const db = drizzleSqlite(sqlite, { schema: { books } });
+    return { adapter: drizzleAdapter({ db, dialect: 'sqlite' }), close: async () => { sqlite.close(); } };
+  }],
+  ...([
+    ['the Kysely JSON results plugin', new ParseJSONResultsPlugin()],
+    ['a custom Kysely result plugin', {
+      transformQuery: ({ node }) => node,
+      transformResult: async ({ result }) => ({
+        ...result,
+        rows: result.rows.map((row) => ({
+          ...row, ...(typeof row.title === 'string' && /^[{"]/.test(row.title) && { title: JSON.parse(row.title) }),
+        })),
+      }),
+    }],
+  ] satisfies Array<[string, KyselyPlugin]>).map(([name, plugin]): [string, () => Fixture] => [name, () => {
+    const db = new Kysely<any>({ dialect: new SqliteDialect({ database: openSqlite() }), plugins: [plugin] });
+    return { adapter: kyselyAdapter({ db, dialect: 'sqlite', schema: { books: model } }), close: () => db.destroy() };
+  }]),
+];
+
+describe.each(decodingFixtures)('icontains with %s', (name, open) => {
+  const declareTitle = (type: 'string' | 'json'): TableSchemaMap => ({
+    books: { modelName: model, fields: { id: { type: 'string' }, title: { type } } },
+  });
+  // The custom type encodes values itself; the plugins only decode them.
+  const stored = (value: unknown) => name.startsWith('a Drizzle') ? value : JSON.stringify(value);
+  const everyCall = (adapter: Adapter, where: WhereClause[]) => [
+    () => adapter.findOne({ model, where }),
+    () => adapter.findMany({ model, where }),
+    () => adapter.count({ model, where }),
+    () => adapter.update({ model, where, data: { pages: 9 } }),
+    () => adapter.updateMany({ model, where, data: { pages: 9 } }),
+    () => adapter.delete({ model, where }),
+    () => adapter.deleteMany({ model, where }),
+  ];
+
+  it('refuses a field that no schema declares, before any row changes', async () => {
+    const { adapter, close } = open();
+    const row = { id: 'one', title: { category: 'Atomic' }, pages: 1 };
+    try {
+      await adapter.create({ model, data: { ...row, title: stored(row.title) } });
+      for (const where of [[icontains('atomic')], [icontains('')], [icontains('one', 'id'), icontains('atomic', 'title', 'OR')]]) {
+        for (const call of everyCall(adapter, where)) {
+          await expect(call()).rejects.toThrow('requires an adapter schema that declares it as a string');
+        }
+      }
+      expect(await adapter.findMany({ model })).toMatchObject([row]);
+    } finally {
+      await close();
+    }
+  });
+
+  it('goes by the declared type when a schema wraps the adapter', async () => {
+    const { adapter, close } = open();
+    try {
+      await adapter.create({ model, data: { id: 'one', title: stored({ category: 'Atomic' }), pages: 1 } });
+      const other = wrapWithSchema(adapter, declareTitle('json'));
+      expect(await other.updateMany({ model, where: [icontains('atomic')], data: { pages: 9 } })).toBe(0);
+      expect(await other.deleteMany({ model, where: [icontains('atomic')] })).toBe(0);
+
+      await adapter.updateMany({ model, where: [{ field: 'id', operator: 'eq', value: 'one' }], data: { title: 'Atomic' } });
+      const string = wrapWithRowLevelNamespace(wrapWithSchema(adapter, declareTitle('string')), { enabled: false });
+      expect(await string.findMany({ model, where: [icontains('atomic')] })).toMatchObject([{ id: 'one', title: 'Atomic' }]);
+      const update = (target: Pick<Adapter, 'updateMany'>) =>
+        target.updateMany({ model, where: [icontains('atomic')], data: { pages: 9 } });
+      expect(await update(string)).toBe(1);
+      // Drizzle has no asynchronous SQLite transactions.
+      if (!name.startsWith('a Drizzle')) expect(await string.transaction(update)).toBe(1);
+      expect(await string.deleteMany({ model, where: [icontains('atomic')] })).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+});
+
+it('needs no schema behind Kysely plugins that keep stored values', async () => {
+  const db = new Kysely<any>({ dialect: new SqliteDialect({ database: openSqlite() }), plugins: [new CamelCasePlugin()] });
+  const adapter = kyselyAdapter({ db: db.withSchema('main'), dialect: 'sqlite', schema: { books: model } });
+  try {
+    await adapter.create({ model, data: { id: 'one', title: 'Atomic' } });
+    expect(await adapter.count({ model, where: [icontains('atomic')] })).toBe(1);
+  } finally {
+    await db.destroy();
   }
 });
 

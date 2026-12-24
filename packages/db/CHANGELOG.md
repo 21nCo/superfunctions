@@ -5,12 +5,14 @@
 Add the case-insensitive `icontains` where-operator for reads, counts, updates
 and deletes. Memory, and Drizzle and Kysely on PostgreSQL, SQLite/D1 and MySQL,
 support it, reported by `capabilities.operations.caseInsensitiveContains`. It
-returns the same rows on each for ASCII text without NUL characters, matches LIKE
-wildcards literally, and never matches `NULL` or non-text columns. With an adapter
-schema, the field must be declared by its exact name. Prisma, `upsert` and
-`deleteManyReturning` throw `OperationNotSupportedError`, and invalid values
-throw `SchemaValidationError` before any query runs. On D1, a value is limited to
-48 bytes, less one for each LIKE wildcard in it. `contains` is unchanged.
+returns the same rows on each for ASCII text without NUL characters, matches
+LIKE wildcards literally, and never matches `NULL` or non-text columns. With an
+adapter schema, the field must be declared by its exact name; Drizzle
+`customType` columns and Kysely connections whose plugins can change result
+values need that schema. Prisma, `upsert` and `deleteManyReturning` throw
+`OperationNotSupportedError`, and invalid values throw `SchemaValidationError`
+before any query runs. On D1, a value is limited to 48 bytes, less one for each
+LIKE wildcard in it. `contains` is unchanged.
 
 ## 0.4.4
 

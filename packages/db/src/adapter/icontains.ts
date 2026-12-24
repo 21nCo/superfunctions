@@ -12,6 +12,23 @@ export const ICONTAINS = 'icontains';
 export const MATCHES_NOTHING = Symbol.for('@superfunctions/db/icontains-matches-nothing');
 
 /**
+ * Marks a clause whose field a schema declares as a string. Adapters need it where
+ * the connection can decode stored text to another type. It is a property, so it
+ * survives wrappers that copy the clause, and registered for the reason above.
+ */
+export const DECLARED_TEXT = Symbol.for('@superfunctions/db/icontains-declared-text');
+
+/** Whether `clause` searches text in a field that no schema has declared. */
+export function searchesUndeclaredField(clause: { value?: unknown; [DECLARED_TEXT]?: true }): boolean {
+  return clause.value !== MATCHES_NOTHING && !clause[DECLARED_TEXT];
+}
+
+/** Refuse a search that could match the stored form of a value that is not a string. */
+export function undeclaredFieldError(field: string, cause: string): TypeError {
+  return new TypeError(`${ICONTAINS} on ${field} requires an adapter schema that declares it as a string: ${cause}`);
+}
+
+/**
  * Check an `icontains` value before any query runs.
  *
  * A NUL character or an unpaired surrogate is rejected because SQL drivers
