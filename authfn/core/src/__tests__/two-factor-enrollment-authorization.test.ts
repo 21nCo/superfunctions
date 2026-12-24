@@ -1,10 +1,10 @@
-import { createHmac } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authFnPasswordPlugin } from '@authfn/password';
 import { authFnTwoFactorPlugin } from '@authfn/two-factor';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
 import type { TwoFactorPluginRuntimeConfig } from '../plugin-types.js';
+import { generateTotp } from './helpers.js';
 import { createTestServer } from './test-server.js';
 
 const EMAIL = 'ada@example.com';
@@ -12,19 +12,6 @@ const PASSWORD = 'test-password-for-enrollment';
 const CALLBACK_ERROR = 'internal rollout service said no';
 
 type Authorize = NonNullable<TwoFactorPluginRuntimeConfig['authorizeEnrollment']>;
-
-/** The six-digit RFC 6238 code for a 30-second step, as an authenticator app computes it. */
-function generateTwoFactorTotp(secret: string, now: Date): string {
-  const bits = [...secret]
-    .map((char) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(char).toString(2).padStart(5, '0'))
-    .join('');
-  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(now.getTime() / 30_000)));
-  const digest = createHmac('sha1', key).update(counter).digest();
-  const offset = digest[digest.length - 1]! & 0x0f;
-  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
-}
 
 async function signedInUser(authorizeEnrollment?: Authorize) {
   let now = new Date('2026-03-22T00:00:00.000Z');
@@ -69,9 +56,9 @@ async function signedInUser(authorizeEnrollment?: Authorize) {
       data: { primaryEmail }
     }),
     enroll: () => post('/2fa/enroll', {}, signedIn),
-    confirm: (secret: string) => post('/2fa/confirm', { code: generateTwoFactorTotp(secret, now) }, signedIn),
+    confirm: (secret: string) => post('/2fa/confirm', { code: generateTotp(secret, now) }, signedIn),
     disable: (code: string) => post('/2fa/disable', { code }, signedIn),
-    code: (secret: string) => generateTwoFactorTotp(secret, now),
+    code: (secret: string) => generateTotp(secret, now),
     nextStep: () => {
       now = new Date(now.getTime() + 30_000);
     },

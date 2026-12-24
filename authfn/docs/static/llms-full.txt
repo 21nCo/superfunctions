@@ -7408,12 +7408,14 @@ Set `authorizeEnrollment` to decide which signed-in users may enroll an authenti
 pluginRuntime: {
   twoFactor: {
     encryptionKeyResolver: async () => loadKeyFromVault(),
-    authorizeEnrollment: async ({ id, primaryEmail }) => isInTwoFactorRollout(id, primaryEmail),
+    authorizeEnrollment: async ({ id }) => isInTwoFactorRollout(id),
   },
 }
 ```
 
 The callback receives the user's `id` and `primaryEmail` (absent when the user has none) and returns, or resolves to, a boolean. It runs on `/2fa/enroll` and `/2fa/confirm`, after the session and CSRF checks and before any enrollment is read or written, so an enrollment started before a restriction cannot be confirmed after it.
+
+Decide by account `id`. `primaryEmail` may be unverified: password sign-up returns a session without verifying the address (see [Unverified accounts](./password#unverified-accounts)), so a matching address does not prove that the user owns it. If eligibility depends on an email address or domain, also check in the callback that the account's email is verified.
 
 Only `true` allows the request. `false`, any other value, a thrown error or a rejected promise fails it with `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). AuthFn does not report the callback's own error anywhere, so log failures inside the callback.
 
