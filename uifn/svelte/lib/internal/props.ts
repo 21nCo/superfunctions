@@ -22,6 +22,11 @@ export function isTicked(type: unknown): boolean {
   return /^(?:checkbox|radio)$/i.test(String(type));
 }
 
+/** Empties a field that holds text. In an input that does not, the value is its attribute, and an empty one would be sent or shown. */
+export function emptyTextField(field: HTMLInputElement | HTMLTextAreaElement | undefined): void {
+  if (field && !VALUE_IS_ATTRIBUTE.test(field.type)) field.value = '';
+}
+
 function assignRef<TElement>(ref: UIFnPartRef<TElement>, value: TElement | null): void {
   if (typeof ref === 'function') ref(value);
   else if (ref && typeof ref === 'object') ref.current = value;

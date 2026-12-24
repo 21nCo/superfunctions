@@ -73,6 +73,34 @@ test('a form reset takes typed text back, also after a later update', async ({ p
   await shows({ Note: 'start', Nick: 'start', Reply: 'shown', Bio: 'original' });
 });
 
+test('text that starts without a value is no longer shown or sent once the app clears it', async ({ page }) => {
+  const names = ['Draft', 'Plan', 'Remark', 'Topic', 'Title', 'Code'];
+  const shows = async (text: string) => {
+    for (const name of names) {
+      await expect(page.getByLabel(name, { exact: true })).toHaveValue(text);
+      expect(await sent(page, name)).toEqual([text]);
+    }
+  };
+  const type = async () => {
+    for (const name of names) {
+      await page.getByLabel(name, { exact: true }).click();
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type('typed');
+    }
+    expect(Object.values(await app(page, 'memos'))).toEqual(names.map(() => 'typed'));
+    await shows('typed');
+  };
+  for (let round = 0; round < 2; round += 1) {
+    await type();
+    await page.getByRole('button', { name: 'Clear' }).click();
+    await shows('');
+  }
+  // The app clears them in its reset handler.
+  await type();
+  await page.locator('form').evaluate((form) => (form as HTMLFormElement).reset());
+  await shows('');
+});
+
 test('a checkbox and a radio change once from the label text, the box and Space', async ({ page }) => {
   await page.getByText('I agree').click();
   await page.getByText('Beta', { exact: true }).click();

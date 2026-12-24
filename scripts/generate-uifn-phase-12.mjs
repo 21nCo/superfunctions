@@ -160,6 +160,7 @@ function rootComponent(primitive) {
     : '';
   const destructured = [
     ...valueNames.map((value) => `${value} = $bindable()`),
+    ...(nativeInput ? [`${valueNames[0]}: held`] : []),
     ...callbackNames,
     ...(nativeInput ? ['oninput'] : []),
     'children',
@@ -175,16 +176,24 @@ function rootComponent(primitive) {
   const ownText = element === 'textarea' ? '' : 'rest.defaultValue !== undefined && ';
   const nativeHandler = nativeInput ? `  // Text typed while the app gives no value stays the field's own, so a form reset takes it back for good.
   let typed: unknown;
+  let edited: ${nativeElement} | undefined;
+  let isHeld = false;
   const given = () => {
     if (${valueNames[0]} !== typed) typed = undefined;
     return typed === undefined ? ${valueNames[0]} : undefined;
   };
   const handleInput = (event: Event) => {
-    const text = (event.currentTarget as ${nativeElement}).value;
+    edited = event.currentTarget as ${nativeElement};
+    const text = edited.value;
     typed = ${ownText}given() === undefined ? text : undefined;
     ${valueNames[0]} = text as typeof ${valueNames[0]};
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
-  };` : '';
+  };
+  // The part action never gets that text as a value. Once the app held it and takes it away, the field is emptied here.
+  $effect(() => {
+    if (isHeld && held == null) emptyTextField(edited);
+    isHeld = held != null && held === typed;
+  });` : '';
   const runtimeEntries = [
     '...rest',
     ...(nativeInput ? [`${valueNames[0]}: given()`] : valueNames),
@@ -196,7 +205,7 @@ function rootComponent(primitive) {
   import type { ${input} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
-${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
+${earlyEdit.importLine}${nativeInput ? "  import { emptyTextField } from '../../internal/props.js';\n" : ''}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<${input}, '${element}'>${adapterOnlyBindings};
   let { ${destructured.join(', ')} }: Props = $props();
