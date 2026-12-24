@@ -1,7 +1,9 @@
 import asyncio
 import copy
+from datetime import date, datetime
 from types import MethodType
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -259,6 +261,56 @@ def test_sink_detached_during_delivery_or_flush_finishes_it() -> None:
     delivering.info("second")
     delivering.info("third")
     assert [event["msg"] for event in events] == ["first", "second"]
+
+
+def test_sink_configured_while_flush_waits_for_a_failing_one_is_flushed() -> None:
+    events: list[LogEvent] = []
+    flushes: list[str] = []
+
+    class Fallback:
+        def __call__(self, batch: list[LogEvent]) -> None:
+            events.extend(batch)
+
+        async def flush(self) -> None:
+            flushes.append("flushed")
+
+    async def failing(batch: list[LogEvent]) -> None:
+        if batch[0]["msg"] == "accepted":
+            raise RuntimeError("storage unavailable")
+
+    def switch(error: BaseException, context: dict[str, str]) -> None:
+        logger.sinks.append(Fallback())
+        logger.error("switched to the fallback")
+
+    async def scenario() -> None:
+        logger.info("accepted")
+        await logger.flush()
+
+    logger = Logger("app", [failing], on_error=switch)
+    asyncio.run(scenario())
+    assert [event["msg"] for event in events] == ["switched to the fallback"]
+    assert flushes == ["flushed"]
+
+
+@pytest.mark.parametrize("kind", [str, int, float, bool, date, datetime])
+def test_a_value_that_only_reports_a_scalar_class_does_not_drop_the_event(kind: type) -> None:
+    errors: list[BaseException] = []
+    events: list[Any] = []
+    logger = Logger("app", [events.extend], on_error=lambda error, _: errors.append(error))
+    logger.info("kept", {"value": Mock(spec=kind), "other": 1})
+    assert errors == []
+    assert [event["ctx"] for event in events] == [{"value": "[unserializable]", "other": 1}]
+
+
+def test_builtin_slot_method_attached_twice_delivers_once() -> None:
+    first: list[LogEvent] = []
+    second: list[LogEvent] = []
+    logger = Logger("app", [quiet])
+    logger.add_sink(first.__iadd__)
+    logger.add_sink(first.__iadd__)
+    logger.add_sink(second.__iadd__)  # an equal list, but another object
+    logger.info("once")
+    assert len(first) == len(second) == 1
 
 
 def test_a_sink_must_be_callable() -> None:

@@ -353,9 +353,12 @@ export class Logger {
     // stack: a flush that onError started reports its failures to the
     // default reporter, not back into that handler.
     const provenance = activeHandlers;
-    // Also before it: a sink detached while flush() waits is still flushed.
-    const sinks = this.allSinks();
+    // Read before and after the wait: a sink detached during it is still
+    // flushed, and so is one added during it.
+    const before = this.allSinks();
     await this.drain();
+    const current = this.allSinks();
+    const sinks = [...current, ...before.filter((sink) => !current.includes(sink))];
     const pending = sinks.map(async (sink) => {
       try {
         // Read once inside the try: a throwing flush getter is this sink's

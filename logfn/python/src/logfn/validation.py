@@ -45,26 +45,32 @@ def _plain_text(value: object) -> str:
     return str.__str__(str(value))
 
 
+def _is(value: object, kind: type) -> bool:
+    # The real type: isinstance() also accepts a proxy or mock that only
+    # reports the type as its __class__, which the built-in methods reject.
+    return issubclass(type(value), kind)
+
+
 def _sanitize(value: Any, ancestors: set[int], depth: int, budget: _Budget) -> Any:
-    if not budget.charge(len(value) + 1 if isinstance(value, str) else 1):
+    if not budget.charge(len(value) + 1 if _is(value, str) else 1):
         return MAX_SIZE
-    if value is None or isinstance(value, bool):
+    if value is None or _is(value, bool):
         return value
     # The built-in value of a subclass instance (an enum member, say), read by
     # the built-in method: the instance itself can carry mutable state.
-    if isinstance(value, str):
+    if _is(value, str):
         return str.__str__(value)
-    if isinstance(value, int):
+    if _is(value, int):
         return int.__int__(value)
-    if isinstance(value, float):
+    if _is(value, float):
         value = float.__float__(value)
         if math.isfinite(value):
             return value
         # Same text as JavaScript's String(NaN) and String(Infinity).
         return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
-    if isinstance(value, date):
+    if _is(value, date):
         # The built-in method, so a subclass override cannot add text.
-        text = datetime.isoformat(value) if isinstance(value, datetime) else date.isoformat(value)
+        text = datetime.isoformat(value) if _is(value, datetime) else date.isoformat(value)
         return _sanitize(text, ancestors, depth, budget)
     if not isinstance(value, (dict, list, tuple, set, frozenset, BaseException)):
         return UNSERIALIZABLE
@@ -210,7 +216,7 @@ def sanitize_event(event: LogEvent) -> LogEvent:
     stopped = False
     for raw_key, value in event.items():
         if isinstance(raw_key, str) and raw_key in SCHEMA_FIELDS:
-            copy(str.__str__(raw_key), value, _Budget())
+            copy(str.__str__(raw_key) if _is(raw_key, str) else _plain_text(raw_key), value, _Budget())
             continue
         key = _plain_text(raw_key)
         stopped = not shared.charge(len(key))

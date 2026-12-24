@@ -89,9 +89,9 @@ adds an HTTP sink only when `url` is given.
 
 ```python
 request_log = logger.child(correlation={"requestId": "request-123", "userId": "user-7"})
-request_log.info("request accepted")  # requestId and userId are top-level event fields
 
 detach = logger.add_sink(events.extend)  # also receives request_log's events
+request_log.info("request accepted")  # requestId and userId are top-level event fields
 detach()
 ```
 

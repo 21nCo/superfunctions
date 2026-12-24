@@ -47,11 +47,11 @@ description: "Create a logger, log at each level, add child loggers and flush pe
 
 ```typescript
 const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
-requestLog.info("request accepted"); // requestId and userId are top-level event fields
 
 const detach = logger.addSink((batch) => {
   events.push(...batch); // also receives requestLog's events
 });
+requestLog.info("request accepted"); // requestId and userId are top-level event fields
 detach();
 ```
 

@@ -71,6 +71,28 @@ describe("attached sinks", () => {
     expect(flush).toHaveBeenCalledOnce();
   });
 
+  it("flushes a sink configured while flush() waits for a failing one", async () => {
+    const { events, sink } = capture();
+    const flush = vi.fn(async () => undefined);
+    const sinks: Sink[] = [
+      async (batch) => {
+        if (batch[0].msg === "accepted") throw new Error("storage unavailable");
+      },
+    ];
+    const logger = new Logger({
+      name: "app",
+      sinks,
+      onError: () => {
+        sinks.push(Object.assign(sink, { flush }));
+        logger.error("switched to the fallback");
+      },
+    });
+    logger.info("accepted");
+    await logger.flush();
+    expect(events.map((event) => event.msg)).toEqual(["switched to the fallback"]);
+    expect(flush).toHaveBeenCalledOnce();
+  });
+
   it("isolates every configured and attached sink from nested changes by the others", () => {
     const seen: string[] = [];
     const received: LogEvent[] = [];

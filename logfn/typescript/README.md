@@ -94,11 +94,11 @@ when `url` is given.
 
 ```typescript
 const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
-requestLog.info("request accepted"); // requestId and userId are top-level event fields
 
 const detach = logger.addSink((batch) => {
   events.push(...batch); // also receives requestLog's events
 });
+requestLog.info("request accepted"); // requestId and userId are top-level event fields
 detach();
 ```
 

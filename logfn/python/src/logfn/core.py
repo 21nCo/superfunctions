@@ -11,7 +11,7 @@ import sys
 import threading
 from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
-from types import BuiltinMethodType, MethodType
+from types import BuiltinMethodType, MethodType, MethodWrapperType
 from typing import Any, cast
 
 from .sinks import _FAILURE, SinkConsole
@@ -117,7 +117,8 @@ def _same_sink(left: Sink, right: Sink) -> bool:
         return True
     if type(left) is MethodType and type(right) is MethodType:
         return left.__self__ is right.__self__ and left.__func__ is right.__func__
-    return type(left) is BuiltinMethodType and type(right) is BuiltinMethodType and left == right
+    # These two compare the receiver by identity in their own ==.
+    return type(left) is type(right) and type(left) in (BuiltinMethodType, MethodWrapperType) and left == right
 
 
 class _AttachedSinks:
@@ -423,9 +424,12 @@ class Logger:
         """Wait for async sink calls scheduled before the call, also on other
         threads' loops and through child loggers, then flush every sink. Sink
         failures are reported to on_error, never raised."""
-        # Taken first: a sink detached while flush() waits is still flushed.
-        sinks = self._all_sinks()
+        # Read before and after the wait: a sink detached during it is still
+        # flushed, and so is one added during it.
+        before = self._all_sinks()
         await self._drain()
+        current = self._all_sinks()
+        sinks = [*current, *(sink for sink in before if not any(_same_sink(sink, other) for other in current))]
 
         async def flush_one(sink: Sink) -> None:
             async def call() -> None:
