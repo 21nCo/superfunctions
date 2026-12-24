@@ -91,7 +91,7 @@ export async function verifyPhase07Contract({ requireDist = false } = {}) {
       controller.destroy();
     }
     let rejectedAlertOutsideDismiss = false;
-    try { publicCore.createAlertDialogController({ closeOnInteractOutside: true }); }
+    try { publicCore.createAlertDialogController({ closeOnInteractOutside: true }, { scopeId: 'phase07-alert-dialog' }); }
     catch (error) {
       rejectedAlertOutsideDismiss = true;
       if (error.code !== 'UIFN_ALERT_DIALOG_DISMISSAL') issues.push(issue('UIFN_ALERT_DIALOG_DISMISSAL', 'AlertDialog emitted the wrong outside-dismiss code.', 'uifn/core/dist/index.mjs'));
@@ -99,7 +99,7 @@ export async function verifyPhase07Contract({ requireDist = false } = {}) {
     if (!rejectedAlertOutsideDismiss) {
       issues.push(issue('UIFN_ALERT_DIALOG_DISMISSAL', 'AlertDialog accepted forbidden outside dismissal.', 'uifn/core/dist/index.mjs'));
     }
-    const tooltip = publicCore.createTooltipController({ openDelay: 0 });
+    const tooltip = publicCore.createTooltipController({ openDelay: 0 }, { scopeId: 'phase07-tooltip' });
     tooltip.actions.onTriggerPointerEnter('touch');
     if (tooltip.state.open) issues.push(issue('UIFN_TOOLTIP_INTERACTION_INVALID', 'Tooltip opened from touch hover.', 'uifn/core/dist/index.mjs'));
     tooltip.actions.onTriggerFocus();

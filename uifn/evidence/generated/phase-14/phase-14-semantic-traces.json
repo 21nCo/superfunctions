@@ -18,7 +18,7 @@
     "solid"
   ],
   "traceCount": 138,
-  "traceSha256": "f3e665863e4fe44cd89a5b531d7ba4d549ef33f1d1ed631a79c2c3375a866a0f",
+  "traceSha256": "fbb9a38a92f464acb2a4947903acd3c212d81bde95db5ee42597d117bfd7ff80",
   "sourceCommit": "9cf381238d1d8a11c899d6808ffb0bb73dfe839a",
   "sourceDirty": true,
   "traces": [
@@ -23757,9 +23757,7 @@
           "checkpoint": "initial",
           "parts": [
             {
-              "aria": {
-                "disabled": false
-              },
+              "aria": {},
               "attributes": {
                 "type": "button"
               },
@@ -23790,7 +23788,7 @@
               "id": "toolbar-root-toolbar-phase-14-toolbar-public-tree-link-item",
               "instance": "item",
               "part": "link",
-              "tabIndex": 0,
+              "tabIndex": -1,
               "tag": "a"
             },
             {
@@ -23846,9 +23844,7 @@
           "checkpoint": "after-1-focusItem",
           "parts": [
             {
-              "aria": {
-                "disabled": false
-              },
+              "aria": {},
               "attributes": {
                 "type": "button"
               },
@@ -23862,7 +23858,7 @@
               "instance": "item",
               "part": "button",
               "role": "button",
-              "tabIndex": -1,
+              "tabIndex": 0,
               "tag": "button"
             },
             {
@@ -51281,9 +51277,7 @@
           "checkpoint": "initial",
           "parts": [
             {
-              "aria": {
-                "disabled": false
-              },
+              "aria": {},
               "attributes": {
                 "type": "button"
               },
@@ -51314,7 +51308,7 @@
               "id": "toolbar-root-toolbar-phase-14-toolbar-public-tree-link-item",
               "instance": "item",
               "part": "link",
-              "tabIndex": 0,
+              "tabIndex": -1,
               "tag": "a"
             },
             {
@@ -51370,9 +51364,7 @@
           "checkpoint": "after-1-focusItem",
           "parts": [
             {
-              "aria": {
-                "disabled": false
-              },
+              "aria": {},
               "attributes": {
                 "type": "button"
               },
@@ -51386,7 +51378,7 @@
               "instance": "item",
               "part": "button",
               "role": "button",
-              "tabIndex": -1,
+              "tabIndex": 0,
               "tag": "button"
             },
             {
