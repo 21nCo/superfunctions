@@ -1,0 +1,105 @@
+/** Longest URI that is read. A path at the usual 4,096-byte limit with every byte percent-encoded still fits. */
+export const SARIF_URI_CHARACTERS = 16 * 1024;
+
+export type SarifUriRejection =
+  | "over-budget"
+  /** Not a URI: a character it cannot hold, a broken percent escape or a broken authority. */
+  | "malformed-uri"
+  /** A path segment that is empty, is not UTF-8, or hides a separator or control character behind an escape. */
+  | "unreadable-path"
+  /** A local path that is not in the committed workspace. */
+  | "outside-repository";
+
+/** Only `repository` carries a path, so no other outcome can become an anchor. None repeats text from the log. */
+export type SarifUriPlacement =
+  | { readonly status: "repository"; readonly path: string }
+  | { readonly status: "external"; readonly scheme: "file" | "https" }
+  /** A readable reference that names no single file here: another scheme, a query or fragment, or a directory. */
+  | { readonly status: "unplaced"; readonly reason: "unsupported-form" | "directory" }
+  | { readonly status: "rejected"; readonly reason: SarifUriRejection };
+
+// `URL` drops or rewrites these instead of refusing them, so they are refused before it sees the text.
+const forbiddenPattern = /[\s"<>\\`{}\p{Cc}\p{Cs}]/u;
+const brokenEscapePattern = /%(?![0-9a-f]{2})/i;
+const unreadablePattern = /[/\\\p{Cc}\p{Zl}\p{Zp}]/u;
+
+function rejected(reason: SarifUriRejection): SarifUriPlacement {
+  return { status: "rejected", reason };
+}
+
+/** The host of an absolute URI by the standard parser, or undefined when it has none or does not parse. */
+function hostOf(uri: string): string | undefined {
+  try { return new URL(uri).hostname || undefined; }
+  catch { return undefined; }
+}
+
+/** Decode each segment on its own, so an escaped separator cannot change where the segments split. */
+function decodeSegments(path: string): string[] | undefined {
+  try {
+    const segments = path.split("/").map(decodeURIComponent);
+    // Only the last segment may be empty, where it marks a directory.
+    return segments.some((segment, index) => unreadablePattern.test(segment) || (!segment && index < segments.length - 1)) ? undefined : segments;
+  } catch { return undefined; }
+}
+
+/** Resolve dot segments, or return undefined when they climb above where the path starts, which `URL` would ignore. */
+function resolveDots(segments: readonly string[]): string[] | undefined {
+  const resolved: string[] = [];
+  for (const segment of segments) {
+    if (segment === "..") {
+      if (resolved.pop() === undefined) return undefined;
+    } else if (segment && segment !== ".") resolved.push(segment);
+  }
+  return resolved;
+}
+
+function rootSegments(root: string): readonly string[] {
+  const segments = root.replace(/\/$/, "").split("/").slice(1);
+  if (!root.startsWith("/") || segments.some(segment => !segment || segment === "." || segment === "..")) throw new TypeError("The workspace root must be a normalized absolute POSIX path.");
+  return segments;
+}
+
+/** Place a local path. An absolute path is one on the machine that ran the tool, where the workspace was at `root`. */
+function placeLocal(path: string, root: readonly string[]): SarifUriPlacement {
+  const absolute = path.startsWith("/");
+  if (!path) return { status: "unplaced", reason: "directory" };
+  const segments = decodeSegments(absolute ? path.slice(1) : path);
+  if (!segments) return rejected("unreadable-path");
+  const resolved = resolveDots(segments);
+  if (!resolved || (absolute && root.some((segment, index) => resolved[index] !== segment))) return rejected("outside-repository");
+  const relative = absolute ? resolved.slice(root.length) : resolved;
+  // Git never commits an entry with this name, in any case.
+  if (relative.some(segment => segment.toLowerCase() === ".git")) return rejected("outside-repository");
+  if (!relative.length || ["", ".", ".."].includes(segments[segments.length - 1])) return { status: "unplaced", reason: "directory" };
+  return { status: "repository", path: relative.join("/") };
+}
+
+/**
+ * Classify the `uri` of a SARIF artifact location that stands on its own. A relative reference is taken from the
+ * workspace root, so a caller must first apply a `uriBaseId`. `root` is where the tool saw the workspace. The URI is
+ * untrusted and only its text is read: that the commit has a file at the path is for anchor verification to check.
+ */
+export function classifySarifUri(uri: string, root: string): SarifUriPlacement {
+  const workspace = rootSegments(root);
+  if (uri.length > SARIF_URI_CHARACTERS) return rejected("over-budget");
+  if (forbiddenPattern.test(uri) || brokenEscapePattern.test(uri)) return rejected("malformed-uri");
+
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(uri)?.[1].toLowerCase();
+  if (scheme === "https") {
+    // `URL` would also find a host in "https:host" and "https:///host".
+    return /^https:\/\/[^/?#]/i.test(uri) && hostOf(uri) ? { status: "external", scheme } : rejected("malformed-uri");
+  }
+  if (scheme !== undefined && scheme !== "file") return { status: "unplaced", reason: "unsupported-form" };
+
+  // A reference without a scheme has the workspace's own, so "//host/path" names a file on another host too.
+  const rest = scheme === undefined ? uri : uri.slice("file:".length);
+  const authority = /^\/\/([^/?#]*)/.exec(rest)?.[1];
+  // Compared as written, because `URL` also reads a drive letter in this position as a local path.
+  if (authority && authority.toLowerCase() !== "localhost") {
+    return hostOf(`file:${rest}`) ? { status: "external", scheme: "file" } : rejected("malformed-uri");
+  }
+  const path = authority === undefined ? rest : rest.slice(2 + authority.length) || "/";
+  // A file has no query or fragment. An unescaped "?" or "#" in a file name looks the same, so neither is guessed.
+  if (/[?#]/.test(path) || (scheme === "file" && !path.startsWith("/"))) return { status: "unplaced", reason: "unsupported-form" };
+  return placeLocal(path, workspace);
+}
