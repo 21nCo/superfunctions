@@ -187,7 +187,7 @@ test('the pull request workflow runs the required checks of ci.yml and only thos
   assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[dev\]\n {4}types: \[opened, synchronize, reopened\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
   assert.doesNotMatch(text, /secrets\.|depot_run|SELECT_ONLY|\n{3}/);
   // Each job keeps every step of ci.yml's job but the cross-run cache ones, and the affected-package selection.
-  const dropped = /Refresh common target branches|Turbo cache( key)?$|the restored (Turbo )?cache/;
+  const dropped = /Refresh common target branches|Turbo cache( key)?$|the restored (Turbo )?cache|this push was already tested/;
   for (const [id, runner] of Object.entries(PULL_REQUEST_RUNNERS)) {
     const block = jobBlock(text, id);
     assert.deepEqual(stepNames(block), stepNames(jobBlock(source, id)).filter(name => !dropped.test(name)), id);
@@ -246,7 +246,7 @@ test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and
   // While they are stopped, Plan runs no check: only its setup and the package selection.
   const steps = jobBlock(source, 'plan').split(/^ {6}- name: /m).slice(1);
   const always = steps.filter(step => !step.includes("\n        if: env.SELECT_ONLY != 'true'\n")).map(step => step.split('\n')[0]);
-  assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Build CI plan']);
+  assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Decide whether this push was already tested', 'Build CI plan']);
 });
 
 test('a result job passes only when Plan passed and every check it selected did', () => {
@@ -269,6 +269,17 @@ test('a result job passes only when Plan passed and every check it selected did'
     const { status } = spawnSync('bash', ['-e', '-c', script], { env: { ...process.env, PLAN_RESULT: plan, SELECTED: selected, CHECKS_RESULT: javascript } });
     assert.equal(status === 0, passes, `${plan}/${selected}/${javascript}`);
   }
+});
+
+test('neither Depot workflow has the already tested dev push of ci.yml, and a change to it the port does not know refuses', () => {
+  assert.match(source, /steps\.scope\.outputs\.reduced/);
+  for (const text of [generate(source).text, generatePullRequest(source)]) {
+    assert.doesNotMatch(text, /steps\.scope|CI_DEV_SKIP_TESTED|already tested/);
+    assert.match(text, /^ {6}run_js: \$\{\{ steps\.plan\.outputs\.run_js \}\}$/m);
+  }
+  const changed = source.replace("run_js: ${{ steps.scope.outputs.reduced != 'true' &&", "run_js: ${{ steps.scope.outputs.reduced == 'false' &&");
+  assert.notEqual(changed, source);
+  for (const port of [generate, generatePullRequest]) assert.throws(() => port(changed), /line about already tested pushes the port does not know/);
 });
 
 test('generate refuses a change to how ci.yml hands its checks to Depot CI that the port does not know', () => {

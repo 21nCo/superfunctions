@@ -68,7 +68,7 @@ jobs:
         run: node --test scripts/ci-plan.test.mjs
 
       - name: Verify workflow action pins
-        run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs
+        run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs scripts/build-outside-turbo.test.mjs
 
       # The Depot workflows are generated from this file: the required pull request checks, and the release CI (until
       # January 1, 2027).
@@ -203,6 +203,9 @@ jobs:
             reviewfn/core/test/rev37-proof.contract.test.mjs \
             reviewfn/core/test/rev37-display.contract.test.mjs \
             reviewfn/core/test/rev37-structured.contract.test.mjs \
+            reviewfn/core/test/rev37-detach-write.contract.test.mjs \
+            reviewfn/core/test/rev37-dual-size.contract.test.mjs \
+            reviewfn/core/test/rev37-sarif-envelope.contract.test.mjs \
             reviewfn/cli/test/rev37-isolated.contract.test.mjs
 
       - name: Install dependencies
@@ -506,8 +509,11 @@ jobs:
       - name: Front-door READMEs
         run: node --test scripts/bare-readme.test.mjs
 
+      - name: Docs deployment selection
+        run: node --test scripts/cloudflare-docs/select-products.test.mjs
+
       - name: Release owner and CI gates (SFNS-124)
-        run: node --test scripts/assert-release-owner.test.mjs scripts/assert-release-ci.test.mjs scripts/release-gate-workflows.test.mjs
+        run: node --test scripts/dev-ci-scope.test.mjs scripts/assert-release-owner.test.mjs scripts/assert-release-ci.test.mjs scripts/release-gate-workflows.test.mjs
 
       - name: Python release targets
         run: |

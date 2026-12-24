@@ -340,6 +340,26 @@ function dropCaches(lines) {
   return out;
 }
 
+/**
+ * Undoes what ci.yml's Plan does for a dev push that was already tested (its scope step, scripts/dev-ci-scope.mjs):
+ * neither Depot workflow runs on a push to dev, so their Plan is the one without it.
+ */
+function withoutDevScope(lines) {
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i] === '      - name: Decide whether this push was already tested') {
+      while (/^ {6}#/.test(out.at(-1))) out.pop();
+      while (i + 1 < lines.length && (lines[i + 1].trim() === '' || indentOf(lines[i + 1]) > 6)) i += 1;
+      continue;
+    }
+    out.push(lines[i].replace("steps.scope.outputs.reduced != 'true' && ", '')
+      .replace("(github.event_name == 'pull_request' || steps.scope.outputs.reduced == 'true')", "github.event_name == 'pull_request'"));
+  }
+  const left = out.find(line => /steps\.scope|CI_DEV_SKIP_TESTED/.test(line) && !/^\s*#/.test(line));
+  if (left) throw new GenerateError(`${SOURCE} has a line about already tested pushes the port does not know: ${left.trim()}`);
+  return out;
+}
+
 /** Undoes what ci.yml does differently while a pull request's required checks run on Depot CI (ON_DEPOT). */
 function withoutOnDepot(lines, id) {
   const out = [];
@@ -360,7 +380,7 @@ function withoutOnDepot(lines, id) {
 function portJob({ id, lines }, dropped, pullRequest) {
   const runner = (pullRequest ? PULL_REQUEST_RUNNERS : RUNNERS)[id];
   if (!runner) throw new GenerateError(`${SOURCE} job ${id} has no Depot runner in RUNNERS (scripts/depot-release-ci.mjs)`);
-  let out = dropCaches(dropSteps(withoutOnDepot(lines, id), id, dropped));
+  let out = dropCaches(dropSteps(withoutOnDepot(withoutDevScope(lines), id), id, dropped));
   const runsOn = out.filter(line => /^ {4}runs-on:/.test(line));
   if (runsOn.length !== 1) throw new GenerateError(`${SOURCE} job ${id} needs exactly one runs-on line`);
   // The comments on ci.yml's runner choice (directly above runs-on, or after it) describe GitHub-hosted runners.
