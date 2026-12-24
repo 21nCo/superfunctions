@@ -4,6 +4,7 @@ import { hasRelatedPageIndexes, relatedPageMethods } from '../../adapter/related
  */
 
 import { createMemoryRelatedPages } from './related-page.js';
+import { MemoryRows } from './rows.js';
 import { randomUUID } from 'node:crypto';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { getRowNamespaceColumn } from '../../adapter/row-namespace-scope.js';
@@ -58,23 +59,6 @@ export interface MemoryAdapterConfig {
 
 function isNullish(value: unknown): boolean {
   return value === null || value === undefined;
-}
-
-/**
- * Find the free key for a new row, or undefined when its id is taken.
- *
- * A row is stored under its id. When a row of another namespace already holds
- * that id, a row written through the row-level namespace wrapper is stored
- * under its namespace and id instead. The leading NUL keeps such keys apart
- * from ids.
- */
-function freeRowKey(table: Map<any, any>, row: Record<string, any>, namespaceColumn: string | undefined): any {
-  const holder = table.get(row.id);
-  if (namespaceColumn === undefined) return holder ? undefined : row.id;
-  const namespace = row[namespaceColumn];
-  const scopedKey = `\0${JSON.stringify(namespace)}:${typeof row.id}:${String(row.id)}`;
-  if (table.has(scopedKey) || holder?.[namespaceColumn] === namespace) return undefined;
-  return holder ? scopedKey : row.id;
 }
 
 type MemoryInternalSnapshot = {
@@ -332,7 +316,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
     },
     adapter: (context) => {
       // In-memory storage
-      const store = new Map<string, Map<string, any>>();
+      const store = new Map<string, MemoryRows>();
       const pages = createMemoryRelatedPages(context, config?.observeRelatedPageWork);
       const isolate = <T extends object>(table: string, row: T): T => pages.indexed(table) ? { ...row } : row;
       const schemaVersions = new Map<string, number>();
@@ -346,13 +330,14 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
       );
 
       const restoreStore = (
-        storeSnapshot: Map<string, Map<string, any>>,
+        storeSnapshot: Map<string, Map<unknown, any>>,
         schemaVersionsSnapshot: Map<string, number>,
       ) => {
         store.clear();
         pages.clear();
         for (const [tableName, records] of storeSnapshot) {
-          const restored = new Map(Array.from(records, ([id, record]) => [id, structuredClone(record)]));
+          const restored = new MemoryRows();
+          for (const [key, record] of records) restored.set(key, structuredClone(record));
           store.set(tableName, restored);
           for (const record of restored.values()) pages.change(tableName, undefined, record);
         }
@@ -369,7 +354,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           const tableName = context.getModelName(params.model);
 
           if (!store.has(tableName)) {
-            store.set(tableName, new Map());
+            store.set(tableName, new MemoryRows());
           }
 
           const table = store.get(tableName)!;
@@ -378,7 +363,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           const record = { ...params.data, id } as Record<string, any>;
 
           // Enforce uniqueness: an id is taken once per table, or once per namespace for namespaced rows
-          const key = freeRowKey(table, record, getRowNamespaceColumn(params));
+          const key = table.freeKey(record, getRowNamespaceColumn(params));
           if (key === undefined) {
             throw new ConstraintViolationError(
               `UNIQUE constraint failed: record with id "${id}" already exists in ${tableName}`,
@@ -533,7 +518,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           }
 
           let count = 0;
-          const applied = pages.indexed(tableName) ? [] as { id: string; previous: any; next: any }[] : undefined;
+          const applied = pages.indexed(tableName) ? [] as { id: unknown; previous: any; next: any }[] : undefined;
           try {
             for (const [id, record] of table.entries()) {
               if (matchesWhere(record, params.where)) {

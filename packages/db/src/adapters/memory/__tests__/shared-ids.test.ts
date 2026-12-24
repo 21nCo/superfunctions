@@ -45,6 +45,31 @@ describe('memoryAdapter record ids', () => {
     await expect(create(db, 'Bob', 'user:bob')).resolves.toMatchObject({ title: 'Bob' });
   });
 
+  it.each([
+    ['a write around the wrapper', (db: Adapter) => db],
+    ['an optional namespace left out', (db: Adapter) => wrapWithRowLevelNamespace(db, { enabled: true, mandatory: false })],
+  ])('stay taken for %s while any namespace holds them', async (_name, wrap) => {
+    const db = wrapWithRowLevelNamespace(base, { enabled: true });
+    const unscoped = wrap(base);
+    const namespaces = ['user:alice', 'user:bob', 'user:carol'];
+    for (const namespace of namespaces) await create(db, namespace, namespace);
+    for (const namespace of namespaces) {
+      await expect(create(unscoped, 'unscoped')).rejects.toMatchObject(duplicate);
+      await db.delete({ model: 'task', where, namespace });
+    }
+    await expect(create(unscoped, 'unscoped')).resolves.toMatchObject({ title: 'unscoped' });
+  });
+
+  it('never collide with the key of a row that shares its id', async () => {
+    const db = wrapWithRowLevelNamespace(base, { enabled: true });
+    const lookalike = '\0"user:bob":string:shared';
+    await db.create({ model: 'task', data: { id: lookalike, title: 'lookalike' }, namespace: 'user:carol' });
+    await create(db, 'Alice', 'user:alice');
+    await expect(create(db, 'Bob', 'user:bob')).resolves.toMatchObject({ title: 'Bob' });
+    await expect(db.create({ model: 'task', data: { id: lookalike, title: 'Bob 2' }, namespace: 'user:bob' }))
+      .resolves.toMatchObject({ title: 'Bob 2' });
+  });
+
   it('are restored per namespace when a transaction rolls back', async () => {
     const db = wrapWithRowLevelNamespace(base, { enabled: true });
     await create(db, 'Alice', 'user:alice');
@@ -57,5 +82,13 @@ describe('memoryAdapter record ids', () => {
     expect(await db.findOne({ model: 'task', where, namespace: 'user:alice' })).toMatchObject({ title: 'Alice' });
     expect(await db.findOne({ model: 'task', where, namespace: 'user:bob' })).toBeNull();
     await expect(create(db, 'Bob', 'user:bob')).resolves.toMatchObject({ title: 'Bob' });
+
+    // The second row with the id is still known after its deletion is rolled back.
+    await expect(db.transaction(async (trx) => {
+      await trx.delete({ model: 'task', where, namespace: 'user:bob' });
+      throw new Error('rollback');
+    })).rejects.toThrow('rollback');
+    await db.delete({ model: 'task', where, namespace: 'user:alice' });
+    await expect(create(base, 'unscoped')).rejects.toMatchObject(duplicate);
   });
 });
