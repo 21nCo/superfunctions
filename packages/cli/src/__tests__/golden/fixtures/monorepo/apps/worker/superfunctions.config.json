@@ -1,0 +1,4 @@
+{
+  "adapter": { "type": "kysely", "kysely": { "dialect": "postgres" } },
+  "libraries": ["./server/profile.mjs"]
+}
