@@ -101,23 +101,20 @@ describe('scroll-area thumb travel', () => {
   it.each([
     { from: 'ltr', to: 'rtl' },
     { from: 'rtl', to: 'ltr' },
-    { from: undefined, to: 'rtl' },
-    { from: 'rtl', to: undefined },
   ] as const)('keeps the root, thumb, offsets and keys in one direction when dir changes from $from to $to and back', ({ from, to }) => {
     // Framework adapters pass live inputs and call update() after they change.
-    const inputs: { dir?: Dir } = { dir: from };
+    const inputs: { dir: Dir } = { dir: from };
     const controller = createScrollAreaController(inputs, { generateId: () => 'scroll-live-dir' });
     controller.actions.setViewportMetrics({ scrollWidth: 400, clientWidth: CLIENT });
     controller.actions.scrollTo({ left: 300 });
-    const expectDirection = (dir: Dir | undefined) => {
-      const resolved = dir ?? 'ltr';
-      const sign = resolved === 'rtl' ? -1 : 1;
+    const expectDirection = (dir: Dir) => {
+      const sign = dir === 'rtl' ? -1 : 1;
       expect(controller.parts.root.getProps().attributes?.dir).toBe(dir);
-      expect(controller.state.dir).toBe(resolved);
+      expect(controller.state.dir).toBe(dir);
       expect(controller.state.viewport.scrollLeft).toBe(300);
-      expect(thumbEdges(controller, 'horizontal', resolved).start).toBeCloseTo(resolved === 'rtl' ? 0 : 75);
+      expect(thumbEdges(controller, 'horizontal', dir).start).toBeCloseTo(dir === 'rtl' ? 0 : 75);
       controller.actions.onViewportScroll({ left: sign * 150 });
-      expect(thumbEdges(controller, 'horizontal', resolved).start).toBeCloseTo(37.5);
+      expect(thumbEdges(controller, 'horizontal', dir).start).toBeCloseTo(37.5);
       controller.actions.handleKeyDown('horizontal', 'ArrowRight');
       expect(controller.state.viewport.scrollLeft).toBe(150 + sign * 40);
       controller.actions.scrollTo({ left: sign * 300 });
@@ -126,15 +123,29 @@ describe('scroll-area thumb travel', () => {
     for (const next of [to, from]) {
       inputs.dir = next;
       // Until update() runs, the attribute stays with the direction the thumb still uses.
-      expect(controller.parts.root.getProps().attributes?.dir ?? 'ltr').toBe(controller.state.dir);
+      expect(controller.parts.root.getProps().attributes?.dir).toBe(controller.state.dir);
       controller.update({ dir: next });
       expectDirection(next);
     }
     controller.destroy();
   });
 
-  it('notifies subscribers when dir becomes explicit without changing the direction', () => {
+  it.each(['ltr', 'rtl'] as const)('stays in %s when dir is removed, as the browser may still lay it out that way', (dir) => {
+    const { controller, max } = createArea(dir, 25);
+    const sign = dir === 'rtl' ? -1 : 1;
+    controller.update({ dir: undefined });
+    expect(controller.state.dir).toBe(dir);
+    expect(controller.parts.root.getProps().attributes?.dir).toBe(dir);
+    controller.actions.onViewportScroll({ left: sign * max });
+    expect(controller.state.viewport.scrollLeft).toBe(max);
+    expect(thumbEdges(controller, 'horizontal', dir).start).toBeCloseTo(dir === 'rtl' ? 0 : 75);
+    controller.destroy();
+  });
+
+  it('notifies subscribers when a dir that was never set becomes ltr', () => {
     const controller = createScrollAreaController({}, { generateId: () => 'scroll-explicit-dir' });
+    // The Svelte bridge drops an input that equals the state, so an unset dir must not read as ltr.
+    expect('dir' in controller.state).toBe(false);
     const seen: unknown[] = [];
     controller.subscribe(() => seen.push(controller.parts.root.getProps().attributes?.dir), { emitInitial: false });
     controller.update({ dir: 'ltr' });

@@ -33,7 +33,8 @@ export interface ScrollAreaState {
   status: 'idle' | 'scrolling' | 'dragging';
   type: 'auto' | 'always' | 'scroll' | 'hover';
   orientation: 'vertical' | 'horizontal' | 'both';
-  dir: 'ltr' | 'rtl';
+  /** The last direction that was set. Absent until then, because the page decides; travel is then left to right. */
+  dir?: 'ltr' | 'rtl';
   scrollHideDelay: number;
   viewport: ScrollMetrics;
   vertical: ScrollAxisState;
@@ -148,7 +149,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
     status: 'idle',
     type: props.type ?? 'hover',
     orientation: props.orientation ?? 'both',
-    dir: props.dir ?? 'ltr',
+    ...(props.dir ? { dir: props.dir } : {}),
     scrollHideDelay: props.scrollHideDelay ?? 600,
     viewport,
     vertical: computed.vertical,
@@ -361,7 +362,8 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
     getState: store.getState,
     subscribe: store.subscribe,
     update(inputs) {
-      if ('dir' in inputs) store.patchState({ dir: inputs.dir ?? 'ltr' });
+      // A removed dir keeps the last direction: the page's own direction is not known here.
+      if (inputs.dir) store.patchState({ dir: inputs.dir });
     },
     destroy: store.destroy,
   };

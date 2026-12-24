@@ -403,7 +403,6 @@ export function createScrollAreaController(
   env: UIFnEnvironment = {}
 ): ScrollAreaController {
   const machine = createScrollAreaRuntime(props);
-  let hasExplicitDir = Boolean(props.dir);
   const { ids } = createControllerIds('ScrollArea', 'scroll-area', ['root', 'viewport', 'content', 'corner'] as const, env);
   const axisState = (axis: Axis) => (axis === 'vertical' ? machine.getState().vertical : machine.getState().horizontal);
   const parts: ScrollAreaControllerParts = {
@@ -413,9 +412,9 @@ export function createScrollAreaController(
       () => ({
         role: 'presentation',
         id: ids.root,
-        // An explicit direction reaches the DOM, so the browser anchors the thumb and signs scrollLeft to match.
+        // A direction that was set reaches the DOM, so the browser anchors the thumb and signs scrollLeft to match.
         // It comes from the state, not the live prop, so it never disagrees with the thumb travel.
-        attributes: hasExplicitDir ? { dir: machine.getState().dir } : {},
+        attributes: machine.getState().dir ? { dir: machine.getState().dir } : {},
         data: {
           type: machine.getState().type,
           corner: machine.getState().cornerVisible,
@@ -523,12 +522,7 @@ export function createScrollAreaController(
     ),
   };
 
-  // An unset dir and `ltr` share one state but render different attributes, so the part version tells them apart.
-  const model = { ...machine, getPartVersion: () => (hasExplicitDir ? 'explicit-dir' : 'inherited-dir') };
-  return createControllerFromRuntime(model, parts, (inputs) => {
-    if ('dir' in inputs) hasExplicitDir = Boolean(inputs.dir);
-    machine.update(inputs as Partial<ScrollAreaProps>);
-  });
+  return createControllerFromRuntime(machine, parts, (inputs) => machine.update(inputs as Partial<ScrollAreaProps>));
 }
 
 export interface SwitchControllerParts {
