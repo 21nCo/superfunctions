@@ -60,6 +60,7 @@ const STANDALONE_SCRIPTS = [
   "scripts/turbo-cache-merge.*",
   "scripts/workflow-pins.test.mjs",
   "scripts/agent-check-guards.test.mjs",
+  "scripts/build-outside-turbo.test.mjs",
   "scripts/architecture/*",
 ];
 
@@ -241,7 +242,9 @@ function resolveDiffBase(event) {
   }
 
   if (ensureRemoteBranch(defaultBranch)) {
-    return git(["merge-base", "HEAD", `refs/remotes/origin/${defaultBranch}`]);
+    const remoteRef = `refs/remotes/origin/${defaultBranch}`;
+    // CI's depth-1 fetch cuts the history HEAD shares with a default branch that has moved on since this run started.
+    return mergeBaseWith(remoteRef) || resolveLiveMergeBase(defaultBranch) || git(["merge-base", "HEAD", remoteRef]);
   }
 
   if (gitOk(["rev-parse", "--verify", "HEAD^"])) {

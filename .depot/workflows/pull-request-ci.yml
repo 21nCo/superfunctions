@@ -81,7 +81,7 @@ jobs:
         run: node --test scripts/ci-plan.test.mjs
 
       - name: Verify workflow action pins
-        run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs
+        run: node --test scripts/workflow-pins.test.mjs scripts/agent-check-guards.test.mjs scripts/build-outside-turbo.test.mjs
 
       # The Depot workflows are generated from this file: the required pull request checks, and the release CI (until
       # January 1, 2027).

@@ -338,17 +338,16 @@ function pullRequestFixture(prefix) {
   const oldBase = gitIn(origin, "rev-parse", "HEAD");
   gitIn(dir, "clone", "--quiet", origin, work);
   gitIn(work, "checkout", "--quiet", "-b", "feature");
-  const plan = (pullRequest) => planEvent("pull_request", { pull_request: pullRequest });
-  const planEvent = (eventName, event) => {
+  const plan = (pullRequest, { event = "pull_request", mode = "affected", payload = { pull_request: pullRequest } } = {}) => {
     const eventFile = path.join(dir, "event.json");
     const outputFile = path.join(dir, "outputs");
-    writeFileSync(eventFile, JSON.stringify({ ...event, repository: { default_branch: "dev" } }));
+    writeFileSync(eventFile, JSON.stringify({ ...payload, repository: { default_branch: "dev" } }));
     writeFileSync(outputFile, "");
-    execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: work, env: { ...env, GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile }, stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: work, env: { ...env, CI_PLAN_MODE: mode, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile }, stdio: ["ignore", "pipe", "pipe"] });
     const outputs = readFileSync(outputFile, "utf8");
     return Object.fromEntries([...outputs.matchAll(/^(\w+)<<__CI_EOF__\n([\s\S]*?)\n__CI_EOF__$/gm)].map(([, name, value]) => [name, value]));
   };
-  return { dir, origin, work, oldBase, gitIn, commitIn, plan, planEvent };
+  return { dir, origin, work, oldBase, gitIn, commitIn, plan };
 }
 
 for (const shallowRefresh of [false, true]) {
@@ -377,12 +376,12 @@ for (const shallowRefresh of [false, true]) {
 }
 
 test("a merge queue group plans exactly its own pull request, also when the event names no usable base", () => {
-  const { dir, work, oldBase, commitIn, planEvent } = pullRequestFixture("ci-plan-merge-group-");
+  const { dir, work, oldBase, commitIn, plan } = pullRequestFixture("ci-plan-merge-group-");
   try {
     // The queue puts one squash commit per pull request on top of dev; the last one is the group being tested.
     const ahead = commitIn(work, "example/python/pyproject.toml", "# the pull request ahead");
     const head = commitIn(work, "README.md", "# the queued pull request");
-    const group = (base_sha) => planEvent("merge_group", { merge_group: { head_sha: head, base_sha, base_ref: "refs/heads/dev" } });
+    const group = (base_sha) => plan(undefined, { event: "merge_group", payload: { merge_group: { head_sha: head, base_sha, base_ref: "refs/heads/dev" } } });
     for (const base of [ahead, undefined, "0".repeat(40), "1".repeat(40)]) {
       const own = group(base);
       assert.equal(own.base_ref, ahead, String(base));
@@ -393,6 +392,23 @@ test("a merge queue group plans exactly its own pull request, also when the even
     assert.equal(group(oldBase).base_ref, oldBase);
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 });
+
+for (const event of ["schedule", "workflow_dispatch"]) {
+  test(`a ${event} run of dev plans after dev moved on and a shallow refresh cut its history`, () => {
+    const { dir, origin, work, oldBase, gitIn, commitIn, plan } = pullRequestFixture("ci-plan-moved-dev-");
+    try {
+      // CI checks out the commit the run started on, then "Refresh common target branches" fetches a newer dev.
+      commitIn(origin, "README.md", "# later change");
+      commitIn(origin, "README.md", "# still later change");
+      gitIn(work, "fetch", "--quiet", "--no-tags", "--depth=1", "origin", "dev");
+      assert.throws(() => gitIn(work, "merge-base", "HEAD", "refs/remotes/origin/dev"));
+      const outputs = plan(undefined, { event, mode: "full" });
+      assert.equal(outputs.base_ref, oldBase);
+      assert.equal(outputs.plan_mode, "full");
+      assert.equal(outputs.full_python, "true");
+    } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+  });
+}
 
 test("a pull request that changes a full-Python trigger still selects the full Python matrix", () => {
   const { dir, origin, work, oldBase, gitIn, commitIn, plan } = pullRequestFixture("ci-plan-merge-base-own-");
