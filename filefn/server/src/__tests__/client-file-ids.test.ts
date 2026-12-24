@@ -4436,7 +4436,7 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
   const OLD_KEY = 'legacy/ver_test0001_test01-note.txt';
 
   /** Gives a session the key of one from before server 0.4.1: without a version ID, so a host can import it. */
-  async function useOldKey(database: Adapter, objects: Map<string, Buffer>, uploadSessionId: string, data: Record<string, unknown>) {
+  async function useOldKey(database: Adapter, objects: Map<string, Uint8Array>, uploadSessionId: string, data: Record<string, unknown>) {
     const { storageKey: current } = (await rawSession(database, uploadSessionId))!;
     await database.update({
       model: 'uploadSessions',
@@ -4478,6 +4478,12 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     const importKey = importBeforeDelete(app, key);
 
     expect((await staged.complete()).status).toBe(200);
+    const versions = await database.findMany({
+      model: 'fileVersions',
+      where: [{ field: 'storageKey', operator: 'eq', value: key }],
+      namespace: 'filefn',
+    });
+    expect(versions, 'the completion published the stored duplicate, not this object').toEqual([]);
     expect(objects.has(key)).toBe(true);
     await expect(importKey()).resolves.toMatchObject({ created: true });
   });

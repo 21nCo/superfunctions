@@ -41,10 +41,12 @@ export function isStitchKey(key: string): boolean {
 }
 
 /**
- * Whether `importObject` refuses every new import of this key. Upload cleanup
- * deletes only such keys: an import of any other key could start between its
- * reference lookup and the delete. The key of a session from before server
- * 0.4.1 may have no such version ID, and its unused objects then stay in storage.
+ * Whether this key has the shape of an upload's own key, which `importObject`
+ * refuses to import anew. Upload cleanup deletes only such keys: an import of
+ * another key could start between its reference lookup and the delete, so all
+ * others are kept, even one `importObject` refuses for another reason. The key
+ * of a session from before server 0.4.1 may have no such version ID, and its
+ * unused objects then stay in storage.
  */
 export function isUploadKey(key: string): boolean {
   return containsFileFnVersionId(key) || isStitchKey(key);
