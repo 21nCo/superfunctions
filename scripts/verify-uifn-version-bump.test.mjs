@@ -1623,6 +1623,7 @@ test("compareSemver follows prerelease precedence", () => {
 test("--affected finds every file the check reads and nothing else, against the base itself", (t) => {
   const repo = fixtureRepo(t);
   repo.write("scripts/build-react.mjs", "export {};\n");
+  repo.write("scripts/other.mjs", "export {};\n");
   repo.edit("uifn/version-bump-inputs.json", (text) => text.replace('"@uifn/react":{"inputs":{', '"@uifn/react":{"inputs":{"scripts/build-react.mjs":"builds it",'));
   repo.commit("declare a build script outside uifn");
   const base = repo.git("rev-parse", "HEAD");
@@ -1638,11 +1639,23 @@ test("--affected finds every file the check reads and nothing else, against the 
     return affected(base);
   };
   for (const file of ["datafn/core/src/index.ts", "scripts/other.mjs", "docs/package.json", "README.md", ".github/workflows/codeql.yml"]) assert.equal(change(file), "affected=false\n", file);
-  for (const file of ["uifn/core/src/index.ts", "uifn/notes.md", "scripts/build-react.mjs", "package.json", "package-lock.json", "release-packages.json", "scripts/verify-uifn-version-bump.mjs", "scripts/verify-uifn-version-bump.test.mjs", "scripts/verify-package-lockfiles.mjs", ".github/workflows/ci.yml", ".github/workflows/uifn-version-bump-retarget.yml"]) assert.equal(change(file), "affected=true\n", file);
+  // A new file beside a declared path can change what a reference resolves to.
+  for (const file of ["uifn/core/src/index.ts", "uifn/notes.md", "scripts/build-react.mjs", "scripts/build-react.ts", "package.json", "package-lock.json", "release-packages.json", "scripts/verify-uifn-version-bump.mjs", "scripts/verify-uifn-version-bump.test.mjs", "scripts/verify-package-lockfiles.mjs", ".github/workflows/ci.yml", ".github/workflows/uifn-version-bump-retarget.yml"]) assert.equal(change(file), "affected=true\n", file);
   // An input whose declaration the head drops still counts: the base declares it.
   repo.git("checkout", "--quiet", "--detach", base);
   repo.git("rm", "--quiet", "scripts/build-react.mjs");
   repo.commit("remove the declared input");
   assert.equal(affected(base), "affected=true\n");
-  assert.notEqual(spawnSync(process.execPath, [script, "--affected", "--base", "no-such-ref"], { cwd: repo.root }).status, 0);
+  // What it cannot judge fails, which makes CI run the check: an unknown base, and metadata the base already broke.
+  const fails = (from) => assert.notEqual(spawnSync(process.execPath, [script, "--affected", "--base", from], { cwd: repo.root }).status, 0, from);
+  fails("no-such-ref");
+  for (const [file, content] of [["uifn/package-graph.json", "{"], ["uifn/version-bump-inputs.json", "{"], ["uifn/version-bump-inputs.json", '{ "packages": { "@uifn/unknown": {} } }']]) {
+    repo.git("checkout", "--quiet", "--detach", base);
+    repo.write(file, content);
+    repo.commit("broken metadata");
+    const broken = repo.git("rev-parse", "HEAD");
+    repo.write("README.md", "changed\n");
+    repo.commit("unrelated");
+    fails(broken);
+  }
 });

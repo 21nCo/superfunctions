@@ -808,8 +808,8 @@ function guardReferences(cwd, commit, packages, stateAt) {
   return errors;
 }
 
-function changedFiles(cwd, from, to, pathspecs) {
-  return git(cwd, ["diff", "--name-only", "-z", "--no-renames", from, to, "--", ...pathspecs]).split("\0").filter(Boolean);
+function changedFiles(cwd, from, to, pathspecs, options = []) {
+  return git(cwd, ["diff", "--name-only", "-z", "--no-renames", ...options, from, to, "--", ...pathspecs]).split("\0").filter(Boolean);
 }
 
 /**
@@ -868,12 +868,19 @@ export function verifyVersionBumps({ cwd = process.cwd(), base, head = "HEAD" })
 
 /**
  * The files that differ between `base` and `head` and that this check reads. None means the check has the same result
- * at both commits. Needs no installed packages, so CI asks this before it installs any.
+ * at both commits. A file added or removed next to a declared path outside uifn/ counts too, because a reference can
+ * then resolve to another file. Throws when the head's graph or declarations are not valid, so that the check runs and
+ * reports it. Needs no installed packages, so CI asks this before it installs any.
  */
 export function changedCheckInputs({ cwd = process.cwd(), base, head = "HEAD" }) {
   const [from, to] = [resolveCommit(cwd, base), resolveCommit(cwd, head)];
-  const declared = [from, to].flatMap((commit) => [...loadPackages(cwd, commit, { required: false }).packages.values()].flatMap(({ packagePath, inputs, references }) => [packagePath, ...inputs, ...references]));
-  return changedFiles(cwd, from, to, [...new Set([...CHECK_INPUTS, ...declared])]);
+  const atHead = loadPackages(cwd, to);
+  if (atHead.errors.length > 0) throw new Error(atHead.errors.join("\n"));
+  const declared = [loadPackages(cwd, from, { required: false }), atHead].flatMap(({ packages }) => [...packages.values()].flatMap(({ packagePath, inputs, references }) => [packagePath, ...inputs, ...references]));
+  // The top-level directory of each declared path, or the whole tree for a file in the root.
+  const nearby = declared.filter((file) => !isWithin(file, "uifn")).map((file) => (file.includes("/") ? file.split("/")[0] : "."));
+  const moved = nearby.length > 0 ? changedFiles(cwd, from, to, [...new Set(nearby)], ["--diff-filter=AD"]) : [];
+  return [...new Set([...changedFiles(cwd, from, to, [...new Set([...CHECK_INPUTS, ...declared])]), ...moved])];
 }
 
 /** Informational: shipped changes on `head` since each stable package's highest published tag. */
