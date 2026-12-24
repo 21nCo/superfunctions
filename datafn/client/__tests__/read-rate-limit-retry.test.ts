@@ -398,8 +398,10 @@ describe("rate-limited reads", () => {
     const signal = client.table("notes").signal({});
     watch(signal);
     await advance(0);
-    signal.refresh();
-    await advance(500);
+    await client.mutate({
+      resource: "notes", version: 1, operation: "insert", id: "n2", record: { title: "new" },
+    });
+    await advance(REFRESH_WINDOW_MS);
     // Like a UI store that attaches during the wait.
     const seen: unknown[] = [];
     signal.subscribe((value) =>
