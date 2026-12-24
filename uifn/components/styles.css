@@ -2906,7 +2906,8 @@
   /*
    * Table: the root scrolls (cap it with --uifn-table-max-block-size) under a sticky column header. The header
    * row's height, plus room for a focus ring, is the root's scroll padding, so focus moving backward never stops
-   * under the header; set --uifn-table-header-block-size on the root when the header is taller than a row. Body rows
+   * under the header. The adapters publish the rendered height as --uifn-table-header-rendered-size; plain markup
+   * whose header is taller than a row sets --uifn-table-header-block-size on the root. Body rows
    * highlight on hover and take the selected fill with an inline-start marker when selected (aria-selected,
    * data-selected or data-state="selected"). A sortable header (aria-sort) draws its direction; numeric
    * columns (data-numeric or data-align="end") align to the end with tabular figures. An empty or failed
@@ -2916,7 +2917,7 @@
     inline-size: 100%;
     max-block-size: var(--uifn-table-max-block-size, none);
     overflow: auto;
-    scroll-padding-block-start: calc(var(--uifn-table-header-block-size, var(--uifn-data-row-size)) + var(--uifn-space-1, .25rem));
+    scroll-padding-block-start: calc(var(--uifn-table-header-rendered-size, var(--uifn-table-header-block-size, var(--uifn-data-row-size))) + var(--uifn-space-1, .25rem));
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
     border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
     background: var(--uifn-component-bg);

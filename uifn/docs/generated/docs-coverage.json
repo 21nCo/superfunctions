@@ -52111,8 +52111,8 @@
         "table-solid-package",
         "table-solid-source"
       ],
-      "markdownSha256": "dbf1a7fa7d1bebd2232c80ce480a4b4934972b50fa0bd97f92783df792cbb6f1",
-      "htmlSha256": "1ea10e0ecec65c2d1f1ff2ef36845e3bf204b2aee139b71e6027424152245486"
+      "markdownSha256": "1d011e385cdfca02593802989e15e7c1829d3ca46719f8ac579e39a68088de35",
+      "htmlSha256": "6234328147262174ca0543f7ceef53a7dc35b80b7d09b2f0ac4deb8cd9686331"
     },
     {
       "primitive": "textarea",

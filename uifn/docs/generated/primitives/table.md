@@ -155,6 +155,7 @@ CSS variables:
 - `--uifn-styled-controls-padding-inline` (shared)
 - `--uifn-styled-controls-size` (shared)
 - `--uifn-table-header-block-size` (component)
+- `--uifn-table-header-rendered-size` (component)
 - `--uifn-table-max-block-size` (component)
 - `--uifn-typography-family-mono` (shared)
 - `--uifn-typography-size-sm` (shared)

@@ -2,6 +2,7 @@
 
 ## 0.0.35
 
+- Add `createUIFnStickyHeaderAdapterBinding`, which publishes a sticky header row's rendered height on the scrolling root.
 - Update exact UIfn pins for the styled table accessibility fixes.
 
 ## 0.0.34

@@ -1432,8 +1432,28 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     requireBaseline: true,
   });
   // Runs after the capture, because it caps and scrolls the table.
-  const headerFocus = route.slug === "table" && captureSelector ? await assertFocusClearsTableHeader(page) : undefined;
+  const headerFocus = route.slug === "table" && captureSelector ? await assertTableHeaderFocus(page) : undefined;
   return { geometry, a11y, surfaceA11y, visual, headerFocus };
+}
+
+/** The example's own header first, then one that a regular button makes taller than a row. */
+async function assertTableHeaderFocus(page) {
+  const nominal = await assertFocusClearsTableHeader(page);
+  const growth = await page.locator('[data-uifn-component="table"][data-uifn-part="root"]').first().evaluate(async (node) => {
+    const head = node.querySelector("thead th:last-child");
+    const before = head.offsetHeight;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Sort";
+    button.dataset.uifnComponent = "button";
+    button.dataset.uifnPart = "root";
+    head.append(button);
+    // The rendered height is published by a resize observer, which runs before the next frame ends.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return head.offsetHeight - before;
+  });
+  const tall = { growth, ...await assertFocusClearsTableHeader(page) };
+  return { ok: nominal.ok && growth > 0 && tall.ok, nominal, tall };
 }
 
 /** Caps the table's height, then tabs backward from its last body control: each focused control must stop clear of the sticky header. */

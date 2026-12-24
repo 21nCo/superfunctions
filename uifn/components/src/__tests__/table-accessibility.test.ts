@@ -31,7 +31,7 @@ function accentTokens(theme: string): Record<string, string> {
 describe('styled table accessibility', () => {
   it('pads scrolling by the same height the sticky header takes', () => {
     const height = 'var(--uifn-table-header-block-size, var(--uifn-data-row-size))';
-    expect(root).toContain(`scroll-padding-block-start: calc(${height} + var(--uifn-space-1, .25rem));`);
+    expect(root).toContain(`scroll-padding-block-start: calc(var(--uifn-table-header-rendered-size, ${height}) + var(--uifn-space-1, .25rem));`);
     expect(stickyHead).toContain(`block-size: ${height};`);
   });
 

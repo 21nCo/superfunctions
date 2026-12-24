@@ -271,3 +271,41 @@ export function createUIFnRangeGestureAdapterBinding(
     }
   };
 }
+
+export interface UIFnAdapterStickyHeaderParts {
+  /** The part whose first row sticks to the top of the scrolling root. */
+  readonly header: string;
+  /** The custom property on the root that carries the first header row's rendered height. */
+  readonly property: string;
+}
+
+/**
+ * Publishes the rendered height of a sticky header row on the root, so its scroll padding clears a header that
+ * outgrew its nominal size. Without layout (server rendering, a hidden root) the property is absent.
+ */
+export function createUIFnStickyHeaderAdapterBinding(parts: UIFnAdapterStickyHeaderParts): UIFnAdapterDomBinding {
+  return ({ bridge, platform, root, add }) => {
+    const header = bridge.getElement(parts.header);
+    if (!header) return;
+    const sync = (): void => {
+      const cells = header.querySelector('tr')?.children ?? [];
+      const height = Math.max(0, ...Array.from(cells, (cell) => (cell as HTMLElement).offsetHeight || 0));
+      const next = height > 0 ? `${height}px` : '';
+      if (root.style.getPropertyValue(parts.property) === next) return;
+      if (next) root.style.setProperty(parts.property, next);
+      else root.style.removeProperty(parts.property);
+    };
+    sync();
+    const releases = [
+      platform.scope.observeResize(header, sync, true),
+      // An adapter that rewrites the root's style attribute drops the property.
+      platform.scope.observeMutation(root, sync, { attributes: true, attributeFilter: ['style'] }, true),
+    ];
+    add({
+      destroy() {
+        releases.forEach((release) => release());
+        root.style.removeProperty(parts.property);
+      },
+    });
+  };
+}

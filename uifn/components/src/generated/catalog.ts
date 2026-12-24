@@ -19357,6 +19357,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "component"
       },
       {
+        "name": "--uifn-table-header-rendered-size",
+        "scope": "component"
+      },
+      {
         "name": "--uifn-table-max-block-size",
         "scope": "component"
       },
