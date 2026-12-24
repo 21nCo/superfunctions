@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.15
+
+- Reject theme token names, token values and scope selectors that could add declarations or rules to the generated stylesheet. `themeToCSS` and `mountTheme` throw `UIFnThemeError` with `UIFN_THEME_VAR_NAME_INVALID`, `UIFN_THEME_VAR_VALUE_INVALID` or `UIFN_THEME_SCOPE_INVALID` before anything is mounted.
+
 ## 0.0.14
 
 - Supply decorative tone steps and body-copy-safe subtle text in first-party and brand themes.

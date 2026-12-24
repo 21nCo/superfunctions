@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.39
+
+- Update generated stories for the refreshed registry catalog.
+
 ## 0.0.38
 
 - Use the registry catalog for Toolbar keyboard navigation and for Select and Listbox typeahead.

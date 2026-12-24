@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.36
 
 - Portals accept a default container for the whole environment through the `portalContainer` capability (`UIFN_PORTAL_CONTAINER_CAPABILITY`). A part's own container still comes first. A container selector that matches nothing now falls back to the default, then to the document body, with one development warning instead of an error. A container function is no longer called while the portal is disabled.
