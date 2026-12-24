@@ -1,4 +1,4 @@
-import { Dialog, Menu, Popover, Select, Tooltip } from '@uifn/solid';
+import { Combobox, Dialog, Menu, Popover, Select, Tooltip } from '@uifn/solid';
 import { PORTAL_ITEMS, type PortalScenarioOptions } from '../portal-containers';
 
 const style = { color: 'var(--app-accent)' };
@@ -24,6 +24,13 @@ export function PortalContainersScenario(props: PortalScenarioOptions) {
           <Select.Item value="alpha">Alpha</Select.Item>
         </Select.Content>
       </Select.Root>
+      <Combobox.Root items={PORTAL_ITEMS} environment={props.environment}>
+        <Combobox.Input aria-label="Combobox" />
+        <Combobox.Trigger>Open combobox</Combobox.Trigger>
+        <Combobox.Content container={props.container} data-portaled="combobox" aria-label="Combobox options" style={style}>
+          <Combobox.Item value="alpha">Alpha</Combobox.Item>
+        </Combobox.Content>
+      </Combobox.Root>
       <Dialog.Root environment={props.environment}>
         <Dialog.Trigger>Open dialog</Dialog.Trigger>
         <Dialog.Portal container={props.container} data-portaled="dialog">

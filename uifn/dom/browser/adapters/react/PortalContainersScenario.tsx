@@ -1,5 +1,5 @@
 import React from 'react';
-import { Dialog, Menu, Popover, Select, Tooltip } from '@uifn/react';
+import { Combobox, Dialog, Menu, Popover, Select, Tooltip } from '@uifn/react';
 import { PORTAL_ITEMS, type PortalScenarioOptions } from '../portal-containers';
 
 const style = { color: 'var(--app-accent)' };
@@ -25,6 +25,13 @@ export function PortalContainersScenario({ container, environment }: PortalScena
           <Select.Item value="alpha">Alpha</Select.Item>
         </Select.Content>
       </Select>
+      <Combobox items={PORTAL_ITEMS} environment={environment}>
+        <Combobox.Input aria-label="Combobox" />
+        <Combobox.Trigger>Open combobox</Combobox.Trigger>
+        <Combobox.Content container={container} data-portaled="combobox" aria-label="Combobox options" style={style}>
+          <Combobox.Item value="alpha">Alpha</Combobox.Item>
+        </Combobox.Content>
+      </Combobox>
       <Dialog environment={environment}>
         <Dialog.Trigger>Open dialog</Dialog.Trigger>
         <Dialog.Portal container={container} data-portaled="dialog">

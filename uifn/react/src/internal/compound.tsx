@@ -14,6 +14,7 @@ import {
   acquireUIFnDomPlatform,
   createUIFnNativeFormResetBinding,
   observeUIFnPortalContext,
+  UIFN_PORTAL_CONTAINER_CAPABILITY,
   type UIFnAdapterDomBinding,
   type UIFnAdapterDomBindingHandle,
   type UIFnDomResourceSnapshot,
@@ -24,7 +25,8 @@ import { Portal } from '../portal';
 import { Slot, composeReactRefs } from '../utils/slot';
 
 export const AUTOMATIC_PORTAL_PRIMITIVES: ReadonlySet<string> = new Set(['Select', 'Menu', 'ContextMenu']);
-const PositionerOwner = React.createContext<ReactPrimitiveBridge<any> | null>(null);
+/** The enclosing part of the same compound that decides where the popup mounts. */
+const PortalOwner = React.createContext<{ readonly bridge: ReactPrimitiveBridge<any>; readonly part: string } | null>(null);
 
 type AnyRecord = Record<string, unknown>;
 type AnyController = UIFnController<AnyRecord, AnyRecord, AnyRecord, AnyRecord>;
@@ -194,7 +196,8 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
   private readonly listeners = new Set<() => void>();
   private readonly elementListeners = new Set<() => void>();
   private readonly elements = new Map<string, HTMLElement>();
-  private readonly portalTargets = new Map<string, UIFnPortalTarget>();
+  private readonly claimedPortals = new Set<string>();
+  private releaseDomBindings: (() => void) | null = null;
   private readonly latestInputs: { current: TInputs };
   private readonly proxiedInputs: TInputs;
   private current: AnyController | null = null;
@@ -391,21 +394,29 @@ export class ReactPrimitiveBridge<TInputs extends object = AnyRecord> {
     this.elementListeners.forEach((listener) => listener());
   }
 
-  /** Records the `container` of a part whose portal @uifn/dom owns; a changed one mounts the popup again. */
-  setPortalTarget(part: string, target: UIFnPortalTarget | null | undefined): void {
-    const previous = this.portalTargets.get(part) ?? undefined;
-    const next = target ?? undefined;
-    if (previous === next) return;
-    if (next === undefined) this.portalTargets.delete(part);
-    else this.portalTargets.set(part, next);
-    // An inline function is new on every render. The latest one is used the next time the popup mounts.
-    if (typeof previous === 'function' && typeof next === 'function') return;
-    this.elementVersion += 1;
-    this.elementListeners.forEach((listener) => listener());
+  /**
+   * Makes React the owner of a part's portal. Bindings that already moved the part put it back first, because React
+   * can only remove a node from where it rendered it.
+   */
+  claimPortal(part: string): () => void {
+    this.claimedPortals.add(part);
+    this.releaseDomBindings?.();
+    return () => { this.claimedPortals.delete(part); };
   }
 
-  getPortalTarget(part: string): UIFnPortalTarget | undefined {
-    return this.portalTargets.get(part);
+  get portalClaimed(): boolean {
+    return this.claimedPortals.size > 0;
+  }
+
+  /** Keeps the release of the current DOM bindings, which runs once: on cleanup, or earlier for a claimed portal. */
+  ownDomBindings(release: () => void): () => void {
+    const releaseOnce = () => {
+      if (this.releaseDomBindings !== releaseOnce) return;
+      this.releaseDomBindings = null;
+      release();
+    };
+    this.releaseDomBindings = releaseOnce;
+    return releaseOnce;
   }
 
   getElement(part: string, value?: unknown): HTMLElement | null {
@@ -475,16 +486,16 @@ function useDomOwnership<TInputs extends object>(bridge: ReactPrimitiveBridge<TI
     if (typeof reset === 'function') {
       bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, root, () => reset()));
     }
-    const portalManagedExternally = bridge.getElement('portal') !== null || AUTOMATIC_PORTAL_PRIMITIVES.has(bridge.definition.name);
+    const portalManagedExternally = bridge.getElement('portal') !== null || bridge.portalClaimed;
     for (const install of bridge.definition.domBindings ?? []) {
       install({ bridge, controller, platform: lease.platform, root, portalManagedExternally, portalEnvironment: bridge.environment, add: (binding) => bindings.push(binding) });
     }
     bridge.recordDomBindingAcquire();
-    return () => {
+    return bridge.ownDomBindings(() => {
       bindings.reverse().forEach((binding) => binding.destroy());
       lease.release();
       bridge.recordDomBindingRelease(lease.platform.scope.resources());
-    };
+    });
   }, [bridge, elementVersion, generation]);
 }
 
@@ -608,7 +619,7 @@ export function ReactPrimitivePart({
   behavior,
 }: ReactPrimitivePartRuntimeProps): React.ReactElement | null {
   const bridge = React.useContext(definition.context);
-  const positionerOwner = React.useContext(PositionerOwner);
+  const portalOwner = React.useContext(PortalOwner);
   if (!bridge) throw new TypeError(`${definition.name}.${part} MUST be rendered inside ${definition.name}.Root.`);
   const elementVersion = React.useSyncExternalStore(bridge.subscribeElements, bridge.getElementVersion, () => 0);
   React.useSyncExternalStore(bridge.subscribe, bridge.getSnapshot, bridge.getServerSnapshot);
@@ -630,13 +641,21 @@ export function ReactPrimitivePart({
   }, [bridge, many, part, value]);
   const reactProps = toReactPartProps(coreProps, { ...userProps, ref }) as AnyRecord;
   if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
-  const automaticPortal = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) &&
-    (part === 'positioner' || (part === 'content' && positionerOwner !== bridge));
-  const domPortalTarget = part === 'portal' || automaticPortal ? undefined : container;
-  React.useEffect(() => () => bridge.setPortalTarget(part, undefined), [bridge, part]);
+  // The outermost floating part is the popup's portal. React has to own that portal for its delegated events to reach
+  // the popup in a container outside the React root, so it does whenever the app chose the container.
+  const automatic = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name);
+  const popup = definition.domBindings?.find((binding) => binding.popup)?.popup;
+  const outermost = (part === 'positioner' || part === 'content') && portalOwner?.bridge !== bridge
+    && (automatic || popup !== undefined);
+  const defaultApplies = bridge.environment.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] != null
+    && (popup?.trigger === undefined || bridge.getElement(popup.trigger) !== null);
+  const wantsPortal = outermost && (automatic || container != null || defaultApplies);
+  const [portalClaimed, setPortalClaimed] = React.useState(wantsPortal);
   React.useEffect(() => {
-    if (!many) bridge.setPortalTarget(part, domPortalTarget);
-  }, [bridge, many, part, domPortalTarget]);
+    setPortalClaimed(wantsPortal);
+    return wantsPortal ? bridge.claimPortal(part) : undefined;
+  }, [bridge, part, wantsPortal]);
+  const automaticPortal = wantsPortal && portalClaimed;
   const defaultContent = children == null
     ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
     : undefined;
@@ -649,12 +668,12 @@ export function ReactPrimitivePart({
     counters: bridge.getLifecycleCounters(),
     bridge,
   });
-  // These compounds have no Portal part. React must own their popup portal so
-  // delegated events continue to reach the root after the popup opens.
-  if (AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name) && part === 'content' && positionerOwner === bridge && container != null) {
+  if (part === 'content' && portalOwner?.bridge === bridge && portalOwner.part === 'positioner' && container != null) {
     throw new Error('Pass container to Positioner when Content is nested inside Positioner.');
   }
-  const subtree = part === 'positioner' ? <PositionerOwner.Provider value={bridge}>{rendered}</PositionerOwner.Provider> : rendered;
+  const ownsPortal = part === 'portal' || (part === 'positioner' && outermost);
+  const ownership = React.useMemo(() => ({ bridge, part }), [bridge, part]);
+  const subtree = ownsPortal ? <PortalOwner.Provider value={ownership}>{rendered}</PortalOwner.Provider> : rendered;
   if (part === 'portal' || automaticPortal) {
     const ownerDocument = bridge.getElement(definition.rootPart)?.ownerDocument;
     // Only an element says which document it belongs to; anything else waits for the root.

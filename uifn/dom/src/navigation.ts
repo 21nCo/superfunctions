@@ -31,7 +31,7 @@ export interface UIFnMenuDomBindingOptions {
   readonly positioner?: ResolveElement;
   readonly portalNode?: Node | null;
   readonly portalTarget?: UIFnPortalTarget;
-  /** The environment whose default container applies; the platform scope's when absent. */
+  /** The environment whose default container applies; the platform scope's when it sets none. */
   readonly portalEnvironment?: UIFnPortalEnvironment;
   readonly portalDisabled?: boolean;
   readonly portalManagedExternally?: boolean;

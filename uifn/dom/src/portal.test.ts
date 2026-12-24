@@ -186,6 +186,12 @@ describe('portal container that is not found', () => {
       expect(node.parentElement).toBe(defaultContainer);
     });
 
+    it('uses the scope default when it sets none of its own', () => {
+      const scopeDefault = appendElement('scope-default');
+      mount(scopeWith(scopeDefault), { environment: {} });
+      expect(node.parentElement).toBe(scopeDefault);
+    });
+
     it('reports an unmatched selector to it once, and only outside production', () => {
       const scope = scopeWith(undefined, { mode: 'production' });
       const environment = own(defaultContainer, 'development');

@@ -23,7 +23,7 @@ npm --workspace @uifn/examples run dev:react
 npm run verify:uifn-browser -- --framework react
 ```
 
-For Select, Menu, and ContextMenu popups, pass a custom `container` to `Positioner` when nesting `Content` inside it. Positioner and Content share that portal; a nested Content container throws a descriptive error. A standalone Content can receive its own container.
+For popups without a Portal part, such as Select, Menu, Popover and Combobox, pass a custom `container` to `Positioner` when nesting `Content` inside it. Positioner and Content share that portal; a nested Content container throws a descriptive error. A standalone Content can receive its own container.
 
 A `container` is an element or shadow root, a selector, or a function called when the popup mounts, such as `() => ref.current`. A Root's `environment` sets the default for its portaled parts through the `portalContainer` capability:
 

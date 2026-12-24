@@ -47,7 +47,14 @@ export interface UIFnAdapterDomBindingContext<TBridge extends UIFnAdapterDomBrid
 }
 
 /** Wires one kind of @uifn/dom behavior for a mounted primitive. */
-export type UIFnAdapterDomBinding = (context: UIFnAdapterDomBindingContext) => void;
+export interface UIFnAdapterDomBinding {
+  (context: UIFnAdapterDomBindingContext): void;
+  /** Set by a binding that portals its popup, for an adapter whose framework has to own that portal. */
+  readonly popup?: {
+    /** The part without which the popup stays in place, unless the app gave a container. */
+    readonly trigger?: string;
+  };
+}
 
 function firstElement(bridge: UIFnAdapterDomBridge, parts: readonly string[]): HTMLElement | null {
   for (const part of parts) {
@@ -69,7 +76,7 @@ function portalPlacement({ bridge, portalEnvironment, portalManagedExternally }:
 type OverlayTrigger = (context: UIFnAdapterDomBindingContext, content: HTMLElement) => HTMLElement | null;
 
 function overlayBinding(trigger: OverlayTrigger): UIFnAdapterDomBinding {
-  return (context) => {
+  return Object.assign((context: UIFnAdapterDomBindingContext) => {
     const { bridge, controller, platform, add } = context;
     const content = bridge.getElement('content');
     if (!content || !controller) return;
@@ -84,7 +91,7 @@ function overlayBinding(trigger: OverlayTrigger): UIFnAdapterDomBinding {
       ...portalPlacement(context),
       validateAccessibleName: true,
     }));
-  };
+  }, { popup: {} });
 }
 
 /** Modal and non-modal overlays whose focus returns to the `trigger` part. */
@@ -145,7 +152,7 @@ export interface UIFnAdapterPopupParts {
 }
 
 export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIFnAdapterDomBinding {
-  return (context) => {
+  return Object.assign((context: UIFnAdapterDomBindingContext) => {
     const { bridge, controller, platform, root, add } = context;
     if (!controller) return;
     const setOpen = controller.actions.setOpen;
@@ -179,7 +186,7 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
       getOpen: (state: AnyRecord) => state.open === true,
       setOpen: (next: boolean) => (setOpen as (value: boolean) => void)(next),
     }));
-  };
+  }, { popup: { trigger: parts.trigger } });
 }
 
 /** A roving-focus target whose active key is one state field and whose elements are value-scoped parts. */

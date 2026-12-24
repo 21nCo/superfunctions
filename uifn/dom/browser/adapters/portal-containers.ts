@@ -8,17 +8,15 @@ export interface PortalScenarioOptions {
 
 export const PORTAL_CONTAINER_ID = 'app-portal-root';
 export const PORTAL_ITEMS = [{ value: 'alpha', label: 'Alpha' }];
-/** Reads a variable that only the themed root around the container defines. */
+/** Reads a variable that only the container defines. */
 export const PORTAL_CONTENT_CSS = 'color: var(--app-accent)';
 
-/** The app's own overlay root, inside a themed root next to the scenario. */
+/** The app's own themed overlay root, next to the scenario. */
 function appPortalRoot(): HTMLElement {
-  const themed = document.createElement('div');
-  themed.style.setProperty('--app-accent', 'rgb(12, 34, 56)');
   const container = document.createElement('div');
   container.id = PORTAL_CONTAINER_ID;
-  themed.append(container);
-  document.body.append(themed);
+  container.style.setProperty('--app-accent', 'rgb(12, 34, 56)');
+  document.body.append(container);
   return container;
 }
 

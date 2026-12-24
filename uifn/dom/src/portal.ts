@@ -22,8 +22,8 @@ export interface UIFnPortalOptions {
   readonly node: Node;
   readonly target?: UIFnPortalTarget;
   /**
-   * Used instead of the scope's environment. Adapters share one scope per document, so each primitive passes the
-   * environment its own root was given.
+   * Read before the scope's environment, whose default container applies when this one sets none. Adapters share one
+   * scope per document, so each primitive passes the environment its own root was given.
    */
   readonly environment?: UIFnPortalEnvironment;
   readonly disabled?: boolean;
@@ -148,16 +148,17 @@ interface PortalDefaults {
 }
 
 function portalDefaults(scope: UIFnDomScope | null, environment?: UIFnPortalEnvironment): PortalDefaults | null {
+  const scopeTarget = scope?.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
   if (environment) {
     return {
       source: environment,
-      target: environment.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as PortalDefaults['target'],
+      target: (environment.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as PortalDefaults['target']) ?? scopeTarget,
       warn: (environment.mode ?? 'production') === 'production' ? undefined : (warning) => environment.warn?.(warning),
     };
   }
   return scope && {
     source: scope,
-    target: scope.environment.getCapability(UIFN_PORTAL_CONTAINER_CAPABILITY),
+    target: scopeTarget,
     warn: scope.environment.mode === 'production' ? undefined : (warning) => scope.environment.warn(warning),
   };
 }
@@ -191,7 +192,7 @@ function resolveDefaultPortalTarget(root: UIFnDomRoot, defaults: PortalDefaults)
  * Resolve where a portal mounts: its own `target`, then the environment's default container (see
  * `UIFN_PORTAL_CONTAINER_CAPABILITY`), then the shadow root or the document's body. A selector that matches
  * nothing falls through to the next step with a development warning. A `target` function that returns null
- * resolves to null. The environment is the given one, else the scope's. A bare root has none of its own, so
+ * resolves to null. The given environment comes before the scope's. A bare root has none of its own, so
  * without a given environment neither the default container nor the warning applies.
  */
 export function resolveUIFnPortalTarget(

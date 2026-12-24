@@ -7,6 +7,7 @@ const POPUPS = [
   { name: 'popover', role: 'dialog' },
   { name: 'tooltip', role: 'tooltip' },
   { name: 'select', role: 'listbox' },
+  { name: 'combobox', role: 'listbox' },
   { name: 'dialog', role: 'dialog' },
 ] as const;
 
@@ -28,7 +29,10 @@ for (const framework of ADAPTER_FRAMEWORKS) {
 
           // The modal dialog isolates the rest of the page, so its own content must stay usable.
           if (name === 'dialog') await page.getByRole('button', { name: 'Close dialog' }).click();
-          else await page.keyboard.press('Escape');
+          else if (name === 'combobox') {
+            await content.getByRole('option', { name: 'Alpha' }).click();
+            await expect(page.getByRole('combobox', { name: 'Combobox', exact: true })).toHaveValue('Alpha');
+          } else await page.keyboard.press('Escape');
           await expect(content).toBeHidden();
           if (name === 'tooltip') await page.mouse.move(0, 0);
         });

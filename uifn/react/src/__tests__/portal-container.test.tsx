@@ -160,6 +160,108 @@ describe('React portal containers', () => {
     expect(content()?.parentElement).toBe(given);
   });
 
+  describe.each([['only an Input', false], ['a Trigger', true]])('Combobox with %s', (_composition, withTrigger) => {
+    const tree = ({ container, environment }: TreeOptions, showContent = true) => (
+      <Combobox defaultOpen items={items} environment={environment}>
+        <Combobox.Input />
+        {withTrigger && <Combobox.Trigger>Open</Combobox.Trigger>}
+        {showContent && <Combobox.Content container={container} data-testid="content"><Combobox.Item value="alpha">Alpha</Combobox.Item></Combobox.Content>}
+      </Combobox>
+    );
+    const pickOption = async () => {
+      await act(async () => content()!.querySelector<HTMLElement>('[role="option"]')!.click());
+      expect(host.querySelector('input')!.value).toBe('Alpha');
+    };
+
+    it.each(containerForms)('selects a clicked option in a container outside the React root given as %s', async (_form, toTarget) => {
+      await render(tree({ container: toTarget(given) }));
+      expect(content()?.parentElement).toBe(given);
+      await pickOption();
+    });
+
+    it('selects a clicked option after its container changes', async () => {
+      await render(tree({}));
+      await render(tree({ container: given }));
+      expect(content()?.parentElement).toBe(given);
+      await render(tree({ container: fallback }));
+      expect(content()?.parentElement).toBe(fallback);
+      await pickOption();
+      await render(tree({}));
+      expect(document.querySelectorAll('[data-testid="content"]')).toHaveLength(1);
+      expect(fallback.childElementCount).toBe(0);
+    });
+
+    it('unmounts only its content cleanly', async () => {
+      await render(<React.StrictMode>{tree({ container: given })}</React.StrictMode>);
+      await render(<React.StrictMode>{tree({ container: given }, false)}</React.StrictMode>);
+      expect(content()).toBeNull();
+      expect(given.childElementCount).toBe(0);
+    });
+
+    if (withTrigger) {
+      it('selects a clicked option in the environment default', async () => {
+        await render(<React.StrictMode>{tree({ environment: environmentWith(fallback) })}</React.StrictMode>);
+        expect(content()?.parentElement).toBe(fallback);
+        await pickOption();
+      });
+    }
+  });
+
+  it('delivers React events from a Popover in a container outside the React root', async () => {
+    const onClick = vi.fn();
+    await render(
+      <Popover defaultOpen>
+        <Popover.Trigger>Open</Popover.Trigger>
+        <Popover.Positioner container={given} data-testid="content">
+          <Popover.Content aria-label="Popover"><button onClick={onClick}>Act</button></Popover.Content>
+        </Popover.Positioner>
+      </Popover>,
+    );
+    expect(content()?.parentElement).toBe(given);
+    await act(async () => content()!.querySelector('button')!.click());
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a container on Content nested in a Positioner', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(render(
+      <Popover defaultOpen>
+        <Popover.Trigger>Open</Popover.Trigger>
+        <Popover.Positioner><Popover.Content container={given} aria-label="Popover">Text</Popover.Content></Popover.Positioner>
+      </Popover>,
+    )).rejects.toThrow('Pass container to Positioner');
+    error.mockRestore();
+  });
+
+  it('follows an environment default that arrives or changes after the Portal mounts', async () => {
+    const tree = (environment?: UIFnEnvironment) => <Portal environment={environment}><p data-testid="content">Text</p></Portal>;
+    await render(tree());
+    expect(content()?.parentElement).toBe(document.body);
+    await render(tree(environmentWith(fallback)));
+    expect(content()?.parentElement).toBe(fallback);
+    await render(tree(environmentWith('#given-container')));
+    expect(content()?.parentElement).toBe(given);
+    await render(tree());
+    expect(content()?.parentElement).toBe(document.body);
+  });
+
+  it('calls a function that returns a detached container once, and keeps that container when the app attaches it', async () => {
+    const create = vi.fn(() => document.createElement('div'));
+    const tree = () => <React.StrictMode><Portal container={() => create()}><p data-testid="content">Text</p></Portal></React.StrictMode>;
+    await render(tree());
+    await render(tree());
+    expect(create).toHaveBeenCalledTimes(1);
+    const created = create.mock.results[0]!.value as HTMLElement;
+    document.body.append(created);
+    await render(tree());
+    expect(content()?.parentElement).toBe(created);
+    expect(create).toHaveBeenCalledTimes(1);
+
+    created.remove();
+    await render(tree());
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it('calls a container function once per mount, and follows a container that is replaced', async () => {
     const create = vi.fn(() => appendElement('created-container'));
     await render(<Portal container={create}><p data-testid="content">Text</p></Portal>);

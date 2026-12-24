@@ -1,4 +1,9 @@
-import { resolveUIFnPortalTarget, type UIFnPortalEnvironment, type UIFnPortalTarget } from '@uifn/dom';
+import {
+  resolveUIFnPortalTarget,
+  UIFN_PORTAL_CONTAINER_CAPABILITY,
+  type UIFnPortalEnvironment,
+  type UIFnPortalTarget,
+} from '@uifn/dom';
 import React from 'react';
 import ReactDOM from 'react-dom';
 
@@ -15,24 +20,49 @@ export interface PortalProps {
   ownerDocument?: Document | null;
 }
 
+type MountNode = Element | ShadowRoot | null;
+type RequestedTarget = UIFnPortalTarget | null | undefined;
+
+interface ResolvedTarget {
+  readonly container: RequestedTarget;
+  readonly fallback: RequestedTarget;
+  readonly ownerDocument: Document | null;
+  readonly node: MountNode;
+  /** Whether the node was ever in the document. One that never was may still be attached by the app. */
+  connected: boolean;
+}
+
+/** An inline function is new on every render, so two functions count as the same request. */
+function sameTarget(left: RequestedTarget, right: RequestedTarget): boolean {
+  return left === right || (typeof left === 'function' && typeof right === 'function');
+}
+
 export const Portal: React.FC<PortalProps> = ({ children, container, environment, ownerDocument: givenDocument }) => {
   const [portalReady, setPortalReady] = React.useState(false);
   const containerNode = container && typeof container === 'object' ? container : null;
   const ownerDocument = containerNode?.ownerDocument
     ?? givenDocument
     ?? (typeof document === 'undefined' ? null : document);
-  const [resolvedNode, setResolvedNode] = React.useState<Element | ShadowRoot | null>(null);
-  const resolvedFrom = React.useRef<{ container?: UIFnPortalTarget | null; ownerDocument: Document | null } | null>(null);
+  const [resolvedNode, setResolvedNode] = React.useState<MountNode>(null);
+  const resolved = React.useRef<ResolvedTarget | null>(null);
   // Resolved after the commit, so selectors and refs reach elements that the same render created.
   React.useEffect(() => {
     if (containerNode) return;
-    const previous = resolvedFrom.current;
-    // An inline function is new on every render, so only a mount or a lost container calls it again.
-    const sameContainer = previous?.container === container
-      || (typeof previous?.container === 'function' && typeof container === 'function');
-    if (resolvedNode?.isConnected && sameContainer && previous?.ownerDocument === ownerDocument) return;
-    resolvedFrom.current = { container, ownerDocument };
-    setResolvedNode(ownerDocument ? resolveUIFnPortalTarget(ownerDocument, container, environment) : null);
+    // A container function never falls back to the environment's default.
+    const fallback = typeof container === 'function'
+      ? undefined
+      : environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as RequestedTarget;
+    const previous = resolved.current;
+    if (previous?.node && previous.ownerDocument === ownerDocument
+      && sameTarget(previous.container, container) && sameTarget(previous.fallback, fallback)) {
+      const { isConnected } = previous.node;
+      previous.connected ||= isConnected;
+      // Only a container that left the document is looked up again.
+      if (isConnected || !previous.connected) return;
+    }
+    const node = ownerDocument ? resolveUIFnPortalTarget(ownerDocument, container, environment) : null;
+    resolved.current = { container, fallback, ownerDocument, node, connected: node?.isConnected ?? false };
+    setResolvedNode(node);
   });
   const mountNode = containerNode ?? resolvedNode;
 

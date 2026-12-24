@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Dialog, Menu, Popover, Select, Tooltip } from '@uifn/svelte';
+  import { Combobox, Dialog, Menu, Popover, Select, Tooltip } from '@uifn/svelte';
   import { PORTAL_CONTENT_CSS, PORTAL_ITEMS, type PortalScenarioOptions } from '../portal-containers';
 
   let { container, environment }: PortalScenarioOptions = $props();
@@ -23,6 +23,13 @@
     <Select.Item value="alpha">Alpha</Select.Item>
   </Select.Content>
 </Select.Root>
+<Combobox.Root items={PORTAL_ITEMS} {environment}>
+  <Combobox.Input aria-label="Combobox" />
+  <Combobox.Trigger>Open combobox</Combobox.Trigger>
+  <Combobox.Content {container} data-portaled="combobox" aria-label="Combobox options" style={PORTAL_CONTENT_CSS}>
+    <Combobox.Item value="alpha">Alpha</Combobox.Item>
+  </Combobox.Content>
+</Combobox.Root>
 <Dialog.Root {environment}>
   <Dialog.Trigger>Open dialog</Dialog.Trigger>
   <Dialog.Portal {container} data-portaled="dialog">

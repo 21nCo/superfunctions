@@ -3,7 +3,7 @@
 ## 0.0.40
 
 - `container` accepts a selector, a shadow root or a function as well as an element, on portaled parts and on `Portal`.
-- Popover, Tooltip, Combobox and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it.
+- Popover, Tooltip, Combobox and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it. React owns that portal, so clicks and other React events work in a container outside the React root. As with Select and Menu, such a popup is not in the server's HTML, and a `container` on a Content nested in a Positioner throws.
 - A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
 
 ## 0.0.39

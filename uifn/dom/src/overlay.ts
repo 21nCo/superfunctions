@@ -28,7 +28,7 @@ export interface UIFnOverlayDomBindingOptions<TState extends UIFnOverlayBaseStat
   readonly arrow?: HTMLElement | (() => HTMLElement | null) | null;
   readonly portalNode?: Node | null;
   readonly portalTarget?: UIFnPortalTarget;
-  /** The environment whose default container applies; the platform scope's when absent. */
+  /** The environment whose default container applies; the platform scope's when it sets none. */
   readonly portalEnvironment?: UIFnPortalEnvironment;
   readonly portalDisabled?: boolean;
   /** The framework renderer owns DOM placement; DOM services still own layers, focus, presence, and positioning. */
