@@ -213,7 +213,7 @@ describe('styled presentation contract', () => {
   });
 
   it('keeps data display state visible in forced colors', () => {
-    const forced = sourceStyles.slice(sourceStyles.indexOf('Data display state drawn with a fill'));
+    const forced = sourceStyles.slice(sourceStyles.indexOf('Data display state drawn with a fill')).split('\n  }\n')[0];
     expect(forced).toContain('[data-uifn-component="progress"][data-uifn-part="range"]');
     expect(forced).toContain('background: CanvasText;');
     expect(forced).toContain('[data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"]');
@@ -224,7 +224,7 @@ describe('styled presentation contract', () => {
     // The current page's ring sits outside its fill, on Canvas, so it keeps Highlight.
     expect(focus?.[1]).not.toContain('pagination');
     expect(focus?.[1]).toContain(':not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):focus-visible');
-    const stillForced = sourceStyles.slice(sourceStyles.indexOf('@media (forced-colors: active) and (prefers-reduced-motion: reduce)'));
+    const stillForced = sourceStyles.slice(sourceStyles.indexOf('@media (forced-colors: active) and (prefers-reduced-motion: reduce)')).split('\n  }\n')[0];
     expect(stillForced).toMatch(/\[data-state="indeterminate"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*forced-color-adjust: none;\n\s*background: repeating-linear-gradient\(-45deg, CanvasText/);
     expect(forced).toMatch(/\[data-disabled="false"\]\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) > [^{]*\{\n\s*color: GrayText;/);
     expect(forced).toMatch(/\[data-uifn-component="card"\]\[data-uifn-part="root"\]:is\([^{]*\{\n\s*border-color: Highlight;/);
