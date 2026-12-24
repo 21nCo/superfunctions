@@ -351,6 +351,42 @@ describe("assertion frames", () => {
     expect([counts.get(large), counts.get(unsupported)]).toEqual([1, 1]);
   });
 
+  it("limits the work for values that are not reported, over all results together", () => {
+    const rows = Array.from({ length: 20_000 }, (_, id) => ({ id }));
+    const results = Array.from({ length: 60 }, (_, index) => ({ name: `sample ${index}`, passed: false, actual: { rows } as unknown }));
+    results.splice(20, 0, { name: "small", passed: false, actual: { id: 1 } });
+    let received: AssertionResult[] = [];
+    const { counts } = countEnumerations(() => {
+      received = [...assertionFrames(results)].flatMap(decodeAssertionFrame);
+    });
+
+    expect(received).toEqual(results.map((result) => (result.name === "small" ? result : { ...result, actual: "[value too large to report]" })));
+    // One measurement lists about 7,000 of these objects.
+    expect([...counts.values()].reduce((sum, count) => sum + count, 0)).toBeLessThan(150_000);
+  });
+
+  it("limits the work for values that are dropped to keep a long name", () => {
+    const rows = Array.from({ length: 5_000 }, (_, id) => ({ id }));
+    const results = Array.from({ length: 60 }, () => ({ name: "n".repeat(300 * KIB), passed: false, actual: { rows } }));
+    const { counts } = countEnumerations(() => {
+      for (const frame of assertionFrames(results)) expect(decodeAssertionFrame(frame)[0].passed).toBe(false);
+    });
+
+    expect([...counts.values()].reduce((sum, count) => sum + count, 0)).toBeLessThan(150_000);
+  });
+
+  it("lists an object with too many properties once, however many values contain it", () => {
+    const table = Object.fromEntries(Array.from({ length: 100_000 }, (_, id) => [`key ${id}`, id]));
+    const results = Array.from({ length: 20 }, () => ({ name: "sample", passed: false, actual: { table } }));
+    let received: AssertionResult[] = [];
+    const { counts } = countEnumerations(() => {
+      received = [...assertionFrames(results)].flatMap(decodeAssertionFrame);
+    });
+
+    expect(received).toEqual(results.map((result) => ({ ...result, actual: "[value too large to report]" })));
+    expect(counts.get(table)).toBe(1);
+  });
+
   it("refuses an unsupported object everywhere it appears in a result", () => {
     const shared = Object.assign(new WeakMap(), { a: 1 });
     const { received } = transmit([{ name: "sample", passed: false, expected: shared, actual: { shared } }]);

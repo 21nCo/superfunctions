@@ -8,6 +8,8 @@ const MAX_TEXT_CHARS = 16 * 1024;
 const BRIEF_TEXT_CHARS = 2_000;
 const MINIMAL_TEXT_CHARS = 100;
 const BRIEF_BUDGET_BYTES = 1024 * 1024;
+/** Most bytes of values that are measured for one list of results and then not sent. */
+const UNSENT_BUDGET_BYTES = 1024 * 1024;
 const MAX_DEPTH = 128;
 /** Structured-clone framing around one byte array inside a message. */
 const ASSERTION_OVERHEAD_BYTES = 16;
@@ -44,6 +46,10 @@ export function boundedDiagnostic(text: string, limit = MAX_TEXT_CHARS): string 
 
 class FrameTooLargeError extends RangeError {}
 
+function tooLarge(): FrameTooLargeError {
+  return new FrameTooLargeError("Value exceeds the script transport chunk limit");
+}
+
 const enum Tag {
   Undefined, Null, True, False, Integer, Double, Latin1, Utf16, BigInt, NegativeBigInt,
   Reference, Date, Buffer, View, Map, Set, Array, KeyedArray, Object,
@@ -70,9 +76,32 @@ class Entries {
   }
 }
 
+/**
+ * What the results of one list share about values that are measured and then not sent. Such values
+ * use up none of the budget for sent bytes, so this limits the work they can cause together.
+ */
+class Unsent {
+  /** Why an object cannot be sent. Whatever contains it cannot be sent either. */
+  readonly reasons = new Map<object, string>();
+  private left = UNSENT_BUDGET_BYTES;
+
+  /** Most bytes the next object may take. It shrinks as work is wasted, so small objects are still reported for long. */
+  get limit(): number {
+    return Math.min(MAX_DIAGNOSTIC_BYTES, Math.floor(this.left / 16));
+  }
+
+  waste(bytes: number): void {
+    this.left = Math.max(0, this.left - bytes);
+  }
+}
+
 /** What is already known about the objects of one frame or result, so that no pass enumerates them again. */
 class Capture {
   private readonly entries = new Map<object, Entries>();
+  /** Bytes of the objects that were measured and can be sent. */
+  measured = 0;
+
+  constructor(readonly unsent = new Unsent()) {}
 
   has(object: object): boolean {
     return this.entries.has(object);
@@ -107,7 +136,7 @@ class FrameWriter {
   private take(bytes: number): number {
     const start = this.size;
     this.size += bytes;
-    if (this.size > this.limit) throw new FrameTooLargeError("Value exceeds the script transport chunk limit");
+    if (this.size > this.limit) throw tooLarge();
     return start;
   }
 
@@ -186,12 +215,20 @@ class FrameWriter {
     }
     const entries = this.capture.of(array);
     const { keys } = entries;
+    this.refuseLongList(array, keys);
     // Index keys come first, so this holds only for an array with every item and nothing else.
     const dense = keys.length === length && (length === 0 || keys[length - 1] === String(length - 1));
     this.byte(dense ? Tag.Array : Tag.KeyedArray);
     this.count(length);
     if (dense) for (let index = 0; index < length; index++) this.write(entries.value(index), depth + 1);
     else this.properties(entries, depth);
+  }
+
+  /** Remembers an object that has too many properties for any frame, because listing them again could take long. */
+  private refuseLongList(object: object, keys: string[]): void {
+    if (keys.length <= this.limit) return;
+    this.capture.unsent.reasons.set(object, TOO_LARGE);
+    throw tooLarge();
   }
 
   private properties(entries: Entries, depth: number): void {
@@ -224,6 +261,8 @@ class FrameWriter {
       return this.count(id);
     }
     if (depth > MAX_DEPTH || types.isProxy(value)) throw unsupported();
+    const reason = this.capture.unsent.reasons.get(value);
+    if (reason !== undefined) throw reason === TOO_LARGE ? tooLarge() : unsupported();
     this.ids.set(value, this.nextId++);
 
     if (types.isArrayBufferView(value)) return this.view(value, depth);
@@ -255,8 +294,10 @@ class FrameWriter {
     if (Array.isArray(value)) return this.array(value, depth);
     // An object that was captured earlier has already passed this check.
     if (!this.capture.has(value) && (inheritsUnsupported(value) || hasUnsupportedType(value))) throw unsupported();
+    const entries = this.capture.of(value);
+    this.refuseLongList(value, entries.keys);
     this.byte(Tag.Object);
-    this.properties(this.capture.of(value), depth);
+    this.properties(entries, depth);
   }
 }
 
@@ -570,22 +611,24 @@ export function decodeCookieFrame<T>(bytes: Uint8Array): T {
   return decode(bytes) as T;
 }
 
-/**
- * Returns the value when it can be reported in full, and a short description otherwise. `refused`
- * keeps the descriptions, because many results can share one large value and nothing else limits
- * how often it would be measured: a value that is not sent uses up no budget.
- */
-function reportable(value: unknown, capture: Capture, refused: Map<unknown, string>): unknown {
-  const known = refused.get(value);
-  if (known !== undefined) return known;
+/** Returns the value when it can be reported in full, and a short description otherwise. */
+function reportable(value: unknown, capture: Capture): unknown {
+  // Measuring a value that is not an object takes no time worth limiting.
+  const object = typeof value === "object" && value !== null ? value : undefined;
+  const writer = new FrameWriter(object ? capture.unsent.limit : MAX_DIAGNOSTIC_BYTES, true, capture);
   try {
-    measure(value, MAX_DIAGNOSTIC_BYTES, true, capture);
+    writer.write(value);
     checkRealTypes(value);
+    if (object) capture.measured += writer.size;
     return value;
   } catch (error) {
-    const description = error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;
-    if (typeof value === "object") refused.set(value, description);
-    return description;
+    const reason = error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;
+    if (object) {
+      capture.unsent.reasons.set(object, reason);
+      // The part that did not fit may be far larger than the work of finding that out.
+      capture.unsent.waste(Math.min(writer.size, MAX_DIAGNOSTIC_BYTES));
+    }
+    return reason;
   }
 }
 
@@ -614,12 +657,12 @@ function asText(value: unknown): string {
  * then both, then the end of the name. A value that fails to encode is given up the same
  * way, so that one result never costs the others.
  */
-function encodeAssertion(result: AssertionResult, brief: boolean, refused = new Map<unknown, string>()): Uint8Array {
+function encodeAssertion(result: AssertionResult, brief: boolean, unsent?: Unsent): Uint8Array {
   const { passed, expected, actual } = result;
   const name = asText(result.name);
   const error = result.error === undefined ? undefined : asText(result.error);
   let omitted = TOO_LARGE;
-  const capture = new Capture();
+  const capture = new Capture(unsent);
 
   const outcome = (label: string): AssertionResult => ({ name: label, passed });
   const withError = (assertion: AssertionResult, limit: number): AssertionResult =>
@@ -635,7 +678,7 @@ function encodeAssertion(result: AssertionResult, brief: boolean, refused = new 
   const attempts = brief
     ? [() => withError(outcome(boundedDiagnostic(name, BRIEF_TEXT_CHARS)), BRIEF_TEXT_CHARS)]
     : [
-        () => withError(withValues(name, (value) => reportable(value, capture, refused)), MAX_TEXT_CHARS),
+        () => withError(withValues(name, (value) => reportable(value, capture)), MAX_TEXT_CHARS),
         ...[MAX_TEXT_CHARS, BRIEF_TEXT_CHARS, MINIMAL_TEXT_CHARS, 1].map((limit) => () => withError(withValues(name, omit), limit)),
         () => outcome(name),
         () => withError(withValues(boundedDiagnostic(name), omit), BRIEF_TEXT_CHARS),
@@ -648,6 +691,9 @@ function encodeAssertion(result: AssertionResult, brief: boolean, refused = new 
       return attempt(create);
     } catch (failure) {
       if (!(failure instanceof FrameTooLargeError)) omitted = NOT_REPORTABLE;
+      // The values were measured for the first attempt only, and are not sent after it.
+      capture.unsent.waste(capture.measured);
+      capture.measured = 0;
     }
   }
   return attempt(last);
@@ -669,11 +715,11 @@ function* encodeAssertions(results: AssertionResult[]): Generator<Uint8Array> {
       return false;
     }
   };
-  const refused = new Map<unknown, string>();
+  const unsent = new Unsent();
   let shortened = false;
   for (const result of results) {
     if (!shortened) {
-      const bytes = encodeAssertion(result, false, refused);
+      const bytes = encodeAssertion(result, false, unsent);
       if (fits(detailed, bytes)) {
         yield bytes;
         continue;
