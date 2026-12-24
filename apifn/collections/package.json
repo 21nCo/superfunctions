@@ -1,6 +1,6 @@
 {
   "name": "@apifn/collections",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "OpenCollection YAML read/write/run for ApiFn",
   "type": "module",
   "main": "dist/index.cjs",
