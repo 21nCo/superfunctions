@@ -6,7 +6,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { existingProductIds, jsonArray } from "./config.mjs";
+import { docsProducts, existingProductIds, jsonArray } from "./config.mjs";
+import { sitePackages } from "./site-packages.mjs";
 
 const script = path.join(import.meta.dirname, "select-products.mjs");
 
@@ -90,4 +91,96 @@ test("only a dev push's first attempt shares the waiting place, and dev pushes d
   assert.equal(checkouts.length, 2);
   for (const checkout of checkouts) assert.ok(checkout.includes(`\n          ref: \${{ ${devPush} && 'refs/heads/dev' || '' }}`), checkout);
   assert.match(checkouts[0], /^ {10}fetch-depth: 0$/m);
+});
+
+test("the nightly run deploys every dev site at the tip of dev", async (t) => {
+  const { requests, select } = await fixture(t);
+  assert.deepEqual(await select(502, { EVENT_NAME: "schedule" }), { environment: "dev", products: jsonArray(existingProductIds("dev")) });
+  assert.equal(requests.length, 0);
+  const workflow = readFileSync(path.join(import.meta.dirname, "../../.github/workflows/superfunctions-docs-cloudflare-deploy.yml"), "utf8");
+  assert.match(workflow, /^ {2}schedule:\n {4}- cron: "\d+ \d+ \* \* \*"$/m);
+  assert.match(workflow.split(/^ {2}deploy:$/m)[1], /- uses: actions\/checkout@.*\n(?:.*\n){4}(?: +#.*\n)?.*\n {8}if: github\.event_name == 'schedule'\n {8}run: git fetch --depth=1 origin refs\/heads\/dev && git checkout --detach FETCH_HEAD\n/);
+});
+
+/** A root with every docs site; authfn's also uses the workspace package authfn/core, which is built with tsup. */
+function rootFiles() {
+  const packages = {
+    "": { devDependencies: { turbo: "^2.0.0" }, workspaces: ["*/docs", "*/core"] },
+    "node_modules/turbo": { version: "2.0.0" },
+    "node_modules/wrangler": { version: "4.0.0", dependencies: { workerd: "1.0.0" } },
+    "node_modules/workerd": { version: "1.0.0" },
+    "node_modules/vite": { version: "7.0.0", optionalDependencies: { "vite-native": "1.0.0" } },
+    "node_modules/next": { version: "15.0.0", dependencies: { postcss: "8.0.0" } },
+    "node_modules/postcss": { version: "9.0.0" },
+    "node_modules/next/node_modules/postcss": { version: "8.0.0" },
+    "node_modules/tsup": { version: "8.0.0" },
+    "node_modules/unused": { version: "1.0.0" },
+    "node_modules/@authfn/core": { resolved: "authfn/core", link: true },
+    "authfn/core": { name: "@authfn/core", version: "1.0.0", devDependencies: { tsup: "^8.0.0" } },
+    "node_modules/@devfn/core": { resolved: "devfn/core", link: true },
+    "devfn/core": { name: "@devfn/core", version: "1.0.0" },
+  };
+  for (const product of existingProductIds()) {
+    const { docsDir, kind, packageName } = docsProducts[product];
+    packages[docsDir] = { name: packageName, dependencies: { ...(kind === "next-static" ? { next: "^15.0.0" } : { vite: "^7.0.0" }), ...(product === "authfn" ? { "@authfn/core": "1.0.0" } : {}) } };
+  }
+  return {
+    "package-lock.json": { lockfileVersion: 3, packages },
+    "package.json": { name: "root", scripts: { test: "turbo run test" }, devDependencies: { turbo: "^2.0.0" } },
+    "turbo.json": { globalDependencies: ["scripts/**"], tasks: { build: { dependsOn: ["^build"] }, "@authfn/core#build": { inputs: ["src/**"] }, "@devfn/core#build": { cache: false } } },
+  };
+}
+
+test("a change of the root files deploys only the sites that use what changed", async (t) => {
+  const { git, push, select } = await fixture(t);
+  const all = [...existingProductIds("dev")].sort();
+  const nextSites = all.filter((product) => docsProducts[product].kind === "next-static");
+  const pushRoot = (files) => { for (const [file, value] of Object.entries(files)) push(file, typeof value === "string" ? value : `${JSON.stringify(value, null, 1)}\n`); };
+  pushRoot(rootFiles());
+  const start = git("rev-parse", "HEAD");
+  const affected = async (file, edit) => {
+    git("checkout", "--quiet", "--detach", start);
+    const value = rootFiles()[file];
+    push(file, `${JSON.stringify(edit(value) ?? value, null, 1)}\n`);
+    return JSON.parse((await select([start])).products).sort();
+  };
+  const lock = (edit) => affected("package-lock.json", ({ packages, ...rest }) => { edit(packages); return { ...rest, packages }; });
+  const change = (at) => lock((packages) => { packages[at].version += "-changed"; });
+
+  assert.deepEqual(await change("node_modules/unused"), [], "no site uses it");
+  assert.deepEqual(await change("devfn/core"), [], "a workspace package no site uses");
+  assert.deepEqual(await change("authfn/core"), ["authfn"], "a workspace package");
+  assert.deepEqual(await change("node_modules/tsup"), ["authfn"], "what builds a workspace package");
+  assert.deepEqual(await change("node_modules/next/node_modules/postcss"), nextSites, "a nested package");
+  assert.deepEqual(await change("node_modules/postcss"), [], "a copy that no site resolves to");
+  assert.deepEqual(await change("node_modules/workerd"), all, "the upload tool");
+  assert.deepEqual(await change("node_modules/turbo"), all, "a package of the root");
+  assert.deepEqual(await lock((packages) => { delete packages["node_modules/next/node_modules/postcss"]; }), nextSites, "a package now resolved elsewhere");
+  assert.deepEqual(await lock((packages) => { packages["node_modules/vite-native"] = { version: "1.0.0" }; }), all.filter((product) => !nextSites.includes(product)), "an optional package that appears");
+  assert.deepEqual(await lock((packages) => { delete packages["node_modules/@authfn/core"]; }), ["authfn"], "a package that cannot be found");
+  assert.deepEqual(await affected("package-lock.json", () => ({ lockfileVersion: 3 })), all, "a lockfile that cannot be read");
+
+  assert.deepEqual(await affected("package.json", (manifest) => { manifest.scripts.test = "changed"; }), []);
+  assert.deepEqual(await affected("package.json", (manifest) => { manifest.scripts.postinstall = "changed"; }), all);
+  assert.deepEqual(await affected("package.json", (manifest) => { manifest.type = "module"; }), all);
+  assert.deepEqual(await affected("turbo.json", (turbo) => { turbo.globalDependencies.push("!scripts/x"); }), []);
+  assert.deepEqual(await affected("turbo.json", (turbo) => { turbo.tasks["@devfn/core#build"].cache = true; }), []);
+  assert.deepEqual(await affected("turbo.json", (turbo) => { turbo.tasks["@authfn/core#build"].inputs = []; }), ["authfn"]);
+  assert.deepEqual(await affected("turbo.json", (turbo) => { turbo.tasks.build.cache = false; }), all);
+
+  // Changed and changed back: a failed run can have deployed the change in between.
+  git("checkout", "--quiet", "--detach", start);
+  const changed = rootFiles()["package-lock.json"];
+  changed.packages["authfn/core"].version = "2.0.0";
+  pushRoot({ "package-lock.json": changed });
+  pushRoot({ "package-lock.json": rootFiles()["package-lock.json"] });
+  assert.equal((await select([start])).products, '["authfn"]');
+});
+
+test("every docs site's packages can be worked out from the lockfile", () => {
+  const lockfile = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../package-lock.json"), "utf8"));
+  for (const product of existingProductIds()) {
+    const used = sitePackages(lockfile, docsProducts[product].docsDir);
+    for (const at of [docsProducts[product].docsDir, "node_modules/turbo", "node_modules/wrangler"]) assert.ok(used.has(at), `${product}: ${at}`);
+  }
 });
