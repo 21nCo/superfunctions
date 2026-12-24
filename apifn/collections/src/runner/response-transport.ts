@@ -1,3 +1,5 @@
+import { types } from "node:util";
+
 /** Most bytes one kind of script traffic may carry in total. */
 export const MAX_TRANSPORT_BYTES = 10 * 1024 * 1024;
 /** Most bytes one message between the runner and a script worker may carry. */
@@ -27,4 +29,177 @@ export function createMeter(what: string, limit = MAX_TRANSPORT_BYTES): Meter {
       if (used + bytes > limit) refuse();
     },
   };
+}
+
+/** Room in one message for the envelope around its operations. */
+const MESSAGE_OVERHEAD_BYTES = 64;
+
+type NodeKind = "object" | "bare" | "array" | "map" | "set" | "date" | "url";
+/** A primitive, a reference to the object numbered `r`, or one to the long text numbered `s`. */
+export type TransportValue = string | number | boolean | bigint | null | undefined | { r: number } | { s: number };
+type PropKey = string | number;
+
+/** One step that builds or changes the object numbered by its second item, or the text for `t`. */
+export type TransportOp =
+  /** Creates an empty object. */
+  | ["n", number, NodeKind]
+  /** Adds the next piece of a long text. */
+  | ["t", number, string]
+  /** Sets or deletes a property or array item. */
+  | ["p", number, PropKey, TransportValue]
+  | ["x", number, PropKey]
+  /** Sets an array's length, or only grows it to at least that length. */
+  | ["l" | "g", number, number]
+  /** Sets a URL's address or a date's time. */
+  | ["u", number, TransportValue]
+  | ["d", number, number]
+  /** Sets a Map entry in place, or at the end. */
+  | ["M" | "J", number, TransportValue, TransportValue]
+  /** Adds a Set member in place, or at the end. */
+  | ["a" | "A", number, TransportValue]
+  /** Deletes a Map entry or a Set member. */
+  | ["X" | "r", number, TransportValue]
+  /** Moves a Map entry or Set member to the end, unless it is gone. */
+  | ["K", number, TransportValue];
+
+/** The most bytes an operation can take once posted, whichever way the engine stores its parts. */
+function opBytes(op: TransportOp): number {
+  let bytes = 16;
+  for (const part of op) {
+    if (typeof part === "string") bytes += 8 + part.length * 2;
+    else if (typeof part === "bigint") bytes += 16 + Math.ceil(part.toString(16).length / 2);
+    else bytes += part !== null && typeof part === "object" ? 16 : 9;
+  }
+  return bytes;
+}
+
+/**
+ * Splits operations, in order, into messages that stay within the chunk limit. Throws on reaching an
+ * operation that is too large by itself, which may be after earlier messages were handed out.
+ */
+export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> {
+  let chunk: TransportOp[] = [];
+  let bytes = MESSAGE_OVERHEAD_BYTES;
+  for (const op of ops) {
+    const size = opBytes(op);
+    if (MESSAGE_OVERHEAD_BYTES + size > TRANSPORT_CHUNK_BYTES) {
+      throw new RangeError("An operation exceeds the script transport chunk limit");
+    }
+    if (bytes + size > TRANSPORT_CHUNK_BYTES) {
+      yield chunk;
+      chunk = [];
+      bytes = MESSAGE_OVERHEAD_BYTES;
+    }
+    chunk.push(op);
+    bytes += size;
+  }
+  if (chunk.length) yield chunk;
+}
+
+function createNode(kind: NodeKind): object {
+  switch (kind) {
+    case "array": return [];
+    case "map": return new Map();
+    case "set": return new Set();
+    case "date": return new Date(Number.NaN);
+    case "url": return new URL("about:blank");
+    case "bare": return Object.create(null);
+    case "object": return {};
+    default: throw notValid();
+  }
+}
+
+const notValid = () => new TypeError("Script transport operation is not valid");
+
+/** The value an operation refers to. Throws when its object or text never arrived. */
+export function resolveTransportValue(objects: object[], value: TransportValue, texts: string[][] = []): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  if ("r" in value) return objects[value.r] ?? fail();
+  const parts = texts[value.s] ?? fail();
+  // Joined once, however often the text is used.
+  if (parts.length > 1) parts.splice(0, parts.length, parts.join(""));
+  return parts[0];
+}
+
+function fail(): never {
+  throw notValid();
+}
+
+/** Defines a new property, or assigns an existing writable data property so its attributes stay. */
+function defineValue(target: object, key: PropKey, value: unknown): boolean {
+  const existing = Reflect.getOwnPropertyDescriptor(target, key);
+  if (existing) return "value" in existing && Reflect.set(target, key, value);
+  return Reflect.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function setHref(target: URL, href: unknown): boolean {
+  if (typeof href !== "string") throw notValid();
+  try {
+    target.href = href;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function applyToMap(target: Map<unknown, unknown>, op: TransportOp, resolve: (value: TransportValue) => unknown): void {
+  const { get, set, has, delete: remove } = Map.prototype;
+  if (op[0] === "M" || op[0] === "J") {
+    const [key, value] = [resolve(op[2]), resolve(op[3])];
+    if (op[0] === "J") remove.call(target, key);
+    set.call(target, key, value);
+  } else if (op[0] === "X") remove.call(target, resolve(op[2]));
+  else if (op[0] === "K") {
+    const key = resolve(op[2]);
+    if (!has.call(target, key)) return;
+    const value = get.call(target, key);
+    remove.call(target, key);
+    set.call(target, key, value);
+  } else throw notValid();
+}
+
+function applyToSet(target: Set<unknown>, op: TransportOp, resolve: (value: TransportValue) => unknown): void {
+  const { add, delete: remove } = Set.prototype;
+  if (op[0] !== "a" && op[0] !== "A" && op[0] !== "r" && op[0] !== "K") throw notValid();
+  const value = resolve(op[2]);
+  const present = op[0] !== "a" && remove.call(target, value);
+  if (op[0] === "a" || op[0] === "A" || (op[0] === "K" && present)) add.call(target, value);
+}
+
+/**
+ * Builds or updates `objects` in place. `objects` and `texts` carry over from one message to the next.
+ * An operation that a read-only target refuses is counted and passed to `onRefused`, and the rest still
+ * apply. An operation that does not fit its target, or refers to something that never arrived, throws.
+ */
+export function applyTransportOps(
+  objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
+): number {
+  const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
+  let refused = 0;
+  for (const op of ops) {
+    if (op[0] === "n") {
+      objects[op[1]] = createNode(op[2]);
+      continue;
+    }
+    if (op[0] === "t") {
+      (texts[op[1]] ??= []).push(op[2]);
+      continue;
+    }
+    const target = objects[op[1]] ?? fail();
+    let applied = true;
+    if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]));
+    else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
+    else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
+      if (op[0] === "l" || target.length < op[2]) applied = Reflect.set(target, "length", op[2]);
+    } else if (op[0] === "u" && target instanceof URL) applied = setHref(target, resolve(op[2]));
+    else if (op[0] === "d" && types.isDate(target)) Date.prototype.setTime.call(target, op[2]);
+    else if (types.isMap(target)) applyToMap(target, op, resolve);
+    else if (types.isSet(target)) applyToSet(target, op, resolve);
+    else throw notValid();
+    if (!applied) {
+      refused += 1;
+      onRefused?.(target, op);
+    }
+  }
+  return refused;
 }
