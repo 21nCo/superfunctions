@@ -2,7 +2,8 @@
 
 ## 0.0.37
 
-- Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
+- Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+- Align exact UIfn dependencies with the @uifn/dom overlay positioning fix.
 
 ## 0.0.36
 
