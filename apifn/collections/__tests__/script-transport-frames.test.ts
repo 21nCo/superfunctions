@@ -1,15 +1,7 @@
-import { constants } from "node:buffer";
 import { DefaultSerializer, Serializer } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
-import {
-  assertionFrames,
-  decodeAssertionFrame,
-  decodeCookieFrame,
-  encodeCookieFrame,
-} from "../src/runner/assertion-transport.js";
-import { createMeter, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES } from "../src/runner/response-transport.js";
-import type { AssertionResult } from "../src/types.js";
+import { decodeCookieFrame, encodeCookieFrame } from "../src/runner/assertion-transport.js";
+import { createMeter, TRANSPORT_CHUNK_BYTES } from "../src/runner/response-transport.js";
 
 const KIB = 1024;
 
@@ -19,21 +11,6 @@ function postedBytes(message: unknown): number {
   serializer.writeHeader();
   serializer.writeValue(message);
   return serializer.releaseBuffer().byteLength;
-}
-
-/** Sends the frames through a real message port and returns what arrives with the bytes sent. */
-function transmit(results: AssertionResult[]) {
-  const { port1, port2 } = new MessageChannel();
-  const received: AssertionResult[] = [];
-  const sizes: number[] = [];
-  for (const assertions of assertionFrames(results)) {
-    const message = { kind: "assertions", assertions };
-    sizes.push(postedBytes(message));
-    port1.postMessage(message);
-    received.push(...decodeAssertionFrame(receiveMessageOnPort(port2)!.message.assertions));
-  }
-  port1.close();
-  return { received, sizes, total: sizes.reduce((sum, size) => sum + size, 0) };
 }
 
 const EMPTY_MODULE = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
@@ -165,7 +142,7 @@ function countListings(run: () => void) {
   const platformSpy = vi.spyOn(DefaultSerializer.prototype, "writeValue");
   try {
     run();
-    return { counts, total: [...counts.values()].reduce((sum, count) => sum + count, 0), platformChecked: platformSpy.mock.calls.map(([value]) => value) };
+    return { counts, platformChecked: platformSpy.mock.calls.map(([value]) => value) };
   } finally {
     keysSpy.mockRestore();
     platformSpy.mockRestore();
@@ -174,312 +151,15 @@ function countListings(run: () => void) {
 
 class Place { x = 1; }
 
-const NOT_REPORTED = expect.stringMatching(/^\[value cannot be reported(: class instance)?\]$/);
-const TOO_LARGE = "[value too large to report]";
-const LEFT_OUT = "[value left out after too many that could not be reported]";
-
-describe("assertion frames", () => {
-  it("sends a small view without the buffer behind it", () => {
-    const actual = { text: "x".repeat(40 * KIB), view: smallView(200 * KIB) };
-    const { received, total } = transmit([{ name: "sample", passed: false, expected: smallView(200 * KIB), actual }]);
-
-    expect(received).toEqual([{ name: "sample", passed: false, expected: new Uint8Array(16).fill(7), actual: { ...actual, view: new Uint8Array(16).fill(7) } }]);
-    expect(total).toBeLessThan(41 * KIB);
-  });
-
-  it("fits every frame, and all frames together, in the budgets", () => {
-    const results = Array.from({ length: 400 }, (_, index) => ({
-      name: `sample ${index}`,
-      passed: index % 2 === 0,
-      actual: [new Uint8Array(30 * KIB), smallView(64 * KIB), new DataView(new ArrayBuffer(8 * KIB), 8, 8)],
-    }));
-    const { received, sizes, total } = transmit(results);
-
-    expect(Math.max(...sizes)).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
-    expect(total).toBeLessThanOrEqual(MAX_TRANSPORT_BYTES);
-    expect(received.slice(0, 400).map(({ name, passed }) => ({ name, passed })))
-      .toEqual(results.map(({ name, passed }) => ({ name, passed })));
-    expect(received[0].actual).toBeDefined();
-    expect(received[399].actual).toBeUndefined();
-    expect(received.slice(400)).toEqual([expect.objectContaining({ passed: false, error: expect.stringContaining("shortened") })]);
-  });
-
-  it("ends with a failed result when even shortened results do not fit", () => {
-    const { received, total } = transmit(Array.from({ length: 1_200 }, () => ({ name: "n".repeat(20 * KIB), passed: true })));
-
-    expect(total).toBeLessThanOrEqual(MAX_TRANSPORT_BYTES);
-    expect(received.length).toBeLessThan(1_200);
-    expect(received.at(-1)).toMatchObject({ name: "assertion results", passed: false });
-  });
-
-  it("shortens values that fit alone but not together with the name", () => {
-    const value = "x".repeat(60 * KIB);
-    const result = { name: "n".repeat(150 * KIB), passed: false, expected: value, actual: value, error: "failed" };
-    const { received, sizes } = transmit([result, result]);
-
-    const text = "[value too large to report]";
-    expect(received).toEqual(Array(2).fill({ ...result, expected: text, actual: text }));
-    expect(Math.max(...sizes)).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
-  });
-
-  it("keeps a long name in full whenever it fits without the detail", () => {
-    const value = new Uint8Array(200 * KIB);
-    const error = "\u0100".repeat(20 * KIB);
-    const send = (name: string) => transmit([{ name, passed: false, actual: value, error }]).received[0];
-
-    expect(send("n".repeat(17 * KIB))).toMatchObject({ name: "n".repeat(17 * KIB), passed: false });
-    // This name leaves too little room for the usual error text.
-    const long = send("n".repeat(240 * KIB));
-    expect(long).toMatchObject({ name: "n".repeat(240 * KIB), passed: false });
-    expect(long.error).toHaveLength(2_000);
-    expect(send("n".repeat(300 * KIB))).toMatchObject({ name: `${"n".repeat(16 * KIB - 1)}…`, passed: false });
-  });
-
-  it("shortens the error text as far as needed before the name", () => {
-    const limit = TRANSPORT_CHUNK_BYTES;
-    const send = (length: number) =>
-      transmit([{ name: "n".repeat(length), passed: false, actual: new Uint8Array(100 * KIB), error: "e".repeat(20 * KIB) }]);
-
-    for (const [room, errorLength] of [[1_000, 100], [200, 1]]) {
-      const { received, sizes } = send(limit - room);
-      expect(received).toEqual([{
-        name: "n".repeat(limit - room), passed: false, actual: "[value too large to report]", error: `${"e".repeat(errorLength - 1)}…`,
-      }]);
-      expect(sizes[0]).toBeLessThanOrEqual(limit);
-    }
-    // With room for nothing else, the whole name and the outcome still arrive.
-    expect(send(limit - 110).received).toEqual([{ name: "n".repeat(limit - 110), passed: false }]);
-    // A name that is cut leaves room for the error text again.
-    const [cut] = send(limit).received;
-    expect(cut.name).toBe(`${"n".repeat(16 * KIB - 1)}…`);
-    expect(cut.error).toHaveLength(2_000);
-  });
-
-  it("sends the other results when one holds a detached buffer or an error that is not text", () => {
-    const view = new Uint8Array(8);
-    const data = new DataView(new ArrayBuffer(8));
-    const buffer = new ArrayBuffer(8);
-    structuredClone(null, { transfer: [view.buffer, data.buffer, buffer] });
-    const { received } = transmit([
-      { name: "detached", passed: false, expected: { view }, actual: buffer },
-      { name: "data view", passed: false, actual: data },
-      { name: "number", passed: false, error: 42 as never },
-      { name: "unreadable", passed: false, error: { toString: null, valueOf: null } as never },
-      { name: "next", passed: true },
-    ]);
-
-    const text = "[value cannot be reported]";
-    expect(received).toEqual([
-      { name: "detached", passed: false, expected: text, actual: text },
-      { name: "data view", passed: false, actual: text },
-      { name: "number", passed: false, error: "42" },
-      { name: "unreadable", passed: false, error: expect.any(String) },
-      { name: "next", passed: true },
-    ]);
-  });
-
-  it("reports values at the deepest supported level", () => {
-    let nested: unknown = 1;
-    for (let level = 0; level <= 128; level++) nested = [nested];
-    const { received } = transmit([{ name: "sample", passed: false, expected: nested, actual: [nested] }]);
-
-    expect(received).toEqual([{ name: "sample", passed: false, expected: nested, actual: "[value cannot be reported]" }]);
-  });
-
-  it.each([
-    ["binary data", new Uint8Array(200 * KIB), "[value too large to report]"],
-    ["text", "x".repeat(65 * KIB), "[value too large to report]"],
-    ["two-byte text", "\u0100".repeat(40 * KIB), "[value too large to report]"],
-    ["a BigInt", 1n << 600_000n, "[value too large to report]"],
-    ["many views of one buffer", Array(100).fill(new ArrayBuffer(KIB)).map((buffer) => new Uint8Array(buffer)), "[value too large to report]"],
-    ["a function", () => {}, "[value cannot be reported]"],
-    ["a promise", Promise.resolve(), "[value cannot be reported: class instance]"],
-    ["an instance of a class", new Place(), "[value cannot be reported: class instance]"],
-    ["a proxy", new Proxy({}, {}), "[value cannot be reported]"],
-  ])("abbreviates %s and keeps the name and outcome", (_label, actual, text) => {
-    const { received } = transmit([
-      { name: "sample", passed: false, expected: 1, actual, error: "e".repeat(20 * KIB) },
-      { name: "next", passed: true },
-    ]);
-
-    expect(received).toEqual([
-      { name: "sample", passed: false, expected: 1, actual: text, error: `${"e".repeat(16 * KIB - 1)}…` },
-      { name: "next", passed: true },
-    ]);
-  });
-
-  it.each(unsupportedObjects)("abbreviates %s with or without properties", (_label, create) => {
-    const { received } = transmit(variants(create).map((actual) => ({ name: "sample", passed: false, actual })));
-
-    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: NOT_REPORTED }));
-  });
-
-  it("reports objects without a prototype and small views of large or shared buffers", () => {
-    const actual = { bare: Object.assign(Object.create(null), { a: 1 }), views: [smallView(1024 * KIB), new Uint8Array(new SharedArrayBuffer(4))] };
-    const { received } = transmit([{ name: "sample", passed: false, actual }]);
-
-    expect(received[0].actual).toEqual({ bare: { a: 1 }, views: [new Uint8Array(16).fill(7), new Uint8Array(4)] });
-  });
-
-  it("examines a value once however often its result is shortened, and keeps a small one", () => {
-    const [expected, inner] = [{ id: 1 }, { text: "x".repeat(60 * KIB) }];
-    const actual = { inner, list: [inner] };
-    const result = { name: "n".repeat(200 * KIB), passed: false, expected, actual, error: "failed" };
-    let received: AssertionResult[] = [];
-    const { counts, platformChecked } = countListings(() => {
-      received = [...assertionFrames([result])].flatMap(decodeAssertionFrame);
-    });
-
-    expect(received).toEqual([{ ...result, actual: TOO_LARGE }]);
-    expect([expected, actual, inner, actual.list].map((object) => counts.get(object))).toEqual([1, 1, 1, 1]);
-    expect([expected, actual].map((object) => platformChecked.filter((value) => value === object).length)).toEqual([1, 1]);
-  });
-
-  it("leaves out objects after too many that could not be reported, and keeps text and numbers", () => {
-    const small = { name: "small", passed: false, expected: { id: 1 }, actual: "text" };
-    const large = { name: "large", passed: false, expected: 5, actual: { text: "x".repeat(65 * KIB) } };
-    const { received } = transmit([...Array(31).fill(large), small, large, small]);
-
-    expect(received.slice(0, 32)).toEqual([...Array(31).fill({ ...large, actual: TOO_LARGE }), small]);
-    expect(received.slice(32)).toEqual([{ ...large, actual: TOO_LARGE }, { ...small, expected: LEFT_OUT }]);
-  });
-
-  it.each<[string, (rows: object[]) => Partial<AssertionResult>]>([
-    ["are too large", (rows) => ({ actual: { rows } })],
-    ["cannot be sent", (rows) => ({ actual: [rows.slice(0, 3_000), () => {}] })],
-    ["are dropped to keep a long name", (rows) => ({ name: "n".repeat(300 * KIB), actual: rows.slice(0, 5_000) })],
-  ])("limits the work for objects that %s, over all results together", (_label, create) => {
-    const rows = Array.from({ length: 20_000 }, (_, id) => ({ id }));
-    const results = Array.from({ length: 200 }, () => ({ name: "sample", passed: false, ...create(rows) }));
-    const { total } = countListings(() => {
-      const received = [...assertionFrames(results)].flatMap(decodeAssertionFrame);
-      expect(received.filter(({ passed, actual }) => !passed && typeof actual === "string")).toHaveLength(200);
-    });
-
-    // One of these objects takes at most about 8,000 listings, and 32 of them are examined.
-    expect(total).toBeLessThan(280_000);
-  });
-
-  it("lists an object with too many properties once, also when they are hidden", () => {
-    const table = Object.fromEntries(Array.from({ length: 100_000 }, (_, id) => [`key ${id}`, id]));
-    const hidden = Object.defineProperties({}, Object.fromEntries(Object.keys(table).map((key) => [key, { value: 1 }])));
-    const results = [table, hidden].flatMap((object) => Array.from({ length: 10 }, () => ({ name: "sample", passed: false, actual: { object } })));
-    let received: AssertionResult[] = [];
-    const { counts } = countListings(() => {
-      received = [...assertionFrames(results)].flatMap(decodeAssertionFrame);
-    });
-
-    expect(received).toEqual(results.map((result) => ({ ...result, actual: TOO_LARGE })));
-    expect([counts.get(table), counts.get(hidden)]).toEqual([1, 1]);
-  });
-
-  it("does not convert a BigInt that is just too large to text", () => {
-    const convert = vi.spyOn(BigInt.prototype, "toString");
-    try {
-      const { received } = transmit([{ name: "sample", passed: false, actual: (1n << 524_288n) - 1n }]);
-      expect(received[0].actual).toBe("[value too large to report]");
-      expect(convert).not.toHaveBeenCalled();
-    } finally {
-      convert.mockRestore();
-    }
-  });
-
-  it("sends an outcome that is not a boolean as one", () => {
-    const { received } = transmit([{ name: "sample", passed: (() => {}) as never }, { name: "next", passed: undefined as never }]);
-
-    expect(received).toEqual([{ name: "sample", passed: true }, { name: "next", passed: false }]);
-  });
-
-  it("refuses to decode frames that are too large or do not hold results", () => {
-    const [[result]] = [...assertionFrames([{ name: "sample", passed: true }])];
-    const text = [...assertionFrames([{ name: "sample", passed: true, actual: "x".repeat(20 * KIB) }])][0][0];
-    const cookie = (value: unknown) => encodeCookieFrame(value, createMeter("Cookie data"));
-    const parts = (...values: unknown[]) => Uint8Array.from(values.flatMap((value) => [...cookie(value)]));
-
-    expect(() => decodeAssertionFrame(Array(20).fill(text))).toThrow("chunk limit");
-    expect(decodeAssertionFrame([parts(["sample", true, "error"], undefined, 1)])).toEqual([{ name: "sample", passed: true, error: "error", actual: 1 }]);
-    const headers = ["text", null, {}, [], [1, true, undefined], ["sample", 1, undefined], ["sample", true, 5], ["sample", true, { toString: 1 }], ["sample", true]];
-    const damaged = [...headers.map((header) => parts(header, undefined, undefined)), parts(["sample", true, undefined], 1), parts(["sample", true, undefined], 1, 1, 1)];
-    for (const bytes of [...damaged, "text", undefined]) expect(() => decodeAssertionFrame([result, bytes as never])).toThrow("not valid");
-    expect(() => decodeAssertionFrame([result, , result] as never)).toThrow("not valid");
-  });
-
-  it("refuses an unsupported object everywhere it appears in a result", () => {
-    const shared = Object.assign(new WeakMap(), { a: 1 });
-    const { received } = transmit([{ name: "sample", passed: false, expected: shared, actual: { shared } }]);
-
-    expect(received).toEqual([{ name: "sample", passed: false, expected: NOT_REPORTED, actual: NOT_REPORTED }]);
-  });
-
-  it("does not run script code to turn a name or an error into text", () => {
-    const run = vi.fn(() => "converted");
-    const object = { toString: run, valueOf: run, [Symbol.toPrimitive]: run };
-    const failure = Object.defineProperty(new Error(), "message", { get: run });
-    const values = [object, Object.assign(() => {}, object), failure, new Proxy(new Error(), { get: run, getOwnPropertyDescriptor: run as never }),
-      Object.assign(new Error(), { message: object }), 1n << 10_000_000n];
-    const { received } = transmit([
-      ...values.map((value) => ({ name: value as never, passed: false, error: value as never })),
-      { name: Symbol("sample") as never, passed: false, error: new TypeError("own message") as never },
-      { name: null as never, passed: true, error: 5n as never },
-    ]);
-
-    expect(received).toEqual([
-      ...values.map(() => ({ name: "[not text]", passed: false, error: "[not text]" })),
-      { name: "Symbol(sample)", passed: false, error: "own message" },
-      { name: "null", passed: true, error: "5" },
-    ]);
-    expect(run).not.toHaveBeenCalled();
-  });
-
-  it("sends the other results when a symbol has the longest possible description", () => {
-    const symbol = Symbol("x".repeat(constants.MAX_STRING_LENGTH - 3)) as never;
-    const { received } = transmit([{ name: symbol, passed: false, error: symbol }, { name: "next", passed: true }]);
-
-    expect(received).toEqual([{ name: "[not text]", passed: false, error: "[not text]" }, { name: "next", passed: true }]);
-  });
-
-  it.each(disguisedObjects)("abbreviates %s whose prototype was replaced", (_label, create) => {
-    const { received } = transmit(disguises(create).map((actual) => ({ name: "sample", passed: false, actual })));
-
-    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: NOT_REPORTED }));
-  });
-
-  it("abbreviates disguised iterators without running script code", () => {
-    const { run, values } = watchedIterators();
-    const { received } = transmit(values.map((actual) => ({ name: "sample", passed: false, actual })));
-
-    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: NOT_REPORTED }));
-    expect(run).not.toHaveBeenCalled();
-  });
-
-  it("recognises disguised files without running getters stored in their place", () => {
-    const { run, own, inherited } = watchedBlobState();
-    const { received } = transmit([...own, inherited].map((actual) => ({ name: "sample", passed: false, actual })));
-
-    expect(received.map(({ actual }) => actual)).toEqual([...Array(4).fill(NOT_REPORTED), "[value cannot be reported: class instance]"]);
-    expect(run).not.toHaveBeenCalled();
-  });
-
-  it("does not run the traps of a proxy that a value inherits from", () => {
-    const { trap, value } = inheritsProxy();
-    const { received } = transmit([{ name: "sample", passed: false, actual: [value] }, { name: "next", passed: true }]);
-
-    expect(received).toEqual([{ name: "sample", passed: false, actual: NOT_REPORTED }, { name: "next", passed: true }]);
-    expect(trap).not.toHaveBeenCalled();
-  });
-
-  it("does not run getters and accepts a test name that is not a string", () => {
-    const read = vi.fn();
-    const actual = Object.defineProperty({}, "value", { enumerable: true, get: read });
-    const { received } = transmit([{ name: 42 as never, passed: false, actual }]);
-
-    expect(received).toEqual([{ name: "42", passed: false, actual: "[value cannot be reported]" }]);
-    expect(read).not.toHaveBeenCalled();
-  });
-});
+/** Lists inside each other, `levels` deep. */
+const nest = (levels: number, inner: unknown = 1): unknown => (levels ? [nest(levels - 1, inner)] : inner);
 
 describe("cookie frames", () => {
   const meter = () => createMeter("Cookie data");
+  const causedBy = (text: string) => expect.objectContaining({
+    message: expect.stringContaining("cannot be sent"),
+    cause: expect.objectContaining({ message: expect.stringContaining(text) }),
+  });
 
   it.each([
     ["one-byte text", "x".repeat(250 * KIB)],
@@ -531,6 +211,57 @@ describe("cookie frames", () => {
     expect(platformChecked).toEqual([value]);
   });
 
+  it.each<[string, () => unknown]>([
+    ["primitives", () => [undefined, null, true, "text", 1.5, -0, 5n]],
+    ["a plain object", () => ({ a: { b: [1] } })],
+    ["an object without a prototype", () => Object.assign(Object.create(null), { a: 1 })],
+    ["a Node Buffer", () => Buffer.from("text")],
+    ["a Node Buffer with a buffer of its own", () => Buffer.alloc(8, 1)],
+    ["views of one buffer", () => { const { buffer } = new Uint8Array(16); return [new Uint16Array(buffer, 2, 3), new DataView(buffer, 1, 4), buffer]; }],
+    ["an instance of an Array subclass", () => new (class List extends Array {})(1, 2, 3)],
+    ["an instance of a Map subclass", () => new (class Table extends Map {})([["a", 1]])],
+    ["an instance of a Set subclass", () => new (class Group extends Set {})([1])],
+    ["an instance of a Date subclass", () => new (class Day extends Date {})(5)],
+    ["an instance of a typed array subclass", () => new (class Bytes extends Uint8Array {})([1, 2])],
+    ["an instance of an ArrayBuffer subclass", () => new (class Memory extends ArrayBuffer {})(4)],
+    ["a Map with a list as its key and itself as a value", () => { const map = new Map<unknown, unknown>([[[1], 2]]); return map.set("self", map); }],
+  ])("delivers %s as structured clone does", (_label, create) => {
+    const value = create();
+    const [decoded, cloned] = [decodeCookieFrame<object>(encodeCookieFrame(value, meter())), structuredClone(value) as object];
+
+    expect(decoded).toStrictEqual(cloned);
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.getPrototypeOf(cloned));
+    if (ArrayBuffer.isView(decoded)) expect(decoded.buffer).toEqual((cloned as Uint8Array).buffer);
+  });
+
+  it("accepts BigInts of up to 8,192 bits, of either sign", () => {
+    const largest = (1n << 8_192n) - 1n;
+    const convert = vi.spyOn(BigInt.prototype, "toString");
+    try {
+      for (const value of [largest, -largest, 1n << 8_191n, -(1n << 8_191n)]) {
+        expect(decodeCookieFrame(encodeCookieFrame(value, meter())) === value).toBe(true);
+      }
+      convert.mockClear();
+      for (const value of [largest + 1n, -largest - 1n, 1n << 10_000_000n]) {
+        expect(() => encodeCookieFrame(value, meter())).toThrow(causedBy("BigInt of more than 8,192 bits"));
+      }
+      expect(convert).not.toHaveBeenCalled();
+    } finally {
+      convert.mockRestore();
+    }
+  });
+
+  it("accepts values up to the deepest supported level", () => {
+    const deepest = nest(129);
+
+    expect(decodeCookieFrame(encodeCookieFrame(deepest, meter()))).toEqual(deepest);
+    // An object that was already sent is only referred to, so it adds no level.
+    const shared = {};
+    const referring = [shared, nest(128, shared)];
+    expect(decodeCookieFrame(encodeCookieFrame(referring, meter()))).toEqual(referring);
+    expect(() => encodeCookieFrame(nest(130), meter())).toThrow(causedBy("nested this deeply"));
+  });
+
   it("accepts plain objects of another context", () => {
     const value = runInNewContext("({ list: [{ id: 1 }], map: new Map([['a', new Date(0)]]), bytes: Uint8Array.of(1, 2) })");
 
@@ -547,7 +278,7 @@ describe("cookie frames", () => {
     ["a regular expression", () => /x/],
     ["an object with a hidden property", () => Object.defineProperty({ a: 1 }, "b", { value: 1 })],
     ["an object with a symbol property", () => ({ a: 1, [Symbol("b")]: 1 })],
-    ["an object with a getter", () => ({ get a() { return 1; } })],
+    ["an object with a getter", () => ({ get a() { throw new Error("script code ran"); } })],
     ["an array with a gap", () => [1, , 2]],
     ["an array with only gaps", () => new Array(1_000)],
     ["an array with a named property", () => Object.assign([1], { extra: true })],
@@ -561,8 +292,15 @@ describe("cookie frames", () => {
     for (const value of [create(), { list: [create()] }]) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
   });
 
-  it("names a class instance as the cause", () => {
-    expect(() => encodeCookieFrame({ place: new Place() }, meter())).toThrow(expect.objectContaining({ cause: expect.objectContaining({ message: expect.stringContaining("instance of a class") }) }));
+  it.each<[string, () => unknown]>([
+    ["instance of a class", () => new Place()],
+    ["array with gaps", () => [1, , 2]],
+    ["properties of its own", () => Object.assign([1], { extra: true })],
+    ["hidden property", () => Object.defineProperty({}, "b", { value: 1 })],
+    ["symbol property", () => ({ [Symbol("b")]: 1 })],
+    ["shared or resizable buffer", () => new SharedArrayBuffer(4)],
+  ])("names the cause: %s", (text, create) => {
+    expect(() => encodeCookieFrame({ value: create() }, meter())).toThrow(causedBy(text));
   });
 
   it.each(disguisedObjects)("refuses %s whose prototype was replaced", (_label, create) => {
@@ -676,8 +414,9 @@ describe("cookie frames", () => {
   it("refuses to decode frames that are not valid", () => {
     const encoded = (value: unknown) => [...encodeCookieFrame(value, meter())];
     const count = (value: number): number[] => (value < 128 ? [value] : [(value % 128) + 128, ...count(Math.floor(value / 128))]);
+    const bigint = encoded(1n << 8_191n);
     const shared = {};
-    const [listTag, mapTag, objectTag] = [[], new Map(), {}].map((value) => encoded(value)[0]);
+    const [listTag, mapTag, setTag, objectTag] = [[], new Map(), new Set(), {}].map((value) => encoded(value)[0]);
     const referenceTag = encoded([shared, shared]).at(-2)!;
     const [viewTag, uint8] = encoded(new Uint8Array(1));
     const [, int16] = encoded(new Int16Array(1));
@@ -696,6 +435,14 @@ describe("cookie frames", () => {
       ["a count without an end", [listTag, ...Array(400).fill(128)]],
       ["a count that is not a number", [listTag, ...Array(400).fill(128), 1]],
       ["a reference to nothing", [listTag, 1, referenceTag, 9]],
+      ["a repeated property", [objectTag, 2, ...encoded("a"), ...encoded(1), ...encoded("a"), ...encoded(1)]],
+      ["a repeated map key", [mapTag, 2, ...encoded("a"), ...encoded(1), ...encoded("a"), ...encoded(1)]],
+      ["a repeated set item", [setTag, 2, ...encoded(0), ...encoded(-0)]],
+      ["a BigInt that is too large", [bigint[0], ...count(1_025), 0, ...bigint.slice(3)]],
+      ["a BigInt without digits", [bigint[0], 0]],
+      ["lists nested too deeply", [...Array(130).fill([listTag, 1]).flat(), ...encoded(1)]],
+      ["lists nested as deeply as a frame can hold", Array(100_000).fill([listTag, 1]).flat()],
+      ["maps nested too deeply in their keys", Array(130).fill([mapTag, 1]).flat()],
       ["a key that is not text", [objectTag, 1, ...encoded(1), ...encoded(1)]],
       ["a view of a number", view(uint8, 0, 1, encoded(1_000_000))],
       ["a view of itself", view(uint8, 0, 1, [referenceTag, 0])],
@@ -707,14 +454,17 @@ describe("cookie frames", () => {
       ["a view that ends after its buffer", view(uint8, 4, 8)],
     ];
     for (const [label, bytes] of frames) expect(() => decodeCookieFrame(Uint8Array.from(bytes)), label).toThrow();
+    // The same frames with nothing repeated and one level less are valid.
+    expect(decodeCookieFrame(Uint8Array.from([setTag, 2, ...encoded(0), ...encoded(1)]))).toEqual(new Set([0, 1]));
+    expect(decodeCookieFrame(Uint8Array.from([...Array(129).fill([listTag, 1]).flat(), ...encoded(1)]))).toEqual(nest(129));
     // A frame that is part of a larger buffer brought all of it along.
     expect(() => decodeCookieFrame(encodeCookieFrame("text", meter()).subarray(1))).toThrow("not valid");
   });
 
   it("refuses detached buffers", () => {
-    const view = new Uint8Array(8);
-    structuredClone(null, { transfer: [view.buffer] });
-    for (const value of [view, view.buffer]) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+    const [view, data] = [new Uint8Array(8), new DataView(new ArrayBuffer(8))];
+    structuredClone(null, { transfer: [view.buffer, data.buffer] });
+    for (const value of [view, view.buffer, data]) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
   });
 
   it("accepts a frame of exactly the limit and refuses one more byte without serializing it", () => {

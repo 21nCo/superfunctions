@@ -1,29 +1,13 @@
 import { types } from "node:util";
 import { DefaultSerializer } from "node:v8";
-import type { AssertionResult } from "../types.js";
-import { createMeter, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
+import { TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
 
-const MAX_DIAGNOSTIC_BYTES = 64 * 1024;
-const MAX_TEXT_CHARS = 16 * 1024;
-const BRIEF_TEXT_CHARS = 2_000;
-const MINIMAL_TEXT_CHARS = 100;
-const BRIEF_BUDGET_BYTES = 1024 * 1024;
-/** Objects that may turn out not to be sent before the remaining ones are left out unseen. */
-const MAX_UNSENT_OBJECTS = 32;
 const MAX_DEPTH = 128;
-const MAX_BIGINT_BITS = 8 * 1024;
-/** Structured-clone framing around one byte array inside a message. */
-const ASSERTION_OVERHEAD_BYTES = 16;
+const MAX_BIGINT_BYTES = 1024;
+const MAX_BIGINT = (1n << BigInt(MAX_BIGINT_BYTES * 8)) - 1n;
 /** Structured-clone framing around the message itself. */
 const FRAME_OVERHEAD_BYTES = 64;
 const MAX_FRAME_BYTES = TRANSPORT_CHUNK_BYTES - FRAME_OVERHEAD_BYTES;
-const TOO_LARGE = "[value too large to report]";
-const NOT_REPORTABLE = "[value cannot be reported]";
-const CLASS_INSTANCE = "[value cannot be reported: class instance]";
-const NOT_EXAMINED = "[value left out after too many that could not be reported]";
-const NOT_TEXT = "[not text]";
-/** Values up to this size are kept when a result has to be shortened. Every description above is smaller. */
-const SMALL_VALUE_BYTES = 100;
 
 // Read through the built-in getters, captured at load: a script can shadow the properties.
 const getter = (prototype: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(prototype, key)?.get;
@@ -51,18 +35,13 @@ function viewGetters(prototype: object) {
   };
 }
 
-export function boundedDiagnostic(text: string, limit = MAX_TEXT_CHARS): string {
-  return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
-}
-
 class FrameTooLargeError extends RangeError {}
 
-class ClassInstanceError extends TypeError {}
-
 const tooLarge = () => new FrameTooLargeError("Value exceeds the script transport chunk limit");
-const unsupported = () => new TypeError("Value cannot be sent to or from a script");
+const unsupported = (what = "This kind of value") => new TypeError(`${what} cannot be sent to or from a script`);
 const notValid = () => new TypeError("Script transport frame is not valid");
 
+/** The kinds from `Date` on are objects, which can be referred to and count as a level. */
 const enum Tag {
   Undefined, Null, True, False, Integer, Double, Latin1, Utf16, BigInt, NegativeBigInt,
   Reference, Date, Buffer, View, Map, Set, Array, Object,
@@ -73,40 +52,39 @@ const VIEW_TYPES = [
   "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
 ];
 
-/** What the results of one list share about values that were examined and not sent. */
-class Unsent {
-  /** Such objects use up no budget, so the work for them is limited by their number. */
-  objects = 0;
-  /** Objects with too many properties for any frame. Listing them again each time could take long. */
-  readonly long = new Set<object>();
-}
-
 /**
  * One value as the pieces that will be written, with their exact size. No content is copied before
  * the whole value is known to fit. `v8.serialize` cannot do this: its size depends on how the engine
  * stores numbers, and it drops the buffer behind a view.
  *
  * Only plain data is accepted: primitives, plain objects, arrays without gaps, Maps, Sets, dates,
- * buffers and views. Anything that would arrive incomplete is refused: an instance of a class, a
- * hidden or symbol property, a getter, an array with gaps or named properties, a resizable buffer.
- * One case cannot be recognised: an instance of a class written in JavaScript, such as Headers,
- * whose prototype was replaced by that of a plain object.
+ * buffers and views. An accepted value arrives as structured clone would deliver it: a Node Buffer or
+ * an instance of a subclass of a built-in arrives as the plain built-in, and an object without a
+ * prototype arrives as an ordinary object.
+ *
+ * Refused are instances of other classes, hidden and symbol properties, getters, arrays with gaps or
+ * named properties, resizable and shared buffers, and BigInts of more than 8,192 bits. One case cannot
+ * be recognised: an instance of a class written in JavaScript, such as Headers, whose prototype was
+ * replaced by that of a plain object.
  */
 class Pieces {
-  size = 0;
+  private size = 0;
   private readonly pieces: (number | Uint8Array | [text: string, encoding: BufferEncoding])[] = [];
   private readonly ids = new Map<object, number>();
   private nextId = 0;
 
-  /** `visibleOnly` takes the bytes a view shows instead of the whole buffer behind it. */
-  constructor(value: unknown, private readonly limit: number, private readonly visibleOnly = false, private readonly unsent = new Unsent()) {
+  constructor(value: unknown, private readonly limit: number) {
     this.add(value, 0);
     // The platform's serializer knows the real type of every object, whatever its prototype. It
     // sees a small value without getters or proxies, so it runs no script code.
     new PlatformCheck().writeValue(value);
   }
 
-  writeTo(out: Buffer, at: number): number {
+  /** The value in a buffer of exactly its size, because posting a view sends its whole buffer. */
+  join(): Uint8Array {
+    const bytes = new Uint8Array(this.size);
+    const out = Buffer.from(bytes.buffer);
+    let at = 0;
     for (const piece of this.pieces) {
       if (typeof piece === "number") out[at++] = piece;
       else if (piece instanceof Uint8Array) {
@@ -114,7 +92,7 @@ class Pieces {
         at += piece.byteLength;
       } else at += out.write(piece[0], at, piece[1]);
     }
-    return at;
+    return bytes;
   }
 
   private take(bytes: number): void {
@@ -150,7 +128,7 @@ class Pieces {
   }
 
   private bigint(value: bigint): void {
-    if (BigInt.asIntN(MAX_BIGINT_BITS, value) !== value) throw tooLarge();
+    if (value > MAX_BIGINT || value < -MAX_BIGINT) throw unsupported("A BigInt of more than 8,192 bits");
     const digits = (value < 0n ? -value : value).toString(16);
     const hex = digits.length % 2 ? `0${digits}` : digits;
     this.byte(value < 0n ? Tag.NegativeBigInt : Tag.BigInt);
@@ -175,39 +153,25 @@ class Pieces {
     const [buffer, offset, length] = [getters.buffer.call(view), getters.byteOffset.call(view), getters.byteLength.call(view)];
     this.byte(Tag.View);
     this.byte(kind);
-    this.count(this.visibleOnly ? 0 : offset);
+    this.count(offset);
     this.count(length);
-    if (this.visibleOnly) {
-      this.bytes(buffer, offset, length);
-      this.nextId++;
-    } else {
-      this.add(buffer, depth + 1);
-    }
+    this.add(buffer, depth + 1);
     this.requireKeys(view, typed ? typedArrayLength.call(view) : 0);
   }
 
-  /** Lists all own properties, also the hidden ones. */
-  private keys(object: object): PropertyKey[] {
-    if (this.unsent.long.has(object)) throw tooLarge();
-    const keys = Reflect.ownKeys(object);
-    if (keys.length <= this.limit) return keys;
-    this.unsent.long.add(object);
-    throw tooLarge();
-  }
-
-  /** Refuses an object with properties besides its content, or an array with gaps. */
+  /** Refuses an object with properties besides its content, also hidden ones, or an array with gaps. */
   private requireKeys(object: object, count: number): void {
-    if (this.keys(object).length !== count) throw unsupported();
+    if (Reflect.ownKeys(object).length !== count) throw unsupported("An array with gaps, or a built-in object with properties of its own,");
   }
 
   private object(object: object, depth: number): void {
-    if (!isPlain(object)) throw new ClassInstanceError("An instance of a class cannot be sent to or from a script");
+    if (!isPlain(object)) throw unsupported("An instance of a class");
     if (hasHiddenType(object)) throw unsupported();
-    const keys = this.keys(object);
+    const keys = Reflect.ownKeys(object);
     this.byte(Tag.Object);
     this.count(keys.length);
     for (const key of keys) {
-      if (typeof key !== "string") throw unsupported();
+      if (typeof key !== "string") throw unsupported("A symbol property");
       this.text(key);
       this.add(ownValue(object, key), depth + 1);
     }
@@ -230,7 +194,8 @@ class Pieces {
       this.byte(Tag.Reference);
       return this.count(id);
     }
-    if (depth > MAX_DEPTH || types.isProxy(value)) throw unsupported();
+    if (depth > MAX_DEPTH) throw unsupported("A value nested this deeply");
+    if (types.isProxy(value)) throw unsupported();
     this.ids.set(value, this.nextId++);
 
     if (types.isArrayBufferView(value)) return this.view(value, depth);
@@ -253,7 +218,7 @@ class Pieces {
     }
     if (types.isAnyArrayBuffer(value)) {
       // A copy cannot stay shared or resizable.
-      if (types.isSharedArrayBuffer(value) || arrayBufferResizable?.call(value)) throw unsupported();
+      if (types.isSharedArrayBuffer(value) || arrayBufferResizable?.call(value)) throw unsupported("A shared or resizable buffer");
       return this.bytes(value, 0, arrayBufferLength.call(value));
     }
     this.byte(isMap ? Tag.Map : Tag.Set);
@@ -265,7 +230,7 @@ class Pieces {
 
 function ownValue(object: object, key: PropertyKey): unknown {
   const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
-  if (!descriptor?.enumerable || !("value" in descriptor)) throw unsupported();
+  if (!descriptor?.enumerable || !("value" in descriptor)) throw unsupported("A hidden property or a getter");
   return descriptor.value;
 }
 
@@ -314,19 +279,11 @@ class PlatformCheck extends DefaultSerializer {
   }
 }
 
-/** Puts values one after another in a buffer of exactly their size, because posting a view sends its whole buffer. */
-function join(values: Pieces[]): Uint8Array {
-  const bytes = new Uint8Array(values.reduce((sum, { size }) => sum + size, 0));
-  const out = Buffer.from(bytes.buffer);
-  values.reduce((at, value) => value.writeTo(out, at), 0);
-  return bytes;
-}
-
-/** Reads the given number of values, and refuses anything that `join` does not produce. */
-function decode(bytes: Uint8Array, values: number): unknown[] {
+/** Reads one value, and refuses bytes that do not hold exactly one within the limits of `Pieces`. */
+function decode(bytes: Uint8Array): unknown {
   if (bytes.byteLength !== bytes.buffer.byteLength) throw notValid();
   const input = Buffer.from(bytes.buffer);
-  let objects: object[] = [];
+  const objects: object[] = [];
   let position = 0;
 
   const take = (length: number): number => {
@@ -349,13 +306,19 @@ function decode(bytes: Uint8Array, values: number): unknown[] {
     const start = take(length);
     return input.toString(encoding, start, start + length);
   };
+  const bigint = (): bigint => {
+    const length = count();
+    if (length > MAX_BIGINT_BYTES) throw notValid();
+    return BigInt(`0x${chunk(length, "hex")}`);
+  };
   const add = <T extends object>(object: T): T => {
     objects.push(object);
     return object;
   };
 
-  function read(): unknown {
+  function read(depth: number): unknown {
     const tag: Tag = byte();
+    if (tag >= Tag.Date && depth > MAX_DEPTH) throw notValid();
     switch (tag) {
       case Tag.Undefined: return undefined;
       case Tag.Null: return null;
@@ -365,8 +328,8 @@ function decode(bytes: Uint8Array, values: number): unknown[] {
       case Tag.Double: return input.readDoubleLE(take(8));
       case Tag.Latin1: return chunk(count(), "latin1");
       case Tag.Utf16: return chunk(count() * 2, "utf16le");
-      case Tag.BigInt: return BigInt(`0x${chunk(count(), "hex")}`);
-      case Tag.NegativeBigInt: return -BigInt(`0x${chunk(count(), "hex")}`);
+      case Tag.BigInt: return bigint();
+      case Tag.NegativeBigInt: return -bigint();
       case Tag.Reference: return objects[count()] ?? fail();
       case Tag.Date: return add(new Date(input.readDoubleLE(take(8))));
       case Tag.Buffer: {
@@ -379,48 +342,48 @@ function decode(bytes: Uint8Array, values: number): unknown[] {
         const View = (globalThis as Record<string, any>)[VIEW_TYPES[byte()]];
         const offset = count();
         const length = count() / (View?.BYTES_PER_ELEMENT ?? 1);
-        const buffer = read();
+        const buffer = read(depth + 1);
         // Anything else, such as a number, would make a view of new memory of that size.
         if (!View || !Number.isInteger(length) || !types.isArrayBuffer(buffer)) throw notValid();
         return (objects[id] = new View(buffer, offset, length));
       }
       case Tag.Map: {
         const map = add(new Map());
-        for (let left = count(); left > 0; left--) {
-          const key = read();
-          map.set(key, read());
+        const size = count();
+        for (let left = size; left > 0; left--) {
+          const key = read(depth + 1);
+          map.set(key, read(depth + 1));
         }
-        return map;
+        // A repeated key would replace what came before it.
+        return map.size === size ? map : fail();
       }
       case Tag.Set: {
         const set = add(new Set());
-        for (let left = count(); left > 0; left--) set.add(read());
-        return set;
+        const size = count();
+        for (let left = size; left > 0; left--) set.add(read(depth + 1));
+        return set.size === size ? set : fail();
       }
       case Tag.Array: {
         const array = add([] as unknown[]);
-        for (let left = count(); left > 0; left--) array.push(read());
+        for (let left = count(); left > 0; left--) array.push(read(depth + 1));
         return array;
       }
       case Tag.Object: {
         const object = add({});
         for (let left = count(); left > 0; left--) {
-          const key = read();
-          if (typeof key !== "string") throw notValid();
+          const key = read(depth + 1);
+          if (typeof key !== "string" || Object.hasOwn(object, key)) throw notValid();
           // Defined rather than assigned, so that a "__proto__" key stays a property.
-          Object.defineProperty(object, key, { value: read(), writable: true, enumerable: true, configurable: true });
+          Object.defineProperty(object, key, { value: read(depth + 1), writable: true, enumerable: true, configurable: true });
         }
         return object;
       }
       default: return fail();
     }
   }
-  const decoded = Array.from({ length: values }, () => {
-    objects = [];
-    return read();
-  });
+  const value = read(0);
   if (position !== input.length) throw notValid();
-  return decoded;
+  return value;
 }
 
 function fail(): never {
@@ -431,11 +394,14 @@ function cookieFrameTooLarge(): RangeError {
   return new RangeError("Cookie data exceeds the script transport chunk limit");
 }
 
-/** Encodes a script's cookie call or a caller's reply into the bytes that are both metered and sent. */
+/**
+ * Encodes a script's cookie call or a caller's reply into the bytes that are both metered and sent.
+ * This is only the codec: the runner does not call it yet.
+ */
 export function encodeCookieFrame(value: unknown, meter: Meter): Uint8Array {
   let bytes: Uint8Array;
   try {
-    bytes = join([new Pieces(value, MAX_FRAME_BYTES)]);
+    bytes = new Pieces(value, MAX_FRAME_BYTES).join();
   } catch (error) {
     if (error instanceof FrameTooLargeError) throw cookieFrameTooLarge();
     throw new TypeError("Cookie data contains a value that cannot be sent to or from a script", { cause: error });
@@ -446,158 +412,5 @@ export function encodeCookieFrame(value: unknown, meter: Meter): Uint8Array {
 
 export function decodeCookieFrame<T>(bytes: Uint8Array): T {
   if (bytes.byteLength > MAX_FRAME_BYTES) throw cookieFrameTooLarge();
-  return decode(bytes, 1)[0] as T;
-}
-
-/**
- * Scripts written in JavaScript can use any value where the types declare text. Converting an
- * object could run script code that never returns, so only an error's own message is read.
- */
-function asText(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (types.isNativeError(value)) {
-    const message = Reflect.getOwnPropertyDescriptor(value, "message")?.value;
-    return typeof message === "string" ? message : NOT_TEXT;
-  }
-  if (typeof value === "function" || (typeof value === "object" && value !== null)) return NOT_TEXT;
-  if (typeof value === "bigint" && BigInt.asIntN(MAX_BIGINT_BITS, value) !== value) return NOT_TEXT;
-  try {
-    return String(value);
-  } catch {
-    // The text of a symbol is longer than its description, which may already be the longest possible string.
-    return NOT_TEXT;
-  }
-}
-
-/** Describes why a value is not sent. */
-function reasonFor(failure: unknown): string {
-  if (failure instanceof FrameTooLargeError) return TOO_LARGE;
-  return failure instanceof ClassInstanceError ? CLASS_INSTANCE : NOT_REPORTABLE;
-}
-
-/**
- * Encodes a result as its name, outcome and error text, then its two values, which share no objects.
- * It gives up detail only as far as needed to fit: large values, then error text, then both, then
- * the end of the name.
- */
-function encodeAssertion(result: AssertionResult, brief: boolean, unsent: Unsent): Uint8Array {
-  const limit = MAX_FRAME_BYTES - ASSERTION_OVERHEAD_BYTES;
-  const name = asText(result.name);
-  const error = result.error === undefined ? undefined : asText(result.error);
-  const nothing = [new Pieces(undefined, limit), new Pieces(undefined, limit)];
-  const header = (label: string, errorLength: number) =>
-    new Pieces([label, Boolean(result.passed), errorLength && error !== undefined ? boundedDiagnostic(error, errorLength) : undefined], limit);
-  if (brief) return join([header(boundedDiagnostic(name, BRIEF_TEXT_CHARS), BRIEF_TEXT_CHARS), ...nothing]);
-
-  const isObject = (value: unknown) => typeof value === "object" && value !== null;
-  const attempt = (label: string, errorLength: number, detail: Pieces[]): Uint8Array | undefined => {
-    try {
-      const all = [header(label, errorLength), ...detail];
-      return all.reduce((sum, { size }) => sum + size, 0) <= limit ? join(all) : undefined;
-    } catch (failure) {
-      if (failure instanceof FrameTooLargeError) return undefined;
-      throw failure;
-    }
-  };
-
-  const values = [result.expected, result.actual].map((value) => {
-    if (isObject(value) && unsent.objects >= MAX_UNSENT_OBJECTS) return new Pieces(NOT_EXAMINED, limit);
-    try {
-      return new Pieces(value, MAX_DIAGNOSTIC_BYTES, true, unsent);
-    } catch (failure) {
-      if (isObject(value)) unsent.objects++;
-      return new Pieces(reasonFor(failure), limit);
-    }
-  });
-  const full = attempt(name, MAX_TEXT_CHARS, values);
-  if (full) return full;
-
-  const small = values.map((value) => {
-    if (value.size <= SMALL_VALUE_BYTES) return value;
-    unsent.objects++;
-    return new Pieces(TOO_LARGE, limit);
-  });
-  for (const errorLength of [MAX_TEXT_CHARS, BRIEF_TEXT_CHARS, MINIMAL_TEXT_CHARS, 1]) {
-    const bytes = attempt(name, errorLength, small);
-    if (bytes) return bytes;
-  }
-  return attempt(name, 0, nothing) ?? join([header(boundedDiagnostic(name), BRIEF_TEXT_CHARS), ...small]);
-}
-
-/**
- * Encodes each result within the transport limit. Once the detail budget is spent,
- * later results keep their outcome and a shortened name and message, and a final failed result
- * says so. That result also covers any that no longer fit in the shortened budget.
- */
-function* encodeAssertions(results: AssertionResult[]): Generator<Uint8Array> {
-  const detailed = createMeter("Assertion results", MAX_TRANSPORT_BYTES - BRIEF_BUDGET_BYTES - TRANSPORT_CHUNK_BYTES);
-  const brief = createMeter("Shortened assertion results", BRIEF_BUDGET_BYTES);
-  const fits = (meter: Meter, bytes: Uint8Array): boolean => {
-    try {
-      meter.spend(bytes.byteLength + ASSERTION_OVERHEAD_BYTES);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const unsent = new Unsent();
-  let shortened = false;
-  for (const result of results) {
-    if (!shortened) {
-      const bytes = encodeAssertion(result, false, unsent);
-      if (fits(detailed, bytes)) {
-        yield bytes;
-        continue;
-      }
-      shortened = true;
-    }
-    const bytes = encodeAssertion(result, true, unsent);
-    if (!fits(brief, bytes)) break;
-    yield bytes;
-  }
-  if (shortened) {
-    const error = "Assertion results exceeded the transport limit and were shortened";
-    yield encodeAssertion({ name: "assertion results", passed: false, error }, true, unsent);
-  }
-}
-
-/**
- * Groups encoded results into messages. Each message is to carry these bytes rather than
- * the values, so that the metered size is the size sent, whatever buffers the values refer
- * to. This is only the codec: the runner does not call it yet, and the script worker sends
- * no assertion messages until test scripts move there in a later change.
- */
-export function* assertionFrames(results: AssertionResult[]): Generator<Uint8Array[]> {
-  let frame: Uint8Array[] = [];
-  let used = 0;
-  for (const bytes of encodeAssertions(results)) {
-    const size = bytes.byteLength + ASSERTION_OVERHEAD_BYTES;
-    if (frame.length && used + size > MAX_FRAME_BYTES) {
-      yield frame;
-      frame = [];
-      used = 0;
-    }
-    frame.push(bytes);
-    used += size;
-  }
-  if (frame.length) yield frame;
-}
-
-export function decodeAssertionFrame(frame: Uint8Array[]): AssertionResult[] {
-  const results: AssertionResult[] = [];
-  let size = 0;
-  for (const bytes of frame) {
-    if (!types.isUint8Array(bytes)) throw notValid();
-    size += bytes.byteLength + ASSERTION_OVERHEAD_BYTES;
-    if (size > MAX_FRAME_BYTES) throw new RangeError("Assertion results exceed the script transport chunk limit");
-    const [header, expected, actual] = decode(bytes, 3);
-    if (!Array.isArray(header) || header.length !== 3) throw notValid();
-    const [name, passed, error] = header;
-    if (typeof name !== "string" || typeof passed !== "boolean" || (error !== undefined && typeof error !== "string")) throw notValid();
-    results.push({
-      name, passed,
-      ...(expected !== undefined && { expected }), ...(actual !== undefined && { actual }), ...(error !== undefined && { error }),
-    });
-  }
-  return results;
+  return decode(bytes) as T;
 }
