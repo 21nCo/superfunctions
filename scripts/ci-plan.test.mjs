@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -26,12 +26,14 @@ test("CI changes cannot silently disable Python coverage", () => {
     put("docsfn/docs/package.json", '{"name":"@docsfn/site","scripts":{"build":"echo build"}}');
     put("docsfn/docs/content.md", "# Docs\n");
     put(".github/workflows/ci.yml", "jobs: {}\n");
+    put(".depot/workflows/pull-request-ci.yml", "jobs: {}\n");
     put("README.md", "# Fixture\n");
     git("init", "--quiet", "--initial-branch=dev");
     git("add", "."); git("commit", "--quiet", "-m", "base");
     const base = git("rev-parse", "HEAD");
     for (const [file, python, js] of [
       [".github/workflows/ci.yml", true, true],
+      [".depot/workflows/pull-request-ci.yml", true, true],
       ["scripts/ci-plan.mjs", true, true],
       ["README.md", false, false],
       ["docsfn/docs/content.md", false, true],
@@ -235,6 +237,79 @@ test("only ci.yml and non-standalone scripts force a full JavaScript run", () =>
       assert.equal(outputs.run_js, String(fullJs), file);
       assert.equal(outputs.run_devfn, String(fullJs), file);
     }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+// A change to nothing but package documents that no test or build reads selects no package.
+test("a change to package Markdown alone runs only the packages that read it", () => {
+  const { root, plan } = devfnFixture({
+    // Attributes that mark a file as binary do not hide it from the search.
+    ".gitattributes": "*.test.ts -diff\n",
+    "filefn/core/README.md": "# FileFn\n",
+    "filefn/core/CHANGELOG.md": "# Changelog\n",
+    "filefn/core/docs/guide.md": "# Guide\n",
+    "filefn/core/MIGRATION.md": "# Migration\n",
+    "filefn/core/src/prompt.md": "Bundled\n",
+    "filefn/docs/package.json": JSON.stringify({ name: "@filefn/docs", scripts: { build: "next build" } }),
+    "filefn/docs/content/index.md": "# Docs\n",
+    "clifn/core/README.md": "# CliFn\n",
+    "clifn/core/turbo.json": JSON.stringify({ extends: ["//"], tasks: { test: { inputs: ["$TURBO_ROOT$/devfn/config/**/*.{ts,js}", "$TURBO_ROOT$/devfn/*/package.json", "$TURBO_ROOT$/filefn/server/**"] } } }),
+    "filefn/server/package.json": JSON.stringify({ name: "@filefn/server" }),
+    "filefn/server/README.md": "# Server\n",
+    "clifn/core/tests/readme.test.ts": 'readFileSync(path.join(root, "README.md"));\n',
+    "devfn/config/README.md": "# Config\n",
+    "devfn/proxy/README.md": "# Proxy\n",
+    "devfn/proxy/template/package.json": JSON.stringify({ name: "template" }),
+    "devfn/proxy/template/README.md": "# Template\n",
+    "otherfn/cli/README.md": "# Other\n",
+    "otherfn/cli/src/docs.ts": 'files.filter((file) => file.endsWith(".md"));\nread("../../devfn/proxy/README.md");\nread("elsewhere/core/README.md");\nread("./README.md");\n',
+    "example/python/pyproject.toml": '[project]\nname = "example-python"\nreadme = "README.md"\n',
+    "example/python/README.md": "# Python\n",
+    "mcpfn/core/package.json": JSON.stringify({ name: "@mcpfn/core", files: ["dist", "README.md"], scripts: { test: "vitest run" } }),
+    "mcpfn/core/README.md": "# McpFn\n",
+  });
+  const append = (...files) => ({ put, read }) => files.forEach((file) => put(file, `${read(file)}\n`));
+  try {
+    for (const files of [
+      ["filefn/core/README.md"],
+      ["filefn/core/MIGRATION.md"],
+      ["devfn/config/README.md"],
+      ["example/python/README.md"],
+      ["mcpfn/core/README.md"],
+      ["filefn/core/README.md", "example/python/README.md", "mcpfn/core/README.md"],
+    ]) {
+      const outputs = plan(append(...files));
+      for (const name of ["run_js", "has_js_test", "run_devfn", "run_python", "run_mcpfn", "mcpfn_only"]) assert.equal(outputs[name], "false", `${files}: ${name}`);
+      assert.equal(outputs.python_matrix, "[]", String(files));
+    }
+    assert.equal(plan(({ put }) => put("otherfn/cli/NEW.md", "# New\n")).run_js, "true", "its package reads every .md file");
+    assert.equal(plan(({ put }) => put("filefn/core/LICENSE.md", "MIT\n")).run_js, "true", "an added document can change the published files");
+
+    for (const [files, dir] of [
+      [["filefn/core/CHANGELOG.md"], "filefn/core"],
+      [["filefn/core/docs/guide.md"], "filefn/core"],
+      [["filefn/core/src/prompt.md"], "filefn/core"],
+      [["filefn/docs/content/index.md"], "filefn/docs"],
+      [["clifn/core/README.md"], "clifn/core"],
+      [["devfn/proxy/README.md"], "devfn/proxy"],
+      [["devfn/proxy/template/README.md"], "devfn/proxy/template"],
+      [["otherfn/cli/README.md"], "otherfn/cli"],
+      // Any other change in the same pull request keeps the usual selection.
+      [["filefn/core/README.md", "devfn/proxy/src/index.ts"], "filefn/core"],
+    ]) {
+      const outputs = plan(append(...files));
+      assert.equal(outputs.run_js, "true", String(files));
+      assert.ok(outputs.js_build_filters.split(" ").includes(`--filter=..../${dir}`), `${files}: ${outputs.js_build_filters}`);
+    }
+    assert.match(plan("filefn/server/README.md").js_build_filters, /--filter=\.\/clifn\/core/, "a Turbo input that covers Markdown");
+    const invalid = plan(({ put }) => put("example/python/README.md", Buffer.from([0x63, 0x61, 0x66, 0xe9])));
+    assert.equal(invalid.run_python, "true", "a README that is not UTF-8 fails the Python build");
+    assert.equal(plan(() => symlinkSync("README.md", path.join(root, "filefn/core/LINK.md"))).run_js, "true", "a symlink");
+    // A docs site runs alone when the other changed documents are not read.
+    assert.equal(plan(append("filefn/core/README.md", "filefn/docs/content/index.md")).js_build_filters, "--filter=..../filefn/docs");
+    // A full plan skips nothing.
+    const full = plan("filefn/core/README.md", { CI_PLAN_MODE: "full" });
+    for (const name of ["full_js", "run_devfn", "full_python", "run_mcpfn"]) assert.equal(full[name], "true", name);
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });
 
@@ -485,10 +560,10 @@ test("a changed package without a task still runs that task in its dependents", 
 
 test("a package directory Turbo cannot take as a filter fails the plan when a filter would name it", () => {
   for (const [dir, file] of [
-    ["filefn/reference assets", "filefn/reference assets/notes.md"],
+    ["filefn/reference assets", "filefn/reference assets/notes.txt"],
     ["devfn/reference assets", "README.md"],
-    ["filefn/reference...", "filefn/reference.../notes.md"],
-    ["filefn/{x}", "filefn/{x}/notes.md"],
+    ["filefn/reference...", "filefn/reference.../notes.txt"],
+    ["filefn/{x}", "filefn/{x}/notes.txt"],
   ]) {
     const { root, plan } = devfnFixture({ [`${dir}/package.json`]: JSON.stringify({ name: "@fixture/odd" }), "README.md": "# Fixture\n" });
     try {

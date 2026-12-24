@@ -10,10 +10,9 @@ import { defineConfig } from 'vite';
 // React adapter is tested against; solid-js is deduplicated by vite-plugin-solid.
 const reactFixtureRoot = path.resolve(__dirname, '../../../react/node_modules');
 
-// @uifn/dom nests a patched svelte with its own @sveltejs/vite-plugin-svelte, apart from the
-// repository-wide hoist (UIF-32). The plugin compiles with the svelte beside it, and dedupe
-// resolves the runtime from here. Output from one copy cannot run on the other, so fail
-// before serving if npm ever hoists either package away from the other.
+// @uifn/dom has its own @sveltejs/vite-plugin-svelte, apart from the repository-wide hoist.
+// The plugin compiles with the svelte it resolves, and dedupe resolves the runtime from here.
+// Output from one copy cannot run on another, so fail before serving if npm ever splits them.
 const svelteFrom = (dir: string) =>
   fs.realpathSync(createRequire(path.join(dir, 'noop.js')).resolve('svelte/package.json'));
 const sveltePluginDir = createRequire(__filename)
