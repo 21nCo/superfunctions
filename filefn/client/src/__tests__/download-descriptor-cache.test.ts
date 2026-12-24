@@ -878,6 +878,18 @@ describe('createDownloadDescriptorCache', () => {
       else expect(cache.getActiveScope()).toMatchObject(expected);
     });
 
+    it.each([
+      ['throws', (): string => { throw new Error('unreadable scope'); }, 'unreadable scope'],
+      ['is invalid', (): string => '', 'principalId'],
+    ] as const)('keeps a switch made while setScope reads an argument that then %s', (_label, read, message) => {
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now });
+      expect(() => cache.setScope({
+        ...SCOPE_B_PRINCIPAL,
+        get principalId() { cache.setScope(SCOPE_B_TENANT); return read(); },
+      })).toThrow(message);
+      expect(cache.getActiveScope()).toMatchObject(SCOPE_B_TENANT);
+    });
+
     it('supports targeted invalidation and prevents superseded loads from overwriting fresh loads', async () => {
       const clock = createClock();
       const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: clock.now, defaultTtlMs: 60_000 });
@@ -1898,6 +1910,41 @@ describe('createDownloadDescriptorCache', () => {
       // @ts-expect-error A custom descriptor type needs its own validate.
       createDownloadDescriptorCache<RenderDescriptor>({ scope: SCOPE_A });
       createDownloadDescriptorCache<RenderDescriptor>({ scope: SCOPE_A, validate: (value) => value as RenderDescriptor });
+      createDownloadDescriptorCache<DownloadDescriptor>({ scope: SCOPE_A });
+      createDownloadDescriptorCache<DownloadDescriptor>();
+    });
+
+    it('takes a descriptor type with a descriptor field of its own only in the wrapper', async () => {
+      interface NamedDescriptor { descriptor: string }
+      const cache = createDownloadDescriptorCache<NamedDescriptor>({
+        scope: SCOPE_A,
+        now: createClock().now,
+        validate: (value) => value as NamedDescriptor,
+        verifyBinding: () => true,
+      });
+      const req = { fileId: 'file_named', versionId: 'ver_1', intent: 'preview' as const };
+      // @ts-expect-error A bare answer would be read as the wrapper.
+      const bare: Parameters<typeof cache.resolve>[1] = () => ({ descriptor: 'value' });
+      expect(bare).toBeTypeOf('function');
+      expect(await cache.resolve(req, () => ({ descriptor: { descriptor: 'value' } }))).toEqual({ descriptor: 'value' });
+    });
+
+    it('keeps a dictionary without a prototype free of inherited names', async () => {
+      interface Dictionary { url: string; names: Record<string, string> }
+      const cache = createDownloadDescriptorCache<Dictionary>({
+        scope: SCOPE_A,
+        now: createClock().now,
+        validate: (value) => value as Dictionary,
+        verifyBinding: ({ names }) => !('toString' in names),
+      });
+      const names = Object.assign(Object.create(null) as Record<string, string>, { kept: 'yes' });
+      const delivered = await cache.resolve({ fileId: 'file_dictionary', versionId: 'ver_1', intent: 'preview' }, () => ({
+        url: 'https://storage.example.test/dictionary',
+        names,
+      }));
+      expect('toString' in delivered.names).toBe(false);
+      expect({ ...delivered.names }).toEqual({ kept: 'yes' });
+      expect(delivered.names).not.toBe(names);
     });
 
     it('deep-clones custom descriptors with nested header values by default', async () => {
@@ -2307,6 +2354,38 @@ describe('createDownloadDescriptorCache', () => {
       await expect(hit).rejects.toThrow('must not have a then property');
       expect(loader).toHaveBeenCalledTimes(1);
       expect(inherited.reads).toEqual([]);
+    });
+
+    it('never runs a proxy put behind Array.prototype by the last clock read of a cache hit', async () => {
+      const clock = createClock();
+      const trapped = vi.fn();
+      let readsUntilChange = 0;
+      const cache = createDownloadDescriptorCache<string[]>({
+        scope: SCOPE_A,
+        now: () => {
+          if (readsUntilChange > 0 && --readsUntilChange === 0) {
+            const trap = (_target: object, key: PropertyKey) => { if (key === 'then') trapped(); return undefined; };
+            Object.setPrototypeOf(Array.prototype, new Proxy(Object.prototype, {
+              has: (target, key) => { trap(target, key); return key in target; },
+              get: (target, key, receiver) => { trap(target, key); return Reflect.get(target, key, receiver); },
+            }));
+          }
+          return clock.now();
+        },
+        defaultTtlMs: 60_000,
+        validate: (value) => value as string[],
+      });
+      const req = { fileId: 'file_array_proxy', versionId: 'ver_1', intent: 'preview' as const };
+      const loader = async () => ({ descriptor: ['https://storage.example.test/array'], authenticatedScope: SCOPE_A });
+      await cache.resolve(req, loader);
+      readsUntilChange = 3;
+      let hit: Promise<string[]>;
+      // A hit settles in this same turn.
+      try { hit = cache.resolve(req, loader); }
+      finally { Object.setPrototypeOf(Array.prototype, Object.prototype); }
+      await expect(hit).rejects.toThrow('must not have a then property');
+      expect(readsUntilChange).toBe(0);
+      expect(trapped).not.toHaveBeenCalled();
     });
 
     it('refuses an inherited then that detaching from a caller signal adds, without reading it', async () => {

@@ -18,6 +18,7 @@ export type {
   DownloadDescriptorResolveContext,
   ResolvedDownloadDescriptor,
   DownloadDescriptorResolver,
+  DownloadDescriptorResolverResult,
   DownloadDescriptorAuthHeadersProvider,
   DownloadDescriptorBindingVerifier,
   DownloadDescriptorCacheInvalidateFilter,

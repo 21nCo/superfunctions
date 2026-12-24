@@ -95,6 +95,10 @@ export interface DownloadDescriptorResolveContext {
   readonly credentials: 'omit';
 }
 
+/**
+ * A resolver's answer with its binding and expiry. Any answer that has a `descriptor` field, and
+ * otherwise only the fields below, is read as this wrapper.
+ */
 export interface ResolvedDownloadDescriptor<TDescriptor = DownloadDescriptor> {
   descriptor: TDescriptor;
   /**
@@ -106,9 +110,17 @@ export interface ResolvedDownloadDescriptor<TDescriptor = DownloadDescriptor> {
   ttlMs?: number;
 }
 
+/**
+ * What a resolver may answer. A descriptor type with a `descriptor` field of its own could be
+ * mistaken for the wrapper, so it must always be wrapped.
+ */
+export type DownloadDescriptorResolverResult<TDescriptor = DownloadDescriptor> =
+  | ResolvedDownloadDescriptor<TDescriptor>
+  | (TDescriptor extends unknown ? ('descriptor' extends keyof TDescriptor ? never : TDescriptor) : never);
+
 export type DownloadDescriptorResolver<TDescriptor = DownloadDescriptor> = (
   context: DownloadDescriptorResolveContext,
-) => Promise<TDescriptor | ResolvedDownloadDescriptor<TDescriptor>> | TDescriptor | ResolvedDownloadDescriptor<TDescriptor>;
+) => Promise<DownloadDescriptorResolverResult<TDescriptor>> | DownloadDescriptorResolverResult<TDescriptor>;
 
 export type DownloadDescriptorAuthHeadersProvider = (
   scope: Readonly<NormalizedDownloadDescriptorCacheScope>,
@@ -558,7 +570,7 @@ function clonePlainData<T>(value: T, seen = new Map<unknown, unknown>()): T {
     throw new TypeError('Unable to clone non-plain download descriptor; validate must reduce it to plain data');
   }
   const isArray = Array.isArray(value);
-  const out: object = value instanceof Date ? new Date(Date.prototype.getTime.call(value)) : isArray ? [] : {};
+  const out: object = value instanceof Date ? new Date(Date.prototype.getTime.call(value)) : isArray ? [] : Object.getPrototypeOf(value) === null ? Object.create(null) : {};
   seen.set(value, out);
   if (isArray) (out as unknown[]).length = value.length;
   for (const key of Reflect.ownKeys(value)) {
@@ -570,6 +582,20 @@ function clonePlainData<T>(value: T, seen = new Map<unknown, unknown>()): T {
     Object.defineProperty(out, key, { value: item, writable: true, enumerable: true, configurable: true });
   }
   return out as T;
+}
+
+/**
+ * Whether reading `then` from a copy made here could find one or run host code. Only own fields
+ * of ordinary objects are looked up, because `in` would run the traps of a proxy that has been
+ * put behind `Array.prototype` or `Date.prototype`.
+ */
+function mayReadThen(copy: object): boolean {
+  const hasThen = (holder: object): boolean => Object.prototype.hasOwnProperty.call(holder, 'then');
+  if (hasThen(copy)) return true;
+  const proto: object | null = Object.getPrototypeOf(copy);
+  if (proto === null) return false;
+  if (proto !== Object.prototype && (hasThen(proto) || Object.getPrototypeOf(proto) !== Object.prototype)) return true;
+  return hasThen(Object.prototype);
 }
 
 /** Reads each scope field once; validation happens later in `normalizeScope`. */
@@ -604,6 +630,10 @@ export function createDownloadDescriptorCache<TDescriptor>(
   options: DownloadDescriptorCacheOptions<TDescriptor> & { validate: (descriptor: unknown) => TDescriptor },
 ): DownloadDescriptorCache<TDescriptor>;
 export function createDownloadDescriptorCache(options?: DownloadDescriptorCacheOptions): DownloadDescriptorCache;
+/** Lets a call name the default type explicitly. */
+export function createDownloadDescriptorCache<TDescriptor extends DownloadDescriptor>(
+  options?: DownloadDescriptor extends TDescriptor ? DownloadDescriptorCacheOptions : never,
+): DownloadDescriptorCache;
 export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   options: DownloadDescriptorCacheOptions<TDescriptor> = {},
 ): DownloadDescriptorCache<TDescriptor> {
@@ -905,7 +935,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
    * the last host callback, which could still add an inherited one.
    */
   function assertNoThen(copy: TDescriptor): void {
-    if (typeof copy === 'object' && copy !== null && 'then' in copy) {
+    if (typeof copy === 'object' && copy !== null && mayReadThen(copy)) {
       throw new TypeError('Download descriptor copies must not have a then property');
     }
   }
@@ -1463,10 +1493,14 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         return;
       }
       let next: NormalizedDownloadDescriptorCacheScope;
-      try { next = normalizeScope(scope); }
-      catch (error) { clearScopeIfDirty('Download descriptor invalidated by invalid scope'); throw error; }
       // Reading the scope can run host code: a sign-out, switch or disposal made there wins.
-      if (disposed || setScopeCalls !== call) return;
+      const superseded = () => disposed || setScopeCalls !== call;
+      try { next = normalizeScope(scope); }
+      catch (error) {
+        if (!superseded()) clearScopeIfDirty('Download descriptor invalidated by invalid scope');
+        throw error;
+      }
+      if (superseded()) return;
       const nextKey = scopeKeyOf(next);
       if (nextKey !== activeScopeKey) {
         const frozenNext = Object.freeze(next);
