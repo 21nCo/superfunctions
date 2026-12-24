@@ -183,7 +183,6 @@ export function createSveltePartAction(
     let inlineStyle: { original: string | null; applied: string } | undefined;
     let eventCleanups: Array<() => void> = [];
     let appliedValue: unknown;
-    let appliedType: unknown;
 
     const clearAppliedStyles = () => {
       if (inlineStyle && node.getAttribute('style') === inlineStyle.applied) {
@@ -224,10 +223,6 @@ export function createSveltePartAction(
         if (name !== 'style') setAttribute(node, name, value);
       }
       appliedAttributes = nextAttributes;
-      // A text field that becomes a checkbox or radio takes the typed text along as its value attribute; it is not sent.
-      if (appliedType !== undefined && !isTicked(appliedType) && isTicked(attributes.type) && nextValue === null
-        && node.getAttribute('value') !== String(defaultValue ?? '')) node.removeAttribute('value');
-      appliedType = attributes.type;
 
       if (typeof next.attributes?.style === 'string' && typeof attributes.style === 'string') {
         // Preserve the declaration list. CSSOM may report an empty value for the

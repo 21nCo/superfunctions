@@ -108,12 +108,22 @@
     rootNode = node;
     bridge.registerElement(initialDefinition.rootPart, undefined, node as HTMLElement | null);
   }, () => bridge.notifyDomCommit(), untrack(() => readEarlyEdit));
-  // A checkbox or radio would send the empty default that stays. An effect runs after the renderer has written it.
+  // A checkbox or radio without a value sends `on`: not the empty default that stays, and not the text somebody typed
+  // before the type changed, which the browser moves to the value attribute. An effect runs after the renderer.
   if (untrack(() => element) === 'input' && initialDefinition.fieldRole === 'control') {
+    let typed: string | undefined;
+    $effect(() => {
+      const input = rootNode as HTMLInputElement | null;
+      const keepTyped = () => { typed = isTicked(input?.type) ? undefined : input?.value; };
+      input?.addEventListener('input', keepTyped, true);
+      return () => input?.removeEventListener('input', keepTyped, true);
+    });
     $effect(() => {
       const { type, value, defaultValue } = partProps.attributes ?? {};
-      if (spreadProps.defaultValue === '' && isTicked(type) && value == null && defaultValue == null
-        && rootNode?.getAttribute('value') === '') rootNode.removeAttribute('value');
+      if (!isTicked(type) || value != null) return;
+      const sent = rootNode?.getAttribute('value');
+      const isLeftover = sent === '' ? spreadProps.defaultValue === '' && defaultValue == null : sent === typed && sent !== String(defaultValue ?? '');
+      if (isLeftover) rootNode?.removeAttribute('value');
     });
   }
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {

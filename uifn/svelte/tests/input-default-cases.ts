@@ -88,6 +88,13 @@ export function describeInputDefault(version: RegExp) {
       expect([field().checked, sent()]).toEqual([true, value]);
     });
 
+    it.each(['hidden', 'submit', ...(hydrated ? ['text'] : [])])('keeps its own value when a %s becomes a checkbox', async (type) => {
+      const set = await show(hydrated, { field: { type }, drawn: { value: 'own', checked: true } });
+      await set({ type: 'checkbox' });
+      field().checked = true;
+      expect(sent()).toBe('own');
+    });
+
     it('keeps its own value attribute', async () => {
       await show(hydrated, { field: { type: 'hidden' }, drawn: { value: 'own' } });
       expect(sent()).toBe('own');
