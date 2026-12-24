@@ -3,6 +3,7 @@
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import type { RawSqlValue } from "@superfunctions/db";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import * as datafnServer from "../src/index.js";
@@ -801,12 +802,25 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
 
     expect(await datafnServer.readStoredLegacyGrantClassification(db, storedId, policy))
       .toMatchObject({ status: "qualified" });
+    // Some drivers bind an unpaired surrogate as U+FFFD, and better-sqlite3 does so only on some
+    // Node versions. Do it here, so that the query itself always finds the stored grant.
+    const raw = db.rawSql!;
+    const normalizing = Object.assign(Object.create(db), {
+      rawSql: {
+        dialect: raw.dialect,
+        execute: raw.execute.bind(raw),
+        query: (statement: string, params: RawSqlValue[] = []) => raw.query(
+          statement, params.map((value) => typeof value === "string" ? Buffer.from(value).toString() : value),
+        ),
+      },
+    }) as typeof db;
     for (const id of ["test-grant-\uD800", "test-grant-\uDC00"]) {
-      // The driver binds an unpaired surrogate as U+FFFD, so the query itself finds the stored grant.
-      expect(await db.rawSql!.query(`SELECT "id" FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE "id" = ?`, [id]))
+      expect(await normalizing.rawSql!.query(`SELECT "id" FROM "${GLOBAL_PERMISSIONS_TABLE}" WHERE "id" = ?`, [id]))
         .toEqual([{ id: storedId }]);
-      expect(await datafnServer.readStoredLegacyGrantClassification(db, id, policy))
-        .toEqual({ status: "unclassified" });
+      for (const store of [db, normalizing]) {
+        expect(await datafnServer.readStoredLegacyGrantClassification(store, id, policy))
+          .toEqual({ status: "unclassified" });
+      }
     }
   });
 
