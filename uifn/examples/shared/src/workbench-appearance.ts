@@ -87,19 +87,23 @@ function offeredAxes(policy: AppearancePolicy): readonly AppearanceAxis[] {
   return editableAxes(policy).filter((axis) => axis !== 'direction' && axis !== 'contrast');
 }
 
-/** `latest` with the axes that differ between `previous` and `next`. An axis `next` leaves out returns to its default. */
-function mergeChanges(
-  latest: SavedAppearance,
+/** The axes the user changed between `previous` and `next`. */
+function changedAxes(
   previous: SavedAppearance,
   next: SavedAppearance,
   offered: readonly AppearanceAxis[],
-): SavedAppearance {
+): readonly AppearanceAxis[] {
   const before = axisValues(previous);
   const after = axisValues(next);
   // A choice sets at least one offered axis and a reset leaves them all out. A reset covers every offered axis, not
   // just those this page knew, and no other axis.
   const isReset = offered.every((axis) => after[axis] === undefined);
-  const changed = isReset ? offered : APPEARANCE_AXES.filter((axis) => before[axis] !== after[axis]);
+  return isReset ? offered : APPEARANCE_AXES.filter((axis) => before[axis] !== after[axis]);
+}
+
+/** `latest` with the `changed` axes taken from `next`. An axis `next` leaves out returns to its default. */
+function mergeChanges(latest: SavedAppearance, next: SavedAppearance, changed: Iterable<AppearanceAxis>): SavedAppearance {
+  const after = axisValues(next);
   const merged = axisValues(latest);
   for (const axis of changed) merged[axis] = after[axis];
   const { 'scheme.mode': mode, 'scheme.light': light, 'scheme.dark': dark, ...rest } = merged;
@@ -138,8 +142,10 @@ export function createWorkbenchAppearanceStore(
   const policy = definePolicy({}, registry);
   const defaults = parseAppearance('{}', registry).appearance;
   const offered = offeredAxes(pagePolicy);
-  // The choices this page last loaded or saved. A failed save leaves it, so the next save includes that change.
+  // The choices this page last loaded or tried to save, and the axes changed since its last load or successful save.
+  // A failed save keeps its axes, so the next save writes them even when a choice is back at its loaded value.
   let previous = seedAppearance(undefined, query);
+  const unsaved = new Set<AppearanceAxis>();
 
   function readSaved(profiles: AppearanceProfileStore, stored: string | null | undefined): AppearanceValue | undefined {
     // The profile store still offers the rows of a value whose version it does not know. Only a newer version is trusted.
@@ -163,9 +169,12 @@ export function createWorkbenchAppearanceStore(
       const stored = storage.get(APPEARANCE_PROFILE_STORAGE_KEY);
       const saved = readSaved(openDraft(stored).profiles, stored);
       previous = seedAppearance(saved, query);
+      unsaved.clear();
       return saved;
     },
     save(appearance) {
+      for (const axis of changedAxes(previous, appearance, offered)) unsaved.add(axis);
+      previous = appearance;
       try {
         const stored = storage.get(APPEARANCE_PROFILE_STORAGE_KEY);
         if (stored === undefined) return false;
@@ -173,7 +182,7 @@ export function createWorkbenchAppearanceStore(
         // failed or interrupted save leaves the previous choices in place.
         const { draft, profiles } = openDraft(stored);
         const latest = readSaved(profiles, stored);
-        const choices = latest ? mergeChanges(latest, previous, appearance, offered) : appearance;
+        const choices = latest ? mergeChanges(latest, appearance, unsaved) : appearance;
         profiles.remove(WORKBENCH_PROFILE_ID);
         profiles.select(saveProfile(profiles, resolveAppearance(policy, choices, defaults).value).id);
         const next = draft.get(APPEARANCE_PROFILE_STORAGE_KEY);
@@ -181,7 +190,7 @@ export function createWorkbenchAppearanceStore(
         if (!profiles.lastPersistenceSucceeded || typeof next !== 'string') return false;
         const result: unknown = storage.set(APPEARANCE_PROFILE_STORAGE_KEY, next);
         if (result === false) return false;
-        previous = appearance;
+        unsaved.clear();
         return true;
       } catch {
         return false;

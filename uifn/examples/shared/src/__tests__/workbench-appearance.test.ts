@@ -165,7 +165,8 @@ describe('workbench appearance store', () => {
       expect(openStore(storage).load()).toEqual({ ...defaults, ...choices, scheme: defaults.scheme });
     });
 
-    it('does not take a choice switched back after a failed save for a reset', () => {
+    // A page opened on a light query before another page saved `choices`, whose own writes fail until `recover()`.
+    function openStaleWithFullStorage() {
       const storage = fakeLocalStorage();
       const query = { theme: 'light' };
       let full = true;
@@ -178,11 +179,33 @@ describe('workbench appearance store', () => {
       }, query);
       stale.load();
       openStore(storage).save(choices);
+      return { storage, stale, recover: () => { full = false; } };
+    }
 
+    it('saves a choice switched back after a failed save, and does not take it for a reset', () => {
+      const { storage, stale, recover } = openStaleWithFullStorage();
       expect(stale.save({ scheme: { mode: 'dark' } })).toBe(false);
-      full = false;
+      recover();
       expect(stale.save({ scheme: { mode: 'light' } })).toBe(true);
-      expect(openStore(storage).load()).toMatchObject({ shape: 'round', typeface: 'serif', size: 1.125, density: 'compact' });
+      expect(openStore(storage).load()).toEqual({ ...defaults, ...choices, scheme: { ...choices.scheme, mode: 'light' } });
+    });
+
+    it('saves a failed reset together with the next choice', () => {
+      const { storage, stale, recover } = openStaleWithFullStorage();
+      expect(stale.save({})).toBe(false);
+      recover();
+      expect(stale.save({ density: 'spacious' })).toBe(true);
+      expect(openStore(storage).load()).toEqual({ ...defaults, density: 'spacious' });
+    });
+
+    it('stops carrying a failed change once it is saved', () => {
+      const { storage, stale, recover } = openStaleWithFullStorage();
+      expect(stale.save({ scheme: { mode: 'dark' } })).toBe(false);
+      recover();
+      expect(stale.save({ scheme: { mode: 'light' } })).toBe(true);
+      openStore(storage).save(choices);
+      expect(stale.save({ scheme: { mode: 'light' }, density: 'spacious' })).toBe(true);
+      expect(openStore(storage).load()).toEqual({ ...defaults, ...choices, density: 'spacious' });
     });
   });
 
