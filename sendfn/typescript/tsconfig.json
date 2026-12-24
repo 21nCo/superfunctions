@@ -5,14 +5,17 @@
     "moduleResolution": "NodeNext",
     "baseUrl": ".",
     "paths": {
+      "authfn": ["../../authfn/core/src/types.ts"],
+      "@superfunctions/auth": ["../../packages/auth/src/index.ts"],
       "@superfunctions/db": ["../../packages/db/src/index.ts"],
       "@superfunctions/delivery": ["../../packages/delivery/src/index.ts"],
       "@superfunctions/http": ["../../packages/http/src/index.ts"],
+      "@superfunctions/observability": ["../../packages/observability/src/index.ts"],
       "sendfn/errors": ["./src/errors.ts"],
       "sendfn/adapters/aws-ses": ["./src/email/aws-ses-adapter.ts"],
       "#sendfn-sdk/*": ["./src/utils/provider-sdks/*.d.cts"]
     },
-    "lib": ["ES2020", "DOM"],
+    "lib": ["ES2020", "ES2022.Array", "ES2022.Error", "DOM"],
     "declaration": true,
     "sourceMap": true,
     "strict": true,
