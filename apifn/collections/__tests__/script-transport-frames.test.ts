@@ -387,6 +387,62 @@ describe("assertion frames", () => {
     expect(counts.get(table)).toBe(1);
   });
 
+  it("limits the listing of properties and prototypes, over all results together", () => {
+    const table = Object.fromEntries([["run", () => {}], ...Array.from({ length: 60_000 }, (_, id) => [`key ${id}`, id])]);
+    const { counts } = countEnumerations(() => {
+      const results = Array.from({ length: 100 }, () => ({ name: "sample", passed: false, actual: { table } }));
+      expect([...assertionFrames(results)].flatMap(decodeAssertionFrame)).toHaveLength(100);
+    });
+    expect(counts.get(table)).toBeLessThan(25);
+
+    let prototype = {};
+    for (let level = 0; level < 5_000; level++) prototype = Object.create(prototype);
+    const instances = Array.from({ length: 100 }, () => ({ name: "sample", passed: false, actual: Object.assign(Object.create(prototype), { a: 1 }) }));
+    const next = vi.spyOn(Object, "getPrototypeOf");
+    try {
+      expect([...assertionFrames(instances)].flatMap(decodeAssertionFrame).map(({ actual }) => actual)).toEqual(Array(100).fill({ a: 1 }));
+      expect(next.mock.calls.length).toBeLessThan(15_000);
+    } finally {
+      next.mockRestore();
+    }
+  });
+
+  it("limits the work for long arrays without items, also when they are sent", () => {
+    const sparse = new Array(30_000_000);
+    const { counts } = countEnumerations(() => {
+      const results = Array.from({ length: 50 }, () => ({ name: "sample", passed: false, actual: [sparse] }));
+      expect([...assertionFrames(results)].flatMap(decodeAssertionFrame)[0].actual).toEqual([sparse]);
+    });
+    expect(counts.get(sparse)).toBeLessThan(5);
+  });
+
+  it("does not convert a BigInt that is just too large to text", () => {
+    const convert = vi.spyOn(BigInt.prototype, "toString");
+    try {
+      const { received } = transmit([{ name: "sample", passed: false, actual: (1n << 524_288n) - 1n }]);
+      expect(received[0].actual).toBe("[value too large to report]");
+      expect(convert).not.toHaveBeenCalled();
+    } finally {
+      convert.mockRestore();
+    }
+  });
+
+  it("sends an outcome that is not a boolean as one", () => {
+    const { received } = transmit([{ name: "sample", passed: (() => {}) as never }, { name: "next", passed: undefined as never }]);
+
+    expect(received).toEqual([{ name: "sample", passed: true }, { name: "next", passed: false }]);
+  });
+
+  it("refuses to decode frames that are too large or do not hold results", () => {
+    const [[result]] = [...assertionFrames([{ name: "sample", passed: true }])];
+    const cookie = (value: unknown) => encodeCookieFrame(value, createMeter("Cookie data"));
+
+    expect(() => decodeAssertionFrame(Array(20).fill(new Uint8Array(20 * KIB)))).toThrow("chunk limit");
+    for (const bytes of [cookie("text"), cookie(null), cookie([]), cookie({ name: 1, passed: true }), cookie({ name: "sample" })]) {
+      expect(() => decodeAssertionFrame([result, bytes])).toThrow("not valid");
+    }
+  });
+
   it("refuses an unsupported object everywhere it appears in a result", () => {
     const shared = Object.assign(new WeakMap(), { a: 1 });
     const { received } = transmit([{ name: "sample", passed: false, expected: shared, actual: { shared } }]);
@@ -641,6 +697,32 @@ describe("cookie frames", () => {
 
   it.each(unsupportedObjects)("refuses %s with or without properties", (_label, create) => {
     for (const value of variants(create)) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+  });
+
+  it.each<[string, () => object]>([
+    ["a Map", () => new Map([["x", 3]])],
+    ["a Set", () => new Set([1])],
+    ["a date", () => new Date(0)],
+    ["a buffer", () => new ArrayBuffer(8)],
+    ["a typed array", () => new Uint16Array(4)],
+    ["a data view", () => new DataView(new ArrayBuffer(8))],
+  ])("refuses %s with properties of its own, which would be lost", (_label, create) => {
+    expect(decodeCookieFrame(encodeCookieFrame(create(), meter()))).toEqual(create());
+    expect(() => encodeCookieFrame([Object.assign(create(), { label: "marker" })], meter())).toThrow("cannot be sent");
+  });
+
+  it("refuses to decode frames that are not valid", () => {
+    const [text, list] = [encodeCookieFrame("text", meter()), encodeCookieFrame([1], meter())];
+    // A list whose only item is replaced: by a reference to an object that is not there, and by nothing.
+    const reference = Uint8Array.from([...list.slice(0, -2), ...encodeCookieFrame([list, list], meter()).slice(-2)]);
+    reference[reference.length - 1] = 9;
+    const view = encodeCookieFrame(new Uint8Array(1), meter());
+    // A view of a number instead of a buffer would allocate that many bytes.
+    const viewOfNumber = Uint8Array.from([...view.slice(0, 4), ...encodeCookieFrame(1_000, meter())]);
+
+    for (const bytes of [Uint8Array.from([...text, 0]), reference, list.slice(0, -1), viewOfNumber]) {
+      expect(() => decodeCookieFrame(bytes)).toThrow(/not valid|incomplete/);
+    }
   });
 
   it("refuses detached buffers", () => {

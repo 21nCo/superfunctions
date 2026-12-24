@@ -26,6 +26,7 @@ const MAX_TEXT_BIGINT_BITS = 1024;
 const getter = (prototype: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(prototype, key)?.get;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayName = getter(typedArrayPrototype, Symbol.toStringTag)!;
+const typedArrayLength = getter(typedArrayPrototype, "length")!;
 const typedArray = viewGetters(typedArrayPrototype);
 const dataView = viewGetters(DataView.prototype);
 const arrayBufferLength = getter(ArrayBuffer.prototype, "byteLength")!;
@@ -77,12 +78,15 @@ class Entries {
 }
 
 /**
- * What the results of one list share about values that are measured and then not sent. Such values
- * use up none of the budget for sent bytes, so this limits the work they can cause together.
+ * What the results of one list share about work that no sent byte pays for: measuring values that
+ * are then not sent, and listing the properties of objects that take few bytes. The budget for sent
+ * bytes does not cover it, so this limits how much of it the results can cause together.
  */
 class Unsent {
   /** Why an object cannot be sent. Whatever contains it cannot be sent either. */
   readonly reasons = new Map<object, string>();
+  /** Whether what inherits from a prototype is unsupported. */
+  readonly prototypes = new Map<object, boolean>();
   private left = UNSENT_BUDGET_BYTES;
 
   /** Most bytes the next object may take. It shrinks as work is wasted, so small objects are still reported for long. */
@@ -95,11 +99,17 @@ class Unsent {
   }
 }
 
+/** An array longer than this stores only its items, so its empty places take no time to list. */
+const MAX_STORED_PLACES = 2 ** 25;
+const PLACES_PER_PROPERTY = 64;
+
 /** What is already known about the objects of one frame or result, so that no pass enumerates them again. */
 class Capture {
   private readonly entries = new Map<object, Entries>();
   /** Bytes of the objects that were measured and can be sent. */
   measured = 0;
+  /** Properties listed so far. The empty places of an array count too, but take far less time each. */
+  listed = 0;
 
   constructor(readonly unsent = new Unsent()) {}
 
@@ -109,8 +119,19 @@ class Capture {
 
   of(object: object): Entries {
     let entries = this.entries.get(object);
-    if (!entries) this.entries.set(object, (entries = new Entries(object)));
+    if (!entries) {
+      this.entries.set(object, (entries = new Entries(object)));
+      this.listed += entries.keys.length;
+      if (Array.isArray(object)) this.listed += Math.floor(Math.min(object.length, MAX_STORED_PLACES) / PLACES_PER_PROPERTY);
+    }
     return entries;
+  }
+
+  /** Refuses a built-in object with properties besides its content, because they would be lost. */
+  refuseProperties(object: object, content = 0): void {
+    const { length } = Object.keys(object);
+    this.listed += length;
+    if (length !== content) throw unsupported();
   }
 }
 
@@ -166,9 +187,11 @@ class FrameWriter {
   }
 
   private bigint(value: bigint): void {
-    // Checked before the conversion to text, which is slow for a huge number.
+    // Checked before the conversion to text, which is slow for a huge number. One byte is for the
+    // kind of number, and one to three are for its length.
     const room = this.limit - this.size;
-    if (BigInt.asIntN(room * 8 + 1, value) !== value) this.take(room + 1);
+    const largest = Math.max(0, Math.min(room - 2, 127), Math.min(room - 3, 2 ** 14 - 1), room - 4);
+    if (BigInt.asIntN(largest * 8 + 1, value) !== value) this.take(room + 1);
     const digits = (value < 0n ? -value : value).toString(16);
     const hex = digits.length % 2 ? `0${digits}` : digits;
     this.byte(value < 0n ? Tag.NegativeBigInt : Tag.BigInt);
@@ -202,6 +225,7 @@ class FrameWriter {
     } else {
       this.write(buffer, depth + 1);
     }
+    if (!this.out) this.capture.refuseProperties(view, typed ? typedArrayLength.call(view) : 0);
   }
 
   private array(array: unknown[], depth: number): void {
@@ -266,6 +290,8 @@ class FrameWriter {
     this.ids.set(value, this.nextId++);
 
     if (types.isArrayBufferView(value)) return this.view(value, depth);
+    const isContent = types.isAnyArrayBuffer(value) || types.isMap(value) || types.isSet(value) || types.isDate(value);
+    if (isContent && !this.out) this.capture.refuseProperties(value);
     if (types.isAnyArrayBuffer(value)) {
       // A copy cannot stay shared or resizable. For a diagnostic only the content matters.
       if (types.isSharedArrayBuffer(value) || (!this.visibleOnly && arrayBufferResizable?.call(value))) throw unsupported();
@@ -293,7 +319,7 @@ class FrameWriter {
     if (types.isRegExp(value) || types.isNativeError(value) || types.isBoxedPrimitive(value)) throw unsupported();
     if (Array.isArray(value)) return this.array(value, depth);
     // An object that was captured earlier has already passed this check.
-    if (!this.capture.has(value) && (inheritsUnsupported(value) || hasUnsupportedType(value))) throw unsupported();
+    if (!this.capture.has(value) && (inheritsUnsupported(value, this.capture.unsent.prototypes) || hasUnsupportedType(value))) throw unsupported();
     const entries = this.capture.of(value);
     this.refuseLongList(value, entries.keys);
     this.byte(Tag.Object);
@@ -351,25 +377,36 @@ function builtInSource(value: unknown): string | undefined {
 /**
  * Tells whether an object inherits from a built-in class or iterator that cannot be sent, in any
  * context. An instance of a class written in JavaScript, whether a script's own or the platform's,
- * cannot be told from a plain object once its prototype is replaced. This function reads only prototypes, and stops at a proxy because going on would run script code.
+ * cannot be told from a plain object once its prototype is replaced. This function reads only
+ * prototypes, and stops at a proxy because going on would run script code. `known` keeps the
+ * answers, so that a long chain of prototypes is followed once and not for every object.
  */
-function inheritsUnsupported(value: object): boolean {
+function inheritsUnsupported(value: object, known: Map<object, boolean>): boolean {
+  const followed: object[] = [];
+  let answer: boolean | undefined;
   for (let prototype = Object.getPrototypeOf(value); prototype; prototype = Object.getPrototypeOf(prototype)) {
-    if (types.isProxy(prototype) || UNSUPPORTED_PROTOTYPES.has(prototype)) return true;
-    if (prototype === Object.prototype) continue;
-    const own = (key: PropertyKey) => Reflect.getOwnPropertyDescriptor(prototype, key)?.value;
-    const constructor = own("constructor");
-    if (isPlatformClass(constructor)) return true;
-    // A bound function has no name here, and is not a class.
-    const type = builtInSource(constructor)?.match(/^function (\w+)\(/)?.[1];
-    if (type) {
-      if (!RECOGNISED_CLASSES.has(type)) return true;
-    } else if (builtInSource(own(Symbol.iterator))?.startsWith("function [Symbol.iterator](")) {
-      // Built-in iterators have no class. Borrowed array, Map and Set iterators have other names.
-      return true;
+    answer = known.get(prototype);
+    if (answer === undefined) {
+      followed.push(prototype);
+      if (isUnsupportedPrototype(prototype)) answer = true;
     }
+    if (answer !== undefined) break;
   }
-  return false;
+  for (const prototype of followed) known.set(prototype, answer ?? false);
+  return answer ?? false;
+}
+
+function isUnsupportedPrototype(prototype: object): boolean {
+  if (types.isProxy(prototype) || UNSUPPORTED_PROTOTYPES.has(prototype)) return true;
+  if (prototype === Object.prototype) return false;
+  const own = (key: PropertyKey) => Reflect.getOwnPropertyDescriptor(prototype, key)?.value;
+  const constructor = own("constructor");
+  if (isPlatformClass(constructor)) return true;
+  // A bound function has no name here, and is not a class.
+  const type = builtInSource(constructor)?.match(/^function (\w+)\(/)?.[1];
+  if (type) return !RECOGNISED_CLASSES.has(type);
+  // Built-in iterators have no class. Borrowed array, Map and Set iterators have other names.
+  return builtInSource(own(Symbol.iterator))?.startsWith("function [Symbol.iterator](") ?? false;
 }
 
 const TYPE_TESTS = [
@@ -490,6 +527,10 @@ function encode(
   return bytes;
 }
 
+function notValid(): TypeError {
+  return new TypeError("Script transport frame is not valid");
+}
+
 function decode(bytes: Uint8Array): unknown {
   const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const objects: object[] = [];
@@ -520,7 +561,8 @@ function decode(bytes: Uint8Array): unknown {
   };
   const properties = (object: object) => {
     for (let left = count(); left > 0; left--) {
-      const key = read() as string;
+      const key = read();
+      if (typeof key !== "string") throw notValid();
       // Defined rather than assigned, so that a "__proto__" key stays a property.
       Object.defineProperty(object, key, { value: read(), writable: true, enumerable: true, configurable: true });
     }
@@ -540,7 +582,11 @@ function decode(bytes: Uint8Array): unknown {
       case Tag.Utf16: return chunk(count() * 2, "utf16le");
       case Tag.BigInt: return BigInt(`0x${chunk(count(), "hex")}`);
       case Tag.NegativeBigInt: return -BigInt(`0x${chunk(count(), "hex")}`);
-      case Tag.Reference: return objects[count()];
+      case Tag.Reference: {
+        const object = objects[count()];
+        if (!object) throw notValid();
+        return object;
+      }
       case Tag.Date: return add(new Date(input.readDoubleLE(take(8))));
       case Tag.Buffer: {
         const length = count();
@@ -552,7 +598,10 @@ function decode(bytes: Uint8Array): unknown {
         const View = (globalThis as Record<string, any>)[VIEW_TYPES[byte()]];
         const offset = count();
         const length = count();
-        return (objects[id] = new View(read(), offset, length / (View.BYTES_PER_ELEMENT ?? 1)));
+        const buffer = read();
+        // Anything else, such as a number, would make a view of new memory of that size.
+        if (!View || !types.isArrayBuffer(buffer)) throw notValid();
+        return (objects[id] = new View(buffer, offset, length / (View.BYTES_PER_ELEMENT ?? 1)));
       }
       case Tag.Map: {
         const map = add(new Map());
@@ -583,10 +632,12 @@ function decode(bytes: Uint8Array): unknown {
         return properties(array);
       }
       case Tag.Object: return properties(add({}));
-      default: throw new TypeError("Script transport frame is not valid");
+      default: throw notValid();
     }
   }
-  return read();
+  const value = read();
+  if (position !== input.length) throw notValid();
+  return value;
 }
 
 function cookieFrameTooLarge(): RangeError {
@@ -615,18 +666,25 @@ export function decodeCookieFrame<T>(bytes: Uint8Array): T {
 function reportable(value: unknown, capture: Capture): unknown {
   // Measuring a value that is not an object takes no time worth limiting.
   const object = typeof value === "object" && value !== null ? value : undefined;
+  // Checked first, because even an object that takes no bytes has its properties listed.
+  if (object && capture.unsent.limit === 0) return TOO_LARGE;
+  const listedBefore = capture.listed;
   const writer = new FrameWriter(object ? capture.unsent.limit : MAX_DIAGNOSTIC_BYTES, true, capture);
   try {
     writer.write(value);
     checkRealTypes(value);
-    if (object) capture.measured += writer.size;
+    if (object) {
+      capture.measured += writer.size;
+      // A property that is sent takes more than one byte, so this is only the listing that found nothing to send.
+      capture.unsent.waste(Math.max(0, capture.listed - listedBefore - writer.size));
+    }
     return value;
   } catch (error) {
     const reason = error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;
     if (object) {
       capture.unsent.reasons.set(object, reason);
       // The part that did not fit may be far larger than the work of finding that out.
-      capture.unsent.waste(Math.min(writer.size, MAX_DIAGNOSTIC_BYTES));
+      capture.unsent.waste(Math.max(capture.listed - listedBefore, Math.min(writer.size, MAX_DIAGNOSTIC_BYTES)));
     }
     return reason;
   }
@@ -658,7 +716,8 @@ function asText(value: unknown): string {
  * way, so that one result never costs the others.
  */
 function encodeAssertion(result: AssertionResult, brief: boolean, unsent?: Unsent): Uint8Array {
-  const { passed, expected, actual } = result;
+  const { expected, actual } = result;
+  const passed = Boolean(result.passed);
   const name = asText(result.name);
   const error = result.error === undefined ? undefined : asText(result.error);
   let omitted = TOO_LARGE;
@@ -759,5 +818,11 @@ export function* assertionFrames(results: AssertionResult[]): Generator<Uint8Arr
 }
 
 export function decodeAssertionFrame(frame: Uint8Array[]): AssertionResult[] {
-  return frame.map((bytes) => decode(bytes) as AssertionResult);
+  const size = frame.reduce((sum, bytes) => sum + bytes.byteLength + ASSERTION_OVERHEAD_BYTES, 0);
+  if (size > MAX_FRAME_BYTES) throw new RangeError("Assertion results exceed the script transport chunk limit");
+  return frame.map((bytes) => {
+    const result = decode(bytes) as AssertionResult | null | undefined;
+    if (typeof result?.name !== "string" || typeof result.passed !== "boolean") throw notValid();
+    return result;
+  });
 }
