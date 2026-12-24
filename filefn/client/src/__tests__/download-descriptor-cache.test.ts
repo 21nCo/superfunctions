@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { describe, it, expect, vi } from 'vitest';
 import {
   createDownloadDescriptorCache,
@@ -2092,6 +2093,70 @@ describe('createDownloadDescriptorCache', () => {
       ).rejects.toThrow('Unable to clone non-plain download descriptor');
       expect(verifyBinding).not.toHaveBeenCalled();
       expect(cache.size).toBe(0);
+    });
+
+    it('never reuses, stores or joins a lookup for the current version', async () => {
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now, defaultTtlMs: 60_000 });
+      const req = { fileId: 'file_current', intent: 'download' as const };
+      let current = 'rev-1';
+      const firstLoad = createDeferred<ResolvedDownloadDescriptor>();
+      const loader = vi.fn(async () => makeBoundResult(current, SCOPE_A));
+
+      const before = cache.resolve(req, () => firstLoad.promise);
+      current = 'rev-2';
+      // A lookup made after the revision changed must not wait for the older load.
+      expect(await cache.resolve(req, loader)).toEqual(makeDescriptor('rev-2'));
+      firstLoad.resolve(makeBoundResult('rev-1', SCOPE_A));
+      expect(await before).toEqual(makeDescriptor('rev-1'));
+      expect(cache.size).toBe(0);
+      expect(cache.peek(req)).toBeUndefined();
+
+      current = 'rev-3';
+      expect(await cache.resolve(req, loader)).toEqual(makeDescriptor('rev-3'));
+
+      const signedOut = cache.resolve(req, loader);
+      cache.setScope(null);
+      await expect(signedOut).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE' });
+    });
+
+    it.each(['setScope', 'getScope'] as const)('rejects every caller still pending at sign-out through %s, whichever turn it runs in', async (mode) => {
+      // Signs out a growing number of microtasks after the load settles, to cover every turn of delivery.
+      const delivered: boolean[] = [];
+      for (let turns = 0; turns < 20; turns += 1) {
+        let polled: PolledDownloadDescriptorCacheScope | null = { ...SCOPE_A, sessionGeneration: 1 };
+        const cache = createDownloadDescriptorCache({
+          ...(mode === 'getScope' ? { getScope: () => polled } : { scope: SCOPE_A }),
+          now: createClock().now,
+          defaultTtlMs: 60_000,
+        });
+        const req = { fileId: 'file_fulfil', versionId: 'ver_1', intent: 'download' as const };
+        const loaded = createDeferred<ResolvedDownloadDescriptor>();
+        const callers = [cache.resolve(req, () => loaded.promise), cache.resolve(req, () => loaded.promise)];
+        const results = Promise.allSettled(callers);
+        loaded.resolve(makeBoundResult('fulfil', SCOPE_A));
+        for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+        // `inspect` reads the promise state without waiting a turn.
+        const pending = callers.map((caller) => inspect(caller).includes('<pending>'));
+        if (mode === 'getScope') polled = null;
+        else cache.setScope(null);
+        expect((await results).map(({ status }) => status), `sign-out after ${turns} turns`)
+          .toEqual(pending.map((isPending) => (isPending ? 'rejected' : 'fulfilled')));
+        delivered.push(!pending[0]);
+      }
+      expect(new Set(delivered)).toEqual(new Set([false, true]));
+    });
+
+    it('refuses a custom copy with a then property, which fulfilment would run', async () => {
+      const then = vi.fn();
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: createClock().now,
+        clone: (descriptor) => Object.defineProperty({ ...descriptor }, 'then', { get: then }),
+      });
+      await expect(
+        cache.resolve({ fileId: 'file_then', versionId: 'ver_1', intent: 'download' }, async () => makeBoundResult('then', SCOPE_A)),
+      ).rejects.toThrow('must not have a then property');
+      expect(then).not.toHaveBeenCalled();
     });
   });
 });

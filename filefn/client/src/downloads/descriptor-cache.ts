@@ -63,7 +63,12 @@ export interface DownloadDescriptorCacheKey {
   /** Optional consistency assertion checked against the host-selected active scope. */
   scope?: DownloadDescriptorCacheScope;
   fileId: string;
+  /**
+   * Without a `versionId` or `variant` the request means "the current version", which can
+   * change at any time: it is loaded on every call and never cached, reused or coalesced.
+   */
   versionId?: string;
+  /** Without a `versionId`, must name content that never changes, because its descriptor is reused. */
   variant?: string;
   intent: DownloadDescriptorIntent;
 }
@@ -988,50 +993,56 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     }
   }
 
-  /** Resolves with a box: resolving with a bare custom copy would read its `then` while other waiters are pending. */
-  function attachWaiter(record: InFlightRecord<TDescriptor>, signal: AbortSignal | undefined): Promise<{ value: TDescriptor }> {
-    if (isAborted(signal)) return Promise.reject(abortReason(signal!));
-    return new Promise<{ value: TDescriptor }>((resolve, reject) => {
-      let finished = false;
-      let detached = false;
-      let forwarded: AbortSignal | undefined;
-      const anyFn = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
-      const onAbort = () => {
-        if (finished) return;
-        finished = true;
-        waiter.cleanup();
-        record.waiters.delete(waiter);
-        reject(abortReason(signal!));
-        if (record.waiters.size === 0 && !record.settled) {
-          record.stale = true;
-          record.settled = true;
-          activeRecords.delete(record);
-          if (inFlight.get(record.key) === record) inFlight.delete(record.key);
-          record.controller.abort(createAbortError());
-        }
-      };
-      const waiter: InFlightWaiter<TDescriptor> = {
-        signal,
-        resolve: (value) => {
-          if (!finished) { finished = true; resolve({ value }); }
-        },
-        reject: (reason) => { if (!finished) { finished = true; reject(reason); } },
-        cleanup: () => {
-          if (detached) return;
-          detached = true;
-          try { signal?.removeEventListener('abort', onAbort); }
-          catch { /* a throwing override must not keep any waiter from settling */ }
-          forwarded?.removeEventListener('abort', onAbort);
-        },
-      };
-      record.waiters.add(waiter);
-      if (signal) {
-        forwarded = typeof anyFn === 'function' ? anyFn.call(AbortSignal, [signal]) : undefined;
-        signal.addEventListener('abort', onAbort, { once: true });
-        forwarded?.addEventListener('abort', onAbort, { once: true });
-        if (isAborted(signal)) onAbort();
+  /** `fulfil` and `reject` settle the caller's own promise, so no turn passes between the final fence and its fulfilment. */
+  function attachWaiter(
+    record: InFlightRecord<TDescriptor>,
+    signal: AbortSignal | undefined,
+    fulfil: (value: TDescriptor) => void,
+    reject: (reason: unknown) => void,
+  ): void {
+    if (isAborted(signal)) {
+      reject(abortReason(signal!));
+      return;
+    }
+    let finished = false;
+    let detached = false;
+    let forwarded: AbortSignal | undefined;
+    const anyFn = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+    const onAbort = () => {
+      if (finished) return;
+      finished = true;
+      waiter.cleanup();
+      record.waiters.delete(waiter);
+      reject(abortReason(signal!));
+      if (record.waiters.size === 0 && !record.settled) {
+        record.stale = true;
+        record.settled = true;
+        activeRecords.delete(record);
+        if (inFlight.get(record.key) === record) inFlight.delete(record.key);
+        record.controller.abort(createAbortError());
       }
-    });
+    };
+    const waiter: InFlightWaiter<TDescriptor> = {
+      signal,
+      resolve: (value) => {
+        if (!finished) { finished = true; fulfil(value); }
+      },
+      reject: (reason) => { if (!finished) { finished = true; reject(reason); } },
+      cleanup: () => {
+        if (detached) return;
+        detached = true;
+        try { signal?.removeEventListener('abort', onAbort); }
+        catch { /* a throwing override must not keep any waiter from settling */ }
+        forwarded?.removeEventListener('abort', onAbort);
+      },
+    };
+    record.waiters.add(waiter);
+    if (signal) {
+      forwarded = typeof anyFn === 'function' ? anyFn.call(AbortSignal, [signal]) : undefined;
+      signal.addEventListener('abort', onAbort, { once: true });
+      forwarded?.addEventListener('abort', onAbort, { once: true });
+      if (isAborted(signal)) onAbort();
+    }
   }
 
   function assertLookupLive(
@@ -1093,7 +1104,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   }
 
   return {
-    async resolve(rawRequest, loader) {
+    // Everything up to the load is synchronous, and a throw here rejects the caller's promise.
+    resolve: (rawRequest, loader) => new Promise<TDescriptor>((fulfil, reject) => {
       if (disposed) throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
       const request = captureRequest(rawRequest);
       assertAbortSignal(request.signal);
@@ -1145,7 +1157,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             if (!reached(cached.freshUntil, hitNowMs)) {
               entries.delete(target.key);
               entries.set(target.key, cached);
-              return cloned;
+              fulfil(cloned);
+              return;
             }
             startedAt = hitNowMs;
           }
@@ -1165,7 +1178,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         (!useBuiltInTransport || existing.builtIn)
       ) {
         if (pruneAbortedWaiters(existing)) {
-          return (await attachWaiter(existing, request.signal)).value;
+          attachWaiter(existing, request.signal, fulfil, reject);
+          return;
         }
         assertLookupLive(target, targetGen, request.signal);
       }
@@ -1182,10 +1196,12 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         stale: false,
         settled: false,
       };
-      const promise = attachWaiter(record, request.signal);
-      if (record.waiters.size === 0 || record.settled) return (await promise).value;
+      attachWaiter(record, request.signal, fulfil, reject);
+      if (record.waiters.size === 0 || record.settled) return;
 
-      inFlight.set(target.key, record);
+      // Only a load registered here can be joined or stored. One for the current version is
+      // neither, since a later caller may need a newer version.
+      if (target.versionId !== null || target.variant !== null) inFlight.set(target.key, record);
       activeRecords.add(record);
 
       const frozenScope = Object.freeze({ ...target.scope });
@@ -1316,6 +1332,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
               continue;
             }
             const cloned = cloneFn(validated);
+            // Fulfilling a promise reads `then`, which must not run host code after the final fence.
+            if (typeof cloned === 'object' && cloned !== null && 'then' in cloned) {
+              throw new TypeError('Download descriptor copies must not have a then property');
+            }
             if (!ensureLiveOrSettle(record)) return;
             if (!record.waiters.has(waiter)) continue;
             waiterClones.set(waiter, cloned);
@@ -1361,9 +1381,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
           if (!record.stale && !record.settled) settleRecordError(record, error, false);
         }
       })();
-
-      return (await promise).value;
-    },
+    }),
 
     peek(request) {
       if (disposed) return undefined;
