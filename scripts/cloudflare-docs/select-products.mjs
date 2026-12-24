@@ -1,6 +1,7 @@
 import process from "node:process";
 import { spawnSync } from "node:child_process";
 import {
+  docsProducts,
   existingProductIds,
   hasHost,
   jsonArray,
@@ -8,6 +9,7 @@ import {
   parseProducts,
   productIds,
 } from "./config.mjs";
+import { ROOT_FILES, sitesAffectedByRootFiles } from "./site-packages.mjs";
 
 const eventName = process.env.EVENT_NAME ?? "";
 const inputEnvironment = process.env.INPUT_ENVIRONMENT ?? "dev";
@@ -28,6 +30,9 @@ if (eventName === "workflow_dispatch") {
   const product = productFromLiveTag(refName);
   if (!product) fail(`Tag '${refName}' does not match a Superfunctions docs deploy target.`);
   products = product === "all" ? existingProductIds("live") : [product];
+} else if (eventName === "schedule") {
+  environment = "dev";
+  products = existingProductIds("dev");
 } else {
   environment = "dev";
   products = await productsSinceLastDeployment();
@@ -80,8 +85,10 @@ function productsFromChangedFiles(before, after) {
     if (existingProductIds().includes(productId)) selected.add(productId);
   };
 
+  for (const productId of productsFromRootFiles(before, after)) selectExisting(productId);
+
   for (const file of changedFiles) {
-    if (/^(package\.json|package-lock\.json|turbo\.json|scripts\/cloudflare-docs\/|scripts\/docs-site\/|\.github\/workflows\/superfunctions-docs-cloudflare-)/.test(file)) {
+    if (/^(scripts\/cloudflare-docs\/|scripts\/docs-site\/|\.github\/workflows\/superfunctions-docs-cloudflare-)/.test(file)) {
       return existingProductIds();
     }
     if (/^packages\/docs-theme\//.test(file)) {
@@ -123,6 +130,25 @@ function productsFromChangedFiles(before, after) {
   }
 
   return [...selected];
+}
+
+// A lockfile, root manifest or Turbo change deploys the sites that use what changed, judged commit by commit like the files.
+function productsFromRootFiles(before, after) {
+  const commits = git(["log", "--first-parent", "--format=%H", `${before}..${after}`, "--", ...ROOT_FILES]).split("\n").filter(Boolean);
+  const sites = new Map(existingProductIds().map((productId) => [productId, docsProducts[productId].docsDir]));
+  return commits.flatMap((commit) => {
+    const affected = sitesAffectedByRootFiles({ before: fileAt(`${commit}^1`), after: fileAt(commit), sites, report: (message) => console.error(message) });
+    console.error(`Root files of ${commit}: ${affected.join(", ") || "no site"}.`);
+    return affected;
+  });
+}
+
+function fileAt(commit) {
+  return (file) => {
+    const { status, stdout, stderr } = spawnSync("git", ["show", `${commit}:${file}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (status !== 0) throw new Error(stderr?.trim() || `cannot read ${file} at ${commit}`);
+    return stdout;
+  };
 }
 
 function productFromLiveTag(tag) {

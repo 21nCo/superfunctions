@@ -9,6 +9,7 @@ const adapterEntries = {
   'adapters/fcm': 'src/push/fcm.ts',
 };
 const edgeEntry = { edge: 'src/edge.ts' };
+const authFnEntry = { authfn: 'src/authfn.ts' };
 
 const shared: Options = {
   format: ['cjs', 'esm'],
@@ -48,12 +49,14 @@ function relativePackageImports(prefix: './' | '../'): NonNullable<Options['esbu
 export default defineConfig([
   {
     ...shared,
-    entry: { index: 'src/index.ts', ...edgeEntry },
+    entry: { index: 'src/index.ts', ...edgeEntry, ...authFnEntry },
     esbuildPlugins: [relativePackageImports('./')],
   },
   { ...shared, entry: adapterEntries, esbuildPlugins: [relativePackageImports('../')] },
   // Keeping Node and edge declarations separate keeps server-only peer types out of edge imports.
   { ...declarations, entry: { index: 'src/index.ts' } },
   { ...declarations, entry: { ...edgeEntry, ...adapterEntries } },
+  // Separate, so no declaration that another entry shares mentions AuthFn.
+  { ...declarations, entry: authFnEntry },
   { ...shared, entry: { errors: 'src/errors.ts' }, format: ['cjs'], dts: true },
 ]);

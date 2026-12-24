@@ -1,6 +1,6 @@
 {
   "name": "@devfn/testing",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Deterministic fixtures, fake listeners and the networking qualification harness for DevFn",
   "repository": {
     "type": "git",
