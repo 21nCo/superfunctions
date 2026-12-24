@@ -7,7 +7,6 @@ import { promisify } from "node:util";
 
 import { assertEnvironmentKeyCasing, isCredentialKey, resolveContainedPath, type ComposeServiceSpec } from "@devfn/config";
 import { runGatedCommand, stopGatedLauncher, waitForReadiness, type GatedCommandRunner } from "@devfn/processes";
-import { dockerContainerMissing } from "./inspect.js";
 import { createScopedPathInterpolator, readComposeEnvDefinitions, selectedInterpolationReferences, simpleInterpolation } from "./path-interpolation.js";
 import { assertComposeSourceGraphBounded, composeInterpolationEnvFiles, normalizeComposeRawService, pathInterpolationNames, reconcileComposeUniqueResources, type ComposeSourceInventory } from "./source-files.js";
 
@@ -1536,6 +1535,14 @@ function supportedComposeVersion(output: string): boolean {
     if (actual[index] !== MINIMUM_COMPOSE_VERSION[index]) return actual[index] > MINIMUM_COMPOSE_VERSION[index];
   }
   return true;
+}
+
+function dockerContainerMissing(error: unknown): boolean {
+  const candidate = error as { message?: unknown; stderr?: unknown };
+  const stderr = typeof candidate.stderr === "string" ? candidate.stderr : "";
+  const message = typeof candidate.message === "string" ? candidate.message : "";
+  const detail = `${stderr}\n${message}`;
+  return /no such (?:object|container)/i.test(detail);
 }
 
 interface EffectivePort { target: number; published?: string | number; host_ip?: string; protocol?: string }
