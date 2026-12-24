@@ -101,7 +101,7 @@ function createHarness(controlled = true) {
 describe('PHASE_04 public controller contract', () => {
   it('exposes the uniform lifecycle for every current public controller factory', () => {
     for (const factoryName of PUBLIC_CONTROLLER_FACTORIES) {
-      const factory = publicCore[factoryName] as (inputs?: Record<string, unknown>) => {
+      const factory = publicCore[factoryName] as (inputs: Record<string, unknown> | undefined, env: { scopeId: string }) => {
         readonly status: string;
         readonly state: unknown;
         readonly snapshot: { readonly version: number; readonly status: string };
@@ -120,7 +120,7 @@ describe('PHASE_04 public controller contract', () => {
         : factoryName === 'createTourController'
           ? { steps: [{ id: 'one', title: 'One', target: '#one' }] }
           : undefined;
-      const controller = factory(inputs);
+      const controller = factory(inputs, { scopeId: factoryName });
       const initial = vi.fn();
       const unsubscribe = controller.subscribe(initial);
 
@@ -171,112 +171,112 @@ describe('PHASE_04 public controller contract', () => {
     }> = [
       {
         name: 'Accordion',
-        create: (onChange) => publicCore.createAccordionController({ type: 'single', value: 'one', items: ['one', 'two'], onValueChange: onChange }),
+        create: (onChange) => publicCore.createAccordionController({ type: 'single', value: 'one', items: ['one', 'two'], onValueChange: onChange }, { scopeId: 'test-accordion' }),
         inputs: { value: 'two' }, read: (state) => state.value, expected: 'two',
       },
       {
         name: 'Checkbox',
-        create: (onChange) => publicCore.createCheckboxController({ checked: false, onCheckedChange: onChange }),
+        create: (onChange) => publicCore.createCheckboxController({ checked: false, onCheckedChange: onChange }, { scopeId: 'test-checkbox' }),
         inputs: { checked: true }, read: (state) => state.checked, expected: true,
       },
       {
         name: 'Collapsible',
-        create: (onChange) => publicCore.createCollapsibleController({ open: false, onOpenChange: onChange }),
+        create: (onChange) => publicCore.createCollapsibleController({ open: false, onOpenChange: onChange }, { scopeId: 'test-collapsible' }),
         inputs: { open: true }, read: (state) => state.open, expected: true,
       },
       {
         name: 'Combobox',
-        create: (onChange) => publicCore.createComboboxController({ value: 'one', items: ['one', 'two'], onValueChange: onChange }),
+        create: (onChange) => publicCore.createComboboxController({ value: 'one', items: ['one', 'two'], onValueChange: onChange }, { scopeId: 'test-combobox' }),
         inputs: { value: 'two' }, read: (state) => state.value, expected: 'two',
       },
       {
         name: 'ContextMenu',
-        create: (onChange) => publicCore.createContextMenuController({ open: false, onOpenChange: onChange }),
+        create: (onChange) => publicCore.createContextMenuController({ open: false, onOpenChange: onChange }, { scopeId: 'test-context-menu' }),
         inputs: { open: true }, read: (state) => state.open, expected: true,
       },
       {
         name: 'Dialog',
-        create: (onChange) => publicCore.createDialogController({ open: false, onOpenChange: onChange }),
+        create: (onChange) => publicCore.createDialogController({ open: false, onOpenChange: onChange }, { scopeId: 'test-dialog' }),
         inputs: { open: true }, read: (state) => state.open, expected: true,
       },
       {
         name: 'Menu',
-        create: (onChange) => publicCore.createMenuController({ open: false, onOpenChange: onChange }),
+        create: (onChange) => publicCore.createMenuController({ open: false, onOpenChange: onChange }, { scopeId: 'test-menu' }),
         inputs: { open: true }, read: (state) => state.open, expected: true,
       },
       {
         name: 'HoverCard',
-        create: (onChange) => publicCore.createHoverCardController({ open: false, onOpenChange: onChange }),
+        create: (onChange) => publicCore.createHoverCardController({ open: false, onOpenChange: onChange }, { scopeId: 'test-hover-card' }),
         inputs: { open: true }, read: (state) => state.open, expected: true,
       },
       {
         name: 'Menubar',
-        create: (onChange) => publicCore.createMenubarController({ value: 'one', items: [{ id: 'one' }, { id: 'two' }], onValueChange: onChange }),
+        create: (onChange) => publicCore.createMenubarController({ value: 'one', items: [{ id: 'one' }, { id: 'two' }], onValueChange: onChange }, { scopeId: 'test-menubar' }),
         inputs: { value: 'two' }, read: (state) => state.value, expected: 'two',
       },
       {
         name: 'NavigationMenu',
-        create: (onChange) => publicCore.createNavigationMenuController({ value: 'one', items: [{ id: 'one' }, { id: 'two' }], onValueChange: onChange }),
+        create: (onChange) => publicCore.createNavigationMenuController({ value: 'one', items: [{ id: 'one' }, { id: 'two' }], onValueChange: onChange }, { scopeId: 'test-navigation-menu' }),
         inputs: { value: 'two' }, read: (state) => state.value, expected: 'two',
       },
       {
         name: 'Pagination',
-        create: (onChange) => publicCore.createPaginationController({ count: 100, page: 1, onPageChange: onChange }),
+        create: (onChange) => publicCore.createPaginationController({ count: 100, page: 1, onPageChange: onChange }, { scopeId: 'test-pagination' }),
         inputs: { page: 2 }, read: (state) => state.page, expected: 2,
       },
       {
         name: 'Popover',
-        create: (onChange) => publicCore.createPopoverController({ open: false, onOpenChange: onChange }),
+        create: (onChange) => publicCore.createPopoverController({ open: false, onOpenChange: onChange }, { scopeId: 'test-popover' }),
         inputs: { open: true }, read: (state) => state.open, expected: true,
       },
       {
         name: 'Progress',
-        create: (onChange) => publicCore.createProgressController({ value: 10, onValueChange: onChange }),
+        create: (onChange) => publicCore.createProgressController({ value: 10, onValueChange: onChange }, { scopeId: 'test-progress' }),
         inputs: { value: 20 }, read: (state) => state.value, expected: 20,
       },
       {
         name: 'RadioGroup',
-        create: (onChange) => publicCore.createRadioGroupController({ value: 'one', items: ['one', 'two'], onValueChange: onChange }),
+        create: (onChange) => publicCore.createRadioGroupController({ value: 'one', items: ['one', 'two'], onValueChange: onChange }, { scopeId: 'test-radio-group' }),
         inputs: { value: 'two' }, read: (state) => state.value, expected: 'two',
       },
       {
         name: 'Select',
-        create: (onChange) => publicCore.createSelectController({ value: 'one', items: ['one', 'two'], onValueChange: onChange }),
+        create: (onChange) => publicCore.createSelectController({ value: 'one', items: ['one', 'two'], onValueChange: onChange }, { scopeId: 'test-select' }),
         inputs: { value: 'two' }, read: (state) => state.value, expected: 'two',
       },
       {
         name: 'Slider',
-        create: (onChange) => publicCore.createSliderController({ value: [10], onValueChange: onChange }),
+        create: (onChange) => publicCore.createSliderController({ value: [10], onValueChange: onChange }, { scopeId: 'test-slider' }),
         inputs: { value: [20] }, read: (state) => state.value, expected: [20],
       },
       {
         name: 'Switch',
-        create: (onChange) => publicCore.createSwitchController({ checked: false, onCheckedChange: onChange }),
+        create: (onChange) => publicCore.createSwitchController({ checked: false, onCheckedChange: onChange }, { scopeId: 'test-switch' }),
         inputs: { checked: true }, read: (state) => state.checked, expected: true,
       },
       {
         name: 'Tabs',
-        create: (onChange) => publicCore.createTabsController({ value: 'one', items: ['one', 'two'], onValueChange: onChange }),
+        create: (onChange) => publicCore.createTabsController({ value: 'one', items: ['one', 'two'], onValueChange: onChange }, { scopeId: 'test-tabs' }),
         inputs: { value: 'two' }, read: (state) => state.value, expected: 'two',
       },
       {
         name: 'Toggle',
-        create: (onChange) => publicCore.createToggleController({ pressed: false, onPressedChange: onChange }),
+        create: (onChange) => publicCore.createToggleController({ pressed: false, onPressedChange: onChange }, { scopeId: 'test-toggle' }),
         inputs: { pressed: true }, read: (state) => state.pressed, expected: true,
       },
       {
         name: 'ToggleGroup',
-        create: (onChange) => publicCore.createToggleGroupController({ type: 'multiple', value: ['one'], onValueChange: onChange }),
+        create: (onChange) => publicCore.createToggleGroupController({ type: 'multiple', value: ['one'], onValueChange: onChange }, { scopeId: 'test-toggle-group' }),
         inputs: { value: ['two'] }, read: (state) => state.value, expected: ['two'],
       },
       {
         name: 'Tooltip',
-        create: (onChange) => publicCore.createTooltipController({ open: false, onOpenChange: onChange }),
+        create: (onChange) => publicCore.createTooltipController({ open: false, onOpenChange: onChange }, { scopeId: 'test-tooltip' }),
         inputs: { open: true }, read: (state) => state.open, expected: true,
       },
       {
         name: 'TreeView expanded',
-        create: (onChange) => publicCore.createTreeViewController({ items: [{ id: 'one', children: [{ id: 'child' }] }], expanded: [], onExpandedChange: onChange }),
+        create: (onChange) => publicCore.createTreeViewController({ items: [{ id: 'one', children: [{ id: 'child' }] }], expanded: [], onExpandedChange: onChange }, { scopeId: 'test-tree-view' }),
         inputs: { expanded: ['one'] }, read: (state) => state.expanded, expected: ['one'],
       },
     ];
@@ -458,8 +458,8 @@ describe('PHASE_04 environment scope', () => {
     siblingController.destroy();
     secondController.destroy();
 
-    const defaultFirst = publicCore.createAccordionController({ items: ['one'] });
-    const defaultSecond = publicCore.createAccordionController({ items: ['two'] });
+    const defaultFirst = publicCore.createAccordionController({ items: ['one'] }, { scopeId: 'default-first' });
+    const defaultSecond = publicCore.createAccordionController({ items: ['two'] }, { scopeId: 'default-second' });
     expect(defaultFirst.parts.root.getProps().id).not.toBe(defaultSecond.parts.root.getProps().id);
     defaultFirst.destroy();
     defaultSecond.destroy();
