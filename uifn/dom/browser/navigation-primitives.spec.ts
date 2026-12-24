@@ -22,3 +22,19 @@ test('keeps styled context menu actions reachable in a short viewport', async ({
   await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
   await page.evaluate(() => window.__UIFN_NAVIGATION_HARNESS__.runShortContextMenu());
 });
+
+test('keeps the page behind a styled context menu still in a short viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 350 });
+  await page.goto('/browser/index.html');
+  await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
+  await page.addStyleTag({ content: 'body { min-height: 2000px; }' });
+  const scrolls = await page.evaluate(async () => {
+    const positions: number[] = [];
+    const record = () => positions.push(window.scrollY);
+    window.addEventListener('scroll', record);
+    await window.__UIFN_NAVIGATION_HARNESS__.runShortContextMenu();
+    window.removeEventListener('scroll', record);
+    return [...positions, window.scrollY];
+  });
+  expect(scrolls.every((position) => position === 0)).toBe(true);
+});

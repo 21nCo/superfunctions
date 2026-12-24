@@ -127,7 +127,7 @@ function setupCustomContextMenu(composition: 'render' | 'asChild'): void {
 }
 
 // A menu taller than a short viewport, with an absolute flyout the application places itself.
-function setupLongContextMenu(composition: 'render' | 'asChild'): void {
+function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties): void {
   warnings.length = 0;
   const fixture = document.createElement('div');
   fixture.id = 'phase11-react-root';
@@ -149,7 +149,7 @@ function setupLongContextMenu(composition: 'render' | 'asChild'): void {
     <ContextMenu defaultOpen items={items} style={{ position: 'fixed', left: 24, top: 24 }}>
       <ContextMenu.Trigger>Project</ContextMenu.Trigger>
       {composition === 'render' ? (
-        <ContextMenu.Content {...styled('content')} aria-label="Project actions" render={({ props }) => (
+        <ContextMenu.Content {...styled('content')} aria-label="Project actions" style={style} render={({ props }) => (
           <section {...props}>
             {ids.map((id) => id === 'action-12'
               ? <ContextMenu.SubmenuTrigger key={id} {...styled('submenuTrigger')} value={id}>{id}</ContextMenu.SubmenuTrigger>
@@ -158,7 +158,7 @@ function setupLongContextMenu(composition: 'render' | 'asChild'): void {
           </section>
         )} />
       ) : (
-        <ContextMenu.Content {...styled('content')} aria-label="Project actions" asChild>
+        <ContextMenu.Content {...styled('content')} aria-label="Project actions" style={style} asChild>
           <ul>
             {ids.map((id) => id === 'action-12'
               ? <ContextMenu.SubmenuTrigger key={id} {...styled('submenuTrigger')} value={id} asChild><li>{id}</li></ContextMenu.SubmenuTrigger>
@@ -234,7 +234,7 @@ declare global {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
       setupCustomContextMenu(composition: 'render' | 'asChild'): void;
-      setupLongContextMenu(composition: 'render' | 'asChild'): void;
+      setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties): void;
       setupSizedPopup(component: string): void;
       state(): Phase11State;
       finish(): Phase11State;

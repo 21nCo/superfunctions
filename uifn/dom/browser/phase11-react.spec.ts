@@ -55,13 +55,19 @@ for (const [composition, host] of [['render', 'SECTION'], ['asChild', 'UL']] as 
   });
 }
 
-for (const [composition, rows] of [['render', 'section > [data-uifn-part]'], ['asChild', 'ul > li']] as const) {
-  test(`a long styled React ContextMenu with ${composition} content stays reachable in a short viewport`, async ({ page }) => {
+// A transformed menu contains fixed flyouts, so its flyout has to leave through the top layer.
+for (const [composition, rows, style] of [
+  ['render', 'section > [data-uifn-part]', undefined],
+  ['asChild', 'ul > li', undefined],
+  ['render', 'section > [data-uifn-part]', { transform: 'translateZ(0)' }],
+  ['asChild', 'ul > li', { transform: 'translateZ(0)' }],
+] as const) {
+  test(`a long styled React ContextMenu with ${style ? 'transformed ' : ''}${composition} content stays reachable in a short viewport`, async ({ page }) => {
     await page.setViewportSize({ width: 640, height: 350 });
     await page.goto('/browser/index.html');
     await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
     await page.addStyleTag({ content: '[aria-label="Project actions"] > [role="menuitem"] { margin-inline-start: 3px; }' });
-    await page.evaluate((mode) => window.__UIFN_PHASE11_REACT__.setupLongContextMenu(mode), composition);
+    await page.evaluate(([mode, css]) => window.__UIFN_PHASE11_REACT__.setupLongContextMenu(mode, css), [composition, style] as const);
 
     const menu = page.getByRole('menu', { name: 'Project actions' });
     const action = (index: number) => menu.getByRole('menuitem', { name: `action-${index}`, exact: true });
@@ -107,6 +113,13 @@ for (const [composition, rows] of [['render', 'section > [data-uifn-part]'], ['a
       const box = await archive.boundingBox();
       return box!.x + box!.width / 2 - await menu.evaluate((element) => element.getBoundingClientRect().right);
     }).toBeGreaterThan(0);
+    // Only a flyout the menu would trap is raised, and it takes no popover box from the browser.
+    const flyout = menu.getByRole('menu');
+    expect(await flyout.evaluate((element) => element.matches(':popover-open'))).toBe(style !== undefined);
+    await expect(flyout).toHaveCSS('margin', '0px');
+    await expect(flyout).toHaveCSS('padding', '0px');
+    await expect(flyout).toHaveCSS('border-top-width', '0px');
+    await expect(flyout).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     // Playwright clicks only what receives the pointer at that point.
     await archive.click();
     await expect(page.locator('body')).toHaveAttribute('data-archived', 'true');
@@ -115,6 +128,21 @@ for (const [composition, rows] of [['render', 'section > [data-uifn-part]'], ['a
     expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
   });
 }
+
+test('a long React ContextMenu that keeps its own overflow places its own flyout', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 350 });
+  await page.goto('/browser/index.html');
+  await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
+  await page.evaluate(() => window.__UIFN_PHASE11_REACT__.setupLongContextMenu('render', { overflow: 'visible' }));
+  const menu = page.getByRole('menu', { name: 'Project actions' });
+  await expect(menu.getByRole('menuitem', { name: 'action-1', exact: true })).toBeFocused();
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('menuitem', { name: 'Archive' })).toBeFocused();
+  await expect(menu).not.toHaveAttribute('data-uifn-context-menu-viewport');
+  await expect(menu.getByRole('menu')).toHaveCSS('position', 'absolute');
+  expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
+});
 
 for (const [component, role, row] of [
   ['select', 'listbox', 'option'],

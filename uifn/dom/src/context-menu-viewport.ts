@@ -5,6 +5,8 @@ import { findUIFnItemScrollport, revealUIFnItemInScrollport } from './scrollport
 
 /** Marks content that the stylesheet caps to the viewport without restyling its rows. */
 const VIEWPORT_ATTRIBUTE = 'data-uifn-context-menu-viewport';
+/** Marks a flyout shown as a popover, so the stylesheet can drop the browser's popover box styles. */
+const FLYOUT_ATTRIBUTE = 'data-uifn-context-menu-flyout';
 /** The keys that move the highlight and that browsers also use to scroll. */
 const MOVE_KEYS = /^(?:Home|End|ArrowUp|ArrowDown)$/;
 const FLYOUT_STYLES = ['position', 'left', 'top', 'right', 'bottom'] as const;
@@ -53,14 +55,15 @@ const handoffs = new WeakMap<HTMLElement, Handoff>();
 /**
  * Scrolls context menu content whose markup the application owns, only while it is taller than
  * the viewport. Until then the application's layout is untouched. While it scrolls, the open
- * absolutely positioned flyout is placed in viewport coordinates so the scrollport cannot clip it.
+ * absolutely positioned flyout is placed in viewport coordinates so the scrollport cannot clip it,
+ * and in the browser's top layer when an element in between (a transformed list) would still trap it.
  */
 export function createUIFnContextMenuViewport(
   scope: UIFnDomScope,
   options: UIFnContextMenuViewportOptions,
 ): UIFnContextMenuViewport {
   const { content, getState } = options;
-  const flyouts = new Map<HTMLElement, { readonly positioner: UIFnPositioner; restore(): void }>();
+  const flyouts = new Map<HTMLElement, { readonly positioner: UIFnPositioner; raise(): void; restore(): void }>();
   let handoff = handoffs.get(content) ?? null;
   handoffs.delete(content);
   let active = false;
@@ -76,6 +79,25 @@ export function createUIFnContextMenuViewport(
       if (/absolute|fixed/.test(scope.window.getComputedStyle(current).position)) flyout = current;
     }
     return flyout;
+  };
+
+  /** Whether fixed coordinates alone take the flyout out of the scrollport; a popover is not trapped at all. */
+  const canLeave = (floating: HTMLElement | null) => (
+    floating?.hasAttribute('popover') || canUIFnFlyoutLeave(scope, floating, content)
+  );
+  const canPlaceFlyouts = () => typeof content.showPopover === 'function'
+    || [...content.querySelectorAll<HTMLElement>('[role="menu"]')].every((menu) => canLeave(flyoutOf(menu)));
+
+  const isScrollport = () => /auto|scroll/.test(scope.window.getComputedStyle(content).overflowY)
+    && content.scrollHeight > content.clientHeight;
+
+  /** Marks the content and reports whether that made it a scrollport; an application's own overflow or height can win. */
+  const cap = () => {
+    const height = content.offsetHeight;
+    content.setAttribute(VIEWPORT_ATTRIBUTE, '');
+    if (isScrollport() && content.offsetHeight < height) return true;
+    content.removeAttribute(VIEWPORT_ATTRIBUTE);
+    return false;
   };
 
   const reveal = () => {
@@ -96,7 +118,7 @@ export function createUIFnContextMenuViewport(
     const floating = id === undefined ? null : flyoutOf(options.getSubmenuContentElement(id));
     flyouts.forEach((flyout, element) => { if (element !== floating) flyout.positioner.stop(); });
     // A flyout the application already fixes to the viewport keeps its own position.
-    if (!reference || !floating || (!flyouts.has(floating) && scope.window.getComputedStyle(floating).position === 'fixed')) return;
+    if (!reference || !floating || (!flyouts.has(floating) && canLeave(floating) && scope.window.getComputedStyle(floating).position === 'fixed')) return;
     let flyout = flyouts.get(floating);
     if (!flyout) {
       const previous = FLYOUT_STYLES.map((property) => [property, floating.style[property]] as const);
@@ -113,10 +135,25 @@ export function createUIFnContextMenuViewport(
         autoUpdate: true,
         collisionPadding: 8,
       });
+      let raised = false;
       flyout = {
         positioner,
+        raise() {
+          if (!raised) {
+            if (canLeave(floating)) return;
+            raised = true;
+            floating.setAttribute(FLYOUT_ATTRIBUTE, '');
+            floating.setAttribute('popover', 'manual');
+          }
+          // Moving the menu in the document closes its popovers.
+          if (floating.isConnected && !floating.matches(':popover-open')) floating.showPopover();
+        },
         restore() {
           positioner.destroy();
+          if (raised) {
+            floating.removeAttribute('popover');
+            floating.removeAttribute(FLYOUT_ATTRIBUTE);
+          }
           for (const [property, value] of previous) floating.style[property] = value;
         },
       };
@@ -124,6 +161,7 @@ export function createUIFnContextMenuViewport(
       // The application's logical insets would otherwise stretch or collapse the fixed box.
       Object.assign(floating.style, { right: 'auto', bottom: 'auto' });
     }
+    flyout.raise();
     flyout.positioner.start();
   };
 
@@ -163,12 +201,9 @@ export function createUIFnContextMenuViewport(
       const height = active
         ? content.scrollHeight + content.offsetHeight - content.clientHeight
         : content.offsetHeight;
-      const scrolls = height > availableHeight
-        && [...content.querySelectorAll<HTMLElement>('[role="menu"]')]
-          .every((menu) => canUIFnFlyoutLeave(scope, flyoutOf(menu), content));
+      const scrolls = height > availableHeight && canPlaceFlyouts() && (active ? isScrollport() : cap());
       if (scrolls && !active) {
         active = true;
-        content.setAttribute(VIEWPORT_ATTRIBUTE, '');
         if (handoff) content.scrollTop = handoff.scrollTop;
         placeFlyout();
       } else if (!scrolls && active) release();

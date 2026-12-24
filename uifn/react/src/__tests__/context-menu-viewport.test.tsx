@@ -9,7 +9,7 @@ const ROW = 40;
 const VIEWPORT = { width: 640, height: 350 };
 const CAPPED = VIEWPORT.height - 16;
 const MARKER = 'data-uifn-context-menu-viewport';
-const SHEET = `[${MARKER}] { overflow-y: auto; padding: 0; } .flyout { position: absolute; right: 100%; }`;
+const SHEET = `[${MARKER}] { overflow-y: auto; max-height: 100dvh; padding: 0; } .flyout { position: absolute; right: 100%; }`;
 
 type Composition = 'render' | 'asChild';
 interface MenuOptions {
@@ -32,7 +32,8 @@ function mockLayout() {
   const height = (element: Element) => {
     if (element === document.documentElement) return VIEWPORT.height;
     if (!isRoot(element)) return ROW;
-    return element.hasAttribute(MARKER) ? Math.min(CAPPED, naturalHeight(element)) : naturalHeight(element);
+    const capped = element.hasAttribute(MARKER) && getComputedStyle(element).maxHeight !== 'none';
+    return capped ? Math.min(CAPPED, naturalHeight(element)) : naturalHeight(element);
   };
   const width = (element: Element) => (element === document.documentElement ? VIEWPORT.width : 200);
   const define = (name: string, get: (this: HTMLElement) => number) => {
@@ -91,6 +92,17 @@ function menuTree(composition: Composition, options: MenuOptions) {
   );
 }
 
+/** jsdom has no popovers: records the elements shown in the top layer. */
+function mockPopover() {
+  const raised = new Set<Element>();
+  const { matches } = Element.prototype;
+  vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+    return selector === ':popover-open' ? raised.has(this) : matches.call(this, selector);
+  });
+  HTMLElement.prototype.showPopover = function () { raised.add(this); };
+  return raised;
+}
+
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
 
 async function renderMenu(composition: Composition, options: MenuOptions = {}) {
@@ -127,6 +139,7 @@ afterEach(() => {
   document.head.innerHTML = '';
   document.documentElement.scrollTop = 0;
   vi.restoreAllMocks();
+  Reflect.deleteProperty(HTMLElement.prototype, 'showPopover');
 });
 
 describe.each(['render', 'asChild'] as const)('long React ContextMenu content composed with %s', (composition) => {
@@ -212,9 +225,47 @@ it('leaves an inline submenu in the scrolling list', async () => {
   expect(flyout().style.position).toBe('');
 });
 
-it('does not scroll content that would clip its flyout', async () => {
-  await renderMenu('render', { contentStyle: { transform: 'translateZ(0)' } });
+describe.each(['render', 'asChild'] as const)('transformed %s content', (composition) => {
+  const contentStyle = { transform: 'translateZ(0)' };
+
+  it('scrolls and shows its flyout in the top layer', async () => {
+    const raised = mockPopover();
+    await renderMenu(composition, { contentStyle });
+    expect(content().hasAttribute(MARKER)).toBe(true);
+    await press('End');
+    expect(document.activeElement).toBe(row('action-10'));
+    expect(content().scrollTop).toBe(11 * ROW - CAPPED);
+    await press('Home');
+    expect(document.activeElement).toBe(row('action-1'));
+    expect(content().scrollTop).toBe(ROW);
+    expect(raised.size).toBe(0);
+    await press('End');
+    await press('ArrowRight');
+    expect(document.activeElement).toBe(row('nested'));
+    expect([...raised]).toEqual([flyout()]);
+    expect(flyout().style.position).toBe('fixed');
+    // The flyout is raised where it is: it keeps its place in the application's markup.
+    expect(flyout().closest('[aria-label="Project actions"]')).toBe(content());
+  });
+
+  it('does not scroll where the browser has no top layer for the flyout', async () => {
+    await renderMenu(composition, { contentStyle });
+    expect(content().hasAttribute(MARKER)).toBe(false);
+  });
+});
+
+it.each([
+  ['keeps its content unclipped', { overflowY: 'visible' }],
+  ['clips its content', { overflowY: 'hidden' }],
+  ['sets its own height', { overflowY: 'auto', maxHeight: 'none' }],
+] as const)('leaves the flyout to an application that %s', async (_, contentStyle) => {
+  await renderMenu('render', { contentStyle });
+  // Only a menu that scrolls takes the key from the browser.
+  expect((await press('End')).defaultPrevented).toBe(false);
+  await press('ArrowRight');
+  expect(document.activeElement).toBe(row('nested'));
   expect(content().hasAttribute(MARKER)).toBe(false);
+  expect(flyout().getAttribute('style') ?? '').toBe('');
 });
 
 it('opens a right-to-left flyout on the left', async () => {
