@@ -25,11 +25,15 @@ const PROP = /^[a-z][A-Za-z0-9]*$/;
 const HEADLESS_PROPS = 'ComponentProps<typeof HeadlessPart>';
 const union = (names, quote) => names.map((name) => `${quote}${name}${quote}`).join(' | ');
 
+// The props every generated part declares itself; a bindable prop of the same name would be declared twice.
+const STYLED_PROPS = ['class', 'style', 'variant', 'size', 'density', 'unstyled', 'classes', 'styles'];
+
 // The bindable props a generated part takes from its headless component, as its props type names them.
 function sourceBindable(source) {
   // \x27 is a quote: the version-bump check would read a quoted pattern as a glob of files.
   const names = /& Pick<ComponentProps<typeof HeadlessPart>, (\x27[^>]*\x27)> & \{/.exec(source)?.[1].split(' | ').map((name) => name.slice(1, -1));
-  return names?.every((name) => PROP.test(name) && source.includes(`\n    ${name} = $bindable(),\n`)) ? names : null;
+  if (!names || new Set([...names, ...STYLED_PROPS]).size !== names.length + STYLED_PROPS.length) return null;
+  return names.every((name) => PROP.test(name) && source.split(`\n    ${name} = $bindable(),\n`).length === 2) ? names : null;
 }
 
 // The props type every generated part declares, as it appears in the source.

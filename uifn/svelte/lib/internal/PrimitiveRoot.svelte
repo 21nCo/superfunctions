@@ -14,6 +14,7 @@
   } from './compound.js';
   import {
     createSveltePartAction,
+    isTicked,
     toSvelteElementProps,
     toSvelteSpreadProps,
     toSvelteUserPartProps,
@@ -102,9 +103,19 @@
     if (element === 'input' && (hasDefault ||= 'defaultValue' in props)) props.defaultValue = props.value ?? props.defaultValue ?? '';
     return props;
   });
+  let rootNode: Element | null = null;
   const action = createSveltePartAction((node) => {
+    rootNode = node;
     bridge.registerElement(initialDefinition.rootPart, undefined, node as HTMLElement | null);
   }, () => bridge.notifyDomCommit(), untrack(() => readEarlyEdit));
+  // A checkbox or radio would send the empty default that stays. An effect runs after the renderer has written it.
+  if (untrack(() => element) === 'input' && initialDefinition.fieldRole === 'control') {
+    $effect(() => {
+      const { type, value, defaultValue } = partProps.attributes ?? {};
+      if (spreadProps.defaultValue === '' && isTicked(type) && value == null && defaultValue == null
+        && rootNode?.getAttribute('value') === '') rootNode.removeAttribute('value');
+    });
+  }
   const payload = $derived.by((): SveltePrimitiveRenderPayload => {
     epoch;
     return {

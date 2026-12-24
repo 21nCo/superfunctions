@@ -122,6 +122,32 @@ export function describeInputDefault(version: RegExp) {
     expect(sent()).toBe('start');
   });
 
+  describe.each([
+    [false, undefined], [false, {}], [true, undefined], [true, {}],
+  ] as const)('a box without a value of its own (hydrated: %s, drawn by the app: %j)', (hydrated, drawn) => {
+    const check = async () => {
+      field().checked = true;
+      await settle();
+    };
+
+    it.each([['checkbox', undefined], ['checkbox', null], ['radio', undefined], ['radio', null]])('sends no empty value once its defaultValue goes away (%s, %j)', async (type, gone) => {
+      const set = await show(hydrated, { field: { type, defaultValue: 'yes' }, drawn });
+      await set({ type, defaultValue: gone });
+      await check();
+      expect(sent()).toBe('on');
+      await set({ type, defaultValue: 'later' });
+      expect(sent()).toBe('later');
+    });
+
+    it.each([['checkbox', {}], ['checkbox', { defaultValue: 'start' }], ['radio', {}], ['radio', { defaultValue: 'start' }]])('never sends the text typed before it became a %s (%j)', async (type, props) => {
+      const set = await show(hydrated, { field: props, drawn });
+      await watchWrites(field()).type('typed');
+      await set({ ...props, type });
+      await check();
+      expect(sent()).toBe('on');
+    });
+  });
+
   it('keeps the text of a field that becomes hidden', async () => {
     const set = await show(false, { field: { defaultValue: 'start' } });
     await watchWrites(field()).type('typed');

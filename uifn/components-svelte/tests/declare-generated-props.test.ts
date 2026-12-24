@@ -82,6 +82,18 @@ describe('declareGeneratedProps', () => {
     expect(() => declareGeneratedProps({ srcDir, distDir })).toThrow(/index\.ts is not the generated index/);
   });
 
+  it.each([
+    ['a bindable prop twice', "'value' | 'value' | 'ref'", '    value = $bindable(),\n    value = $bindable(),\n'],
+    ['a styled prop as bindable too', "'value' | 'size' | 'ref'", '    value = $bindable(),\n    size = $bindable(),\n'],
+  ])('fails when a part declares %s', (_name, picked, declared) => {
+    const part = path.join(srcDir, 'generated', 'input', 'InputRoot.svelte');
+    const source = readFileSync(part, 'utf8');
+    const twice = source.replace("'value' | 'ref'", picked).replace('    value = $bindable(),\n', () => declared);
+    expect(twice.length).toBeGreaterThan(source.length + 10);
+    writeFileSync(part, twice);
+    expect(() => declareGeneratedProps({ srcDir, distDir })).toThrow(/InputRoot\.svelte is not a generated part/);
+  });
+
   it('fails when the root declaration is missing or drops a primitive re-export', () => {
     writeFileSync(path.join(distDir, 'index.d.ts'), "/*\nexport * from './generated/input/index.js';\n*/\n// export * from './generated/input/index.js';\nexport {};\n");
     expect(() => declareGeneratedProps({ srcDir, distDir })).toThrow(/index\.d\.ts does not re-export exactly the generated primitives/);
