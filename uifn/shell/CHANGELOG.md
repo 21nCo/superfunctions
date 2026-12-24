@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-experimental.10
+
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
+## 0.1.0-experimental.9
+
+- Align exact UIfn dependencies with the `@uifn/core` release that requires an ID source; no code changes.
+
 ## 0.1.0-experimental.8
 
 - Add `createSearch()` to the command registry: a search session of its own, whose searches, snapshot and subscribers are independent of other sessions and of the registry's shared one.

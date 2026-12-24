@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-experimental.4
+
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
+## 0.1.0-experimental.3
+
+- Update exact UIfn pins for Toolbar keyboard navigation, Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.
+
 ## 0.1.0-experimental.2
 
 - Fix the Svelte shell build against the published `@uifn/components-svelte` types while preserving component recipe defaults.

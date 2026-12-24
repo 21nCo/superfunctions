@@ -1,10 +1,21 @@
 # Changelog
 
-## 0.0.36
+## 0.0.38
 
 - The scroll-area thumb reaches both ends of its track: its `transform` now scales the scroll position by the space the thumb leaves free, where it used to stop after one thumb length.
 - In an RTL scroll area the horizontal thumb travels from the right edge to the left, and the negative `scrollLeft` a browser reports is accepted. `state.viewport.scrollLeft` holds the distance from the inline start.
 - `dir` on the scroll-area root now reaches the DOM when it is set, so the thumb starts at the edge the direction calls for even inside a page of the other direction. ArrowLeft and ArrowRight move an RTL horizontal thumb the way they point.
+
+## 0.0.37
+
+- **Breaking:** an environment needs an ID source. `createUIFnEnvironment` and every controller factory throw `UIFN_CORE_ENVIRONMENT_INVALID` when `scopeId`, `hydrationSeed` and `generateId` are all missing or unusable, instead of taking IDs from a process-wide counter. An overlay with an explicit `idBase` needs no other source. The framework adapters already pass IDs. See `MIGRATION.md`.
+- Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed. In a Listbox, focus moves with the match.
+- `UIFnPartEvent` has an optional `altGraph`, which the adapters fill in, so letters typed with AltGr count as text.
+- Toolbar keyboard navigation follows the mounted items: Tab enters the toolbar on one button, and the arrow keys, Home and End move between its enabled, visible buttons.
+
+## 0.0.36
+
+- Align the version with the Svelte popup style fix; no code changes.
 
 ## 0.0.35
 

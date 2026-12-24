@@ -5,7 +5,7 @@ import {
   normalizeUIFnIdToken,
   type UIFnEnvironment,
 } from '../environment';
-import { mergePartProps, type UIFnPartProps, type UIFnRequiredPartProps } from '../parts';
+import { mergePartProps, type UIFnPartEvent, type UIFnPartProps, type UIFnRequiredPartProps } from '../parts';
 import { focusUIFnPart } from '../internal/runtime/focus';
 import {
   createAccordionRuntime,
@@ -39,6 +39,7 @@ type RuntimeBackend<TState, TActions extends object, TMeta = unknown> = {
   readonly state: TState;
   readonly actions: TActions;
   getState: () => TState;
+  getPartVersion?: () => string;
   subscribe: (callback: (state: TState, meta?: TMeta) => void) => () => void;
 };
 
@@ -99,6 +100,7 @@ function createControllerFromRuntime<TState, TActions extends object, TParts ext
     actions: model.actions,
     parts,
     getState: model.getState,
+    getPartVersion: model.getPartVersion,
     update,
     subscribe: model.subscribe,
     destroy: destroy ?? (() => {
@@ -649,6 +651,23 @@ export function createToolbarController(
 ): ToolbarController {
   const machine = createToolbarRuntime(props);
   const { ids } = createControllerIds('Toolbar', 'toolbar', ['root', 'separator'] as const, env);
+  function controlId(part: 'button' | 'link', value: string) {
+    const id = itemId(ids.root, part, value);
+    if (value && normalizeUIFnIdToken(value) === value) return id;
+    // The normalized spelling alone can collide with a distinct item value.
+    const key = Array.from(value, (character) => character.codePointAt(0)!.toString(16)).join('.');
+    return `${id}:${key}`;
+  }
+  function onKeyDown(event: UIFnPartEvent | undefined, value: string) {
+    if (event?.altKey || event?.ctrlKey || event?.metaKey || event?.shiftKey) return;
+    const next = machine.actions.handleKeyDown(keyFromEvent(event?.key), value);
+    if (next === null) return;
+    event?.preventDefault?.();
+    if (next !== value) {
+      const owner = machine.getTabStopPart();
+      focusUIFnPart(event, owner ? controlId(owner, next) : [controlId('button', next), controlId('link', next)]);
+    }
+  }
   const parts: ToolbarControllerParts = {
     root: staticPart(
       'Toolbar',
@@ -673,16 +692,15 @@ export function createToolbarController(
       name: 'button',
       getProps(value, userProps) {
         const state = machine.getState();
-        const item = state.items.find((entry) => entry.id === value);
-        const disabled = item?.disabled ?? false;
+        const disabled = state.disabled || machine.isConfiguredDisabled(value) || Boolean(userProps?.disabled);
         return mergePartProps(
           {
             role: 'button',
-            id: itemId(ids.root, 'button', value),
+            id: controlId('button', value),
             attributes: { type: 'button' },
-            tabIndex: state.focusedItem === value ? 0 : -1,
+            tabIndex: machine.getTabStop('button') === value ? 0 : -1,
             aria: {
-              disabled,
+              disabled: disabled || undefined,
             },
             data: {
               state: state.focusedItem === value ? 'active' : 'inactive',
@@ -692,18 +710,14 @@ export function createToolbarController(
             disabled,
             on: {
               focus: () => machine.actions.focusItem(value),
-              keydown: (event) => {
-                const next = machine.actions.handleKeyDown(keyFromEvent(event?.key), value);
-                if (next && next !== value) {
-                  focusUIFnPart(event, [itemId(ids.root, 'button', next), itemId(ids.root, 'link', next)]);
-                }
-              },
+              keydown: (event) => onKeyDown(event, value),
             },
           },
           userProps,
           {
             component: 'Toolbar',
             part: 'button',
+            invariants: { disabled },
             required: { role: true, id: true, tabIndex: true, data: ['state'] },
           }
         );
@@ -713,12 +727,11 @@ export function createToolbarController(
       name: 'link',
       getProps(value, userProps) {
         const state = machine.getState();
-        const item = state.items.find((entry) => entry.id === value);
-        const disabled = item?.disabled ?? false;
+        const disabled = state.disabled || machine.isConfiguredDisabled(value);
         return mergePartProps(
           {
-            id: itemId(ids.root, 'link', value),
-            tabIndex: state.focusedItem === value ? 0 : -1,
+            id: controlId('link', value),
+            tabIndex: machine.getTabStop('link') === value ? 0 : -1,
             aria: { disabled },
             data: {
               state: state.focusedItem === value ? 'active' : 'inactive',
@@ -727,7 +740,7 @@ export function createToolbarController(
             },
             on: {
               focus: () => machine.actions.focusItem(value),
-              keydown: (event) => machine.actions.handleKeyDown(keyFromEvent(event?.key), value),
+              keydown: (event) => onKeyDown(event, value),
             },
           },
           userProps,
@@ -774,8 +787,5 @@ export function createToolbarController(
     },
   };
 
-  return createControllerFromRuntime(machine, parts, (inputs) => {
-    const items = inputs.items as ToolbarProps['items'];
-    if (items !== undefined) machine.actions.setItems(items);
-  });
+  return createControllerFromRuntime(machine, parts, machine.update);
 }

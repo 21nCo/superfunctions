@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   createSlotIdDigest, DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, redactDisplayText, redactHarnessEvents, redactHarnessOutput,
@@ -55,8 +56,12 @@ function abortingChecks(verify: NonNullable<ReviewFnOptions["verify"]>, controll
   };
 }
 
-/** Which references in the redacted output still pass the run's checks: a redacted spelling must never pass one. */
-function verifiedDetails(output: HarnessOutput, verify: NonNullable<ReviewFnOptions["verify"]>, sources: KnownHarnessReferences["source"], receiptIds?: ReadonlySet<string>): Record<string, unknown> {
+/**
+ * Which references in the redacted output still pass the run's checks: a redacted spelling must never pass one.
+ * `verifiedPaths` is the de-duplicated union; the inspected paths and uninspected scopes are also listed on their own,
+ * so a scope that starts or stops passing shows even when an inspected path spells the same.
+ */
+export function verifiedDetails(output: HarnessOutput, verify: NonNullable<ReviewFnOptions["verify"]>, sources: KnownHarnessReferences["source"], receiptIds?: ReadonlySet<string>): Record<string, unknown> {
   const checks = referenceChecks(verify);
   const anchors = [...output.evidence.map((item) => item.code), ...output.findings.map((finding) => finding.anchor)].filter((anchor): anchor is CodeAnchor => Boolean(anchor));
   const references = [...output.requirements.flatMap((item) => item.sources), ...output.evidence.flatMap((item) => item.source ? [item.source] : []),
@@ -64,6 +69,8 @@ function verifiedDetails(output: HarnessOutput, verify: NonNullable<ReviewFnOpti
   return {
     verifiedAnchors: anchors.filter(checks.anchor).length,
     verifiedPaths: [...new Set([...output.inspectedPaths, ...output.uninspected.map((item) => item.scope)])].filter(checks.path),
+    verifiedInspectedPaths: output.inspectedPaths.filter(checks.path),
+    verifiedUninspectedScopes: output.uninspected.map((item) => item.scope).filter(checks.path),
     ...(sources ? { verifiedSources: references.filter((reference) => sources(reference)).length } : {}),
     ...(receiptIds ? { verifiedReceipts: output.evidence.filter((item) => item.receiptId !== undefined && receiptIds.has(item.receiptId)).length } : {}),
   };
@@ -105,8 +112,9 @@ function leaks(value: unknown, text: string, allowed: readonly string[]): string
 /**
  * How redacted slot IDs link (REV-45): IDs stay distinct, no stored ID holds the raw ID's unkeyed SHA-256, a dangling
  * evidence reference never resolves, and another slot's reference resolves to the same redacted requirement ID.
+ * `linksIntact` checks each known link by position; `linkCountsIntact` checks that no link list gained or lost a link.
  */
-function slotDetails(raw: HarnessOutput[], output: HarnessOutput[]): Record<string, unknown> {
+export function slotDetails(raw: HarnessOutput[], output: HarnessOutput[]): Record<string, unknown> {
   const rawIds = new Set(raw.flatMap((slot) => [...slot.evidence.map((item) => item.id), ...slot.requirements.map((item) => item.id), ...slot.findings.map((item) => item.fingerprint)]));
   const digests = [...rawIds].map((id) => createHash("sha256").update(JSON.stringify(id)).digest("hex"));
   const stored = JSON.stringify(output);
@@ -123,11 +131,16 @@ function slotDetails(raw: HarnessOutput[], output: HarnessOutput[]): Record<stri
       && linked(evidenceOf, item.evidenceIds, first!.assessments[index]!.evidenceIds))
     && raw0!.findings.every((item, index) => linked(requirementOf, item.requirementIds, first!.findings[index]!.requirementIds)
       && linked(evidenceOf, item.evidenceIds, first!.findings[index]!.evidenceIds));
+  const linkLists = ({ requirements, assessments, findings }: HarnessOutput) => [
+    requirements.map((item) => item.dependencies.length), assessments.map((item) => item.evidenceIds.length),
+    findings.map((item) => item.requirementIds.length), findings.map((item) => item.evidenceIds.length),
+  ];
   return {
     distinctEvidenceIds: evidenceIds.size === first!.evidence.length,
     distinctRequirementIds: new Set(first!.requirements.map((item) => item.id)).size === first!.requirements.length,
     distinctFingerprints: new Set(first!.findings.map((item) => item.fingerprint)).size === first!.findings.length,
     linksIntact,
+    linkCountsIntact: isDeepStrictEqual(output.map(linkLists), raw.map(linkLists)),
     unkeyedDigestExposed: digests.some((digest) => stored.includes(digest)),
     danglingResolved: dangling.some((id) => evidenceIds.has(id)),
     ...(output.length > 1 ? { linkedAcrossSlots: output[1]!.findings[0]?.requirementIds[0] === first!.requirements[0]?.id } : {}),

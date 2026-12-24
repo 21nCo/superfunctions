@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.36
+## 0.0.38
 
 - Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
+## 0.0.37
+
+- Update exact UIfn pins for Toolbar keyboard navigation, Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.
+
+## 0.0.36
+
+- Update exact UIfn pins for the Svelte popup style fix.
 
 ## 0.0.35
 
