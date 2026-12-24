@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.2
+
+Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs
+with `@datafn/client` 0.2.1.
+
+### Fixed
+
+- With placement disabled, a public-link resolve request follows only the
+  host's `limits.maxPayloadBytes`, also when middleware reads the body first, so
+  a lower default in the HTTP router cannot reject it (DATA-178):
+  - A declared length over the limit returns 413 `LIMIT_EXCEEDED` before the
+    body is parsed, including when there is no body.
+  - A body that was partly read before the resolve handler reads it returns 400
+    `DFQL_INVALID`.
+
 ## 0.10.1
 
 Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs
