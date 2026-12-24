@@ -1,15 +1,30 @@
 import { createAuthFnHttpClient } from './http-client.js';
+import { createSessionReuse, createSessionSource, type SessionReuse } from './session-reuse.js';
 import { createAuthFnSessionTransportAuth } from './transport-auth-internal.js';
 import type {
   AuthFnClient,
   AuthFnClientOptions,
+  AuthFnSessionReuseClient,
   AuthFnSocialHandoffClient
 } from './types.js';
 
 export function createAuthFnClient(
   options: AuthFnClientOptions = {}
-): AuthFnClient & AuthFnSocialHandoffClient {
-  const http = createAuthFnHttpClient(options);
+): AuthFnClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient {
+  return createAuthFnClientWithReuse(options, createSessionReuse(options.sessionReuse));
+}
+
+/**
+ * Builds a client on the given reuse state, which the clients of a regional
+ * client share. Not exported from the package.
+ */
+export function createAuthFnClientWithReuse(
+  options: AuthFnClientOptions,
+  reuse: SessionReuse | undefined
+): AuthFnClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient {
+  const plainHttp = createAuthFnHttpClient(options);
+  const http = reuse ? reuse.guard(plainHttp) : plainHttp;
+  const sessionSource = reuse ? createSessionSource(options) : undefined;
 
   return {
     createTransportAuth: (input) =>
@@ -21,11 +36,14 @@ export function createAuthFnClient(
         cookiePrefix: input?.cookiePrefix ?? options.cookiePrefix
       }),
     getSession: (input) =>
-      http.requestJson({
-        method: 'GET',
-        path: '/session',
-        ...(input?.signal ? { signal: input.signal } : {})
-      }),
+      reuse && sessionSource
+        ? reuse.getSession(sessionSource, input)
+        : http.requestJson({
+            method: 'GET',
+            path: '/session',
+            ...(input?.signal ? { signal: input.signal } : {})
+          }),
+    invalidateSession: () => reuse?.invalidate(),
     getAccountDetails: () =>
       http.requestJson({
         method: 'GET',

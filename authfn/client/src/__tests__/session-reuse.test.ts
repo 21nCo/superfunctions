@@ -1,0 +1,471 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createAuthFnClient,
+  createAuthFnRegionalClient,
+  type AuthFnClientOptions,
+  type AuthFnClientRequestMetric,
+  type AuthFnErrorEnvelope,
+  type AuthFnSessionEnvelope
+} from '../index.js';
+
+const START = Date.parse('2030-01-01T00:00:00.000Z');
+const MAX_AGE_MS = 60_000;
+const BASE_URL = 'https://account.example.com/auth';
+
+type Answer = AuthFnSessionEnvelope | AuthFnErrorEnvelope;
+
+function signedIn(actorId: string, expiresAt?: string): AuthFnSessionEnvelope {
+  return {
+    ok: true,
+    data: {
+      session: {
+        id: `session-of-${actorId}`,
+        type: 'session',
+        subject: { actorId, actorType: 'user' },
+        actorType: 'user',
+        actorId,
+        resourceIds: [],
+        methods: ['password'],
+        metadata: { nested: { plan: 'free' } },
+        ...(expiresAt ? { expiresAt } : {})
+      }
+    },
+    requestId: `request-of-${actorId}`
+  };
+}
+
+const signedOut: AuthFnSessionEnvelope = { ok: true, data: { session: null }, requestId: 'request-signed-out' };
+const failed: AuthFnErrorEnvelope = {
+  ok: false,
+  error: { code: 'AUTHFN_INTERNAL_ERROR', message: 'failed', retryable: true },
+  requestId: 'request-failed'
+};
+
+const actorOf = (answer: Answer) => (answer.ok ? answer.data.session?.actorId ?? null : answer.error.code);
+
+/** Lets everything that needs no further answer from the fake server run. */
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/**
+ * A fake server. It answers a session check with `state.answer` as it is when
+ * the check arrives and any other request with `state.changeAnswer`. While
+ * `state.hold` is set, a request waits for its own `release()`.
+ */
+function fakeServer(answer: Answer = signedIn('user-a')) {
+  const state = { answer, changeAnswer: signedOut as Answer, hold: false };
+  const requests: Array<{ url: string; authorization: string | null; release: (body?: unknown) => void }> = [];
+  const fetch = (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    const body = url.endsWith('/session') ? state.answer : state.changeAnswer;
+    return new Promise<Response>((resolve) => {
+      const release = (other: unknown = body) => resolve(Response.json(other));
+      requests.push({ url, authorization: new Headers(init?.headers).get('authorization'), release });
+      if (!state.hold) {
+        release();
+      }
+    });
+  };
+  return {
+    state,
+    requests,
+    fetch: fetch as typeof globalThis.fetch,
+    checks: () => requests.filter((request) => request.url.endsWith('/session'))
+  };
+}
+
+function setup(options: AuthFnClientOptions = {}, answer?: Answer) {
+  const server = fakeServer(answer);
+  const client = createAuthFnClient({
+    baseUrl: BASE_URL,
+    fetch: server.fetch,
+    sessionReuse: { maxAgeMs: MAX_AGE_MS },
+    ...options
+  });
+  return { server, client };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: START });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('session reuse', () => {
+  it('sends one request for two calls at once and one after, and one more after maxAgeMs', async () => {
+    const { server, client } = setup();
+    const answers = await Promise.all([client.getSession(), client.getSession()]);
+    answers.push(await client.getSession());
+    expect(answers).toEqual([signedIn('user-a'), signedIn('user-a'), signedIn('user-a')]);
+    expect(server.requests).toHaveLength(1);
+
+    vi.setSystemTime(START + MAX_AGE_MS - 1);
+    await client.getSession();
+    expect(server.requests).toHaveLength(1);
+
+    vi.setSystemTime(START + MAX_AGE_MS);
+    await client.getSession();
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it('counts the time from the start of the request', async () => {
+    const { server, client } = setup();
+    server.state.hold = true;
+    const first = client.getSession();
+    await settle();
+    vi.setSystemTime(START + MAX_AGE_MS);
+    server.state.hold = false;
+    server.requests[0]!.release();
+    await first;
+    await client.getSession();
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it.each([
+    ['the session expires', { expiresAt: START + 1_000, steps: [START + 1_000] }],
+    ['its expiry is not a date', { expiresAt: Number.NaN, steps: [START] }],
+    ['the clock moves back before the request', { steps: [START - 1] }],
+    ['the clock moves back after a later use', { steps: [START + 5_000, START + 3_000] }]
+  ] as Array<[string, { expiresAt?: number; steps: number[] }]>)('does not use an answer again when %s', async (_name, { expiresAt, steps }) => {
+    const end = expiresAt === undefined
+      ? undefined
+      : Number.isNaN(expiresAt) ? 'not-a-date' : new Date(expiresAt).toISOString();
+    const { server, client } = setup({}, signedIn('user-a', end));
+    await client.getSession();
+    for (const [index, at] of steps.entries()) {
+      expect(server.requests).toHaveLength(1);
+      vi.setSystemTime(at);
+      await client.getSession();
+      expect(server.requests).toHaveLength(index === steps.length - 1 ? 2 : 1);
+    }
+  });
+
+  it('with maxAgeMs 0 shares only checks in flight', async () => {
+    const { server, client } = setup({ sessionReuse: { maxAgeMs: 0 } });
+    await Promise.all([client.getSession(), client.getSession()]);
+    expect(server.requests).toHaveLength(1);
+    await client.getSession();
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it('without the option sends a request per call, and invalidateSession does nothing', async () => {
+    const { server, client } = setup({ sessionReuse: undefined });
+    await Promise.all([client.getSession(), client.getSession({ fresh: true })]);
+    client.invalidateSession();
+    await client.getSession();
+    expect(server.requests).toHaveLength(3);
+  });
+
+  it.each([
+    ['signed-out', signedOut],
+    ['error', failed]
+  ])('shares a %s answer with the callers waiting for it, then forgets it', async (_name, answer) => {
+    const { server, client } = setup({}, answer);
+    expect(await Promise.all([client.getSession(), client.getSession()])).toEqual([answer, answer]);
+    expect(server.requests).toHaveLength(1);
+    server.state.answer = signedIn('user-a');
+    expect(actorOf(await client.getSession())).toBe('user-a');
+  });
+
+  it('gives each caller its own copy', async () => {
+    const { client } = setup();
+    const [first, second] = await Promise.all([client.getSession(), client.getSession()]);
+    for (const answer of [first, await client.getSession()]) {
+      if (answer.ok && answer.data.session) {
+        answer.data.session.actorId = 'changed';
+        (answer.data.session.metadata!.nested as { plan: string }).plan = 'changed';
+      }
+    }
+    expect(second).toEqual(signedIn('user-a'));
+    expect(await client.getSession()).toEqual(signedIn('user-a'));
+  });
+
+  it('gives waiting callers separate errors, also when the cause cannot be cloned', async () => {
+    const cause = () => undefined;
+    const { client } = setup({ fetch: () => Promise.reject(cause) });
+    const [first, second] = await Promise.all([client.getSession(), client.getSession()]);
+    expect(second).toMatchObject({ ok: false, error: { code: 'AUTHFN_NETWORK_ERROR', details: { cause } } });
+    (first as AuthFnErrorEnvelope).error.details!.cause = 'changed';
+    expect((second as AuthFnErrorEnvelope).error.details!.cause).toBe(cause);
+  });
+
+  it.each([undefined, null, -1, Number.NaN, Number.POSITIVE_INFINITY, '60000'])('refuses maxAgeMs %s', (maxAgeMs) => {
+    const sessionReuse = { maxAgeMs: maxAgeMs as number };
+    expect(() => createAuthFnClient({ sessionReuse })).toThrow(TypeError);
+    expect(() => createAuthFnRegionalClient({
+      defaultRegionId: 'region-a',
+      resolveBaseUrl: () => BASE_URL,
+      clientOptions: { sessionReuse }
+    })).toThrow(TypeError);
+  });
+});
+
+describe('fresh checks', () => {
+  it('sends a request with an answer kept, and keeps the new answer', async () => {
+    const { server, client } = setup();
+    await client.getSession();
+    server.state.answer = signedIn('user-b');
+    expect(actorOf(await client.getSession({ fresh: true }))).toBe('user-b');
+    expect(actorOf(await client.getSession())).toBe('user-b');
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it('does not join an older check, lets later calls join, and the older answer replaces nothing', async () => {
+    const { server, client } = setup();
+    server.state.hold = true;
+    const older = client.getSession();
+    await settle();
+    server.state.answer = signedIn('user-b');
+    const fresh = client.getSession({ fresh: true });
+    const later = client.getSession();
+    await settle();
+    expect(server.requests).toHaveLength(2);
+    server.requests[1]!.release();
+    expect([await fresh, await later].map(actorOf)).toEqual(['user-b', 'user-b']);
+    server.requests[0]!.release();
+    expect(actorOf(await older)).toBe('user-a');
+    expect(actorOf(await client.getSession())).toBe('user-b');
+    expect(server.requests).toHaveLength(2);
+  });
+});
+
+describe('two accounts', () => {
+  /** Each case changes the account from A to B in its own way. */
+  const changes: Array<[string, (world: ReturnType<typeof accountWorld>) => unknown]> = [
+    ['sign-out and sign-in', async ({ client }) => {
+      await client.signOut();
+      await client.signInWithPassword({ email: 'b@example.com', password: 'test-password' });
+    }],
+    ['a bearer token change', ({ credentials }) => { credentials.token = 'test-token-b'; }],
+    ['a CSRF cookie change', ({ credentials }) => { credentials.cookie = 'authfn.csrf=test-csrf-b'; }],
+    ['invalidateSession()', ({ client }) => client.invalidateSession()]
+  ];
+
+  function accountWorld() {
+    const credentials = { token: 'test-token-a', cookie: 'authfn.csrf=test-csrf-a' };
+    return {
+      credentials,
+      ...setup({ bearerToken: async () => credentials.token, cookieAccessor: () => credentials.cookie })
+    };
+  }
+
+  it.each(changes)('never reuses the answer of A after %s', async (_name, change) => {
+    const world = accountWorld();
+    expect(actorOf(await world.client.getSession())).toBe('user-a');
+    world.server.state.answer = signedIn('user-b');
+    await change(world);
+    expect(actorOf(await world.client.getSession())).toBe('user-b');
+    expect(actorOf(await world.client.getSession())).toBe('user-b');
+    expect(world.server.checks()).toHaveLength(2);
+  });
+
+  it.each(changes)('never uses a check of A still in flight after %s, also when it answers last', async (_name, change) => {
+    const world = accountWorld();
+    const { client, server } = world;
+    server.state.hold = true;
+    const waiting = client.getSession();
+    await settle();
+    server.state.hold = false;
+    server.state.answer = signedIn('user-b');
+    await change(world);
+    expect(actorOf(await client.getSession())).toBe('user-b');
+    server.requests[0]!.release();
+    expect(actorOf(await waiting)).toBe('user-a');
+    await settle();
+    expect(actorOf(await client.getSession())).toBe('user-b');
+    expect(server.checks()).toHaveLength(2);
+  });
+
+  it.each([
+    ['bearer token', { token: 'test-token-b' }],
+    ['CSRF cookie', { cookie: 'authfn.csrf=test-csrf-b' }]
+  ])('does not keep an answer when the %s differs as it arrives, even if it changes back', async (_name, other) => {
+    const { client, server, credentials } = accountWorld();
+    const before = { ...credentials };
+    server.state.hold = true;
+    const waiting = client.getSession();
+    await settle();
+    Object.assign(credentials, other);
+    server.state.hold = false;
+    server.requests[0]!.release();
+    await waiting;
+    await settle();
+    Object.assign(credentials, before);
+    await client.getSession();
+    expect(server.checks()).toHaveLength(2);
+  });
+
+  it('sends the check with the token the answer is kept for', async () => {
+    let reads = 0;
+    const { client, server } = setup({ bearerToken: () => `test-token-${(reads += 1)}` });
+    await client.getSession();
+    expect(reads).toBe(2);
+    expect(server.requests[0]!.authorization).toBe('Bearer test-token-1');
+  });
+
+  it('answers as without the option when the bearer token fails, and keeps nothing', async () => {
+    let fails = true;
+    const { client, server } = setup({
+      bearerToken: () => {
+        if (fails) {
+          throw new Error('no token');
+        }
+        return 'test-token-a';
+      }
+    });
+    expect(await client.getSession()).toMatchObject({
+      ok: false,
+      error: { code: 'AUTHFN_NETWORK_ERROR', message: 'no token', retryable: true }
+    });
+    expect(server.requests).toHaveLength(0);
+    fails = false;
+    expect(actorOf(await client.getSession())).toBe('user-a');
+  });
+
+  it('still checks the session when the cookie cannot be read', async () => {
+    const { client, server } = setup({ cookieAccessor: () => { throw new Error('no cookies'); } });
+    await client.getSession();
+    expect(actorOf(await client.getSession())).toBe('user-a');
+    expect(server.requests).toHaveLength(1);
+  });
+});
+
+describe('requests that can change the session', () => {
+  const signIn = { email: 'b@example.com', password: 'test-password' };
+
+  it.each(['before', 'after'])('does not keep a check started during a sign-in that answers %s it settles', async (order) => {
+    const { client, server } = setup();
+    server.state.hold = true;
+    const change = client.signInWithPassword(signIn);
+    const check = client.getSession();
+    await settle();
+    expect(server.requests).toHaveLength(2);
+    const [changeRequest, checkRequest] = server.requests;
+    server.state.hold = false;
+    server.state.answer = signedIn('user-b');
+    if (order === 'before') {
+      checkRequest!.release();
+      expect(actorOf(await check)).toBe('user-a');
+      // The sign-in is still in flight, and even now the answer is not kept.
+      expect(actorOf(await client.getSession())).toBe('user-b');
+      changeRequest!.release();
+      await change;
+    } else {
+      changeRequest!.release();
+      await change;
+      checkRequest!.release();
+      expect(actorOf(await check)).toBe('user-a');
+    }
+    const sent = server.checks().length;
+    expect(actorOf(await client.getSession())).toBe('user-b');
+    expect(server.checks()).toHaveLength(sent + 1);
+  });
+
+  it.each([
+    ['a failed sign-in', 2, (client: ReturnType<typeof createAuthFnClient>) => client.signInWithPassword(signIn)],
+    ['an account deletion', 2, (client: ReturnType<typeof createAuthFnClient>) => client.deleteAccount()],
+    ['a social handoff', 2, (client: ReturnType<typeof createAuthFnClient>) =>
+      client.exchangeSocialHandoff({ code: 'test-code', verifier: 'test-verifier' })],
+    ['a region lookup', 1, (client: ReturnType<typeof createAuthFnClient>) =>
+      client.lookupRegion({ identifier: 'b@example.com' })],
+    ['a read', 1, (client: ReturnType<typeof createAuthFnClient>) => client.listSessions()]
+  ] as const)('after %s, two calls have sent %i checks', async (_name, checks, request) => {
+    const { client, server } = setup();
+    server.state.changeAnswer = failed;
+    await client.getSession();
+    expect(await request(client)).toMatchObject({ ok: false });
+    await client.getSession();
+    expect(server.checks()).toHaveLength(checks);
+  });
+});
+
+describe('aborted callers', () => {
+  it('settles the aborted caller at once and answers the other from the one request', async () => {
+    const metrics: AuthFnClientRequestMetric[] = [];
+    const { client, server } = setup({ onRequestMetric: (metric) => metrics.push(metric) });
+    server.state.hold = true;
+    const controller = new AbortController();
+    const aborted = client.getSession({ signal: controller.signal });
+    const other = client.getSession({ signal: new AbortController().signal });
+    await settle();
+    controller.abort();
+    expect(await aborted).toMatchObject({
+      ok: false,
+      error: { code: 'AUTHFN_NETWORK_ERROR', retryable: true, details: { name: 'AbortError' } },
+      requestId: 'authfn-transport-error'
+    });
+    server.requests[0]!.release();
+    expect(actorOf(await other)).toBe('user-a');
+    expect(server.requests).toHaveLength(1);
+    expect(metrics).toMatchObject([{ path: '/session', ok: true }]);
+  });
+
+  it('keeps the answer of a check whose only caller aborted', async () => {
+    const { client, server } = setup();
+    server.state.hold = true;
+    const controller = new AbortController();
+    const aborted = client.getSession({ signal: controller.signal });
+    await settle();
+    controller.abort();
+    expect(actorOf(await aborted)).toBe('AUTHFN_NETWORK_ERROR');
+    server.requests[0]!.release();
+    await settle();
+    expect(actorOf(await client.getSession())).toBe('user-a');
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it.each(['before the call', 'while the token resolves'])('sends nothing when the signal aborts %s', async (when) => {
+    const { client, server } = setup({ bearerToken: () => new Promise(() => undefined) });
+    const controller = new AbortController();
+    if (when === 'before the call') {
+      controller.abort();
+    }
+    const answer = client.getSession({ signal: controller.signal });
+    await settle();
+    controller.abort();
+    expect(actorOf(await answer)).toBe('AUTHFN_NETWORK_ERROR');
+    expect(server.requests).toHaveLength(0);
+  });
+});
+
+describe('regional client', () => {
+  function setupRegional(resolveBaseUrl: (regionId: string) => string) {
+    const server = fakeServer();
+    const client = createAuthFnRegionalClient({
+      defaultRegionId: 'region-a',
+      resolveBaseUrl,
+      clientOptions: { fetch: server.fetch, sessionReuse: { maxAgeMs: MAX_AGE_MS } }
+    });
+    return { server, client };
+  }
+
+  it.each([
+    ['its own URL', (regionId: string) => `https://${regionId}.example.com/auth`],
+    ['the same URL', () => BASE_URL]
+  ])('does not return the answer of region A for region B with %s', async (_name, resolveBaseUrl) => {
+    const { client, server } = setupRegional(resolveBaseUrl);
+    await client.getSession();
+    await client.getSession();
+    expect(server.requests).toHaveLength(1);
+    server.state.answer = signedIn('user-b');
+    client.setCurrentRegionId('region-b');
+    expect(actorOf(await client.getSession())).toBe('user-b');
+  });
+
+  it.each([
+    ['a sign-out in region B', async (client: ReturnType<typeof setupRegional>['client']) => {
+      client.setCurrentRegionId('region-b');
+      await client.signOut();
+      client.setCurrentRegionId('region-a');
+    }],
+    ['invalidateSession()', async (client: ReturnType<typeof setupRegional>['client']) => client.invalidateSession()]
+  ])('drops the answer of region A after %s', async (_name, change) => {
+    const { client, server } = setupRegional((regionId) => `https://${regionId}.example.com/auth`);
+    await client.getSession();
+    server.state.answer = signedOut;
+    await change(client);
+    expect(actorOf(await client.getSession())).toBeNull();
+    expect(server.checks()).toHaveLength(2);
+  });
+});
