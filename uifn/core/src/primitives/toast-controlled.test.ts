@@ -77,7 +77,48 @@ describe('toast-controlled: the toasts input after creation', () => {
     toast.update({ toasts: [{ id: 'c', politeness: 'assertive' }] });
     expect(visible()).toEqual(['c']);
     expect(onAnnounce.mock.calls).toEqual([['c', 'assertive']]);
-    expect(onDismiss.mock.calls).toEqual([['a', 'controlled']]);
+    expect(onDismiss.mock.calls).toEqual([['a', 'controlled'], ['b', 'controlled']]);
+    toast.destroy();
+  });
+
+  it('reports a queued toast that leaves the list once, as controlled', () => {
+    const { toast, visible, queued, onDismiss } = setup({ limit: 1, toasts: [{ id: 'a' }, { id: 'b' }] });
+    toast.update({ toasts: [{ id: 'a' }] });
+    toast.update({ toasts: [{ id: 'a' }] });
+    expect([visible(), queued()]).toEqual([['a'], []]);
+    expect(onDismiss.mock.calls).toEqual([['b', 'controlled']]);
+    expect(toast.state.callbackOrder).toEqual(['dismiss:b:controlled']);
+    toast.destroy();
+  });
+
+  it('reports a queued toast once when onDismiss lists it again and then drops it', () => {
+    const calls: string[] = [];
+    const { toast, visible, queued } = setup({
+      limit: 1,
+      toasts: [{ id: 'a' }, { id: 'b' }],
+      onDismiss: (id, reason) => {
+        calls.push(`${id}:${reason}`);
+        if (id !== 'a') return;
+        toast.update({ toasts: [{ id: 'b' }] });
+        toast.update({ toasts: [] });
+      },
+    });
+    toast.update({ toasts: [] });
+    expect(calls).toEqual(['a:controlled', 'b:controlled']);
+    expect([visible(), queued()]).toEqual([[], []]);
+    toast.destroy();
+  });
+
+  it('keeps the list order when onDismiss appends a toast during an update', () => {
+    const { toast, visible, queued, onAnnounce } = setup({
+      limit: 1,
+      toasts: [{ id: 'a' }],
+      onDismiss: () => toast.update({ toasts: [{ id: 'b' }, { id: 'c' }] }),
+    });
+    onAnnounce.mockClear();
+    toast.update({ toasts: [{ id: 'b' }] });
+    expect([visible(), queued()]).toEqual([['b'], ['c']]);
+    expect(onAnnounce.mock.calls).toEqual([['b', 'polite']]);
     toast.destroy();
   });
 

@@ -204,12 +204,18 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
   // dismissed from coming back while the app still lists it, and leaves toasts added through actions alone.
   const copyList = (toasts: readonly UIFnToastInput[]) => new Map(toasts.map((toast) => [toast.id, { ...toast }]));
   let listed = copyList(props.toasts ?? []);
+  // Shared by nested updates: listed ids still to be added, and ids taken out of the queue but not yet reported.
+  const unadded = new Set<string>();
+  const unreported = new Set<string>();
   const syncToasts = (toasts: readonly UIFnToastInput[]) => {
     const previous = listed;
     const next = listed = copyList(toasts);
     const removed = [...previous.keys()].filter((toastId) => !next.has(toastId));
+    for (const toastId of next.keys()) if (!previous.has(toastId)) unadded.add(toastId);
     // Queued removals and patches go first, so a slot freed below never shows a removed or outdated toast.
     const dropped = new Set(removed);
+    for (const toastId of removed) unadded.delete(toastId);
+    for (const toast of store.getState().queued) if (dropped.has(toast.id)) unreported.add(toast.id);
     store.patchState({ queued: Object.freeze(store.getState().queued.filter((toast) => !dropped.has(toast.id))) });
     for (const [toastId, toast] of next) {
       const before = previous.get(toastId);
@@ -220,12 +226,16 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
     // exiting toast is already being dismissed: the app is dropping it from its list in response.
     for (const toastId of removed) {
       const toast = get(toastId);
-      if (toast && toast.status !== 'exiting' && !listed.has(toastId)) actions.dismiss(toastId, 'controlled');
+      const wasQueued = unreported.delete(toastId);
+      if (listed.has(toastId)) continue;
+      if (toast) { if (toast.status !== 'exiting') actions.dismiss(toastId, 'controlled'); }
+      else if (wasQueued) {
+        store.patchState({ callbackOrder: Object.freeze([...store.getState().callbackOrder, `dismiss:${toastId}:controlled`]) });
+        props.onDismiss?.(toastId, 'controlled');
+      }
     }
-    for (const toastId of next.keys()) {
-      const toast = listed.get(toastId);
-      if (toast && !previous.has(toastId)) actions.add(toast);
-    }
+    // The newest list, in its order: a nested update also adds what the update around it had not added yet.
+    for (const [toastId, toast] of listed) if (unadded.delete(toastId)) actions.add(toast);
   };
   store.getState().visible.forEach((toast) => { announceToast(toast); schedule(toast); });
   return createUIFnPhase10Controller({ store, actions, parts, env, update(inputs: Partial<ToastProps>) { if (inputs.toasts) syncToasts(inputs.toasts); }, destroy() { timers.forEach((timer) => resolved.scheduler.clearTimeout(timer.handle)); timers.clear(); store.patchState({ destroyed: true }); } });
