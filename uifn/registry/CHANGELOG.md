@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.39
+
+- Refresh preset pins and the delivery catalog for menu item selection and `closeOnSelect`.
+
 ## 0.0.38
 
 - Update theme, component and recipe pins in the preset and source-install catalog for theme stylesheet validation.

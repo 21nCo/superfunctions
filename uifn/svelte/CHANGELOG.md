@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.0.40
 
+- Menu, ContextMenu and Menubar accept `onItemSelect` and `closeOnSelect`; see `@uifn/core` 0.0.39.
+- In an open Menu or ContextMenu, focus stays on a control inside the menu while the highlight stays the same.
 - In an open Menubar, Enter or Space on a control inside the menu no longer moves focus back to the highlighted item, so a button there gets its click.
 
 ## 0.0.39

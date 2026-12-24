@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.38
 
 - A Menu or ContextMenu no longer moves focus back to the highlighted item while the highlight stays the same and focus is on another control inside the menu. In Svelte, any key press on such a control moved focus away, so a button lost its Space press. A letter that matches an item still moves the highlight and focus.
 

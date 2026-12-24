@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.40
+
+- Use the registry catalog for menu item selection and `closeOnSelect`.
+
 ## 0.0.39
 
 - Update generated stories for the refreshed registry catalog.

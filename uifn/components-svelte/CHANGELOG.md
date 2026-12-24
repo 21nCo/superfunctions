@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.39
+
+- The composed Menu calls `onSelect` once per selection, including when an item holds the app's own control.
+
 ## 0.0.38
 
 - Update exact UIfn dependency pins for theme stylesheet validation.
