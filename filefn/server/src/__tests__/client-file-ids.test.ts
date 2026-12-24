@@ -4433,6 +4433,137 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     storageKey, principalId: 'user_b', tenantId: null, fileName: 'imported.txt', mimeType: 'text/plain', size: STITCHED.length, policy: 'doc',
   });
 
+  const OLD_KEY = 'legacy/ver_test0001_test01-note.txt';
+
+  /** Gives a session the key of one from before server 0.4.1: without a version ID, so a host can import it. */
+  async function useOldKey(database: Adapter, objects: Map<string, Uint8Array>, uploadSessionId: string, data: Record<string, unknown>) {
+    const { storageKey: current } = (await rawSession(database, uploadSessionId))!;
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { storageKey: OLD_KEY, ...data },
+      namespace: 'filefn',
+    });
+    for (const [key, bytes] of [...objects].filter(([name]) => name.startsWith(current))) {
+      objects.delete(key);
+      objects.set(key.replace(current, OLD_KEY), bytes);
+    }
+  }
+
+  /** Imports `key` whenever a delete of it starts: after the lookup that found it unused. */
+  function importBeforeDelete(app: ReturnType<typeof createApp>, key: string) {
+    const { storage } = app.fixture;
+    const importKey = () => app.fileFn.services.files.importObject(importOf(key));
+    const deleteObject = storage.deleteObject.bind(storage);
+    storage.deleteObject = async (input) => {
+      if (input.key === key) await importKey();
+      return deleteObject(input);
+    };
+    return importKey;
+  }
+
+  it.each([
+    ['proxy', 'plain', ''],
+    ['multipart', 'plain', ''],
+    ['proxy', 'part', '.part1'],
+  ] as const)('completion keeps the unused %s object under the %s key of an old session, which an import may use', async (mode, _kind, suffix) => {
+    const database = memoryAdapter();
+    const app = createApp({ mode, database, dedup: true });
+    const { objects } = app.fixture;
+    expect((await (await app.stage('user_a', 'file_dedupSource001', STITCHED)).complete()).status).toBe(200);
+    const staged = await app.stage('user_a', CLIENT_ID, STITCHED);
+    await useOldKey(database, objects, staged.uploadSessionId, { completionVersionId: null });
+    if (mode === 'multipart') objects.set(OLD_KEY, Buffer.from(STITCHED));
+    const key = `${OLD_KEY}${suffix}`;
+    const importKey = importBeforeDelete(app, key);
+
+    expect((await staged.complete()).status).toBe(200);
+    const versions = await database.findMany({
+      model: 'fileVersions',
+      where: [{ field: 'storageKey', operator: 'eq', value: key }],
+      namespace: 'filefn',
+    });
+    expect(versions, 'the completion published the stored duplicate, not this object').toEqual([]);
+    expect(objects.has(key)).toBe(true);
+    await expect(importKey()).resolves.toMatchObject({ created: true });
+  });
+
+  it('the sweep keeps the object of an old session that an abort ended after its completion recorded a version', async () => {
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'multipart', database });
+    const { objects } = app.fixture;
+    const staged = await app.stage('user_a', CLIENT_ID, STITCHED);
+    await useOldKey(database, objects, staged.uploadSessionId, { status: 'aborted', completionVersionId: 'ver_test0001_test01', storageUploadId: null });
+    objects.set(OLD_KEY, Buffer.from(STITCHED));
+    await expire(database, staged.uploadSessionId);
+    const importKey = importBeforeDelete(app, OLD_KEY);
+
+    await app.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(await rawSession(database, staged.uploadSessionId)).toBeNull();
+    expect(objects.has(OLD_KEY)).toBe(true);
+    await expect(importKey()).resolves.toMatchObject({ created: true });
+  });
+
+  /**
+   * A multipart session as server 0.4.0 could leave it: a part request racing its
+   * completion set it back to in_progress after the completion had recorded a version,
+   * and the file has since been replaced. Its plain key now holds another old upload's
+   * object, which has a different size and which nothing uses.
+   */
+  async function reopenedOldSession() {
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'multipart', database });
+    const { objects, storage } = app.fixture;
+    const staged = await app.stage('user_a', CLIENT_ID, 'the first content of this file');
+    expect((await (await app.stage('user_a', CLIENT_ID, 'its replacement')).complete()).status).toBe(200);
+    await useOldKey(database, objects, staged.uploadSessionId, { completionVersionId: 'ver_test0001_test01' });
+    objects.set(OLD_KEY, Buffer.from(STITCHED));
+    storage.completeMultipartUpload = async () => {
+      throw Object.assign(new Error('test-upload-already-completed'), { name: 'NoSuchUpload' });
+    };
+    const importKey = importBeforeDelete(app, OLD_KEY);
+    const expectKept = async () => {
+      expect(objects.has(OLD_KEY)).toBe(true);
+      await expect(importKey()).resolves.toMatchObject({ created: true });
+    };
+    return { app, database, staged, expectKept };
+  }
+
+  it('a completion refused on its size keeps the object at the key of a reopened old session', async () => {
+    const { staged, expectKept } = await reopenedOldSession();
+    expect((await staged.complete()).status).toBe(409);
+    await expectKept();
+  });
+
+  it('the sweep keeps the object at the key of a reopened old session a completion call ended as expired', async () => {
+    const { app, database, staged, expectKept } = await reopenedOldSession();
+    await expire(database, staged.uploadSessionId);
+    expect((await staged.complete()).status).toBe(410);
+    expect((await rawSession(database, staged.uploadSessionId))!.status).toBe('refused');
+    await app.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(await rawSession(database, staged.uploadSessionId)).toBeNull();
+    await expectKept();
+  });
+
+  it('the sweep deletes the stitched object of a reopened old session and keeps the one at its plain key', async () => {
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'proxy', database });
+    const { objects } = app.fixture;
+    const staged = await app.stage('user_a', CLIENT_ID, STITCHED);
+    const nonce = '0'.repeat(12);
+    await useOldKey(database, objects, staged.uploadSessionId, {
+      completionVersionId: 'ver_test0001_test01',
+      completionClaim: `${new Date(0).toISOString()} ${nonce} retake`,
+    });
+    for (const key of [OLD_KEY, stitchKey(OLD_KEY, nonce)]) objects.set(key, Buffer.from(STITCHED));
+    await expire(database, staged.uploadSessionId);
+
+    await app.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(await rawSession(database, staged.uploadSessionId)).toBeNull();
+    expect(objects.has(stitchKey(OLD_KEY, nonce))).toBe(false);
+    expect(objects.has(OLD_KEY)).toBe(true);
+  });
+
   /** The `files` row an import of `storageKey` wrote before importObject refused upload keys. */
   async function seedImportFileRow(database: Adapter, storageKey: string, fileId: string, versionId = deriveImportId('ver', storageRef('durable', storageKey))) {
     const now = new Date().toISOString();
