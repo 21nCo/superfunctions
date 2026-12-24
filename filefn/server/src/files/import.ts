@@ -312,15 +312,19 @@ export function createImportObject(deps: ImportObjectDeps) {
    * import's version: only a new import writes that, and those are refused for
    * upload keys. With `certain` false the row may be another call's that
    * succeeded, so it stays. When the file cannot be read, the version is removed
-   * too: a file that still points at it is again an unfinished import, which a
-   * rerun finishes.
+   * too: a file that still points at it is again an unfinished import, whose
+   * object cleanup keeps and which a rerun finishes.
    */
   async function confirmClaim(request: ParsedImport, fileId: string, versionId: string, certain: boolean): Promise<void> {
     let failure: unknown;
-    try {
-      if (isOwnClaim(await findFile(fileId), request, versionId)) return;
-    } catch (error) {
-      failure = error;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        if (isOwnClaim(await findFile(fileId), request, versionId)) return;
+        failure = undefined;
+        break;
+      } catch (error) {
+        failure = error;
+      }
     }
     if (certain) {
       const removed = await db.deleteMany({

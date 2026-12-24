@@ -18,7 +18,7 @@ import {
 } from '../processing/service.js';
 import { findImportedKeys, findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
-import { deriveImportId, isUploadKey } from '../ids.js';
+import { isUploadKey } from '../ids.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
@@ -1662,18 +1662,34 @@ export function createFileService(config: FileServiceConfig) {
         ));
       }
 
+      const refund = async (bytes: number) => {
+        await quota?.recordUsage({
+          // The reserved owner 'anonymous' is the provider's unset principal,
+          // the account its uploads were charged to.
+          principalId: file.ownerId && file.ownerId !== 'anonymous' ? file.ownerId : undefined,
+          tenantId: file.tenantId ?? undefined,
+          bytes: -bytes,
+        });
+      };
       // An import of an upload's own key may remove its version again since the
       // list was read, and then takes its usage back itself (see confirmClaim).
-      const undoneImports = new Set<string>();
-      for (const { versionId, storageKey } of versions) {
+      // So whoever removes such a version refunds it, here straight away: a
+      // retry of this delete no longer lists it. An upload's own key contains
+      // its version ID, and a version dedup shared has a checksum.
+      const settledImports = new Set<string>();
+      for (const { versionId, storageKey, checksumSha256Base64 } of versions) {
+        if (checksumSha256Base64 || !isUploadKey(storageKey) || storageKey.includes(versionId)) continue;
         const ref = storageRef(fileStorageTarget, storageKey);
-        if (!isUploadKey(storageKey) || versionId !== deriveImportId('ver', ref)) continue;
         const removed = await db.deleteMany({
           model: 'fileVersions',
-          where: [{ field: 'versionId', operator: 'eq', value: versionId }],
+          where: [
+            { field: 'versionId', operator: 'eq', value: versionId },
+            { field: 'fileId', operator: 'eq', value: fileId },
+          ],
           namespace,
         });
-        if (removed === 0) undoneImports.add(ref);
+        settledImports.add(ref);
+        if (removed > 0 && versionRecordIds.has(ref)) await refund(versionBytesByStorageRef.get(ref)!);
       }
       await db.deleteMany({
         model: 'fileVersions',
@@ -1683,19 +1699,11 @@ export function createFileService(config: FileServiceConfig) {
 
       let totalBytesFreed = 0;
       for (const [ref, recordId] of versionRecordIds) {
-        if (!undoneImports.has(ref)) totalBytesFreed += versionBytesByStorageRef.get(ref)!;
+        if (!settledImports.has(ref)) totalBytesFreed += versionBytesByStorageRef.get(ref)!;
         await deleteRecordedObject(ref, recordId, fileId, 'version');
       }
 
-      if (quota && totalBytesFreed > 0) {
-        await quota.recordUsage({
-          // The reserved owner 'anonymous' is the provider's unset principal,
-          // the account its uploads were charged to.
-          principalId: file.ownerId && file.ownerId !== 'anonymous' ? file.ownerId : undefined,
-          tenantId: file.tenantId ?? undefined,
-          bytes: -totalBytesFreed,
-        });
-      }
+      if (totalBytesFreed > 0) await refund(totalBytesFreed);
 
       const artifacts = await db.findMany<FileArtifactRecord>({
         model: 'fileArtifacts',

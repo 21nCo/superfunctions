@@ -580,7 +580,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // Deletes a part object written after its session ended, unless a finished
   // import uses it. Returns whether nothing is left to do. Tried again before it
   // gives up, since a session that is gone leaves no record for the sweep.
-  async function deleteLatePart(key: string, target: StorageTargetName | undefined): Promise<boolean> {
+  async function deleteLatePart(session: UploadSession, partNumber: number, target: StorageTargetName | undefined): Promise<boolean> {
+    const key = proxyPartKey(session.storageKey, partNumber);
     if (!storage.deleteObject || !isUploadKey(key)) return true;
     for (let attempt = 1; ; attempt++) {
       try {
@@ -589,7 +590,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       } catch (error) {
         if (attempt < 3) continue;
         logger?.warn('Upload part written after its session ended was not deleted', {
-          storageKey: key,
+          uploadSessionId: session.uploadSessionId,
+          fileId: session.fileId ?? undefined,
+          // Names the key, which log redaction shortens.
+          versionId: session.completionVersionId ?? undefined,
+          partNumber,
           error: error instanceof Error ? error.message : String(error),
         });
         return false;
@@ -2589,7 +2594,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // Only a successful read that finds no row counts: a read error leaves
         // the key alone (a concurrent upload may have committed it).
         const now = await readSession(uploadSessionId).catch(() => 'unknown' as const);
-        if (now === null) await deleteLatePart(partKey, storageTarget);
+        if (now === null) await deleteLatePart(session, partNumber, storageTarget);
         throw err;
       }
       await writer.close();
@@ -2606,7 +2611,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       ) {
         // The sweep covers every part of an aborted or refused session, but
         // finds a completed one only by a part row.
-        if (!(await deleteLatePart(partKey, storageTarget)) && afterWrite?.status === 'completed') {
+        if (!(await deleteLatePart(session, partNumber, storageTarget)) && afterWrite?.status === 'completed') {
           await db.create({
             model: 'uploadParts',
             data: { uploadSessionId, partNumber, etag: `proxy-sha256-${hasher.digest('hex')}`, size, checksumSha256Base64: null },
