@@ -222,14 +222,16 @@ if your app builds the generated TypeScript source with Next.js Turbopack.
 ```json
 {
   "icons": ["lucide:house"],
-  "targets": [{ "framework": "react", "outDir": "src/icons", "extensionlessImports": true }]
+  "targets": [{ "framework": "react", "outDir": "src/icons", "importPath": "./icons", "extensionlessImports": true }]
 }
 ```
 
 Rerun `iconfn generate`, then use named imports from the generated barrel, such
-as `import { LucideHouse } from "./icons"` inside `src`. With the setting omitted
-or `false`, IconFn emits `.js` specifiers for TypeScript projects that compile
-the generated files to Node-compatible JavaScript.
+as `import { LucideHouse } from "./icons"` inside `src`. Set `importPath` to the
+specifier your app uses so `iconfn check` counts these imports. With
+`extensionlessImports` omitted or `false`, IconFn emits `.js` specifiers for
+TypeScript projects that compile the generated files to Node-compatible
+JavaScript.
 
 ## Svelte target
 
