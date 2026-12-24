@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { BroadcastChannel } from "node:worker_threads";
+import { BroadcastChannel, Worker } from "node:worker_threads";
 import { executeCollectionPreRequestScript } from "../src/runner/collection-script.js";
 import { createCookieJar } from "../src/runner/http-client.js";
 
@@ -136,12 +136,14 @@ it("reports an unrelated failure that follows a refused late cookie call", async
   expect(set.mock.calls.length).toBeLessThan(1_000);
 });
 
-it("refuses a late cookie call that is handled after the deadline", async () => {
+it("refuses a late cookie call that is handled after the deadline and keeps the result", async () => {
   worker.url = stubWorker(`
     channel.onmessage = () => {
       const late = setCookie("late");
       channel.postMessage(late);
       channel.close();
+      // The real worker throws this when its wait ends before the host handles the call.
+      throw new Error("Script deadline elapsed while calling the cookie jar");
     };
     postResult();
     // Answered with an error, which shows that the host has the result.
@@ -160,6 +162,12 @@ it("refuses a late cookie call that is handled after the deadline", async () => 
   await ready;
   now = timeoutMs;
   const reply = once(channel as unknown as EventTarget, "message");
+  // The call settles as soon as the message is handled, so let the worker report its reply before it is stopped.
+  const { terminate } = Worker.prototype;
+  vi.spyOn(Worker.prototype, "terminate").mockImplementation(async function (this: Worker) {
+    await reply;
+    return terminate.call(this);
+  });
   channel.postMessage("call the jar");
 
   expect(await run).toEqual({});

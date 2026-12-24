@@ -67,9 +67,11 @@ export async function executeCollectionPreRequestScript(
         };
         worker.on("message", (message: ScriptWorkerMessage) => {
           if (completed && message.kind === "cookie" && signal) {
-            // The script's unawaited work must not change the jar once its result is kept. The timer still ends the call.
+            // The script's unawaited work must not change the jar once its result is kept.
             worker.postMessage({ error: "The script has already finished", code: LATE_COOKIE_CALL } satisfies CookieReply);
             wakeWorker(signal);
+            // Settle before the worker can report that its own wait for this reply timed out.
+            if (performance.now() >= deadline) reachDeadline();
           } else if (performance.now() >= deadline) {
             reachDeadline();
           } else if (message.kind === "result") {
