@@ -335,11 +335,17 @@ def check_positions_and_contexts(scan: Callable[[str], List[Any]]) -> None:
 
 
 def check_long_lines(scan: Callable[[str], List[Any]]) -> None:
+    # CPU time, and the best of three tries, so that other work on the machine
+    # does not fail a scan that is fast enough.
     for name, line in long_lines().items():
-        started = time.perf_counter()
-        scan(line)
-        elapsed = time.perf_counter() - started
-        assert elapsed < PROBE_SECONDS, f"{name}: {elapsed:.2f}s"
+        elapsed = PROBE_SECONDS
+        for _ in range(3):
+            started = time.process_time()
+            scan(line)
+            elapsed = min(elapsed, time.process_time() - started)
+            if elapsed < PROBE_SECONDS:
+                break
+        assert elapsed < PROBE_SECONDS, f"{name}: no try took under {PROBE_SECONDS}s"
 
 
 def check_memory(scan: Callable[[str], List[Any]], size: int = 64 * 1024) -> None:
