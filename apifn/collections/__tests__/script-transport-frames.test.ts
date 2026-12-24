@@ -305,6 +305,7 @@ describe("cookie frames", () => {
   it.each<[string, () => unknown]>([
     ["instance of a class", () => new Place()],
     ["array with gaps", () => [1, , 2]],
+    ["array with gaps", () => Object.assign([1, , 2], { extra: true })],
     ["properties of its own", () => Object.assign([1], { extra: true })],
     ["hidden property", () => Object.defineProperty({}, "b", { value: 1 })],
     ["symbol property", () => ({ [Symbol("b")]: 1 })],
@@ -408,6 +409,30 @@ describe("cookie frames", () => {
     expect(decoded.byteLength).toBe(largest);
     expect(content(decoded).equals(content(value))).toBe(true);
     expect(() => encodeCookieFrame(create(new ArrayBuffer(largest + 1)), meter())).toThrow("chunk limit");
+  });
+
+  it.each<[string, (inner: unknown) => object, number]>([
+    ["arrays", (inner) => Object.assign(Array(200 * KIB).fill(0), [inner]), 1],
+    // The number of properties is known only once they are listed, so the second object is listed too.
+    ["objects", (inner) => ({ ...Array(60 * KIB).fill(0), 0: inner }), 2],
+  ])("does not list long %s again at every level", (_label, wrap, listed) => {
+    const levels = Array.from({ length: 5 }).reduce<unknown[]>((list) => [wrap(list[0]), ...list], []);
+    const { counts } = countListings(() => {
+      expect(() => encodeCookieFrame(levels[0], meter())).toThrow("chunk limit");
+    });
+
+    expect(levels.map((level) => counts.get(level) ?? 0)).toEqual(levels.map((_, index) => (index < listed ? 1 : 0)));
+  });
+
+  it("accepts the longest list that fits, also inside another one", () => {
+    // Each of these items takes one byte, and a list four more, with its length.
+    const length = TRANSPORT_CHUNK_BYTES - 64 - 4;
+    const [list, inner] = [Array(length).fill(null), Array(length - 100).fill(null)];
+
+    expect(encodeCookieFrame(list, meter()).byteLength).toBe(TRANSPORT_CHUNK_BYTES - 64);
+    // The outer list takes the 100 bytes that the inner one leaves.
+    expect(encodeCookieFrame([inner, ...Array(98).fill(null)], meter()).byteLength).toBe(TRANSPORT_CHUNK_BYTES - 64);
+    expect(() => encodeCookieFrame([...list, null], meter())).toThrow("chunk limit");
   });
 
   it("accepts overlapping views and refuses them once listing their items would take long", () => {

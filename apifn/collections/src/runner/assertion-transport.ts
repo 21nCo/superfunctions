@@ -41,6 +41,7 @@ class FrameTooLargeError extends RangeError {}
 
 const tooLarge = () => new FrameTooLargeError("Value exceeds the script transport chunk limit");
 const unsupported = (what = "This kind of value") => new TypeError(`${what} cannot be sent to or from a script`);
+const extraOrMissing = () => unsupported("An array with gaps, or a built-in object with properties of its own,");
 const notValid = () => new TypeError("Script transport frame is not valid");
 
 /** The kinds from `Date` on are objects, which can be referred to and count as a level. */
@@ -75,6 +76,8 @@ const VIEW_TYPES = [
  */
 class Pieces {
   size = 0;
+  /** The least that the items still to come take. It stops long lists inside each other at the first one that cannot fit. */
+  private pending = 0;
   private readonly pieces: (number | Uint8Array | { double: number } | [text: string, encoding: BufferEncoding])[] = [];
   private readonly ids = new Map<object, number>();
   private nextId = 0;
@@ -105,7 +108,7 @@ class Pieces {
 
   private take(bytes: number): void {
     this.size += bytes;
-    if (this.size > this.limit) throw tooLarge();
+    if (this.size + this.pending > this.limit) throw tooLarge();
   }
 
   private byte(value: number): void {
@@ -125,7 +128,7 @@ class Pieces {
 
   private text(text: string): void {
     // The length check comes first so that only text within the limit is scanned.
-    if (text.length > this.limit - this.size) throw tooLarge();
+    if (text.length > this.limit - this.size - this.pending) throw tooLarge();
     const wide = /[^\u0000-\u00ff]/.test(text);
     this.byte(wide ? Tag.Utf16 : Tag.Latin1);
     this.count(text.length);
@@ -170,7 +173,7 @@ class Pieces {
 
   /** Refuses an object with properties besides its content, also hidden ones, or an array with gaps. */
   private requireKeys(object: object, count: number): void {
-    if (Reflect.ownKeys(object).length !== count) throw unsupported("An array with gaps, or a built-in object with properties of its own,");
+    if (Reflect.ownKeys(object).length !== count) throw extraOrMissing();
   }
 
   private object(object: object, depth: number): void {
@@ -178,8 +181,11 @@ class Pieces {
     if (hasHiddenType(object)) throw unsupported();
     const keys = Reflect.ownKeys(object);
     this.byte(Tag.Object);
+    // The shortest property takes three bytes.
+    this.pending += keys.length * 3;
     this.count(keys.length);
     for (const key of keys) {
+      this.pending -= 3;
       if (typeof key !== "string") throw unsupported("A symbol property");
       this.text(key);
       this.add(ownValue(object, key), depth + 1);
@@ -211,11 +217,15 @@ class Pieces {
     if (Array.isArray(value)) {
       const { length } = value;
       // Every item takes at least a byte, so a longer array is refused before it is looked at.
-      if (length > this.limit - this.size) throw tooLarge();
+      if (length > this.limit - this.size - this.pending) throw tooLarge();
       this.requireKeys(value, length + 1);
+      this.pending += length;
       this.byte(Tag.Array);
       this.count(length);
-      for (let index = 0; index < length; index++) this.add(ownValue(value, index), depth + 1);
+      for (let index = 0; index < length; index++) {
+        this.pending--;
+        this.add(ownValue(value, index), depth + 1);
+      }
       return;
     }
     const isMap = types.isMap(value);
@@ -239,7 +249,8 @@ class Pieces {
 
 function ownValue(object: object, key: PropertyKey): unknown {
   const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
-  if (!descriptor?.enumerable || !("value" in descriptor)) throw unsupported("A hidden property or a getter");
+  if (!descriptor) throw extraOrMissing();
+  if (!descriptor.enumerable || !("value" in descriptor)) throw unsupported("A hidden property or a getter");
   return descriptor.value;
 }
 
