@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.37
+
+- **Breaking:** an environment needs an ID source. `createUIFnEnvironment` and every controller factory throw `UIFN_CORE_ENVIRONMENT_INVALID` when `scopeId`, `hydrationSeed` and `generateId` are all missing or unusable, instead of taking IDs from a process-wide counter. An overlay with an explicit `idBase` needs no other source. The framework adapters already pass IDs. See `MIGRATION.md`.
+- Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed. In a Listbox, focus moves with the match.
+- `UIFnPartEvent` has an optional `altGraph`, which the adapters fill in, so letters typed with AltGr count as text.
+- Toolbar keyboard navigation follows the mounted items: Tab enters the toolbar on one button, and the arrow keys, Home and End move between its enabled, visible buttons.
+
 ## 0.0.36
 
 - Align the version with the Svelte popup style fix; no code changes.
