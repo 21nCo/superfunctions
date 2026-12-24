@@ -342,6 +342,8 @@ it("DATA-157: resolves a stored grant by its partition and id on PostgreSQL", as
   expect(await readStoredLegacyGrantClassification(adapter, "shared", policy))
     .toMatchObject({ status: "qualified", identity: { scope: { resourceNs: grantNamespace, resourceId: "note-1" } } });
   expect(await readStoredLegacyGrantClassification(adapter, "other", policy)).toEqual({ status: "unclassified" });
+  // PostgreSQL cannot store U+0000, so no grant has this id.
+  expect(await readStoredLegacyGrantClassification(adapter, "shared\0", policy)).toEqual({ status: "unclassified" });
 
   // A single-grant read is an index lookup.
   const raw = adapter.rawSql!;

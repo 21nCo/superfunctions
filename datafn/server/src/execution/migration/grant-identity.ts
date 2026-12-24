@@ -141,26 +141,34 @@ function recordScope(row: GrantRow): QualifiedRecordGrantIdentity["scope"] | nul
   return { resourceNs, resourceType, resourceId };
 }
 
+/** JSON form of a stored value that keeps types JSON would merge apart. Plain
+ * objects are tagged too, so none can look like an encoded bigint, number or buffer. */
+function encodeStoredValue(value: unknown): unknown {
+  if (typeof value === "bigint") return { bigint: value.toString() };
+  if (typeof value === "number" && !Number.isFinite(value)) return { number: String(value) };
+  if (value instanceof Uint8Array) return { bytes: Array.from(value) };
+  if (value instanceof Date) return { date: String(value.getTime()) };
+  if (Array.isArray(value)) return value.map(encodeStoredValue);
+  if (typeof value === "object" && value !== null) {
+    return { object: Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, encodeStoredValue(entry)])) };
+  }
+  return value;
+}
+
 function serializeClassification(
   snapshot: GrantRow,
   recipientNs: string | null,
   storageFingerprint?: SqliteStorageFingerprint,
 ): string {
   const normalizedSnapshot = {
-    ...snapshot,
+    ...Object.fromEntries(Object.entries(snapshot).map(([field, value]) => [field, encodeStoredValue(value)])),
     grantedAt: timestampIdentity(snapshot.grantedAt),
     revokedAt: timestampIdentity(snapshot.revokedAt),
   };
   const payload = storageFingerprint === undefined
     ? [CLASSIFICATION_VERSION, normalizedSnapshot, recipientNs]
     : [CLASSIFICATION_VERSION, normalizedSnapshot, recipientNs, storageFingerprint];
-  return JSON.stringify(payload, function (key, value: unknown) {
-    const raw = (this as Record<string, unknown>)[key];
-    if (typeof raw === "bigint") return { bigint: raw.toString() };
-    if (typeof raw === "number" && !Number.isFinite(raw)) return { number: String(raw) };
-    if (raw instanceof Uint8Array) return { bytes: Array.from(raw) };
-    return value;
-  });
+  return JSON.stringify(payload);
 }
 
 function storageFingerprintFields(
@@ -589,7 +597,8 @@ export async function readStoredLegacyGrantClassification(
     if (!sqlite && sql.dialect !== "postgres") {
       throw new TypeError("Grant classification requires SQLite or PostgreSQL raw storage");
     }
-    if (typeof id !== "string") return { status: "unclassified" };
+    // PostgreSQL text cannot hold U+0000, and binding one fails the query.
+    if (typeof id !== "string" || (!sqlite && id.includes("\0"))) return { status: "unclassified" };
     const fields = {
       ...SQL_FIELDS,
       ...(column && physicalPartition && { [column]: physicalPartition }),

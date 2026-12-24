@@ -726,6 +726,25 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
     expect(await readRow()).toEqual({ status: "unclassified" });
   });
 
+  it("item 2: tells a stored buffer from an object with the same encoding", async () => {
+    const db = memoryAdapter();
+    const policy = { namespace: grantNamespace, rowLevelNamespace: false, regionField: "resourceRegion" } as const;
+    await db.create({
+      model: GLOBAL_PERMISSIONS_TABLE,
+      namespace: grantNamespace,
+      data: {
+        id: "test-grant", resourceType: "notes", resourceNs: grantNamespace, resourceId: "note-1",
+        resourceRegion: Buffer.from([7]), principalId: "user:sam", grantKind: "record", level: "viewer",
+        grantedBy: "user:owner", sourceRef: null, grantedAt: 1, revokedAt: null,
+      },
+    });
+    await classifyLegacyGrantIdentities(db, { ...policy, verifyRecipients: proveGrantRecipient() });
+    const row = await loadGrant(db, "test-grant");
+    expect(readLegacyGrantClassification(row, grantNamespace, policy)).toMatchObject({ status: "qualified" });
+    expect(readLegacyGrantClassification({ ...row, resourceRegion: { bytes: [7] } }, grantNamespace, policy))
+      .toEqual({ status: "unclassified" });
+  });
+
   it("reads a memory grant without its stored partition as unclassified", async () => {
     const db = memoryAdapter();
     await db.create({
