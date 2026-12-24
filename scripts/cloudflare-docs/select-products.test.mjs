@@ -193,6 +193,18 @@ test("a site that copies packages from other sites' folders counts theirs, and o
   }
 });
 
+test("a copied package counts the dependencies it finds where it lands", () => {
+  const { "package-lock.json": lockfile } = rootFiles();
+  Object.assign(lockfile.packages, {
+    "datafn/docs/node_modules/fumadocs-mdx": { version: "11.0.0", dependencies: { "lru-cache": "^11.0.0" } },
+    "datafn/docs/node_modules/lru-cache": { version: "11.0.0" },
+    "node_modules/lru-cache": { version: "10.0.0" },
+  });
+  lockfile.packages["datafn/docs"].dependencies["fumadocs-mdx"] = "^11.0.0";
+  const uses = (product) => sitePackages(lockfile, docsProducts[product].docsDir).has("node_modules/lru-cache");
+  assert.deepEqual(["billfn", "hostfn", "datafn", "authfn"].map(uses), [true, true, false, false]);
+});
+
 test("every docs site's packages can be worked out from the lockfile", () => {
   const lockfile = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../package-lock.json"), "utf8"));
   for (const product of existingProductIds()) {
