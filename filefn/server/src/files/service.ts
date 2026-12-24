@@ -16,7 +16,7 @@ import {
   recordFileDeletionObject,
   recordedStorageTarget,
 } from '../processing/service.js';
-import { findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
+import { findImportedKeys, findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
 import { isUploadKey } from '../ids.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
@@ -96,7 +96,7 @@ export interface Authorizer {
 export interface FileServiceConfig {
   db: Adapter;
   storage: StorageAdapter;
-  policies?: Pick<PolicyRegistry, 'get'>;
+  policies?: Pick<PolicyRegistry, 'get'> & Partial<Pick<PolicyRegistry, 'list'>>;
   events: FileFnEventEmitter;
   logger?: Logger;
   quota?: QuotaProvider;
@@ -1585,9 +1585,13 @@ export function createFileService(config: FileServiceConfig) {
         });
 
         if (session.uploadMode === 'proxy' && isUploadKey(proxyPartKey(session.storageKey, 1))) {
-          for (const part of parts) {
+          const keys = parts.map((part) => proxyPartKey(session.storageKey, part.partNumber));
+          // A failed lookup fails the delete, which can be retried: the part rows are still there.
+          const imported = await findImportedKeys({ db, namespace, policies }, keys, sessionStorageTarget);
+          for (const key of keys) {
+            if (imported.has(key)) continue;
             try {
-              await storage.deleteObject({ key: proxyPartKey(session.storageKey, part.partNumber), target: sessionStorageTarget });
+              await storage.deleteObject({ key, target: sessionStorageTarget });
             } catch {
               // Best-effort cleanup for proxy temp parts.
             }
