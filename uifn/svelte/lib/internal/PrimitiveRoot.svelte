@@ -2,6 +2,7 @@
   import { getContext, onDestroy, setContext, untrack } from 'svelte';
   import { getFieldControlBinding, type FieldControlBinding } from '@uifn/core/primitives/field';
   import type { UIFnEnvironment } from '@uifn/core/environment';
+  import PrimitiveElement from './PrimitiveElement.svelte';
   import {
     SVELTE_FIELD_CONTEXT,
     SveltePrimitiveBridge,
@@ -88,10 +89,6 @@
     return bridge.getPartProps(initialDefinition.rootPart, undefined, userProps, referenceSource);
   });
   const spreadProps = $derived(toSvelteSpreadProps(partProps));
-  // Textareas carry their value through the native value property. Rendering
-  // child snippet markers inside them produces escaped SSR text and a
-  // guaranteed hydration mismatch.
-  const childlessElement = $derived(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'textarea', 'track', 'wbr'].includes(element));
   const action = createSveltePartAction((node) => {
     bridge.registerElement(initialDefinition.rootPart, undefined, node as HTMLElement | null);
   }, () => bridge.notifyDomCommit());
@@ -152,11 +149,5 @@
 {#if render}
   {@render render(payload)}
 {:else}
-  {#if childlessElement}
-    <svelte:element this={element} {...spreadProps} use:action={partProps} bind:this={ref} />
-  {:else}
-    <svelte:element this={element} {...spreadProps} use:action={partProps} bind:this={ref}>
-      {@render children?.()}
-    </svelte:element>
-  {/if}
+  <PrimitiveElement {element} {spreadProps} {action} actionParams={partProps} {children} bind:ref />
 {/if}

@@ -24,6 +24,9 @@
     "@uifn/patterns": "0.2.0-experimental.19"
   },
   "devDependencies": {
+    "@authfn/client": "^0.6.2",
+    "@billfn/client": "^0.9.1",
+    "@billfn/core": "^0.10.2",
     "@types/node": "^20.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.0.0",
