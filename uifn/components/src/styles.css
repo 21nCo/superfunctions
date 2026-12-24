@@ -1042,6 +1042,11 @@
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
 
+  :where(a[data-uifn-component="button"][data-uifn-part="root"]) {
+    text-align: center;
+    text-decoration: none;
+  }
+
   :where(
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]

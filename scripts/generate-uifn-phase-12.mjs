@@ -80,10 +80,36 @@ export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
     ...(primitive.name === 'Toolbar' ? ['items'] : []),
     // AngleSlider's root also takes the native form field name its hidden input submits.
     ...(primitive.name === 'AngleSlider' ? ['name'] : []),
+    // A Button with href is a link.
+    ...(primitive.name === 'Button' ? ['href', 'download'] : []),
   ])},
   contextKey: Symbol('uifn.${name}'),
   ${runtimeField}${domBindings.field}${commitFocusField}${fieldRoleField}
 };
+`;
+}
+
+// With href the root is an <a>; a disabled one also drops the app's click handler, as a disabled button does.
+function buttonRootComponent() {
+  return `<script lang="ts">
+  import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
+  import type { ButtonRootOwnProps } from '../../internal/button-link.js';
+  import { ButtonDefinition } from './definition.js';
+
+  let { children, render, ref = $bindable(null), ...rest }: ButtonRootOwnProps = $props();
+
+  const link = $derived(typeof rest.href === 'string');
+  const runtimeProps = $derived(link && (rest.disabled || rest.loading) ? { ...rest, onclick: undefined } : { ...rest });
+</script>
+
+<PrimitiveRoot
+  definition={ButtonDefinition}
+  element={link ? 'a' : 'button'}
+  props={runtimeProps}
+  {children}
+  {render}
+  bind:ref
+/>
 `;
 }
 
@@ -98,6 +124,7 @@ function rootComponent(primitive) {
   const nativeInput = primitive.implementationKind === 'typed-static-contract'
     && primitive.controlledModel?.changeEvents?.includes('NATIVE_CHANGE')
     && (element === 'input' || element === 'textarea');
+  if (name === 'Button') return buttonRootComponent();
   const nativeElement = element === 'textarea' ? 'HTMLTextAreaElement' : 'HTMLInputElement';
   const adapterOnlyBindings = primitive.name === 'FileUpload'
     ? ` & { files?: Parameters<NonNullable<${input}['onFilesChange']>>[0] }`

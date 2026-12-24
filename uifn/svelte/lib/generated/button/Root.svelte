@@ -1,18 +1,17 @@
 <script lang="ts">
-  import type { ButtonProps } from '@uifn/core/primitives/button';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
-  import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
+  import type { ButtonRootOwnProps } from '../../internal/button-link.js';
   import { ButtonDefinition } from './definition.js';
 
-  type Props = SveltePrimitiveRootProps<ButtonProps, 'button'>;
-  let { children, render, ref = $bindable(null), ...rest }: Props = $props();
+  let { children, render, ref = $bindable(null), ...rest }: ButtonRootOwnProps = $props();
 
-  const runtimeProps = $derived({ ...rest });
+  const link = $derived(typeof rest.href === 'string');
+  const runtimeProps = $derived(link && (rest.disabled || rest.loading) ? { ...rest, onclick: undefined } : { ...rest });
 </script>
 
 <PrimitiveRoot
   definition={ButtonDefinition}
-  element="button"
+  element={link ? 'a' : 'button'}
   props={runtimeProps}
   {children}
   {render}
