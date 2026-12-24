@@ -1,0 +1,82 @@
+{
+  "panelRunId": "fixture-panel-run",
+  "contextManifest": {
+    "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "sources": [{ "id": "issue:1" }]
+  },
+  "change": {
+    "repositoryId": "fixture",
+    "host": "local",
+    "targetBranch": "main",
+    "baseCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "mergeBaseCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "diffDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "changedPaths": [
+      "src/value.ts"
+    ],
+    "capturedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "slotRun": {
+    "slotId": "requirements",
+    "identity": {
+      "harnessAdapter": "fake",
+      "harnessVersion": "1",
+      "provider": "fake",
+      "model": "fixture",
+      "auth": "none"
+    },
+    "terminal": "completed",
+    "voidReasons": [],
+    "startedAt": "2026-01-01T00:00:00.000Z",
+    "finishedAt": "2026-01-01T00:00:01.000Z"
+  },
+  "report": {
+    "attemptId": "fixture-attempt",
+    "contextManifestDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "schemaVersion": 1,
+    "execution": "completed",
+    "configuration": {
+      "promptDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "requirements": [
+      {
+        "id": "R1",
+        "statement": "Return the value.",
+        "sources": [{ "sourceId": "issue:1" }],
+        "extraction": {
+          "harness": "fake",
+          "promptDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      }
+    ],
+    "findings": [
+      {
+        "title": "Wrong value",
+        "requirementIds": [
+          "R1"
+        ]
+      }
+    ],
+    "assessments": [
+      {
+        "requirementId": "R1",
+        "status": "implemented",
+        "evidenceIds": [
+          "E1"
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "id": "E1",
+        "kind": "code",
+        "description": "Value"
+      }
+    ],
+    "uninspected": [],
+    "inspectedPaths": [
+      "src/value.ts"
+    ]
+  }
+}

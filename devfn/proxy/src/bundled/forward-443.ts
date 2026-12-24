@@ -1,0 +1,250 @@
+import { FORWARD_TARGET_PORT } from "@devfn/ports";
+
+/**
+ * macOS lets an unprivileged program bind port 443 only on all addresses, so DevFn's Caddy listens on a dedicated
+ * loopback forward target port (FORWARD_TARGET_PORT) that serves the same sites as its HTTPS port, and one
+ * packet-filter redirect carries loopback port 443 to it. Nothing connects to the target port directly (a direct
+ * connection to a redirect target hangs on macOS), and DevFn's own HTTPS port is not touched by any rule. Everything here is
+ * generated text: the privileged steps are plain `/bin/sh` scripts handed to a single `sudo` call, and this
+ * Node process never runs as root.
+ */
+
+/** Sub-anchor of `com.apple/*`, which the stock `/etc/pf.conf` already evaluates; a top-level anchor would never run. */
+export const ANCHOR = "com.apple/com.superfunctions.devfn";
+export const LABEL = "com.superfunctions.devfn.pf";
+export const ANCHOR_FILE = "/etc/pf.anchors/com.superfunctions.devfn";
+export const LOADER_FILE = "/Library/PrivilegedHelperTools/com.superfunctions.devfn-pf-load";
+export const PLIST_FILE = "/Library/LaunchDaemons/com.superfunctions.devfn.pf.plist";
+export const TOKEN_FILE = "/var/db/com.superfunctions.devfn.pf-token";
+export const LOG_FILE = "/var/log/com.superfunctions.devfn.pf.log";
+
+export interface ForwardOptions { targetPort: number; ipv6: boolean }
+
+export interface PrivilegedPlan { argv: string[]; script: string }
+
+/** Carries the code the CLI reports for an invalid option. */
+export class ForwardPortError extends Error {
+  public readonly code = "DEVFN_RUNTIME_INVALID";
+  public constructor(message: string) { super(message); this.name = "ForwardPortError"; }
+}
+
+export function validateForwardPort(value: unknown): number {
+  const text = typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "";
+  if (!/^[0-9]{1,5}$/.test(text)) throw new ForwardPortError("The forward target port must be an integer between 1024 and 65535.");
+  const port = Number(text);
+  if (port < 1024 || port > 65535 || port === 443) {
+    throw new ForwardPortError(`The forward target port ${port} cannot be redirected from port 443: it must be an unprivileged loopback port (1024-65535, not 443), such as ${FORWARD_TARGET_PORT}.`);
+  }
+  return port;
+}
+
+/** The only rules the anchor holds: loopback port 443 on lo0 to the forward target port, and `::1` when DevFn listens there. */
+export function renderAnchorRules(options: ForwardOptions): string {
+  const port = validateForwardPort(options.targetPort);
+  return [
+    "# Managed by devfn forward-443. Redirects loopback port 443 to DevFn's forward target listener; nothing else.",
+    `rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port ${port}`,
+    ...(options.ipv6 ? [`rdr on lo0 inet6 proto tcp from any to ::1 port 443 -> ::1 port ${port}`] : []),
+    "",
+  ].join("\n");
+}
+
+/** Loads only the anchor and records the pf enable token. It runs at boot and once per install. */
+export function renderLoaderScript(): string {
+  return fill(String.raw`#!/bin/sh
+# Managed by devfn forward-443. Loads one pf anchor; changes no other rule.
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+umask 022
+old=$(head -n 1 @@TOKEN_FILE@@ 2>/dev/null || true)
+case "$old" in ''|*[!0-9]*) old="" ;; esac
+reuse=0
+if [ -n "$old" ]; then
+  refs=$(pfctl -s References 2>/dev/null) || { echo "cannot list pf references; left the recorded token in place" >&2; exit 1; }
+  if printf '%s\n' "$refs" | grep -qF -- "$old"; then reuse=1; fi
+fi
+if [ "$reuse" -eq 1 ]; then
+  token="$old"
+else
+  out=$(pfctl -E 2>&1) || { echo "pfctl -E failed: $out" >&2; exit 1; }
+  token=$(printf '%s\n' "$out" | sed -n 's/^Token : *\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  [ -n "$token" ] || { echo "pfctl -E gave no token" >&2; exit 1; }
+fi
+if [ "$reuse" -eq 0 ] && ! { printf '%s\n' "$token" > @@TOKEN_FILE@@.new && mv -f @@TOKEN_FILE@@.new @@TOKEN_FILE@@; }; then
+  echo "could not record the pf token" >&2
+  rm -f @@TOKEN_FILE@@.new
+  pfctl -X "$token" >/dev/null 2>&1
+  exit 1
+fi
+if ! pfctl -a @@ANCHOR@@ -f @@ANCHOR_FILE@@; then
+  # Keep the recorded token unless its reference was just released, so undo can still release it.
+  if [ "$reuse" -eq 0 ] && pfctl -X "$token" >/dev/null 2>&1; then
+    rm -f @@TOKEN_FILE@@
+  fi
+  exit 1
+fi
+`);
+}
+
+/** A boot-time job that only runs the loader. */
+export function renderLaunchDaemonPlist(): string {
+  return fill(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@@LABEL@@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@LOADER_FILE@@</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>@@LOG_FILE@@</string>
+  <key>StandardErrorPath</key>
+  <string>@@LOG_FILE@@</string>
+</dict>
+</plist>
+`);
+}
+
+/**
+ * Shell function shared by install (rollback) and undo: unloads our job, flushes only our anchor, releases only our
+ * pf token and deletes our files. It stops, keeping the files and token for a retry, when the job or the rules remain.
+ */
+const UNDO_FUNCTION = String.raw`devfn_undo() {
+  launchctl bootout system/@@LABEL@@ >/dev/null 2>&1 || true
+  if launchctl print system/@@LABEL@@ >/dev/null 2>&1; then
+    echo "Could not unload @@LABEL@@; nothing was removed." >&2
+    return 1
+  fi
+  pfctl -a @@ANCHOR@@ -F nat >/dev/null 2>&1 || true
+  pfctl -a @@ANCHOR@@ -F rules >/dev/null 2>&1 || true
+  if ! anchor_nat=$(pfctl -a @@ANCHOR@@ -sn 2>/dev/null) || ! anchor_rules=$(pfctl -a @@ANCHOR@@ -sr 2>/dev/null) || [ -n "$anchor_nat$anchor_rules" ]; then
+    echo "Anchor @@ANCHOR@@ could not be confirmed empty; the token and files were kept. Run undo again." >&2
+    return 1
+  fi
+  if [ -f @@TOKEN_FILE@@ ]; then
+    token=$(head -n 1 @@TOKEN_FILE@@)
+    case "$token" in
+      ''|*[!0-9]*) ;;
+      *)
+        if ! pfctl -X "$token" >/dev/null 2>&1; then
+          if ! refs=$(pfctl -s References 2>/dev/null) || printf '%s\n' "$refs" | grep -qF -- "$token"; then
+            echo "Could not release the pf reference; the token and files were kept. Run undo again." >&2
+            return 1
+          fi
+        fi
+        ;;
+    esac
+  fi
+  rm -f @@PLIST_FILE@@ @@LOADER_FILE@@ @@ANCHOR_FILE@@ @@TOKEN_FILE@@ @@TOKEN_FILE@@.new @@LOG_FILE@@
+}
+`;
+
+/** The script of the one privileged install step. */
+export function renderInstallScript(options: ForwardOptions): string {
+  const port = validateForwardPort(options.targetPort);
+  const expected = `-> 127.0.0.1 port ${port}`;
+  return fill(String.raw`set -eu
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+[ "$(uname -s)" = Darwin ] || { echo "devfn forward-443 supports macOS only" >&2; exit 1; }
+umask 022
+@@UNDO_FUNCTION@@
+snapshot() { pfctl -sn 2>/dev/null && pfctl -sr 2>/dev/null; }
+# Preflight: read-only, so a refusal changes nothing and leaves any earlier install in place.
+nat_rules=$(pfctl -sn 2>/dev/null) || { echo "Cannot read the pf ruleset; nothing was changed." >&2; exit 1; }
+case "$nat_rules" in
+  *'rdr-anchor "com.apple/*"'*) ;;
+  *) echo "The system pf ruleset does not evaluate com.apple/* anchors; nothing was changed." >&2; exit 1 ;;
+esac
+if pfctl -sI -v -i lo0 2>/dev/null | grep -q '^lo0.*skip'; then
+  echo "pf skips lo0 (set skip on lo0), so a loopback redirect would never apply; nothing was changed." >&2
+  exit 1
+fi
+before=$(snapshot) || { echo "Cannot read the pf ruleset; nothing was changed." >&2; exit 1; }
+lock=/var/run/devfn-forward-443.lock
+mkdir "$lock" 2>/dev/null || { echo "Another devfn forward-443 install or undo is running (remove $lock if none is)." >&2; exit 1; }
+work=""
+armed=0
+# The lock is released last, after any rollback.
+cleanup() {
+  status=$?
+  if [ -n "$work" ]; then rm -rf "$work" || echo "Note: could not remove $work." >&2; fi
+  if [ "$armed" -eq 1 ]; then
+    echo "Install did not finish; rolling back." >&2
+    devfn_undo || echo "WARNING: rollback was incomplete. Run: devfn forward-443 undo" >&2
+  fi
+  rmdir "$lock" 2>/dev/null || true
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+work=$(mktemp -d /var/run/devfn-forward-443.XXXXXX)
+cat > "$work/anchor" <<'DEVFN_ANCHOR_EOF'
+@@ANCHOR_RULES@@DEVFN_ANCHOR_EOF
+cat > "$work/loader" <<'DEVFN_LOADER_EOF'
+@@LOADER@@DEVFN_LOADER_EOF
+cat > "$work/plist" <<'DEVFN_PLIST_EOF'
+@@PLIST@@DEVFN_PLIST_EOF
+pfctl -n -a @@ANCHOR@@ -f "$work/anchor"
+plutil -lint "$work/plist" >/dev/null
+# First persistent change: any failure from here on rolls back.
+armed=1
+devfn_undo
+[ -d /etc/pf.anchors ] || install -d -m 0755 -o root -g wheel /etc/pf.anchors
+[ -d /Library/PrivilegedHelperTools ] || install -d -m 0755 -o root -g wheel /Library/PrivilegedHelperTools
+install -m 0644 -o root -g wheel "$work/anchor" @@ANCHOR_FILE@@
+install -m 0755 -o root -g wheel "$work/loader" @@LOADER_FILE@@
+install -m 0644 -o root -g wheel "$work/plist" @@PLIST_FILE@@
+launchctl bootstrap system @@PLIST_FILE@@
+loaded=0
+i=0
+while [ "$i" -lt 15 ]; do
+  if pfctl -a @@ANCHOR@@ -sn 2>/dev/null | grep -qF -- '@@EXPECTED@@'; then loaded=1; break; fi
+  i=$((i + 1))
+  sleep 1
+done
+if [ "$loaded" -ne 1 ]; then
+  echo "The anchor did not load. Loader log:" >&2
+  tail -n 20 @@LOG_FILE@@ >&2 2>/dev/null || true
+  exit 1
+fi
+after=$(snapshot) || { echo "Cannot re-read the pf ruleset." >&2; exit 1; }
+if [ "$before" != "$after" ]; then
+  echo "The system pf ruleset changed during install." >&2
+  exit 1
+fi
+armed=0
+echo "Installed anchor @@ANCHOR@@ (127.0.0.1:443 -> 127.0.0.1:@@PORT@@) and LaunchDaemon @@LABEL@@."
+echo "The system pf ruleset is unchanged."
+`, { UNDO_FUNCTION: fill(UNDO_FUNCTION).trimEnd(), ANCHOR_RULES: renderAnchorRules(options), LOADER: renderLoaderScript(), PLIST: renderLaunchDaemonPlist(), EXPECTED: expected, PORT: String(port) });
+}
+
+/** The script of the one privileged undo step. Safe to run twice. */
+export function renderUndoScript(): string {
+  return fill(String.raw`set -eu
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+@@UNDO_FUNCTION@@
+lock=/var/run/devfn-forward-443.lock
+mkdir "$lock" 2>/dev/null || { echo "Another devfn forward-443 install or undo is running (remove $lock if none is)." >&2; exit 1; }
+trap 'rmdir "$lock" 2>/dev/null' EXIT
+trap 'exit 1' INT TERM HUP
+devfn_undo || exit 1
+echo "Removed LaunchDaemon @@LABEL@@ and flushed only anchor @@ANCHOR@@."
+`, { UNDO_FUNCTION: fill(UNDO_FUNCTION).trimEnd() });
+}
+
+/** One `sudo` call; the script travels as an argument, so root never reads a file a user could change. */
+export function privilegedPlan(script: string): PrivilegedPlan {
+  return { argv: ["/usr/bin/sudo", "--", "/bin/sh", "-c", script], script };
+}
+
+function fill(template: string, extra: Record<string, string> = {}): string {
+  const values: Record<string, string> = { LABEL, ANCHOR, ANCHOR_FILE, LOADER_FILE, PLIST_FILE, TOKEN_FILE, LOG_FILE, ...extra };
+  return template.replace(/@@([A-Z_]+)@@/g, (_match, name: string) => {
+    const value = values[name];
+    if (value === undefined) throw new Error(`Unknown template field ${name}.`);
+    return value;
+  });
+}

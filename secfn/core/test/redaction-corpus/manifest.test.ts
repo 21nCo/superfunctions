@@ -34,6 +34,12 @@ describe("redaction corpus manifest", () => {
     expect(validateCase({ ...sample(), origin: { source: "x", repository: "r", ref: "dev" } })).toContain("origin needs a file or a card");
     expect(validateCase({ ...sample(), status: "deferred" })).toContain("deferred cases need a disposition");
     expect(validateCase({ ...sample(), hidden: [], safe: [] })).toContain("a case with no hidden spans must name the safe text it keeps");
+    expect(validateCase({ ...sample(), hidden: [{ path: "x", exact: true }] })).toContain("an exact hidden span needs text");
+    expect(validateCase({ ...sample(), hidden: [{ text: "x", exact: true, occurrence: 1 }] })).toContain("an exact hidden span cannot use occurrence");
+    expect(validateCase({ ...sample(), hidden: [{ text: "x", path: "a", exact: true }] })).toContain("an exact hidden span with a path must be scoped");
+    expect(validateCase({ ...sample(), hidden: [{ path: "x", maskedAs: "[REDACTED]" }] })).toContain("maskedAs needs a scoped hidden span that is not exact");
+    expect(validateCase({ ...sample(), hidden: [{ text: "x", path: "a", scoped: true, maskedAs: "[REDACTED]" }] })).toContain("maskedAs checks a whole field, so it takes no text or occurrence");
+    expect(validateCase({ ...sample(), bounds: { maxOutputBytes: 0 } })).toContain("bounds.maxOutputBytes must be a positive integer");
   });
 
   it("rejects duplicate IDs and identical inputs within an entry", () => {
