@@ -13,11 +13,16 @@ export const svelteMenubarCommitFocus: SvelteCommitFocus = (bridge, controller) 
   // The highlighted item that has already received focus. A commit can land without a change of the highlight.
   let focusedItem: string | null = null;
 
-  /** Leaves focus on another control inside the open menu while the highlight stays the same. */
+  /**
+   * Leaves focus on another control inside the open menu while the highlight stays the same. A disabled item that a
+   * click has focused is not such a control.
+   */
   const focusActiveItem = (activeItem: string, target: HTMLElement) => {
     const active = target.ownerDocument.activeElement;
     const content = bridge.getElement('content', controller.getState().value);
-    if (focusedItem === activeItem && content && content !== active && content.contains(active)) return;
+    const onControl = Boolean(content && content !== active && content.contains(active))
+      && !active?.getAttribute('role')?.startsWith('menuitem');
+    if (focusedItem === activeItem && onControl) return;
     if (active === target || focusUIFnElement(target)) focusedItem = activeItem;
   };
 

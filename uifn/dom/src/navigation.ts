@@ -159,6 +159,8 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   let focusedItem: string | null = null;
   const focusIsOnMenuControl = () => {
     const active = scope.getActiveElement();
+    // A click can focus a disabled item, which the highlight skips.
+    if (active?.getAttribute('role')?.startsWith('menuitem')) return false;
     return [content(), ...submenus.map((submenu) => resolve(submenu.content))]
       .some((menu) => menu !== null && menu !== active && menu.contains(active));
   };
