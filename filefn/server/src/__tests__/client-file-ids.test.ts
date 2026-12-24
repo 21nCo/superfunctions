@@ -4545,6 +4545,25 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
     await expectKept();
   });
 
+  it('the sweep deletes the stitched object of a reopened old session and keeps the one at its plain key', async () => {
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'proxy', database });
+    const { objects } = app.fixture;
+    const staged = await app.stage('user_a', CLIENT_ID, STITCHED);
+    const nonce = '0'.repeat(12);
+    await useOldKey(database, objects, staged.uploadSessionId, {
+      completionVersionId: 'ver_test0001_test01',
+      completionClaim: `${new Date(0).toISOString()} ${nonce} retake`,
+    });
+    for (const key of [OLD_KEY, stitchKey(OLD_KEY, nonce)]) objects.set(key, Buffer.from(STITCHED));
+    await expire(database, staged.uploadSessionId);
+
+    await app.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(await rawSession(database, staged.uploadSessionId)).toBeNull();
+    expect(objects.has(stitchKey(OLD_KEY, nonce))).toBe(false);
+    expect(objects.has(OLD_KEY)).toBe(true);
+  });
+
   /** The `files` row an import of `storageKey` wrote before importObject refused upload keys. */
   async function seedImportFileRow(database: Adapter, storageKey: string, fileId: string, versionId = deriveImportId('ver', storageRef('durable', storageKey))) {
     const now = new Date().toISOString();

@@ -822,8 +822,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return check !== undefined && (await removeAttemptObject(session, key, check)) === 'deleted';
   }
 
+  // Its stitched objects are its own even when its plain key is not (see
+  // ownsFinalObject), so removeAttemptObject checks each key.
   function ownsAttemptObjects(session: UploadSession): boolean {
-    return session.uploadMode === 'proxy' && ownsFinalObject(session);
+    return session.uploadMode === 'proxy' && !!storage.deleteObject && !!session.completionVersionId;
   }
 
   // Deletes one object `check` looked up, on the target it was checked on.
@@ -835,7 +837,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     key: string,
     check: ReferenceCheck,
   ): Promise<'deleted' | 'kept' | 'failed'> {
-    if (!ownsAttemptObjects(session) || !storage.deleteObject) return 'kept';
+    if (!ownsAttemptObjects(session) || !storage.deleteObject || !isUploadKey(key)) return 'kept';
     const use = objectUse(check, key);
     if (use !== 'unused') return use === 'claimed' ? 'failed' : 'kept';
     try {
