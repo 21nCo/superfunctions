@@ -45,6 +45,533 @@ const schema: any = {
 };
 
 describe("SyncEngine push", () => {
+  describe("offline retry age", () => {
+    const now = Date.parse("2027-01-10T00:00:00Z");
+    const maxAge = 1_000;
+    const oldId = "goal:old";
+    const freshId = "goal:fresh";
+    const clientId = "test-client";
+    const retrySchema: ConstructorParameters<typeof SyncEngine>[4] = {
+      ...schema,
+      relations: [{
+        from: "goal", to: "combination", type: "many-many", relation: "combinations", inverse: "goals",
+      }],
+    };
+    const cutoffRefusal = (mutationId: string) => ({
+      mutationId, code: "CONFLICT", retryable: false,
+      message: "Legacy mutation receipt is beyond the attribution cutoff (legacy-receipt-cutoff)",
+    });
+
+    async function setup(
+      config: ConstructorParameters<typeof SyncEngine>[5] = {},
+      testSchema = retrySchema,
+    ) {
+      const storage = new MemoryStorageAdapter(["goal", "combination"]);
+      const push = vi.fn().mockResolvedValue({ ok: true, result: { ok: true } });
+      const query = vi.fn();
+      const engine = new SyncEngine(storage, { push, query } as any, new EventBus(), clientId, testSchema, {
+        pushMaxAgeMs: maxAge, pushMaxRetries: 1, pushRetryBackoff: { baseDelayMs: 20, jitterMs: 0 }, ...config,
+      });
+      vi.spyOn(engine, "pullNow").mockResolvedValue();
+      const enqueue = async (id: string, age: number, mutationId: string, resource = "goal", sent = age > 0) => {
+        const record = { id, label: "optimistic edit" };
+        await storage.upsertRecord(resource, record);
+        await storage.changelogAppend({
+          clientId, mutationId, timestampMs: now - age, sentAt: sent ? now - age : null,
+          mutation: { clientId, resource, version: 1, operation: "merge", id, record },
+        });
+      };
+      return { storage, push, query, engine, enqueue };
+    }
+
+    it.each(["during backoff", "after sending"] as const)("retains a mutation that expires %s", async (stage) => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, query, engine, enqueue } = await setup();
+        await enqueue(oldId, maxAge - 10, "test-expired");
+        push.mockImplementationOnce(async () => {
+          if (stage === "after sending") {
+            await new Promise((resolve) => setTimeout(resolve, 15));
+          }
+          throw new Error("lost acknowledgement");
+        });
+        const processing = engine.processPush();
+        await vi.runAllTimersAsync();
+        await processing;
+        expect(push).toHaveBeenCalledTimes(1);
+        expect(query).not.toHaveBeenCalled();
+        expect(await storage.getRecord("goal", oldId)).toMatchObject({ label: "optimistic edit" });
+        expect(await storage.changelogList()).toEqual([expect.objectContaining({ repairPending: true })]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves the queue idle after a whole-request failure with more batches waiting", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup({ pushMaxRetries: 0, pushBatchSize: 1 });
+        await enqueue(oldId, 0, "test-first-batch");
+        await enqueue(freshId, 0, "test-next-batch");
+        push.mockRejectedValue(new Error("network unavailable"));
+        await engine.processPush();
+        await vi.advanceTimersByTimeAsync(maxAge - 1);
+        expect(push).toHaveBeenCalledTimes(1);
+        expect(await storage.changelogList()).toHaveLength(2);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("holds a dependent edit behind an expired write and sends an independent edit", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await enqueue(oldId, maxAge, "test-expired");
+        await enqueue(oldId, 0, "test-dependent");
+        await enqueue(freshId, 0, "test-independent");
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-independent" })],
+        }));
+        expect((await storage.changelogList()).map(({ mutationId }) => mutationId)).toEqual([
+          "test-expired", "test-dependent",
+        ]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("wakes an idle outbox at expiry after transport retries are exhausted", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup({ pushMaxRetries: 0 });
+        await enqueue(oldId, 0, "test-idle");
+        push.mockRejectedValueOnce(new Error("offline"));
+        await engine.processPush();
+        await vi.advanceTimersByTimeAsync(maxAge - 1);
+        expect(await storage.changelogList()).toEqual([expect.not.objectContaining({ repairPending: true })]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(push).toHaveBeenCalledTimes(1);
+        expect(await storage.changelogList()).toEqual([expect.objectContaining({ repairPending: true })]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps dependent writes behind a skipped same-record edit", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-selected");
+        await storage.changelogAppend({
+          clientId, mutationId: "test-link", timestampMs: now,
+          mutation: { resource: "goal", id: oldId, version: 1, operation: "relate",
+            relations: { combinations: ["combination:related"] } },
+        });
+        await storage.changelogAppend({
+          clientId, mutationId: "test-unlink", timestampMs: now,
+          mutation: { resource: "combination", id: "combination:related", version: 1, operation: "unrelate",
+            relations: { goals: [oldId] } },
+        });
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-selected" })],
+        }));
+        await vi.runAllTimersAsync();
+        expect(push.mock.calls.slice(1).map(([request]) => request.mutations.map(({ mutationId }: { mutationId: string }) =>
+          mutationId))).toEqual([["test-link"], ["test-unlink"]]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("preserves an unrelated edit after an expired mutation with relation effects", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await storage.changelogAppend({
+          clientId, mutationId: "test-expired-link", timestampMs: now - maxAge,
+          mutation: { resource: "goal", id: oldId, version: 1, operation: "relate",
+            relations: { combinations: ["combination:related"] } },
+        });
+        await enqueue(freshId, 0, "test-independent");
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-independent" })],
+        }));
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(["staged", "expired"] as const)("blocks a restricted target delete behind a %s unlink", async (state) => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup({}, {
+          ...retrySchema,
+          relations: [{ ...retrySchema.relations![0], onDelete: { to: "restrict" } }],
+        });
+        const linkedId = "combination:linked";
+        await storage.changelogAppend({
+          clientId, mutationId: "test-unlink", staging: state === "staged",
+          timestampMs: state === "expired" ? now - maxAge : now,
+          mutation: { resource: "goal", id: oldId, operation: "unrelate", version: 1,
+            relations: { combinations: [linkedId] } },
+        });
+        await storage.changelogAppend({
+          clientId, mutationId: "test-dependent-delete", timestampMs: now,
+          mutation: { resource: "combination", id: linkedId, operation: "delete", version: 1 },
+        });
+        await enqueue("combination:independent", 0, "test-independent", "combination");
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-independent" })],
+        }));
+        expect(await storage.changelogList()).toContainEqual(expect.objectContaining({ mutationId: "test-dependent-delete" }));
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("serializes two parent writes to the same child's foreign key", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine } = await setup({}, {
+          ...retrySchema, relations: [{ ...retrySchema.relations![0], type: "one-many" }],
+        });
+        for (const id of [oldId, freshId]) {
+          await storage.changelogAppend({
+            clientId, mutationId: `test-parent-${id}`, timestampMs: now,
+            mutation: { resource: "goal", id, version: 1, operation: "relate",
+              relations: { combinations: ["combination:shared-child"] } },
+          });
+        }
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ id: oldId })],
+        }));
+        await vi.advanceTimersByTimeAsync(5);
+        expect(push.mock.calls[1]?.[0].mutations).toEqual([expect.objectContaining({ id: freshId })]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("serializes older edits when relation ordering excludes their replacing delete", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-first-edit");
+        await enqueue(oldId, 0, "test-second-edit");
+        await storage.changelogAppend({
+          clientId, mutationId: "test-inverse-link", timestampMs: now,
+          mutation: { resource: "combination", id: "combination:label", version: 1,
+            operation: "relate", relations: { goals: [oldId] } },
+        });
+        await storage.deleteRecord("goal", oldId);
+        await storage.changelogAppend({
+          clientId, mutationId: "test-replacing-delete", timestampMs: now,
+          mutation: { resource: "goal", id: oldId, version: 1, operation: "delete" },
+        });
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-first-edit" })],
+        }));
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not treat an ID in relation metadata as a repair dependency", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const repairId = "combination:repair";
+        const { storage, push, engine, enqueue } = await setup({}, {
+          ...retrySchema, relations: [{ ...retrySchema.relations![0], metadata: [{ name: "note", type: "string" }] }],
+        });
+        await enqueue(repairId, maxAge, "test-expired", "combination");
+        await storage.changelogAppend({
+          clientId, mutationId: "test-link", timestampMs: now,
+          mutation: { resource: "goal", id: freshId, version: 1, operation: "relate",
+            relations: { combinations: [{ $ref: "combination:live", note: repairId }] } },
+        });
+        await engine.processPush();
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-link" })],
+        }));
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps stopped sync paused when a context switch is rolled back", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-paused");
+        engine.stop();
+        engine.suspendOutbox()();
+        await vi.runAllTimersAsync();
+        expect(push).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("honors a stop during a context switch that later rolls back", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-stop-during-switch");
+        const resume = engine.suspendOutbox();
+        engine.stop();
+        resume();
+        await vi.advanceTimersByTimeAsync(5);
+        expect(push).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("wakes for an abandoned staged write and retains it for repair", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine } = await setup();
+        await storage.changelogAppend({
+          clientId, mutationId: "test-abandoned-stage", timestampMs: now, staging: true,
+          mutation: { resource: "goal", id: oldId, version: 1, operation: "merge", record: { label: "staged" } },
+        });
+        await engine.processPush();
+        expect(await storage.changelogList()).toEqual([expect.objectContaining({ staging: true })]);
+        await vi.advanceTimersByTimeAsync(maxAge);
+        expect(push).not.toHaveBeenCalled();
+        expect(await storage.changelogList()).toEqual([expect.objectContaining({ staging: false, repairPending: true })]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("orders several omitted edits after a definitive delete rejection", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-edit-one");
+        await enqueue(oldId, 0, "test-edit-two");
+        await storage.deleteRecord("goal", oldId);
+        await storage.changelogAppend({
+          clientId, mutationId: "test-rejected-delete", timestampMs: now,
+          mutation: { resource: "goal", id: oldId, version: 1, operation: "delete" },
+        });
+        push.mockResolvedValueOnce({ ok: false, result: { ok: false, errors: [
+          { mutationId: "test-rejected-delete", code: "RELATION_RESTRICTED", retryable: false },
+        ] } });
+        await engine.processPush();
+        await vi.advanceTimersByTimeAsync(30);
+        expect(push.mock.calls.map(([payload]) => payload.mutations.map(({ mutationId }: { mutationId: string }) => mutationId))).toEqual([
+          ["test-rejected-delete"], ["test-edit-one"], ["test-edit-two"],
+        ]);
+        expect(await storage.changelogList()).toEqual([]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not settle a new mutation at a sequence reused after a peer clears storage", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, query, engine, enqueue } = await setup();
+        let complete!: (response: unknown) => void;
+        push.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+        await enqueue(oldId, 0, "test-before-clear");
+        const sending = engine.processPush();
+        await vi.advanceTimersByTimeAsync(0);
+        const peer = new SyncEngine(storage, { push, query } as any, new EventBus(), clientId, retrySchema);
+        await peer.clearLocalStorage();
+        await enqueue(freshId, 0, "test-after-clear");
+        complete({ ok: true, result: { ok: true } });
+        await sending;
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ seq: 1, mutationId: "test-after-clear" }),
+        ]);
+        engine.stop();
+        peer.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("expires a separate queued edit while a network attempt is stalled", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        let complete!: (result: unknown) => void;
+        push.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+        await enqueue(oldId, 0, "test-stalled");
+        const sending = engine.processPush();
+        await vi.advanceTimersByTimeAsync(0);
+        await enqueue(freshId, 0, "test-unrelated", "goal", true);
+        engine.schedulePush();
+        await vi.advanceTimersByTimeAsync(maxAge);
+
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-stalled", repairPending: true }),
+          expect.objectContaining({ mutationId: "test-unrelated", repairPending: true }),
+        ]);
+        complete({ ok: true, result: { ok: true } });
+        await sending;
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-unrelated", repairPending: true }),
+        ]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps omitted writes behind a cutoff-refused delete as repair work", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-merge");
+        await storage.deleteRecord("goal", oldId);
+        await storage.changelogAppend({
+          clientId, mutationId: "test-delete", timestampMs: now,
+          mutation: { resource: "goal", version: 1, operation: "delete", id: oldId },
+        });
+        push.mockResolvedValueOnce({ ok: false, result: { ok: false, errors: [cutoffRefusal("test-delete")] } });
+        await engine.processPush();
+        await engine.processPush();
+
+        expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          mutations: [expect.objectContaining({ mutationId: "test-delete" })],
+        }));
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-merge", repairPending: true }),
+          expect.objectContaining({ mutationId: "test-delete", repairPending: true }),
+        ]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("expires an edit staged offline before the configured network interval", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup({ pushInterval: 10 * maxAge });
+        await engine.processPush();
+        engine["onOffline"]();
+        await enqueue(oldId, 0, "test-offline", "goal", true);
+        engine.schedulePush();
+        await vi.advanceTimersByTimeAsync(maxAge);
+        expect(push).not.toHaveBeenCalled();
+        expect(await storage.changelogList()).toEqual([expect.objectContaining({ repairPending: true })]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("retains cutoff refusals and skips later applied writes after restart", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, query, engine, enqueue } = await setup();
+        await enqueue(oldId, 0, "test-cutoff");
+        await enqueue(freshId, 0, "test-applied");
+        push.mockResolvedValueOnce({ ok: false, result: {
+          ok: false, applied: ["test-applied"], errors: [cutoffRefusal("test-cutoff")],
+        } });
+        await engine.processPush();
+        engine.stop();
+
+        const restarted = new SyncEngine(storage, { push, query } as any, new EventBus(), clientId,
+          retrySchema, { pushMaxAgeMs: maxAge });
+        await restarted.processPush();
+
+        expect(push).toHaveBeenCalledTimes(1);
+        expect(query).not.toHaveBeenCalled();
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-cutoff", repairPending: true }),
+        ]);
+        restarted.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("backs off a retryable edit without blocking scalar edits to independent related records", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup({ pushBatchSize: 2 });
+        await enqueue(oldId, 0, "test-refused");
+        await enqueue(freshId, 0, "test-retryable");
+        await enqueue(freshId, 0, "test-same-record");
+        await enqueue("goal:independent", 0, "test-independent");
+        await enqueue("combination:independent", 0, "test-related", "combination");
+        push.mockResolvedValueOnce({ ok: false, result: { ok: false, errors: [
+          cutoffRefusal("test-refused"),
+          { mutationId: "test-retryable", code: "INTERNAL", retryable: true },
+        ] } });
+
+        await engine.processPush();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(push.mock.calls[1]?.[0].mutations).toEqual([
+          expect.objectContaining({ mutationId: "test-independent" }),
+          expect.objectContaining({ mutationId: "test-related" }),
+        ]);
+        await vi.advanceTimersByTimeAsync(30);
+        expect(push.mock.calls[2]?.[0].mutations).toEqual([
+          expect.objectContaining({ mutationId: "test-retryable" }),
+        ]);
+        expect(push.mock.calls[3]?.[0].mutations).toEqual([
+          expect.objectContaining({ mutationId: "test-same-record" }),
+        ]);
+        expect(await storage.changelogList()).toEqual([
+          expect.objectContaining({ mutationId: "test-refused", repairPending: true }),
+        ]);
+        engine.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the old storage open until an in-flight refusal is journaled", async () => {
+      vi.useFakeTimers({ now });
+      try {
+        const { storage, push, engine, enqueue } = await setup();
+        const close = vi.spyOn(storage, "close");
+        await enqueue(oldId, 0, "test-refused");
+        let respond!: (value: unknown) => void;
+        push.mockImplementationOnce(() => new Promise((resolve) => { respond = resolve; }));
+        const pushing = engine.processPush();
+        await vi.advanceTimersByTimeAsync(0);
+        engine.stop();
+        await engine.closeStorage();
+        expect(close).not.toHaveBeenCalled();
+
+        respond({ ok: false, result: { ok: false, errors: [cutoffRefusal("test-refused")] } });
+        await pushing;
+        expect(await storage.changelogList()).toEqual([expect.objectContaining({ repairPending: true })]);
+        expect(close).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("pushes contiguous changelog batches with their original client id", async () => {
     vi.useFakeTimers();
     try {
@@ -52,7 +579,7 @@ describe("SyncEngine push", () => {
       await storage.changelogAppend({
         clientId: "client:old",
         mutationId: "mut:old",
-        timestampMs: 1,
+        timestampMs: Date.now(),
         mutation: {
           resource: "goal",
           version: 1,
@@ -70,7 +597,7 @@ describe("SyncEngine push", () => {
       await storage.changelogAppend({
         clientId: "client:new",
         mutationId: "mut:new",
-        timestampMs: 2,
+        timestampMs: Date.now() + 1,
         mutation: {
           resource: "goal",
           version: 1,
@@ -144,7 +671,7 @@ describe("SyncEngine push", () => {
       await storage.changelogAppend({
         clientId: "client:1",
         mutationId: "mut:1",
-        timestampMs: 1,
+        timestampMs: Date.now(),
         mutation: {
           resource: "goal",
           version: 1,
@@ -214,7 +741,7 @@ describe("SyncEngine push", () => {
       await storage.changelogAppend({
         clientId: "client:1",
         mutationId: "mut:2",
-        timestampMs: 2,
+        timestampMs: Date.now() + 1,
         mutation: {
           resource: "goal",
           version: 1,
@@ -257,7 +784,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:terminal",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "goal",
         version: 1,
@@ -271,7 +798,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:applied",
-      timestampMs: 2,
+      timestampMs: Date.now() + 1,
       mutation: {
         resource: "goal",
         version: 1,
@@ -341,7 +868,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:merge",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "goal",
         version: 1,
@@ -354,7 +881,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:delete",
-      timestampMs: 2,
+      timestampMs: Date.now() + 1,
       mutation: {
         resource: "goal",
         version: 1,
@@ -450,7 +977,7 @@ describe("SyncEngine push", () => {
       await storage.changelogAppend({
         clientId: "client:1",
         mutationId: mutation.mutationId,
-        timestampMs: index + 1,
+        timestampMs: Date.now() + index,
         mutation,
       });
     }
@@ -526,7 +1053,7 @@ describe("SyncEngine push", () => {
       await storage.changelogAppend({
         clientId: "client:1",
         mutationId: mutation.mutationId,
-        timestampMs: seq,
+        timestampMs: Date.now() + seq - 1,
         mutation,
       });
     }
@@ -604,7 +1131,7 @@ describe("SyncEngine push", () => {
       await storage.changelogAppend({
         clientId: "client:1",
         mutationId: mutation.mutationId,
-        timestampMs: index + 1,
+        timestampMs: Date.now() + index,
         mutation,
       });
     }
@@ -668,7 +1195,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:retryable",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "goal",
         version: 1,
@@ -729,6 +1256,8 @@ describe("SyncEngine push", () => {
 
     await engine.processPush();
 
+    expect(push).toHaveBeenCalledTimes(1);
+
     expect(
       (await storage.changelogList()).map((entry) => entry.mutationId),
     ).toEqual(["mut:retryable"]);
@@ -739,7 +1268,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:terminal",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "goal",
         version: 1,
@@ -753,7 +1282,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:applied-before-retryable",
-      timestampMs: 2,
+      timestampMs: Date.now() + 1,
       mutation: {
         resource: "goal",
         version: 1,
@@ -771,7 +1300,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:retryable",
-      timestampMs: 3,
+      timestampMs: Date.now() + 2,
       mutation: {
         resource: "goal",
         version: 1,
@@ -789,7 +1318,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:applied-after-retryable",
-      timestampMs: 4,
+      timestampMs: Date.now() + 3,
       mutation: {
         resource: "goal",
         version: 1,
@@ -870,7 +1399,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:merge",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "goal",
         version: 1,
@@ -887,7 +1416,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:delete",
-      timestampMs: 2,
+      timestampMs: Date.now() + 1,
       mutation: {
         resource: "goal",
         version: 1,
@@ -945,7 +1474,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:stale-merge",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "goal",
         version: 1,
@@ -959,7 +1488,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:retry-delete",
-      timestampMs: 2,
+      timestampMs: Date.now() + 1,
       mutation: {
         resource: "goal",
         version: 1,
@@ -1017,16 +1546,13 @@ describe("SyncEngine push", () => {
 
     await engine.processPush();
 
-    expect(push.mock.calls[0][0].mutations).toEqual([
-      expect.objectContaining({ mutationId: "mut:retry-delete" }),
+    expect(push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      mutations: [expect.objectContaining({ mutationId: "mut:retry-delete" })],
+    }));
+    expect(await storage.changelogList()).toEqual([
+      expect.objectContaining({ mutationId: "mut:stale-merge", repairPending: true }),
+      expect.objectContaining({ mutationId: "mut:retry-delete", repairPending: true }),
     ]);
-    expect(push.mock.calls[1][0].mutations).toEqual([
-      expect.objectContaining({ mutationId: "mut:stale-merge" }),
-      expect.objectContaining({ mutationId: "mut:retry-delete" }),
-    ]);
-    expect(
-      (await storage.changelogList()).map((entry) => entry.mutationId),
-    ).toEqual(["mut:retry-delete"]);
   });
 
   it("sanitizes stale changelog record fields against the current schema before push", async () => {
@@ -1034,7 +1560,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "goal",
         version: 1,
@@ -1098,7 +1624,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:legacy-fk",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "goal",
         version: 1,
@@ -1161,7 +1687,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "goal",
         version: 1,
@@ -1219,7 +1745,7 @@ describe("SyncEngine push", () => {
     await storage.changelogAppend({
       clientId: "client:1",
       mutationId: "mut:1",
-      timestampMs: 1,
+      timestampMs: Date.now(),
       mutation: {
         resource: "combination",
         version: 1,

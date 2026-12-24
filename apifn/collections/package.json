@@ -16,6 +16,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
+    "pretest": "tsup --out-dir node_modules/.cache/test-build",
     "test": "vitest run",
     "lint": "tsc --noEmit"
   },

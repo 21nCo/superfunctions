@@ -267,6 +267,7 @@ describe('SVG render descriptors and backfill (FILE-117)', () => {
       namespace: NAMESPACE,
       policies: [{ name: 'svg', contentTypes: ['image/svg+xml'], visibility: 'private' }],
       // A host authorizer that lets anyone read, so only the guest rule withholds artifacts.
+      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: { async canRead() { return true; }, async canWrite() { return true; }, async canDelete() { return true; } },
       processing: { enabled: true, processors: [fakeSvgProcessor()] },
     });

@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Private canonical definition compiler for the uifn 1.0 primitive catalog",
   "scripts": {
+    "build": "node ../../scripts/generate-uifn-catalog.mjs --write --canvas-metadata",
     "generate": "node ../../scripts/generate-uifn-catalog.mjs --write",
     "test": "node ../../scripts/verify-uifn-catalog.mjs && node --test ../../scripts/verify-uifn-catalog.test.mjs",
     "verify": "node ../../scripts/verify-uifn-catalog.mjs"

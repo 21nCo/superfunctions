@@ -155,6 +155,33 @@ test('publish-tag.yml: the bare package gate runs on the resolved tag before any
   assert.equal(steps[bare].if, '!inputs.channel_only');
 });
 
+test('publish-tag.yml: WatchFn builds its locked workspace dependencies before packing', () => {
+  const { steps } = readJob('publish-tag.yml', 'build');
+  const names = steps.map(step => step.name);
+  const install = names.indexOf('Install locked WatchFn core dependencies');
+  const build = names.indexOf('Build WatchFn core workspace dependencies');
+  assert.ok(install > names.indexOf('Require a bare package to match its published core and CLI'));
+  assert.ok(install < build && build < names.indexOf('Generate, build, typecheck, test and pack exact artifact'));
+  assert.equal(steps[install].if, "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@watchfn/core'");
+  assert.equal(steps[build].if, steps[install].if);
+  for (const name of ['@superfunctions/observability', '@superfunctions/http', '@superfunctions/db']) {
+    assert.ok(steps[install].run.includes(`--workspace ${name}`), name);
+    assert.ok(steps[build].run.includes(`--workspace ${name}`), name);
+  }
+  assert.ok(steps[names.indexOf('Install package dependencies')].if.includes("steps.resolve.outputs.pkg_name != '@watchfn/core'"));
+});
+
+test('publish-tag.yml: the architecture report compares the handed-over artifact and cannot stop the release', () => {
+  const { steps } = readJob('publish-tag.yml', 'build');
+  const names = steps.map(step => step.name ?? step.uses);
+  const report = steps.at(-1);
+  assert.equal(report.name, 'Compare the packed exports with npm (report only)');
+  assert.equal(names.at(-2), 'Hand the packed artifact to the publish job');
+  assert.equal(report['continue-on-error'], 'true');
+  assert.equal(report.if, '!inputs.channel_only');
+  assert.equal(report.env.TARBALL, '${{ steps.pack.outputs.tarball }}');
+});
+
 test('the publish jobs depend on the build job, so a refused gate publishes nothing', () => {
   for (const file of ['publish-tag.yml', 'publish-python.yml']) {
     const text = readFileSync(path.join(workflowsDir, file), 'utf8');

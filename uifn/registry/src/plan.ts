@@ -13,6 +13,7 @@ import {
   type UifnLockFileEntry,
 } from './lockfile';
 import { REQUIRED_FRAMEWORKS, type RegistryDependency, type RegistryFramework, type RegistryManifest } from './schema';
+import { UIFN_WORKSPACE_VERSIONS } from './preset/workspace-versions';
 import { assertContainedPath, type TransactionChange } from './transaction';
 
 export interface RegistryPlanFile {
@@ -163,7 +164,7 @@ export function inferFrameworkDependencies(manifest: RegistryManifest, framework
   const dependencies = structuredClone(target.dependencies);
   const importsRecipes = target.files.some((file) => /(?:from\s+|import\s*)['"]@uifn\/recipes(?:\/[^'"]*)?['"]/.test(file.contents));
   if (importsRecipes && !dependencies.some((dependency) => dependency.name === '@uifn/recipes')) {
-    dependencies.push({ name: '@uifn/recipes', version: '0.0.15', relationship: 'runtime' });
+    dependencies.push({ name: '@uifn/recipes', version: UIFN_WORKSPACE_VERSIONS['@uifn/recipes'], relationship: 'runtime' });
   }
   return dependencies;
 }

@@ -43,6 +43,10 @@ export interface SyncControlMethods {
   getStatus(): DatafnSyncStatus;
   statusSignal(): DatafnSignal<DatafnSyncStatus>;
   refreshStatus(): Promise<DatafnSyncStatus>;
+  /** Edits an older client queued, past the retry age, that wait to be resent or discarded. */
+  listHeldEdits(): Promise<Array<{ mutationId: string; mutation: unknown; timestampMs: number }>>;
+  /** Resends ("send", may apply twice if the server already applied it) or drops ("discard") held edits. */
+  resolveHeldEdits(action: "send" | "discard", mutationIds?: readonly string[]): Promise<number>;
 }
 
 /**
@@ -59,6 +63,8 @@ export function createSyncFacade(
   eventBus?: EventBus,
   getTimestamp?: () => number,
   e2ee?: DatafnE2eeConfig,
+  withLocalWrite: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
+  repairEpoch: () => Promise<string> = async () => "0",
 ): SyncFacade {
   // Helper to get current timestamp
   const timestamp = getTimestamp || (() => Date.now());
@@ -212,23 +218,34 @@ export function createSyncFacade(
     return context;
   };
 
+  // A repair that finished after a snapshot was requested holds newer rows than the snapshot.
+  const applyUnlessRepaired = async (epoch: string, apply: () => Promise<void>) => {
+    if (await repairEpoch() !== epoch) {
+      throw createClientError("CONFLICT", "An offline repair finished while this snapshot was read; request it again", { path: "sync" });
+    }
+    await apply();
+  };
+
   return {
     async seed(payload: unknown) {
       return wrapSyncMethod("seed", "seed", payload);
     },
 
     async clone(payload: unknown) {
+      const epoch = await repairEpoch();
       return wrapSyncMethod("clone", "clone", payload, async (result) => {
         if (storage) {
-          await applyCloneResult(storage, result as CloneResult);
+          // Applying a snapshot excludes an offline repair that is applying its own.
+          await withLocalWrite(() => applyUnlessRepaired(epoch, () => applyCloneResult(storage, result as CloneResult)));
         }
       });
     },
 
     async pull(payload: unknown) {
+      const epoch = await repairEpoch();
       return wrapSyncMethod("pull", "pull", payload, async (result) => {
         if (storage) {
-          await applyPullResult(storage, result as PullResult);
+          await withLocalWrite(() => applyUnlessRepaired(epoch, () => applyPullResult(storage, result as PullResult)));
         }
       });
     },
