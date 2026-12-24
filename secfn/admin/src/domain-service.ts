@@ -56,6 +56,13 @@ function text(value: unknown, name: string): string {
   return value;
 }
 
+// A name the vault refuses when it is blank, checked before anything is created for it.
+function nameText(value: unknown, name: string): string {
+  const result = text(value, name);
+  if (!result.trim()) throw new AdminError("invalid_argument", `${name} must not be blank.`);
+  return result;
+}
+
 function optionalText(value: unknown, name: string): string | undefined {
   return value === undefined ? undefined : text(value, name);
 }
@@ -436,7 +443,7 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
           case "secfn.secrets.get": return item(await findScopedSecret(server, scope, text(input.id, "id")));
           case "secfn.secrets.create":
             return accepted(await server.vault.createSecret({
-              key: text(input.key, "key"),
+              key: nameText(input.key, "key"),
               value: text(input.value, "value"),
               description: optionalText(input.description, "description"),
               tags: input.tags as string[] | undefined,
@@ -481,7 +488,7 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
           case "secfn.secret-sets.get": return item(await findScopedSet(server, scope, text(input.id, "id")));
           case "secfn.secret-sets.create":
             return accepted(await server.vault.createSecretSet({
-              name: text(input.name, "name"),
+              name: nameText(input.name, "name"),
               description: optionalText(input.description, "description"),
               members: input.members as Array<{ secretId: string; alias?: string }> | undefined,
               createdBy: actorId,

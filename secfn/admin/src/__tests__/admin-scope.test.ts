@@ -422,4 +422,12 @@ describe("secrets and secret sets", () => {
     const { item } = await bound.run("secfn.secrets.create", { key: "CREATED", value: "test-value" });
     expect(await bound.ids("secfn.secrets.list")).toEqual([item.id]);
   });
+
+  it("creates no environment for a secret or secret set with a blank name", async () => {
+    await namespace("default");
+    const bound = caller({ environment: "production" });
+    await expect(bound.run("secfn.secrets.create", { key: "  ", value: "test-value" })).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(bound.run("secfn.secret-sets.create", { name: "  " })).rejects.toMatchObject({ code: "invalid_argument" });
+    expect(await db.findMany({ model: "secfn_environments", where: [] })).toEqual([]);
+  });
 });
