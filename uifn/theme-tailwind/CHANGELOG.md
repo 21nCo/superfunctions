@@ -3,7 +3,7 @@
 ## 0.0.20
 
 - Export `createUtilityManifest()` for lint tools that need token-backed utility names, resolved values, color role permissions, and recipe classes.
-- Add the button recipe's `uifn-button--outline` class to the preset safelist.
+- Add the button recipe's `uifn-button--outline` class to the preset, with a transparent surface and a strong border.
 
 ## 0.0.19
 

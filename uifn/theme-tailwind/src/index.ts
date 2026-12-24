@@ -181,6 +181,10 @@ export function createTailwindPreset(options: TailwindPresetOptions = {}): Tailw
         },
         '.uifn-button--primary': { '--uifn-button-surface': 'var(--uifn-color-accent-solid)' },
         '.uifn-button--secondary': { '--uifn-button-surface': 'var(--uifn-color-surface-raised)' },
+        '.uifn-button--outline': {
+          '--uifn-button-surface': 'transparent',
+          border: 'var(--uifn-border-width-default, 1px) solid var(--uifn-color-border-strong)',
+        },
         '.uifn-button--ghost': { '--uifn-button-surface': 'transparent' },
         '.uifn-button--danger': { '--uifn-button-surface': 'var(--uifn-color-danger-solid)' },
         '.uifn-button--sm': {
