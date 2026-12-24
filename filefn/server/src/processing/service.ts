@@ -503,6 +503,31 @@ function emitIsolated(
   });
 }
 
+/**
+ * The owner a run's artifact keys are bound to, or why there is none: the
+ * file row's, else the one the host names, else the signed-in caller. The
+ * caller's owner and tenant come together from the host's context, so an input
+ * that states another tenant is refused. The result is a copy: resolved before
+ * a processor runs, nothing a processor changes can alter it.
+ */
+function resolveArtifactOwner(
+  vouched: ArtifactOwner | null | undefined,
+  inputTenantId: string | null | undefined,
+  ctx: FileProviderContext,
+): ArtifactOwner | { refused: string } {
+  const noOwner = { refused: 'no owner is known for this file version' };
+  if (vouched) {
+    const { ownerId, tenantId } = vouched;
+    return isNonEmptyString(ownerId) ? { ownerId, tenantId: tenantId ?? null } : noOwner;
+  }
+  const { principalId, tenantId } = ctx;
+  if (isAnonymousContext(ctx) || !isNonEmptyString(principalId)) return noOwner;
+  if (inputTenantId != null && inputTenantId !== tenantId) {
+    return { refused: 'the input names a tenant that is not the caller\'s; name the owner to store for another tenant' };
+  }
+  return { ownerId: principalId, tenantId: tenantId ?? null };
+}
+
 const MAX_JOB_FIELD_LENGTH = 512;
 
 /**
@@ -1451,7 +1476,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
    */
   async function recordArtifacts(
     input: Pick<ProcessorInput, 'fileId' | 'versionId'>,
-    owner: Partial<ArtifactOwner>,
+    owner: ReturnType<typeof resolveArtifactOwner>,
     instance: ProcessorInstance,
     run: { result?: ProcessorResult; durationMs: number },
     target: string,
@@ -1461,8 +1486,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<void> {
     const artifacts = run.result?.artifacts ?? [];
     if (artifacts.length === 0) return;
-    if (!isNonEmptyString(owner.ownerId)) {
-      throw new Error('artifacts not stored: no owner is known for this file version');
+    if ('refused' in owner) {
+      throw new Error(`artifacts not stored: ${owner.refused}`);
     }
     const processing: ArtifactProcessingMetadata = {
       source: 'server',
@@ -1473,7 +1498,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     };
     const scope: ArtifactKeyScope = {
       namespace,
-      tenantId: owner.tenantId ?? null,
+      tenantId: owner.tenantId,
       ownerId: owner.ownerId,
       fileId: input.fileId,
       versionId: input.versionId,
@@ -1730,6 +1755,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
     const getData = createSourceReader(input.storageKey, getFileStorageTarget(file));
     const artifactStorageTarget = getArtifactStorageTarget(file);
+    const owner = resolveArtifactOwner(file, undefined, {});
     const processingErrors: string[] = [];
     const writes = emptyWrites();
     const startedAt = Date.now();
@@ -1751,7 +1777,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       }
       const recordedBefore = writes.artifactsRecorded;
       try {
-        await recordArtifacts(input, file, entry.instance, run, artifactStorageTarget, idempotencyKey, writes, force);
+        await recordArtifacts(input, owner, entry.instance, run, artifactStorageTarget, idempotencyKey, writes, force);
         await recordRunRow(input, runIdFor(entry), {
           processingRun: {
             ...entry.instance,
@@ -1880,7 +1906,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
 
       background.schedule(async () => {
         try {
-          await this.runProcessing(input, ctx, { force: input.force === true, owner: input.owner });
+          // The host's options stay out of the input processors are given.
+          const { force, owner, ...source } = input;
+          await this.runProcessing(source, ctx, { force: force === true, owner });
         } catch (error) {
           logger?.error('processing failed', {
             requestId: ctx.requestId,
@@ -1903,8 +1931,9 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     /**
      * Runs the processors for one version. Artifacts are stored for the owner
      * on the file's row. A standalone host that keeps no file rows names the
-     * owner in `options.owner`; left out, the signed-in caller is the owner.
-     * With neither, a run that has artifacts to store fails before storage.
+     * owner in `options.owner`; left out, the signed-in caller is the owner,
+     * in the caller's own tenant. With neither, or when `input.tenantId` is
+     * not that caller's tenant, artifacts are refused before storage.
      */
     async runProcessing(
       input: ProcessorInput,
@@ -1927,8 +1956,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         where: [{ field: 'fileId', operator: 'eq', value: input.fileId }],
         namespace,
       });
-      const owner = file ?? options.owner
-        ?? (isAnonymousContext(ctx) ? {} : { ownerId: ctx.principalId, tenantId: input.tenantId ?? ctx.tenantId ?? null });
+      const owner = resolveArtifactOwner(file ?? options.owner, input.tenantId, ctx);
       const policyRef = file ?? { policy: '' };
       const getData = createSourceReader(input.storageKey, getFileStorageTarget(policyRef));
       const artifactStorageTarget = getArtifactStorageTarget(policyRef);

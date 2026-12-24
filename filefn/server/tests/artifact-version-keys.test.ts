@@ -360,7 +360,8 @@ describe('standalone processing without file rows', () => {
     ['tenants of one named owner', [input, worker, ownedBy('alice')], [input, worker, ownedBy('alice', 'tenant-b')]],
     ['callers', [input, alice], [input, { ...alice, principalId: 'bob' }]],
     ['tenants of one caller', [input, alice], [input, { ...alice, tenantId: 'tenant-b' }]],
-    ['input tenants of one caller', [{ ...input, tenantId: 'tenant-a' }, worker], [{ ...input, tenantId: 'tenant-b' }, worker]],
+    ['input tenants matching the caller', [{ ...input, tenantId: 'tenant-a' }, alice], [{ ...input, tenantId: 'tenant-b' }, { ...alice, tenantId: 'tenant-b' }]],
+    ['a named owner in another tenant than the input', [{ ...input, tenantId: 'tenant-b' }, bob, ownedBy('alice')], [{ ...input, tenantId: 'tenant-b' }, bob]],
   ])('keeps the same file and version IDs of two hosts apart: %s', async (_case, first, second) => {
     const shared = createInspectableMemoryStorage();
     const hosts = [hostOn(shared), hostOn(shared)];
@@ -375,32 +376,57 @@ describe('standalone processing without file rows', () => {
     expect(stored()).toEqual(keys);
   });
 
-  it.each<[string, Run]>([
-    ['no caller', [input, {}]],
-    ['an anonymous caller', [input, { principalId: 'anonymous', tenantId: 'tenant-a' }]],
-    ['an empty owner', [input, alice, ownedBy('')]],
-  ])('refuses to store an artifact before any write with %s', async (_case, run) => {
+  const noOwner = 'no owner is known for this file version';
+  const otherTenant = 'the input names a tenant that is not the caller\'s; name the owner to store for another tenant';
+
+  it.each<[string, Run, string]>([
+    ['no caller', [input, {}], noOwner],
+    ['an anonymous caller', [input, { principalId: 'anonymous', tenantId: 'tenant-a' }], noOwner],
+    ['an empty owner', [input, alice, ownedBy('')], noOwner],
+    ['an input tenant other than the caller\'s', [{ ...input, tenantId: 'tenant-b' }, alice], otherTenant],
+    ['an input tenant and a caller without one', [{ ...input, tenantId: 'tenant-b' }, worker], otherTenant],
+  ])('refuses to store an artifact before any write with %s', async (_case, run, reason) => {
     const shared = createInspectableMemoryStorage();
     const host = hostOn(shared);
 
     expect(await host.runProcessing(...run)).toEqual({
-      artifactsCreated: 0, errors: ['stamp: artifacts not stored: no owner is known for this file version'],
+      artifactsCreated: 0, errors: [`stamp: artifacts not stored: ${reason}`],
     });
     expect(shared.objects.keys()).toEqual([]);
     expect(await host.listArtifacts(input.fileId, {})).toEqual([]);
   });
 
-  it('passes the named owner on from a trigger without a queue', async () => {
+  it('binds keys to the owner named before the run, whatever a processor changes', async () => {
+    const shared = createInspectableMemoryStorage();
+    const { owner } = ownedBy('alice');
+    const host = createProcessingService({
+      db: memoryAdapter(), storage: shared.storage, events: createEventEmitter(), namespace: NAMESPACE,
+      processors: [proposing('stamp', () => {
+        Object.assign(owner, { ownerId: 'bob', tenantId: 'tenant-b' });
+        return ['out/a.txt'];
+      })],
+    });
+    await host.runProcessing(input, worker, { owner });
+
+    expect(shared.objects.keys()).toEqual([versionBoundArtifactKey(scope, 'text-0', 'out/a.txt')]);
+  });
+
+  it('passes the named owner on from a trigger without a queue, but not to the processor', async () => {
+    const seen: ProcessorInput[] = [];
     const shared = createInspectableMemoryStorage();
     const scheduled: (() => Promise<unknown>)[] = [];
     const host = createProcessingService({
       db: memoryAdapter(), storage: shared.storage, events: createEventEmitter(), namespace: NAMESPACE,
-      processors: [proposing('stamp', () => ['out/a.txt'])],
+      processors: [proposing('stamp', (given) => {
+        seen.push(given);
+        return ['out/a.txt'];
+      })],
       background: { schedule: (task) => { scheduled.push(task); }, track: () => {} },
     });
     await host.triggerProcessing({ ...input, ...ownedBy('alice') }, worker);
     await scheduled[0]();
 
+    expect(seen).toEqual([input]);
     expect(shared.objects.keys()).toEqual([versionBoundArtifactKey(scope, 'text-0', 'out/a.txt')]);
   });
 
