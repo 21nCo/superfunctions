@@ -54,11 +54,13 @@ const STANDALONE_SCRIPTS = [
   "scripts/uifn-docs-cli-resolution.*",
   "scripts/assert-release-owner.*",
   "scripts/assert-release-ci.*",
+  "scripts/dev-ci-scope.*",
   "scripts/release-gate-workflows.*",
   "scripts/notify-next-sync-workflow.*",
   "scripts/turbo-cache-merge.*",
   "scripts/workflow-pins.test.mjs",
   "scripts/agent-check-guards.test.mjs",
+  "scripts/build-outside-turbo.test.mjs",
   "scripts/architecture/*",
 ];
 
@@ -221,6 +223,17 @@ function resolveDiffBase(event) {
     }
   }
 
+  if (eventName === "merge_group") {
+    // base_sha is the queued pull request ahead of this one, or the base branch for the first; the queue puts one commit per
+    // pull request, so it is HEAD's parent. The one ahead is tested by its own group, which holds only while the queue
+    // requires every entry to pass (grouping_strategy ALLGREEN).
+    const baseSha = event.merge_group?.base_sha;
+    if (ensureCommit(baseSha) && gitOk(["merge-base", "--is-ancestor", baseSha, "HEAD"])) {
+      return baseSha;
+    }
+    return git(["rev-parse", "HEAD^"]);
+  }
+
   if (eventName === "push") {
     const before = event.before;
     if (ensureCommit(before)) {
@@ -229,7 +242,9 @@ function resolveDiffBase(event) {
   }
 
   if (ensureRemoteBranch(defaultBranch)) {
-    return git(["merge-base", "HEAD", `refs/remotes/origin/${defaultBranch}`]);
+    const remoteRef = `refs/remotes/origin/${defaultBranch}`;
+    // CI's depth-1 fetch cuts the history HEAD shares with a default branch that has moved on since this run started.
+    return mergeBaseWith(remoteRef) || resolveLiveMergeBase(defaultBranch) || git(["merge-base", "HEAD", remoteRef]);
   }
 
   if (gitOk(["rev-parse", "--verify", "HEAD^"])) {
