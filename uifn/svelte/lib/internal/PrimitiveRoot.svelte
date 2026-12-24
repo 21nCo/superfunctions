@@ -14,6 +14,7 @@
   } from './compound.js';
   import {
     createSveltePartAction,
+    toSvelteElementProps,
     toSvelteSpreadProps,
     toSvelteUserPartProps,
   } from './props.js';
@@ -88,7 +89,8 @@
     epoch;
     return bridge.getPartProps(initialDefinition.rootPart, undefined, userProps, referenceSource);
   });
-  const spreadProps = $derived(toSvelteSpreadProps(partProps));
+  // Input and Textarea: only the action writes the live value, so typing is never written back.
+  const spreadProps = $derived((initialDefinition.fieldRole === 'control' ? toSvelteElementProps : toSvelteSpreadProps)(partProps));
   const action = createSveltePartAction((node) => {
     bridge.registerElement(initialDefinition.rootPart, undefined, node as HTMLElement | null);
   }, () => bridge.notifyDomCommit());
@@ -111,9 +113,16 @@
     });
   }));
 
-  $effect(() => {
-    bridge.update(split.inputs);
-  });
+  if (initialDefinition.fieldRole === 'control') {
+    // Before the DOM is updated: a render with the inputs of the previous one would write the old text over an edit.
+    $effect.pre(() => {
+      bridge.update(split.inputs);
+    });
+  } else {
+    $effect(() => {
+      bridge.update(split.inputs);
+    });
+  }
 
   // The field re-projects when its state or rendered description and error change.
   $effect(() => (field

@@ -97,7 +97,8 @@ function rootComponent(primitive) {
   const callbackNames = bindings.flatMap(({ callback }) => callback ? [callback] : []);
   const nativeInput = primitive.implementationKind === 'typed-static-contract'
     && primitive.controlledModel?.changeEvents?.includes('NATIVE_CHANGE')
-    && element === 'input';
+    && (element === 'input' || element === 'textarea');
+  const nativeElement = element === 'textarea' ? 'HTMLTextAreaElement' : 'HTMLInputElement';
   const adapterOnlyBindings = primitive.name === 'FileUpload'
     ? ` & { files?: Parameters<NonNullable<${input}['onFilesChange']>>[0] }`
     : '';
@@ -115,7 +116,7 @@ function rootComponent(primitive) {
     ${callback}?.(next);
   };`).join('\n');
   const nativeHandler = nativeInput ? `  const handleInput = (event: Event) => {
-    ${valueNames[0]} = (event.currentTarget as HTMLInputElement).value as typeof ${valueNames[0]};
+    ${valueNames[0]} = (event.currentTarget as ${nativeElement}).value as typeof ${valueNames[0]};
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
   };` : '';
   const runtimeEntries = [

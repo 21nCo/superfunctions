@@ -20,6 +20,15 @@ function assignRef<TElement>(ref: UIFnPartRef<TElement>, value: TElement | null)
   else if (ref && typeof ref === 'object') ref.current = value;
 }
 
+/**
+ * Whether the field already holds this value, so writing it would only move the caret, drop the undo history or clear
+ * a partly typed date or number. A number field typed as `1.0` holds the number 1.
+ */
+function holdsValue(node: HTMLInputElement, value: string): boolean {
+  if (node.value === value) return true;
+  return node.type === 'number' && node.value !== '' && value !== '' && Number(node.value) === Number(value);
+}
+
 function setAttribute(node: HTMLElement, name: string, value: unknown): void {
   if (value === null || value === undefined || (value === false && !name.startsWith('aria-'))) {
     node.removeAttribute(name);
@@ -30,7 +39,7 @@ function setAttribute(node: HTMLElement, name: string, value: unknown): void {
   }
   if (['checked', 'disabled', 'required', 'readonly', 'multiple', 'selected'].includes(name)) {
     (node as unknown as Record<string, unknown>)[name === 'readonly' ? 'readOnly' : name] = Boolean(value);
-  } else if (name === 'value' && 'value' in node) {
+  } else if (name === 'value' && 'value' in node && !holdsValue(node as HTMLInputElement, String(value))) {
     (node as HTMLInputElement).value = String(value);
   }
   node.setAttribute(name, value === true && !name.startsWith('aria-') ? '' : String(value));
@@ -109,6 +118,18 @@ export function toSvelteSpreadProps(partProps: UIFnPartProps): Record<string, un
   };
   for (const key of Object.keys(result)) if (result[key] === undefined) delete result[key];
   return result;
+}
+
+/**
+ * The props the renderer spreads in the browser. `value` stays readable but is not spread: the part action is the only
+ * writer of a field's live value. On the server it is spread, because no action runs there.
+ */
+export function toSvelteElementProps(partProps: UIFnPartProps): Record<string, unknown> {
+  const props = toSvelteSpreadProps(partProps);
+  if (typeof globalThis.document !== 'undefined' && 'value' in props) {
+    Object.defineProperty(props, 'value', { enumerable: false });
+  }
+  return props;
 }
 
 export function applySveltePartProps(

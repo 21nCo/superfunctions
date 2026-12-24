@@ -5,9 +5,12 @@
   import { TextareaDefinition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<TextareaProps, 'textarea'>;
-  let { value = $bindable(), children, render, ref = $bindable(null), ...rest }: Props = $props();
-
-  const runtimeProps = $derived({ ...rest, value });
+  let { value = $bindable(), oninput, children, render, ref = $bindable(null), ...rest }: Props = $props();
+  const handleInput = (event: Event) => {
+    value = (event.currentTarget as HTMLTextAreaElement).value as typeof value;
+    (oninput as ((event: Event) => void) | null | undefined)?.(event);
+  };
+  const runtimeProps = $derived({ ...rest, value, oninput: handleInput });
 </script>
 
 <PrimitiveRoot
