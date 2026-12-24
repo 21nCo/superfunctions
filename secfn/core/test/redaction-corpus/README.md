@@ -8,7 +8,8 @@ The shared case set for the SecFn redaction engine (SEC-6). It holds every exist
 - `evaluate.ts`: span resolution and the floor each case records.
 - `cases/<product>.ts`: the cases, grouped by source; `cases/logfn-generators.ts` holds the LogFn generators.
 - `drivers/<product>.ts`: one driver per suite, running cases against the shipped implementation; `drivers/vendor/` holds the released oauth-core source, and `drivers/logfn_python.py` runs the Python LogFn redactor.
-- `floor/<product>.json`: the recorded floor, one line per case (`floor/logfn-python.json` for the second LogFn runtime).
+- `floor/<product>.json`: the recorded floor, one line per case (`floor/logfn-python.json` for the second LogFn runtime, plus `floor/logfn-python-cases.json` exported for Python CI).
+- `test_logfn_python.py`: pytest entry point that runs `drivers/logfn_python.py` over `floor/logfn-python-cases.json` on Python 3.11 so the Python CI job checks the `logfn-python` floor too.
 - `floor-suite.ts`: the floor, span and coverage checks every test file shares.
 - `secret-literals.ts`: the check that no case file commits a credential-shaped literal.
 - `manifest.test.ts`: the committed-literal check over every case file, plus schema, coverage and floor checks for OAuth, SearchFn, SecFn and nos.
@@ -30,7 +31,7 @@ A case with an `optIn` (`payment`, `identity`) is a product-context opt-in: the 
 
 Cases in the `detection-only` group are scanner-only negatives (fixtures, templates, paths, identifiers, allow markers). They describe what a detector reports, not output policy.
 
-A hidden span with `scoped: true` is checked only in the output at its `path`: ReviewFn keeps a credential spelled like an enum value (`completed`, `high`) in its typed field by design, while the same text must leave free-text fields. An `expect` object names facts the output must show besides its text (ProbeFn's redaction count and paths, a comparator's finding IDs, where an OAuth value was truncated); the driver reports them as `details`, the floor records them, and a shipped case must match them exactly.
+A hidden span with `scoped: true` is checked only in the output at its `path`: ReviewFn keeps a credential spelled like an enum value (`completed`, `high`) in its typed field by design, while the same text must leave free-text fields; LogFn allowlist cases keep an allowlisted field at its path while checking other occurrences and short values at theirs. A hidden span with `exact: true` checks for the exact text in the output without input offsets or delimiter-fragment checks (used for LogFn conformance vector `absent` assertions, including texts under three characters, shared fragments, or default markers that never appear in the input); a driver that reports the serialized event has it checked there, as the conformance suites do, so safe text may hold it when JSON escaping keeps it out of the event. A scoped path with `maskedAs` is hidden only when its output field holds exactly that masked value (used for CatchFn's numeric byte-budget fields, where a changed number is not masked, and for every LogFn conformance vector field whose expected text holds the marker, so a partly masked value is a miss). `bounds.maxOutputBytes` checks that the serialized output stays within a UTF-8 byte ceiling (used for CatchFn's byte-budget cases). An `expect` object names facts the output must show besides its text (ProbeFn's redaction count and paths, a comparator's finding IDs, where an OAuth value was truncated); the driver reports them as `details`, the floor records them, and a shipped case must match them exactly.
 
 Fixture secrets are obviously fake and assembled at runtime; no committed literal has a real credential format. A made-up value under a credential name (`password`, `token`, `secret`, `key` and the like), as a field or as `name=value` text, either reads as fake (`test-…`) or is assembled at runtime (`fake("pwd-", "private")`, `${…}`), so generic password detectors do not flag it; the case input stays the same. `manifest.test.ts` fails when a case file breaks this, through the `@secfn/core` scanner and a credential-assignment check over every string literal.
 
@@ -165,7 +166,7 @@ The test fails if a source below has no cases or a different count, or if a case
 | `logfn:generated:preview-bearer` | Body previews cut at 200 characters inside a Bearer token | 3 |
 | `logfn:generated:preview-password` | Body previews cut at 200 characters inside a `password=` value | 3 |
 | `logfn:redaction-vectors.json` | `logfn/typescript/conformance/redaction-vectors.json` on `dev` (byte-identical to the Python copy) | 27 |
-| `catchfn:redaction.test.ts` | `catchfn/typescript/test/redaction.test.ts` on `dev`: nesting and arrays, custom fields, prototype keys, cards, query names, userinfo, fragments, invalid URL, header casing | 18 |
+| `catchfn:redaction.test.ts` | `catchfn/typescript/test/redaction.test.ts` on `dev`: nesting and arrays, custom fields, byte-budget fixtures, prototype keys, cards, query names, userinfo, fragments, invalid URL, header casing | 20 |
 | `catchfn:key-patterns` | Each built-in CatchFn key pattern; card and identity keys are opt-ins | 13 |
 | `reviewfn:rev37-structured.contract.test.mjs` | `reviewfn/core/test/rev37-structured.contract.test.mjs` at REV-45 (`2bacdf384`): credentials spelled like keys, enums, event types and evidence kinds; telemetry; colliding IDs; pending reference probes on abort | 21 |
 | `reviewfn:redact-harness-output-enum-allowlist` | REV-45 defect family | 1 |

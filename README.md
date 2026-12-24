@@ -67,7 +67,12 @@ has no completed, successful CI run on that exact SHA
 (`scripts/assert-release-ci.mjs`). On `21nCo/superfunctions` that is a `push` run
 of `.github/workflows/ci.yml`, and every such run on the commit must have
 succeeded (`pull_request` and `workflow_dispatch` runs do not count: one tests a
-merge commit, the other may plan no package jobs); `"ci": {"workflow": "<file>"}`
+merge commit, the other may plan no package jobs). A `push` run that skipped the
+package jobs because a pull request had already tested the same files
+(`scripts/dev-ci-scope.mjs`) does not count either; a commit that changes a
+package version or a `pyproject.toml` never skips them, and re-running all jobs
+of a run runs them.
+`"ci": {"workflow": "<file>"}`
 in `superfunctions.owners.json` names another workflow file; GitHub may report its
 path with an `@<ref>` suffix, which is ignored. On `next`, CI runs on Depot, and
 no GitHub API field shows that a Depot check run came from a full push run of the
