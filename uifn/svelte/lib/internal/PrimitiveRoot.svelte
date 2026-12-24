@@ -93,7 +93,15 @@
     return bridge.getPartProps(initialDefinition.rootPart, undefined, userProps, referenceSource);
   });
   // Input and Textarea: only the action writes the live value, so typing is never written back.
-  const spreadProps = $derived((initialDefinition.fieldRole === 'control' ? toSvelteElementProps : toSvelteSpreadProps)(partProps));
+  // An Input's default is the value the app gives, or else its defaultValue. Once it had a defaultValue the prop stays:
+  // the renderer turns a defaultValue that goes away into the text "null".
+  let hasDefault = false;
+  const spreadProps = $derived.by(() => {
+    if (initialDefinition.fieldRole !== 'control') return toSvelteSpreadProps(partProps);
+    const props = toSvelteElementProps(partProps);
+    if (element === 'input' && (hasDefault ||= 'defaultValue' in props)) props.defaultValue = props.value ?? props.defaultValue ?? '';
+    return props;
+  });
   const action = createSveltePartAction((node) => {
     bridge.registerElement(initialDefinition.rootPart, undefined, node as HTMLElement | null);
   }, () => bridge.notifyDomCommit(), untrack(() => readEarlyEdit));
