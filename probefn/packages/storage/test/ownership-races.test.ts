@@ -82,12 +82,13 @@ it('acquires when another owner creates the registry and its slots after the reg
     secondIsAcquiring = false;
     throw absent;
   };
-  const first = await SessionOwnership.acquire({ ...args, sessionId: 'first', runId: 'first' });
+  let first: SessionOwnership | undefined;
   try {
+    first = await SessionOwnership.acquire({ ...args, sessionId: 'first', runId: 'first' });
     expect(absent).toMatchObject({ code: 'ENOENT' });
     first.assertOwned();
     second!.assertOwned();
-  } finally { first.release(); second?.release(); }
+  } finally { first?.release(); second?.release(); }
 });
 
 it.each(databases)('refuses a %s journal that is a symbolic link or has two links', async (_name, database) => {
@@ -126,4 +127,17 @@ it('refuses a removed registry while lock slots remain', async () => {
   await write();
   await unlink(await databasePath(/[\\/]registry\.sqlite$/));
   await expect(write('changed')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED', message: 'Ownership registry disappeared while lock slots remain.' });
+});
+
+it('refuses a registry removed during its side-file checks while lock slots remain', async () => {
+  await write();
+  const registry = await databasePath(/[\\/]registry\.sqlite$/);
+  let removed = false;
+  hook.look = async (filename, real) => {
+    if (!removed && path.basename(filename) === 'registry.sqlite-journal') { removed = true; await unlink(registry); }
+    return real(filename);
+  };
+  await expect(write('changed')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED', message: 'Ownership registry disappeared while lock slots remain.' });
+  expect(removed).toBe(true);
+  await expect(lstat(registry)).rejects.toMatchObject({ code: 'ENOENT' });
 });

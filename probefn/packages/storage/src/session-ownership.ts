@@ -39,9 +39,9 @@ export class SessionOwnership {
     const registryPath = path.join(directory, 'registry.sqlite');
     // List slots before looking for the registry: it is created before any slot, so a listed slot proves it existed.
     const slotsRemain = (await readdir(directory)).some(name => /^[0-9a-f]{64}\.sqlite$/.test(name));
-    const registryInfo = await safeFile(registryPath);
     await safeSideFiles(registryPath);
-    if (!registryInfo && slotsRemain) {
+    // Look at the registry last, so nothing awaited in between can make the answer stale before SQLite opens it.
+    if (!await safeFile(registryPath) && slotsRemain) {
       throw ownershipFailure('Ownership registry disappeared while lock slots remain.');
     }
     const registry = new DatabaseSync(registryPath);
