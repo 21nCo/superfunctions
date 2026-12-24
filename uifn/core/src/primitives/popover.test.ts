@@ -8,7 +8,7 @@ describe('popover primitive', () => {
       side: 'bottom',
       align: 'center',
       sideOffset: 8,
-    });
+    }, { scopeId: 'test-popover' });
 
     expect(popover.state.policy.position).toBe('anchor');
     expect(popover.state.side).toBe('bottom');
@@ -20,7 +20,7 @@ describe('popover primitive', () => {
   it('leaves listener, timer, focus, and presence resources to the DOM platform', () => {
     const popover = createPopoverController({
       defaultOpen: true,
-    });
+    }, { scopeId: 'test-popover' });
 
     popover.actions.setOpen(false, 'close-outside-click');
     expect(popover.state.open).toBe(false);
@@ -34,7 +34,7 @@ describe('popover primitive', () => {
     const popover = createPopoverController({
       open: false,
       onOpenChange,
-    });
+    }, { scopeId: 'test-popover' });
 
     popover.actions.setOpen(true, 'open-trigger');
     expect(onOpenChange).toHaveBeenCalledWith(true);

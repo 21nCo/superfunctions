@@ -6,7 +6,7 @@ import {
 } from './provider';
 import { isBareEmail } from './address';
 import { assertCustomEmailHeaders } from './headers';
-import { ValidationError } from '../errors';
+import { ValidationError } from 'sendfn/errors';
 
 /** Address object accepted by the Cloudflare Email Service `send()` API. */
 export interface CloudflareEmailAddress {

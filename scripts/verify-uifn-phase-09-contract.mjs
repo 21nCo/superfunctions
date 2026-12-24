@@ -127,25 +127,25 @@ export async function verifyPhase09Contract({ requireDist = false } = {}) {
       controller.destroy();
     }
 
-    const controlled = publicCore.createSelectController({ items: ['a','b'], value: 'a' });
+    const controlled = publicCore.createSelectController({ items: ['a','b'], value: 'a' }, { scopeId: 'phase09-select' });
     controlled.actions.select('b');
     if (controlled.state.value !== 'a' || controlled.state.requestedValue !== 'b') issues.push(issue('UIFN_CONTROLLED_STATE_DIVERGED', 'Controlled Select mutated before owner reconciliation.', 'uifn/core/dist/index.mjs'));
     controlled.destroy();
 
     try {
-      publicCore.createSelectController({ items: [{ id: 'object', value: { id: 1 } }], defaultValue: 'object', name: 'value' });
+      publicCore.createSelectController({ items: [{ id: 'object', value: { id: 1 } }], defaultValue: 'object', name: 'value' }, { scopeId: 'phase09-select' });
       issues.push(issue('UIFN_FORM_VALUE_SERIALIZATION', 'Object selection implicitly serialized.', 'uifn/core/dist/index.mjs'));
     } catch (error) {
       if (error?.code !== 'UIFN_FORM_VALUE_SERIALIZATION') issues.push(issue('UIFN_FORM_VALUE_SERIALIZATION', 'Object selection failed with an unstable error.', 'uifn/core/dist/index.mjs'));
     }
 
-    const ime = publicCore.createAutocompleteController({ items: [{ value: 'tokyo', textValue: '東京' }] });
+    const ime = publicCore.createAutocompleteController({ items: [{ value: 'tokyo', textValue: '東京' }] }, { scopeId: 'phase09-autocomplete' });
     ime.actions.compositionStart(); ime.actions.compositionUpdate('とう');
     if (ime.state.inputValue !== '' || ime.state.visibleItems[0] !== 'tokyo') issues.push(issue('UIFN_IME_COMMIT_EARLY', 'Autocomplete committed or filtered during composition.', 'uifn/core/dist/index.mjs'));
     ime.actions.compositionEnd('東京'); ime.destroy();
 
     const secret = 'phase09-contract-secret';
-    const password = publicCore.createPasswordInputController({ defaultValue: secret });
+    const password = publicCore.createPasswordInputController({ defaultValue: secret }, { scopeId: 'phase09-password-input' });
     if (JSON.stringify(password.snapshot).includes(secret)) issues.push(issue('UIFN_TRACE_SECRET', 'Password state exposed raw secret data.', 'uifn/core/dist/index.mjs'));
     password.destroy();
   }
