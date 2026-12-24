@@ -159,11 +159,44 @@ export const uifnColorPickerGestureDriver: UIFnRangeGestureDriver = {
   orientation: ({ value }) => value === undefined ? 'both' : 'horizontal',
 };
 
+interface ScrollThumbGrab {
+  readonly pointerId: number;
+  readonly coordinate: number;
+  readonly position: number;
+  /** Pixels toward the inline end for the whole scroll range; negative when the thumb travels left. */
+  readonly travel: number;
+}
+
+const scrollThumbGrabs = new WeakMap<HTMLElement, ScrollThumbGrab>();
+
+/** Drags relative to the grab, because the thumb's own rectangle moves with every position change. */
 export const uifnScrollAreaGestureDriver: UIFnRangeGestureDriver = {
-  handle({ actions, element, value }, event, phase) {
-    if (phase === 'start' || phase === 'move') {
-      actions[value === 'horizontal' ? 'dragHorizontalThumb' : 'dragVerticalThumb']?.(axisPercent(element, event, String(value)));
-    } else actions.endInteraction?.();
+  handle({ actions, element, getState, value }, event, phase) {
+    const axis = value === 'horizontal' ? 'horizontal' : 'vertical';
+    const action = axis === 'horizontal' ? 'dragHorizontalThumb' : 'dragVerticalThumb';
+    const coordinate = axis === 'horizontal' ? event.clientX : event.clientY;
+    if (phase === 'start') {
+      const state = getState();
+      const { thumbSizePercent, thumbPositionPercent } = state[axis];
+      const rect = element.getBoundingClientRect();
+      const size = axis === 'horizontal' ? rect.width : rect.height;
+      // The thumb is thumbSizePercent of the track, so this is the free track space it moves across.
+      const free = size * (100 - thumbSizePercent) / thumbSizePercent;
+      const travel = axis === 'horizontal' && state.dir === 'rtl' ? -free : free;
+      scrollThumbGrabs.set(element, { pointerId: event.pointerId, coordinate, position: thumbPositionPercent, travel });
+      actions[action]?.(thumbPositionPercent);
+      return;
+    }
+    const grab = scrollThumbGrabs.get(element);
+    // A later pointer takes the thumb over; the earlier one no longer moves or ends the drag.
+    if (grab?.pointerId !== event.pointerId) return;
+    if (phase === 'move') {
+      const moved = grab.travel === 0 ? 0 : (coordinate - grab.coordinate) / grab.travel * 100;
+      actions[action]?.(Math.max(0, Math.min(100, grab.position + moved)));
+      return;
+    }
+    scrollThumbGrabs.delete(element);
+    actions.endInteraction?.();
   },
 };
 
