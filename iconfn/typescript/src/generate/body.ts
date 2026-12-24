@@ -79,7 +79,13 @@ export function checkSvgStyleDeclaration(property: string, value: string): void 
   checkValue(property, value);
 }
 
-/** Validate an Iconify fragment and record its ID substitutions for the emitters. */
+/**
+ * Validate an Iconify fragment and record its ID substitutions for the emitters.
+ *
+ * `generate()` passes `stableComponentStrokes` for standalone components and
+ * `revealDefinitionWidths` for their fallback body. Both are off by default, so
+ * a direct call needs the same options to return the generated body.
+ */
 export function prepareIconBody(
   body: string, ref: string, component: string,
   {
@@ -158,7 +164,8 @@ export function prepareIconBody(
   const visibleToken = strokeTokens && hasCurrentColorStroke(roots, elementsById, localUrl, !namespaceMissingReferences);
   const stable = strokeTokens && stableComponentStrokes
     ? componentStrokeTargets(roots, elementsById, localUrl, visibleToken) : undefined;
-  // Visible tokens already tokenize every literal width in the artwork.
+  // Visible tokens already tokenize every literal width in the artwork,
+  // including widths on fixed-colour paths.
   const scoped = strokeTokens && scopeRevealedStrokes && !visibleToken && !namespaceMissingReferences && !stableComponentStrokes
     ? revealedStrokeTargets(roots, elementsById, localUrl, revealDefinitionWidths) : undefined;
   const tokenStroke = !!(scoped || stable || visibleToken);

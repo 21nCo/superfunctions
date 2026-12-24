@@ -201,8 +201,10 @@ of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible i
 In single-artwork icons, a root width that you set with `strokeWidth` in React or
 `stroke-width` in Svelte takes precedence over the token. Every path that inherits
 its width from the root uses your value, including paths revealed by host CSS.
-Literal widths authored on individual paths still follow the token. In style
-variants and sprites, the token takes precedence over a root width.
+Literal widths authored on individual paths still follow the token. When a visible
+path already uses the token, this includes literal widths on fixed-colour paths in
+the same icon. In style variants and sprites, the token takes precedence over a
+root width.
 Icons without a `currentColor` stroke ignore the tokens. Width expressions such
 as `calc()` keep their authored values. The fallbacks work without installing UIfn.
 Single-artwork React and Svelte icons can apply tokens to eligible
