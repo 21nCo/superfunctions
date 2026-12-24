@@ -2,7 +2,7 @@ import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
 import { familyComponentData } from "./family.js";
 import { interactionFiles } from "./interaction.js";
-import { componentIdPrefix, inheritedStrokeProperty, sizeLookup, strokeLookup, strokeProperty } from "../component-tokens.js";
+import { componentIdPrefix, sizeLookup, strokeDeclarations, strokeLookup, strokeProperty } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
 const header = `// ${generatedBy}`;
@@ -20,7 +20,7 @@ const types = [
 ].join("\n");
 
 function component({
-  name, icon, license, instanceParts, tokenStroke, scopedStroke, revealedParts, visibleScopedStroke, timedIds = false, family,
+  name, icon, license, instanceParts, tokenStroke, scopedStroke, revealedParts, visibleScopedStroke, rootWidth, timedIds = false, family,
 }: PreparedIcon): string {
   const styles = family && familyComponentData(family);
   const revealed = !styles && scopedStroke;
@@ -29,10 +29,15 @@ function component({
   const withIds = styles?.hasIds ?? instanceParts.length > 1;
   const hasTokenStroke = styles?.hasTokenStroke ?? (tokenStroke || scoped);
   const tokenWidth = styles || scoped ? "tokenWidth" : "strokeToken";
-  const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth;
-  const widthProperty = revealed && !visibleScopedStroke ? inheritedStrokeProperty : strokeProperty;
-  const revealStyle = legacyRevealed ? `, "${inheritedStrokeProperty}": ${tokenWidth}`
-    : visibleScopedStroke ? `, ...(props.style == null ? { "${inheritedStrokeProperty}": ${tokenWidth} } : {})` : "";
+  const rootStroke = styles
+    ? "(interaction ? undefined : tokenWidth) ?? props.strokeWidth" : "props.strokeWidth ?? strokeToken";
+  const declarations = scoped
+    ? strokeDeclarations(legacyRevealed ? "legacy" : visibleScopedStroke ? "visible" : "revealed", rootWidth)
+    : [{ property: strokeProperty }];
+  const strokeStyle = declarations.map(({ property, unlessStyle, unlessWidth }) => {
+    const conditions = [...(unlessStyle ? ["props.style == null"] : []), ...(unlessWidth ? ["props.strokeWidth == null"] : [])];
+    return `"${property}": ${conditions.length ? `${conditions.join(" && ")} ? ${tokenWidth} : undefined` : tokenWidth}`;
+  }).join(", ");
   const parts = styles ? "selected.parts" : legacyRevealed ? "(tokenWidth ? revealedParts : bodyParts)" : "bodyParts";
   const strokeTokenDeclaration = "  const strokeToken = resolveStroke(stroke);";
   const idPrefix = componentIdPrefix(name, timedIds);
@@ -95,8 +100,8 @@ function component({
     "      stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
       // Revealed artwork scopes the token, so the root keeps the caller width.
-      ...(scoped ? [] : [`      strokeWidth={${rootWidth} ?? props.strokeWidth}`]),
-      `      style={${tokenWidth} ? { ...props.style, "${widthProperty}": ${tokenWidth}${revealStyle} } as React.CSSProperties : props.style}`,
+      ...(scoped ? [] : [`      strokeWidth={${rootStroke}}`]),
+      `      style={${tokenWidth} ? { ...props.style, ${strokeStyle} } as React.CSSProperties : props.style}`,
     ] : []),
     '      role={title ? "img" : props.role}',
     '      aria-hidden={title ? props["aria-hidden"] : true}',

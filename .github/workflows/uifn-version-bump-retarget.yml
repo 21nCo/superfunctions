@@ -1,9 +1,10 @@
 name: UIFn version bump on edit
 
 # Changing a PR's base branch only emits `edited`, which ci.yml does not run on, so a PR retargeted to dev
-# would never meet the version gate. This reruns only that job, under the same check name, on every edit
-# to a PR into dev: skipping it on title or body edits would leave a newer skipped check that hides a
-# failed one, and adding `edited` to ci.yml would rerun all of CI on every edit. Its steps match the ci.yml job.
+# would never meet the version gate. This reruns only that job, under the same check name, when an edit changes
+# the base; adding `edited` to ci.yml would rerun all of CI on every edit. Its steps match the ci.yml job.
+# A title or body edit starts no job: GitHub reports the skipped job under its unevaluated name, never under the
+# gate's, so it can't hide a failed gate, and its run has a group of its own, so it can't cancel a gate either.
 on:
   pull_request:
     types: [edited]
@@ -14,13 +15,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: uifn-version-bump-edit-${{ github.event.pull_request.number }}
+  group: uifn-version-bump-edit-${{ github.event.changes.base.ref.from != '' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   uifn-version-bump:
-    name: UIFn version bump
-    if: github.repository == '21nCo/superfunctions'
+    name: ${{ github.event.changes.base.ref.from != '' && 'UIFn version bump' || 'UIFn version bump (not run)' }}
+    if: github.repository == '21nCo/superfunctions' && (github.event.changes.base.ref.from != '')
     runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       # The PR merge ref, which holds the checker even for a branch made before it, with every branch's history.
@@ -40,20 +41,31 @@ jobs:
           fi
           echo "UIFN_BASE=$B" >> "$GITHUB_ENV"
 
+      # The merge is compared with the base tip itself, so an old branch point hides nothing. When nothing the check reads
+      # changed, the steps below are skipped and the job passes; if this step can't tell, they run.
+      - name: Look for changes the check reads
+        id: changes
+        run: node scripts/verify-uifn-version-bump.mjs --affected --base "$UIFN_BASE" >> "$GITHUB_OUTPUT" || echo "affected=true" >> "$GITHUB_OUTPUT"
+
       - name: Setup Node.js
+        if: steps.changes.outputs.affected != 'false'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
           cache: "npm"
 
       - name: Install dependencies
+        if: steps.changes.outputs.affected != 'false'
         run: npm ci --ignore-scripts
 
       - name: Verify version bump checker
+        if: steps.changes.outputs.affected != 'false'
         run: node --test scripts/verify-uifn-version-bump.test.mjs
 
       - name: Require version bump and changelog entry for shipped uifn changes
+        if: steps.changes.outputs.affected != 'false'
         run: node scripts/verify-uifn-version-bump.mjs --base "$UIFN_BASE"
 
       - name: Report uifn changes since last published tags
+        if: steps.changes.outputs.affected != 'false'
         run: node scripts/verify-uifn-version-bump.mjs --since-published --head "$UIFN_BASE"

@@ -76,7 +76,7 @@ export async function runInputVectors(): Promise<InputBrowserResult> {
     name: 'city',
     required: true,
     descriptionId: 'city-label',
-  });
+  }, { scopeId: 'browser-select' });
   const cityBinding = createUIFnSelectionFormBinding(platform, city, owner);
   invariant(new FormData(form).get('city') === 'city:13', 'object selection did not use explicit serialization');
   invariant(!JSON.stringify(city.state).includes('[object Object]'), 'object identity leaked implicit serialization');
@@ -103,7 +103,7 @@ export async function runInputVectors(): Promise<InputBrowserResult> {
   invariant(new FormData(form).getAll('city').length === 0, 'intrinsically disabled selection submitted after fieldset re-enable');
   city.update({ disabled: false });
 
-  const requiredUpload = createFileUploadController({ required: true });
+  const requiredUpload = createFileUploadController({ required: true }, { scopeId: 'browser-file-upload' });
   const uploadBinding = createUIFnFileInputBinding(platform, requiredUpload, uploadInput, uploadInput);
   invariant(!uploadInput.checkValidity(), 'empty required upload passed native validity');
   const transfer = new DataTransfer();
@@ -122,7 +122,7 @@ export async function runInputVectors(): Promise<InputBrowserResult> {
   await wait();
   invariant(!requiredUpload.state.disabled, 'fieldset re-enable did not restore the upload controller');
 
-  const number = createNumberInputController({ defaultValue: '1,5', locale: 'de-DE', step: 0.5, required: true });
+  const number = createNumberInputController({ defaultValue: '1,5', locale: 'de-DE', step: 0.5, required: true }, { scopeId: 'browser-number-input' });
   const numberBinding = createUIFnTextInputFormBinding(platform, number, amountInput, amountInput, { nativeFormControl: true });
   number.actions.increment();
   amountInput.value = number.actions.getInputValue();
@@ -139,7 +139,7 @@ export async function runInputVectors(): Promise<InputBrowserResult> {
   const autocomplete = createAutocompleteController({
     items: [{ value: 'tokyo', label: '東京', textValue: '東京' }],
     onInputValueChange: (value) => imeChanges.push(value),
-  });
+  }, { scopeId: 'browser-autocomplete' });
   const imeProps = autocomplete.parts.input.getProps();
   imeInput.value = 'とう';
   imeProps.on?.compositionstart?.({ type: 'compositionstart', currentTarget: imeInput });
@@ -151,17 +151,17 @@ export async function runInputVectors(): Promise<InputBrowserResult> {
 
   const clipboard = createClipboardController({
     capability: { writeText: async () => { throw new DOMException('Denied', 'NotAllowedError'); } },
-  });
+  }, { scopeId: 'browser-clipboard' });
   let clipboardCode = '';
   try { await clipboard.actions.copy('public'); } catch (error) { clipboardCode = errorCode(error); }
   invariant(clipboardCode === 'UIFN_CLIPBOARD_DENIED' && clipboard.state.operationCount === 0, 'clipboard denial was reported as success');
 
-  const upload = createFileUploadController({ accept: 'image/*', maxSize: 100 });
+  const upload = createFileUploadController({ accept: 'image/*', maxSize: 100 }, { scopeId: 'browser-file-upload-2' });
   upload.actions.selectFiles([{ name: 'not-evidence.txt', size: 8, type: 'text/plain' }]);
   invariant(upload.state.status === 'rejected' && upload.state.fileCount === 0, 'file rejection was reported as success');
 
   const secret = 'browser-only-secret';
-  const password = createPasswordInputController({ defaultValue: secret });
+  const password = createPasswordInputController({ defaultValue: secret }, { scopeId: 'browser-password-input' });
   const redactedEvidence = JSON.stringify({ password: password.snapshot, upload: upload.snapshot, scope: platform.scope.trace() });
   invariant(!redactedEvidence.includes(secret), 'password reached browser evidence');
   invariant(!redactedEvidence.includes('not-evidence.txt'), 'file name reached browser evidence');

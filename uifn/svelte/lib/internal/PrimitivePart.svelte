@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getContext, onDestroy, untrack } from 'svelte';
   import { resolveUIFnDefaultPartContent } from '@uifn/core/parts';
+  import PrimitiveElement from './PrimitiveElement.svelte';
   import {
     type AnyRecord,
     type SvelteElementName,
@@ -84,25 +85,36 @@
       )
       : undefined;
   });
-  // Textareas are not HTML void elements, but their value must not be
-  // represented by Svelte child/slot hydration markers. UIFn projects their
-  // value through native attributes/properties instead.
-  const childlessElement = $derived(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'textarea', 'track', 'wbr'].includes(element));
   const partBehavior = untrack(() => behavior);
   let mountedNode: HTMLElement | null = null;
+  let registeredValue: unknown;
+  let registeredContainer: Props['container'];
   let detachBehavior: (() => void) | undefined;
+  function unregister(node: HTMLElement) {
+    if (bridge?.getElement(initialPart, registeredValue) === node) {
+      bridge.registerElement(initialPart, registeredValue, null, registeredContainer);
+    }
+  }
   const action = createSveltePartAction((node) => {
     detachBehavior?.();
     detachBehavior = undefined;
+    if (mountedNode) unregister(mountedNode);
     mountedNode = node as HTMLElement | null;
-    bridge.registerElement(
-      part,
-      many ? value : undefined,
-      mountedNode,
-      part === 'portal' ? container : undefined,
-    );
+    if (!mountedNode) return;
+    registeredValue = many ? value : undefined;
+    registeredContainer = initialPart === 'portal' ? container : undefined;
+    bridge.registerElement(initialPart, registeredValue, mountedNode, registeredContainer);
     if (partBehavior && mountedNode) detachBehavior = partBehavior.attach(mountedNode, bridge);
   }, () => bridge.notifyDomCommit());
+  $effect(() => {
+    const nextValue = many ? value : undefined;
+    const nextContainer = initialPart === 'portal' ? container : undefined;
+    if (!mountedNode || (Object.is(nextValue, registeredValue) && Object.is(nextContainer, registeredContainer))) return;
+    unregister(mountedNode);
+    registeredValue = nextValue;
+    registeredContainer = nextContainer;
+    bridge.registerElement(initialPart, registeredValue, mountedNode, registeredContainer);
+  });
   $effect(() => {
     epoch;
     fallbackContent;
@@ -137,18 +149,16 @@
 {#if render}
   {@render render(payload)}
 {:else}
-  {#if childlessElement}
-    <svelte:element this={element} {...spreadProps} use:action={partProps} bind:this={ref} />
-  {:else}
-    <svelte:element this={element} {...spreadProps} use:action={partProps} bind:this={ref}>
-      {@render children?.()}
-      {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
-        <path d={fallbackContent.d} fill="currentColor"></path>
-      {:else if partBehavior && fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === partBehavior.contentKind}
-        <partBehavior.Content content={fallbackContent} />
-      {:else}
-        {fallbackContent ?? ''}
-      {/if}
-    </svelte:element>
-  {/if}
+  <PrimitiveElement {element} {spreadProps} {action} actionParams={partProps} bind:ref>
+    {@render children?.()}
+    <!-- Svelte drops the whitespace here inside a component, and inline layout such as table columns depends on it. -->
+    {' '}
+    {#if fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === 'svg-path'}
+      <path d={fallbackContent.d} fill="currentColor"></path>
+    {:else if partBehavior && fallbackContent && typeof fallbackContent === 'object' && fallbackContent.kind === partBehavior.contentKind}
+      <partBehavior.Content content={fallbackContent} />
+    {:else}
+      {fallbackContent ?? ''}
+    {/if}
+  </PrimitiveElement>
 {/if}
