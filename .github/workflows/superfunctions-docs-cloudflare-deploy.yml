@@ -139,9 +139,9 @@ on:
           - dev
           - live
 
-# Dev docs: one deployment runs and at most one waits. A newer push takes the waiting one's place and deploys its changes
-# too, because detect looks back to the last push whose deployment succeeded. Live tags and manual runs never wait here
-# and are never replaced.
+# Dev docs: one deployment runs and at most one waits. Another push, or a re-run, takes the waiting one's place. Nothing is
+# lost: a dev push deploys the tip of dev, and every change since the last push whose deployment succeeded. Live tags and
+# manual runs never wait here and are never replaced.
 concurrency:
   group: superfunctions-docs-deploy-${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: false
@@ -153,10 +153,13 @@ jobs:
     outputs:
       environment: ${{ steps.detect.outputs.environment }}
       products: ${{ steps.detect.outputs.products }}
+      # The dev commit to deploy; empty for live tags and manual runs, which deploy their own.
+      commit: ${{ steps.detect.outputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'refs/heads/dev' || '' }}
 
       - uses: actions/setup-node@v4
         with:
@@ -169,7 +172,6 @@ jobs:
           INPUT_PRODUCT: ${{ github.event.inputs.product }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
-          AFTER: ${{ github.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
@@ -191,6 +193,8 @@ jobs:
         product: ${{ fromJson(needs.detect.outputs.products) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.detect.outputs.commit }}
 
       - uses: actions/setup-node@v4
         with:

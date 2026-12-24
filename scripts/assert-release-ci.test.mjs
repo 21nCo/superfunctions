@@ -94,11 +94,13 @@ test('public: a successful push run of ci.yml on the release commit passes, read
 test('public: a push run that skipped the package jobs does not count until all its jobs are re-run', async t => {
   const root = checkout(t);
   const jobsPath = `/repos/${PUBLIC_REPO}/actions/runs/1/jobs`;
-  const gate = jobs => assertReleaseCi({ sha: RELEASE_SHA, repository: PUBLIC_REPO, token: TOKEN, root, fetchImpl: recordedFetch({ [RUNS_PATH]: workflowRuns(workflowRun()), [jobsPath]: jobs }).fetchImpl });
+  const gate = (jobs, run) => assertReleaseCi({ sha: RELEASE_SHA, repository: PUBLIC_REPO, token: TOKEN, root, fetchImpl: recordedFetch({ [RUNS_PATH]: workflowRuns({ ...workflowRun(), ...run }), [jobsPath]: jobs }).fetchImpl });
   await refuses(gate(jobsOf('skipped')), 'missing', 'actions/runs/1 ran without the package jobs: re-run all its jobs');
   assert.match((await gate(jobsOf('success'))).message, /succeeded on a{40}/);
-  // Runs from before the job had its own name have only the result job.
-  assert.match((await gate({ total_count: 1, jobs: [{ name: 'JavaScript', conclusion: 'success' }] })).message, /succeeded on a{40}/);
+  // Runs from before the job had its own name have only the result job. In a later run its absence proves nothing.
+  const unnamed = { total_count: 1, jobs: [{ name: 'JavaScript', conclusion: 'success' }] };
+  assert.match((await gate(unnamed, { created_at: '2026-12-22T10:00:00Z' })).message, /succeeded on a{40}/);
+  for (const created_at of ['2026-12-24T10:00:00Z', undefined]) await refuses(gate(unnamed, { created_at }), 'missing', 'ran without the package jobs');
   for (const unreadable of [{ total_count: 0, jobs: [] }, { total_count: 101, jobs: jobsOf('success').jobs }, {}]) await refuses(gate(unreadable), 'api-error', 'no complete jobs list');
   assert.match(readFileSync(path.join(import.meta.dirname, '../.github/workflows/ci.yml'), 'utf8'), new RegExp(`^ {4}name: ${FULL_RUN_JOB}$`, 'm'));
 });

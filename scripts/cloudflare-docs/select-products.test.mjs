@@ -14,9 +14,9 @@ const script = path.join(import.meta.dirname, "select-products.mjs");
 async function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), "docs-products-"));
   const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const push = (file) => {
+  const push = (file, text = "changed\n") => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-    writeFileSync(path.join(root, file), "changed\n");
+    writeFileSync(path.join(root, file), text);
     git("add", "-A");
     git("commit", "--quiet", "-m", file);
     return git("rev-parse", "HEAD");
@@ -35,25 +35,39 @@ async function fixture(t) {
   const select = (deployed, env = {}) => {
     Object.assign(answer, Array.isArray(deployed) ? { status: 200, body: { workflow_runs: deployed.map((head_sha) => ({ head_sha })) } } : { status: deployed, body: {} });
     return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [script], { cwd: root, stdio: ["ignore", "pipe", "inherit"], env: { PATH: process.env.PATH, EVENT_NAME: "push", REF_TYPE: "branch", REF_NAME: "dev", AFTER: commits[3], GITHUB_REPOSITORY: "21nCo/superfunctions", GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, ...env } });
+      const child = spawn(process.execPath, [script], { cwd: root, stdio: ["ignore", "pipe", "inherit"], env: { PATH: process.env.PATH, EVENT_NAME: "push", REF_TYPE: "branch", REF_NAME: "dev", GITHUB_REPOSITORY: "21nCo/superfunctions", GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, ...env } });
       let stdout = "";
       child.stdout.on("data", (chunk) => (stdout += chunk));
       child.on("close", (code) => (code === 0 ? resolve(Object.fromEntries(stdout.trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2)))) : reject(new Error(`exit ${code}`))));
     });
   };
-  return { commits, requests, select };
+  return { commits, git, push, requests, select };
 }
 
 test("a dev push deploys what changed since the last deployed push, replaced runs included", async (t) => {
-  const { commits, requests, select } = await fixture(t);
-  assert.deepEqual(await select([commits[2], commits[1]]), { environment: "dev", products: '["mailfn"]' });
+  const { commits, git, requests, select } = await fixture(t);
+  assert.deepEqual(await select([commits[2], commits[1]]), { environment: "dev", products: '["mailfn"]', commit: commits[3] });
   // The runs of the two pushes before this one were replaced: their changes come along.
   assert.deepEqual(JSON.parse((await select([commits[0]])).products).sort(), ["authfn", "datafn", "mailfn"]);
-  // Re-running this push deploys its changes again, and a commit that is not behind it is no starting point.
+  // Deploying the same commit again repeats its changes, and a commit that is not behind it is no starting point.
   assert.equal((await select([commits[3], commits[2]])).products, '["mailfn"]');
-  assert.equal((await select([commits[3], commits[0]], { AFTER: commits[1] })).products, '["datafn"]');
+  git("checkout", "--quiet", commits[1]);
+  assert.equal((await select([commits[3], commits[0]])).products, '["datafn"]');
   assert.equal(requests[0].pathname, "/repos/21nCo/superfunctions/actions/workflows/superfunctions-docs-cloudflare-deploy.yml/runs");
   assert.deepEqual(["branch", "event", "status"].map((name) => requests[0].searchParams.get(name)), ["dev", "push", "success"]);
+});
+
+test("a site changed and changed back, or losing a page to another site, is deployed again", async (t) => {
+  const { commits, git, push, select } = await fixture(t);
+  // A failed run can have deployed the change in between.
+  push("authfn/docs/page.md", "in between\n");
+  push("authfn/docs/page.md");
+  assert.equal((await select([commits[3]])).products, '["authfn"]');
+  const from = git("rev-parse", "HEAD");
+  mkdirSync(path.dirname(path.join(git("rev-parse", "--show-toplevel"), "secfn/docs/page.md")), { recursive: true });
+  git("mv", "authfn/docs/page.md", "secfn/docs/page.md");
+  git("commit", "--quiet", "-m", "move");
+  assert.deepEqual(JSON.parse((await select([from])).products).sort(), ["authfn", "secfn"]);
 });
 
 test("without a known deployed push every dev product is deployed", async (t) => {
@@ -68,8 +82,9 @@ test("live tags and manual runs do not look at earlier deployments", async (t) =
   assert.equal(requests.length, 0);
 });
 
-test("only dev pushes share the waiting place", () => {
+test("only dev pushes share the waiting place, and they deploy the tip of dev", () => {
   const workflow = readFileSync(path.join(import.meta.dirname, "../../.github/workflows/superfunctions-docs-cloudflare-deploy.yml"), "utf8");
   assert.match(workflow, /^concurrency:\n {2}group: superfunctions-docs-deploy-\$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev' && 'dev' \|\| github\.run_id \}\}\n {2}cancel-in-progress: false$/m);
-  assert.match(workflow, /^ {10}fetch-depth: 0$/m);
+  assert.match(workflow, /^ {10}fetch-depth: 0\n {10}ref: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev' && 'refs\/heads\/dev' \|\| '' \}\}$/m);
+  assert.match(workflow, /^ {10}ref: \$\{\{ needs\.detect\.outputs\.commit \}\}$/m);
 });

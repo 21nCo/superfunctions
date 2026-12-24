@@ -70,7 +70,8 @@ succeeded (`pull_request` and `workflow_dispatch` runs do not count: one tests a
 merge commit, the other may plan no package jobs). A `push` run that skipped the
 package jobs because a pull request had already tested the same files
 (`scripts/dev-ci-scope.mjs`) does not count either; a commit that changes a
-package version never skips them, and re-running all jobs of a run runs them.
+package version or a `pyproject.toml` never skips them, and re-running all jobs
+of a run runs them.
 `"ci": {"workflow": "<file>"}`
 in `superfunctions.owners.json` names another workflow file; GitHub may report its
 path with an `@<ref>` suffix, which is ignored. On `next`, CI runs on Depot, and

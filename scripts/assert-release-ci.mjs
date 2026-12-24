@@ -10,7 +10,7 @@
 // count, because a pull_request run tests a merge commit and a workflow_dispatch run may plan no package jobs. Every
 // counted run on the commit must have succeeded, and there must be at least one. A successful ci.yml run counts only if
 // it ran the package jobs: a push to dev whose files a pull request already tested skips them (scripts/dev-ci-scope.mjs)
-// unless it changes a package version; re-running all its jobs runs them. The GitHub API is read with GITHUB_TOKEN (or
+// unless it changes a package version or a pyproject.toml; re-running all its jobs runs them. The GitHub API is read with GITHUB_TOKEN (or
 // GH_TOKEN) at GITHUB_API_URL.
 //
 // Until January 1, 2027 (owner decision, Orca item 1099), public also accepts a Depot CI run in place of the GitHub
@@ -45,8 +45,9 @@ const PER_PAGE = 100;
  * it into the base, and a workflow_dispatch run of a commit already on dev plans an empty diff.
  */
 export const TESTED_COMMIT_EVENTS = Object.freeze(['push']);
-/** The ci.yml job every full run runs and a reduced dev push skips. Runs from before Dec 22, 2026 do not have it. */
+/** The ci.yml job every full run runs and a reduced dev push skips. Runs from before Dec 23, 2026 do not have it. */
 export const FULL_RUN_JOB = 'JavaScript packages';
+const FULL_RUN_JOB_SINCE = Date.parse('2026-12-23T00:00:00Z');
 const MAX_PAGES = 10;
 export const DEPOT_API = 'https://api.depot.dev';
 const DEPOT_CI_SERVICE = 'depot.ci.v1.CIService';
@@ -454,7 +455,7 @@ function apiUrl(base, repository, ci, sha, page) {
   return `${root}/actions/workflows/${encodeURIComponent(ci.name)}/runs?${query}`;
 }
 
-const normalize = run => ({ id: run?.id, name: run?.name, path: run?.path, event: run?.event, headSha: run?.head_sha, status: run?.status, conclusion: run?.conclusion, url: run?.html_url });
+const normalize = run => ({ id: run?.id, name: run?.name, path: run?.path, event: run?.event, headSha: run?.head_sha, status: run?.status, conclusion: run?.conclusion, url: run?.html_url, createdAt: run?.created_at });
 
 /** Reads every page of the configured workflow's runs for the release commit. */
 export async function fetchCiRuns({ sha, ci, repository, token, apiBase = 'https://api.github.com', fetchImpl = fetch }) {
@@ -507,8 +508,9 @@ export async function fetchCiRuns({ sha, ci, repository, token, apiBase = 'https
 }
 
 /**
- * Marks the successful ci.yml push runs on the release commit that skipped the package jobs as `partial`. Any other
- * configured workflow has no reduced form. An unreadable or incomplete job list refuses.
+ * Marks the successful ci.yml push runs on the release commit whose package jobs did not succeed as `partial`. Any other
+ * configured workflow has no reduced form. An unreadable or incomplete job list refuses, and a list without that job
+ * counts only for a run from before the job existed.
  */
 export async function markPartialRuns({ sha, ci, runs, repository, token, apiBase = 'https://api.github.com', fetchImpl = fetch }) {
   if (ci.name !== DEFAULT_RELEASE_CI.name) return runs;
@@ -531,7 +533,9 @@ export async function markPartialRuns({ sha, ci, runs, repository, token, apiBas
     if (!Array.isArray(body?.jobs) || body.jobs.length === 0 || body.jobs.length !== body.total_count) {
       throw new ReleaseCiError('api-error', `Refusing to publish: GitHub's response for ${url} has no complete jobs list`, { url });
     }
-    return { ...run, partial: body.jobs.some(job => job?.name === FULL_RUN_JOB && job.conclusion !== 'success') };
+    const packages = body.jobs.filter(job => job?.name === FULL_RUN_JOB);
+    const full = packages.length > 0 ? packages.every(job => job.conclusion === 'success') : Date.parse(run.createdAt) < FULL_RUN_JOB_SINCE;
+    return { ...run, partial: !full };
   }));
 }
 

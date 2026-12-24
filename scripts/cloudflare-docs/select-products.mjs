@@ -17,6 +17,7 @@ const refName = process.env.REF_NAME ?? "";
 
 let environment;
 let products;
+let commit;
 
 if (eventName === "workflow_dispatch") {
   environment = normalizeEnvironment(inputEnvironment);
@@ -30,16 +31,17 @@ if (eventName === "workflow_dispatch") {
   products = product === "all" ? existingProductIds("live") : [product];
 } else {
   environment = "dev";
-  products = await productsSinceLastDeployment();
+  commit = git(["rev-parse", "HEAD"]);
+  products = await productsSinceLastDeployment(commit);
 }
 
 console.log(`environment=${environment}`);
 console.log(`products=${jsonArray(products)}`);
+if (commit) console.log(`commit=${commit}`);
 
 // A waiting run can have been replaced by this one, so the changes to deploy start at the last push to dev whose run
 // succeeded, not at the previous push. When that push cannot be found, every dev product is deployed.
-async function productsSinceLastDeployment() {
-  const after = git(["rev-parse", process.env.AFTER ?? "HEAD"]);
+async function productsSinceLastDeployment(after) {
   let deployed;
   try {
     deployed = await lastDeployedCommit(after);
@@ -62,7 +64,7 @@ async function lastDeployedCommit(after) {
   );
   if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
   const { workflow_runs: runs } = await response.json();
-  // A re-run of this very push deploys its changes again; a commit that is not behind this one says nothing about it.
+  // Deploying the same commit again repeats its changes; a commit that is not behind this one says nothing about it.
   return runs.map((run) => run.head_sha).find((sha) => sha !== after && isAncestor(sha, after));
 }
 
@@ -70,8 +72,10 @@ function isAncestor(commit, of) {
   return spawnSync("git", ["merge-base", "--is-ancestor", commit, of], { stdio: "ignore" }).status === 0;
 }
 
+// Every commit's own files, not the net change: a failed deployment can have published a change that was reverted since.
 function productsFromChangedFiles(before, after) {
-  const changedFiles = git(["diff", "--name-only", before, after]).split("\n").filter(Boolean);
+  const log = ["log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=", `${before}..${after}`];
+  const changedFiles = [...new Set(git(log).split("\n").filter(Boolean))];
 
   const selected = new Set();
   const selectExisting = (productId) => {

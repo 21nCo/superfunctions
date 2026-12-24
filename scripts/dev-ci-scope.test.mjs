@@ -12,7 +12,8 @@ const REPO_ROOT = path.join(import.meta.dirname, '..');
 const check = (name, over = {}) => ({ name, status: 'completed', conclusion: 'success', app: { id: CHECKS_APP_ID }, ...over });
 const green = REQUIRED_CHECKS.map(name => check(name));
 
-/** dev with one squash merge on top; `edit` changes the merged files. Returns a runner over stubbed API answers. */
+/** dev with one squash merge on top; `edit` changes the merged files. Returns a runner over stubbed API answers, in a clone
+ * whose history a depth-1 fetch of dev cut at that merge, as ci.yml's Plan leaves it. */
 function merged(t, edit = put => put('fn/src/index.ts', 'changed\n')) {
   const root = mkdtempSync(path.join(tmpdir(), 'dev-ci-scope-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -21,6 +22,7 @@ function merged(t, edit = put => put('fn/src/index.ts', 'changed\n')) {
   const put = (file, text) => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);
+    return path.join(root, file);
   };
   const commit = message => {
     git('add', '-A');
@@ -34,6 +36,8 @@ function merged(t, edit = put => put('fn/src/index.ts', 'changed\n')) {
   const before = commit('dev');
   edit(put);
   const sha = commit('Merged (#7)');
+  writeFileSync(path.join(root, '.git/shallow'), `${sha}\n`);
+  assert.throws(() => git('rev-parse', '--verify', '--quiet', `${sha}^1`));
   const head = 'b'.repeat(40);
   const decide = ({ own = [], onHead = green, tree = git('rev-parse', `${sha}^{tree}`).trim(), pulls = [{ number: 7, merge_commit_sha: sha, merged_at: '2026-12-24T00:00:00Z', base: { ref: 'dev' }, head: { sha: head } }], ...input } = {}) => {
     const answers = {
@@ -91,13 +95,20 @@ test('a commit that changes a package version runs every job', async t => {
   for (const [edit, expected] of [
     [put => put('fn/package.json', '{"name":"@example/fn","version":"0.2.0"}\n'), ['fn/package.json']],
     [put => put('fn/python/pyproject.toml', '[project]\nname = "example-fn"\nversion = "0.2.0"\n'), ['fn/python/pyproject.toml']],
+    // Whatever the edit is: a version can be written in more ways than a pattern would find.
+    [put => put('fn/python/pyproject.toml', '[project]\nname = "example-fn"\n  version = "0.1.0"\n'), ['fn/python/pyproject.toml']],
     [put => put('new/package.json', '{"name":"@example/new","version":"0.0.1"}\n'), ['new/package.json']],
+    [put => put('new/package.json', '{"name":"new-private","private":true}\n'), []],
+    [put => rmSync(put('fn/python/pyproject.toml', '')), []],
     [put => put('fn/package.json', '{"name":"@example/fn","version":"0.1.0","license":"MIT"}\n'), []],
   ]) {
     const { before, sha, git, decide } = merged(t, edit);
     assert.deepEqual(changedVersions({ before, sha, git }), expected);
     assert.equal((await decide()).reduced, expected.length === 0, expected[0]);
   }
+  // A manifest that cannot be read is never taken for an unchanged one.
+  const { decide, git } = merged(t, put => put('fn/package.json', '{"name":"@example/fn","version":"0.2.0"}\n'));
+  await assert.rejects(decide({ git: (...args) => { if (args[0] === 'show') throw new Error('unreadable'); return git(...args); } }), /unreadable/);
 });
 
 test('ci.yml skips the package jobs only on the decision, and the checks are the ones the Depot workflow reports', () => {

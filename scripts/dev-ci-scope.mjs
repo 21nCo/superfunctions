@@ -7,7 +7,8 @@
 //
 // - the checks the dev ruleset requires (Plan, JavaScript, Python) passed on exactly these files: on the pushed commit
 //   itself (a merge queue tests the commit it lands), or on the head of the pull request it merged, with the same tree;
-// - it raises no package version: the release CI gate (assert-release-ci.mjs) needs the package jobs on that commit;
+// - it changes no version in a package.json and no pyproject.toml: the release CI gate (assert-release-ci.mjs) needs the
+//   package jobs on a commit that releases;
 // - it is the run's first attempt: re-running a run is how a commit gets the full CI by hand.
 //
 // Those checks test the packages a pull request changes and their dependents, so a problem the package selection misses
@@ -26,27 +27,21 @@ const TIMEOUT_MS = 20_000;
 
 const full = why => ({ reduced: false, why });
 
-const version = (file, text) => {
-  if (text === null) return null;
-  if (file.endsWith('package.json')) return JSON.parse(text).version ?? null;
-  return /^version\s*=\s*["']([^"']+)["']/m.exec(text)?.[1] ?? null;
-};
-
-/** The manifests whose version differs between two commits: raised, added or edited in any way. */
+/** The manifests a release could come from that differ between two commits: a package.json's version, any pyproject.toml. */
 export function changedVersions({ before, sha, git }) {
-  const show = (commit, file) => {
-    try {
-      return git('show', `${commit}:${file}`);
-    } catch {
-      return null;
-    }
-  };
-  const files = git('diff', '--name-only', '--no-renames', '-z', before, sha, '--', ':(glob)**/package.json', ':(glob)**/pyproject.toml');
-  return files.split('\0').filter(Boolean).filter(file => {
-    const next = version(file, show(sha, file));
-    return next !== null && next !== version(file, show(before, file));
-  });
+  const version = (commit, file) => JSON.parse(git('show', `${commit}:${file}`)).version;
+  const fields = git('diff', '--name-status', '--no-renames', '-z', before, sha, '--', ':(glob)**/package.json', ':(glob)**/pyproject.toml').split('\0');
+  const changed = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [status, file] = [fields[i], fields[i + 1]];
+    if (status === 'D') continue;
+    if (file.endsWith('pyproject.toml') || version(sha, file) !== (status === 'A' ? undefined : version(before, file))) changed.push(file);
+  }
+  return changed;
 }
+
+/** A commit's first parent, read from the commit itself: Plan's depth-1 fetch of dev hides the parents of dev's tip. */
+const firstParent = (git, sha) => /^parent ([0-9a-f]{40})$/m.exec(git('cat-file', 'commit', sha).split('\n\n')[0])?.[1];
 
 /** Why the required checks of a commit do not all count as passed; null when they do. */
 function unproven(checkRuns) {
@@ -69,7 +64,7 @@ export async function decideScope({ event, ref, attempt, before, sha, git, api }
   if (attempt !== '1') return full('a re-run always runs every job');
   if (!/^[0-9a-f]{40}$/.test(before ?? '') || /^0+$/.test(before)) return full('the push names no previous commit');
   const raised = changedVersions({ before, sha, git });
-  if (raised.length > 0) return full(`it changes a package version (${raised.slice(0, 3).join(', ')}${raised.length > 3 ? ', …' : ''})`);
+  if (raised.length > 0) return full(`it changes a version or a Python manifest (${raised.slice(0, 3).join(', ')}${raised.length > 3 ? ', …' : ''})`);
 
   const checksOf = async commit => {
     const { total_count: total, check_runs: runs } = await api(`commits/${commit}/check-runs?app_id=${CHECKS_APP_ID}&filter=latest&per_page=100`);
@@ -83,7 +78,7 @@ export async function decideScope({ event, ref, attempt, before, sha, git, api }
   const pull = pulls.find(candidate => candidate.merge_commit_sha === sha && candidate.merged_at && candidate.base?.ref === 'dev');
   if (!pull) return full('no pull request merged as this commit');
   // One push can bring more than its last commit: every commit but the merged one must come from this pull request.
-  if (git('rev-parse', `${sha}^1`).trim() !== before) return full(`the push holds more than pull request #${pull.number}`);
+  if (firstParent(git, sha) !== before) return full(`the push holds more than pull request #${pull.number}`);
   const head = pull.head.sha;
   const tree = (await api(`git/commits/${head}`)).tree?.sha;
   if (tree !== git('rev-parse', `${sha}^{tree}`).trim()) return full(`its files differ from the head of pull request #${pull.number}`);
