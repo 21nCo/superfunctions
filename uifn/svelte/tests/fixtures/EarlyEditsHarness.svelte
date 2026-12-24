@@ -12,11 +12,13 @@
     readOnly?: boolean;
     /** Without binding the controls keep their own state and only report. */
     bound?: boolean;
+    /** The app draws the element of the unbound Input itself. */
+    rendered?: boolean;
     report?: (control: string, value: unknown) => void;
   }
 
   let {
-    input = {}, text = 'stored', area = 'stored', checked = false, radio = 'a', select = 'a', readOnly = false, bound = true, report,
+    input = {}, text = 'stored', area = 'stored', checked = false, radio = 'a', select = 'a', readOnly = false, bound = true, rendered = false, report,
   }: Props = $props();
 
   const items = [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }];
@@ -47,7 +49,13 @@
     <RadioGroup.Root name="radio" {items} {readOnly} bind:value={app.radio} onValueChange={told('radio')}>{@render radios()}</RadioGroup.Root>
     <Select.Root name="select" {items} bind:value={app.select} onValueChange={told('select')}><Select.Native data-testid="select" /></Select.Root>
   {:else}
-    <Input.Root {...input} name="text" defaultValue={text} oninput={typed('text')} data-testid="text" />
+    {#if rendered}
+      <Input.Root {...input} name="text" defaultValue={text} oninput={typed('text')} data-testid="text">
+        {#snippet render({ props, action, actionParams }: any)}<input {...props} use:action={actionParams} />{/snippet}
+      </Input.Root>
+    {:else}
+      <Input.Root {...input} name="text" defaultValue={text} oninput={typed('text')} data-testid="text" />
+    {/if}
     <Textarea.Root name="area" defaultValue={area} oninput={typed('area')} data-testid="area" />
     <Checkbox.Root name="checked" defaultChecked={checked} onCheckedChange={told('checked')}>{@render box()}</Checkbox.Root>
     <RadioGroup.Root name="radio" {items} defaultValue={radio} onValueChange={told('radio')}>{@render radios()}</RadioGroup.Root>

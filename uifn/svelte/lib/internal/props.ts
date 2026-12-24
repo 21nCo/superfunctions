@@ -132,6 +132,9 @@ export function toSvelteElementProps(partProps: UIFnPartProps): Record<string, u
   for (const name of ['value', 'checked', 'defaultValue']) {
     if (name in props) Object.defineProperty(props, name, { enumerable: false });
   }
+  // While it hydrates an `<input {...props}>` that an app draws, Svelte takes the default away unless it sees one of the
+  // two default props. This one changes nothing on a text field.
+  if ('defaultValue' in props && !('defaultChecked' in props)) props.defaultChecked = undefined;
   return props;
 }
 

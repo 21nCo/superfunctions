@@ -138,17 +138,28 @@ describe('the server HTML of a Textarea', () => {
 });
 
 describe('the default of a server-rendered input', () => {
-  // The server writes a defaultValue under its own name, so the field shows it once the scripts have loaded.
-  it.each([[true, 'value'], [false, 'defaultvalue']] as const)('stays its default once the scripts have loaded (bound: %s, sent as %s)', async (bound, attribute) => {
-    const html = serverContainer(renderSsr({ bound }));
+  // The server writes the defaultValue of the input it draws itself under its own name, so the field shows it once the scripts have loaded.
+  it.each([
+    [{ bound: true }, 'value'], [{ bound: false }, 'defaultvalue'], [{ bound: false, rendered: true }, 'value'],
+  ] as const)('stays its default once the scripts have loaded (%j, sent as %s)', async (props, attribute) => {
+    const html = serverContainer(renderSsr(props));
     const input = html.querySelector('[data-testid="text"]');
     expect(['value', 'defaultvalue'].filter((name) => input?.getAttribute(name) === 'stored')).toEqual([attribute]);
     html.remove();
-    await load({ bound });
+    await load(props);
     expect(byId('text').value).toBe('stored');
     byId('text').value = 'typed';
     byId<HTMLFormElement>('form').reset();
     await settle();
     expect([byId('text').value, byId('text').defaultValue]).toEqual(['stored', 'stored']);
+  });
+
+  it.each([false, true])('is still followed by a field nobody typed in (drawn by the app: %s)', async (rendered) => {
+    await load({ bound: false, rendered });
+    byId<HTMLFormElement>('form').reset();
+    expect(byId('text').value).toBe('stored');
+    // The browser shows a new default only in a field that nothing has written to.
+    byId('text').defaultValue = 'changed';
+    expect(byId('text').value).toBe('changed');
   });
 });
