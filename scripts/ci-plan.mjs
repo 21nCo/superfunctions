@@ -222,6 +222,17 @@ function resolveDiffBase(event) {
     }
   }
 
+  if (eventName === "merge_group") {
+    // base_sha is the queued pull request ahead of this one, or the base branch for the first; the queue puts one commit per
+    // pull request, so it is HEAD's parent. The one ahead is tested by its own group, which holds only while the queue
+    // requires every entry to pass (grouping_strategy ALLGREEN).
+    const baseSha = event.merge_group?.base_sha;
+    if (ensureCommit(baseSha) && gitOk(["merge-base", "--is-ancestor", baseSha, "HEAD"])) {
+      return baseSha;
+    }
+    return git(["rev-parse", "HEAD^"]);
+  }
+
   if (eventName === "push") {
     const before = event.before;
     if (ensureCommit(before)) {

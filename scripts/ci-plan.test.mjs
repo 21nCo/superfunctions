@@ -338,16 +338,17 @@ function pullRequestFixture(prefix) {
   const oldBase = gitIn(origin, "rev-parse", "HEAD");
   gitIn(dir, "clone", "--quiet", origin, work);
   gitIn(work, "checkout", "--quiet", "-b", "feature");
-  const plan = (pullRequest) => {
+  const plan = (pullRequest) => planEvent("pull_request", { pull_request: pullRequest });
+  const planEvent = (eventName, event) => {
     const eventFile = path.join(dir, "event.json");
     const outputFile = path.join(dir, "outputs");
-    writeFileSync(eventFile, JSON.stringify({ pull_request: pullRequest, repository: { default_branch: "dev" } }));
+    writeFileSync(eventFile, JSON.stringify({ ...event, repository: { default_branch: "dev" } }));
     writeFileSync(outputFile, "");
-    execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: work, env: { ...env, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile }, stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: work, env: { ...env, GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile }, stdio: ["ignore", "pipe", "pipe"] });
     const outputs = readFileSync(outputFile, "utf8");
     return Object.fromEntries([...outputs.matchAll(/^(\w+)<<__CI_EOF__\n([\s\S]*?)\n__CI_EOF__$/gm)].map(([, name, value]) => [name, value]));
   };
-  return { dir, origin, work, oldBase, gitIn, commitIn, plan };
+  return { dir, origin, work, oldBase, gitIn, commitIn, plan, planEvent };
 }
 
 for (const shallowRefresh of [false, true]) {
@@ -374,6 +375,24 @@ for (const shallowRefresh of [false, true]) {
     } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
   });
 }
+
+test("a merge queue group plans exactly its own pull request, also when the event names no usable base", () => {
+  const { dir, work, oldBase, commitIn, planEvent } = pullRequestFixture("ci-plan-merge-group-");
+  try {
+    // The queue puts one squash commit per pull request on top of dev; the last one is the group being tested.
+    const ahead = commitIn(work, "example/python/pyproject.toml", "# the pull request ahead");
+    const head = commitIn(work, "README.md", "# the queued pull request");
+    const group = (base_sha) => planEvent("merge_group", { merge_group: { head_sha: head, base_sha, base_ref: "refs/heads/dev" } });
+    for (const base of [ahead, undefined, "0".repeat(40), "1".repeat(40)]) {
+      const own = group(base);
+      assert.equal(own.base_ref, ahead, String(base));
+      assert.equal(own.changed_files_count, "1");
+      assert.equal(own.run_python, "false");
+    }
+    // First in the queue: the base is dev itself.
+    assert.equal(group(oldBase).base_ref, oldBase);
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+});
 
 test("a pull request that changes a full-Python trigger still selects the full Python matrix", () => {
   const { dir, origin, work, oldBase, gitIn, commitIn, plan } = pullRequestFixture("ci-plan-merge-base-own-");
