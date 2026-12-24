@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { render } from "svelte/server";
 import ServerApp from "./server/App.mjs";
@@ -37,6 +38,24 @@ assert.equal(plain.getAttribute("focusable"), "false");
 assert.equal(plain.getAttribute("tabindex"), null);
 assert.equal(plain.getAttribute("class"), "native");
 assert.equal(plain.hasAttribute("classname"), false);
+
+function renderStrong(component, strokeWidth) {
+  const template = document.createElement("template");
+  template.innerHTML = render(component, { props: { stroke: "strong", "stroke-width": strokeWidth } }).body;
+  return template.content.querySelector("svg");
+}
+const { default: ServerIcon } = await import("./server/FixtureTurned.mjs");
+for (const strokeWidth of [3, "calc(1px + 2px)"]) {
+  const callerWidth = renderStrong(ServerIcon, strokeWidth);
+  assert.equal(callerWidth.getAttribute("stroke-width"), String(strokeWidth));
+  assert.equal(callerWidth.style.getPropertyValue("--iconfn-stroke-width"), "var(--uifn-icon-stroke-strong, 2.25)");
+}
+
+const { default: { assertStrokeWidths } } = await import("./strokes/stroke-widths.cjs");
+for (const { name, width } of JSON.parse(readFileSync(new URL("./strokes/cases.json", import.meta.url), "utf8"))) {
+  const { default: StrokeIcon } = await import(`./strokes/compiled-svelte/${name}.mjs`);
+  assertStrokeWidths(renderStrong(StrokeIcon, width), width, name);
+}
 
 const [stroked, defaultStroke, filled] = Array.from(app.querySelectorAll("svg")).slice(-3);
 assert.equal(stroked.getAttribute("width"), "2rem");

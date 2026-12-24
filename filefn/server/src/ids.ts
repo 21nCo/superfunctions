@@ -53,9 +53,20 @@ export function isUploadKey(key: string): boolean {
 }
 
 /**
+ * Whether an upload key ends like a proxy upload's part (`<key>.part<n>`), as a
+ * final object whose file name ends that way also does. `importObject` never
+ * writes a version for such a key, not even to finish an earlier import, so
+ * part cleanup has only finished imports to look for (`findImportedKeys`).
+ */
+export function isUploadPartKey(key: string): boolean {
+  return isUploadKey(key) && /\.part\d+$/i.test(key);
+}
+
+/**
  * Stable `<prefix>_<20 base32 chars>` ID of one imported object (its
  * `storageRef`), the format `generateFileFnId` produces, so every import of the
  * object names the same version (and, without a caller file ID, the same file).
+ * Every release with `importObject` derives it this way: stored rows depend on it.
  */
 export function deriveImportId(prefix: 'file' | 'ver', ref: string): string {
   const digest = createHash('sha256').update(`filefn-import\u0000${prefix}\u0000${ref}`).digest();
