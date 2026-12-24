@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.18
+## 0.0.20
 
 - Add `themeToTailwind4Css` to expose UIfn tokens as Tailwind v4 utilities backed by runtime CSS variables.
+
+## 0.0.19
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.18
+
+- Align the exact dependency on @uifn/recipes.
 
 ## 0.0.17
 

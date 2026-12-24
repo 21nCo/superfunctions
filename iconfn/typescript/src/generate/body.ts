@@ -1,7 +1,12 @@
 import { SaxesParser } from "saxes";
-import { inheritedStrokeProperty } from "../component-tokens.js";
+import {
+  componentIdPrefix, definitionStrokeProperty, inheritedStrokeProperty, rootStrokeProperty, strokeProperty, type RootWidth,
+} from "../component-tokens.js";
 import { duotoneLayers, duotoneRule } from "./duotone.js";
-import { hasCurrentColorStroke, revealedStrokeTargets, tokenizedWidth, type StrokeElement } from "./stroke.js";
+import {
+  componentStrokeTargets, hasCurrentColorStroke, revealedStrokeTargets, scopedWidth,
+  tokenizedWidth, type StrokeElement,
+} from "./stroke.js";
 
 const svg = "http://www.w3.org/2000/svg";
 const xlink = "http://www.w3.org/1999/xlink";
@@ -33,6 +38,7 @@ const functions = new Set([
 ]);
 const identifier = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 const localUrl = /\burl\([ \t\r\n\f]*(["']?)#([A-Za-z_][A-Za-z0-9_.:-]*)\1[ \t\r\n\f]*\)/gi;
+const timingReference = /(^|[;\s])([A-Za-z_][\w.:-]*)\.(?=[A-Za-z])/g;
 type Start = StrokeElement & { selfClosing: boolean };
 
 function textXml(value: string): string {
@@ -73,15 +79,27 @@ export function checkSvgStyleDeclaration(property: string, value: string): void 
   checkValue(property, value);
 }
 
-/** Validate an Iconify fragment and record its ID substitutions for the emitters. */
+/**
+ * Validate an Iconify fragment and record its ID substitutions for the emitters.
+ *
+ * `generate()` passes `stableComponentStrokes` for standalone components and
+ * `revealDefinitionWidths` for their fallback body. Both are off by default, so
+ * a direct call needs the same options to return the generated body.
+ */
 export function prepareIconBody(
   body: string, ref: string, component: string,
-  { namespaceMissingReferences = false, strokeTokens = false, secondaryColor = false, scopeRevealedStrokes = true } = {},
+  {
+    namespaceMissingReferences = false, strokeTokens = false, secondaryColor = false,
+    scopeRevealedStrokes = true, stableComponentStrokes = false, revealDefinitionWidths = false,
+  } = {},
 ): {
   body: string;
   instanceParts: string[];
   tokenStroke: boolean;
   scopedStroke: boolean;
+  visibleScopedStroke?: boolean;
+  rootWidth?: RootWidth;
+  timedIds?: boolean;
 } {
   // XML disallows this character, so it can only appear at a rewritten ID.
   const instanceMarker = "\uFFFF";
@@ -143,17 +161,25 @@ export function prepareIconBody(
     throw new Error(`Unsafe SVG body for ${ref}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 
-  const scoped = strokeTokens && scopeRevealedStrokes && !namespaceMissingReferences
-    ? revealedStrokeTargets(roots, elementsById, localUrl) : undefined;
-  const tokenStroke = !!scoped || (strokeTokens && hasCurrentColorStroke(roots, elementsById, localUrl, !namespaceMissingReferences));
+  const visibleToken = strokeTokens && hasCurrentColorStroke(roots, elementsById, localUrl, !namespaceMissingReferences);
+  const stable = strokeTokens && stableComponentStrokes
+    ? componentStrokeTargets(roots, elementsById, localUrl, visibleToken) : undefined;
+  // Visible tokens already tokenize every literal width in the artwork,
+  // including widths on fixed-colour paths.
+  const scoped = strokeTokens && scopeRevealedStrokes && !visibleToken && !namespaceMissingReferences && !stableComponentStrokes
+    ? revealedStrokeTargets(roots, elementsById, localUrl, revealDefinitionWidths) : undefined;
+  const tokenStroke = !!(scoped || stable || visibleToken);
+  // A hyphen in a SMIL event source ID can be parsed as a timing offset.
+  const timedIds = stableComponentStrokes && chunks.some((chunk) => typeof chunk !== "string" &&
+    chunk.attributes.some(([name, value]) => (name === "begin" || name === "end") &&
+      [...value.matchAll(timingReference)].some(([, , id]) => ids.has(id))));
   const secondary = duotone && duotoneLayers(roots, duotone);
   const fragmentId = (id: string) => ids.get(id) ?? (namespaceMissingReferences ? `${instanceMarker}missing-${id}` : undefined);
-  const inheritedToken = `var(${inheritedStrokeProperty}, inherit)`;
-  const rewrite = (name: string, value: string, wrapWidth: boolean, inheritWidth: boolean) => {
+  const rewrite = (name: string, value: string, widthProperty?: string, inheritedToken?: string) => {
     if (name === "id") return ids.get(value) ?? value;
     if (name === "href" || name === "xlink:href") return `#${fragmentId(value.slice(1)) ?? value.slice(1)}`;
     if (name === "begin" || name === "end") {
-      return value.replace(/(^|[;\s])([A-Za-z_][\w.:-]*)\.(?=[A-Za-z])/g, (match, separator: string, original: string) => {
+      return value.replace(timingReference, (match, separator: string, original: string) => {
         const id = fragmentId(original);
         return id ? `${separator}${id}.` : match;
       });
@@ -162,17 +188,19 @@ export function prepareIconBody(
       const id = fragmentId(original);
       return id ? `url(#${id})` : match;
     });
-    if (wrapWidth && name === "stroke-width") return tokenizedWidth(rewritten, !!scoped);
-    if ((wrapWidth || inheritWidth) && name === "style") {
+    if (widthProperty && name === "stroke-width") return tokenizedWidth(rewritten, !!scoped, widthProperty);
+    if ((widthProperty || inheritedToken) && name === "style") {
       return rewritten.replace(/(^|;)\s*(stroke-width\s*:\s*)([^;!]+?)(\s*(?:!\s*important\s*)?)(?=;|$)/gi,
         (_match, separator: string, property: string, width: string, suffix: string) =>
-          separator + property + (inheritWidth && /^(?:inherit|unset)$/i.test(width.trim())
-            ? inheritedToken : wrapWidth ? tokenizedWidth(width, !!scoped) : width) + suffix);
+          separator + property + (inheritedToken && /^(?:inherit|unset)$/i.test(width.trim())
+            ? inheritedToken : widthProperty ? tokenizedWidth(width, !!scoped, widthProperty) : width) + suffix);
     }
     return rewritten;
   };
 
-  const instanceParts = chunks.map((chunk) => {
+  const revealRules = new Map<string, string>();
+  const revealsRoot = stable?.rootWidth?.source === inheritedStrokeProperty;
+  const markup = chunks.map((chunk) => {
     if (typeof chunk === "string") return chunk;
     let attributes = chunk.attributes;
     if (duotone && secondary?.has(chunk)) {
@@ -182,12 +210,56 @@ export function prepareIconBody(
       attributes = [...attributes.filter(([name]) => name !== paint), [paint, `var(--iconfn-secondary-color, ${fallback})`]];
     }
     const mode = scoped?.get(chunk);
-    const wrapWidth = scoped ? mode === "authored" : tokenStroke;
-    const inheritWidth = mode === "inherited";
-    if (inheritWidth) attributes = [...attributes.filter(([name]) => name !== "stroke-width"), ["stroke-width", inheritedToken]];
-    const attrs = attributes.map(([name, value]) =>
-      ` ${name}="${attributeXml(rewrite(name, value, wrapWidth, inheritWidth))}"`).join("");
+    const widthProperty = mode === "definition" ? definitionStrokeProperty
+      : (scoped ? mode === "authored" : tokenStroke && !stable) ? strokeProperty : undefined;
+    const inheritedToken = mode === "root" ? `var(${inheritedStrokeProperty}, inherit)`
+      : mode === "ancestor" ? `var(${strokeProperty}, inherit)` : undefined;
+    if (inheritedToken) attributes = [...attributes.filter(([name]) => name !== "stroke-width"), ["stroke-width", inheritedToken]];
+    let rewritten = attributes.map(([name, value]) => [name, rewrite(name, value, widthProperty, inheritedToken)] as const);
+    const declarations: string[] = mode === "reference" ? [`${definitionStrokeProperty}:var(${strokeProperty})`] : [];
+    if (stable) {
+      declarations.push(...[...(stable.uses.get(chunk) ?? [])].map(([property, sources]) => {
+        if (sources.has("initial")) return `${property}:initial`;
+        const value = [...sources].reduceRight((fallback, source) =>
+          fallback ? `var(${source}, ${fallback})` : `var(${source})`, "");
+        return `${property}:${value}`;
+      }));
+      const direct = stable.direct.get(chunk);
+      const definition = stable.definitions.get(chunk);
+      if (direct || definition) {
+        const properties = [...(definition?.values() ?? []), ...(direct ? [direct] : [])];
+        const { width, inline, important } = scopedWidth(chunk, properties);
+        if (inline) {
+          declarations.push(`stroke-width:${width}${important ? " !important" : ""}`);
+        } else if (definition || !direct || direct === strokeProperty || (direct === rootStrokeProperty && !revealsRoot)
+          || chunk.element === "g" || chunk.element === "use") {
+          // Presentation attributes let host style rules override the token.
+          rewritten = [...rewritten.filter(([name]) => name !== "stroke-width"), ["stroke-width", width]];
+        } else {
+          // Keep authored width attributes available to host reveal selectors.
+          const value = direct === rootStrokeProperty ? "inherited" : "revealed";
+          rewritten.push(["data-iconfn-stroke", value]);
+          revealRules.set(value, direct);
+        }
+      }
+    }
+    if (declarations.length) {
+      const style = rewritten.find(([name]) => name === "style")?.[1] ?? "";
+      const updated = [style.replace(/;\s*$/, ""), ...declarations].filter(Boolean).join(";");
+      rewritten = [...rewritten.filter(([name]) => name !== "style"), ["style", updated]];
+    }
+    const attrs = rewritten.map(([name, value]) => ` ${name}="${attributeXml(value)}"`).join("");
     return `<${chunk.element}${attrs}${chunk.selfClosing ? "/" : ""}>`;
-  }).join("").split(instanceMarker);
-  return { body: instanceParts.join(`iconfn-${component}-`), instanceParts, tokenStroke, scopedStroke: !!scoped };
+  }).join("");
+  const stylesheet = revealRules.size
+    ? `<style>@layer iconfn{${[...revealRules].map(([value, property]) =>
+      `[data-iconfn-stroke="${value}"]{stroke-width:var(${property}, revert-layer)}`).join("")}}</style>`
+    : "";
+  const instanceParts = (stylesheet + markup).split(instanceMarker);
+  return {
+    body: instanceParts.join(componentIdPrefix(component, timedIds)), instanceParts, tokenStroke,
+    scopedStroke: !!(scoped || stable), ...(stable && visibleToken ? { visibleScopedStroke: true } : {}),
+    ...(stable?.rootWidth ? { rootWidth: stable.rootWidth } : {}),
+    ...(timedIds ? { timedIds } : {}),
+  };
 }

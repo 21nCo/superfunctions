@@ -12,11 +12,17 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 | `@watchfn/core/sqlite` | ESM, CommonJS | `createSqliteStorage`, a durable adapter on a `@superfunctions/db` SQLite adapter | none (it uses the adapter you pass in) |
 | `@watchfn/core/http` | ESM only | `createWatchRouter`, HTTP routes on `@superfunctions/http` | `@superfunctions/http` (ESM only) |
 | `@watchfn/core/collectors` | ESM, CommonJS | `processMetricsCollector`, an opt-in collector | none |
+| `@watchfn/core/legacy` | ESM only | Pinned WatchFn in-memory event core and HTTP ingestion | `@superfunctions/http`, Zod |
 
 The main entry imports no HTTP framework, database driver or ORM. Framework adapters are not part of this package. To serve the routes from Express, Fastify, Hono, Next.js or SvelteKit, mount the router with the matching `@superfunctions/http-*` adapter.
 
+The legacy core accepts `{ name, properties? }` events. Start the instance and set `auth.apiKey` to enable `POST /ingest` with a matching bearer key. Missing configuration and explicitly disabled ingest both return 401. A request can contain one event or a batch of up to 100 events, with a 1 MiB body limit and a 64 KiB JSON properties limit per event. The store evicts the oldest events at 1,000 events or 16 MiB of serialized events. Event queries run in-process through `watch.query()`.
+
+In-process `track()` takes serializable properties. It throws before writing an event that cannot be copied or would exceed the byte budget on its own. Queries place numbers and dates first, then strings, then events with missing or incomparable sort values. The limit, when supplied, must be a non-negative integer.
+
 ## Quick start
 
+<!-- region:usage -->
 ```ts
 import { createMemoryStorage, createWatch } from "@watchfn/core";
 
@@ -37,6 +43,7 @@ const { events, truncated } = await watch.query({
 
 await watch.stop();
 ```
+<!-- endregion:usage -->
 
 ### Durable SQLite storage
 

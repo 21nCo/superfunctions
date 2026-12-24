@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.39
+
+- Update generated stories for the refreshed registry catalog.
+
+## 0.0.38
+
+- Use the registry catalog for Toolbar keyboard navigation and for Select and Listbox typeahead.
+
+## 0.0.37
+
+- Use the registry catalog for the Svelte popup style fix.
+
+## 0.0.36
+
+- Update generated stories for the refreshed registry catalog.
+
+## 0.0.35
+
+- Use the registry catalog for the shared core primitive runtime.
+
 ## 0.0.34
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.

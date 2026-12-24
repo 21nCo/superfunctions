@@ -1,12 +1,65 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   catalogComponentRootProps,
   componentPartRecords,
+  componentPartValue,
   UIFN_COMPONENT_FIXTURE_VERSION,
 } from './uifn-component-fixtures.mjs';
 
 export const DELIVERY_GENERATOR_VERSION = '16.6.0';
+const COMPONENT_VARIANTS = ['default', 'primary', 'secondary', 'outline', 'ghost', 'danger', 'danger-outline', 'destructive', 'success', 'link'];
+// Badge's styled root also forwards this prop to the narrower core BadgeProps contract.
+const BADGE_VARIANTS = ['default', 'secondary', 'outline', 'destructive', 'success'];
+// Fixture composition picks one parent. These additional compound paths are supported by the adapters.
+const ADDITIONAL_CANVAS_PARENTS = {
+  command: { item: ['list'] },
+  'context-menu': { item: ['group', 'submenuContent'] },
+  dialog: { content: ['root'] },
+  listbox: { item: ['group'] },
+  menu: { groupLabel: ['content'], item: ['group', 'submenuContent'] },
+  menubar: { item: ['submenuContent'] },
+  pagination: { ellipsis: ['list'] },
+  popover: { content: ['root'] },
+  select: { content: ['root'], item: ['group'] },
+  table: { row: ['header', 'footer'] },
+  tooltip: { content: ['root'] },
+  'tree-view': { item: ['branch'] },
+};
+const AXIS_TYPE = '"horizontal" | "vertical"';
+const CHECKED_TYPE = 'boolean | "indeterminate"';
+const OVERLAY_SIDES = ['top', 'right', 'bottom', 'left'];
+const OVERLAY_PLACEMENT_TYPE = literalUnion(OVERLAY_SIDES.flatMap((side) => [side, `${side}-start`, `${side}-end`]));
+const SHARED_CANVAS_PROP_TYPES = {
+  dir: '"ltr" | "rtl"',
+  orientation: AXIS_TYPE,
+};
+// Narrow the broad types in the canonical anatomy where the public component has a literal contract.
+const CANVAS_PROP_TYPES = {
+  accordion: { value: 'string | string[]', defaultValue: 'string | string[]' },
+  button: { type: '"button" | "submit" | "reset"' },
+  checkbox: { checked: CHECKED_TYPE, defaultChecked: CHECKED_TYPE },
+  'color-picker': { colorSpace: '"srgb" | "hsl"' },
+  drawer: { side: literalUnion(OVERLAY_SIDES) },
+  'floating-panel': { placement: OVERLAY_PLACEMENT_TYPE },
+  'hover-card': { placement: OVERLAY_PLACEMENT_TYPE },
+  marquee: { direction: '"left" | "right" | "up" | "down"', reducedMotionBehavior: '"stop" | "slow"' },
+  popover: { placement: OVERLAY_PLACEMENT_TYPE },
+  'qr-code': { errorCorrection: '"L" | "M" | "Q" | "H"' },
+  'scroll-area': { type: '"auto" | "always" | "scroll" | "hover"', orientation: `${AXIS_TYPE} | "both"` },
+  tabs: { activationMode: '"automatic" | "manual"' },
+  textarea: { resize: '"none" | "vertical" | "horizontal" | "both"' },
+  timer: { direction: '"down" | "up"' },
+  toast: { duplicatePolicy: '"ignore" | "replace" | "allow"' },
+  'toggle-group': { type: '"single" | "multiple"' },
+  tooltip: { placement: OVERLAY_PLACEMENT_TYPE },
+  'tree-view': { selectionMode: '"none" | "single" | "multiple"' },
+};
+
+function literalUnion(values) {
+  return values.map((value) => JSON.stringify(value)).join(' | ');
+}
 
 function pascal(value) {
   return value.split(/[-_]/).map((part) => part ? `${part[0].toUpperCase()}${part.slice(1)}` : '').join('');
@@ -123,15 +176,32 @@ export const ${primitive.name} = /* @__PURE__ */ Object.assign(${rootPart.export
 `);
 }
 
-function sveltePartModule(primitive, part) {
+/** Whether the styled Svelte package asks for bindings (`uifn.bindings` in its manifest); without it, its parts stay as they are. */
+function wantsSvelteBindings(root) {
+  const manifest = path.join(root, 'uifn/components-svelte/package.json');
+  return existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).uifn?.bindings === true;
+}
+
+/** The bindable props of a part's headless component, read from its source so a new one cannot be forgotten. */
+function svelteBindableProps(root, primitive, part) {
+  const source = readFileSync(path.join(root, `uifn/svelte/lib/generated/${primitive.id}/${pascal(part.id)}.svelte`), 'utf8');
+  return [...source.matchAll(/([A-Za-z]\w*) = \$bindable\(/g)].map(([, name]) => name);
+}
+
+function sveltePartModule(primitive, part, bindable) {
+  const typeImport = bindable.length ? "  import type { ComponentProps } from 'svelte';\n" : '';
+  const declared = bindable.map((name) => `    ${name} = $bindable(),\n`).join('');
+  const picked = bindable.length ? ` & Pick<ComponentProps<typeof HeadlessPart>, ${bindable.map((name) => `'${name}'`).join(' | ')}>` : '';
+  // `ref` falls back to null in the headless part, so an unset app variable must not reach it as undefined.
+  const bindings = bindable.map((name) => (name === 'ref' ? ' bind:ref={() => ref ?? null, (next) => { ref = next; }}' : ` bind:${name}`)).join('');
   const forwardsVariant = primitive.id === 'badge' && part.id === primitive.parts[0].id;
   const forwardsSize = primitive.id === 'qr-code' && part.id === primitive.parts[0].id;
   return stable(`<!-- Generated by uifn delivery generator ${DELIVERY_GENERATOR_VERSION}. Do not edit. -->
 <script lang="ts">
-  import { ${part.exportName} as HeadlessPart } from '@uifn/svelte/${primitive.id}';
+${typeImport}  import { ${part.exportName} as HeadlessPart } from '@uifn/svelte/${primitive.id}';
   import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';
   let {
-    class: className = '',
+${declared}    class: className = '',
     style = {},
     variant,
     size,
@@ -140,7 +210,7 @@ function sveltePartModule(primitive, part) {
     classes,
     styles,
     ...props
-  } = $props<Record<string, unknown> & {
+  } = $props<Record<string, unknown>${picked} & {
     class?: string;
     style?: StyledInlineStyle;
     variant?: StyledVariant;
@@ -155,7 +225,7 @@ function sveltePartModule(primitive, part) {
   });
 </script>
 
-<HeadlessPart {...props} {...semanticProps} {...recipe.data} class={recipe.className} style={recipe.style} />
+<HeadlessPart {...props} {...semanticProps} {...recipe.data}${bindings} class={recipe.className} style={recipe.style} />
 `);
 }
 
@@ -612,9 +682,64 @@ export function readCanonicalPrimitives(root) {
   return { anatomy, primitives };
 }
 
+function canvasSlotProps(primitive, part, valueProp) {
+  if (!valueProp) return [];
+  const { required } = valueProp;
+  const type = valueProp.type === 'string' ? typeof componentPartValue(primitive, part) : valueProp.type;
+  return [{ name: 'value', type, required }];
+}
+
+function canvasRootProps(id, rootProps) {
+  if (id !== 'accordion') return rootProps;
+  return [
+    ...rootProps.filter(({ name }) => name !== 'multiple'),
+    { name: 'type', type: '"single" | "multiple"', required: false },
+    { name: 'items', type: 'string[]', required: false },
+  ];
+}
+
+export function createCanvasMetadata(primitives, registryPayload) {
+  const { canvasMetadataSha256, catalogSha256, ...catalogBase } = registryPayload;
+  const catalogIdentity = createHash('sha256').update(JSON.stringify(catalogBase)).digest('hex');
+  const metadata = {
+    schemaVersion: 1,
+    catalogVersion: catalogBase.canonicalVersion,
+    catalogIdentity,
+    primitives: primitives.map(({ id, name, api, demo }) => {
+      const variants = id === 'badge' ? BADGE_VARIANTS : COMPONENT_VARIANTS;
+      const additionalParents = ADDITIONAL_CANVAS_PARENTS[id];
+      const propTypes = CANVAS_PROP_TYPES[id];
+      const slots = api.parts.map(({ id: name, exportName, element, cardinality, valueProp }) => ({
+        name,
+        exportName,
+        element,
+        cardinality,
+        props: canvasSlotProps(id, name, valueProp),
+        allowedChildren: demo.parts
+          .filter((child) => child.parentId === name || additionalParents?.[child.id]?.includes(name))
+          .map((child) => child.id),
+      }));
+      return {
+        id,
+        name,
+        props: canvasRootProps(id, api.rootProps).map(({ name, type, required }) => ({
+          name,
+          type: name === 'variant' ? literalUnion(variants) : propTypes?.[name] ?? SHARED_CANVAS_PROP_TYPES[name] ?? type,
+          required,
+        })),
+        slots,
+        variants,
+        tokens: api.cssVariables,
+      };
+    }),
+  };
+  return `${JSON.stringify(metadata, null, 2)}\n`;
+}
+
 export function createStyledDelivery(root) {
   const { anatomy, primitives } = readCanonicalPrimitives(root);
   const outputs = {};
+  const svelteBindings = wantsSvelteBindings(root);
   const allParts = primitives.flatMap((primitive) => primitive.parts.map((part) => ({ ...part, primitive })));
   const emit = (relative, contents) => { outputs[relative] = stable(contents); };
 
@@ -630,7 +755,7 @@ export const COMPONENT_RECIPES = ${JSON.stringify(Object.fromEntries(primitives.
         part.id,
         `[data-uifn-component="${primitive.id}"][data-uifn-part="${part.id}"]`,
       ])),
-      variants: ['default', 'primary', 'secondary', 'outline', 'ghost', 'danger', 'danger-outline', 'destructive', 'success', 'link'],
+      variants: COMPONENT_VARIANTS,
       sizes: ['sm', 'md', 'lg', 'icon-sm', 'icon-md', 'icon-lg'],
       densities: ['compact', 'comfortable', 'spacious'],
       stylingProps: ['variant', 'size', 'density', 'unstyled', 'className', 'classes', 'style', 'styles'],
@@ -657,7 +782,7 @@ export function getComponentRecipe(name: ComponentRecipeName) {
     emit(`uifn/components-react/src/generated/${primitive.id}.ts`, reactPrimitiveModule(primitive));
     emit(`uifn/components-solid/src/generated/${primitive.id}.ts`, solidPrimitiveModule(primitive));
     for (const part of primitive.parts) {
-      emit(`uifn/components-svelte/src/generated/${primitive.id}/${part.exportName}.svelte`, sveltePartModule(primitive, part));
+      emit(`uifn/components-svelte/src/generated/${primitive.id}/${part.exportName}.svelte`, sveltePartModule(primitive, part, svelteBindings ? svelteBindableProps(root, primitive, part) : []));
     }
     emit(`uifn/components-svelte/src/generated/${primitive.id}/index.ts`, sveltePrimitiveIndex(primitive));
   }

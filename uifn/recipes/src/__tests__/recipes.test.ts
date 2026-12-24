@@ -6,7 +6,7 @@ import {
   COMPONENT_RECIPES,
 } from '../generated/component-recipes';
 import { UIFnRecipeError, surface, surfaceHover } from '../surface';
-import { openComponentPartRecipe } from '../component';
+import { openComponentPartRecipe, type OpenComponentRecipeOptions } from '../component';
 
 describe('style recipes', () => {
   it('provides stable selectors for every public styled component and anatomy part', () => {
@@ -47,6 +47,20 @@ describe('style recipes', () => {
     expect(surface({ depth: 2 }).vars).toEqual({
       '--uifn-surface': 'var(--uifn-color-surface-depth-2)',
     });
+  });
+
+  it('preserves a string inline style and appends it after serialized part styles', () => {
+    expect(openComponentPartRecipe('button', 'root', { style: 'width: 40%' }).style).toBe('width: 40%');
+    expect(openComponentPartRecipe('button', 'root', {
+      style: 'width: 40%; --label: "a;b"',
+      styles: { root: { width: 24, marginInline: 8, opacity: 0.5, '--customColor': 'red', padding: undefined } },
+    }).style).toBe('width:24px;margin-inline:8px;opacity:0.5;--customColor:red;width: 40%; --label: "a;b"');
+  });
+
+  it('accepts optional options forwarded by a wrapper', () => {
+    const buttonRoot = (options?: OpenComponentRecipeOptions) => openComponentPartRecipe('button', 'root', options);
+    expect(buttonRoot().style).toEqual({});
+    expect(buttonRoot({ style: 'width: 40%' }).style).toBe('width: 40%');
   });
 
   it('TV-STYLE-004 makes tint the default hover effect and stripe explicit', () => {

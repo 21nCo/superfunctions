@@ -6,7 +6,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { verifyRegistrySignatureEnvelope } from '../uifn/registry/src/trust-verify-core.mjs';
-import { DELIVERY_GENERATOR_VERSION } from './uifn-delivery-generator.mjs';
+import { verifyRegistryCanvasMetadata } from '../uifn/registry/trust/canvas-metadata.mjs';
+import { createCanvasMetadata, DELIVERY_GENERATOR_VERSION, readCanonicalPrimitives } from './uifn-delivery-generator.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const npm = process.env.UIFN_NPM_PATH ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm');
@@ -144,8 +145,10 @@ export function inspectPhase16({ readTrustRootPem = () => read('uifn/registry/tr
   const legacyCatalogCount = existsSync(legacyCatalogRoot) ? readdirSync(legacyCatalogRoot).filter((name) => name.endsWith('.json')).length : 0;
   if (legacyCatalogCount) failures.push({ code: 'UIFN_REGISTRY_DUPLICATE_CATALOG', count: legacyCatalogCount });
 
-  const { valid: signatureValid, keyId, catalogSha256, reason } = verifyRegistrySignatureFile(catalogSource, signature, publicKey);
-  if (!signatureValid) failures.push({ code: 'UIFN_REGISTRY_SIGNATURE_INVALID', reason });
+  const trust = Object.hasOwn(catalog, 'canvasMetadataSha256')
+    ? verifyRegistryCanvasMetadata(createCanvasMetadata(readCanonicalPrimitives(root).primitives, catalog), catalogSource, signature, publicKey)
+    : verifyRegistrySignatureEnvelope(catalogSource, signature, publicKey);
+  if (!trust.ok) failures.push({ code: trust.code, reason: trust.reason });
 
   const registrySources = ['schema.ts', 'trust.ts', 'trust-verify.ts', 'trust-verify-core.mjs', 'trust-root.ts', 'build-registry.ts', 'plan.ts', 'transaction.ts', 'add.ts', 'diff.ts', 'update.ts', 'remove.ts', 'lockfile.ts', 'cli.ts'];
   registrySources.forEach((name) => {
@@ -157,7 +160,7 @@ export function inspectPhase16({ readTrustRootPem = () => read('uifn/registry/tr
     failures,
     catalog,
     delivery,
-    signature: { valid: signatureValid, keyId, catalogSha256 },
+    signature: { valid: trust.ok, keyId: trust.keyId, catalogSha256: trust.catalogSha256 },
     counts: { components: catalog.artifacts.length, parts: partCount, templates: templateCount, legacyCatalogs: legacyCatalogCount },
   };
 }

@@ -1,5 +1,5 @@
 import { colorKeywords } from "@iconify/utils";
-import { strokeProperty } from "../component-tokens.js";
+import { inheritedStrokeProperty, rootStrokeProperty, strokeProperty, type RootWidth } from "../component-tokens.js";
 
 export interface StrokeElement {
   element: string;
@@ -59,7 +59,7 @@ function presentationDeclaration(node: StrokeElement, name: string, valid = (_va
     important = match[2] !== undefined;
   }
   const authored = attribute(node, name)?.trim();
-  return { value: inline ?? (authored !== undefined && valid(authored) ? authored : undefined), important };
+  return { value: inline ?? (authored !== undefined && valid(authored) ? authored : undefined), important, inline: inline !== undefined };
 }
 
 function presentationValue(node: StrokeElement, name: string) {
@@ -109,10 +109,10 @@ function literalWidth(value: string): boolean {
     (/^-(?:0+|0*\.0+)(?=[%a-z]|$)/i.test(value) && strokeLength.test(value.slice(1)));
 }
 
-export function tokenizedWidth(value: string, scoped = false): string {
+export function tokenizedWidth(value: string, scoped = false, property = strokeProperty): string {
   // Invalid widths must stay invalid so the authored cascade still works.
   const width = value.trim();
-  return (scoped ? literalWidth(width) : strokeLength.test(width)) ? `var(${strokeProperty}, ${value})` : value;
+  return (scoped ? literalWidth(width) : strokeLength.test(width)) ? `var(${property}, ${value})` : value;
 }
 
 function widthDeclaration(value: string): boolean {
@@ -150,12 +150,20 @@ function hasComplexStyle(value: string): boolean {
   return inFunction;
 }
 
-function hasComplexPresentation(node: StrokeElement, localUrl: RegExp): boolean {
+function hasComplexPresentation(node: StrokeElement, localUrl: RegExp, allowNonStrokeReferences = false): boolean {
   // CSS only treats ASCII space characters as whitespace. Keep the legacy
   // cascade for syntax that can mask declaration boundaries.
-  return node.attributes.some(([name, value]) => value.match(localUrl) ||
-    (name === "style" && hasComplexStyle(value)) ||
-    (/^(?:style|stroke|stroke-width|display)$/.test(name) && /[^\t\r\n\f\x20-\x7e]/.test(value)));
+  return node.attributes.some(([name, value]) => {
+    let checked = value;
+    if (allowNonStrokeReferences && /^(?:fill|mask|clip-path)$/.test(name)) {
+      checked = value.replace(localUrl, "");
+    } else if (allowNonStrokeReferences && name === "style") {
+      checked = value.replace(/(^|;)([ \t\r\n\f]*(?:fill|mask|clip-path)[ \t\r\n\f]*:[^;]*)/gi,
+        (_match, separator: string, declaration: string) => separator + declaration.replace(localUrl, ""));
+    }
+    return checked.match(localUrl) || (name === "style" && hasComplexStyle(checked)) ||
+      (/^(?:style|stroke|stroke-width|display)$/.test(name) && /[^\t\r\n\f\x20-\x7e]/.test(value));
+  });
 }
 
 function knownStroke(paint: string | undefined): boolean {
@@ -164,11 +172,22 @@ function knownStroke(paint: string | undefined): boolean {
     (/^[A-Za-z]+$/.test(paint) && Object.hasOwn(colorKeywords, paint.toLowerCase()));
 }
 
+/**
+ * "root" inherits the width of the SVG root and "ancestor" inherits an authored width.
+ * A "definition" owns a width that takes the token only in copies from a "reference".
+ */
+type RevealedWidth = "authored" | "ancestor" | "root" | "definition" | "reference";
+
+function revealedWidth(own: string | undefined, width: string | undefined): RevealedWidth {
+  return own ? "authored" : width === undefined ? "root" : "ancestor";
+}
+
 export function revealedStrokeTargets(
   roots: StrokeElement[], elementsById: ReadonlyMap<string, StrokeElement>, localUrl: RegExp,
-): Map<StrokeElement, "authored" | "inherited"> | undefined {
+  definitionWidths = false,
+): Map<StrokeElement, RevealedWidth> | undefined {
   type Position = { node: StrokeElement; current: boolean; hidden: boolean; blocked?: boolean; width?: string };
-  const targets = new Map<StrokeElement, "authored" | "inherited">();
+  const targets = new Map<StrokeElement, RevealedWidth>();
   const definitions = new Set<StrokeElement>();
   const uses: Array<Position & { own?: string; target: StrokeElement }> = [];
   const pending: Position[] = roots.map((node) => ({ node, current: false, hidden: false }));
@@ -202,14 +221,13 @@ export function revealedStrokeTargets(
       if (!target || node.children?.some((child) => !animations.has(child.element))) return;
       uses.push({ node, current, hidden, blocked, own, width, target });
     } else if (!blocked && paintedElements.has(node.element) && current && (width === undefined || literalWidth(width))) {
-      targets.set(node, own ? "authored" : "inherited");
+      targets.set(node, revealedWidth(own, width));
       includesHidden ||= hidden;
     }
     for (const child of node.children ?? []) pending.push({ node: child, current, hidden, width, blocked });
   }
 
   const paintByDefinition = new Map<StrokeElement, { paint?: string; width?: string }>();
-  let authoredReferenceWidth = false;
   for (const { node, target, current, hidden, blocked, own, width } of uses) {
     if (!definitions.has(target)) return;
     let definition = paintByDefinition.get(target);
@@ -220,19 +238,226 @@ export function revealedStrokeTargets(
       if (complexWidth(definition.width)) return;
       paintByDefinition.set(target, definition);
     }
-    if (definition.width !== undefined) {
-      // Preserve existing overrides on definition-owned widths if visible
-      // strokes already enabled the legacy token.
-      authoredReferenceWidth = true;
-      continue;
-    }
     const usesToken = definition.paint === undefined || /^(?:inherit|unset)$/i.test(definition.paint)
       ? current : definition.paint.toLowerCase() === "currentcolor";
+    if (definition.width !== undefined) {
+      // Other copies of this definition can have a fixed colour, so each
+      // eligible use turns on the token for its own copy.
+      if (definitionWidths && !blocked && usesToken && literalWidth(definition.width)) {
+        targets.set(target, "definition").set(node, "reference");
+        includesHidden ||= hidden;
+      }
+      continue;
+    }
     if (!blocked && usesToken && (width === undefined || literalWidth(width))) {
-      targets.set(node, own ? "authored" : "inherited");
+      targets.set(node, revealedWidth(own, width));
       includesHidden ||= hidden;
     }
   }
-  if (!includesHidden || (authoredReferenceWidth && hasCurrentColorStroke(roots, elementsById, localUrl, true))) return;
-  return targets;
+  return includesHidden ? targets : undefined;
+}
+
+/** With stable component markup, enable widths through inline CSS and through each eligible use instance. */
+export function componentStrokeTargets(
+  roots: StrokeElement[],
+  elementsById: ReadonlyMap<string, StrokeElement>,
+  localUrl: RegExp,
+  visibleToken: boolean,
+) {
+  type Position = { node: StrokeElement; paint: boolean; hasStroke: boolean; hidden: boolean; width?: string; ownsWidth: boolean };
+  type Copy = { chain: readonly StrokeElement[]; source?: string };
+  const direct = new Map<StrokeElement, string>();
+  const definitions = new Map<StrokeElement, Map<StrokeElement, string>>();
+  const uses = new Map<StrokeElement, Map<string, Set<string>>>();
+  let inheritedSource: { owner: StrokeElement; source?: string } | undefined;
+  let rootWidth: RootWidth | undefined;
+  const authoredSources = new Set<string>();
+  const definitionNodes = new Set<StrokeElement>();
+  const animationTargets = new Set<StrokeElement>();
+  let elementCount = 0;
+  const collectDefinitions = (node: StrokeElement, defined = false, parent?: StrokeElement): void => {
+    elementCount++;
+    const insideDefinition = defined || node.element === "defs" || node.element === "symbol";
+    if (insideDefinition) definitionNodes.add(node);
+    if (animations.has(node.element)) {
+      const href = referenceTarget(node);
+      const target = href && elementsById.get(href);
+      if (target && target !== parent) animationTargets.add(target);
+    }
+    for (const child of node.children ?? []) collectDefinitions(child, insideDefinition, node);
+  };
+  for (const node of roots) collectDefinitions(node);
+  let hiddenTarget = false;
+  let complexReference = false;
+  let scopeIndex = 0;
+  let gateIndex = 0;
+
+  function position(node: StrokeElement, parent?: Position): Position | undefined {
+    if (animationTargets.has(node)) return;
+    const display = presentationDeclaration(node, "display");
+    const hidden = display.value?.toLowerCase() === "none";
+    if (hidden && display.important) return;
+    const stroke = presentationValue(node, "stroke");
+    if (!knownStroke(stroke) || hasComplexPresentation(node, localUrl, true)) return;
+    const width = ownWidth(node);
+    const hasStroke = stroke === undefined || /^(?:inherit|unset)$/i.test(stroke)
+      ? parent?.hasStroke ?? false : !/^(?:none|initial)$/i.test(stroke);
+    return {
+      node,
+      paint: usesCurrentColorStroke(node, parent?.paint ?? false, elementsById, localUrl),
+      hasStroke,
+      hidden: !!(parent?.hidden || hidden),
+      width: width ?? parent?.width,
+      ownsWidth: width !== undefined,
+    };
+  }
+
+  function hasUnsupportedAnimation(node: StrokeElement) {
+    return node.children?.some((child) => {
+      if (!animations.has(child.element)) return false;
+      const target = referenceTarget(child);
+      return attribute(child, "attributeName") !== "display" || (target !== undefined && target !== attribute(node, "id"));
+    });
+  }
+
+  function hasTokenWidth({ paint, width }: Position): boolean {
+    return paint && (width === undefined || literalWidth(width));
+  }
+
+  function setUseProperty(node: StrokeElement, property: string, source: string) {
+    const properties = uses.get(node) ?? new Map<string, Set<string>>();
+    const sources = properties.get(property) ?? new Set<string>();
+    sources.add(source);
+    properties.set(property, sources);
+    uses.set(node, properties);
+  }
+
+  function recordInherited(owner: StrokeElement, current: Position, source?: string): boolean {
+    if (current.ownsWidth || !current.hasStroke) return true;
+    // More than one inheriting copy can need different paint or reveal
+    // handling. Keep the original cascade for shared widths, with any style.
+    if (inheritedSource) return false;
+    inheritedSource = { owner, source: current.width === undefined ? source : undefined };
+    return true;
+  }
+
+  function traceUse(use: Position, owner: StrokeElement): boolean {
+    type Reference = { position: Position; trail: ReadonlySet<StrokeElement>; chain: readonly StrokeElement[] };
+    const copies = new Map<StrokeElement, Copy[]>();
+    const pending: Reference[] = [{ position: use, trail: new Set(), chain: [] }];
+    let remaining = elementCount;
+    let complex = false;
+    let hasPaint = false;
+    while (pending.length) {
+      // A shared graph can expand exponentially. Keep unsupported graphs on
+      // their original cascade instead of walking an unbounded clone tree.
+      if (--remaining < 0) return false;
+      const { position: current, trail, chain } = pending.pop()!;
+      const { node } = current;
+      if (hasUnsupportedAnimation(node)) return false;
+      if (paintedElements.has(node.element)) {
+        hasPaint ||= current.paint;
+        const variants = copies.get(node) ?? [];
+        const source = hasTokenWidth(current) ? (current.hidden ? inheritedStrokeProperty : strokeProperty) : undefined;
+        if (!recordInherited(owner, current, source)) return false;
+        variants.push({ chain, source: current.ownsWidth ? source : undefined });
+        copies.set(node, variants);
+      }
+      if (node.element === "use") {
+        const href = referenceTarget(node);
+        const source = href && elementsById.get(href);
+        if (!source || trail.has(source)) return false;
+        if (!definitionNodes.has(source)) return false;
+        complex ||= !paintedElements.has(source.element) || ownWidth(source) !== undefined;
+        const next = position(source, current);
+        if (!next) return false;
+        pending.push({ position: next, trail: new Set([...trail, source]), chain: [...chain, node] });
+        continue;
+      }
+      for (const child of node.children ?? []) {
+        if (nonRendering.has(child.element) || animations.has(child.element)) continue;
+        const next = position(child, current);
+        if (!next) return false;
+        pending.push({ position: next, trail, chain });
+      }
+    }
+    for (const source of [strokeProperty, inheritedStrokeProperty]) {
+      const scope = `--iconfn-use-scope-${++scopeIndex}`;
+      let active = false;
+      for (const [node, variants] of copies) {
+        const otherCopies = variants.filter((copy) => copy.source !== source);
+        const otherGates = new Set(otherCopies.flatMap(({ chain }) => chain));
+        for (const copy of variants) {
+          if (copy.source !== source) continue;
+          const { chain } = copy;
+          const isolatedGate = chain.find((candidate) => !otherGates.has(candidate));
+          // A direct leaf takes its token from the outer use. Nested copies
+          // with different paint or visibility reset that leaf's property.
+          const directLeaf = !isolatedGate && chain.length === 1 &&
+            otherCopies.every((other) => other.chain.length > 1 && other.chain[0] === chain[0]);
+          const gate = isolatedGate ?? (directLeaf ? chain[0] : undefined);
+          if (!gate) continue;
+          const gates = definitions.get(node) ?? new Map<StrokeElement, string>();
+          let property = gates.get(gate);
+          if (!property) {
+            property = `--iconfn-use-stroke-width-${++gateIndex}`;
+            gates.set(gate, property);
+            definitions.set(node, gates);
+          }
+          setUseProperty(gate, property, scope);
+          if (directLeaf) {
+            for (const other of otherCopies) setUseProperty(other.chain[1], property, "initial");
+          }
+          active = true;
+        }
+      }
+      if (active) {
+        setUseProperty(use.node, scope, source);
+        authoredSources.add(source);
+        hiddenTarget ||= source === inheritedStrokeProperty;
+        complexReference ||= complex;
+      }
+    }
+    complexReference ||= complex && hasPaint && visibleToken;
+    return true;
+  }
+
+  const walk = (node: StrokeElement, owner: StrokeElement, parent?: Position): boolean => {
+    if (nonRendering.has(node.element) || node.element === "symbol" || animations.has(node.element)) return true;
+    const current = position(node, parent);
+    if (!current || hasUnsupportedAnimation(node)) return false;
+    if (node.element === "use") {
+      return traceUse(current, owner);
+    }
+    if (paintedElements.has(node.element)) {
+      const source = current.hidden ? inheritedStrokeProperty : strokeProperty;
+      const eligible = hasTokenWidth(current);
+      if (!recordInherited(owner, current, eligible ? source : undefined)) return false;
+      if (current.ownsWidth && eligible) {
+        direct.set(node, source);
+        authoredSources.add(source);
+        hiddenTarget ||= current.hidden;
+      }
+    }
+    return (node.children ?? []).every((child) => walk(child, owner, current));
+  };
+  if (!roots.every((node) => walk(node, node))) return;
+  // An inherited token belongs above the paths, so host widths on groups
+  // and use elements still cascade.
+  if (inheritedSource?.source) {
+    const { owner, source } = inheritedSource;
+    if (presentationDeclaration(owner, "stroke-width", widthDeclaration).value === undefined) {
+      // A caller root width turns off this token and leaves authored widths on it.
+      rootWidth = { source, property: authoredSources.has(source) ? rootStrokeProperty : source };
+      direct.set(owner, rootWidth.property);
+      hiddenTarget ||= source === inheritedStrokeProperty;
+    }
+  }
+  if (complexReference || (hiddenTarget && !visibleToken)) return { direct, definitions, uses, rootWidth };
+}
+
+export function scopedWidth(node: StrokeElement, properties: readonly string[]) {
+  const { value, important, inline } = presentationDeclaration(node, "stroke-width", widthDeclaration);
+  const width = properties.reduceRight((fallback, property) => `var(${property}, ${fallback})`, value ?? "inherit");
+  return { width, important, inline };
 }

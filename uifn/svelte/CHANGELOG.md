@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.39
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.38
+
+- Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed.
+- A container selector that matches nothing falls back to the document body instead of failing the mount.
+- Toolbar: Tab enters the toolbar on one button, and the arrow keys, Home and End move between its enabled, visible buttons.
+
+## 0.0.37
+
+- Update exact UIfn pins for the popup width fix in `@uifn/dom`: an open Select, Combobox or Autocomplete popup keeps its size while the keyboard moves the highlight.
+
+## 0.0.36
+
+- Apply inline CSS strings after generated part styles, including during reactive updates.
+
+## 0.0.35
+
+- Update dependency pins for the shared core primitive runtime.
+
 ## 0.0.34
 
 - DOM events are translated with the shared `toUIFnPartEvent` from @uifn/adapter-kit; the events handlers receive are unchanged.
