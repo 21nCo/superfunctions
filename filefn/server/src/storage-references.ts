@@ -1,5 +1,5 @@
 import type { Adapter } from '@superfunctions/db';
-import { deriveImportId } from './ids.js';
+import { deriveImportId, isUploadPartKey } from './ids.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from './policies.js';
 import { DISPLACED_OBJECT_KIND, PROCESSING_RUN_KIND, UPLOAD_INTENT_KIND, recordedStorageTarget } from './processing/service.js';
 
@@ -104,7 +104,54 @@ export interface StorageRefUse {
   claimed: Set<string>;
 }
 
-/** `findReferencedStorageRefs`, with the refs unfinished imports claim reported apart. */
+/** Bound values per query: D1 allows 100. */
+const IMPORT_LOOKUP_BATCH = 90;
+
+/**
+ * The upload part keys among `keys` that a finished import published, whatever
+ * policy target it used. An import's version ID is derived from target and key,
+ * so this reads only the unique `versionId` index, never a whole table: every
+ * completed proxy upload runs it. No import can publish a part between this
+ * lookup and a delete (see `isUploadPartKey`), and dedup never shares one: an
+ * imported version has no checksum. Must read the primary database, as
+ * `findStorageRefUse` must.
+ */
+export async function findImportedKeys(
+  lookup: { db: Adapter; namespace: string; policies?: Pick<PolicyRegistry, 'get'> & Partial<Pick<PolicyRegistry, 'list'>> },
+  keys: Iterable<string>,
+  target?: string,
+): Promise<Set<string>> {
+  const { db, namespace, policies } = lookup;
+  const targets = new Set([target ?? resolveStorageTarget({}), ...[{}, ...(policies?.list?.() ?? [])].map(resolveStorageTarget)]);
+  const keyByVersionId = new Map<string, string>();
+  for (const key of keys) {
+    if (!isUploadPartKey(key)) continue;
+    for (const name of targets) keyByVersionId.set(deriveImportId('ver', storageRef(name, key)), key);
+  }
+  const versionIds = [...keyByVersionId.keys()];
+  const imported = new Set<string>();
+  for (let i = 0; i < versionIds.length; i += IMPORT_LOOKUP_BATCH) {
+    const rows = await db.findMany<{ versionId: string }>({
+      model: 'fileVersions',
+      where: [{ field: 'versionId', operator: 'in', value: versionIds.slice(i, i + IMPORT_LOOKUP_BATCH) }],
+      select: ['versionId'],
+      namespace,
+    });
+    for (const { versionId } of rows) imported.add(keyByVersionId.get(versionId)!);
+  }
+  return imported;
+}
+
+/**
+ * `findReferencedStorageRefs`, with the refs unfinished imports claim reported
+ * apart. With `anyTarget`, a delete that follows is safe against an import that
+ * publishes meanwhile: the files are read before the versions, so this sees the
+ * import's claim or its version, or the file had already left the import. An
+ * import of an upload key never writes its claim again, and reads it once more
+ * after it inserted its version, so it then fails. Both sides must see each
+ * other's latest writes: the reads need the primary database, not a replica
+ * that may lag behind it.
+ */
 export async function findStorageRefUse(
   lookup: StorageReferenceLookup,
   candidates: ReadonlySet<string>,
