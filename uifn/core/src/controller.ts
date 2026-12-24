@@ -108,6 +108,8 @@ export interface UIFnControllerOptions<
   readonly actions: TActions;
   readonly parts: TParts;
   readonly getState: () => TState;
+  /** Changes when part props need to refresh without a change to public state. */
+  readonly getPartVersion?: () => string;
   readonly update: (inputs: Partial<TInputs>) => void;
   readonly subscribe: (
     subscriber: (state: TState, meta?: TBackendMeta) => void,
@@ -319,6 +321,7 @@ export function createUIFnController<
     0,
     options.getStatus?.() ?? 'running',
   );
+  let partVersion = options.getPartVersion?.();
 
   const assertRunning = (name: string) => {
     if (destroyed) throw destroyedError(name);
@@ -352,7 +355,9 @@ export function createUIFnController<
 
   const publish = (nextState: TState, backendMeta?: TBackendMeta, forceStatus?: UIFnControllerStatus) => {
     const nextStatus = forceStatus ?? options.getStatus?.() ?? 'running';
-    if (structuralEqual(snapshot.state, nextState) && snapshot.status === nextStatus) return;
+    const nextPartVersion = options.getPartVersion?.();
+    if (partVersion === nextPartVersion && structuralEqual(snapshot.state, nextState) && snapshot.status === nextStatus) return;
+    partVersion = nextPartVersion;
     const previousSnapshot = snapshot;
     snapshot = readonlySnapshot(nextState, previousSnapshot.version + 1, nextStatus);
     transactionId += 1;

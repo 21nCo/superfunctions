@@ -490,7 +490,9 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     const changedKeys = [...keys]
       .filter((key) => inputChanged(key, previous[key], next[key]))
       .filter((key) => !(
-        Object.prototype.hasOwnProperty.call(currentState, key)
+        // A Toolbar's items state also marks what the DOM hides or disables, so equal state does not mean equal input.
+        !(this.definition.name === 'Toolbar' && key === 'items')
+        && Object.prototype.hasOwnProperty.call(currentState, key)
         && equalInput(currentState[key], next[key])
       ));
     this.latestInputs.current = inputs;
