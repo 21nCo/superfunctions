@@ -18,17 +18,20 @@ const stable = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const number = '(?:0|[1-9][0-9]*)';
 const prerelease = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
 const exactVersion = new RegExp(`^${number}\\.${number}\\.${number}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
+const smallNumber = '(?:0|[1-9][0-9]{0,8})';
+const semverComparator = new RegExp(`^(?:[<>]=?|[=~^])?${smallNumber}(?:\\.${smallNumber}(?:\\.${smallNumber}(?:-${prerelease}(?:\\.${prerelease})*)?)?)?$`);
 
 // Preserve provenance only when generation reproduces an exact previously signed
 // payload. This lets changes to the trusted generator land before KMS signs again.
 const signedCatalogs = [
   ['2d2c471207f78bf44fc7475561522c76d56bd3e66975a65b84f510d18701ab10', 'd932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14'],
   ['53bf50cdacb8fe548024987505c3ca7f1a25dfa00ca4e4c1caed9488fd0c2adb', '103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e'],
-  ['85b8c8a983c911fa67135e7c4c3dcba0fb9c42e17ab617ed8c4243ca2939ef39', 'ec385d2cc40f0f5b4b92ff80a462389e1e569ca9a55b3165ecc25c262afaa29c'],
+  ['c8cd96978444ec8e2a62b62f0e6e087cb71746823f99e8db4cd5c6f4131064d7', 'ec385d2cc40f0f5b4b92ff80a462389e1e569ca9a55b3165ecc25c262afaa29c'],
 ];
 
 // The ranges signed before peers were read from the framework manifests. A catalog
-// keeps them until --package-peer-ranges is passed once.
+// keeps them until --package-peer-ranges is passed once. The names stay fixed either
+// way: a new peer needs a reviewed change here, not only in a manifest.
 const signedPeerRanges = {
   react: { react: '>=18.2.0 <20', 'react-dom': '>=18.2.0 <20' },
   svelte: { svelte: '>=5.0.0 <6' },
@@ -85,14 +88,23 @@ function runtimeDependency(packageDir) {
   return { name, version, relationship: 'runtime' };
 }
 
+// npm also accepts aliases, URLs, git and file specs here. Only version ranges may
+// reach the signed catalog, because uifn add copies them into a consumer's manifest.
+function isSemverRange(range) {
+  return typeof range === 'string'
+    && range.length <= 256
+    && range.split(' || ').every((set) => set.split(' ').every((comparator) => semverComparator.test(comparator)));
+}
+
 function peerRanges(framework) {
-  if (!usePackagePeerRanges) return signedPeerRanges[framework];
+  const signed = signedPeerRanges[framework];
+  if (!usePackagePeerRanges) return signed;
   const ranges = readUifnPackage(framework).peerDependencies ?? {};
-  const values = Object.values(ranges);
-  if (!values.length || values.some((range) => typeof range !== 'string' || !range.trim())) {
-    throw new Error(`Expected peer dependency ranges in uifn/${framework}/package.json`);
+  const names = Object.keys(signed);
+  if (Object.keys(ranges).length !== names.length || !names.every((name) => Object.hasOwn(ranges, name) && isSemverRange(ranges[name]))) {
+    throw new Error(`Expected peer dependency ranges in uifn/${framework}/package.json: SemVer ranges for exactly ${names.join(', ')}`);
   }
-  return ranges;
+  return Object.fromEntries(names.map((name) => [name, ranges[name]]));
 }
 
 function dependencies(framework, sharedDependencies) {
@@ -110,7 +122,7 @@ const currentGeneratorSha256 = sha256(generatorSources);
 const catalogPath = 'uifn/registry/generated/catalog.json';
 const existingCatalog = readExistingCatalog();
 const includeCanvasMetadata = process.argv.includes('--canvas-metadata') || Object.hasOwn(existingCatalog ?? {}, 'canvasMetadataSha256');
-const usePackagePeerRanges = process.argv.includes('--package-peer-ranges') || existingCatalogHasPackagePeerRanges();
+const usePackagePeerRanges = process.argv.includes('--package-peer-ranges') || existingCatalog?.packagePeerRanges === true;
 function readExistingCatalog() {
   try {
     return JSON.parse(readFileSync(path.join(root, catalogPath), 'utf8'));
@@ -118,13 +130,6 @@ function readExistingCatalog() {
     if (error.code === 'ENOENT' || error instanceof SyntaxError) return undefined;
     throw error;
   }
-}
-// Any range other than the signed ones came from a manifest. Comparing with the
-// signed ranges, not today's manifests, lets a later manifest change carry through.
-function existingCatalogHasPackagePeerRanges() {
-  const recorded = existingCatalog?.artifacts?.[0]?.frameworks;
-  return Object.entries(signedPeerRanges).some(([framework, ranges]) => (recorded?.[framework]?.dependencies ?? [])
-    .some(({ name, version, relationship }) => relationship === 'peer' && ranges[name] !== version));
 }
 const definitionSha256 = sha256(definitionSource);
 const frameworks = ['react', 'svelte', 'solid'];
@@ -198,6 +203,8 @@ const payloadBase = {
   generatorSha256: currentGeneratorSha256,
   sourcePolicy: 'clean-room',
   licensePolicy: ['MIT'],
+  // Carries the opt-in to later runs, even while the ranges equal the signed ones.
+  ...(usePackagePeerRanges ? { packagePeerRanges: true } : {}),
   artifacts,
 };
 function withCatalogDigest(base) {
@@ -235,7 +242,11 @@ function selectPayload() {
 const payload = selectPayload();
 const { catalogSha256, generatorSha256 } = payload;
 const payloadJson = stable(payload);
-const catalogType = includeCanvasMetadata ? 'RegistryCatalogPayload & { canvasMetadataSha256: string }' : 'RegistryCatalogPayload';
+const catalogType = [
+  'RegistryCatalogPayload',
+  ...(usePackagePeerRanges ? ['{ packagePeerRanges: true }'] : []),
+  ...(includeCanvasMetadata ? ['{ canvasMetadataSha256: string }'] : []),
+].join(' & ');
 outputs[catalogPath] = payloadJson;
 outputs['uifn/registry/src/generated/catalog.ts'] = `/* Generated by uifn delivery generator ${DELIVERY_GENERATOR_VERSION}. Do not edit. */\nimport type { RegistryCatalogPayload } from '../schema';\nexport const REGISTRY_CATALOG_PAYLOAD: ${catalogType} = ${JSON.stringify(payload, null, 2)};\nexport const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(payloadJson)};\n`;
 

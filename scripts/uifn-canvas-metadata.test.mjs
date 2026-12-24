@@ -204,9 +204,13 @@ test('a plain registry write keeps the signed framework peer ranges', (t) => {
   assert.deepEqual(readFileSync(file), bytes);
   generate('--check');
 
-  writeFileSync(file, '{');
-  generate('--write');
-  assert.deepEqual(readFileSync(file), bytes);
+  // Unreadable or malformed catalogs carry no opt-in and are rebuilt.
+  const malformed = JSON.stringify({ artifacts: [{ frameworks: { react: { dependencies: {} } } }] });
+  for (const contents of ['{', 'null', malformed]) {
+    writeFileSync(file, contents);
+    generate('--write');
+    assert.deepEqual(readFileSync(file), bytes);
+  }
 });
 
 test('one opt-in registry write moves every framework to its package peer ranges', (t) => {
@@ -228,6 +232,60 @@ test('one opt-in registry write moves every framework to its package peer ranges
 
   setPackagePeers('solid', {});
   assert.throws(() => generate('--write'), /Expected peer dependency ranges in uifn\/solid\/package\.json/);
+});
+
+test('the package peer range opt-in survives manifests that equal the signed ranges', (t) => {
+  const { file, generate, setPackagePeers, assertPeers } = registryCheckout(t);
+  for (const [framework, ranges] of Object.entries(signedPeers)) setPackagePeers(framework, ranges);
+  generate('--write', '--package-peer-ranges');
+  assertPeers(signedPeers);
+  const bytes = readFileSync(file);
+  generate('--check');
+  generate('--write');
+  assert.deepEqual(readFileSync(file), bytes);
+
+  const solid = { 'solid-js': '>=1.9.5 <2' };
+  setPackagePeers('solid', solid);
+  assert.throws(() => generate('--check'), /UIFN_GENERATED_SOURCE_DRIFT/);
+  generate('--write');
+  assertPeers({ ...signedPeers, solid });
+});
+
+test('package peer ranges accept only SemVer ranges for the known framework peers', (t) => {
+  const { file, generate, setPackagePeers } = registryCheckout(t);
+  generate('--write');
+  const bytes = readFileSync(file);
+  for (const peers of [
+    { 'solid-js': '>=1.9.0 <2', 'example-extra-peer': '>=1.0.0' },
+    { 'example-extra-peer': '>=1.0.0' },
+    ...[
+      'npm:example-package@1.0.0',
+      'git+https://example.invalid/solid.git',
+      'https://example.invalid/solid.tgz',
+      'example-owner/example-repo',
+      'file:../solid',
+      'workspace:*',
+      'latest',
+      '*',
+      '',
+      '>=1.9.0 <2 || npm:example-package@1.0.0',
+      '>=1.9.0\n<2',
+      '>=99999999999999999999.0.0',
+      1,
+    ].map((range) => ({ 'solid-js': range })),
+  ]) {
+    setPackagePeers('solid', peers);
+    assert.throws(() => generate('--write', '--package-peer-ranges'), /Expected peer dependency ranges in uifn\/solid\/package\.json/, JSON.stringify(peers));
+    assert.deepEqual(readFileSync(file), bytes);
+  }
+
+  const solid = { 'solid-js': '^1.9.0 || >=2.0.0-beta.1 <3' };
+  setPackagePeers('solid', solid);
+  generate('--write', '--package-peer-ranges');
+  const { artifacts } = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(artifacts[0].frameworks.solid.dependencies.filter(({ relationship }) => relationship === 'peer'), [
+    { name: 'solid-js', version: solid['solid-js'], relationship: 'peer' },
+  ]);
 });
 
 test('the existing KMS-signed catalog remains valid without a canvas digest', () => {
