@@ -1,5 +1,5 @@
 import type { Adapter, IndexedDirectoryRecord, IndexedDirectoryStoreAdapter } from "@superfunctions/db";
-import { RouterError, type Route } from "@superfunctions/http";
+import { RouterError, type Middleware, type Route } from "@superfunctions/http";
 import {
   ensureBuiltinPublicLinks,
   resolveCapabilities,
@@ -96,6 +96,31 @@ export function preparePublicLinkResolveRequest(
   boundedResolveBodies.set(bounded, state);
   return bounded;
 }
+
+/**
+ * Read a prepared resolve body once for every parser. The request already
+ * enforces DataFn's limit, so the shared router must not add its own.
+ */
+export const publicLinkResolveBodyMiddleware: Middleware = (request, context, next) => {
+  const state = boundedResolveBodies.get(request);
+  if (state) {
+    let bytes: Promise<ArrayBuffer> | undefined;
+    let text: Promise<string> | undefined;
+    let json: Promise<any> | undefined;
+    let formData: Promise<FormData> | undefined;
+    // A declared length over the limit is rejected before any parser runs,
+    // because an absent body or a media-type check would hide it.
+    const readBytes = () => (bytes ??= state.rejection
+      ? Promise.reject(new ResolveBodyError(state.rejection))
+      : request.arrayBuffer());
+    const readText = () => (text ??= readBytes().then((value) => new TextDecoder().decode(value)));
+    context.text = readText;
+    context.json = () => (json ??= readText().then((value) => JSON.parse(value)));
+    context.formData = () => (formData ??= readBytes().then((value) =>
+      new Response(value, { headers: request.headers }).formData()));
+  }
+  return next();
+};
 
 function unreadableResolveBody(): Response {
   return errorResponse({ code: "DFQL_INVALID", message: "Failed to read request body", details: { path: "$" } }, 400);

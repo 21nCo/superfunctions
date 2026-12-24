@@ -20,10 +20,25 @@ on:
       # A root dependency bump (floating-ui, Vite, framework plugins) changes bundle sizes without touching uifn/.
       - "package.json"
       - "package-lock.json"
+  # The same paths as for a pull request; the nightly run covers what the list does not name.
   push:
     branches:
       - dev
+    paths:
+      - "uifn/**"
+      - ".github/workflows/uifn-browser.yml"
+      - "scripts/verify-uifn-browser.mjs"
+      - "scripts/verify-uifn-bundle-size.mjs"
+      - "scripts/verify-uifn-bundle-size.test.mjs"
+      - "scripts/uifn-adapter-dom-bindings.mjs"
+      - "scripts/uifn-adapter-dom-bindings.test.mjs"
+      # A root dependency bump (floating-ui, Vite, framework plugins) changes bundle sizes without touching uifn/.
+      - "package.json"
+      - "package-lock.json"
   workflow_dispatch:
+  # Nightly full run of dev (the default branch), as after a push: the Svelte shape baselines run on pull requests only.
+  schedule:
+    - cron: "41 3 * * *"
 
 permissions:
   contents: read
@@ -146,7 +161,7 @@ jobs:
           ./node_modules/.bin/turbo run build --filter=@uifn/example-svelte-workbench^...
 
       - name: Shape comparison tests
-        run: node --test uifn/examples/browser-qa/src/assertions/visual.test.mjs
+        run: node --test uifn/examples/browser-qa/src/assertions/visual.test.mjs uifn/examples/browser-qa/src/assertions/visual-containing-block.test.mjs
 
       - name: Verify shape baselines
         run: npm run verify:uifn-browser -- --shape-only

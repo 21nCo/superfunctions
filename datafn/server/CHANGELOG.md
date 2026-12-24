@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.11.0
+
+Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
+
+### Added
+
+- `readStoredLegacyGrantClassification(adapter, id, options)` reads and verifies
+  a grant classification alongside its lossless SQLite storage fingerprint in a
+  single storage snapshot, for the exact id requested. It verifies valid SQLite
+  values that `readLegacyGrantClassification` leaves unclassified: text containing
+  `U+FFFD` or unpaired surrogates, surrogate pairs in a UTF-16 database, and
+  whole-number `REAL` regions outside the safe integer range (DATA-157).
+
+### Changed
+
+- Legacy grant classification markers now use format version 3 across all
+  supported stores (memory, SQLite, and PostgreSQL). Pre-version-3 markers read
+  as `unclassified` on every adapter and must be re-swept after upgrading
+  (DATA-157).
+- `LegacyGrantClassificationResult.id` widened from `string` to `unknown`
+  (source-breaking for callers treating `id` as `string`) and results include a
+  physical `locator` when quarantining malformed non-string SQLite grant IDs
+  (DATA-157).
+
+### Fixed
+
+- Closed legacy grant classifier edge cases: exact SQLite `REAL` timestamp
+  compare-and-set guards, memory field-presence and `Object.is` compare-and-set
+  semantics, physical-locator quarantine for malformed SQLite grant IDs, lossy
+  non-timestamp SQLite integer quarantine, and fail-closed SQLite readback when
+  malformed bytes replace a classified text value (DATA-157).
+- With placement disabled, a public-link resolve request follows only the
+  host's `limits.maxPayloadBytes`, also when middleware reads the body first, so
+  a lower default in the HTTP router cannot reject it (DATA-178):
+  - A declared length over the limit returns 413 `LIMIT_EXCEEDED` before the
+    body is parsed, including when there is no body.
+  - When the resolve handler reads a body that was already partly read, it
+    returns 400 `DFQL_INVALID`. If middleware parses such a body first, the
+    response is still 500.
+
 ## 0.10.1
 
 Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs

@@ -57,8 +57,8 @@ function expectSameArtwork(markup: string, scoped: string) {
 describe("revealed stroke tokens", () => {
   it("keep the original artwork when visible geometry already uses the token", () => {
     for (const [file, root] of [
-      ["react/PlainBoth.tsx", "strokeWidth={strokeToken ?? props.strokeWidth}"],
-      ["svelte/PlainBoth.svelte", 'stroke-width={strokeToken ?? rest["stroke-width"]}'],
+      ["react/PlainBoth.tsx", "strokeWidth={props.strokeWidth ?? strokeToken}"],
+      ["svelte/PlainBoth.svelte", 'stroke-width={rest["stroke-width"] ?? strokeToken}'],
     ]) {
       const source = readFileSync(join(project, file), "utf8");
       expect(source).toContain(root);
