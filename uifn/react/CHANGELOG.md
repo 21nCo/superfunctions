@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.39
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.38
 
 - Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed.
