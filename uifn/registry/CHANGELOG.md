@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.36
+## 0.0.37
 
 - Update theme, component and recipe pins in the preset and source-install catalog for theme stylesheet validation.
+
+## 0.0.36
+
+- Refresh preset pins and the delivery catalog for the Svelte popup style fix.
 
 ## 0.0.35
 

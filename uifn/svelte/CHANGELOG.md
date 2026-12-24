@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.37
+## 0.0.38
 
 - Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.37
+
+- Update exact UIfn pins for the popup width fix in `@uifn/dom`: an open Select, Combobox or Autocomplete popup keeps its size while the keyboard moves the highlight.
 
 ## 0.0.36
 

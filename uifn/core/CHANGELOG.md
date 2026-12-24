@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.36
+## 0.0.37
 
 - Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.
+
+## 0.0.36
+
+- Align the version with the Svelte popup style fix; no code changes.
 
 ## 0.0.35
 

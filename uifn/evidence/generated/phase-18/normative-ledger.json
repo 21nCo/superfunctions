@@ -3,7 +3,7 @@
   "revision": "uifn-a11y-ledger-v1",
   "generatorVersion": "18.0.0",
   "catalogVersion": "1.0.0",
-  "definitionSha256": "433aa76dedc2f124f38f0275e4e8a45ce19762cba633bf1add1459834491d077",
+  "definitionSha256": "6bf56360a9e903aeb8a7b5a8ae7225c3b6e86cc74c8f6e482a0ab8cdad5039ec",
   "normativeStandard": "WCAG 2.2 Level A and AA",
   "review": {
     "owner": "uifn-maintainer",
