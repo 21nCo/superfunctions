@@ -7,7 +7,10 @@
     "paths": {
       "@superfunctions/db": ["../../packages/db/src/index.ts"],
       "@superfunctions/delivery": ["../../packages/delivery/src/index.ts"],
-      "@superfunctions/http": ["../../packages/http/src/index.ts"]
+      "@superfunctions/http": ["../../packages/http/src/index.ts"],
+      "sendfn/errors": ["./src/errors.ts"],
+      "sendfn/adapters/aws-ses": ["./src/email/aws-ses-adapter.ts"],
+      "#sendfn-sdk/*": ["./src/utils/provider-sdks/*.d.cts"]
     },
     "lib": ["ES2020", "DOM"],
     "declaration": true,
