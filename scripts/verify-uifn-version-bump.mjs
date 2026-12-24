@@ -11,6 +11,19 @@ import { gitBinary } from "./verify-package-lockfiles.mjs";
 const GRAPH_PATH = "uifn/package-graph.json";
 const INPUTS_PATH = "uifn/version-bump-inputs.json";
 const RELEASE_TARGETS_PATH = "release-packages.json";
+// What this check, its tests and the two jobs that run them read, besides the packages and paths the graph and
+// the declarations name (see changedCheckInputs). TypeScript, which reads the tsconfigs, comes from the root install.
+const CHECK_INPUTS = [
+  "uifn",
+  RELEASE_TARGETS_PATH,
+  "package.json",
+  "package-lock.json",
+  "scripts/verify-uifn-version-bump.mjs",
+  "scripts/verify-uifn-version-bump.test.mjs",
+  "scripts/verify-package-lockfiles.mjs",
+  ".github/workflows/ci.yml",
+  ".github/workflows/uifn-version-bump-retarget.yml",
+];
 
 // Shipped code is everything that feeds the tarball (`dist` is built from the
 // package sources and configs) minus tests, fixtures, stories, harnesses and
@@ -853,6 +866,16 @@ export function verifyVersionBumps({ cwd = process.cwd(), base, head = "HEAD" })
   return { mergeBase, head: headCommit, results, errors };
 }
 
+/**
+ * The files that differ between `base` and `head` and that this check reads. None means the check has the same result
+ * at both commits. Needs no installed packages, so CI asks this before it installs any.
+ */
+export function changedCheckInputs({ cwd = process.cwd(), base, head = "HEAD" }) {
+  const [from, to] = [resolveCommit(cwd, base), resolveCommit(cwd, head)];
+  const declared = [from, to].flatMap((commit) => [...loadPackages(cwd, commit, { required: false }).packages.values()].flatMap(({ packagePath, inputs, references }) => [packagePath, ...inputs, ...references]));
+  return changedFiles(cwd, from, to, [...new Set([...CHECK_INPUTS, ...declared])]);
+}
+
 /** Informational: shipped changes on `head` since each stable package's highest published tag. */
 export function reportSincePublished({ cwd = process.cwd(), head = "HEAD" }) {
   const headCommit = resolveCommit(cwd, head);
@@ -898,7 +921,7 @@ function formatReport(entries) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const { values } = parseArgs({
-      options: { base: { type: "string" }, head: { type: "string", default: "HEAD" }, "since-published": { type: "boolean", default: false } },
+      options: { base: { type: "string" }, head: { type: "string", default: "HEAD" }, "since-published": { type: "boolean", default: false }, affected: { type: "boolean", default: false } },
     });
     if (values["since-published"]) {
       // The report is informational, so a failure to build it warns instead of failing CI.
@@ -908,7 +931,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         console.warn(`warning: could not report changes since the last published tags: ${error.message}`);
       }
     } else {
-      if (!values.base) throw new Error("Usage: verify-uifn-version-bump.mjs --base <ref> [--head <ref>] | --since-published [--head <ref>]");
+      if (!values.base) throw new Error("Usage: verify-uifn-version-bump.mjs [--affected] --base <ref> [--head <ref>] | --since-published [--head <ref>]");
+      if (values.affected) {
+        // One line for $GITHUB_OUTPUT.
+        const changed = changedCheckInputs({ base: values.base, head: values.head });
+        console.error(`uifn version bump check: ${changed.length} changed file(s) it reads`);
+        console.log(`affected=${changed.length > 0}`);
+        process.exit(0);
+      }
       const { mergeBase, head, results, errors } = verifyVersionBumps({ base: values.base, head: values.head });
       console.log(`uifn version bump check: ${mergeBase.slice(0, 12)}...${head.slice(0, 12)}`);
       for (const result of results.filter((entry) => entry.errors.length === 0 && entry.bumped)) {
