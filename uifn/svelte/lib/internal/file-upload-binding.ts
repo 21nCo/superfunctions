@@ -59,7 +59,7 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
     const { formData, target } = event as FormDataEvent;
     const entries = formData.getAll(input.name);
     const empty = entries.findIndex((entry) => isFile(entry) && !entry.name && !entry.size);
-    if (!open || target !== input.form || empty < 0 || !filesOnScreen().length) return;
+    if (!open || input.matches(':disabled') || target !== input.form || empty < 0 || !filesOnScreen().length) return;
     entries.splice(empty, 1, ...filesOnScreen());
     formData.delete(input.name);
     entries.forEach((entry) => formData.append(input.name, entry));

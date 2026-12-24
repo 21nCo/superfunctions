@@ -116,6 +116,16 @@ describe('the FileUpload trigger', () => {
     expect([app(), collected()]).toEqual([['b.txt'], ['b.txt', 'other']]);
   });
 
+  it('sends nothing while it is disabled, also when another file field has its name', async () => {
+    const { rerender } = await mount();
+    const before = Object.assign(document.createElement('input'), { type: 'file', name: 'attachment' });
+    byId<HTMLFormElement>('form').prepend(before);
+    await choose(file('a.txt'));
+    await userEvent.click(byId('trigger'));
+    await rerender({ disabledSet: true });
+    expect(collected()).toEqual(['', 'other']);
+  });
+
   it('uses the picker the app passes, and the device again when the app takes it away', async () => {
     const pick = vi.fn().mockResolvedValue([{ name: 'cloud.txt', size: 1, type: 'text/plain', native: file('cloud.txt') }]);
     const { reported, rerender, onFiles } = await mount({ capability: { pick }, accept: '.txt' });
