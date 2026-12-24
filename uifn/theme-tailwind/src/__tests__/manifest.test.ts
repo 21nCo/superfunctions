@@ -1,4 +1,4 @@
-import { buttonTailwindClasses } from '@uifn/recipes';
+import { buttonTailwindClasses, surfaceHover } from '@uifn/recipes';
 import { getTheme, listFirstPartyThemes, themeToVars } from '@uifn/theme';
 import type { TokenTree } from '@uifn/tokens';
 import { describe, expect, it } from 'vitest';
@@ -117,6 +117,20 @@ describe('createUtilityManifest', () => {
     (variant) => {
       const { recipeClasses } = createUtilityManifest();
       expect(recipeClasses).toEqual(expect.arrayContaining(buttonTailwindClasses({ variant }).className.split(' ')));
+    },
+  );
+
+  it.each(['sm', 'md', 'lg'] as const)('lists every class the button recipe emits for the %s size', (size) => {
+    const { recipeClasses } = createUtilityManifest();
+    expect(recipeClasses).toEqual(expect.arrayContaining(buttonTailwindClasses({ size }).className.split(' ')));
+  });
+
+  it.each(['tint', 'stripe', 'border', 'lift', 'none'] as const)(
+    'lists every class the button and surface recipes emit for the %s hover effect',
+    (effect) => {
+      const { recipeClasses } = createUtilityManifest();
+      const emitted = [buttonTailwindClasses({ hoverEffect: effect }), surfaceHover({ effect })];
+      expect(recipeClasses).toEqual(expect.arrayContaining(emitted.flatMap(({ className }) => className.split(' '))));
     },
   );
 });

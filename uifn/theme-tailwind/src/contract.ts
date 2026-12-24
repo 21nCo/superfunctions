@@ -1,4 +1,11 @@
-import { buttonTailwindClasses, surface, type ButtonVariant } from '@uifn/recipes';
+import {
+  buttonTailwindClasses,
+  surface,
+  surfaceHover,
+  type ButtonSize,
+  type ButtonVariant,
+  type SurfaceHoverEffect,
+} from '@uifn/recipes';
 import { PUBLIC_TOKEN_GROUPS } from '@uifn/tokens';
 
 export type ColorRole = keyof typeof PUBLIC_TOKEN_GROUPS.color;
@@ -11,23 +18,22 @@ export const semanticColorTokens = (Object.keys(PUBLIC_TOKEN_GROUPS.color) as Co
   })),
 );
 
-// Keyed by the recipe's variant type so that a variant added there fails typecheck until it is listed here.
-const BUTTON_VARIANTS = Object.keys({
-  primary: true,
-  secondary: true,
-  outline: true,
-  ghost: true,
-  danger: true,
-} satisfies Record<ButtonVariant, true>);
-export const BUTTON_SIZES = ['sm', 'md', 'lg'] as const;
-const HOVER_CLASSES = ['uifn-hover--tint', 'uifn-hover--stripe', 'uifn-hover--border', 'uifn-hover--lift', 'uifn-hover--none'] as const;
+// Keyed by the recipe option types so that a value added there fails typecheck until it is listed here.
+const BUTTON_VARIANTS = optionValues<ButtonVariant>({ primary: true, secondary: true, outline: true, ghost: true, danger: true });
+export const BUTTON_SIZES = optionValues<ButtonSize>({ sm: true, md: true, lg: true });
+const HOVER_EFFECTS = optionValues<SurfaceHoverEffect>({ tint: true, stripe: true, border: true, lift: true, none: true });
 
+function optionValues<Value extends string>(values: Record<Value, true>): Value[] {
+  return Object.keys(values) as Value[];
+}
+
+/** Every class the button and surface recipes emit, read from their output. */
 export function tailwindRecipeClasses(): string[] {
-  return [
-    buttonTailwindClasses().className.split(' ', 1)[0],
-    ...BUTTON_VARIANTS.map((variant) => `uifn-button--${variant}`),
-    ...BUTTON_SIZES.map((size) => `uifn-button--${size}`),
-    ...HOVER_CLASSES,
-    surface().className,
+  const outputs = [
+    ...BUTTON_VARIANTS.flatMap((variant) => BUTTON_SIZES.flatMap((size) =>
+      HOVER_EFFECTS.map((hoverEffect) => buttonTailwindClasses({ variant, size, hoverEffect })))),
+    surface(),
+    ...HOVER_EFFECTS.map((effect) => surfaceHover({ effect })),
   ];
+  return [...new Set(outputs.flatMap(({ className }) => className.split(' ')))];
 }
