@@ -99,9 +99,9 @@ test('the UIFn version bump installs and checks unless it finds that nothing it 
   const [checkout, merge, scope, ...checks] = steps[0];
   for (const step of [checkout, merge, scope]) assert.doesNotMatch(step, /^ +if:/m);
   assert.match(merge, /echo "UIFN_BASE=\$B" >> "\$GITHUB_ENV"$/);
-  assert.match(scope, /^ +id: scope\n +run: node scripts\/verify-uifn-version-bump\.mjs --affected --base "\$UIFN_BASE" >> "\$GITHUB_OUTPUT" \|\| echo "affected=true" >> "\$GITHUB_OUTPUT"$/m);
+  assert.match(scope, /^ +id: changes\n +run: node scripts\/verify-uifn-version-bump\.mjs --affected --base "\$UIFN_BASE" >> "\$GITHUB_OUTPUT" \|\| echo "affected=true" >> "\$GITHUB_OUTPUT"$/m);
   assert.equal(checks.length, 5);
-  for (const step of checks) assert.match(step, /^name: .+\n +if: steps\.scope\.outputs\.affected != 'false'\n/);
+  for (const step of checks) assert.match(step, /^name: .+\n +if: steps\.changes\.outputs\.affected != 'false'\n/);
 });
 
 test('uifn browser tests run on a dev push for the paths of a pull request, and every night in full', () => {
