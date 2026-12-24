@@ -762,12 +762,15 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
     await add("boxed", { resourceRegion: new Number(1) });
     await add("nested", { resourceRegion: circular });
     await add("timestamp", { grantedAt: circular });
+    await add("function", { grantedAt: () => 1 });
+    await add("symbol", { grantedAt: Symbol("test-timestamp") });
     await add("valid");
     const results = await classifyLegacyGrantIdentities(db, { ...policy, verifyRecipients: proveGrantRecipient() });
     expect(results.map((result) => [result.id, "status" in result ? result.status : result.outcome])).toEqual([
-      ["boxed", "quarantined"], ["nested", "quarantined"], ["timestamp", "quarantined"], ["valid", "qualified"],
+      ["boxed", "quarantined"], ["function", "quarantined"], ["nested", "quarantined"],
+      ["symbol", "quarantined"], ["timestamp", "quarantined"], ["valid", "qualified"],
     ]);
-    for (const id of ["boxed", "nested", "timestamp"]) {
+    for (const id of ["boxed", "nested", "timestamp", "function", "symbol"]) {
       expect(await datafnServer.readStoredLegacyGrantClassification(db, id, policy)).toEqual({ status: "quarantined" });
     }
     expect(await datafnServer.readStoredLegacyGrantClassification(db, "valid", policy))

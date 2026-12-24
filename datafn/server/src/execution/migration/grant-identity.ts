@@ -822,7 +822,13 @@ async function selectGrantCandidates(
       storagePartition: column ? row[column] : null,
       compareAndSet: async (data) => {
         if (db.capabilities?.transactions?.supported !== false && typeof db.transaction === "function") {
-          return db.transaction((trx) => runCompareAndSet(trx, data, true));
+          try {
+            return await db.transaction((trx) => runCompareAndSet(trx, data, true));
+          } catch (error) {
+            // The memory adapter clones its store for a transaction, which a stored function or symbol
+            // prevents. The guarded write below then enforces the snapshot, or refuses a signed zero.
+            if (!(error instanceof Error && error.name === "DataCloneError")) throw error;
+          }
         }
         return runCompareAndSet(db, data, false);
       },
