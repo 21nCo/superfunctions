@@ -10,18 +10,19 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its older run. Every other run (pushes,
-# manual runs, and re-runs, so re-running an older commit never cancels the
-# current one) gets a group of its own and always finishes.
+# A newer push to a pull request cancels its older run. Pushes to one branch
+# share a group too: the run that has it finishes, and of the runs waiting
+# behind it GitHub keeps only the newest. Manual runs and re-runs get a group of
+# their own, so re-running an older commit never cancels the current one.
 concurrency:
-  group: iconfn-node20-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: iconfn-node20-${{ github.run_attempt == '1' && (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   node20:
     name: IconFn Node 20
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -39,3 +40,7 @@ jobs:
           npm run build --workspace @iconfn/core --workspace @iconfn/cli
           npm run typecheck --workspace @iconfn/core --workspace @iconfn/cli
           npm run test --workspace @iconfn/core --workspace @iconfn/cli
+      - name: Install IconFn test browsers
+        run: npm exec --workspace @iconfn/core -- playwright install --with-deps chromium webkit
+      - name: Test generated icons in Chromium and WebKit
+        run: npm run test:browser --workspace @iconfn/core

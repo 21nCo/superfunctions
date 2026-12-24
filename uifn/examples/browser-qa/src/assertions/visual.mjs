@@ -222,12 +222,55 @@ function isNearReferenceEdge(image, offset) {
 // up to this bound; flat pixels and larger changes keep the ordinary budgets.
 const maxFixtureEdgeRoundingPixels = 256;
 
+// In the archived switch, radio-group and card failures, Chromium changed
+// coverage at rounded edges by up to 19 channel values. Limit the separate
+// allowance to sparse blends of two unchanged neighboring colors.
+const maxFixtureEdgeCoveragePixels = 24;
+
+function isColorBlend(data, offset, first, second, axis) {
+  const amount = (data[offset + axis] - data[first + axis]) / (data[second + axis] - data[first + axis]);
+  if (amount < 0 || amount > 1) return false;
+  for (let channel = 0; channel < 3; channel += 1) {
+    const blended = data[first + channel] + amount * (data[second + channel] - data[first + channel]);
+    if (Math.abs(data[offset + channel] - blended) > 2) return false;
+  }
+  return true;
+}
+
+function hasStableEdgeColors(actual, expected, offset, delta) {
+  if (actual.data[offset + 3] !== 255 || expected.data[offset + 3] !== 255) return false;
+  const stride = expected.width * 4;
+  const column = offset % stride;
+  const stable = [];
+  for (const dy of [-stride, 0, stride]) {
+    for (const dx of [-4, 0, 4]) {
+      if ((dx === 0 && dy === 0) || column + dx < 0 || column + dx >= stride) continue;
+      const neighbor = offset + dy + dx;
+      if (neighbor < 0 || neighbor >= expected.data.length || expected.data[neighbor + 3] !== 255) continue;
+      if (maxChannelDelta(actual.data, neighbor, expected.data, neighbor) === 0) stable.push(neighbor);
+    }
+  }
+  for (const [index, first] of stable.entries()) {
+    for (const second of stable.slice(index + 1)) {
+      const span = [0, 1, 2].map((channel) => Math.abs(expected.data[first + channel] - expected.data[second + channel]));
+      const contrast = Math.max(...span);
+      if (contrast <= Math.max(20, delta * 3)) continue;
+      const axis = span.indexOf(contrast);
+      const referenceChannel = expected.data[offset + axis];
+      if (referenceChannel === expected.data[first + axis] || referenceChannel === expected.data[second + axis]) continue;
+      if (isColorBlend(expected.data, offset, first, second, axis) && isColorBlend(actual.data, offset, first, second, axis)) return true;
+    }
+  }
+  return false;
+}
+
 export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
   // The full-viewport Chromium captures showed up to 70 changed pixels, all
   // within four channel values. Allow eight extra one-step differences there.
   let changedPixels = 0;
   let roundingPixels = 0;
   let edgeRoundingPixels = 0;
+  let edgeCoveragePixels = 0;
   let edgePixels = 0;
   let maskedPixels = 0;
   let flatMaskedPixels = 0;
@@ -246,8 +289,13 @@ export function matchesShapePixels(actual, expected, isFixtureCapture, mask) {
     }
     // Cropped fixtures can rasterize a handful of edge pixels differently.
     if (maxDelta > 4) {
+      if (!isFixtureCapture || maxDelta > 20) return false;
+      if (hasStableEdgeColors(actual, expected, offset, maxDelta)) {
+        if (++edgeCoveragePixels > maxFixtureEdgeCoveragePixels) return false;
+        continue;
+      }
       edgePixels += 1;
-      if (!isFixtureCapture || maxDelta > 20 || edgePixels > 5 || !hasReferenceEdge(expected, offset)) return false;
+      if (edgePixels > 5 || !hasReferenceEdge(expected, offset)) return false;
     }
     if (isFixtureCapture && maxDelta === 1 && edgeRoundingPixels < maxFixtureEdgeRoundingPixels && hasReferenceEdge(expected, offset)) {
       edgeRoundingPixels += 1;
@@ -372,8 +420,68 @@ function resolveBaseline(key, hash, robustHashes, screenshot, buffer, requireBas
   };
 }
 
+// A fixed box, or an absolute one whose containing block sits outside the clip, escapes the clip (a popup
+// rendered inside a table cell, say), so it is judged on its whole box. A `display: contents` element generates
+// no box, so its position never applies. The page script receives this function's source, so it must stay self-contained.
+export function escapesClip(node, clip, readStyle) {
+  const positioned = (element) => {
+    const { display, position } = readStyle(element);
+    return display === "contents" ? "static" : position;
+  };
+  // A static box still anchors absolute descendants when it is transformed, filtered or layout-contained (or
+  // `will-change` says it may be). On an inline or ruby box only the filters do, and containment has no effect on table
+  // rows and row groups. Paint containment also cuts its content, which this check doesn't measure, so a box that has
+  // it never anchors through containment.
+  const anchorsAbsolute = (element) => {
+    if (positioned(element) !== "static") return true;
+    const style = readStyle(element);
+    if (style.display === "contents") return false;
+    const applies = (...names) => names.some((name) => (style[name] ?? "none") !== "none");
+    const mayChange = (names) => (style.willChange ?? "").split(/,\s*/).some((name) => names.test(name));
+    if (applies("filter", "backdropFilter") || mayChange(/^(filter|backdrop-filter|position)$/)) return true;
+    if (/^(inline|ruby|ruby-text)$/.test(style.display)) return false;
+    if (
+      applies("transform", "translate", "rotate", "scale", "perspective", "offsetPath") ||
+      style.transformStyle === "preserve-3d" ||
+      mayChange(/^(transform|translate|rotate|scale|perspective|offset-path|transform-style)$/)
+    ) return true;
+    if (/^table-(row|row-group|header-group|footer-group)$/.test(style.display)) return false;
+    if (/paint|content|strict/.test(style.contain ?? "") || /auto|hidden/.test(style.contentVisibility ?? "")) return false;
+    return /layout/.test(style.contain ?? "") || mayChange(/^contain$/);
+  };
+  const escapes = (anchors) => {
+    for (let current = node; current && current !== clip;) {
+      const position = positioned(current);
+      if (position === "fixed") return true;
+      if (position !== "absolute") {
+        current = current.parentElement;
+        continue;
+      }
+      let block = current.parentElement;
+      while (block && block !== clip && !anchors(block)) block = block.parentElement;
+      if (block === clip) return !anchors(clip);
+      current = block;
+    }
+    return false;
+  };
+  // Paint containment, a clip path or a mask can cut the box for good without any overflow to measure. With one of
+  // them between the box and the clip, only positioned boxes anchor, so a static anchor never hides that cut.
+  const cutsUnmeasured = (element) => {
+    const style = readStyle(element);
+    if (style.display === "contents") return false;
+    if ((style.clipPath ?? "none") !== "none" || (style.maskImage ?? "none") !== "none") return true;
+    if (/^(inline|ruby|ruby-text|table-(row|row-group|header-group|footer-group))$/.test(style.display)) return false;
+    return /paint|content|strict/.test(style.contain ?? "") || /auto|hidden/.test(style.contentVisibility ?? "");
+  };
+  for (let between = node.parentElement; between && between !== clip; between = between.parentElement) {
+    if (cutsUnmeasured(between)) return escapes((element) => positioned(element) !== "static");
+  }
+  return escapes(anchorsAbsolute);
+}
+
 export async function inspectVisualDom(page, foregroundSelector) {
-  return await page.evaluate((foreground) => {
+  return await page.evaluate(({ foreground, escapesClipSource }) => {
+    const escapesScroller = new Function(`return (${escapesClipSource});`)();
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const pageCanScrollVertically =
       document.documentElement.scrollHeight > viewport.height + 8 ||
@@ -445,24 +553,7 @@ export async function inspectVisualDom(page, foregroundSelector) {
           if (/^(auto|scroll)$/.test(scrollStyle.overflowX) || /^(auto|scroll)$/.test(scrollStyle.overflowY)) break;
           scroller = scroller.parentElement?.closest("[data-uifn-part]") ?? null;
         }
-        // A fixed box, or an absolute one whose containing block sits outside the scroller, escapes its clip
-        // (a popup rendered inside a table cell, say), so it is judged on its whole box.
-        const escapesClip = (node, clip) => {
-          for (let current = node; current && current !== clip;) {
-            const position = window.getComputedStyle(current).position;
-            if (position === "fixed") return true;
-            if (position !== "absolute") {
-              current = current.parentElement;
-              continue;
-            }
-            let block = current.parentElement;
-            while (block && block !== clip && window.getComputedStyle(block).position === "static") block = block.parentElement;
-            if (block === clip) return window.getComputedStyle(clip).position === "static";
-            current = block;
-          }
-          return false;
-        };
-        if (scroller && escapesClip(element, scroller)) scroller = null;
+        if (scroller && escapesScroller(element, scroller, (node) => window.getComputedStyle(node))) scroller = null;
         const scrollerRect = scroller?.getBoundingClientRect();
         // Only an axis the user can scroll reveals the rest of the box; a hidden axis still clips for good. Scrolling
         // can't reveal what an outer hidden or clipped ancestor cuts off either (at its padding box), so an axis counts
@@ -602,7 +693,7 @@ export async function inspectVisualDom(page, foregroundSelector) {
           .map((entry) => ({ selector: entry.selector, vars: Object.keys(entry.themeVars) })),
       },
     };
-  }, foregroundSelector);
+  }, { foreground: foregroundSelector, escapesClipSource: escapesClip.toString() });
 }
 
 export async function assertVisual(page, key = {}) {

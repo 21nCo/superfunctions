@@ -1,7 +1,8 @@
 """Redaction of secret spans in scanned text."""
 
 import re
-from typing import Iterable, List, Optional, Tuple
+from array import array
+from typing import Dict, Iterable, List, Tuple
 
 REDACTED = "[redacted]"
 
@@ -20,16 +21,78 @@ def private_key_spans(content: str) -> List[Span]:
     return [(m.start(), m.end()) for m in PRIVATE_KEY_BLOCK.finditer(content)]
 
 
-def occurrence_spans(content: str, value: str, start: int = 0, end: Optional[int] = None) -> List[Span]:
-    """Return the span of every occurrence of value within content[start:end]."""
+def occurrence_spans(content: str, values: Iterable[str], ranges: Iterable[Span]) -> List[Span]:
+    """Return merged spans covering every occurrence of any value inside the ranges.
+
+    All values are searched in one pass (Aho-Corasick), so the work grows with
+    the text plus the total length of the values, not with their product.
+    """
+    # A trie of the values; node 0 is the root. A node's child is usually the
+    # node created right after it, so `following` holds that child's character
+    # and only the other children need a dict. This keeps large tries small.
+    following: List[str] = [""]
+    branches: Dict[int, Dict[str, int]] = {}
+    # Length of the longest value that ends at each node, 0 when none does.
+    longest = array("i", [0])
+
+    def child(node: int, char: str) -> int:
+        if following[node] == char:
+            return node + 1
+        others = branches.get(node)
+        return others.get(char, 0) if others else 0
+
+    for value in values:
+        node = 0
+        for char in value:
+            target = child(node, char)
+            if not target:
+                target = len(following)
+                following.append("")
+                longest.append(0)
+                if target == node + 1:
+                    following[node] = char
+                else:
+                    branches.setdefault(node, {})[char] = target
+            node = target
+        longest[node] = len(value)
+
+    # Where to continue when a node has no child for the next character: the
+    # node of its longest proper suffix that is also in the trie.
+    fallback = array("i", [0]) * len(following)
+
+    def advance(node: int, char: str) -> int:
+        target = child(node, char)
+        while node and not target:
+            node = fallback[node]
+            target = child(node, char)
+        return target
+
+    # Breadth first, because a fallback is always a shallower node.
+    level = [0]
+    while level:
+        deeper: List[int] = []
+        for node in level:
+            children = list(branches.get(node, {}).items())
+            if following[node]:
+                children.append((following[node], node + 1))
+            for char, target in children:
+                fallback[target] = advance(fallback[node], char) if node else 0
+                longest[target] = longest[target] or longest[fallback[target]]
+                deeper.append(target)
+        level = deeper
+
     spans: List[Span] = []
-    if not value:
-        return spans
-    stop = len(content) if end is None else end
-    index = content.find(value, start, stop)
-    while index != -1:
-        spans.append((index, index + len(value)))
-        index = content.find(value, index + 1, stop)
+    for range_start, range_end in ranges:
+        node = 0
+        for end, char in enumerate(content[range_start:range_end], range_start + 1):
+            node = advance(node, char)
+            if longest[node]:
+                start = end - longest[node]
+                # Merge as we go: overlapping values would otherwise add a
+                # span per character.
+                while spans and start <= spans[-1][1]:
+                    start = min(start, spans.pop()[0])
+                spans.append((start, end))
     return spans
 
 
@@ -48,13 +111,16 @@ def redact_spans(content: str, spans: Iterable[Span]) -> str:
     """Replace each span with a redaction marker per line it covers.
 
     Keeping the line count means line numbers computed against the original
-    content still point at the same lines of the redacted copy.
+    content still point at the same lines of the redacted copy. A line the
+    span covers no text of (a span that starts or ends at a line break) gets
+    no marker.
     """
     output: List[str] = []
     cursor = 0
     for start, end in merge_spans(spans):
         output.append(content[cursor:start])
-        output.append("\n".join(REDACTED for _ in content[start:end].split("\n")))
+        segments = content[start:end].split("\n")
+        output.append("\n".join(REDACTED if segment else "" for segment in segments))
         cursor = end
     output.append(content[cursor:])
     return "".join(output)

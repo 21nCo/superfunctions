@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 6001",
-    "prebuild": "npm --prefix ../../packages/docs-theme run build && node scripts/generate-llms.mjs && node ../../scripts/fumadocs-static-seo.mjs --name DataFn --origin https://datafn.dev --llms-from public",
+    "prebuild": "node ../../scripts/build-outside-turbo.mjs --filter=@superfunctions/docs-theme && node scripts/generate-llms.mjs && node ../../scripts/fumadocs-static-seo.mjs --name DataFn --origin https://datafn.dev --llms-from public",
     "build": "next build",
     "start": "next start",
     "generate:llms": "node scripts/generate-llms.mjs"
@@ -19,7 +19,7 @@
     "lightningcss": "^1.31.1",
     "lucide-react": "^0.575.0",
     "mermaid": "^11.12.3",
-    "next": "15.3.6",
+    "next": "15.5.31",
     "next-themes": "^0.4.6",
     "react": "^19",
     "react-dom": "^19",
@@ -34,5 +34,8 @@
     "autoprefixer": "^10",
     "postcss": "^8",
     "typescript": "^5"
+  },
+  "engines": {
+    "node": ">=20.9.0"
   }
 }

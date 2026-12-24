@@ -61,7 +61,8 @@ export function createPolicyRegistry(initialPolicies: Policy[] = []): PolicyRegi
     },
 
     define(name: string, policy: Omit<Policy, 'name'>): void {
-      policies.set(name, { name, ...policy });
+      // The key wins over a name that a copied policy carries, so list() and get() agree.
+      policies.set(name, { ...policy, name });
     },
 
     list(): Policy[] {
@@ -211,13 +212,13 @@ export function matchesContentType(pattern: string, mimeType: string): boolean {
     return normalizedMimeType.startsWith(prefix);
   }
 
-  // An exact pattern without parameters names a media type, so it matches the
-  // essence of a well-formed declaration: `image/svg+xml` admits
-  // `image/svg+xml; charset=utf-8`. A malformed declaration, or a pattern that
-  // carries parameters, keeps the whole-string comparison, so neither admits
-  // more than the pattern names.
-  if (!normalizedPattern.includes(';') && isValidMimeTypeDeclaration(mimeType)) {
-    return normalizedPattern.trim() === mediaTypeEssence(normalizedMimeType);
+  // Only SVG matches on the essence: the pattern `image/svg+xml` admits a
+  // well-formed declaration such as `image/svg+xml; charset=utf-8`. Every other
+  // exact pattern compares the whole declared type, so `application/pdf` does
+  // not admit `application/pdf; charset=utf-8`, which render and processing
+  // would not treat as a PDF.
+  if (normalizedPattern.trim() === 'image/svg+xml' && isValidMimeTypeDeclaration(mimeType)) {
+    return mediaTypeEssence(normalizedMimeType) === 'image/svg+xml';
   }
   return normalizedPattern === normalizedMimeType;
 }

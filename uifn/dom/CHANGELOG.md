@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.36
+
+- Portals accept a default container for the whole environment through the `portalContainer` capability (`UIFN_PORTAL_CONTAINER_CAPABILITY`). A part's own container still comes first. A container selector that matches nothing now falls back to the default, then to the document body, with one development warning instead of an error. A container function is no longer called while the portal is disabled.
+- DOM scopes without an ID source name themselves `uifn-dom-<n>`; `createUIFnDomScope({ root })` keeps working with the stricter core environments.
+- Mounted Toolbar controls take part in roving keyboard focus. The Tab stop is recalculated when a control is disabled, hidden or shown again.
+
+## 0.0.35
+
+- A Select, Combobox or Autocomplete popup that matches its trigger's width now writes a width that browsers keep exactly when a framework rewrites the style attribute, so an open Svelte popup no longer resizes while the keyboard moves the highlight or reports `ResizeObserver` loop errors.
+
+## 0.0.34
+
+- Update exact UIfn pins for the styled Svelte string-style update.
+
+## 0.0.33
+
+- Update dependency pins for the shared core primitive runtime.
+
 ## 0.0.32
 
 - Align exact UIfn dependencies with the @uifn/core editable selection fixes and the @uifn/adapter-kit shared event translation.

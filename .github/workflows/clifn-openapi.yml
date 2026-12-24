@@ -26,7 +26,13 @@ on:
       - "devfn/proxy/src/**"
       - "devfn/test-support/leak-guard.mjs"
       - "devfn/test-support/leak-guard-preload.mjs"
+      - "devfn/test-support/occupy-default-proxy-ports.mjs"
+      - "devfn/test-support/proxy-ports.setup.mjs"
+      - "devfn/test-support/proxy-test-listeners.mjs"
       - "devfn/test-support/temp-directories.mjs"
+      - ".depot/actions/clifn-openapi/**"
+      - ".depot/workflows/clifn-openapi-macos.yml"
+      - ".github/actions/depot-check-result/**"
       - ".github/workflows/clifn-openapi.yml"
       - "package.json"
       - "package-lock.json"
@@ -48,10 +54,15 @@ jobs:
   inputs:
     name: Check compatibility inputs
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
     outputs:
       run: ${{ steps.inputs.outputs.run }}
+      depot_conclusion: ${{ steps.depot.outputs.conclusion }}
+      depot_url: ${{ steps.depot.outputs.url }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -70,15 +81,27 @@ jobs:
             def direct_input:
               . == ".github/workflows/clifn-openapi.yml" or . == "package.json" or . == "turbo.json"
               or . == "scripts/ci-plan.mjs" or . == "scripts/ci-utils.mjs"
-              or startswith("clifn/core/")
+              or . == ".depot/workflows/clifn-openapi-macos.yml"
+              or startswith("clifn/core/") or startswith(".depot/actions/clifn-openapi/")
+              or startswith(".github/actions/depot-check-result/")
               or test("^devfn/(cli|compose|config|core|ports|processes|proxy)/(src/|[^/]+\\.json$)")
               or test("^devfn/cli/(scripts/postbuild\\.mjs|test/(cli\\.test|leak-guard\\.setup)\\.ts|vitest\\.config\\.ts)$")
-              or test("^devfn/test-support/(leak-guard(-preload)?|temp-directories)\\.mjs$");
+              or test("^devfn/test-support/(leak-guard(-preload)?|occupy-default-proxy-ports|proxy-ports\\.setup|proxy-test-listeners|temp-directories)\\.mjs$");
             (any(.changedFiles[]; direct_input)
               or .lockfile.global == true
               or any(.lockfile.workspaceDirs[]?; . == "clifn/core" or fixture_workspace)) | tostring
           ' <<< "$plan")
           echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      # When GitHub has no macOS runner, the same tests run on Depot CI (.depot/workflows/clifn-openapi-macos.yml) for
+      # the same commit, and this workflow is re-run to report their result. With none, macOS runs on GitHub.
+      - name: Look for a Depot CI result of the macOS tests
+        id: depot
+        if: github.event_name == 'pull_request' && github.run_attempt != '1'
+        continue-on-error: true
+        uses: ./.github/actions/depot-check-result
+        with:
+          check: CliFn OpenAPI on Depot CI / macOS
 
   openapi:
     name: CliFn OpenAPI (${{ matrix.os }})
@@ -88,47 +111,25 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && needs.inputs.outputs.depot_conclusion && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: 10
+    env:
+      DEPOT_CONCLUSION: ${{ matrix.os == 'macos-latest' && needs.inputs.outputs.depot_conclusion || '' }}
     steps:
+      - name: Report the Depot CI result for this commit
+        if: env.DEPOT_CONCLUSION != ''
+        env:
+          DEPOT_URL: ${{ needs.inputs.outputs.depot_url }}
+        run: |
+          echo "The macOS tests ran on Depot CI: $DEPOT_CONCLUSION ($DEPOT_URL)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$DEPOT_CONCLUSION" = success
+
       - name: Checkout
+        if: env.DEPOT_CONCLUSION == ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-
-      - name: Install CliFn dependencies
-        if: runner.os != 'Windows'
-        run: npm ci --workspace "@clifn/core" --include-workspace-root=false --ignore-scripts --no-audit --no-fund
-
-      - name: Install Windows fixture dependencies
-        if: runner.os == 'Windows'
-        run: npm ci --workspace "@clifn/core" --workspace "@devfn/cli" --workspace "@devfn/compose" --workspace "@devfn/config" --workspace "@devfn/core" --workspace "@devfn/ports" --workspace "@devfn/processes" --workspace "@devfn/proxy" --include-workspace-root --ignore-scripts --no-audit --no-fund
-
-      - name: Build CliFn
-        run: npm run build --workspace "@clifn/core"
-
-      - name: Typecheck CliFn
-        run: npm run typecheck --workspace "@clifn/core"
-
-      - name: Test OpenAPI commands and types
-        run: npm test --workspace "@clifn/core" -- --maxWorkers=2 --minWorkers=1 openapi
-
-      - name: Test OAuth and native keychain
-        env:
-          CLIFN_REQUIRE_SYSTEM_KEYCHAIN: "1"
-        run: npm test --workspace "@clifn/core" -- --maxWorkers=2 --minWorkers=1 tests/auth.test.ts tests/auth-native-value.test.ts
-
-      - name: Test scaffold and configuration final entries on Windows
-        if: runner.os == 'Windows'
-        run: npm test --workspace "@clifn/core" -- --maxWorkers=2 --minWorkers=1 final-symlink-writes tests/config.test.ts tests/scaffold.test.ts
-
-      - name: Build DevFn and test init final entries on Windows
-        if: runner.os == 'Windows'
-        run: >-
-          npx turbo run build --filter=@devfn/cli --concurrency=2
-          && npm test --workspace "@devfn/cli" -- --maxWorkers=2 --minWorkers=1 test/cli.test.ts -t 'init|runtime ignore|leaves the outside target untouched|rolls back only the manifest'
+      - name: Run the tests
+        if: env.DEPOT_CONCLUSION == ''
+        uses: ./.depot/actions/clifn-openapi

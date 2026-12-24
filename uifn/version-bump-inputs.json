@@ -30,6 +30,11 @@
         "uifn/tokens/src": "tsconfig paths for type-checking; tsup keeps the @uifn/tokens dependency external."
       }
     },
+    "@uifn/recipes": {
+      "inputs": {
+        "uifn/adapter-kit/src/merge-props.ts": "The recipe build bundles the shared CSS object serializer."
+      }
+    },
     "@uifn/theme-tailwind": {
       "references": {
         "uifn/recipes/src": "tsconfig paths for type-checking; tsup keeps the @uifn/recipes dependency external.",

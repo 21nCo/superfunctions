@@ -52,6 +52,7 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
         { name: 'any', visibility: 'private' },
         { name: 'images', contentTypes: ['image/*'], visibility: 'private' },
         { name: 'svg', contentTypes: ['image/svg+xml'], visibility: 'private' },
+        { name: 'documents', contentTypes: ['application/pdf', 'text/plain', 'text/markdown'], visibility: 'private' },
       ],
       auth: {
         resolveSession: async (request) => {
@@ -60,6 +61,7 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
         },
       },
       // A host authorizer that can withdraw read access, e.g. a legal hold.
+      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: {
         async canRead(file, ctx) {
           return !denyReads.value && file.ownerId === ctx.principalId;
@@ -173,10 +175,18 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     ).rejects.toMatchObject({ code: 'FILEFN_POLICY_CONTENT_TYPE_NOT_ALLOWED' });
   });
 
-  it('an exact pattern matches the media-type essence; parameters do not widen it', async () => {
+  it('only an image/svg+xml pattern matches the media-type essence; other exact patterns compare the whole type', async () => {
     expect(matchesContentType('image/svg+xml', 'image/svg+xml; charset=utf-8')).toBe(true);
     expect(matchesContentType('IMAGE/SVG+XML', 'image/svg+xml ;charset=UTF-8')).toBe(true);
+    expect(matchesContentType(' image/svg+xml ', 'image/svg+xml; charset=utf-8')).toBe(true);
+    expect(matchesContentType('image/svg+xml', 'image/svg+xmlx')).toBe(false);
     expect(matchesContentType('application/pdf', 'application/pdf')).toBe(true);
+    expect(matchesContentType('application/pdf', 'APPLICATION/PDF')).toBe(true);
+    // Every exact pattern other than image/svg+xml compares the whole declared type, as in 0.8.2.
+    expect(matchesContentType('application/pdf', 'application/pdf; charset=utf-8')).toBe(false);
+    expect(matchesContentType('text/plain', 'text/plain; charset=utf-8')).toBe(false);
+    expect(matchesContentType('text/markdown', 'text/markdown; charset=utf-8')).toBe(false);
+    expect(matchesContentType('image/png', 'image/png; q=1')).toBe(false);
     expect(matchesContentType('image/png', 'image/pngx')).toBe(false);
     expect(matchesContentType('image/png', 'image/png+xml; charset=utf-8')).toBe(false);
     expect(matchesContentType('image/png', 'image/png; invalid')).toBe(false);
@@ -208,6 +218,14 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
     await expect(
       fileFn.createUploadSession({ policy: 'images', fileName: 'x.svg', size: 3, mimeType: declared }, { principalId: 'alice' }),
     ).rejects.toMatchObject({ code: 'FILEFN_POLICY_CONTENT_TYPE_NOT_ALLOWED' });
+    for (const mimeType of ['application/pdf; charset=utf-8', 'text/plain; charset=utf-8', 'text/markdown; charset=utf-8']) {
+      await expect(
+        fileFn.createUploadSession({ policy: 'documents', fileName: 'x.pdf', size: 3, mimeType }, { principalId: 'alice' }),
+      ).rejects.toMatchObject({ code: 'FILEFN_POLICY_CONTENT_TYPE_NOT_ALLOWED' });
+    }
+    await expect(
+      fileFn.createUploadSession({ policy: 'documents', fileName: 'x.pdf', size: 3, mimeType: 'application/pdf' }, { principalId: 'alice' }),
+    ).resolves.toMatchObject({ uploadSessionId: expect.any(String) });
   });
 
   it('builds download headers and signed URL constraints', () => {
@@ -350,6 +368,7 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
       namespace: 'read_path_guest',
       policies: [{ name: 'any', visibility: 'public' }],
       auth: { required: false, resolveSession: async () => null },
+      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: {
         async canRead(file, ctx) {
           seen.push(ctx.principalId);
@@ -405,6 +424,7 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
       policies: [{ name: 'private', visibility: 'private' }],
       auth: { required: false, resolveSession: async () => null },
       // A host authorizer that treats a missing principal as a trusted server call.
+      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: {
         async canRead(file, ctx) { return !ctx.principalId || file.ownerId === ctx.principalId; },
         async canWrite(file, ctx) { return file.ownerId === ctx.principalId; },
@@ -482,6 +502,7 @@ describe('read path (FILE-30 F-03, F-04, F-23)', () => {
       namespace: 'read_path_guest_pdf',
       policies: [{ name: 'any', visibility: 'private' }],
       // A host authorizer that lets anyone read.
+      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: { async canRead() { return true; }, async canWrite() { return true; }, async canDelete() { return true; } },
     });
     const owner = { principalId: 'owner' };

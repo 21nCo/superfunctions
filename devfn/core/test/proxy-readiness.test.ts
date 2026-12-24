@@ -21,7 +21,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 });
 
 import { validateDevFnConfig } from "@devfn/config";
-import { allocateEphemeralPort, FilePortRegistry, withFileLock } from "@devfn/ports";
+import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, withFileLock } from "@devfn/ports";
 import { ComposeController } from "@devfn/compose";
 import { ProcessSupervisor, processBirthSignature } from "@devfn/processes";
 import { CaddyProxyController } from "@devfn/proxy";
@@ -59,7 +59,7 @@ it("reports degraded for a dead Caddy owner, a lost listener or an interrupted r
     const { updatedAt: _updatedAt, ...switched } = first.routes[0];
     await new CaddyProxyController(stateDir).upsert([{ ...switched, targetPort: abandonedPort }], first.instanceId);
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-    const repaired = await orchestrator.up({ config, root, stateDir });
+    const repaired = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(repaired.invocationId).not.toBe(first.invocationId);
     const committed = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: Array<{ instanceId: string; targetPort: number }> };
     expect(committed.routes.filter((route) => route.instanceId === first.instanceId).map((route) => route.targetPort)).toEqual([repaired.allocations[0].port]);
@@ -67,7 +67,7 @@ it("reports degraded for a dead Caddy owner, a lost listener or an interrupted r
 
     await writeFile(ownerFile, JSON.stringify(await exitedProcess()));
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
-    await writeFile(ownerFile, JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(ownerFile, JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     expect((await orchestrator.down({ config, root, stateDir })).state).toBe("stopped");
   } finally {
     listeners.accepting = true;
@@ -89,7 +89,7 @@ it("removes routes preactivated by an interrupted replacement when the profile n
     await new CaddyProxyController(stateDir).upsert([{ id: `${first.instanceId}:app`, instanceId: first.instanceId,
       hostname: "app.localhost", targetHost: "127.0.0.1", targetPort: await allocateEphemeralPort(), tls: "off" }], first.instanceId);
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
-    const repaired = await orchestrator.up({ config, root, stateDir });
+    const repaired = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(repaired.routes).toEqual([]);
     const committed = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: Array<{ instanceId: string }> };
     expect(committed.routes.filter((route) => route.instanceId === first.instanceId)).toEqual([]);
@@ -166,7 +166,7 @@ it.skipIf(process.platform !== "darwin")("keeps the routes of an instance whose 
     await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Fixture process has no birth signature.");
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     let liveSignature: string | undefined;
     for (let attempt = 0; attempt < 50 && !liveSignature; attempt += 1) {
       liveSignature = await processBirthSignature(live.pid!);
@@ -240,7 +240,7 @@ for (const { kind, gated } of interruptions) {
       process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
       const birthSignature = await processBirthSignature(process.pid);
       if (!birthSignature) throw new Error("Fixture process has no birth signature.");
-      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+      await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
       const { instanceId } = await resolveInstanceIdentity(config.project.id, root);
       // The CLI stops after it published its routes and before its leases
       // became active; the started node keeps running detached.

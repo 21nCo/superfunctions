@@ -72,6 +72,31 @@ describe('createAppStoreServerApiTokenSigner', () => {
     expect(() => signer({ bundleId: ' ' })).toThrow(/bundleId/);
   });
 
+  describe('PKCS#8 PEM parsing', () => {
+    const label = 'PRIVATE KEY';
+    const header = `-----BEGIN ${label}-----`;
+    const footer = `-----END ${label}-----`;
+    const body = Buffer.from('test-pkcs8-body').toString('base64');
+    const formatError = `The App Store Server API private key must be a PKCS#8 PEM (BEGIN ${label})`;
+
+    it('accepts a PKCS#8 PEM envelope with whitespace in the body and surrounding text', () => {
+      const wrappedBody = `${body.slice(0, 4)}\r\n${body.slice(4)}`;
+      const pem = `test prefix\n${header}\r\n${wrappedBody}\r\n${footer}\ntest suffix`;
+      expect(signer({ privateKey: pem })).toEqual(expect.any(Function));
+    });
+
+    it.each([
+      ['missing header', `${body}\n${footer}`, formatError],
+      ['missing footer', `${header}\n${body}`, formatError],
+      ['wrong label', `-----BEGIN RSA ${label}-----\n${body}\n-----END RSA ${label}-----`, formatError],
+      ['non-string', 123, 'The App Store Server API private key must be a PKCS#8 PEM string']
+    ])('rejects a key with %s', (_scenario, privateKey, message) => {
+      expect(() => signer({ privateKey: privateKey as string })).toThrow(
+        expect.objectContaining({ constructor: TypeError, message })
+      );
+    });
+  });
+
   it('refuses a key that is not a PKCS#8 P-256 key', async () => {
     const sec1 = privateKey.export({ format: 'pem', type: 'sec1' }).toString();
     expect(() => signer({ privateKey: sec1 })).toThrow(/PKCS#8/);

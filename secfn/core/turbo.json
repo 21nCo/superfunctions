@@ -7,7 +7,7 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/redaction.ts",
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
@@ -15,6 +15,7 @@
         "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
         "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
         "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "!$TURBO_ROOT$/logfn/python/dist/**",
         "$TURBO_ROOT$/catchfn/typescript/src/utils/**",
         "$TURBO_ROOT$/reviewfn/core/src/**",
         "$TURBO_ROOT$/reviewfn/core/test/fixtures/**",
@@ -31,7 +32,7 @@
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/redaction.ts",
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
@@ -39,6 +40,7 @@
         "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
         "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
         "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "!$TURBO_ROOT$/logfn/python/dist/**",
         "$TURBO_ROOT$/catchfn/typescript/src/utils/**",
         "$TURBO_ROOT$/reviewfn/core/src/**",
         "$TURBO_ROOT$/reviewfn/core/test/fixtures/**",
@@ -55,7 +57,7 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/redaction.ts",
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
@@ -63,6 +65,7 @@
         "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
         "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
         "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "!$TURBO_ROOT$/logfn/python/dist/**",
         "$TURBO_ROOT$/catchfn/typescript/src/utils/**",
         "$TURBO_ROOT$/reviewfn/core/src/**",
         "$TURBO_ROOT$/reviewfn/core/test/fixtures/**",
@@ -79,7 +82,7 @@
     "lint": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/searchfn/adapter-meilisearch/src/internal/redaction.ts",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/redaction.ts",
         "$TURBO_ROOT$/logfn/typescript/src/**",
         "$TURBO_ROOT$/logfn/typescript/test/vectors.ts",
         "$TURBO_ROOT$/logfn/typescript/conformance/**",
@@ -87,6 +90,7 @@
         "!$TURBO_ROOT$/logfn/python/**/__pycache__/**",
         "!$TURBO_ROOT$/logfn/python/**/.pytest_cache/**",
         "!$TURBO_ROOT$/logfn/python/**/.venv/**",
+        "!$TURBO_ROOT$/logfn/python/dist/**",
         "$TURBO_ROOT$/catchfn/typescript/src/utils/**",
         "$TURBO_ROOT$/reviewfn/core/src/**",
         "$TURBO_ROOT$/reviewfn/core/test/fixtures/**",

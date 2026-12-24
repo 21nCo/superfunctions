@@ -1,76 +1,19 @@
 name: Architecture report
 
+# Report-only: nothing waits for it. It scans all of dev once a night, or any branch when started by hand. A release
+# compares its own package in publish-tag.yml, before it publishes. See scripts/architecture/architecture-reports.md.
 on:
-  pull_request:
-    branches: [dev]
-  push:
-    branches: [dev]
+  schedule:
+    - cron: "7 1 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its older run. Every other run (pushes,
-# manual runs, and re-runs, so re-running an older commit never cancels the
-# current one) gets a group of its own and always finishes.
-concurrency:
-  group: architecture-report-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  # Report-only and not a required check. A pull request that changes only
-  # plain Markdown (.md) can't change imports or packed exports, so it skips
-  # the report (MDX can import modules, so it still runs);
-  # pushes to dev and manual runs always run it. The check runs in a job, not
-  # as a trigger path filter, so every PR push still starts a run that cancels
-  # the superseded one.
-  changes:
-    name: Architecture report / Detect changes
-    if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      run: ${{ steps.detect.outputs.run }}
-    steps:
-      - name: Checkout the pull request merge commit and its base
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-
-      - name: Check whether the pull request changes more than plain Markdown
-        id: detect
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -uo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # The merge commit's first parent is the base branch. File names are
-          # not logged: a crafted name could carry a workflow command.
-          if ! git diff -z --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/pr-files"; then
-            echo "Could not diff the merge commit; running the report."
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          run=false
-          while IFS= read -r -d '' f; do
-            case "$f" in
-              '' | *.md) ;;
-              *) run=true; break ;;
-            esac
-          done < "$RUNNER_TEMP/pr-files"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "Run the architecture report: $run"
-
   import-boundaries:
     name: Architecture report / Import boundaries
-    needs: changes
-    # Only an explicit "false" skips: a failed detection still runs the report.
-    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.changes.outputs.run != 'false')
+    if: github.repository == '21nCo/superfunctions'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 15
@@ -87,21 +30,25 @@ jobs:
         run: |
           set -o pipefail
           node --test --test-timeout=20000 scripts/architecture/import-boundaries.test.mjs
-          node scripts/architecture/import-boundaries.mjs | tee "$RUNNER_TEMP/architecture.log"
-      - name: Summarize report
-        if: always()
+          node scripts/architecture/import-boundaries.mjs | tee "$RUNNER_TEMP/import-boundaries.log"
+      - name: Inspect function UI layering
+        if: ${{ !cancelled() }}
         run: |
-          {
-            echo "### Architecture report (report-only)"
-            grep "^ARCHITECTURE_REPORT " "$RUNNER_TEMP/architecture.log" 2>/dev/null ||
-              echo "ARCHITECTURE_REPORT import-boundaries warn (comparison did not finish)"
-            echo "Coverage warnings: legacy package subpaths, runtime export conditions, and erased inline type imports are unsupported, not checked."
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          node --test --test-timeout=60000 scripts/architecture/function-ui-layering.test.mjs
+          node scripts/architecture/function-ui-layering.mjs | tee "$RUNNER_TEMP/function-ui-layering.log"
+      - name: Hand the findings to the result job
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: architecture-log-imports
+          path: ${{ runner.temp }}/*.log
+          overwrite: true
+          retention-days: 7
 
   public-api:
     name: Architecture report / Public API (${{ matrix.shard }})
-    needs: changes
-    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.changes.outputs.run != 'false')
+    if: github.repository == '21nCo/superfunctions'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 50
@@ -124,15 +71,57 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           set -o pipefail
-          timeout 40m node scripts/architecture/public-api.mjs "$SHARD" 8 | tee "$RUNNER_TEMP/architecture.log"
-      - name: Summarize report
-        if: always()
+          timeout 40m node scripts/architecture/public-api.mjs "$SHARD" 8 | tee "$RUNNER_TEMP/public-api-$SHARD.log"
+      - name: Hand the findings to the result job
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: architecture-log-public-api-${{ matrix.shard }}
+          path: ${{ runner.temp }}/public-api-${{ matrix.shard }}.log
+          overwrite: true
+          retention-days: 7
+
+  # One summary, and one file (artifact architecture-report) that says which findings are new since the last dev run.
+  result:
+    name: Architecture report / Result
+    needs: [import-boundaries, public-api]
+    if: github.repository == '21nCo/superfunctions' && (!cancelled())
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # actions: read finds the last run's result.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Collect the findings
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: architecture-log-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/logs
+      # Any failed lookup or download fails the job: without the last result, every finding would count as new. A rerun
+      # finds its own earlier result. The name filter alone would also match a fork's branch called dev.
+      - name: Find the last result on dev
         env:
-          SHARD: ${{ matrix.shard }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          {
-            echo "### Architecture report (report-only)"
-            grep "^ARCHITECTURE_REPORT " "$RUNNER_TEMP/architecture.log" 2>/dev/null ||
-              echo "ARCHITECTURE_REPORT public-api warn (shard $((SHARD + 1))/8 did not finish)"
-            echo "Coverage warnings: Node 22 synchronous loading, runtime export conditions, global TypeScript declarations, type compatibility, and dynamic CommonJS exports are unsupported, not checked."
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          last="$(gh api "repos/$GH_REPO/actions/artifacts?name=architecture-report&per_page=100" --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "dev" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | max_by(.created_at) | .workflow_run.id // empty')"
+          if [[ -n "$last" ]]; then gh run download "$last" --name architecture-report --dir "$RUNNER_TEMP/previous"; fi
+      - name: Summarize the report
+        run: |
+          node --test --test-timeout=20000 scripts/architecture/report-result.test.mjs
+          node scripts/architecture/report-result.mjs "$RUNNER_TEMP/logs" "$RUNNER_TEMP/previous/architecture-report.json" "$RUNNER_TEMP/architecture-report.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: architecture-report
+          path: ${{ runner.temp }}/architecture-report.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90

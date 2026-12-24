@@ -19,6 +19,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 });
 
 import { validateDevFnConfig, type DevFnConfig } from "@devfn/config";
+import { requestedProxySettings } from "@devfn/ports";
 import { processBirthSignature, processGroupStatus } from "@devfn/processes";
 import { publishTunnelRoutes, readTunnelBindings, readTunnelState, recoverTunnel, registerTunnelBinding, tunnelPaths, withdrawTunnelRoutes, type TunnelBinding } from "@devfn/proxy/tunnel";
 import { DevFnOrchestrator, planPublicUrls, readReceipt, registerDomain, resolveInstanceIdentity, writeReceipt, type TunnelOverrides } from "../src/index.js";
@@ -76,7 +77,7 @@ async function stubLifecycleHost(): Promise<void> {
   await writeFile(path.join(root, "server.mjs"), SERVER);
   await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
   process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
-  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid) }));
+  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid), ports: requestedProxySettings() }));
 }
 
 it("gives consumers a reserved ngrok endpoint's deterministic public URL before start, and records the same URL", async () => {
@@ -164,7 +165,8 @@ it("keeps one worktree ready with its current ephemeral URLs across another owne
   await expectReady();
   // up keeps the ready lifecycle and the other worktree's connector, and records the current URLs.
   const connector = (await readTunnelState(stateDir, "eph")).connector!;
-  await expect(orchestrator.up({ config, root, profile: "share", stateDir, allowPublic: true })).rejects.toThrow("is already running");
+  await expect(orchestrator.up({ config, root, profile: "share", stateDir, allowPublic: true })).resolves.toMatchObject({ alreadyRunning: true });
+  await expect(orchestrator.up({ config, root, profile: "share", stateDir })).rejects.toMatchObject({ code: "DEVFN_PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED" });
   expect((await readTunnelState(stateDir, "eph")).connector).toEqual(connector);
   expect(await readReceipt(config, root, started.instanceId)).toMatchObject({ invocationId: started.invocationId, publicUrls: { web: await current() } });
   expect(await orchestrator.status({ config, root })).not.toHaveProperty("publicUrlsChanged");
@@ -208,7 +210,7 @@ it("reports ephemeral URLs route by route from the running connector, including 
   expect(started.publicUrls).toEqual({ web: `${connector.urls![host("web")]}/app`, api: `${connector.urls![host("web")]}/api`, admin: connector.urls![host("admin")] });
   expect(await orchestrator.status({ config, root })).toMatchObject({ state: "ready" });
   // A ready lifecycle is kept by a plain up, not replaced: the shared connector and every worktree's URLs stay.
-  await expect(orchestrator.up({ config, root, profile: "share", stateDir, allowPublic: true })).rejects.toThrow("is already running");
+  await expect(orchestrator.up({ config, root, profile: "share", stateDir, allowPublic: true })).resolves.toMatchObject({ alreadyRunning: true });
   expect((await readReceipt(config, root, started.instanceId))!.invocationId).toBe(started.invocationId);
   expect((await readTunnelState(stateDir, "eph")).connector).toMatchObject({ pid: connector.pid, urls: connector.urls });
   // Status reports each route's URL from its own hostname as served now, whatever the receipt holds.
@@ -243,12 +245,12 @@ it("keeps a reserved endpoint's pre-start URL for consumers across replacement a
   const replaced = await orchestrator.up({ config, root, profile: "share", stateDir, allowPublic: true, replace: true });
   expect((await startedEnv()).CALLBACK_URL).toBe(`${planned}/callback`);
   expect(replaced.publicUrls).toEqual({ web: planned });
-  // A crashed consumer is recovered by a plain up through the same replacement validation.
+  // A crashed consumer is recovered by an explicit replacement through the same replacement validation.
   process.kill(-replaced.processes[0].pid, "SIGKILL");
   // Gone as DevFn judges a group: a zombie a non-reaping PID 1 keeps has exited, a live member has not.
   await vi.waitFor(async () => expect(await processGroupStatus(replaced.processes[0].pid)).toBe("exited"), { timeout: 5_000 });
   await rm(path.join(root, "started-env.json"));
-  const recovered = await orchestrator.up({ config, root, profile: "share", stateDir, allowPublic: true });
+  const recovered = await orchestrator.up({ config, root, profile: "share", stateDir, allowPublic: true, replace: true });
   expect(recovered.invocationId).not.toBe(replaced.invocationId);
   expect((await startedEnv()).CALLBACK_URL).toBe(`${planned}/callback`);
   expect(recovered).toMatchObject({ state: "ready", publicUrls: { web: planned } });

@@ -1,6 +1,6 @@
 {
   "name": "@datafn/server",
-  "version": "0.8.1",
+  "version": "0.10.1",
   "description": "DataFn server runtime - HTTP endpoints for DFQL query, mutations, and sync",
   "license": "MIT",
   "type": "module",
@@ -59,7 +59,7 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@datafn/core": "0.2.0",
+    "@datafn/core": "0.3.0",
     "@superfunctions/db": "0.4.4",
     "@superfunctions/http": "0.3.1",
     "@superfunctions/observability": "0.0.4"
@@ -67,7 +67,7 @@
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.10.4",
     "@datafn/cli": "0.1.6",
-    "@datafn/client": "0.1.13",
+    "@datafn/client": "0.2.1",
     "@electric-sql/pglite": "^0.3.0",
     "@superfunctions/http-hono": "0.2.3",
     "@types/better-sqlite3": "^7.6.13",
@@ -76,12 +76,12 @@
     "@types/ws": "8.18.1",
     "better-sqlite3": "^12.5.0",
     "drizzle-orm": "^0.35.0",
-    "hono": "4.11.9",
+    "hono": "4.13.27",
     "kysely": "^0.28.0",
     "pg": "^8.20.0",
     "tsup": "^8.5.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4",
-    "ws": "8.18.0"
+    "ws": "8.23.4"
   }
 }

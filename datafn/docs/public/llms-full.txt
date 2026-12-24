@@ -7277,6 +7277,37 @@ const store = new DbIdempotencyStore(adapter, "my-namespace");
 
 0.3.0 changed the record key from a fixed namespace to the request's namespace and actor. Records written by 0.2.x are never matched again (matching them could return another tenant's result), so a mutation applied before the upgrade and retried after it runs again: a retried `insert` returns `CONFLICT` on `id` (through `/push` it is reported as applied, with no new write, when the existing row still matches the fields sent), and other operations are re-applied. Deploy when client outboxes are drained, or accept that for retries in flight during the switch. Old records are removed by the usual retention pruning. A custom persistent store without `scoped()` is wrapped instead: its keys become a JSON array of namespace, actor and `clientId`. Give such a store separate backing storage for 0.3.0 workers, or stop every 0.2.x worker and clear the records they wrote before 0.3.0 uses it: a 0.2.x worker reads wrapped keys as raw `clientId` values, and a pre-0.3.0 record whose raw `clientId` equals a wrapped key would be matched, returning another actor's or tenant's result. Starting the store empty is not enough while 0.2.x workers still write to it.
 
+#### Carrying 0.2.x receipts across the upgrade (`legacyTransition`)
+
+A retry of a mutation that a 0.2.x worker committed, whose acknowledgement was lost, is applied again by a 0.3+ worker, and can overwrite a later edit to the same record. For the upgrade window, opt in:
+
+```ts
+createDatafnServer({
+  // ...
+  idempotency: { legacyTransition: { until: "2027-01-15T00:00:00Z" } },
+});
+```
+
+`until` is an ISO date or timestamp (exclusive, compared with the server clock); an invalid value fails at startup. Absent or past `until`, the server behaves exactly as without the option, and the option does nothing on a database with no 0.2.x receipts. It applies to the database store, on `/push` and `/mutation` alike.
+
+The lookup order is unchanged: the receipt for the request's namespace and actor first. Only on a miss does the server look for the 0.2.x receipt with the same `clientId` and `mutationId` (stored under the fixed namespace `"datafn"`, with no tenant or actor). That row's own fields never decide anything, because 0.2.x wrote them under one shared namespace. The retry is attributed to the request only when all of this holds:
+
+- the receipt acknowledged a success whose `affectedIds` is exactly the record the retry targets (a retry with no record `id` cannot be attributed);
+- the request namespace's change log (`__datafn_changes`) has a row for that resource and record id, written within two minutes of the receipt, that is this mutation's own write (a delete row for a `delete`; for `insert`, `merge` and `replace`, a non-delete row holding every field the mutation sets with the same value; any other operation is never attributed); and
+- no other namespace's change log has a row for that record id in that window (the evidence would be ambiguous, so the receipt cannot be given to either).
+
+A legacy receipt carries no actor, so the evidence binds it to a namespace, not to a caller: another actor of the same namespace that reuses the same `clientId` and `mutationId` for the same record is attributed as well.
+
+| Outcome | What happens |
+| --- | --- |
+| Attributed | The mutation is not applied again. The reply is `deduped: true`, built from the request's own data, never from the stored 0.2.x payload. The scoped receipt is written in the same transaction, so a later retry on this release, or on 0.8.1 after a rollback, matches it. |
+| Legacy receipt, not attributed | The mutation is rejected with a non-retryable `CONFLICT` whose message names `legacy-receipt-unattributable`. Nothing is written and no stored result is returned. The rest of a push is still applied; reconcile the row from the server as for any rejected mutation. |
+| No legacy receipt | The mutation is new and is applied. |
+
+A namespace literally named `"datafn"` gets no special match. A legacy receipt that stored a failure is never re-applied: it is rejected the same way, because 0.2.x could store a failure for a write that had committed. Legacy receipts keep the usual retention pruning: a retry after one was pruned is a new mutation.
+
+Rollback: going back from this release to 0.8.1 is supported, because every receipt it writes, attributed ones included, is in the scoped format 0.8.1 reads. Going back to 0.2.x after any 0.3+ worker has written is not supported. To tell whether that point has passed, look for `__datafn_idempotency` rows whose `id` starts with `v2:`: once any exist, a 0.3+ worker has written. This option does not cover a 0.2.x worker still running after the switch, or writers that bypass DataFn.
+
 ### Pruning
 
 The database store supports pruning old entries:
@@ -15591,6 +15622,7 @@ Install `datafnCommitEventsPlugin`, name the resources whose permanent deletes y
 
 ```ts
 import { createDatafnServer, datafnCommitEventsPlugin } from "@datafn/server";
+import { rowLevelNamespace } from "./datafn-namespace";
 
 // Loaded from your secret store; the drainer gets the same value.
 const sealingKey = await loadCommitEventsSealingKey();
@@ -15598,6 +15630,7 @@ const sealingKey = await loadCommitEventsSealingKey();
 const server = await createDatafnServer({
   schema,
   db,
+  rowLevelNamespace,
   plugins: [
     datafnCommitEventsPlugin({
       resources: ["attachment"],
@@ -15638,10 +15671,11 @@ Create a drainer when the worker starts and call `drain()` from a scheduled job 
 ```ts
 import { createCommitEventDrainer } from "@datafn/server";
 import { wrapWithRowLevelNamespace } from "@superfunctions/db";
+import { rowLevelNamespace } from "./datafn-namespace";
 
 // The same row-level namespace isolation the server applies to its adapter,
 // so `namespace` below limits reads and writes to the event's namespace.
-const namespacedDb = wrapWithRowLevelNamespace(db, { enabled: true, columnName: "__ns", mandatory: true });
+const namespacedDb = wrapWithRowLevelNamespace(db, rowLevelNamespace);
 
 const drainer = createCommitEventDrainer(namespacedDb, {
   secret: sealingKey,
@@ -15668,6 +15702,15 @@ const drainer = createCommitEventDrainer(namespacedDb, {
 const result = await drainer.drain();
 // { claimed, delivered, skipped, deferred, retried, lost, stalled, rejected }
 ```
+
+The worker's wrapper must match the server's namespace setup: the same column and options as the server's `rowLevelNamespace`. With a different setup (for example a server with `rowLevelNamespace: false`, which stores no namespace column, or a different column name), the resolver's namespace-scoped reads miss rows the server wrote, so it can find no reference to an object that is still attached and authorize deleting it. Pass the server and the worker one shared config, as above: keep it in a small module with no side effects (`datafn-namespace.ts` below), because importing your server file from the worker would start a second server. The example needs a namespaced schema: the server ignores `rowLevelNamespace` when the schema sets `namespaced: false`.
+
+```ts
+// datafn-namespace.ts
+export const rowLevelNamespace = { enabled: true, columnName: "__ns", mandatory: true };
+```
+
+Before you enable the cleanup worker, backfill the namespace column on every existing `attachment` and `storedObject` row written before `rowLevelNamespace` was turned on, and check that no row is left without a namespace value and that each `attachment` carries the same namespace as the `storedObject` it references. Namespace-scoped reads skip unstamped rows, so the worker could miss a reference that still exists and treat its object as unreferenced.
 
 The example keeps an application-owned object registry, `storedObject`: one row per upload, with an id the server mints and never reuses, the object's `storageKey`, the storage service's `version` of that upload, and a `state` of `live` or `retired`. Several events can name one object; the first retires it and authorizes the cleanup, and the others find it retired and skip. The decision carries the exact version that was checked, so a later upload to the same key survives a delayed delivery.
 
@@ -17392,9 +17435,25 @@ Both `classifyLegacyGrantIdentities` and `readLegacyGrantClassification` require
 Pass `false` for a store without a region field. If a row omits the declared field,
 the classifier leaves its marker untouched and the reader returns `unclassified`.
 
-Each classifier result includes the grant `id` and its `storagePartition`, which
-is the stored discriminator or `null` for an unpartitioned store. If multiple
-active candidates share the pair, the sweep reports and quarantines each row.
+Each classifier result includes the grant `id` (which may be a non-string value
+on SQLite when a malformed primary key is quarantined, paired with its physical
+`locator`) and its `storagePartition`, which is the stored discriminator or
+`null` for an unpartitioned store. If multiple active candidates share the pair,
+the sweep reports and quarantines each row.
+
+The version 3 markers and `readStoredLegacyGrantClassification` described below
+ship in the first `@datafn/server` release after 0.10.1.
+
+Classification markers use format version 3 across all supported stores (memory,
+SQLite, and PostgreSQL); markers written before version 3 read as `unclassified`
+on every adapter and must be re-swept after upgrading. On SQLite, qualified
+version-3 markers also embed a lossless storage fingerprint, and
+`readLegacyGrantClassification` fails closed (`unclassified`) when a qualified
+text field decodes with `U+FFFD` or unpaired surrogates, when any text field of
+a UTF-16 database contains a surrogate pair such as an emoji, or when a `REAL`
+region is a whole number outside the JavaScript safe integer range; use
+`readStoredLegacyGrantClassification(adapter, id, options)` to verify the row
+and its storage fingerprint in a single storage snapshot.
 
 ### Indexes
 

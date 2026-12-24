@@ -4,6 +4,7 @@
 
 import type {
   Router,
+  RouterMiss,
   RouterOptions,
   Route,
   Middleware,
@@ -31,6 +32,7 @@ export function createRouter<TContext = any>(
     middleware: globalMiddleware = [],
     context: contextFactory,
     onError,
+    onRouteMiss,
     basePath = '/',
     maxBodyBytes,
   } = options;
@@ -90,10 +92,17 @@ export function createRouter<TContext = any>(
     return [...methods];
   }
 
-  async function handleError(error: unknown, request: Request): Promise<Response> {
-    if (onError) {
+  async function handleError(
+    error: unknown,
+    request: Request,
+    routeMiss?: RouterMiss
+  ): Promise<Response> {
+    const respond = onRouteMiss && routeMiss
+      ? (error: Error, request: Request) => onRouteMiss(error, request, routeMiss)
+      : onError;
+    if (respond) {
       try {
-        const response = await onError(error as Error, request);
+        const response = await respond(error as Error, request);
         if (error instanceof MethodNotAllowedError && error.allowedMethods.length > 0) {
           const headers = new Headers(response.headers);
           headers.set('Allow', error.allowedMethods.join(', '));
@@ -169,9 +178,9 @@ export function createRouter<TContext = any>(
             undefined,
             allowed
           );
-          throw error;
+          return handleError(error, request, 'method-not-allowed');
         }
-        throw new NotFoundError(`Route not found: ${method} ${path}`);
+        return handleError(new NotFoundError(`Route not found: ${method} ${path}`), request, 'not-found');
       }
 
       // Create route context

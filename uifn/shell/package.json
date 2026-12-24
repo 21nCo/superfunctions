@@ -1,6 +1,6 @@
 {
   "name": "@uifn/shell",
-  "version": "0.1.0-experimental.8",
+  "version": "0.1.0-experimental.9",
   "description": "Framework-neutral UIfn app shell controllers",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -20,7 +20,7 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@uifn/core": "0.0.33",
+    "@uifn/core": "0.0.37",
     "@uifn/theme": "0.0.14"
   },
   "devDependencies": {
@@ -29,7 +29,11 @@
     "typescript": "^5.0.0",
     "vitest": "^3.2.4"
   },
-  "files": ["dist", "README.md", "CHANGELOG.md"],
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
   "author": "21n",
   "license": "MIT",
   "engines": {

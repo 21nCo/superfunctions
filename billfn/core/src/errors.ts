@@ -12,6 +12,11 @@ const definitions = [
     retryable: false
   },
   {
+    code: 'BILLFN_INVALID_REQUEST',
+    httpStatus: 400,
+    retryable: false
+  },
+  {
     code: 'BILLFN_NOT_FOUND',
     httpStatus: 404,
     retryable: false
@@ -75,6 +80,12 @@ const definitions = [
     code: 'BILLFN_REGION_UNAVAILABLE',
     httpStatus: 503,
     retryable: true
+  },
+  {
+    // Not retryable as sent: the retry must pass `details.idempotencyKey`.
+    code: 'BILLFN_USAGE_RESULT_UNKNOWN',
+    httpStatus: 500,
+    retryable: false
   },
   {
     code: 'BILLFN_INTERNAL_ERROR',

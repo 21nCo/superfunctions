@@ -28,16 +28,19 @@ on:
 permissions:
   contents: read
 
-# A newer push supersedes a PR's run; every dev push keeps its own run as evidence.
+# A newer push to a pull request cancels its older run. Pushes to one branch
+# share a group too: the run that has it finishes, and of the runs waiting
+# behind it GitHub keeps only the newest. Manual runs and re-runs get a group of
+# their own, so re-running an older commit never cancels the current one.
 concurrency:
-  group: uifn-browser-${{ github.event.pull_request.number || github.sha }}
+  group: uifn-browser-${{ github.run_attempt == '1' && (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tailwind:
     name: uifn Tailwind ${{ matrix.tailwind }}
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -70,7 +73,9 @@ jobs:
   adapters:
     name: uifn adapter tests
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    env:
+      TURBO_CACHE: local:rw
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -115,7 +120,9 @@ jobs:
   shape:
     name: uifn Svelte shape baselines
     if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    env:
+      TURBO_CACHE: local:rw
     timeout-minutes: 20
     # Pin the fonts and Chromium renderer used to record the screenshot hashes.
     container: mcr.microsoft.com/playwright:v1.59.1-noble@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645
@@ -139,7 +146,7 @@ jobs:
           ./node_modules/.bin/turbo run build --filter=@uifn/example-svelte-workbench^...
 
       - name: Shape comparison tests
-        run: node --test uifn/examples/browser-qa/src/assertions/visual.test.mjs
+        run: node --test uifn/examples/browser-qa/src/assertions/visual.test.mjs uifn/examples/browser-qa/src/assertions/visual-containing-block.test.mjs
 
       - name: Verify shape baselines
         run: npm run verify:uifn-browser -- --shape-only
@@ -176,7 +183,9 @@ jobs:
   browser:
     name: uifn browser (${{ matrix.engine }})
     if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    env:
+      TURBO_CACHE: local:rw
     timeout-minutes: 30
     strategy:
       fail-fast: false

@@ -18,7 +18,8 @@ import {
 } from '../processing/service.js';
 import { findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
-import { createListCursorSealer, isSealedListCursor, type ListCursorKey } from './list-cursor.js';
+import { isUploadKey } from '../ids.js';
+import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
 
@@ -103,12 +104,11 @@ export interface FileServiceConfig {
   namespace?: string;
   signedUrlTtlSeconds?: number;
   /**
-   * Rejected-row budget for built-in listing. See `FileFnConfig.listScanLimit`.
+   * Bounds the rows one list request looks at. See `FileFnConfig.listScanLimit`.
    */
   listScanLimit?: number;
   /**
-   * Seals the cursor of a list page that ended on a row the caller can't list.
-   * See `FileFnConfig.listCursorKey`.
+   * Seals list cursors. Required with an `authorizer`. See `FileFnConfig.listCursorKey`.
    */
   listCursorKey?: ListCursorKey;
   /** The database the host passed, before FileFn's wrappers (default `db`); see `createFileCommitLock`. */
@@ -127,7 +127,7 @@ interface CursorTuple {
  */
 type ListCursor = CursorTuple;
 
-/** Rejected rows allowed per built-in list request by default. */
+/** The default `listScanLimit`. */
 export const DEFAULT_LIST_SCAN_LIMIT = 500;
 
 export type FileReadResult = FileRecord & {
@@ -270,26 +270,6 @@ function hasLoneSurrogate(value: string): boolean {
   return /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value);
 }
 
-function fileSortComparator(a: FileRecord, b: FileRecord): number {
-  const aTs = Date.parse(a.updatedAt);
-  const bTs = Date.parse(b.updatedAt);
-  if (aTs !== bTs) {
-    return bTs - aTs; // updatedAt DESC
-  }
-  return a.fileId.localeCompare(b.fileId); // fileId ASC
-}
-
-function isAfterCursor(file: FileRecord, cursor: CursorTuple): boolean {
-  const fileTs = Date.parse(file.updatedAt);
-  const cursorTs = Date.parse(cursor.updatedAt);
-
-  if (fileTs < cursorTs) return true;
-  if (fileTs > cursorTs) return false;
-
-  return file.fileId.localeCompare(cursor.fileId) > 0;
-}
-
-
 function tryParseCursor(cursor: string): CursorTuple | null {
   try {
     const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Partial<CursorTuple>;
@@ -322,6 +302,13 @@ function toBoundListCursor(updatedAt: string, fileId: string): ListCursor | null
 function listCursorBinding(ctx: FileProviderContext): string {
   return JSON.stringify([ctx.tenantId ?? null, ctx.principalId ?? null]);
 }
+
+/**
+ * A position no row has, sealed when a request with an `authorizer` spent its
+ * whole budget on a cursor it can't resume from. It is no date, so it opens
+ * to no position and lists from the start.
+ */
+const LIST_START: CursorTuple = { updatedAt: '', fileId: '' };
 
 /** Most file IDs one `fileId in` filter binds (D1 binds at most 100 parameters per statement). */
 const LIST_GRANT_CHUNK = 90;
@@ -428,12 +415,15 @@ export function createFileService(config: FileServiceConfig) {
   } = config;
   const usesBuiltInReadRules = config.authorizer === undefined;
 
-  if (usesBuiltInReadRules && (!Number.isSafeInteger(listScanLimit) || listScanLimit < 1)) {
+  if (!Number.isSafeInteger(listScanLimit) || listScanLimit < 1) {
     throw new TypeError('listScanLimit must be a positive integer');
   }
-  const listCursorSealer = usesBuiltInReadRules && config.listCursorKey !== undefined
-    ? createListCursorSealer(config.listCursorKey)
-    : undefined;
+  if (!usesBuiltInReadRules && config.listCursorKey === undefined) {
+    throw new TypeError('listCursorKey is required with a custom authorizer');
+  }
+  const listCursorSealer = config.listCursorKey === undefined
+    ? undefined
+    : createListCursorSealer(config.listCursorKey);
 
   async function getReadableGrantFileIds(ctx: FileProviderContext): Promise<Set<string>> {
     if (!ctx.principalId) {
@@ -664,6 +654,21 @@ export function createFileService(config: FileServiceConfig) {
     }
   }
 
+  /** The file with exactly this ID; a store comparing file IDs case-insensitively may return another. */
+  async function findListAnchor(fileId: string): Promise<FileRecord | null> {
+    const anchor = await db.findOne<FileRecord>({
+      model: 'files',
+      where: [{ field: 'fileId', operator: 'eq', value: fileId }],
+      namespace,
+    });
+    return anchor?.fileId === fileId ? anchor : null;
+  }
+
+  async function openSealedCursor(raw: string, ctx: FileProviderContext): Promise<ListCursor | null> {
+    const sealed = await listCursorSealer?.open(raw, listCursorBinding(ctx));
+    return sealed ? toBoundListCursor(sealed.updatedAt, sealed.fileId) : null;
+  }
+
   /**
    * A sealed or tuple cursor resumes at its keyset position. A bare file ID
    * resumes only at an exact match the caller may list.
@@ -674,20 +679,12 @@ export function createFileService(config: FileServiceConfig) {
     grants: ListGrants | null,
   ): Promise<ListCursor | null> {
     if (!raw) return null;
-    if (isSealedListCursor(raw)) {
-      const sealed = await listCursorSealer?.open(raw, listCursorBinding(ctx));
-      return sealed ? toBoundListCursor(sealed.updatedAt, sealed.fileId) : null;
-    }
+    if (isSealedListCursor(raw)) return openSealedCursor(raw, ctx);
     const tuple = tryParseCursor(raw);
     if (tuple) return toBoundListCursor(tuple.updatedAt, tuple.fileId);
     if (!isCursorFileId(raw)) return null;
-    const anchor = await db.findOne<FileRecord>({
-      model: 'files',
-      where: [{ field: 'fileId', operator: 'eq', value: raw }],
-      namespace,
-    });
-    // A store comparing file IDs case-insensitively may return another file.
-    if (!anchor || anchor.fileId !== raw) return null;
+    const anchor = await findListAnchor(raw);
+    if (!anchor) return null;
     if (!isListedByBuiltInRules(anchor, ctx)) {
       // Without the request's grant lookup (related paging), read the anchor's grants.
       const granted = grants
@@ -989,43 +986,78 @@ export function createFileService(config: FileServiceConfig) {
     }
   }
 
-  /** Preserve the custom authorizer's list and cursor semantics. */
-  async function listWithAuthorizer(ctx: FileProviderContext, cursor: string | undefined, limit: number) {
-    const allFiles = await db.findMany<FileRecord>({
-      model: 'files',
-      where: [],
-      namespace,
-    });
+  /**
+   * Where a list request with an `authorizer` resumes, and how much of its
+   * scan budget finding that out used. FileFn issues only sealed cursors here.
+   * A bare file ID or a tuple, as earlier versions issued, resumes only at the
+   * file it names, when that file still has the tuple's `updatedAt` and the
+   * caller may read it. Looking the file up uses one of the budget whatever
+   * the outcome, so a missing file and one the caller can't read give the same
+   * page.
+   */
+  async function resolveAuthorizedCursor(
+    raw: string | undefined,
+    ctx: FileProviderContext,
+  ): Promise<{ cursor: ListCursor | null; used: number }> {
+    if (!raw) return { cursor: null, used: 0 };
+    if (isSealedListCursor(raw)) return { cursor: await openSealedCursor(raw, ctx), used: 0 };
+    const tuple = tryParseCursor(raw);
+    const fileId = tuple?.fileId ?? raw;
+    if (!isCursorFileId(fileId)) return { cursor: null, used: 0 };
+    const anchor = await findListAnchor(fileId);
+    const readable = anchor !== null
+      && (!tuple || tuple.updatedAt === anchor.updatedAt)
+      && (await authorizer.canRead(anchor, ctx) || (await readListGrants(ctx, [fileId])).has(fileId));
+    return { cursor: readable ? toBoundListCursor(anchor.updatedAt, anchor.fileId) : null, used: 1 };
+  }
 
-    const readableGrantFileIds = await getReadableGrantFileIds(ctx);
-    const readableFiles: FileRecord[] = [];
-    for (const file of allFiles) {
-      if (await canReadFile(file, ctx, readableGrantFileIds)) {
-        readableFiles.push(file);
+  /**
+   * One page of the files the host's authorizer, or a read grant, lets the
+   * caller read. It walks the store in list order from the cursor and asks
+   * the authorizer about at most `listScanLimit` files, a legacy cursor's
+   * file included. Grants are read after the rows they are checked against,
+   * so a grant to a deleted file never lists another created under its ID.
+   * The page ends when it is full and one more readable file is known to
+   * follow, at the end of the store, or when the budget is used. Its cursor
+   * seals the last position passed, whether or not the caller may read that
+   * file, so the next request goes on after it without reading it again.
+   */
+  async function listWithAuthorizer(
+    ctx: FileProviderContext,
+    sealer: ListCursorSealer,
+    raw: string | undefined,
+    limit: number,
+  ): Promise<{ files: FileRecord[]; nextCursor?: string }> {
+    const { cursor, used } = await resolveAuthorizedCursor(raw, ctx);
+    const stream = listStream([], cursor);
+    const files: FileRecord[] = [];
+    let budget = listScanLimit - used;
+    let passed: CursorTuple = cursor ?? LIST_START;
+    let batchSize = Math.min(limit + 1, LIST_GRANT_CHUNK);
+    let batchIds: string[] = [];
+    let granted: Set<string> | undefined;
+    for (;;) {
+      while (stream.buffer.length === 0 && !stream.done) {
+        // One row past the budget tells whether the store ends there.
+        await readListBatch(stream, Math.min(batchSize, budget + 1));
+        batchSize = Math.min(batchSize * 2, LIST_GRANT_CHUNK);
+        batchIds = stream.buffer.map((file) => file.fileId);
+        granted = undefined;
       }
-    }
-
-    readableFiles.sort(fileSortComparator);
-
-    let paged = readableFiles;
-    if (cursor) {
-      const tupleCursor = tryParseCursor(cursor);
-      if (tupleCursor) {
-        paged = readableFiles.filter((file) => isAfterCursor(file, tupleCursor));
-      } else {
-        // Legacy cursor support: plain fileId cursor from previous implementation.
-        const legacyAnchor = readableFiles.find((file) => file.fileId === cursor);
-        if (legacyAnchor) {
-          const legacyTuple: CursorTuple = {
-            updatedAt: legacyAnchor.updatedAt,
-            fileId: legacyAnchor.fileId,
-          };
-          paged = readableFiles.filter((file) => isAfterCursor(file, legacyTuple));
+      const file = stream.buffer.shift();
+      if (!file) return { files };
+      if (budget > 0) {
+        budget -= 1;
+        const readable = await authorizer.canRead(file, ctx)
+          || (granted ??= await readListGrants(ctx, batchIds)).has(file.fileId);
+        if (!readable || files.length < limit) {
+          if (readable) files.push(file);
+          passed = positionOf(file);
+          continue;
         }
       }
+      return { files, nextCursor: await sealer.seal(passed, listCursorBinding(ctx)) };
     }
-
-    return listPage(paged, limit);
   }
 
   function listPage(files: FileRecord[], limit: number): { files: FileRecord[]; nextCursor?: string } {
@@ -1206,7 +1238,8 @@ export function createFileService(config: FileServiceConfig) {
         : 20;
       const limit = Math.min(100, Math.max(1, requested));
       if (!usesBuiltInReadRules) {
-        return listWithAuthorizer(ctx, options.cursor, limit);
+        // The guard above leaves no service with an authorizer and no sealer.
+        return listWithAuthorizer(ctx, listCursorSealer!, options.cursor, limit);
       }
       if (typeof db.findRelatedPage === 'function') {
         const related = await listByRelatedPage(ctx, await resolveListCursor(options.cursor, ctx, null), limit);
@@ -1551,7 +1584,7 @@ export function createFileService(config: FileServiceConfig) {
           namespace,
         });
 
-        if (session.uploadMode === 'proxy') {
+        if (session.uploadMode === 'proxy' && isUploadKey(proxyPartKey(session.storageKey, 1))) {
           for (const part of parts) {
             try {
               await storage.deleteObject({ key: proxyPartKey(session.storageKey, part.partNumber), target: sessionStorageTarget });

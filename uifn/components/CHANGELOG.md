@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.24
+
+- Align the styled recipe contracts with @uifn/recipes 0.0.16.
+
 ## 0.0.23
 
 - The Command input draws its focus ring inside the input, with corners matching the root, so the root no longer clips it to a sliver on its left edge.

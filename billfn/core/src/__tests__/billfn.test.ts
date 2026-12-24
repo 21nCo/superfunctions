@@ -203,9 +203,49 @@ function createMockProvider(provider: 'dodo' | 'apple'): BillFnProviderAdapter {
 }
 
 describe('@billfn/core', () => {
+  it.each([true, false])('manages catalog trials only when the adapter opts in (capability %s)', async (checkoutTrialOverride) => {
+    const dodo = createMockProvider('dodo');
+    const createCheckout = vi.fn(dodo.createCheckout!);
+    const apple = createMockProvider('apple');
+    const billfn = createBillFn({
+      db: memoryAdapter({ debug: false }),
+      catalog: {
+        plans: catalog.plans.map((plan) => ({
+          ...plan,
+          prices: plan.prices.map((price) => ({ ...price, trialDays: 7 }))
+        }))
+      },
+      providers: {
+        dodo: { ...dodo, createCheckout, capabilities: { ...dodo.capabilities, checkoutTrialOverride } },
+        apple: {
+          ...apple,
+          async verifyCheckout(input) {
+            return { ...await apple.verifyCheckout!(input), subscriptionStatus: 'trialing' };
+          }
+        }
+      }
+    });
+    const subject = { principalId: 'test-trial-account' };
+    const checkout = { subject, planKey: 'pro', interval: 'month' } as const;
+    const first = await billfn.createCheckout({ ...checkout, provider: 'dodo' });
+    expect(first).toMatchObject({ ok: true, data: { trialApplied: checkoutTrialOverride } });
+    expect(createCheckout.mock.calls[0]?.[0].applyTrial).toBe(checkoutTrialOverride ? true : undefined);
+
+    const started = await billfn.createCheckout({ ...checkout, provider: 'apple' });
+    if (!started.ok) throw new Error('expected checkout');
+    expect(started.data.trialApplied).toBe(false);
+    const verified = await billfn.verifyCheckout({ subject, checkoutSessionId: started.data.checkoutSession.checkoutSessionId });
+    expect(verified.ok && verified.data.subscription.status).toBe('trialing');
+
+    const next = await billfn.createCheckout({ ...checkout, provider: 'dodo' });
+    expect(next).toMatchObject({ ok: true, data: { trialApplied: false } });
+    expect(createCheckout).toHaveBeenCalledTimes(2);
+    expect(createCheckout.mock.calls[1]?.[0].applyTrial).toBe(checkoutTrialOverride ? false : undefined);
+  });
+
   it('keeps schema model names logical for custom namespaces and enforces provider reference uniqueness', () => {
     const schema = getSchema({ namespace: 'custom_billfn' });
-    expect(schema.version).toBe(8);
+    expect(schema.version).toBe(9);
     expect(schema.schemas.map((table) => table.modelName)).toContain('subscriptions');
     expect(schema.schemas.some((table) => table.modelName.startsWith('custom_billfn_'))).toBe(false);
     const subscriptions = schema.schemas.find((table) => table.modelName === 'subscriptions');

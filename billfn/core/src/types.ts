@@ -72,6 +72,8 @@ export interface BillingAccountResolver {
 export interface BillFnPlanDefinition {
   productKey: string;
   planKey: string;
+  /** Plans sharing this key share checkout trial eligibility. Defaults to planKey. */
+  family?: string;
   displayName: string;
   description?: string;
   features: Record<string, boolean>;
@@ -241,6 +243,7 @@ export interface BillFnUsageMeter {
   billingAccountId: string;
   resource: string;
   current: number;
+  reserved?: number | null;
   updatedAt: string;
 }
 
@@ -249,7 +252,25 @@ export interface BillFnUsageLedgerEntry {
   billingAccountId: string;
   resource: string;
   amount: number;
+  idempotencyKey?: string;
   createdAt: string;
+}
+
+export interface BillFnRecordUsageInput {
+  subject: BillableSubject;
+  resource: string;
+  amount: number;
+  idempotencyKey?: string;
+}
+
+export interface BillFnReserveUsageInput extends BillFnRecordUsageInput {
+  idempotencyKey: string;
+  ttlSeconds?: number;
+}
+
+export interface BillFnUsageReservationResult {
+  reservationId: string;
+  granted: boolean;
 }
 
 export interface BillFnWebhookReceipt {
@@ -440,6 +461,8 @@ export interface BillFnClientAction {
 
 export interface BillFnProviderCapabilities {
   createCheckout: boolean;
+  /** Opts into BillFn-managed catalog trials and supports applying or disabling them. */
+  checkoutTrialOverride?: boolean;
   verifyCheckout: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
@@ -590,6 +613,8 @@ export interface BillFnCreateCheckoutInput {
   billingAccount: BillFnBillingAccount;
   plan: BillFnPlanDefinition;
   price: BillFnPriceDefinition;
+  /** Trial decision for adapters that opt into BillFn-managed catalog trials. */
+  applyTrial?: boolean;
   metadata?: Record<string, unknown>;
   customer?: {
     email?: string;
@@ -733,6 +758,9 @@ export interface BillFnParseWebhookInput {
   rawBody: string;
 }
 
+/** Checks a webhook signature without parsing the event or calling the provider. */
+export type BillFnWebhookVerifier = (input: BillFnParseWebhookInput) => boolean | Promise<boolean>;
+
 export interface BillFnFetchNotificationHistoryInput {
   cursor?: string;
   limit?: number;
@@ -870,6 +898,11 @@ export interface BillFnConfig {
      * field) answers 400; throw `BILLFN_UNAUTHENTICATED` to answer 401.
      */
     resolveSubject?: (request: Request) => Promise<BillableSubject | null> | BillableSubject | null;
+    /** Resolves a checkout's billing contact for the resolved subject using host data. */
+    resolveCustomer?: (subject: BillableSubject, request: Request) =>
+      | BillFnCheckoutContact
+      | undefined
+      | Promise<BillFnCheckoutContact | undefined>;
     /**
      * Lets the router take the subject from the request body or query string
      * when no `resolveSubject` is configured. Any caller can then act for any
@@ -898,6 +931,12 @@ export interface BillFnConfig {
    */
   region?: BillFnRegionConfig;
   checkout?: {
+    /** Exact origins permitted for HTTP checkout return URLs, including the port when nondefault. */
+    allowedReturnOrigins?: string[];
+    /** Permits any valid checkout return origin when `allowedReturnOrigins` is omitted. */
+    allowAnyReturnUrl?: boolean;
+    /** Uses a supplied HTTP checkout customer in place of the host's contact. Only for trusted callers. */
+    allowClientCustomer?: boolean;
     /**
      * Decides whether a price with an `eligibility` tag may be sold to the
      * billing account. Checkout and `changeSubscription` (including the admin
@@ -1084,6 +1123,11 @@ export interface BillFnPriceEligibilityInput {
 
 /** Checkout metadata: at most 20 entries; keys up to 40 characters; string (up to 500 characters), finite number or boolean values. */
 export type BillFnCheckoutMetadata = Record<string, string | number | boolean>;
+
+export interface BillFnCheckoutContact {
+  email?: string;
+  name?: string;
+}
 
 export interface BillFnCheckoutCreateRequest {
   subject?: BillableSubject;
@@ -1325,6 +1369,8 @@ export interface BillFnCreateCheckoutResponseData {
   checkoutSession: BillFnCheckoutSession;
   billingAccount: BillFnBillingAccount;
   plan: Pick<BillFnPlanDefinition, 'planKey' | 'productKey' | 'displayName'>;
+  /** Whether BillFn applied the catalog trial to this checkout. */
+  trialApplied: boolean;
 }
 
 export interface BillFnVerifyCheckoutResponseData {
@@ -1428,6 +1474,11 @@ export interface BillFnInstance {
   recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
+  /** Server-side usage accounting in non-negative whole units up to 2,147,483,647. */
+  recordUsage(input: BillFnRecordUsageInput): Promise<void>;
+  reserveUsage(input: BillFnReserveUsageInput): Promise<BillFnUsageReservationResult>;
+  commitUsage(reservationId: string, input?: { amount?: number }): Promise<void>;
+  releaseUsage(reservationId: string): Promise<void>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;
   enqueueReconciliationJob(input: BillFnEnqueueReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;
   getReconciliationJob(input: BillFnGetReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;

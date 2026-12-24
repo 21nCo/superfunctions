@@ -11,10 +11,10 @@ import type {
   RunReport,
 } from "../types.js";
 import { buildRunReport } from "../report.js";
+import { executeCollectionPreRequestScript } from "./collection-script.js";
 import { createCookieJar, createFetchHttpClient } from "./http-client.js";
 import { interpolateVariables, resolveVariableContext } from "../variables.js";
 import {
-  executePreRequestScript,
   executeTestScript,
   type ScriptRequestContext,
   type ScriptResponseContext,
@@ -267,7 +267,7 @@ async function executeRequest(
       continue;
     }
 
-    const preRequestResult = await executePreRequestScript({
+    const preRequestResult = await executeCollectionPreRequestScript({
       code: script.code,
       req: mutableRequest,
       env: requestContext,

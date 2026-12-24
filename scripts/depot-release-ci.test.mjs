@@ -1,0 +1,320 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { DROPPED_JOBS, PASSED_JOB, PULL_REQUEST_RUNNERS, PULL_REQUEST_TARGET, RUNNERS, SOURCE, TAG_GLOBS, TARGET, check, decide, generate, generatePullRequest } from './depot-release-ci.mjs';
+import { REPO_ROOT } from './owners.mjs';
+
+const source = readFileSync(path.join(REPO_ROOT, SOURCE), 'utf8');
+const NOW = new Date('2026-12-20T00:00:00Z');
+const DEPOT = { until: '2027-01-01T00:00:00Z' };
+
+test('the checked-in Depot workflows and ci.depot match ci.yml', () => {
+  assert.deepEqual(check(), []);
+});
+
+test('the Depot workflow runs only on release tag pushes, with every push job of ci.yml on a Depot runner', () => {
+  const { text, jobs } = generate(source);
+  assert.match(text, /^on:\n {2}push:\n {4}tags:\n {6}- '\*-v\*\.\*\.\*'\n {6}- 'python-\*-v\*'\n\npermissions:\n {2}contents: read\n\n#.*\nconcurrency:\n {2}group: release-ci-\$\{\{ github\.sha \}\}\n {2}cancel-in-progress: false\n\njobs:\n/m);
+  assert.doesNotMatch(text, /pull_request:|workflow_dispatch:|schedule:/);
+  const sourceJobs = [...source.slice(source.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)].map(match => match[1]).filter(id => !DROPPED_JOBS.includes(id));
+  assert.deepEqual(jobs, sourceJobs);
+  assert.deepEqual([...jobs].sort(), Object.keys(RUNNERS).sort());
+  for (const id of jobs) {
+    const block = text.slice(text.indexOf('\njobs:\n')).split(new RegExp(`^ {2}${id}:$`, 'm'))[1].split(/^ {2}[A-Za-z0-9_-]+:$/m)[0];
+    assert.match(block, new RegExp(`^ {4}runs-on: ${RUNNERS[id]}$`, 'm'), id);
+    if (id === 'plan') {
+      assert.match(block, /^ {4}if: github\.repository == '21nCo\/superfunctions'$/m);
+      assert.match(block, /^ {6}depot_run: \$\{\{ steps\.depot\.outputs\.run \}\}$/m);
+      assert.match(block, /^ {10}CI_PLAN_MODE: full$/m);
+      assert.match(block, /node scripts\/depot-release-ci\.mjs decide/);
+    } else {
+      assert.match(block, /^ {4}if: github\.repository == '21nCo\/superfunctions' && needs\.plan\.outputs\.depot_run == 'true'( && \(.+\))?$/m, id);
+      assert.match(block, /^ {4}needs: (plan|\[plan(, [a-z-]+)*\])$/m, id);
+    }
+  }
+  // No cross-run cache: a push run replays nothing, and setup-node's cache cannot reach Depot CI's cache service. The
+  // only cache is the commit's passed marker: Plan looks it up, and the last job saves it once every job passed.
+  assert.doesNotMatch(text, /^\s+cache(-dependency-path)?:|turbo-cache-merge\.mjs --(record|merge)|uifn-version-bump|\.turbo\/cache/m);
+  assert.deepEqual([...text.matchAll(/uses: (actions\/cache\/\w+)@/g)].map(match => match[1]), ['actions/cache/restore', 'actions/cache/save']);
+  assert.equal([...text.matchAll(/key: depot-release-ci-passed-\$\{\{ github\.sha \}\}$/gm)].length, 2);
+  const marker = text.split(`\n  ${PASSED_JOB}:\n`)[1];
+  assert.ok(marker, 'the marker job is last');
+  assert.match(marker, new RegExp(`^ {4}needs: \\[${jobs.join(', ')}\\]$`, 'm'));
+  assert.match(marker, /^ {4}if: github\.repository == '21nCo\/superfunctions' && needs\.plan\.outputs\.depot_run == 'true'$/m);
+  assert.match(text, /PASSED_BEFORE: \$\{\{ steps\.passed\.outputs\.cache-hit \}\}/);
+  // Plan only checks that the marker exists (lookup-only): restoring would extract an archive any org run could save.
+  assert.equal([...text.matchAll(/^ {10}lookup-only: true$/gm)].length, 1);
+  assert.match(text, /uses: actions\/cache\/restore@[0-9a-f]{40} # v6\.1\.0\n {8}with:\n {10}path: \/tmp\/depot-release-ci-passed\n {10}key: depot-release-ci-passed-\$\{\{ github\.sha \}\}\n {10}lookup-only: true\n/);
+  assert.doesNotMatch(text, /ubuntu-latest|latchkey|\n{3}/);
+  // A depth-1 fetch of a dev that moved past the tagged commit would break Plan's merge base (no `before` on a tag push).
+  assert.doesNotMatch(text, /--depth=1 origin dev|Refresh common target branches/);
+  // No job reads the remote Turbo cache Depot CI shares across the organization: each has TURBO_CACHE=local:rw.
+  const blocks = text.slice(text.indexOf('\njobs:\n')).split(/^ {2}(?=[A-Za-z0-9_-]+:$)/m).slice(1);
+  assert.equal(blocks.length, jobs.length + 1);
+  for (const block of blocks) {
+    assert.equal([...block.matchAll(/^ {4}env:\n(?: {6}.*\n)*? {6}TURBO_CACHE: local:rw$/gm)].length, 1, block.split('\n')[0]);
+    assert.equal([...block.matchAll(/TURBO_CACHE:/g)].length, 1, block.split('\n')[0]);
+  }
+  // The steps that test, build and check are all still there.
+  for (const step of ['Build', 'Typecheck', 'Test', 'Lint', 'Run McpFn release gate', 'Check package', 'Public tree stays inside the public manifest', 'Release owner and CI gates (SFNS-124)']) {
+    assert.ok(text.includes(`      - name: ${step}\n`), step);
+  }
+});
+
+test('generate refuses a ci.yml it cannot port faithfully', () => {
+  const withJob = source.replace('\njobs:\n', '\njobs:\n  extra:\n    name: Extra\n    if: github.repository == \'21nCo/superfunctions\'\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n\n');
+  assert.throws(() => generate(withJob), /job extra has no Depot runner/);
+  const unguarded = source.replace("  public-boundary:\n    name: Public boundary\n    if: github.repository == '21nCo/superfunctions'\n", '  public-boundary:\n    name: Public boundary\n');
+  assert.throws(() => generate(unguarded), /job public-boundary must have a one-line if:/);
+  assert.throws(() => generate(source.replace('  uifn-version-bump:', '  uifn-bump:')), /job uifn-bump has no Depot runner|no uifn-version-bump job/);
+  assert.throws(() => generate(source.replace(/^jobs:$/m, 'jobs :')), /no top-level jobs|top-level line the Depot workflow does not reproduce: jobs :/);
+  // A job that sets another Turbo cache mode cannot be ported as local-only without a look.
+  assert.throws(() => generate(source.replace('    env:\n      TURBO_CACHE: local:rw\n', '    env:\n      TURBO_CACHE: remote:r\n')), /sets TURBO_CACHE to something other than local:rw/);
+  // Nothing on a kept line may turn the shared remote cache back on: a --cache flag outranks TURBO_CACHE.
+  const build = './node_modules/.bin/turbo run build --concurrency=100% --summarize || status=$?';
+  assert.ok(source.includes(build));
+  for (const flag of ['--cache=local:rw,remote:r', '--cache remote:rw', '--cache="remote:r"', '--remote-only', '--remote-cache-read-only']) {
+    assert.throws(() => generate(source.replace(build, build.replace('--summarize', `--summarize ${flag}`))), /cache setting the Depot port cannot keep local-only|configures Turbo remote caching/, flag);
+  }
+  // A local-only --cache flag is kept.
+  assert.doesNotThrow(() => generate(source.replace(build, build.replace('--summarize', '--summarize --cache=local:rw'))));
+  // A step's own TURBO_CACHE (or a remote-only variable) would override the job's.
+  const stepEnv = '        env:\n          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs\n';
+  assert.ok(source.includes(stepEnv));
+  for (const extra of ['          TURBO_CACHE: remote:rw\n', '          TURBO_REMOTE_ONLY: "true"\n']) {
+    assert.throws(() => generate(source.replace(stepEnv, stepEnv + extra)), /must set TURBO_CACHE only in its job env|configures Turbo remote caching/, extra);
+  }
+  // Top-level settings the port does not carry would make Depot steps run differently, so they refuse.
+  for (const extra of ['env:\n  CI_EXTRA: "1"\n', 'defaults:\n  run:\n    shell: bash\n', "'env':\n  CI_EXTRA: '1'\n", 'env :\n  CI_EXTRA: "1"\n', '"defaults": {}\n']) {
+    assert.throws(() => generate(source.replace('\njobs:\n', `\n${extra}\njobs:\n`)), /has a top-level line the Depot workflow does not reproduce/, extra);
+  }
+  // The dropped job must stay pull-request-only; a push check would otherwise vanish from the Depot workflow.
+  const pushToo = source.replace(
+    "if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev')",
+    "if: github.repository == '21nCo/superfunctions' && (github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push')",
+  );
+  assert.notEqual(pushToo, source);
+  assert.throws(() => generate(pushToo), /job uifn-version-bump no longer runs only on pull requests/);
+  const negated = source.replace(
+    "(github.event_name == 'pull_request' && github.base_ref == 'dev')",
+    "(github.event_name == 'pull_request' && github.base_ref == 'dev') == false && (github.event_name == 'push')",
+  );
+  assert.throws(() => generate(negated), /job uifn-version-bump no longer runs only on pull requests/);
+  // A dropped step that changes (a check added to it) or disappears needs a fresh look at the port.
+  const refreshed = source.replace('          git fetch --no-tags --depth=1 origin main || true\n', '          git fetch --no-tags --depth=1 origin main || true\n          node scripts/some-new-check.mjs\n');
+  assert.notEqual(refreshed, source);
+  assert.throws(() => generate(refreshed), /step plan\/Refresh common target branches changed since the Depot port dropped it/);
+  const renamed = source.replace('      - name: Refresh common target branches\n', '      - name: Refresh target branches\n');
+  assert.notEqual(renamed, source);
+  assert.throws(() => generate(renamed), /no longer has step plan\/Refresh common target branches/);
+  // A second step with a dropped step's name cannot hide behind the pinned one.
+  const twice = source.replace('      - name: Refresh common target branches\n', '      - name: Refresh common target branches\n        run: node scripts/some-new-check.mjs\n\n      - name: Refresh common target branches\n');
+  assert.throws(() => generate(twice), /has two steps plan\/Refresh common target branches/);
+  // Only the exact cache bookkeeping line goes; anything more on it, or another use of the merge, refuses.
+  const line = '          node scripts/turbo-cache-merge.mjs --record build --steps-dir "$RUNNER_TEMP/turbo-steps" || true';
+  assert.ok(source.includes(`${line}\n`));
+  for (const changed of [`${line}; node scripts/check-x.mjs`, line.replace('|| true', '|| status=$?')]) {
+    assert.throws(() => generate(source.replace(`${line}\n`, `${changed}\n`)), /not one the Depot port knows how to drop/, changed);
+  }
+  for (const permissions of ['permissions:\n  contents: read\n  actions: read\n', 'permissions:\n  contents: read\n\n  actions: write\n', 'permissions:\n  contents: read\n  # note\n  actions: write\n', 'permissions: read-all\n']) {
+    assert.throws(() => generate(source.replace('permissions:\n  contents: read\n', permissions)), /permissions must be "contents: read"/, permissions);
+  }
+  assert.throws(() => generate(source.replace('\njobs:\n', `\njobs:\n  ${PASSED_JOB}:\n    name: X\n    if: github.repository == '21nCo/superfunctions'\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n\n`)), new RegExp(`job ${PASSED_JOB} has no Depot runner|has a job named ${PASSED_JOB}`));
+});
+
+test('check reports a stale Depot workflow and a ci.depot that does not match it', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'depot-release-ci-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, '.github/workflows'), { recursive: true });
+  mkdirSync(path.join(root, '.depot/workflows'), { recursive: true });
+  writeFileSync(path.join(root, SOURCE), source);
+  const { text, jobs } = generate(source);
+  const manifest = depot => ({ version: 1, paths: { datafn: 'public' }, rootFiles: { public: [] }, ci: { workflow: 'ci.yml', depot } });
+  const depot = { org: 'g1lj9jmwqj', workflow: 'ci.yml', refs: TAG_GLOBS.map(glob => `refs/tags/${glob}`), jobs, until: '2027-01-01T00:00:00Z' };
+  const write = (target, data) => {
+    writeFileSync(path.join(root, TARGET), target);
+    writeFileSync(path.join(root, PULL_REQUEST_TARGET), generatePullRequest(source));
+    writeFileSync(path.join(root, 'superfunctions.owners.json'), JSON.stringify(data));
+  };
+  write(text, manifest(depot));
+  assert.deepEqual(check(root), []);
+  write(text.replace('runs-on: depot-ubuntu-24.04-4', 'runs-on: depot-ubuntu-24.04'), manifest(depot));
+  assert.match(check(root).join('\n'), /is not generated from \.github\/workflows\/ci\.yml/);
+  write(text, manifest({ ...depot, jobs: jobs.filter(id => id !== 'devfn') }));
+  assert.match(check(root).join('\n'), /ci\.depot\.jobs .* must list the jobs/);
+  write(text, manifest({ ...depot, refs: ['refs/tags/*-v*.*.*'] }));
+  assert.match(check(root).join('\n'), /ci\.depot\.refs must be/);
+  // Without ci.depot the Depot workflow must still match, and only that is checked.
+  write(text, { version: 1, paths: { datafn: 'public' }, rootFiles: { public: [] } });
+  assert.deepEqual(check(root), []);
+  writeFileSync(path.join(root, PULL_REQUEST_TARGET), generatePullRequest(source).replace('exit 1', 'exit 0'));
+  assert.match(check(root).join('\n'), /pull-request-ci\.yml is not generated from/);
+  rmSync(path.join(root, TARGET));
+  assert.match(check(root).join('\n'), /cannot be read/);
+});
+
+const jobBlock = (text, id) => text.slice(text.indexOf('\njobs:\n')).split(new RegExp(`^ {2}${id}:$`, 'm'))[1].split(/^ {2}[A-Za-z0-9_-]+:$/m)[0];
+const stepNames = block => [...block.matchAll(/^ {6}- name: (.+)$/gm)].map(match => match[1]);
+
+/** Evaluates the subset of GitHub expressions the scope conditions use; a missing property is null, as on GitHub. */
+function evaluate(expression, { github, vars = {}, env = {}, needs = {} }) {
+  const get = dotted => dotted.split('.').reduce((value, key) => value?.[key] ?? null, { github, vars, env, needs });
+  const js = expression.replace(/'[^']*'|\b(?:github|vars|env|needs)(?:\.[A-Za-z_-]+)+/g, token =>
+    token.startsWith("'") ? token : `(get(${JSON.stringify(token)}) ?? '')`);
+  return new Function('get', 'always', `return ${js}`)(get, () => true);
+}
+const field = (block, key) => new RegExp(`^ {2,6}${key}: (?:\\$\\{\\{ (.+) \\}\\}|(.+))$`, 'm').exec(block);
+const evaluateField = (block, key, context) => {
+  const [, expression, plain] = field(block, key);
+  return expression || key === 'if' ? evaluate(expression ?? plain, context) : plain;
+};
+
+const REPO = '21nCo/superfunctions';
+const pullRequest = ({ action = 'synchronize', base = 'dev', head = REPO, on = 'true' } = {}) => ({
+  github: { repository: REPO, event_name: 'pull_request', base_ref: base, run_id: 7, event: { action, pull_request: { number: 12, head: { repo: { full_name: head } } } } },
+  vars: on === null ? {} : { CI_PR_CHECKS_ON_DEPOT: on },
+});
+const mergeGroup = (on = 'true') => ({
+  github: { repository: REPO, event_name: 'merge_group', run_id: 7, event: { action: 'checks_requested', merge_group: { base_ref: 'refs/heads/dev' } } },
+  vars: on === null ? {} : { CI_PR_CHECKS_ON_DEPOT: on },
+});
+const planned = { plan: { outputs: { run_js: 'true', run_python: 'true', mcpfn_only: 'false' } } };
+const REQUIRED = { plan: 'Plan', 'javascript-result': 'JavaScript', 'python-result': 'Python' };
+
+test('the pull request workflow runs the required checks of ci.yml and only those', () => {
+  const text = generatePullRequest(source);
+  const ids = [...text.slice(text.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)].map(match => match[1]);
+  assert.deepEqual(ids, ['plan', 'javascript', 'javascript-result', 'python', 'python-result']);
+  assert.match(text, /^on:\n {2}pull_request:\n {4}branches: \[dev\]\n {4}types: \[opened, synchronize, reopened\]\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}workflow_dispatch:\n\npermissions:\n {2}contents: read\n/m);
+  assert.doesNotMatch(text, /secrets\.|depot_run|SELECT_ONLY|\n{3}/);
+  // Each job keeps every step of ci.yml's job but the cross-run cache ones, and the affected-package selection.
+  const dropped = /Refresh common target branches|Turbo cache( key)?$|the restored (Turbo )?cache|this push was already tested/;
+  for (const [id, runner] of Object.entries(PULL_REQUEST_RUNNERS)) {
+    const block = jobBlock(text, id);
+    assert.deepEqual(stepNames(block), stepNames(jobBlock(source, id)).filter(name => !dropped.test(name)), id);
+    assert.match(block, new RegExp(`^ {4}runs-on: ${runner}$`, 'm'), id);
+    assert.equal([...block.matchAll(/TURBO_CACHE: local:rw$/gm)].length, 1, id);
+  }
+  // The planner step carries no condition: a skipped plan names no packages, which the result jobs read as none planned.
+  assert.match(text, /^ {6}- name: Build CI plan\n {8}id: plan\n {8}env:\n {10}CI_PLAN_MODE: \$\{\{ \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'\) && 'affected' \|\| 'full' \}\}\n {8}run: node scripts\/ci-plan\.mjs\n\n/m);
+});
+
+test('only a pull request event in scope, a merge queue group, or a dispatch of a pushed ref, runs a job or reports a required name', () => {
+  const text = generatePullRequest(source);
+  for (const [context, inScope, why] of [
+    [pullRequest(), true, 'a push'],
+    [pullRequest({ action: 'opened' }), true, 'a new pull request'],
+    [pullRequest({ base: 'main' }), false, 'another base branch'],
+    [pullRequest({ head: 'someone/superfunctions' }), false, 'a fork'],
+    [pullRequest({ on: null }), false, 'the variable unset'],
+    [mergeGroup(), true, 'a merge queue group'],
+    [mergeGroup(null), false, 'a merge queue group with the variable unset'],
+    [{ github: { repository: REPO, event_name: 'workflow_dispatch', run_id: 7, event: {} } }, true, 'a dispatch'],
+    [{ github: { repository: REPO, event_name: 'api', run_id: 7, event: {} } }, false, 'a run with a local patch'],
+  ]) {
+    for (const id of ['plan', 'javascript', 'javascript-result', 'python', 'python-result']) {
+      const block = jobBlock(text, id);
+      assert.equal(Boolean(evaluateField(block, 'if', { ...context, needs: planned })), inScope, `${id}: ${why}`);
+      if (REQUIRED[id]) assert.equal(evaluateField(block, 'name', context), inScope ? REQUIRED[id] : `${REQUIRED[id]} (not run)`, `${id}: ${why}`);
+      // Depot reports a skipped job under a plain name, so a plain name is never a required one.
+      else assert.ok(!Object.values(REQUIRED).includes(/^ {4}name: (.+)$/m.exec(block)[1]), id);
+    }
+    const head = text.slice(0, text.indexOf('\njobs:\n'));
+    const supersedes = context.github.event_name === 'pull_request';
+    assert.equal(evaluateField(head, 'cancel-in-progress', context), supersedes, why);
+    assert.equal(evaluate(/group: pull-request-ci-\$\{\{ (.+) \}\}$/m.exec(head)[1], context), supersedes ? 12 : 7, why);
+  }
+});
+
+test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and gives up their names', () => {
+  for (const [context, stopped, why] of [
+    [pullRequest(), true, 'a pull request into dev'],
+    [pullRequest({ on: null }), false, 'the variable unset'],
+    [pullRequest({ on: 'false' }), false, 'the variable off'],
+    [pullRequest({ head: 'someone/superfunctions' }), false, 'a fork'],
+    [pullRequest({ base: 'main' }), false, 'another base branch'],
+    [{ github: { repository: REPO, event_name: 'push', event: {} }, vars: { CI_PR_CHECKS_ON_DEPOT: 'true' } }, false, 'a push'],
+  ]) {
+    for (const id of ['javascript', 'javascript-result', 'python', 'python-result']) {
+      assert.equal(Boolean(evaluateField(jobBlock(source, id), 'if', { ...context, needs: planned })), !stopped, `${id}: ${why}`);
+    }
+    for (const [id, name] of Object.entries(REQUIRED)) {
+      assert.equal(evaluateField(jobBlock(source, id), 'name', context) === name, !stopped, `${id}: ${why}`);
+      // GitHub does not evaluate a skipped job's name either: while a name is required here, its job runs whatever Plan selects.
+      if (!stopped) assert.ok(evaluateField(jobBlock(source, id), 'if', { ...context, needs: {} }), `${id}: ${why}`);
+    }
+    assert.equal(evaluateField(jobBlock(source, 'plan'), 'SELECT_ONLY', context), stopped, why);
+  }
+  // A plain name is reported even when the job is skipped, so no job in ci.yml has a required one.
+  assert.doesNotMatch(source, /^ {4}name: (Plan|JavaScript|Python)$/m);
+  // While they are stopped, Plan runs no check: only its setup and the package selection.
+  const steps = jobBlock(source, 'plan').split(/^ {6}- name: /m).slice(1);
+  const always = steps.filter(step => !step.includes("\n        if: env.SELECT_ONLY != 'true'\n")).map(step => step.split('\n')[0]);
+  assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Decide whether this push was already tested', 'Build CI plan']);
+});
+
+test('a result job passes only when Plan passed and every check it selected did', () => {
+  const text = generatePullRequest(source);
+  const [block, python] = ['javascript-result', 'python-result'].map(id => jobBlock(text, id));
+  const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  assert.equal(python.split('        run: |\n')[1].replace(/^ {10}/gm, '').replace('Python', 'JavaScript').trim(), script.trim());
+  assert.match(block, /SELECTED: \$\{\{ needs\.plan\.outputs\.run_js == 'true' && needs\.plan\.outputs\.mcpfn_only != 'true' \}\}/);
+  assert.match(python, /SELECTED: \$\{\{ needs\.plan\.outputs\.run_python == 'true' && needs\.plan\.outputs\.mcpfn_only != 'true' \}\}/);
+  for (const [plan, selected, javascript, passes] of [
+    ['success', 'true', 'success', true],
+    ['success', 'false', 'skipped', true],
+    ['success', 'true', 'skipped', false],
+    ['success', 'true', 'failure', false],
+    ['success', 'true', 'cancelled', false],
+    ['failure', 'false', 'skipped', false],
+    ['cancelled', 'false', 'skipped', false],
+    ['', '', '', false],
+  ]) {
+    const { status } = spawnSync('bash', ['-e', '-c', script], { env: { ...process.env, PLAN_RESULT: plan, SELECTED: selected, CHECKS_RESULT: javascript } });
+    assert.equal(status === 0, passes, `${plan}/${selected}/${javascript}`);
+  }
+});
+
+test('neither Depot workflow has the already tested dev push of ci.yml, and a change to it the port does not know refuses', () => {
+  assert.match(source, /steps\.scope\.outputs\.reduced/);
+  for (const text of [generate(source).text, generatePullRequest(source)]) {
+    assert.doesNotMatch(text, /steps\.scope|CI_DEV_SKIP_TESTED|already tested/);
+    assert.match(text, /^ {6}run_js: \$\{\{ steps\.plan\.outputs\.run_js \}\}$/m);
+  }
+  const changed = source.replace("run_js: ${{ steps.scope.outputs.reduced != 'true' &&", "run_js: ${{ steps.scope.outputs.reduced == 'false' &&");
+  assert.notEqual(changed, source);
+  for (const port of [generate, generatePullRequest]) assert.throws(() => port(changed), /line about already tested pushes the port does not know/);
+});
+
+test('generate refuses a change to how ci.yml hands its checks to Depot CI that the port does not know', () => {
+  const changed = source.replace("vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev'", "vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref != 'main'");
+  assert.notEqual(changed, source);
+  for (const port of [generate, generatePullRequest]) {
+    assert.throws(() => port(changed), /line about Depot CI pull requests the port does not know/);
+    assert.throws(() => port(source.replace("env.SELECT_ONLY != 'true'", "env.SELECT_ONLY == 'false'")), /line about Depot CI pull requests the port does not know/);
+  }
+  const otherMode = source.replace("(github.event_name == 'pull_request' || steps.scope.outputs.reduced == 'true') && 'affected'", "github.event_name != 'push' && 'affected'");
+  assert.notEqual(otherMode, source);
+  assert.throws(() => generatePullRequest(otherMode), /sets CI_PLAN_MODE to something the pull request checks do not know/);
+  assert.throws(() => generatePullRequest(source.replace('  python:\n', '  python-packages:\n')), /has no python job for the pull request checks/);
+});
+
+test('decide runs the release CI on a release tag push while ci.depot is on, unless a run of the commit passed it', () => {
+  const run = (ref, passedBefore = false, options = {}) =>
+    decide({ depot: 'depot' in options ? options.depot : DEPOT, ref, passedBefore, attempt: options.attempt ?? '1', now: options.now ?? NOW });
+  assert.deepEqual(run('refs/tags/authfn-v0.13.0'), { run: true, why: 'release tag authfn-v0.13.0 runs the release CI' });
+  assert.equal(run('refs/tags/python-authfn-v0.2.0').run, true);
+  // A later release tag of a commit whose run passed runs only Plan; after a failed run (no marker) it runs again.
+  assert.deepEqual(run('refs/tags/authfn-api-keys-v0.3.4', true), { run: false, why: 'a run of this commit already passed the release CI' });
+  assert.equal(run('refs/tags/authfn-api-keys-v0.3.4', true, { attempt: '' }).run, false);
+  // A re-run always runs every job: it may re-run a failure, or the run that saved the marker.
+  assert.equal(run('refs/tags/authfn-v0.13.0', true, { attempt: '2' }).run, true);
+  for (const ref of ['refs/heads/dev', 'refs/tags/nightly', 'refs/tags/v1.2.3', 'refs/pull/1/merge', '']) {
+    assert.equal(run(ref).run, false, ref);
+  }
+  assert.deepEqual(run('refs/tags/authfn-v0.13.0', false, { depot: null }), { run: false, why: 'superfunctions.owners.json has no ci.depot section' });
+  assert.deepEqual(run('refs/tags/authfn-v0.13.0', false, { now: new Date('2027-01-01T00:00:00Z') }), { run: false, why: 'ci.depot ended at 2027-01-01T00:00:00Z' });
+});

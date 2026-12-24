@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,7 +22,7 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 });
 
 import { validateDevFnConfig } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
+import { requestedProxySettings, FilePortRegistry } from "@devfn/ports";
 import { gatedLauncherStatus, processBirthSignature, processExists, ProcessError, ProcessSupervisor } from "@devfn/processes";
 import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../src/index.js";
 import { writeReceipt } from "../src/runtime.js";
@@ -61,7 +61,7 @@ async function withLifecycle(prefix: string, action: (fixture: { root: string; s
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Fixture process has no birth signature.");
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     const { instanceId } = await resolveInstanceIdentity(config.project.id, root);
     await action({ root, stateDir, toolsDir, registry: new FilePortRegistry(path.join(stateDir, "registry.json")), instanceId });
   } finally {
@@ -100,6 +100,35 @@ await runGatedCommand(process.execPath, ["-e", ${JSON.stringify(command)}], { on
   return JSON.parse(await readFile(launcherFile, "utf8")) as { pid: number; birthSignature?: string };
 }
 
+it.skipIf(process.platform !== "darwin" && process.platform !== "linux")("reports an orphan when stop fails after the wrapper exits", async () => {
+  await withLifecycle("devfn-teardown-stop-failed-orphan-", async ({ root, stateDir }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const ready = await orchestrator.up({ config, root, stateDir });
+    const wrapper = ready.processes[0];
+    const application = Number(await readFile(path.join(root, "app.pid"), "utf8"));
+    const birth = await processBirthSignature(application);
+    const stop = vi.spyOn(ProcessSupervisor.prototype, "stop").mockImplementationOnce(async () => {
+      expect(await processBirthSignature(wrapper.pid)).toBe(wrapper.birthSignature);
+      process.kill(wrapper.pid, "SIGKILL");
+      expect(await waitFor(() => !processExists(wrapper.pid))).toBe(true);
+      throw new ProcessError("DEVFN_PROCESS_STOP_FAILED", "Fixture process stop failed.");
+    });
+    try {
+      const stopped = await orchestrator.down({ config, root, stateDir });
+      expect(stopped).toMatchObject({ state: "degraded", cleanup: {
+        releasedPorts: false, errors: [expect.stringContaining("Fixture process stop failed.")],
+        orphans: [{ orphan: { processGroup: wrapper.pid, members: [expect.objectContaining({ pid: application })] } }],
+      } });
+      expect(stopped.cleanup?.errors[0]).toContain("repeat this devfn down invocation with the same options.");
+      expect(processExists(application)).toBe(true);
+    } finally {
+      stop.mockRestore();
+      if (birth && await processBirthSignature(application) === birth) process.kill(application, "SIGTERM");
+      await waitFor(() => !processExists(application));
+    }
+  });
+}, 60_000);
+
 it("runs a process command only after its identity is recorded, so an interrupted launch never starts it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "devfn-launch-gate-"));
   let wrapperPid: number | undefined;
@@ -137,12 +166,12 @@ it.skipIf(process.platform !== "darwin")("keeps an owner whose identity cannot b
     expect(down.state).toBe("degraded");
     expect(down.cleanup?.errors.join("\n")).toMatch(/identity cannot be verified/);
     expect(down.cleanup).toMatchObject({ removedProxy: false, releasedPorts: false });
+    expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "degraded" });
     expect(processExists(pid)).toBe(true);
     expect(await routedInstances(stateDir)).toEqual([instanceId]);
 
-    for (const replace of [false, true]) {
-      await expect(orchestrator.up({ config, root, stateDir, replace })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { priorStopped: false } });
-    }
+    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY" });
+    await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { priorStopped: false } });
     expect(await readReceipt(config, root, instanceId)).toMatchObject({ invocationId: ready.invocationId, state: "degraded" });
     // Long after down stopped refreshing, a sibling's `devfn ports` and
     // `ports gc` keep the evidence and the routes.
@@ -185,9 +214,8 @@ it.skipIf(process.platform === "win32")("keeps a native owner whose wrapper died
       expect(down.state).toBe("degraded");
       expect(down.cleanup).toMatchObject({ removedProxy: false, releasedPorts: false, stoppedProcesses: [] });
       expect(down.cleanup?.errors.join("\n")).toMatch(/process group/);
-      for (const replace of [false, true]) {
-        await expect(orchestrator.up({ config, root, stateDir, replace })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { priorStopped: false } });
-      }
+      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY" });
+      await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { priorStopped: false } });
       const aged = await registry.read();
       for (const item of [...aged.invocations, ...aged.allocations]) item.updatedAt = "2020-01-01T00:00:00.000Z";
       await writeFile(registry.filePath, JSON.stringify(aged));
@@ -369,6 +397,113 @@ exit 1
     expect(await routedInstances(stateDir)).toEqual([]);
   });
 }, 120_000);
+
+it("never revives an ended claim when a later lifecycle reuses its container", async () => {
+  await withLifecycle("devfn-teardown-reused-container-", async ({ root, stateDir, toolsDir, registry }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const docker = async (running: boolean) => await writeFile(path.join(toolsDir, "docker"), `#!/bin/sh\necho ${running}\n`, { mode: 0o700 });
+    const lost = await orchestrator.up({ config, root, stateDir });
+    await registry.recordOwners(lost.invocationId, "db", [{ container: { id: "reused-container" } }]);
+    await new ProcessSupervisor().stop(lost.processes[0]);
+    await rm(path.join(root, ".devfn"), { recursive: true });
+    await docker(true);
+    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", details: { containers: ["reused-container"] } });
+    await docker(false);
+    const next = await orchestrator.up({ config, root, stateDir });
+    await docker(true);
+    await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true, invocationId: next.invocationId });
+    expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped" });
+    expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: true, state: "stopped" });
+  });
+}, 60_000);
+
+it("removes the routes and ends the interrupted Compose launch of a lifecycle whose receipt is gone before it reports stopped", async () => {
+  await withLifecycle("devfn-teardown-lost-receipt-", async ({ root, stateDir, toolsDir, registry, instanceId }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const ready = await orchestrator.up({ config, root, stateDir });
+    await registry.beginLaunch(ready.invocationId, "db", { projectName: "devfn-fixture", composeService: "db", preExisting: false, existingContainerIds: [], runningContainerIds: [] });
+    await new ProcessSupervisor().stop(ready.processes[0]);
+    await rm(path.join(root, ".devfn"), { recursive: true });
+    const docker = path.join(toolsDir, "docker");
+    await writeFile(docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n", { mode: 0o700 });
+
+    // What the launch created cannot be read yet: nothing is freed or reported stopped.
+    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining("devfn down") });
+    await expect(orchestrator.down({ config, root, stateDir })).rejects.toThrow(/Compose service db/);
+    expect(await routedInstances(stateDir)).toEqual([instanceId]);
+    expect((await registry.read()).allocations.map((item) => item.state)).toEqual(["active"]);
+
+    // The failed attempt is over, so nothing is in progress.
+    await registry.transaction((state) => { state.invocations[0].updatedAt = "2020-01-01T00:00:00.000Z"; });
+    await expect(orchestrator.down({ config, root, stateDir })).rejects.toThrow(/Compose service db/);
+    expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "degraded" });
+
+    // While the launch is being ended, status reports it stopping.
+    const [asked, answer] = [path.join(root, "asked"), path.join(root, "answer")];
+    await writeFile(docker, `#!/bin/sh\n: > '${asked}'\nwhile [ ! -e '${answer}' ]; do sleep 0.05; done\nexit 0\n`, { mode: 0o700 });
+    const down = orchestrator.down({ config, root, stateDir });
+    try {
+      expect(await waitFor(() => existsSync(asked))).toBe(true);
+      expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "stopping" });
+    } finally {
+      await writeFile(answer, "");
+    }
+    expect(await down).toMatchObject({ state: "stopped", alreadyStopped: true });
+    expect(await routedInstances(stateDir)).toEqual([]);
+    expect((await registry.read()).allocations.map((item) => item.state)).toEqual(["released"]);
+    expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: true, state: "stopped" });
+  });
+}, 60_000);
+
+it("ends no interrupted Compose launch while a later lifecycle without a receipt still runs", async () => {
+  await withLifecycle("devfn-teardown-shared-launch-", async ({ root, stateDir, toolsDir, registry, instanceId }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const older = "test-older-invocation";
+    await registry.reserve({ instanceId, projectId: "fixture", invocationId: older, profile: "default", requests: [] });
+    await registry.beginLaunch(older, "db", { projectName: "devfn-fixture", composeService: "db", preExisting: false, existingContainerIds: [], runningContainerIds: [] });
+    const launch = (await registry.read()).invocations[0];
+    await registry.release({ invocationId: older });
+    const ready = await orchestrator.up({ config, root, stateDir });
+    await registry.transaction((state) => { Object.assign(state.invocations.find((item) => item.id === older)!, launch); });
+    await rm(path.join(root, ".devfn"), { recursive: true });
+    const dockerLog = path.join(root, "docker.log");
+    await writeFile(path.join(toolsDir, "docker"), `#!/bin/sh\necho "$@" >> '${dockerLog}'\nexit 0\n`, { mode: 0o700 });
+    const { processes: [managed] } = ready;
+    try {
+      await expect(orchestrator.down({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", details: { invocationId: ready.invocationId } });
+      expect(existsSync(dockerLog)).toBe(false);
+    } finally {
+      await new ProcessSupervisor().stop(managed);
+    }
+    expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
+    expect(existsSync(dockerLog)).toBe(true);
+  });
+}, 60_000);
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps what an expired interrupted start left running, and an unreadable registry, from being reported stopped", async () => {
+  await withLifecycle("devfn-teardown-expired-start-", async ({ root, stateDir, registry }) => {
+    const orchestrator = new DevFnOrchestrator();
+    const ready = await orchestrator.up({ config, root, stateDir });
+    await rm(path.join(root, ".devfn"), { recursive: true });
+    // Its ports expired and were collected; its journal still names the running process.
+    await registry.transaction((state) => {
+      Object.assign(state.invocations[0], { state: "failed", errorCode: "DEVFN_INTERRUPTED" });
+      state.allocations = [];
+    });
+    const pids = [ready.processes[0].pid];
+    try {
+      expect(await orchestrator.status({ config, root, stateDir })).toMatchObject({ ok: false, state: "degraded" });
+      await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", details: { pids } });
+      await expect(orchestrator.down({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", details: { pids } });
+      await chmod(stateDir, 0o000);
+      await expect(orchestrator.down({ config, root, stateDir })).rejects.toMatchObject({ code: "EACCES" });
+    } finally {
+      await chmod(stateDir, 0o700);
+      await new ProcessSupervisor().stop(ready.processes[0]);
+    }
+    expect(await orchestrator.down({ config, root, stateDir })).toMatchObject({ state: "stopped", alreadyStopped: true });
+  });
+}, 60_000);
 
 it("keeps an owner that is still running after its stop was refused on identity grounds, through down, replace and gc", async () => {
   await withLifecycle("devfn-teardown-refused-stop-", async ({ root, stateDir, registry, instanceId }) => {

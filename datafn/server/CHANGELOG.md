@@ -1,5 +1,121 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `readStoredLegacyGrantClassification(adapter, id, options)` reads and verifies
+  a grant classification alongside its lossless SQLite storage fingerprint in a
+  single storage snapshot, for the exact id requested. It verifies valid SQLite
+  values that `readLegacyGrantClassification` leaves unclassified: text containing
+  `U+FFFD` or unpaired surrogates, surrogate pairs in a UTF-16 database, and
+  whole-number `REAL` regions outside the safe integer range (DATA-157).
+
+### Changed
+
+- Legacy grant classification markers now use format version 3 across all
+  supported stores (memory, SQLite, and PostgreSQL). Pre-version-3 markers read
+  as `unclassified` on every adapter and must be re-swept after upgrading
+  (DATA-157).
+- `LegacyGrantClassificationResult.id` widened from `string` to `unknown`
+  (source-breaking for callers treating `id` as `string`) and results include a
+  physical `locator` when quarantining malformed non-string SQLite grant IDs
+  (DATA-157).
+
+### Fixed
+
+- Closed legacy grant classifier edge cases: exact SQLite `REAL` timestamp
+  compare-and-set guards, memory field-presence and `Object.is` compare-and-set
+  semantics, physical-locator quarantine for malformed SQLite grant IDs, lossy
+  non-timestamp SQLite integer quarantine, and fail-closed SQLite readback when
+  malformed bytes replace a classified text value (DATA-157).
+
+## 0.10.1
+
+Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs
+with `@datafn/client` 0.2.1.
+
+### Fixed
+
+- Inline `children.*` on a forward self-referential htree relation, in `/query`
+  and in `/transact` query steps, applies the resource's policy to each direct
+  child (DATA-172):
+  - Only fields the read policy allows are returned, and the implicit order uses
+    only those fields.
+  - On resources with the `archivable` or `trash` capability, archived and
+    trashed children are left out unless the query sets
+    `metadata.includeArchived` or `metadata.includeTrashed`.
+
+  Unchanged: children are matched by their stored path, so a row linked only by
+  its foreign key is not returned, and a readable record with a stored path and
+  no children returns `children: []`. `children.**` also behaves as before.
+
+## 0.10.0
+
+Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.0.
+
+### Added
+
+- `clone` accepts `strictPage`. With a `page`, it returns a page that is
+  complete (`completePage: true`) or fails, and reports the latest change
+  position of each join store the page involves, so a client can repair its
+  offline edits from pages that were read at one position (DATA-174).
+
+### Changed
+
+- A retry of a mutation whose legacy 0.2.x receipt still exists is refused
+  after the attribution cutoff (`legacy-receipt-cutoff`), and the cutoff is
+  checked again once the change-log evidence has been read, so evidence that
+  arrives after the cutoff no longer counts (DATA-171, DATA-174).
+
+## 0.9.1
+
+### Fixed
+
+- During an upgrade from 0.2.x, set `idempotency.legacyTransition.until` to
+  enable lookup of legacy mutation receipts in the database store (DATA-168).
+  When the change log attributes a receipt to the retry's namespace and write,
+  `/mutation` and `/push` acknowledge the retry without repeating the write and
+  save a scoped receipt. Ambiguous receipts return a non-retryable conflict.
+
+## 0.9.0
+
+Requires `@datafn/core` 0.3.0.
+
+### Added
+
+- Commit events: `datafnCommitEventsPlugin` calls your `onDelete` hook inside
+  the transaction of a permanent delete of a watched resource (including cascade
+  deletes), with the row exactly as the delete removed it. An event the hook
+  enqueues with `enqueueCommitEvent` is stored in that same transaction, so a
+  committed delete keeps it and a rolled-back one leaves none (DATA-110).
+- `createCommitEventDrainer` and `drainCommitEvents` deliver those events to an
+  idempotent sink. Each event and each cleanup decision is sealed with a host
+  secret, claims use a generation fence and lease, and a row whose seals no
+  longer verify is isolated and never acted on (DATA-109). The plugin, drainer,
+  fence helpers and types are exported; see the Commit Events guide.
+- Two on-demand internal tables, `commit_events` and `commit_event_fences`,
+  listed in the namespace storage manifest so a namespace copy includes them.
+  Namespace erase deletes the commit events created at or before its cutoff and
+  keeps the namespace's fence row, a lock row that holds the namespace
+  identifier.
+
+### Fixed
+
+- `DbIdempotencyStore` overwrites a retryable result only while the stored
+  result is still the one it read, so a stale overwrite cannot replace a result
+  another retry stored.
+- Delete traversal keys records by resource and id together, so resources whose
+  names contain `:` no longer collide when relation delete policies are checked
+  and applied.
+
+### Changed
+
+- Commit-event capture is opt-in: a host that does not install the plugin
+  records no events. Namespace erase may create the empty `commit_events`
+  table if it is missing. The `NamespaceStorageLogicalRole` type widens by
+  `commit_events` and `commit_event_fences`.
+
 ## 0.8.1
 
 0.8.0 was tagged but never published; this release carries its changes.

@@ -10,14 +10,13 @@ import { expect, it, vi } from "vitest";
 import { ProcessSupervisor, processBirthSignature } from "@devfn/processes";
 import { CaddyProxyController, proxyListenerPorts, registerDomain } from "@devfn/proxy";
 import { validateDevFnConfig } from "@devfn/config";
-import { allocateEphemeralPort, bindProbe, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock, withRoutingLock } from "@devfn/ports";
+import { requestedProxySettings, allocateEphemeralPort, bindProbe, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock, withRoutingLock } from "@devfn/ports";
 import { DevFnOrchestrator, domainAliases, readReceipt, resolveAllocationUrls, resolveInstanceIdentity, resolveLocalHostname } from "../src/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 const execFileAsync = promisify(execFile);
 
-// Fixtures that need the fixed Caddy admin port 127.0.0.1:2019 free share one
-// machine-wide lock with other DevFn packages' fixtures that bind it.
+const { adminPort } = requestedProxySettings();
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
   await withFileLock(caddyAdminLockPath(), action, { timeoutMs: 120_000 });
 
@@ -113,7 +112,7 @@ it("protects Caddy listener ports for selected proxy routes while preserving no-
           // The failed start's claim ends only when no listener provably
           // remains on its ports: a host process already listening there, or
           // a privileged UDP bind this user is denied (Linux 80/443), keeps it.
-          const absenceUnprovable = Boolean(await foreignProxyListenerNote()) || !await isPortAvailable(2019, "tcp", "127.0.0.1") ||
+          const absenceUnprovable = Boolean(await foreignProxyListenerNote()) || !await isPortAvailable(adminPort, "tcp", "127.0.0.1") ||
             (await Promise.all([httpPort, httpsPort].map((port) => bindProbe(port, "udp", "127.0.0.1")))).some((probe) => probe === "denied");
           if (absenceUnprovable) {
             await expect(laterSibling).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
@@ -125,8 +124,8 @@ it("protects Caddy listener ports for selected proxy routes while preserving no-
 })), 150_000);
 
 it("retires a proven abandoned proxy claim before first-start exact-port preflight", async ({ skip }) => await withCaddyAdminPort(async () => {
-  // The fixture serves the live owner's admin configuration on Caddy's fixed admin port.
-  if (!await isPortAvailable(2019, "tcp", "127.0.0.1")) skip("127.0.0.1:2019 is in use, so the owner's admin configuration cannot be served on this host.");
+  // The fixture serves the live owner's admin configuration on the fixture's admin port.
+  if (!await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so the owner's admin configuration cannot be served on this host.`);
   const root = await mkdtemp(path.join(tmpdir(), "devfn-preflight-abandoned-"));
   const stateDir = path.join(root, "state");
   const port = await allocateEphemeralPort();
@@ -134,16 +133,16 @@ it("retires a proven abandoned proxy claim before first-start exact-port preflig
   const started = path.join(root, "started");
   // The live owner's admin configuration is the evidence that it no longer
   // listens on the claimed port.
-  const admin = http.createServer((_request, response) => response.end(JSON.stringify({ admin: { listen: "127.0.0.1:2019" } })));
+  const admin = http.createServer((_request, response) => response.end(JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` } })));
   try {
-    await new Promise<void>((resolve, reject) => admin.once("error", reject).listen(2019, "127.0.0.1", resolve));
+    await new Promise<void>((resolve, reject) => admin.once("error", reject).listen(adminPort, "127.0.0.1", resolve));
     await registry.reserve({ projectId: "old", instanceId: "abandoned", invocationId: "old", profile: "default", requests: [], proxyListenerPorts: [port] });
     const state = await registry.read();
     state.invocations[0].updatedAt = "2020-01-01T00:00:00.000Z";
     await writeFile(registry.filePath, JSON.stringify(state));
     const birthSignature = await processBirthSignature(process.pid);
     expect(birthSignature).toBeTruthy();
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: { preferred: port, exact: true } },
       processes: { app: { adapter: "command", command: [process.execPath, "-e", "require('node:fs').writeFileSync(process.argv[1], 'started'); process.exit(7)", started], ports: ["app"] } },
       profiles: { default: { processes: ["app"], proxy: false } } });
@@ -165,7 +164,7 @@ it("keeps a ready process and its lease when a changed exact port is externally 
     const port = (external.address() as net.AddressInfo).port;
     const replacement = validateDevFnConfig({ ...original, ports: { app: { preferred: port, exact: true } } });
     const registryBefore = (await new FilePortRegistry(path.join(stateDir, "registry.json")).read()).allocations;
-    await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
+    await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
     expect((await readReceipt(original, root, first.instanceId))?.state).toBe("ready");
     expect((await new FilePortRegistry(path.join(stateDir, "registry.json")).read()).allocations).toEqual(registryBefore);
     expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
@@ -178,7 +177,7 @@ it("keeps a ready process and its lease when a changed exact port is externally 
     try {
       // An unrelated process wins the port after the read-only preflight.
       // Reservation still happens before the old ready process is stopped.
-      await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
+      await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
       expect((await readReceipt(original, root, first.instanceId))?.state).toBe("ready");
       expect((await new FilePortRegistry(path.join(stateDir, "registry.json")).read()).allocations).toEqual(registryBefore);
       expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
@@ -231,7 +230,7 @@ it("keeps a ready v0.1 process and sibling routes when proxy replacement selects
       ports: { app: { preferred: proxyListenerPorts().httpsPort, exact: true } },
       processes: original.processes, profiles: { default: { processes: ["app"], proxy: true } },
       hostnames: { app: { target: "app", hostname: "fixture.localhost" } } });
-    await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({
+    await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({
       code: "DEVFN_PORT_CONFLICT", message: expect.stringContaining("change the service's exact port"),
     });
     expect((await readReceipt(original, root, first.instanceId))?.invocationId).toBe(first.invocationId);
@@ -260,20 +259,20 @@ it("keeps a ready service when replacement selects a sibling proxy listener or h
       targetHost: "127.0.0.1", targetPort: first.allocations[0].port, tls: "off", updatedAt: new Date().toISOString() }] });
     await writeFile(routeFile, siblingRoutes);
     const exact = validateDevFnConfig({ ...original, ports: { app: { preferred: siblingPort, exact: true } } });
-    await expect(orchestrator.up({ config: exact, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
+    await expect(orchestrator.up({ config: exact, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
     const leasedPort = await allocateEphemeralPort();
     await registry.reserve({ projectId: "sibling", instanceId: "sibling", invocationId: "sibling-lease", profile: "default",
       requests: [{ name: "api", spec: { preferred: leasedPort, exact: true } }] });
     const withSiblingLease = await registry.read();
     const leasedExact = validateDevFnConfig({ ...original, ports: { app: { preferred: leasedPort, exact: true } } });
-    await expect(orchestrator.up({ config: leasedExact, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
+    await expect(orchestrator.up({ config: leasedExact, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
     const route = validateDevFnConfig({ ...original, profiles: { default: { processes: ["app"], proxy: true } },
       hostnames: { app: { target: "app", hostname: "claimed.localhost" } } });
-    await expect(orchestrator.up({ config: route, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
+    await expect(orchestrator.up({ config: route, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
     await rm(routeFile);
     const pendingFile = path.join(stateDir, "proxy-routes.pending.json");
     await writeFile(pendingFile, siblingRoutes);
-    await expect(orchestrator.up({ config: route, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
+    await expect(orchestrator.up({ config: route, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
     expect((await readReceipt(original, root, first.instanceId))?.invocationId).toBe(first.invocationId);
     expect((await readReceipt(original, root, first.instanceId))?.state).toBe("ready");
     expect((await registry.read()).allocations).toEqual(withSiblingLease.allocations);
@@ -314,22 +313,22 @@ it("rejects an occupied Caddy listener before stopping a ready replacement", asy
     // An unprivileged Linux test cannot occupy port 80 itself.
     if (await isPortAvailable(proxyListenerPorts().httpPort)) {
       await new Promise<void>((resolve, reject) => listener.once("error", reject).listen(proxyListenerPorts().httpPort, "127.0.0.1", resolve));
-      await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
+      await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
       expect((await readReceipt(original, root, first.instanceId))?.state).toBe("ready");
       expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
       await new Promise<void>((resolve) => listener.close(() => resolve()));
     }
-    await new Promise<void>((resolve, reject) => listener.once("error", reject).listen(2019, "127.0.0.1", resolve));
-    await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
+    await new Promise<void>((resolve, reject) => listener.once("error", reject).listen(adminPort, "127.0.0.1", resolve));
+    await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
     expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
     await new Promise<void>((resolve) => listener.close(() => resolve()));
     const unavailable = vi.spyOn(CaddyProxyController.prototype, "available").mockResolvedValue(false);
     try {
-      await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_UNAVAILABLE" });
+      await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_UNAVAILABLE" });
       expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
     } finally { unavailable.mockRestore(); }
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nif [ \"$1\" = validate ]; then exit 1; fi\nexit 0\n", { mode: 0o700 });
-    await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_CONFIG_INVALID" });
+    await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_CONFIG_INVALID" });
     expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
   } finally {
     if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
@@ -356,14 +355,14 @@ it("preserves a ready replacement target when Caddy starts failing after validat
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const replacement = validateDevFnConfig({ ...original, profiles: { default: { processes: ["app"], proxy: true } },
       hostnames: { app: { target: "app" } } });
-    await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
+    await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
     expect((await readReceipt(original, root, first.instanceId))?.invocationId).toBe(first.invocationId);
     expect((await readReceipt(original, root, first.instanceId))?.state).toBe("ready");
     const after = await new FilePortRegistry(path.join(stateDir, "registry.json")).read();
     expect(after.allocations.filter((allocation) => allocation.invocationId === first.invocationId)).toEqual(before.allocations);
     expect(JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8"))).toEqual(siblingRoutes);
     expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
-    await expect(orchestrator.up({ config: original, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+    await expect(orchestrator.up({ config: original, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
   } finally {
     if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
     await rm(path.join(stateDir, "proxy-routes.json"), { force: true });
@@ -380,7 +379,7 @@ it("releases prior and replacement leases when a replacement with a changed exac
     const nextPort = await allocateEphemeralPort();
     const replacement = validateDevFnConfig({ ...original, ports: { app: { preferred: nextPort, exact: true } },
       processes: { app: { ...original.processes!.app, command: [process.execPath, "failed.mjs"] } } });
-    await expect(orchestrator.up({ config: replacement, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_START_FAILED",
+    await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_START_FAILED",
       details: { priorInvocationId: first.invocationId, priorStopped: true } });
     await expect(fetch(`http://127.0.0.1:${first.allocations[0].port}/`)).rejects.toThrow();
     expect((await readReceipt(original, root, first.instanceId))?.state).toBe("failed");
@@ -428,7 +427,7 @@ it("recovers a replacement interrupted after the prior lifecycle stopped", async
       replacingInvocationId: first.invocationId, requests: [{ name: "app", spec: { preferred: first.allocations[0].port, exact: true } }] });
     await registry.updateInvocation("pending-replacement", { state: "starting" });
     await new ProcessSupervisor().stop(first.processes[0]);
-    const recovered = await orchestrator.up({ config, root, stateDir });
+    const recovered = await orchestrator.up({ config, root, stateDir, replace: true });
     expect(recovered.allocations[0].port).toBe(first.allocations[0].port);
     expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("old");
     const state = await registry.read();
@@ -448,7 +447,7 @@ it("keeps replacement ports leased through sibling reconciliation while replacem
     const first = await orchestrator.up({ config: original, root, stateDir });
     const replacement = validateDevFnConfig({ ...original,
       processes: { app: { ...original.processes!.app, command: [process.execPath, "failed.mjs"] } } });
-    const pending = orchestrator.up({ config: replacement, root, stateDir });
+    const pending = orchestrator.up({ config: replacement, root, stateDir, replace: true });
     const expectedFailure = expect(pending).rejects.toMatchObject({ code: "DEVFN_START_FAILED" });
     await waitForFile(marker);
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
@@ -478,7 +477,7 @@ it("allows a renamed service to reuse its own ready exact TCP lease", async () =
     const renamed = validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { renamed: { preferred: port, exact: true } },
       processes: { renamed: { ...processSpec, ports: ["renamed"], health: { type: "http", port: "renamed", timeoutMs: 5000 } } },
       profiles: { default: { processes: ["renamed"] } } });
-    const second = await orchestrator.up({ config: renamed, root, stateDir });
+    const second = await orchestrator.up({ config: renamed, root, stateDir, replace: true });
     expect(second.invocationId).not.toBe(first.invocationId);
     expect(second.allocations[0]).toMatchObject({ service: "renamed", port });
     expect(await fetch(`http://127.0.0.1:${port}/`).then((response) => response.text())).toBe("ready");
@@ -609,7 +608,7 @@ it("does not hold the shared routing lock during a prior health probe", async ()
       requests: [{ name: "api", spec: { preferred: siblingPort, exact: true } }] });
     expect(await settledWithin(sibling)).toBe(true);
     await writeFile(release, "1");
-    await expect(pending).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+    await expect(pending).resolves.toMatchObject({ alreadyRunning: true });
     expect((await readReceipt(config, root, first.instanceId))?.state).toBe("ready");
   } finally {
     await writeFile(release, "1").catch(() => undefined);
@@ -702,7 +701,7 @@ it("keeps registered-domain aliases and routes isolated across two Git worktrees
     await registerDomain(stateDir, { domain: "dev.example.test", projectId: "fixture", repositoryIdentity: main.repositoryIdentity, tls: "internal" }, dns);
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Test process has no birth signature.");
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature }));
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const proxy = new CaddyProxyController(stateDir, dns);

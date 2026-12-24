@@ -192,6 +192,7 @@ describe('createCheckout -> POST /checkouts', () => {
       billingAccount,
       plan,
       price: discounted,
+      applyTrial: true,
       metadata: { billfn_region: 'euwest', nested: { ignored: true } },
       customer: {
         email: 'ada@example.com',
@@ -226,6 +227,22 @@ describe('createCheckout -> POST /checkouts', () => {
       checkoutUrl: recorded.createCheckoutSession.response.checkout_url,
       raw: recorded.createCheckoutSession.response
     });
+  });
+
+  it.each([
+    { decision: false, expectedDays: 0 },
+    { decision: undefined, expectedDays: 7 }
+  ])('sends $expectedDays trial days when the core decision is $decision', async ({ decision, expectedDays }) => {
+    const api = dodoApi({ 'POST /checkouts': recorded.createCheckoutSession.response });
+    await provider(api.fetchMock).createCheckout?.({
+      checkoutSessionId: 'chk_123',
+      billingAccount,
+      plan,
+      price: { ...monthPrice, trialDays: 7 },
+      applyTrial: decision
+    });
+
+    expect(api.calls[0]?.body?.subscription_data).toEqual({ trial_period_days: expectedDays });
   });
 
   it('sends a one-time price as a cart without subscription data and leaves unknown customer fields out', async () => {
@@ -952,6 +969,39 @@ describe('refundCharge -> POST /refunds', () => {
     ]);
     expect(paths(api.calls.slice(fullStart, otherCurrencyStart))).toEqual([`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
     expect(paths(api.calls.slice(otherCurrencyStart))).toEqual([`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
+  });
+
+  it.each([
+    { scenario: 'fully covered', paid: 'USD', second: { currency: 'usd' }, blocked: true },
+    { scenario: 'a remaining balance', paid: 'USD', second: { amount: 599 }, blocked: false },
+    { scenario: 'incomparable refund currency', paid: 'USD', second: { currency: 'EUR' }, blocked: false },
+    { scenario: 'missing refund currency', paid: 'USD', second: { currency: undefined }, blocked: false },
+    { scenario: 'missing payment currency', paid: undefined, second: {}, blocked: false },
+    { scenario: 'a refund listed twice', paid: 'USD', second: { refund_id: 'ref_first' }, blocked: false },
+    { scenario: 'an incomplete extra summary', paid: 'USD', second: {}, extra: { amount: undefined }, blocked: true },
+    { scenario: 'conflicting comparable summaries', paid: 'USD', second: {}, extra: { amount: 601 }, blocked: false },
+    { scenario: 'conflicting currencies for the same refund', paid: 'USD', second: {}, extra: { currency: 'EUR' }, blocked: false },
+    { scenario: 'another payment', paid: 'USD', second: { payment_id: 'pay_other' }, blocked: false },
+    { scenario: 'an unsettled refund', paid: 'USD', second: { status: 'pending' }, blocked: false }
+  ])('uses comparable Dodo payment history after a catalog currency change, $scenario', async ({ paid, second, extra, blocked }) => {
+    const first = { refund_id: 'ref_first', payment_id: PAYMENT_ID, is_partial: true, status: 'succeeded', amount: 600, currency: 'USD' };
+    const refunds = [first, { ...first, refund_id: 'ref_other', ...second }, ...(extra ? [{ ...first, ...extra }] : [])];
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: { ...recorded.getSubscriptionPayment.response, currency: paid, refunds },
+      'POST /refunds': recorded.createRefund.response
+    });
+    const recordChargeTotal = vi.fn(async () => {});
+    const refund = provider(api.fetchMock).refundCharge?.({ ...refundInput({ currency: 'JPY' }), recordChargeTotal });
+
+    if (blocked) {
+      await expect(refund).rejects.toMatchObject({
+        code: 'BILLFN_CONFLICT', details: { reason: 'partial_refunds_cover_charge', refundDispatch: 'not_sent' }
+      });
+    } else {
+      await expect(refund).resolves.toBeDefined();
+    }
+    expect(paths(api.calls)).toEqual(blocked ? [`GET /payments/${PAYMENT_ID}`] : [`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
+    expect(recordChargeTotal).not.toHaveBeenCalled();
   });
 
   it.each([
