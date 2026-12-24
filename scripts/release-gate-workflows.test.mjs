@@ -171,6 +171,17 @@ test('publish-tag.yml: WatchFn builds its locked workspace dependencies before p
   assert.ok(steps[names.indexOf('Install package dependencies')].if.includes("steps.resolve.outputs.pkg_name != '@watchfn/core'"));
 });
 
+test('publish-tag.yml: the architecture report compares the handed-over artifact and cannot stop the release', () => {
+  const { steps } = readJob('publish-tag.yml', 'build');
+  const names = steps.map(step => step.name ?? step.uses);
+  const report = steps.at(-1);
+  assert.equal(report.name, 'Compare the packed exports with npm (report only)');
+  assert.equal(names.at(-2), 'Hand the packed artifact to the publish job');
+  assert.equal(report['continue-on-error'], 'true');
+  assert.equal(report.if, '!inputs.channel_only');
+  assert.equal(report.env.TARBALL, '${{ steps.pack.outputs.tarball }}');
+});
+
 test('the publish jobs depend on the build job, so a refused gate publishes nothing', () => {
   for (const file of ['publish-tag.yml', 'publish-python.yml']) {
     const text = readFileSync(path.join(workflowsDir, file), 'utf8');

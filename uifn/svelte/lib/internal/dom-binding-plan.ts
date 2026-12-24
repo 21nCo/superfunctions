@@ -37,7 +37,7 @@ export const ROVING_FOCUS: Readonly<Record<string, string | Readonly<Record<stri
   SegmentGroup: ITEM_CONTROLS,
   Tabs: { stateKey: 'focusedItem', parts: ['trigger'] },
   ToggleGroup: ITEM_CONTROLS,
-  Toolbar: { stateKey: 'focusedItem', parts: ['button', 'link'] },
+  Toolbar: { stateKey: 'focusedItem', parts: ['button', 'link'], collectionParts: ['button', 'link'] },
   TreeView: { stateKey: 'focusedItem', parts: ['item'] },
 };
 export const RANGE_GESTURE: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {

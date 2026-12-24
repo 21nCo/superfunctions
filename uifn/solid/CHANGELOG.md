@@ -1,9 +1,19 @@
 # Changelog
 
-## 0.0.35
+## 0.0.37
 
 - Table roots carry the rendered header height as `--uifn-table-header-rendered-size`, so styled scroll padding clears a tall sticky header.
 - Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.36
+
+- Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed.
+- A container selector that matches nothing falls back to the document body instead of failing the mount.
+- Toolbar: Tab enters the toolbar on one button, and the arrow keys, Home and End move between its enabled, visible buttons.
+
+## 0.0.35
+
+- Update exact UIfn pins for the Svelte popup style fix.
 
 ## 0.0.34
 

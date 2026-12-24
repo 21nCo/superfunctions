@@ -20,7 +20,7 @@ const ROVING_FOCUS = Object.freeze({
   SegmentGroup: ITEM_CONTROLS,
   Tabs: { stateKey: 'focusedItem', parts: ['trigger'] },
   ToggleGroup: ITEM_CONTROLS,
-  Toolbar: { stateKey: 'focusedItem', parts: ['button', 'link'] },
+  Toolbar: { stateKey: 'focusedItem', parts: ['button', 'link'], collectionParts: ['button', 'link'] },
   TreeView: { stateKey: 'focusedItem', parts: ['item'] },
 });
 // Range gestures: single-element surface parts, then many-part entries (with their values).
