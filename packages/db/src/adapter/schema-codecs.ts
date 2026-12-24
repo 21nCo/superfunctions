@@ -29,7 +29,7 @@ import {
   JSON_ARRAY_CONTAINS_ANY,
   rejectJsonArrayMembershipInDeleteReturning,
 } from "./json-array-membership.js";
-import { assertIcontainsClause, DECLARED_TEXT, ICONTAINS, MATCHES_NOTHING, rejectIcontainsInDeleteReturning } from "./icontains.js";
+import { assertIcontainsClause, ICONTAINS, MATCHES_NOTHING, rejectIcontainsInDeleteReturning } from "./icontains.js";
 import { listSupportedWhereClauses, mapWhereClauses } from "./where-groups.js";
 import type { FindRelatedPageParams, RelatedPageFilter } from "./related-page.js";
 
@@ -180,15 +180,13 @@ export function transformWhereForStorage(
       }
       return clause;
     }
+    if (clause.operator === ICONTAINS) {
+      // The value is search text, never a stored date, boolean or JSON value to encode.
+      return field.type === "string" ? clause : { ...clause, value: MATCHES_NOTHING };
+    }
     const jsonText = field?.type === "json" && field.jsonStorageType === "json-text";
     if (jsonText && !["eq", "ne", "in", "not_in"].includes(clause.operator)) {
       throw new TypeError(`${model}.${clause.field} does not support ${clause.operator} for JSON text`);
-    }
-    if (clause.operator === ICONTAINS) {
-      // The value is search text, never a stored date or boolean to encode.
-      return field.type === "string"
-        ? Object.assign({ ...clause }, { [DECLARED_TEXT]: true as const })
-        : { ...clause, value: MATCHES_NOTHING };
     }
     const integerBoolean = field?.type === "boolean" && field.booleanStorageType === "integer";
     if (!isDateField(field) && !jsonText && !integerBoolean) {

@@ -36,7 +36,7 @@ import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/rel
 import { exactTextSql } from '../exact-text-sql.js';
 import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
-import { MATCHES_NOTHING, searchesUndeclaredField, undeclaredFieldError } from '../../adapter/icontains.js';
+import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
 import { assertNoWhereGroups } from '../../adapter/where-groups.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
@@ -91,11 +91,11 @@ function unwrapQueryError(error: unknown): unknown {
 
 /**
  * Whether a column's values can be strings. SQLite stores `text({ mode: 'json' })`
- * as text, so only the Drizzle type tells it apart. A custom type does not say
- * what it decodes to, so its field must be declared in an adapter schema.
+ * as text, so only the Drizzle type tells it apart. A custom type can decode
+ * stored text to anything, so `icontains` refuses it before this check.
  */
 function holdsText(column: { dataType?: string }): boolean {
-  return /^(string|custom)\b/.test(column.dataType ?? 'string');
+  return /^string\b/.test(column.dataType ?? 'string');
 }
 
 function buildWhere(
@@ -159,8 +159,8 @@ function buildWhere(
       case 'ends_with':
         return sql`${col} LIKE ${'%' + escapeLikeWildcards(String(val))} ESCAPE '!'`;
       case 'icontains': {
-        if (/^custom\b/.test(col.dataType ?? '') && searchesUndeclaredField(clause)) {
-          throw undeclaredFieldError(clause.field, 'a Drizzle custom type can decode stored text to another type');
+        if (/^custom\b/.test(col.dataType ?? '') && val !== MATCHES_NOTHING) {
+          throw storedFormError(clause.field, 'a Drizzle custom type can encode it');
         }
         const text = holdsText(col) ? val : MATCHES_NOTHING;
         if (platform === 'd1') assertD1IcontainsValue(clause.field, text);

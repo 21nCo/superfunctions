@@ -204,13 +204,15 @@ const books = await adapter.findMany({
   every row whose field holds text.
 - `NULL` and fields that hold no text, such as numbers and dates, never match.
   A field the adapter schema declares as anything but `string` never matches,
-  even when it is stored as text. Without that schema, Drizzle goes by the
+  even when it is stored as text, such as JSON text. Without that schema, Drizzle goes by the
   column's own type, so `text({ mode: 'json' })` never matches, and Kysely goes by
   how the database stores the value.
 - A Drizzle `customType` column, and any field on a Kysely connection whose plugins
   can change result values (such as `ParseJSONResultsPlugin` or your own plugin),
-  can turn stored text into another type. There, `icontains` throws a `TypeError`
-  unless an adapter schema (`wrapWithSchema`) declares the field.
+  can store a value in another form than the one you read. SQL would search the
+  stored form, so `icontains` throws a `TypeError` there before any query runs, even
+  when an adapter schema declares the field as a string. A field the schema declares
+  as anything else still never matches.
 - When the adapter schema declares the model, name the field exactly as declared.
   Any other name, including a qualified one such as `books.title`, is rejected
   with a `TypeError`.
@@ -229,9 +231,8 @@ const books = await adapter.findMany({
 - A value that is not a string, or that has a NUL character or an unpaired
   surrogate, is rejected with `SchemaValidationError` before any query runs.
 - `upsert` and the transaction-only `deleteManyReturning` reject the operator
-  with `OperationNotSupportedError`. Fields stored as JSON text
-  (`jsonStorageType: 'json-text'`) and the managed namespace column of
-  `wrapWithRowLevelNamespace` are rejected with a `TypeError`.
+  with `OperationNotSupportedError`. The managed namespace column of
+  `wrapWithRowLevelNamespace` is rejected with a `TypeError`.
 
 Check `adapter.capabilities.operations.caseInsensitiveContains === true` before
 using this operator. Memory, Drizzle and Kysely support it on every dialect.

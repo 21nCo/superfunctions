@@ -248,7 +248,6 @@ it('keeps the search text as given through the schema codecs', async () => {
       modelName: model,
       fields: {
         id: { type: 'string' }, title: { type: 'string' }, addedAt: { type: 'date' },
-        extra: { type: 'json', jsonStorageType: 'json-text' },
       },
     },
   };
@@ -256,8 +255,31 @@ it('keeps the search text as given through the schema codecs', async () => {
   await adapter.create({ model, data: { id: 'one', title: 'Atomic', addedAt: new Date(0) } });
   expect(await adapter.findMany({ model, where: [icontains('atomic')] })).toMatchObject([{ id: 'one' }]);
   expect(await adapter.findMany({ model, where: [icontains('atomic', 'addedAt')] })).toEqual([]);
-  await expect(adapter.findMany({ model, where: [icontains('atomic', 'extra')] })).rejects.toThrow('for JSON text');
 });
+
+it.each(fixtures)('adds no match for a JSON text field, and keeps the rest of the filter, on %s', async (_name, open) => {
+  const { adapter: base, close } = await open();
+  const adapter = wrapWithSchema(base, {
+    books: {
+      modelName: model,
+      fields: { id: { type: 'string' }, title: { type: 'string' }, __ns: { type: 'json', jsonStorageType: 'json-text' } },
+    },
+  });
+  try {
+    await adapter.create({ model, data: { id: 'title', title: 'Atomic', __ns: { category: 'other' } } });
+    await adapter.create({ model, data: { id: 'json', title: 'Other', __ns: { category: 'Atomic' } } });
+    const either = [icontains('atomic'), icontains('atomic', '__ns', 'OR')];
+    const filters: WhereNode[][] = [either];
+    if (base.capabilities.operations.whereGroups) filters.push([{ group: 'or', clauses: either }]);
+    for (const where of filters) {
+      expect(await adapter.findMany({ model, where })).toMatchObject([{ id: 'title' }]);
+      expect(await adapter.updateMany({ model, where, data: { pages: 9 } })).toBe(1);
+    }
+    expect(await adapter.deleteMany({ model, where: [icontains('', '__ns')] })).toBe(0);
+  } finally {
+    await close();
+  }
+}, 30_000);
 
 it('never matches a declared non-string field that is stored as text', async () => {
   const sqlite = openSqlite();
@@ -343,7 +365,7 @@ it('never matches a Drizzle SQLite JSON column stored as text, without an adapte
   }
 });
 
-// Each connection stores objects as JSON text and parses them again when it reads a row.
+// Each connection stores values as JSON text and parses them again when it reads a row.
 const decodingFixtures: Array<[name: string, open: () => Fixture]> = [
   ['a Drizzle custom type', () => {
     const sqlite = openSqlite();
@@ -389,46 +411,52 @@ describe.each(decodingFixtures)('icontains with %s', (name, open) => {
     () => adapter.deleteMany({ model, where }),
   ];
 
-  it('refuses a field that no schema declares, before any row changes', async () => {
-    const { adapter, close } = open();
-    const row = { id: 'one', title: { category: 'Atomic' }, pages: 1 };
+  it.each([
+    ['no schema declares', { category: 'Atomic' }, (adapter: Adapter) => adapter],
+    ['a schema declares as a string', 'Atomic', (adapter: Adapter) =>
+      wrapWithRowLevelNamespace(wrapWithSchema(adapter, declareTitle('string')), { enabled: false })],
+  ])('refuses a field that %s, before any row changes', async (_case, title, wrap) => {
+    const { adapter: base, close } = open();
+    const adapter = wrap(base);
     try {
-      await adapter.create({ model, data: { ...row, title: stored(row.title) } });
-      for (const where of [[icontains('atomic')], [icontains('')], [icontains('one', 'id'), icontains('atomic', 'title', 'OR')]]) {
-        for (const call of everyCall(adapter, where)) {
-          await expect(call()).rejects.toThrow('requires an adapter schema that declares it as a string');
+      await base.create({ model, data: { id: 'one', title: stored(title), pages: 1 } });
+      const before = await base.findMany({ model });
+      expect(before).toHaveLength(1);
+      // A quotation mark is only in the stored form of the string.
+      for (const where of [
+        [icontains('atomic')], [icontains('"')], [icontains('')], [icontains('one', 'id'), icontains('atomic', 'title', 'OR')],
+      ]) {
+        const calls = everyCall(adapter, where);
+        // Drizzle has no asynchronous SQLite transactions.
+        if (!name.startsWith('a Drizzle')) {
+          calls.push(() => adapter.transaction((trx) => trx.deleteMany({ model, where })));
+        }
+        for (const call of calls) {
+          const error = await call().then(() => undefined, (reason: unknown) => reason);
+          expect(error).toBeInstanceOf(TypeError);
+          expect((error as TypeError).message).toContain('icontains cannot search');
         }
       }
-      expect(await adapter.findMany({ model })).toMatchObject([row]);
+      expect(await base.findMany({ model })).toEqual(before);
     } finally {
       await close();
     }
   });
 
-  it('goes by the declared type when a schema wraps the adapter', async () => {
+  it('never matches a field that a schema declares as another type', async () => {
     const { adapter, close } = open();
     try {
       await adapter.create({ model, data: { id: 'one', title: stored({ category: 'Atomic' }), pages: 1 } });
       const other = wrapWithSchema(adapter, declareTitle('json'));
       expect(await other.updateMany({ model, where: [icontains('atomic')], data: { pages: 9 } })).toBe(0);
       expect(await other.deleteMany({ model, where: [icontains('atomic')] })).toBe(0);
-
-      await adapter.updateMany({ model, where: [{ field: 'id', operator: 'eq', value: 'one' }], data: { title: 'Atomic' } });
-      const string = wrapWithRowLevelNamespace(wrapWithSchema(adapter, declareTitle('string')), { enabled: false });
-      expect(await string.findMany({ model, where: [icontains('atomic')] })).toMatchObject([{ id: 'one', title: 'Atomic' }]);
-      const update = (target: Pick<Adapter, 'updateMany'>) =>
-        target.updateMany({ model, where: [icontains('atomic')], data: { pages: 9 } });
-      expect(await update(string)).toBe(1);
-      // Drizzle has no asynchronous SQLite transactions.
-      if (!name.startsWith('a Drizzle')) expect(await string.transaction(update)).toBe(1);
-      expect(await string.deleteMany({ model, where: [icontains('atomic')] })).toBe(1);
     } finally {
       await close();
     }
   });
 });
 
-it('needs no schema behind Kysely plugins that keep stored values', async () => {
+it('works behind Kysely plugins that keep stored values', async () => {
   const db = new Kysely<any>({ dialect: new SqliteDialect({ database: openSqlite() }), plugins: [new CamelCasePlugin()] });
   const adapter = kyselyAdapter({ db: db.withSchema('main'), dialect: 'sqlite', schema: { books: model } });
   try {

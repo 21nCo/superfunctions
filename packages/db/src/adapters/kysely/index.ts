@@ -29,7 +29,7 @@ import type {
 } from '../../adapter/types.js';
 import { exactTextSql } from '../exact-text-sql.js';
 import { icontainsSql } from '../icontains-sql.js';
-import { ICONTAINS, searchesUndeclaredField, undeclaredFieldError } from '../../adapter/icontains.js';
+import { ICONTAINS, MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { assertNoWhereGroups, listWhereClauses } from '../../adapter/where-groups.js';
 import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
@@ -232,12 +232,12 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       return tableName;
     };
 
-    // A result plugin can turn stored text into objects that the SQL filter still sees as text.
-    const checkIcontainsFields = async (where: WhereNode[] | undefined) => {
-      const undeclared = listWhereClauses(where)
-        .find((clause) => clause.operator === ICONTAINS && searchesUndeclaredField(clause));
-      if (undeclared && await canDecodeStoredText(db)) {
-        throw undeclaredFieldError(undeclared.field, 'a Kysely plugin can decode stored text to another type');
+    // The SQL filter sees stored text, not what a result plugin turns it into.
+    const refuseDecodedIcontains = async (where: WhereNode[] | undefined) => {
+      const search = listWhereClauses(where)
+        .find((clause) => clause.operator === ICONTAINS && clause.value !== MATCHES_NOTHING);
+      if (search && await canDecodeStoredText(db)) {
+        throw storedFormError(search.field, 'a Kysely plugin can change result values');
       }
     };
 
@@ -313,7 +313,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       },
 
       async findOne<T = any>({ model, where, select }: FindOneParams): Promise<T | null> {
-        await checkIcontainsFields(where);
+        await refuseDecodedIcontains(where);
         const table = resolveTable(model);
         let qb = db.selectFrom(table);
         qb = applyWhere(qb, where, dialect, table);
@@ -323,7 +323,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       },
 
       async findMany<T = any>({ model, where, select, orderBy, limit, offset }: FindManyParams): Promise<T[]> {
-        await checkIcontainsFields(where);
+        await refuseDecodedIcontains(where);
         const table = resolveTable(model);
         let qb = db.selectFrom(table);
         qb = applyWhere(qb, where ?? [], dialect, table);
@@ -336,7 +336,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       },
 
       async update<T = any>({ model, where, data, select }: UpdateParams): Promise<T> {
-        await checkIcontainsFields(where);
+        await refuseDecodedIcontains(where);
         const table = resolveTable(model);
         if (!where || where.length === 0) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
@@ -362,7 +362,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       },
 
       async delete({ model, where }: DeleteParams): Promise<void> {
-        await checkIcontainsFields(where);
+        await refuseDecodedIcontains(where);
         const table = resolveTable(model);
         if (!where || where.length === 0) {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
@@ -387,7 +387,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       },
 
       async updateMany({ model, where, data }: UpdateManyParams): Promise<number> {
-        await checkIcontainsFields(where);
+        await refuseDecodedIcontains(where);
         const table = resolveTable(model);
         let qb = db.updateTable(table).set(data);
         qb = applyWhere(qb, where ?? [], dialect, table);
@@ -398,7 +398,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       },
 
       async deleteMany(params: DeleteManyParams): Promise<number> {
-        await checkIcontainsFields(params.where);
+        await refuseDecodedIcontains(params.where);
         const result = await buildDeleteMany(db, params).executeTakeFirst();
         return Number(result?.numDeletedRows ?? 0);
       },
@@ -501,7 +501,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       },
 
       async count({ model, where }: CountParams): Promise<number> {
-        await checkIcontainsFields(where);
+        await refuseDecodedIcontains(where);
         const table = resolveTable(model);
         let qb = db.selectFrom(table).select(db.fn.countAll().as('count'));
         qb = applyWhere(qb, where ?? [], dialect, table);
