@@ -85,6 +85,22 @@ function bind(controller: unknown) {
   return { bindings };
 }
 
+function bindDirectly(controller: unknown, offsets: object = {}, platform = fakePlatform()) {
+  return createUIFnOverlayDomBinding({
+    platform: platform as never,
+    controller: controller as never,
+    content: fakeElement(),
+    trigger: fakeElement(),
+    positioner: fakeElement(),
+    portalManagedExternally: true,
+    ...offsets,
+  });
+}
+
+function withState(controller: { getState(): object }, state: object) {
+  return { ...controller, getState: () => ({ ...controller.getState(), ...state }) };
+}
+
 const lastCall = <T>(mock: { mock: { calls: T[][] } }) => mock.mock.calls[mock.mock.calls.length - 1][0];
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -144,26 +160,89 @@ describe('overlay binding reads the offsets from controller state', () => {
     bindings.forEach((binding) => binding.destroy());
   });
 
-  it('recomputes the position when a live offset changes while open', async () => {
-    const controller = createPopoverController({ defaultOpen: true });
-    let sideOffset = 4;
-    const binding = createUIFnOverlayDomBinding({
-      platform: fakePlatform() as never,
-      controller: controller as never,
-      content: fakeElement(),
-      trigger: fakeElement(),
-      positioner: fakeElement(),
-      portalManagedExternally: true,
-      sideOffset: () => sideOffset,
-    });
+  it('recomputes the position when the controller offset changes while open', async () => {
+    const props = { defaultOpen: true, sideOffset: 4 };
+    const controller = createPopoverController(props);
+    const binding = bindDirectly(controller);
     await flush();
     expect(lastCall(floating.offset)).toEqual({ mainAxis: 4, crossAxis: 0 });
 
-    sideOffset = 16;
-    binding.update();
+    // Adapters change the live inputs object, then tell the controller.
+    props.sideOffset = 16;
+    controller.update({ sideOffset: 16 });
     await flush();
 
     expect(lastCall(floating.offset)).toEqual({ mainAxis: 16, crossAxis: 0 });
     binding.destroy();
+  });
+});
+
+describe('a direct createUIFnOverlayDomBinding call', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each(primitives)('%s takes the offsets from the controller without passing options', async (_name, create) => {
+    const binding = bindDirectly(create({
+      defaultOpen: true,
+      sideOffset: 12,
+      alignOffset: 3,
+      collisionPadding: 20,
+    } as never));
+    await flush();
+
+    expect(lastCall(floating.offset)).toEqual({ mainAxis: 12, crossAxis: 3 });
+    expect(lastCall(floating.flip)).toMatchObject({ padding: 20 });
+    binding.destroy();
+  });
+
+  it.each(primitives)('%s applies the documented defaults: side offset 5, align offset 0, padding 8', async (_name, create) => {
+    const binding = bindDirectly(create({ defaultOpen: true } as never));
+    await flush();
+
+    expect(lastCall(floating.offset)).toEqual({ mainAxis: 5, crossAxis: 0 });
+    expect(lastCall(floating.flip)).toMatchObject({ padding: 8 });
+    binding.destroy();
+  });
+
+  it('lets the controller state win over offsets passed as options', async () => {
+    const binding = bindDirectly(
+      createPopoverController({ defaultOpen: true, sideOffset: 12 }),
+      { sideOffset: 6, alignOffset: 2, collisionPadding: 4 },
+    );
+    await flush();
+
+    expect(lastCall(floating.offset)).toEqual({ mainAxis: 12, crossAxis: 0 });
+    expect(lastCall(floating.flip)).toMatchObject({ padding: 8 });
+    binding.destroy();
+  });
+
+  it('uses the options for a controller whose state has no offsets', async () => {
+    const binding = bindDirectly(
+      withState(createPopoverController({ defaultOpen: true }), {
+        sideOffset: undefined,
+        alignOffset: undefined,
+        collisionPadding: undefined,
+      }),
+      { sideOffset: 6, alignOffset: 2, collisionPadding: 4 },
+    );
+    await flush();
+
+    expect(lastCall(floating.offset)).toEqual({ mainAxis: 6, crossAxis: 2 });
+    expect(lastCall(floating.flip)).toMatchObject({ padding: 4 });
+    binding.destroy();
+  });
+
+  it('acquires no resource when the first offset read throws', () => {
+    const controller = createPopoverController({ defaultOpen: true });
+    const throwing = {
+      ...controller,
+      getState: () => Object.defineProperty({ ...controller.getState() }, 'sideOffset', {
+        get() { throw new Error('offset read failed'); },
+      }),
+    };
+    const platform = fakePlatform();
+
+    expect(() => bindDirectly(throwing, {}, platform)).toThrow('offset read failed');
+    expect(platform.layers.register).not.toHaveBeenCalled();
+    expect(platform.scope.track).not.toHaveBeenCalled();
   });
 });

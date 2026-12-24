@@ -36,10 +36,12 @@ export interface UIFnOverlayDomBindingOptions<TState extends UIFnOverlayBaseStat
   readonly initialFocus?: HTMLElement | (() => HTMLElement | null) | null;
   readonly fallbackFocus?: HTMLElement | (() => HTMLElement | null) | null;
   readonly forceMount?: boolean;
-  /** A number, or a reader called on every sync so the positioner follows controller state. */
-  readonly sideOffset?: number | (() => number | undefined);
-  readonly alignOffset?: number | (() => number | undefined);
-  readonly collisionPadding?: number | (() => number | undefined);
+  /** Used only when the controller state has no `sideOffset` (dialogs); Popover, HoverCard and Tooltip state wins. */
+  readonly sideOffset?: number;
+  /** Used only when the controller state has no `alignOffset`. */
+  readonly alignOffset?: number;
+  /** Used only when the controller state has no `collisionPadding`. */
+  readonly collisionPadding?: number;
   readonly strategy?: 'absolute' | 'fixed';
   readonly validateAccessibleName?: boolean;
   readonly onPresenceChange?: (state: UIFnPresenceState) => void;
@@ -82,9 +84,12 @@ function partTarget(
   return null;
 }
 
-function readOffset(value: number | (() => number | undefined) | undefined): number | undefined {
-  const read = typeof value === 'function' ? value() : value;
-  return typeof read === 'number' && Number.isFinite(read) ? read : undefined;
+type PositionOffsetKey = 'sideOffset' | 'alignOffset' | 'collisionPadding';
+
+/** The controller state is the single source; the option covers controllers without the field. */
+function readOffset(state: object, key: PositionOffsetKey, fallback: number | undefined): number | undefined {
+  const value = (state as Partial<Record<PositionOffsetKey, unknown>>)[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
 function elementNode(value: Node | null | undefined): Element | null {
@@ -137,6 +142,16 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
   const floating = () => resolve(options.positioner) ?? content();
   const state = () => controller.getState();
   const policy = state().policy;
+  const positionOffsets = () => {
+    const current = state();
+    return {
+      sideOffset: readOffset(current, 'sideOffset', options.sideOffset),
+      alignOffset: readOffset(current, 'alignOffset', options.alignOffset),
+      collisionPadding: readOffset(current, 'collisionPadding', options.collisionPadding),
+    };
+  };
+  // First read before any resource is acquired, so a throwing controller leaks nothing.
+  let appliedOffsets = positionOffsets();
 
   const layer: UIFnDismissableLayerHandle = platform.layers.register({
     id: `${state().ids.rootId}-layer`,
@@ -222,19 +237,6 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
     },
   });
 
-  const positionOffsets = () => ({
-    sideOffset: readOffset(options.sideOffset),
-    alignOffset: readOffset(options.alignOffset),
-    collisionPadding: readOffset(options.collisionPadding),
-  });
-  let appliedOffsets = positionOffsets();
-  // The positioner reads these on every computation, so a later change needs only a recompute.
-  const livePositionOffsets = {
-    sideOffset: () => positionOffsets().sideOffset,
-    alignOffset: () => positionOffsets().alignOffset,
-    collisionPadding: () => positionOffsets().collisionPadding,
-  };
-
   const reference = options.reference ?? trigger();
   if (policy.position !== 'none' && reference && floating()) {
     positioner = createUIFnPositioner(scope, {
@@ -243,7 +245,10 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       arrow: options.arrow,
       placement: state().placement,
       strategy: options.strategy,
-      ...livePositionOffsets,
+      // Read on every computation, so a later change needs only a recompute.
+      sideOffset: () => positionOffsets().sideOffset,
+      alignOffset: () => positionOffsets().alignOffset,
+      collisionPadding: () => positionOffsets().collisionPadding,
       autoUpdate: true,
       onUpdate(result) {
         options.onPosition?.({ x: result.x, y: result.y, placement: result.placement });
