@@ -315,7 +315,8 @@ type ApplyVerificationStateInput = {
   chargeBinding?: string | null;
   /**
    * Set for an Apple read a signed revocation triggered: a write, including a retry after a lost write, never gives
-   * access back to a row that lost it after the read started, unless the read shows a later period start.
+   * access back to a row that lost it after the read started, unless the read shows a later period start, and never
+   * takes access away from a row that regained it after the read started.
    */
   revocationRead?: boolean;
   /** An Apple REFUND that does not cover the whole transaction: the charge it names keeps access. */
@@ -4401,6 +4402,11 @@ async function applyVerificationState(
       // notice is retried, so it settles only once a read confirms it against the current row.
       throw windowReadFailed('Access was removed while the provider was read; the notice is retried against the current row');
     }
+    if (input.revocationRead && baseSubscription && input.subscription && regainedAccessSinceRead(input.subscription, baseSubscription, input.state)) {
+      // The read was accepted against a row without access. A concurrent write restored it, so the notice is retried and
+      // the provider's answer is judged against the row that has access.
+      throw windowReadFailed('Access was restored while the provider was read; the notice is retried against the current row');
+    }
     if (!input.importReference && isImportPending(baseSubscription)) {
       // Only the import settles its pending row; anything else applies once it is accepted (or deleted).
       throw importPendingConflict();
@@ -7181,6 +7187,11 @@ function lostAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubscrip
   const grants = (status: SubscriptionStatus) => entitlementStatus(status) !== 'inactive';
   const laterPeriod = Date.parse(state.currentPeriodStart ?? '') > Date.parse(current.currentPeriodStart ?? '');
   return grants(atRead.status) && !grants(current.status) && grants(state.subscriptionStatus) && !laterPeriod;
+}
+
+/** Whether `current` regained the access `atRead` lacked, while `state` takes access away. */
+function regainedAccessSinceRead(atRead: BillFnSubscription, current: BillFnSubscription, state: VerifiedBillingState) {
+  return entitlementStatus(atRead.status) === 'inactive' && entitlementStatus(current.status) !== 'inactive' && reducesAccess(state);
 }
 
 /** StoreKit revocations and access-preserving observations must describe the bound charge. */
