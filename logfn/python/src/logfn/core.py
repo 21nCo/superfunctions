@@ -8,15 +8,18 @@ import contextvars
 import inspect
 import os
 import sys
+import threading
 from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
-from typing import Any
+from types import BuiltinMethodType, MethodType
+from typing import Any, cast
 
 from .sinks import _FAILURE, SinkConsole
 from .types import (
     DEFAULT_VERSION,
     LOG_LEVEL_VALUES,
     ErrorHandler,
+    LogCorrelation,
     LogEvent,
     LogLevel,
     PipelineStage,
@@ -36,6 +39,8 @@ _active_handlers: contextvars.ContextVar[frozenset[int]] = contextvars.ContextVa
 # The scheduled call a sink runs in, and each open flush() drain's caller, once per drain (atomic list ops).
 _sink_call: contextvars.ContextVar[asyncio.Task[Any] | None] = contextvars.ContextVar("logfn_sink_call", default=None)
 _flushing_calls: list[asyncio.Task[Any] | None] = []
+
+_CORRELATION_FIELDS = ("traceId", "spanId", "requestId", "userId", "tenantId")
 
 
 def default_now() -> datetime:
@@ -82,6 +87,70 @@ def _normalize_tags(tags: Any) -> list[Any]:
     return list(tags) if isinstance(tags, (list, tuple)) else []
 
 
+def _merge_correlation(*layers: LogCorrelation | None) -> LogCorrelation:
+    # A copy of the correlation fields only, later layers winning, so no other
+    # key of a caller's dict can reach the top level of an event. A field set
+    # to None clears the inherited value.
+    merged: dict[str, Any] = {}
+    for layer in layers:
+        if isinstance(layer, dict):
+            values = cast(dict[str, Any], layer)
+            merged.update({field: values[field] for field in _CORRELATION_FIELDS if field in values})
+    return cast(LogCorrelation, {field: value for field, value in merged.items() if value is not None})
+
+
+def _copy_plain(value: Any) -> Any:
+    # A sanitized event is a tree of dicts, lists and immutable values.
+    if isinstance(value, dict):
+        return {key: _copy_plain(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_copy_plain(item) for item in value]
+    return value
+
+
+def _same_sink(left: Sink, right: Sink) -> bool:
+    # Identity, never a caller's __eq__, except for bound methods: every
+    # ``obj.method`` is a new object, equal when it is bound to the same one.
+    if left is right:
+        return True
+    return isinstance(left, (MethodType, BuiltinMethodType)) and type(left) is type(right) and left == right
+
+
+class _AttachedSinks:
+    """The sinks added by ``add_sink`` to one logger family, which may log
+    from several threads. A list of [sink, count], since a sink may be
+    unhashable."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._entries: list[list[Any]] = []
+
+    def attach(self, sink: Sink) -> Callable[[], None]:
+        with self._lock:
+            entry = next((entry for entry in self._entries if _same_sink(entry[0], sink)), None)
+            if entry is None:
+                entry = [sink, 0]
+                self._entries.append(entry)
+            entry[1] += 1
+        detached = False
+
+        def detach() -> None:
+            nonlocal detached
+            with self._lock:
+                if detached:
+                    return
+                detached = True
+                entry[1] -= 1
+                if entry[1] == 0:
+                    self._entries = [other for other in self._entries if other is not entry]
+
+        return detach
+
+    def snapshot(self) -> list[Sink]:
+        with self._lock:
+            return [sink for sink, _ in self._entries]
+
+
 class Logger:
     """Structured logger. Logging calls and ``flush()`` never raise: pipeline
     and sink failures go to ``on_error``."""
@@ -96,6 +165,7 @@ class Logger:
         base_context: dict[str, Any] | None = None,
         base_tags: list[str] | None = None,
         on_error: ErrorHandler | None = None,
+        correlation: LogCorrelation | None = None,
     ):
         if level is not None and level not in LOG_LEVEL_VALUES:
             raise ValueError(f"Unknown log level: {level!r}")
@@ -107,12 +177,32 @@ class Logger:
         self.now = now or default_now
         self.base_context = dict(_normalize_context(base_context) or {})
         self.base_tags = _normalize_tags(base_tags)
+        self.correlation = _merge_correlation(correlation)
         self.on_error = on_error or _default_error_handler
         self._pending: set[asyncio.Task[Any]] = set()
+        self._attached = _AttachedSinks()
 
         if not self.sinks:
             # We don't throw here to avoid breaking apps, but it's bad practice
             print("Warning: Logger created without sinks", file=sys.stderr)
+
+    def add_sink(self, sink: Sink) -> Callable[[], None]:
+        """Attach a sink to this logger's whole family: its parents and its
+        existing and future children. A sink attached more than once, or also
+        configured in ``sinks``, receives each event once, until every
+        attachment is detached. The returned detach is idempotent and affects
+        later events only: ``flush()`` still waits for calls already made. A
+        detached sink is no longer flushed, so flush a buffering sink before
+        detaching it."""
+        if not callable(sink):
+            raise TypeError("A sink must be callable")
+        return self._attached.attach(sink)
+
+    def _all_sinks(self) -> list[Sink]:
+        # A snapshot, so a sink that attaches or detaches one does not change a delivery in progress.
+        configured = list(self.sinks)
+        attached = self._attached.snapshot()
+        return [*configured, *(sink for sink in attached if not any(_same_sink(sink, other) for other in configured))]
 
     def _report(self, error: BaseException, context: dict[str, str]) -> None:
         # An on_error that logs through a failing sink fails again, at once or
@@ -154,6 +244,7 @@ class Logger:
             "name": self.name,
             "version": DEFAULT_VERSION,
         }
+        event.update(cast(LogEvent, self.correlation))
         if self.base_context or call_context:
             event["ctx"] = {**self.base_context, **(call_context or {})}
         merged_tags = [*self.base_tags, *_normalize_tags(tags)]
@@ -178,9 +269,13 @@ class Logger:
         # so each sink bounds the size after it redacts.
         final = sanitize_event(current)
 
-        for sink in self.sinks:
+        # Each sink gets its own event, so one that changes it does not change
+        # another's; the last sink takes the sanitized event without a copy.
+        sinks = self._all_sinks()
+        for index, sink in enumerate(sinks):
             try:
-                result = sink([final])
+                own = final if index == len(sinks) - 1 else cast(LogEvent, _copy_plain(final))
+                result = sink([own])
                 if inspect.isawaitable(result):
                     self._schedule(result, sink)
             except _FAILURE as error:
@@ -243,6 +338,7 @@ class Logger:
         level: LogLevel | None = None,
         ctx: dict[str, Any] | None = None,
         tags: list[str] | None = None,
+        correlation: LogCorrelation | None = None,
     ) -> Logger:
         child = Logger(
             name=name or self.name,
@@ -253,9 +349,11 @@ class Logger:
             base_context={**self.base_context, **(_normalize_context(ctx) or {})},
             base_tags=[*self.base_tags, *_normalize_tags(tags)],
             on_error=self.on_error,
+            correlation=_merge_correlation(self.correlation, correlation),
         )
         # Shared so flush() on either waits for calls made through the shared sinks.
         child._pending = self._pending
+        child._attached = self._attached
         return child
 
     async def _wait_pending(self) -> bool:
@@ -321,6 +419,8 @@ class Logger:
         """Wait for async sink calls scheduled before the call, also on other
         threads' loops and through child loggers, then flush every sink. Sink
         failures are reported to on_error, never raised."""
+        # Taken first: a sink detached while flush() waits is still flushed.
+        sinks = self._all_sinks()
         await self._drain()
 
         async def flush_one(sink: Sink) -> None:
@@ -338,7 +438,7 @@ class Logger:
             if error is not None:
                 self._report(error, {"sink": _callable_name(sink)})
 
-        await asyncio.gather(*(flush_one(sink) for sink in self.sinks))
+        await asyncio.gather(*(flush_one(sink) for sink in sinks))
         await self._drain()
 
 
@@ -382,6 +482,7 @@ def create_logger(
     base_tags: list[str] | None = None,
     now: Callable[[], datetime] | None = None,
     on_error: ErrorHandler | None = None,
+    correlation: LogCorrelation | None = None,
 ) -> Logger:
     """Create a logger. Without sinks it writes to the local console only."""
     return Logger(
@@ -393,4 +494,5 @@ def create_logger(
         base_context=base_context,
         base_tags=base_tags,
         on_error=on_error,
+        correlation=correlation,
     )

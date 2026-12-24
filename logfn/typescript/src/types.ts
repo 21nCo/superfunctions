@@ -97,6 +97,9 @@ export interface Sink {
 // Logger Configuration
 // ============================================================================
 
+/** Correlation ids, written as top-level fields of every event */
+export type LogCorrelation = Pick<LogEvent, "traceId" | "spanId" | "requestId" | "userId" | "tenantId">;
+
 /**
  * Logger configuration options
  */
@@ -125,6 +128,9 @@ export interface LoggerOptions {
   /** Base tags to include in all events */
   baseTags?: string[];
 
+  /** Correlation ids to include in all events; copied, and inherited by children */
+  correlation?: LogCorrelation;
+
   /** Receives pipeline and sink failures (default: console.error) */
   onError?: ErrorHandler;
 }
@@ -144,6 +150,9 @@ export interface ChildLoggerOptions {
 
   /** Additional tags to merge */
   tags?: string[];
+
+  /** Correlation ids to merge over the parent's */
+  correlation?: LogCorrelation;
 }
 
 // ============================================================================

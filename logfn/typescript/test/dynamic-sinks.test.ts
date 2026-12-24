@@ -1,0 +1,153 @@
+import { describe, expect, it, vi } from "vitest";
+import { Logger, redactSecFn, type LogEvent, type Sink } from "../src/index.js";
+
+function capture() {
+  const events: LogEvent[] = [];
+  const sink: Sink = (batch) => {
+    events.push(...batch);
+  };
+  return { events, sink };
+}
+
+const quiet: Sink = () => undefined;
+
+describe("attached sinks", () => {
+  it("shares attachments with existing and later children and detaches idempotently", async () => {
+    const { events, sink } = capture();
+    const parent = new Logger({ name: "parent", sinks: [quiet] });
+    const before = parent.child({ name: "before" });
+    const detach = parent.addSink(sink);
+    const after = parent.child({ name: "after" });
+    before.info("one");
+    after.info("two");
+    parent.info("three");
+    await parent.flush();
+    expect(events.map((event) => event.name)).toEqual(["before", "after", "parent"]);
+    detach();
+    detach();
+    before.info("ignored");
+    after.info("ignored");
+    expect(events).toHaveLength(3);
+  });
+
+  it("waits for asynchronous delivery accepted before the detach and reports its failure", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const onError = vi.fn();
+    const parent = new Logger({ name: "parent", sinks: [quiet], onError });
+    const detach = parent.addSink(async () => {
+      await gate;
+      throw new Error("storage unavailable");
+    });
+    parent.child({}).info("pending");
+    detach();
+    let finished = false;
+    const flushing = parent.flush().finally(() => {
+      finished = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(finished).toBe(false);
+    release();
+    await flushing;
+    expect(onError.mock.calls.map(([error]) => (error as Error).message)).toEqual(["storage unavailable"]);
+  });
+
+  it("delivers redacted copies and flushes attached buffered sinks", async () => {
+    const { events, sink } = capture();
+    const flush = vi.fn(async () => undefined);
+    const parent = new Logger({ name: "parent", sinks: [quiet], pipeline: [redactSecFn()] });
+    parent.addSink((batch) => {
+      batch[0].msg = "mutated";
+    });
+    const detach = parent.addSink(Object.assign(sink, { flush }));
+    parent.info("safe", { password: "test-password" });
+    const flushing = parent.flush();
+    detach(); // A sink detached while flush() runs is still flushed.
+    await flushing;
+    expect(events[0].msg).toBe("safe");
+    expect(JSON.stringify(events)).not.toContain("test-password");
+    expect(flush).toHaveBeenCalledOnce();
+  });
+
+  it("isolates every configured and attached sink from nested changes by the others", () => {
+    const seen: string[] = [];
+    const received: LogEvent[] = [];
+    const mutate: Sink = (batch) => {
+      const [event] = batch;
+      seen.push(JSON.stringify(event));
+      received.push(event);
+      event.msg = "mutated";
+      (event.ctx!.user as { roles: string[] }).roles.push("mutated");
+      event.tags!.push("mutated");
+      event.requestId = "mutated";
+      batch.length = 0;
+    };
+    const wrap = (): Sink => (batch) => mutate(batch);
+    const logger = new Logger({ name: "app", sinks: [wrap(), wrap()], correlation: { requestId: "request" } });
+    logger.addSink(wrap());
+    logger.addSink(wrap());
+    const ctx = { user: { roles: ["reader"] } };
+    logger.info("original", ctx, ["tag"]);
+    expect(seen).toHaveLength(4);
+    expect(new Set(seen).size).toBe(1);
+    expect(JSON.parse(seen[0])).toMatchObject({ msg: "original", ctx, tags: ["tag"], requestId: "request" });
+    expect(new Set(received).size).toBe(4);
+    expect(ctx).toEqual({ user: { roles: ["reader"] } });
+  });
+
+  it("reports synchronous attached sink failures without interrupting other sinks", async () => {
+    const { events, sink } = capture();
+    const onError = vi.fn();
+    const parent = new Logger({ name: "parent", sinks: [quiet], onError });
+    parent.addSink(() => {
+      throw new Error("sync failure");
+    });
+    parent.addSink(sink);
+    expect(() => parent.info("accepted")).not.toThrow();
+    expect(events).toHaveLength(1);
+    await parent.flush();
+    expect(onError.mock.calls.map(([error]) => (error as Error).message)).toEqual(["sync failure"]);
+  });
+
+  it("reference-counts duplicate attachments without duplicate delivery", () => {
+    const { events, sink } = capture();
+    const parent = new Logger({ name: "parent", sinks: [quiet] });
+    const first = parent.addSink(sink);
+    const second = parent.child({}).addSink(sink);
+    parent.info("once");
+    expect(events).toHaveLength(1);
+    first();
+    first();
+    parent.info("still attached");
+    expect(events).toHaveLength(2);
+    second();
+    parent.info("detached");
+    expect(events).toHaveLength(2);
+  });
+
+  it("delivers once to a sink that is configured and attached, and keeps it after the detach", () => {
+    const { events, sink } = capture();
+    const logger = new Logger({ name: "app", sinks: [sink] });
+    const detach = logger.addSink(sink);
+    logger.info("once");
+    detach();
+    logger.info("still configured");
+    expect(events.map((event) => event.msg)).toEqual(["once", "still configured"]);
+  });
+
+  it("finishes the current delivery when a sink detaches another", () => {
+    const { events, sink } = capture();
+    const logger = new Logger({ name: "app", sinks: [() => detach()] });
+    const detach: () => void = logger.addSink(sink);
+    logger.info("first");
+    logger.info("second");
+    expect(events.map((event) => event.msg)).toEqual(["first"]);
+  });
+
+  it("rejects a sink that is not a function", () => {
+    const logger = new Logger({ name: "app", sinks: [quiet] });
+    expect(() => logger.addSink({} as never)).toThrow(TypeError);
+  });
+});

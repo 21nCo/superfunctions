@@ -3,6 +3,7 @@
  */
 
 import type {
+  LogCorrelation,
   LogEvent,
   LogLevel,
   LoggerOptions,
@@ -46,6 +47,25 @@ function normalizeContext(ctx: unknown): Record<string, unknown> | undefined {
 // Tags that are not an array are ignored, never split into characters.
 const normalizeTags = (tags: unknown): string[] => (Array.isArray(tags) ? [...(tags as string[])] : []);
 
+const CORRELATION_FIELDS = ["traceId", "spanId", "requestId", "userId", "tenantId"] as const;
+
+// A copy of the correlation fields only, later layers winning, so no other
+// key of a caller's object can reach the top level of an event. A field set to
+// null or undefined clears the inherited value.
+function mergeCorrelation(...layers: Array<LogCorrelation | undefined>): LogCorrelation {
+  const merged: LogCorrelation = {};
+  for (const layer of layers) {
+    if (!isRecord(layer)) continue;
+    for (const field of CORRELATION_FIELDS) {
+      if (!Object.prototype.hasOwnProperty.call(layer, field)) continue;
+      const value = layer[field] as string | null | undefined;
+      if (value === undefined || value === null) delete merged[field];
+      else merged[field] = value;
+    }
+  }
+  return merged;
+}
+
 interface ResolvedOptions {
   name: string;
   level: LogLevel;
@@ -54,6 +74,7 @@ interface ResolvedOptions {
   now: () => Date;
   baseContext?: Record<string, unknown>;
   baseTags?: string[];
+  correlation: LogCorrelation;
   onError: ErrorHandler;
 }
 
@@ -66,6 +87,8 @@ export class Logger {
   // Unsettled async sink calls, shared with child loggers so flush() on any
   // of them waits for every call made through the shared sinks.
   private pending = new Set<Promise<void>>();
+  // Sinks added by addSink() and how often each is attached, shared with child loggers.
+  private attached = new Map<Sink, number>();
 
   constructor(options: LoggerOptions) {
     // An own-key check: `in` would accept inherited names such as "toString".
@@ -88,8 +111,37 @@ export class Logger {
       now: options.now ?? (() => new Date()),
       baseContext: normalizeContext(options.baseContext),
       baseTags: normalizeTags(options.baseTags),
+      correlation: mergeCorrelation(options.correlation),
       onError: options.onError ?? defaultErrorHandler,
     };
+  }
+
+  /**
+   * Attach a sink to this logger's whole family: its parents and its existing
+   * and future children. A sink attached more than once, or also configured in
+   * `sinks`, receives each event once, until every attachment is detached.
+   * The returned detach is idempotent and affects later events only: flush()
+   * still waits for calls already made. A detached sink is no longer flushed,
+   * so flush a buffering sink before detaching it.
+   */
+  addSink(sink: Sink): () => void {
+    if (typeof sink !== "function") throw new TypeError("A sink must be a function");
+    const attached = this.attached;
+    attached.set(sink, (attached.get(sink) ?? 0) + 1);
+    let detached = false;
+    return () => {
+      if (detached) return;
+      detached = true;
+      const count = attached.get(sink) ?? 0;
+      if (count > 1) attached.set(sink, count - 1);
+      else attached.delete(sink);
+    };
+  }
+
+  // A snapshot, so a sink that attaches or detaches one does not change a delivery in progress.
+  private allSinks(): Sink[] {
+    const configured = this.options.sinks;
+    return [...configured, ...[...this.attached.keys()].filter((sink) => !configured.includes(sink))];
   }
 
   /**
@@ -154,6 +206,7 @@ export class Logger {
       msg: String(msg),
       name: this.options.name,
       version: DEFAULT_VERSION,
+      ...this.options.correlation,
     };
 
     // Merge context and tags
@@ -190,13 +243,17 @@ export class Logger {
     // so each sink bounds the size after it redacts.
     const finalEvent = sanitizeEvent(event);
 
-    // Send to sinks; each sink gets its own batch array. A later rejection is
+    // Send to sinks; each sink gets its own batch and event, so one that
+    // changes its event does not change another's. The event is plain JSON data
+    // here, and the last sink takes it without a copy. A later rejection is
     // reported with the handlers running now, so an onError that logged this
     // event is not called for that rejection.
     const provenance = activeHandlers;
-    for (const sink of this.options.sinks) {
+    const sinks = this.allSinks();
+    for (const [index, sink] of sinks.entries()) {
       try {
-        const result = sink([finalEvent]);
+        const own = index === sinks.length - 1 ? finalEvent : (JSON.parse(JSON.stringify(finalEvent)) as LogEvent);
+        const result = sink([own]);
         if (result && typeof (result as Promise<void>).then === "function") {
           // Not awaited here; flush() waits for it.
           const settled = Promise.resolve(result).then(
@@ -268,9 +325,11 @@ export class Logger {
       now: this.options.now,
       baseContext: overrides.ctx == null ? this.options.baseContext : { ...this.options.baseContext, ...normalizeContext(overrides.ctx) },
       baseTags: [...(this.options.baseTags ?? []), ...normalizeTags(overrides.tags)],
+      correlation: mergeCorrelation(this.options.correlation, overrides.correlation),
       onError: this.options.onError,
     });
     child.pending = this.pending;
+    child.attached = this.attached;
     return child;
   }
 
@@ -284,8 +343,10 @@ export class Logger {
     // stack: a flush that onError started reports its failures to the
     // default reporter, not back into that handler.
     const provenance = activeHandlers;
+    // Also before it: a sink detached while flush() waits is still flushed.
+    const sinks = this.allSinks();
     await this.drain();
-    const pending = this.options.sinks.map(async (sink) => {
+    const pending = sinks.map(async (sink) => {
       try {
         // Read once inside the try: a throwing flush getter is this sink's
         // failure, reported like any other, and siblings still flush.

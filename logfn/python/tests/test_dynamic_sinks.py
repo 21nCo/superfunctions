@@ -1,0 +1,209 @@
+import asyncio
+import copy
+from typing import Any
+
+import pytest
+
+from logfn import Logger, redact
+from logfn.types import LogEvent
+
+
+def quiet(batch: list[LogEvent]) -> None:
+    return None
+
+
+def test_children_share_attachment_and_idempotent_detach() -> None:
+    events: list[LogEvent] = []
+    logger = Logger("parent", [quiet])
+    before = logger.child(name="before")
+    detach = logger.add_sink(lambda batch: events.extend(batch))
+    after = logger.child(name="after")
+    before.info("one")
+    after.info("two")
+    logger.info("three")
+    assert [event["name"] for event in events] == ["before", "after", "parent"]
+    detach()
+    detach()
+    before.info("ignored")
+    after.info("ignored")
+    assert len(events) == 3
+
+
+def test_async_delivery_remains_owned_after_detach_and_its_failure_is_reported() -> None:
+    errors: list[str] = []
+
+    async def scenario() -> None:
+        gate = asyncio.Event()
+        logger = Logger("parent", [quiet], on_error=lambda error, _: errors.append(str(error)))
+
+        async def sink(batch: list[LogEvent]) -> None:
+            await gate.wait()
+            raise RuntimeError("storage unavailable")
+
+        detach = logger.add_sink(sink)
+        logger.child().info("pending")
+        detach()
+        flushing = asyncio.create_task(logger.flush())
+        await asyncio.sleep(0.01)
+        assert not flushing.done()
+        gate.set()
+        await flushing
+
+    asyncio.run(scenario())
+    assert errors == ["storage unavailable"]
+
+
+def test_redacted_copies_buffer_flush_and_unhashable_sink() -> None:
+    class Capture:
+        def __init__(self) -> None:
+            self.events: list[LogEvent] = []
+            self.flushes = 0
+
+        def __eq__(self, other: object) -> bool:
+            return self is other
+
+        def __call__(self, batch: list[LogEvent]) -> None:
+            self.events.extend(batch)
+
+        async def flush(self) -> None:
+            self.flushes += 1
+
+    logger = Logger("parent", [quiet], pipeline=[redact()])
+    logger.add_sink(lambda batch: batch[0].update(msg="mutated"))
+    sink = Capture()
+    first = logger.add_sink(sink)
+    second = logger.child().add_sink(sink)
+    logger.info("safe", {"password": "test-password"})
+    asyncio.run(logger.flush())
+    assert len(sink.events) == sink.flushes == 1
+    assert sink.events[0]["msg"] == "safe"
+    assert "test-password" not in str(sink.events)
+    first()
+    first()
+    logger.info("still attached")
+    assert len(sink.events) == 2
+    second()
+    logger.info("detached")
+    assert len(sink.events) == 2
+
+
+def test_every_sink_is_isolated_from_nested_changes_by_the_others() -> None:
+    seen: list[Any] = []
+    received: list[Any] = []
+
+    def mutating() -> Any:
+        def sink(batch: list[Any]) -> None:
+            event = batch[0]
+            seen.append(copy.deepcopy(event))
+            received.append(event)
+            event["msg"] = event["requestId"] = "mutated"
+            event["ctx"]["user"]["roles"].append("mutated")
+            event["tags"].append("mutated")
+            batch.clear()
+
+        return sink
+
+    logger = Logger("app", [mutating(), mutating()], correlation={"requestId": "request"})
+    logger.add_sink(mutating())
+    logger.add_sink(mutating())
+    ctx = {"user": {"roles": ["reader"]}}
+    logger.info("original", ctx, ["tag"])
+    assert len(seen) == 4
+    assert all(event == seen[0] for event in seen)
+    assert seen[0]["msg"] == "original" and seen[0]["requestId"] == "request"
+    assert seen[0]["ctx"] == ctx == {"user": {"roles": ["reader"]}}
+    assert seen[0]["tags"] == ["tag"]
+    assert len({id(event) for event in received}) == 4
+
+
+def test_sync_failure_is_reported_without_interrupting_other_sinks() -> None:
+    errors: list[str] = []
+    events: list[LogEvent] = []
+    logger = Logger("parent", [quiet], on_error=lambda error, _: errors.append(str(error)))
+
+    def fail(batch: list[LogEvent]) -> None:
+        raise RuntimeError("sync failure")
+
+    logger.add_sink(fail)
+    logger.add_sink(lambda batch: events.extend(batch))
+    logger.info("accepted")
+    assert len(events) == 1
+    asyncio.run(logger.flush())
+    assert errors == ["sync failure"]
+
+
+def test_repeated_bound_method_attachment_delivers_once_and_is_reference_counted() -> None:
+    class Store:
+        def __init__(self) -> None:
+            self.events: list[LogEvent] = []
+
+        def write(self, batch: list[LogEvent]) -> None:
+            self.events.extend(batch)
+
+    store, other = Store(), Store()
+    logger = Logger("parent", [quiet])
+    first = logger.add_sink(store.write)
+    second = logger.child().add_sink(store.write)  # a new bound-method object
+    distinct = logger.add_sink(other.write)
+    logger.info("once")
+    assert len(store.events) == 1 and len(other.events) == 1
+    first()
+    logger.info("still attached")
+    assert len(store.events) == 2
+    second()
+    distinct()
+    logger.info("detached")
+    assert len(store.events) == 2 and len(other.events) == 2
+
+
+def test_builtin_methods_attach_once_per_object_also_when_configured() -> None:
+    configured: list[LogEvent] = []
+    attached: list[LogEvent] = []
+    logger = Logger("app", [configured.extend])
+    detach = logger.add_sink(configured.extend)
+    logger.add_sink(attached.extend)
+    logger.add_sink(attached.extend)
+    logger.info("once")
+    assert len(configured) == len(attached) == 1
+    detach()
+    logger.info("still configured")
+    assert len(configured) == len(attached) == 2
+
+
+def test_sink_detached_during_delivery_or_flush_finishes_it() -> None:
+    events: list[LogEvent] = []
+    flushes: list[str] = []
+
+    class Buffered:
+        def __call__(self, batch: list[LogEvent]) -> None:
+            events.extend(batch)
+
+        async def flush(self) -> None:
+            flushes.append("flushed")
+
+    async def slow_then_detach(batch: list[LogEvent]) -> None:
+        await asyncio.sleep(0)
+        detach()
+
+    async def scenario() -> None:
+        logger.info("first")
+        await logger.flush()
+
+    logger = Logger("app", [slow_then_detach])
+    detach = logger.add_sink(Buffered())
+    asyncio.run(scenario())
+    assert flushes == ["flushed"]
+
+    def detaching(batch: list[LogEvent]) -> None:
+        detach_now()
+
+    delivering = Logger("app", [detaching])
+    detach_now = delivering.add_sink(events.extend)
+    delivering.info("second")
+    delivering.info("third")
+    assert [event["msg"] for event in events] == ["first", "second"]
+
+
+def test_a_sink_must_be_callable() -> None:
+    with pytest.raises(TypeError):
+        Logger("app", [quiet]).add_sink(object())  # type: ignore[arg-type]
