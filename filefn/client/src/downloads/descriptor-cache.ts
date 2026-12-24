@@ -96,8 +96,8 @@ export interface DownloadDescriptorResolveContext {
 }
 
 /**
- * A resolver's answer with its binding and expiry. Any answer that has a `descriptor` field is
- * read as this wrapper, and fields other than those below are ignored.
+ * What a resolver returns: the descriptor with its binding and expiry. A bare descriptor is
+ * refused, and fields other than those below are ignored.
  */
 export interface ResolvedDownloadDescriptor<TDescriptor = DownloadDescriptor> {
   descriptor: TDescriptor;
@@ -110,17 +110,9 @@ export interface ResolvedDownloadDescriptor<TDescriptor = DownloadDescriptor> {
   ttlMs?: number;
 }
 
-/**
- * What a resolver may answer. A descriptor type with a `descriptor` field of its own could be
- * taken for the wrapper, so it must always be wrapped.
- */
-export type DownloadDescriptorResolverResult<TDescriptor = DownloadDescriptor> =
-  | ResolvedDownloadDescriptor<TDescriptor>
-  | (TDescriptor extends unknown ? ('descriptor' extends keyof TDescriptor ? never : TDescriptor) : never);
-
 export type DownloadDescriptorResolver<TDescriptor = DownloadDescriptor> = (
   context: DownloadDescriptorResolveContext,
-) => Promise<DownloadDescriptorResolverResult<TDescriptor>> | DownloadDescriptorResolverResult<TDescriptor>;
+) => Promise<ResolvedDownloadDescriptor<TDescriptor>> | ResolvedDownloadDescriptor<TDescriptor>;
 
 export type DownloadDescriptorAuthHeadersProvider = (
   scope: Readonly<NormalizedDownloadDescriptorCacheScope>,
@@ -286,8 +278,8 @@ const HTTP_GMT_DATE =
   /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
-/** How often a scope that changes while it is being read is read again before the cache signs out. */
-const MAX_SCOPE_POLLS = 3;
+/** How often a scope that keeps changing while it is being read is read before the cache signs out. */
+const MAX_SCOPE_READS = 3;
 const MAX_DATE_MS = 8_640_000_000_000_000;
 
 const reached = (deadline: Deadline, clock: ClockReading): boolean =>
@@ -535,10 +527,6 @@ function parseExpiresAt(value: unknown): number {
   throw cacheError('FILEFN_DESCRIPTOR_CACHE_INVALID_EXPIRY', 'Descriptor expiresAt must be a timestamp, Date, or ISO string');
 }
 
-function isResolvedWrapper<TDescriptor>(value: unknown): value is ResolvedDownloadDescriptor<TDescriptor> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) && 'descriptor' in value;
-}
-
 /** Whether `proto` is an `Object.prototype`, of any realm, rather than an object that only ends a chain. */
 function isRootPrototype(proto: object | null): boolean {
   return proto !== null && Object.getPrototypeOf(proto) === null && Object.prototype.hasOwnProperty.call(proto, 'isPrototypeOf');
@@ -614,6 +602,9 @@ function captureRequest(request: DownloadDescriptorCacheRequest): DownloadDescri
 
 /** Copies the resolver's metadata so later changes to its object cannot alter binding or expiry. */
 function captureWrapper<TDescriptor>(wrapper: ResolvedDownloadDescriptor<TDescriptor>): ResolvedDownloadDescriptor<TDescriptor> {
+  if (typeof wrapper !== 'object' || wrapper === null || !('descriptor' in wrapper)) {
+    throw new TypeError('A download descriptor resolver must return an object with a descriptor field');
+  }
   const { descriptor, authenticatedScope, expiresAt, ttlMs } = wrapper;
   return {
     descriptor,
@@ -702,7 +693,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   let activeScopeKey: string | null = activeScope ? scopeKeyOf(activeScope) : null;
   let generation = 0;
   let setScopeCalls = 0;
-  let scopePolls = 0;
+  let readingScope = false;
+  let scopeChangedWhileReading = false;
   let disposed = false;
   let lastWall = -Infinity;
   let lastMono = -Infinity;
@@ -832,23 +824,33 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   function syncScope(): Readonly<NormalizedDownloadDescriptorCacheScope> | null {
     if (disposed) return null;
     if (!getScopeFn) return activeScope;
-    for (let attempt = 1; attempt <= MAX_SCOPE_POLLS; attempt += 1) {
-      const poll = ++scopePolls;
+    // Host code run by the read below has no scope it could be served under yet.
+    if (readingScope) return null;
+    let previousKey: string | null | undefined;
+    for (let attempt = 1; ; attempt += 1) {
       let next: NormalizedDownloadDescriptorCacheScope | null = null;
-      let failure: { error: unknown; message: string } | undefined;
+      let failure: { error: unknown } | undefined;
       let message = 'Download descriptor invalidated by scope change';
+      readingScope = true;
+      scopeChangedWhileReading = false;
       try {
         const raw = getScopeFn();
-        if (disposed) return null;
         message = 'Download descriptor invalidated by invalid scope';
-        if (raw !== null && raw !== undefined) next = normalizeScope(raw, true);
-      } catch (error) { failure = { error, message }; }
-      // `getScope` and the fields it returns can run host code that polls again. Either poll may
-      // then hold the newer scope, so unless they agree neither is trusted and the scope is read again.
-      const contested = scopePolls !== poll && (failure !== undefined || (next === null ? null : scopeKeyOf(next)) !== activeScopeKey);
-      if (contested && !disposed) continue;
-      if (failure) { clearScopeIfDirty(failure.message); throw failure.error; }
+        if (!disposed && raw !== null && raw !== undefined) next = normalizeScope(raw, true);
+      } catch (error) { failure = { error }; }
+      finally { readingScope = false; }
       if (disposed) return null;
+      // A change announced during the read may or may not be in its result, so the scope is read
+      // again until a read is undisturbed or repeats the one before it.
+      const key = failure ? undefined : next && scopeKeyOf(next);
+      if (scopeChangedWhileReading && (key === undefined || key !== previousKey)) {
+        if (attempt < MAX_SCOPE_READS) {
+          previousKey = key;
+          continue;
+        }
+        failure ??= { error: cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Cache scope kept changing while it was read') };
+      }
+      if (failure) { clearScopeIfDirty(message); throw failure.error; }
       if (next === null) {
         clearScopeIfDirty('Download descriptor invalidated by scope sign-out');
         return null;
@@ -856,8 +858,6 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       applyScope(next);
       return disposed ? null : activeScope;
     }
-    clearScopeIfDirty('Download descriptor invalidated by scope change');
-    throw cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Cache scope kept changing while it was read');
   }
 
   function isRecordLive(record: InFlightRecord<TDescriptor>): boolean {
@@ -913,6 +913,10 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
 
   const rawUnsubscribe = options.subscribeScope?.(() => {
     if (disposed) return;
+    if (readingScope) {
+      scopeChangedWhileReading = true;
+      return;
+    }
     try { syncScope(); }
     catch { /* clearScopeIfDirty already fenced active entries and in-flight loads */ }
   });
@@ -1387,8 +1391,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             const context = makeContext(record.controller.signal);
             const rawResult = await effectiveLoader(context);
             if (!ensureLiveOrSettle(record)) return;
-            wrapper = isResolvedWrapper<TDescriptor>(rawResult) ? captureWrapper(rawResult) : null;
-            validated = clonePlainData(validateFn(wrapper ? wrapper.descriptor : rawResult));
+            wrapper = captureWrapper(rawResult);
+            validated = clonePlainData(validateFn(wrapper.descriptor));
             if (!ensureLiveOrSettle(record)) return;
             await verifyResolvedBinding(validated, wrapper, record, context, false);
             if (!ensureLiveOrSettle(record)) return;

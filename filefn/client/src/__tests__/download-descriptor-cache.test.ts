@@ -933,19 +933,29 @@ describe('createDownloadDescriptorCache', () => {
         expect(await pending).toEqual(makeDescriptor('newer'));
       });
 
+      it('settles when getScope announces an unchanged scope on every read', () => {
+        let publish = () => {};
+        const getScope = vi.fn(() => {
+          publish();
+          return older;
+        });
+        const cache = createDownloadDescriptorCache({
+          getScope,
+          subscribeScope: (listener) => { publish = listener; },
+          now: createClock().now,
+        });
+        expect(cache.getActiveScope()).toMatchObject(older);
+        expect(getScope).toHaveBeenCalledTimes(2);
+      });
+
       it('signs out when the scope never settles', () => {
         let reads = 0;
-        let nested = false;
         let publish = () => {};
         const cache = createDownloadDescriptorCache({
           getScope: () => {
             reads += 1;
             const scope = { ...older, sessionGeneration: reads };
-            if (reads > 1 && !nested) {
-              nested = true;
-              publish();
-              nested = false;
-            }
+            if (reads > 1) publish();
             return scope;
           },
           subscribeScope: (listener) => { publish = listener; },
@@ -954,6 +964,7 @@ describe('createDownloadDescriptorCache', () => {
         expect(cache.getActiveScope()).toMatchObject({ sessionGeneration: 1 });
         const { generation } = cache;
         expect(() => cache.getActiveScope()).toThrow('kept changing');
+        expect(reads).toBe(4);
         expect(cache.generation).toBeGreaterThan(generation);
       });
     });
@@ -1041,9 +1052,9 @@ describe('createDownloadDescriptorCache', () => {
       const clock = createClock();
       const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: clock.now, defaultTtlMs: 60_000 });
 
-      // Bare descriptor without authenticatedScope, getAuthHeaders, or verifyBinding is refused.
+      // Descriptor without authenticatedScope, getAuthHeaders, or verifyBinding is refused.
       await expect(
-        cache.resolve({ fileId: 'file_unbound', intent: 'preview' }, async () => makeDescriptor('ambient-cookie-leak')),
+        cache.resolve({ fileId: 'file_unbound', intent: 'preview' }, async () => ({ descriptor: makeDescriptor('ambient-cookie-leak') })),
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_BINDING_REQUIRED' });
       expect(cache.size).toBe(0);
 
@@ -1053,7 +1064,7 @@ describe('createDownloadDescriptorCache', () => {
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_SCOPE_MISMATCH' });
       expect(cache.size).toBe(0);
 
-      // Even when getAuthHeaders is configured, a custom loader returning a bare
+      // Even when getAuthHeaders is configured, a custom loader returning a
       // descriptor without authenticatedScope or verifyBinding fails closed.
       let seenContext: DownloadDescriptorResolveContext | undefined;
       const boundCache = createDownloadDescriptorCache({
@@ -1065,7 +1076,7 @@ describe('createDownloadDescriptorCache', () => {
       await expect(
         boundCache.resolve({ fileId: 'file_unbound_custom', intent: 'download' }, async (ctx) => {
           seenContext = ctx;
-          return makeDescriptor('ignored-headers');
+          return { descriptor: makeDescriptor('ignored-headers') };
         }),
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_BINDING_REQUIRED' });
       expect(seenContext?.credentials).toBe('omit');
@@ -1120,17 +1131,17 @@ describe('createDownloadDescriptorCache', () => {
         verifyBinding: () => verifiedScope,
       });
       await expect(
-        verifiedCache.resolve({ fileId: 'file_verify', intent: 'preview' }, async () => makeDescriptor('tenant-mismatch')),
+        verifiedCache.resolve({ fileId: 'file_verify', intent: 'preview' }, async () => ({ descriptor: makeDescriptor('tenant-mismatch') })),
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_SCOPE_MISMATCH' });
 
       verifiedScope = false;
       await expect(
-        verifiedCache.resolve({ fileId: 'file_verify', intent: 'preview' }, async () => makeDescriptor('false-check')),
+        verifiedCache.resolve({ fileId: 'file_verify', intent: 'preview' }, async () => ({ descriptor: makeDescriptor('false-check') })),
       ).rejects.toMatchObject({ code: 'FILEFN_DESCRIPTOR_CACHE_SCOPE_MISMATCH' });
 
       verifiedScope = SCOPE_A;
       expect(
-        await verifiedCache.resolve({ fileId: 'file_verify', intent: 'preview' }, async () => makeDescriptor('verified-ok')),
+        await verifiedCache.resolve({ fileId: 'file_verify', intent: 'preview' }, async () => ({ descriptor: makeDescriptor('verified-ok') })),
       ).toEqual(makeDescriptor('verified-ok'));
     });
 
@@ -1984,25 +1995,22 @@ describe('createDownloadDescriptorCache', () => {
       createDownloadDescriptorCache<DownloadDescriptor & { state: string }>();
     });
 
-    it('takes a descriptor type with a descriptor field of its own only in the wrapper', async () => {
-      interface NamedDescriptor { descriptor: string }
-      const cache = createDownloadDescriptorCache<NamedDescriptor>({
-        scope: SCOPE_A,
-        now: createClock().now,
-        validate: (value) => value as NamedDescriptor,
-        verifyBinding: () => true,
-      });
-      const req = { fileId: 'file_named', versionId: 'ver_1', intent: 'preview' as const };
-      // @ts-expect-error A bare answer would be read as the wrapper.
-      const bare: Parameters<typeof cache.resolve>[1] = () => ({ descriptor: 'value' });
-      expect(bare).toBeTypeOf('function');
-      expect(await cache.resolve(req, () => ({ descriptor: { descriptor: 'value' } }))).toEqual({ descriptor: 'value' });
-    });
+    it('never takes a bare descriptor for an answer, or a field of it for the descriptor', async () => {
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now, verifyBinding: () => true });
+      const req = { fileId: 'file_bare', versionId: 'ver_1', intent: 'preview' as const };
+      // @ts-expect-error A resolver must wrap its descriptor.
+      await expect(cache.resolve(req, () => makeDescriptor('bare'))).rejects.toThrow('must return an object with a descriptor field');
 
-    it('reads an answer with a descriptor field as the wrapper whatever else it carries', async () => {
-      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now });
+      const carrying = { ...makeDescriptor('outer'), descriptor: makeDescriptor('inner') };
+      const typed: DownloadDescriptor = carrying;
+      // @ts-expect-error Nor is a descriptor that happens to carry such a field an answer.
+      const mistaken: Parameters<typeof cache.resolve>[1] = () => typed;
+      expect(mistaken).toBeTypeOf('function');
+      expect(await cache.resolve(req, () => ({ descriptor: typed }))).toEqual(makeDescriptor('outer'));
+
+      // Fields the cache does not know are ignored.
       const traced = { ...makeBoundResult('traced', SCOPE_A), traceId: 'test-trace' };
-      expect(await cache.resolve({ fileId: 'file_traced', versionId: 'ver_1', intent: 'preview' }, () => traced)).toEqual(makeDescriptor('traced'));
+      expect(await cache.resolve(req, () => traced)).toEqual(makeDescriptor('traced'));
     });
 
     it('keeps a dictionary without a prototype free of inherited names', async () => {
@@ -2015,8 +2023,7 @@ describe('createDownloadDescriptorCache', () => {
       });
       const names = Object.assign(Object.create(null) as Record<string, string>, { kept: 'yes' });
       const delivered = await cache.resolve({ fileId: 'file_dictionary', versionId: 'ver_1', intent: 'preview' }, () => ({
-        url: 'https://storage.example.test/dictionary',
-        names,
+        descriptor: { url: 'https://storage.example.test/dictionary', names },
       }));
       expect('toString' in delivered.names).toBe(false);
       expect({ ...delivered.names }).toEqual({ kept: 'yes' });
@@ -2366,8 +2373,7 @@ describe('createDownloadDescriptorCache', () => {
       });
       await expect(
         cache.resolve({ fileId: 'file_shared_memory', versionId: 'ver_1', intent: 'preview' }, async () => ({
-          url: 'https://storage.example.test/shared-memory',
-          nested: [{ content: makeContent() }],
+          descriptor: { url: 'https://storage.example.test/shared-memory', nested: [{ content: makeContent() }] },
         })),
       ).rejects.toThrow('Unable to clone non-plain download descriptor');
       expect(verifyBinding).not.toHaveBeenCalled();
