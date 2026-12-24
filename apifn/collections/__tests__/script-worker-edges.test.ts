@@ -108,6 +108,67 @@ it("keeps the result when the error from a late cookie call is left unhandled", 
   expect(set.mock.calls.length).toBeLessThan(1_000);
 });
 
+it("reports an unrelated failure that follows a refused late cookie call", async () => {
+  const { req, env } = scriptContext();
+  const cookies = createCookieJar();
+  const set = vi.spyOn(cookies, "set");
+
+  const result = await executeCollectionPreRequestScript({
+    code: `
+      env.set("kept", "yes");
+      (async () => {
+        try {
+          for (let call = 0; call < 1_000; call++) {
+            await null;
+            cookies.set("call", String(call), req.url);
+          }
+        } finally {
+          throw new Error("test cleanup failure");
+        }
+      })();
+    `,
+    req, env, cookies, timeoutMs: 4_000,
+  });
+
+  expect(result.error?.message).toBe("Pre-request script failed: test cleanup failure");
+  expect(env).toEqual({});
+  // Fewer calls than the full loop means one was refused before the cleanup failed.
+  expect(set.mock.calls.length).toBeLessThan(1_000);
+});
+
+it("refuses a late cookie call that is handled after the deadline", async () => {
+  worker.url = stubWorker(`
+    channel.onmessage = () => {
+      const late = setCookie("late");
+      channel.postMessage(late);
+      channel.close();
+    };
+    postResult();
+    // Answered with an error, which shows that the host has the result.
+    setCookie("first");
+    channel.postMessage("ready");
+  `);
+  const { req, env } = scriptContext();
+  const cookies = createCookieJar();
+  const set = vi.spyOn(cookies, "set");
+  const timeoutMs = 60_000;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const ready = once(channel as unknown as EventTarget, "message");
+
+  const run = executeCollectionPreRequestScript({ code: "", req, env, cookies, timeoutMs });
+  await ready;
+  now = timeoutMs;
+  const reply = once(channel as unknown as EventTarget, "message");
+  channel.postMessage("call the jar");
+
+  expect(await run).toEqual({});
+  expect(env).toEqual({ kept: "yes" });
+  expect(set).not.toHaveBeenCalled();
+  const [{ data }] = await reply;
+  expect(data).toMatchObject({ woken: true, reply: { error: "The script has already finished" } });
+});
+
 it("still reports a worker failure after the result when no cookie call was refused", async () => {
   worker.url = stubWorker(`
     channel.close();

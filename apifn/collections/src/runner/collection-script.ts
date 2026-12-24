@@ -15,6 +15,7 @@ import { getScriptWorkerUrl } from "./script-worker-url.js";
 
 const COOKIE_MUTATORS = new Set<keyof CookieJar>(["set", "delete", "clear", "storeFromResponse"]);
 const COOKIE_METHODS = new Set<keyof CookieJar>([...COOKIE_MUTATORS, "get", "getCookieHeader", "toJSON"]);
+const LATE_COOKIE_CALL = "ERR_APIFN_LATE_COOKIE_CALL";
 
 function applyPropertyChanges(target: object, before: object, after: object): void {
   for (const key of Object.keys(before)) {
@@ -55,13 +56,21 @@ export async function executeCollectionPreRequestScript(
     try {
       result = await new Promise<ScriptWorkerResult>((resolve, reject) => {
         let completed: ScriptWorkerResult | undefined;
-        let refusedLateCall = false;
+        let endedByRefusal = false;
         const timeOut = () => reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
         // A result received in time is kept even while the worker is still flushing output.
         const reachDeadline = () => (completed ? resolve(completed) : timeOut());
         timer = setTimeout(reachDeadline, Math.max(0, deadline - performance.now()));
+        const wakeWorker = (cookieSignal: Int32Array) => {
+          Atomics.store(cookieSignal, 0, 1);
+          Atomics.notify(cookieSignal, 0);
+        };
         worker.on("message", (message: ScriptWorkerMessage) => {
-          if (performance.now() >= deadline) {
+          if (completed && message.kind === "cookie" && signal) {
+            // The script's unawaited work must not change the jar once its result is kept. The timer still ends the call.
+            worker.postMessage({ error: "The script has already finished", code: LATE_COOKIE_CALL } satisfies CookieReply);
+            wakeWorker(signal);
+          } else if (performance.now() >= deadline) {
             reachDeadline();
           } else if (message.kind === "result") {
             completed = message;
@@ -70,11 +79,6 @@ export async function executeCollectionPreRequestScript(
           } else if (message.kind === "cookie" && cookies && signal) {
             try {
               try {
-                // The script's unawaited work must not change the jar once its result is kept.
-                if (completed) {
-                  refusedLateCall = true;
-                  throw new Error("The script has already finished");
-                }
                 if (!COOKIE_METHODS.has(message.method)) throw new TypeError("Unsupported collection cookie method");
                 const value = Reflect.apply(cookies[message.method], cookies, message.args.map(decodeScriptArgument));
                 const reply: CookieReply = value === cookies
@@ -91,19 +95,19 @@ export async function executeCollectionPreRequestScript(
             } catch (error) {
               reject(new Error(scriptErrorMessage(error)));
             } finally {
-              Atomics.store(signal, 0, 1);
-              Atomics.notify(signal, 0);
+              wakeWorker(signal);
             }
           }
         });
         worker.once("messageerror", reject);
-        worker.once("error", (error) => {
-          // Unawaited work can leave the refusal unhandled, which ends the worker. The exit below keeps the result.
-          if (!refusedLateCall) reject(error);
+        worker.once("error", (error: NodeJS.ErrnoException) => {
+          // Unawaited work can leave the refusal unhandled, which ends the worker. Any other error is a script failure.
+          if (completed && error?.code === LATE_COOKIE_CALL) endedByRefusal = true;
+          else reject(error);
         });
         worker.once("exit", (exitCode) => {
           // A natural exit lets Node deliver the worker's standard output.
-          if (completed && (exitCode === 0 || refusedLateCall)) resolve(completed);
+          if (completed && (exitCode === 0 || endedByRefusal)) resolve(completed);
           else if (performance.now() >= deadline) timeOut();
           else reject(new Error(`Script worker exited without a result (code ${exitCode})`));
         });
