@@ -63,7 +63,7 @@ const variants = (create: () => object) => [
   { list: [new Uint8Array(4), new Map([["key", Object.assign(create(), { a: 1 })]])] },
 ];
 
-/** Objects still recognised when a script has replaced their prototype, by label. */
+/** Objects still recognised when their prototype has been replaced, by label. */
 const disguisedObjects: [string, () => object][] = [
   ["a promise", () => Promise.resolve()],
   ["a WeakMap", () => new WeakMap()],
@@ -74,13 +74,10 @@ const disguisedObjects: [string, () => object][] = [
   ["an async generator", () => (async function* () {})()],
   ["a Map iterator", () => new Map().entries()],
   ["a Set iterator", () => new Set().values()],
-];
-/** Objects without a type test, which the platform's check or a built-in call still finds in a script's value. */
-const disguisedScriptObjects: [string, () => object][] = [
+  // These have no type test. The platform's check or a built-in call finds them.
   ["an array iterator", () => [1].values()],
   ["a string iterator", () => "a"[Symbol.iterator]()],
   ["a regular-expression iterator", () => "a".matchAll(/a/g)],
-  ["an async generator", () => (async function* () {})()],
   ["a number format", () => new Intl.NumberFormat("en")],
   ["a date format", () => new Intl.DateTimeFormat("en")],
   ["a collator", () => new Intl.Collator("en")],
@@ -88,12 +85,15 @@ const disguisedScriptObjects: [string, () => object][] = [
   ["a WebAssembly module", () => new WebAssembly.Module(EMPTY_MODULE)],
   ["a URL", () => new URL("https://example.test/")],
   ["URL parameters", () => new URLSearchParams("a=1")],
+  ["empty URL parameters", () => new URLSearchParams()],
   ["a Blob", () => new Blob(["a"])],
+  ["part of a Blob", () => new Blob(["ab"]).slice(1)],
+  ["a File", () => new File(["a"], "a.txt")],
 ];
 // Node 20 has no iterator helpers.
 const { Iterator: BuiltInIterator } = globalThis as Record<string, any>;
 if (BuiltInIterator?.from) {
-  disguisedScriptObjects.push(
+  disguisedObjects.push(
     ["an iterator helper", () => BuiltInIterator.from([1]).map(String)],
     ["a wrapped iterator", () => BuiltInIterator.from({ next() {} })],
   );
@@ -116,6 +116,32 @@ function watchedIterators() {
   const iterators = [Array.prototype.values.call(watched), Array.prototype.values.call(new Proxy([1], { get: run })), RegExp.prototype[Symbol.matchAll].call(pattern, "a")];
   run.mockClear();
   return { run, values: iterators.map((iterator) => Object.setPrototypeOf(Object.assign(iterator, { a: 1 }), null)) };
+}
+
+/** Objects with getters under the symbols where a Blob keeps its state, on the object or on what it inherits from. */
+function watchedBlobState() {
+  const run = vi.fn(() => 1);
+  const watch = (object: object) => {
+    for (const key of Object.getOwnPropertySymbols(new Blob([]))) Object.defineProperty(object, key, { get: run, configurable: true });
+    return object;
+  };
+  const own = [watch({ a: 1 }), ...disguises(() => new Blob(["a"])).map(watch)];
+  return { run, own, inherited: Object.assign(Object.create(watch({})), { a: 1 }) };
+}
+
+/** A module whose exports have `count` long names. */
+function moduleWithExports(count: number) {
+  const size = (value: number): number[] => (value < 128 ? [value] : [(value % 128) + 128, ...size(Math.floor(value / 128))]);
+  const section = (id: number, content: Buffer) => [Buffer.from([id, ...size(content.length)]), content];
+  const names = Array.from({ length: count }, (_, index) => String(index).padStart(1_000, "n"));
+  const exported = names.flatMap((name) => [Buffer.from(size(name.length)), Buffer.from(name), Buffer.from([0, 0])]);
+  return new WebAssembly.Module(Buffer.concat([
+    EMPTY_MODULE,
+    ...section(1, Buffer.from([1, 0x60, 0, 0])),
+    ...section(3, Buffer.from([1, 0])),
+    ...section(7, Buffer.concat([Buffer.from(size(count)), ...exported])),
+    ...section(10, Buffer.from([1, 2, 0, 0x0b])),
+  ]));
 }
 
 /** Counts how often each object is enumerated, and lists what the platform's own serializer is given. */
@@ -338,7 +364,7 @@ describe("assertion frames", () => {
     expect(received).toEqual([{ name: "[not text]", passed: false, error: "[not text]" }, { name: "next", passed: true }]);
   });
 
-  it.each([...disguisedObjects, ...disguisedScriptObjects])("abbreviates %s whose prototype was replaced", (_label, create) => {
+  it.each(disguisedObjects)("abbreviates %s whose prototype was replaced", (_label, create) => {
     const { received } = transmit(disguises(create).map((actual) => ({ name: "sample", passed: false, actual })));
 
     expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: "[value cannot be reported]" }));
@@ -349,6 +375,14 @@ describe("assertion frames", () => {
     const { received } = transmit(values.map((actual) => ({ name: "sample", passed: false, actual })));
 
     expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: "[value cannot be reported]" }));
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("recognises disguised files without running getters stored in their place", () => {
+    const { run, own, inherited } = watchedBlobState();
+    const { received } = transmit([...own, inherited].map((actual) => ({ name: "sample", passed: false, actual })));
+
+    expect(received.map(({ actual }) => actual)).toEqual([...Array(4).fill("[value cannot be reported]"), { a: 1 }]);
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -411,52 +445,65 @@ describe("cookie frames", () => {
     expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
   });
 
-  it("enumerates each object of a caller's reply once, without a second look by the platform", () => {
+  it("lists each object of a frame once, and has the platform check the frame once", () => {
     const shared = { id: 1 };
     const [point, sparse] = [new Place(), [, shared]];
     const value = { shared, point, sparse, map: new Map([["key", shared]]) };
     let bytes = new Uint8Array();
     const { counts, platformChecked } = countEnumerations(() => {
-      bytes = encodeCookieFrame(value, meter(), "caller");
+      bytes = encodeCookieFrame(value, meter());
     });
 
     expect(decodeCookieFrame(bytes)).toEqual({ ...value, point: { x: 1, origin: { x: 0 } } });
     expect([value, shared, point, point.origin, sparse].map((object) => counts.get(object))).toEqual([1, 1, 1, 1, 1]);
-    expect(platformChecked).toEqual([]);
+    expect(platformChecked).toEqual([value]);
   });
 
   it("accepts ordinary objects that inherit from built-in prototypes", () => {
     class Tagged { a = 1; get [Symbol.toStringTag]() { return "Tagged"; } }
-    const inherited = Object.assign(Object.create(Error.prototype), { a: 1 });
-
-    expect(decodeCookieFrame(encodeCookieFrame([new Tagged(), inherited], meter()))).toEqual([{ a: 1 }, { a: 1 }]);
-  });
-
-  it("does not have the platform enumerate a caller's plain objects inside other instances", () => {
-    class Tagged { child = { id: 1 }; get [Symbol.toStringTag]() { return "Tagged"; } }
-    class Listed { child = { id: 1 }; }
+    class Listed { a = 1; }
     Object.assign(Listed.prototype, { [Symbol.iterator]: Array.prototype[Symbol.iterator] });
-    const failure: { child: object } = Object.assign(Object.create(Error.prototype), { child: { id: 1 } });
-    const value = [new Tagged(), new Listed(), failure];
-    let bytes = new Uint8Array();
-    const { counts, platformChecked } = countEnumerations(() => {
-      bytes = encodeCookieFrame(value, meter(), "caller");
-    });
+    const inherited = Object.assign(Object.create(Error.prototype), { a: 1 });
+    const value = [new Tagged(), new Listed(), inherited];
 
-    expect(decodeCookieFrame(bytes)).toEqual(Array(3).fill({ child: { id: 1 } }));
-    expect(value.flatMap((item) => [counts.get(item), counts.get(item.child)])).toEqual(Array(6).fill(1));
-    expect(platformChecked).toEqual([]);
+    expect(decodeCookieFrame(encodeCookieFrame(value, meter()))).toEqual(Array(3).fill({ a: 1 }));
   });
 
-  it.each([...disguisedObjects, ...disguisedScriptObjects])("refuses %s whose prototype was replaced", (_label, create) => {
+  it.each(disguisedObjects)("refuses %s whose prototype was replaced", (_label, create) => {
     for (const value of disguises(create)) {
       expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
-      expect(() => encodeCookieFrame({ list: [value] }, meter(), "script")).toThrow("cannot be sent");
+      expect(() => encodeCookieFrame({ list: [value] }, meter())).toThrow("cannot be sent");
     }
   });
 
-  it.each([...disguisedObjects, ...disguisedScriptObjects.slice(8, 12)])("refuses %s with a replaced prototype in a caller's reply", (_label, create) => {
-    for (const value of disguises(create)) expect(() => encodeCookieFrame(value, meter(), "caller")).toThrow("cannot be sent");
+  const large = "x".repeat(16 * KIB * KIB);
+  const changedUrl = () => {
+    // Adding a parameter leaves the address text out of date, so reading it would build it again.
+    const url = new URL("https://example.test/");
+    url.searchParams.append("a", large);
+    return url;
+  };
+  it.each<[string, () => object[]]>([
+    ["URLs", () => Array.from({ length: 40 }, changedUrl)],
+    ["URL parameters", () => Array(40).fill(new URLSearchParams({ a: large }))],
+    ["lists of many URL parameters", () => Array(40).fill(new URLSearchParams("a=1&".repeat(KIB * KIB)))],
+    ["WebAssembly modules", () => Array(40).fill(moduleWithExports(50_000))],
+  ])("refuses large disguised %s without reading their content", (_label, create) => {
+    const values = create().map((value) => Object.setPrototypeOf(Object.assign(value, { a: 1 }), null));
+    // Processor time, so that a busy machine does not count. Building the text of these takes far longer than the limit.
+    const before = process.cpuUsage();
+    for (const value of values) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+    const { user, system } = process.cpuUsage(before);
+
+    expect((user + system) / 1_000).toBeLessThan(400);
+  });
+
+  it("recognises disguised files without running getters stored in their place", () => {
+    const { run, own, inherited } = watchedBlobState();
+    for (const value of own) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+
+    expect(decodeCookieFrame(encodeCookieFrame(inherited, meter()))).toEqual({ a: 1 });
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("refuses disguised iterators without running script code", () => {

@@ -309,10 +309,14 @@ const TYPE_TESTS = [
 const derefWeakRef = WeakRef.prototype.deref;
 const unregister = FinalizationRegistry.prototype.unregister;
 const UNUSED_TOKEN = {};
-const urlHref = getter(URL.prototype, "href")!;
-const parametersText = URLSearchParams.prototype.toString;
-const blobSize = getter(Blob.prototype, "size")!;
-const moduleExports: (module: unknown) => unknown = WasmModule.exports;
+// These take the same time for an address or a query of any length. Reading its text would not.
+const urlProtocol = getter(URL.prototype, "protocol")!;
+const parametersSize = getter(URLSearchParams.prototype, "size")!;
+/** Where a Blob or a File keeps its state. Reading a value there could run a getter that a script put in its place. */
+const BLOB_STATE = Object.getOwnPropertySymbols(new Blob([]));
+const moduleSections: (module: unknown, name: unknown) => unknown = WasmModule.customSections;
+/** Throws itself when it is turned into text. */
+const SECTION_NAME = { [Symbol.toPrimitive]() { throw SECTION_NAME; } };
 
 /** Recognises unsupported objects by what they are, so that replacing the prototype does not hide them. */
 function hasUnsupportedType(value: object): boolean {
@@ -320,12 +324,22 @@ function hasUnsupportedType(value: object): boolean {
     // These have no type test, but their methods throw for any other object and change nothing here.
     succeeds(() => derefWeakRef.call(value as WeakRef<object>)) ||
     succeeds(() => unregister.call(value as FinalizationRegistry<unknown>, UNUSED_TOKEN)) ||
-    // The platform accepts these four, so the check of script values does not find them either.
-    succeeds(() => urlHref.call(value)) ||
-    succeeds(() => parametersText.call(value as URLSearchParams)) ||
-    succeeds(() => blobSize.call(value)) ||
-    succeeds(() => moduleExports(value)),
+    // The platform accepts these four, so its own check does not find them either.
+    succeeds(() => urlProtocol.call(value)) ||
+    succeeds(() => parametersSize.call(value)) ||
+    BLOB_STATE.some((key) => Reflect.getOwnPropertyDescriptor(value, key)) ||
+    isWasmModule(value),
   );
+}
+
+/** The platform reads the section name only after it has accepted the module, so no section is ever looked up. */
+function isWasmModule(value: object): boolean {
+  try {
+    moduleSections(value, SECTION_NAME);
+  } catch (error) {
+    return error === SECTION_NAME;
+  }
+  return false;
 }
 
 /** Runs tests that throw for almost every value. Recording a stack each time would take most of the time. */
@@ -362,11 +376,12 @@ class PlatformCheck extends DefaultSerializer {
 }
 
 /**
- * Refuses unsupported objects in a value that a script produced. It enumerates the value again,
- * which is fine for a script's own copy but not for a caller's objects. Call it only on a value
- * that was measured: that value is small and has no getters or proxies, so no script code runs.
+ * Refuses the unsupported objects that measuring does not recognise, in a script's value and in a
+ * caller's reply alike. It lists the properties of plain objects a second time, after measuring did.
+ * Call it only on a value that was measured: that value is small and has no enumerable getters and
+ * no proxies, so the second listing runs no script code.
  */
-function checkScriptValue(value: unknown): void {
+function checkRealTypes(value: unknown): void {
   new PlatformCheck().writeValue(value);
 }
 
@@ -508,16 +523,11 @@ function cookieFrameTooLarge(): RangeError {
   return new RangeError("Cookie data exceeds the script transport chunk limit");
 }
 
-/**
- * Encodes a cookie call or reply into the bytes that are both metered and sent. `from` names the
- * side that encodes. A script's call also gets the platform's check of real types. A caller's
- * reply does not, because a caller's plain objects may be enumerated only once; there, built-in
- * objects without a type test are recognised only while they keep their prototype.
- */
-export function encodeCookieFrame(value: unknown, meter: Meter, from: "script" | "caller" = "script"): Uint8Array {
+/** Encodes a script's cookie call or a caller's reply into the bytes that are both metered and sent. */
+export function encodeCookieFrame(value: unknown, meter: Meter): Uint8Array {
   let bytes: Uint8Array;
   try {
-    bytes = encode(value, MAX_FRAME_BYTES, false, undefined, 0, from === "script" ? checkScriptValue : undefined);
+    bytes = encode(value, MAX_FRAME_BYTES, false, undefined, 0, checkRealTypes);
   } catch (error) {
     if (error instanceof FrameTooLargeError) throw cookieFrameTooLarge();
     throw new TypeError("Cookie data contains a value that cannot be sent to or from a script", { cause: error });
@@ -535,7 +545,7 @@ export function decodeCookieFrame<T>(bytes: Uint8Array): T {
 function reportable(value: unknown, capture: Capture): unknown {
   try {
     measure(value, MAX_DIAGNOSTIC_BYTES, true, capture);
-    checkScriptValue(value);
+    checkRealTypes(value);
     return value;
   } catch (error) {
     return error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;
