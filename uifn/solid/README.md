@@ -75,7 +75,7 @@ export default {
 
 Use the normal Solid `renderToString`/`hydrate` or SolidStart pipeline. uifn assigns primitive IDs from a render-owner-local sequence, so concurrent server renders and browser hydration reproduce controller IDs without sharing mutable request state. Explicit `environment.scopeId` and `environment.hydrationSeed` remain available for application-controlled identity.
 
-Portals render in place on the server and move through the shared DOM platform after hydration. Native hidden inputs participate in `FormData` and form reset. Disposing the Solid owner synchronously destroys controllers, listeners, portal ownership, and DOM services.
+Portals render in place on the server and move through the shared DOM platform after hydration. Pass `container` (an element, shadow root, selector or function) to a Portal part, or to `Positioner` or `Content` of a popup without one. A Root's `environment` sets the default for its portaled parts: `environment={{ capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: '#app-overlays' } }}`, with the name imported from `@uifn/dom`. The part's own `container` comes first, then this default, then `document.body`. A selector that matches nothing falls back to the next step and, when the environment's `mode` is `development` or `test`, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to its `warn`. Content mounted this way inherits the container's CSS variables and scoped styles. Native hidden inputs participate in `FormData` and form reset. Disposing the Solid owner synchronously destroys controllers, listeners, portal ownership, and DOM services.
 
 ## Generation and verification
 

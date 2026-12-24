@@ -7,7 +7,7 @@ import type {
 import type { UIFnDomPlatform } from './platform';
 import type { UIFnDismissableLayerHandle } from './layers';
 import type { UIFnFocusScopeHandle } from './focus-scope';
-import { createUIFnPortal, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
+import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
 import { createUIFnPresence, type UIFnPresence } from './presence';
 import { revealUIFnItemInScrollport } from './scrollport';
@@ -31,6 +31,8 @@ export interface UIFnMenuDomBindingOptions {
   readonly positioner?: ResolveElement;
   readonly portalNode?: Node | null;
   readonly portalTarget?: UIFnPortalTarget;
+  /** The environment whose default container applies; the platform scope's when absent. */
+  readonly portalEnvironment?: UIFnPortalEnvironment;
   readonly portalDisabled?: boolean;
   readonly portalManagedExternally?: boolean;
   /** The complete list of flyouts owned by the binding. Pass an empty list for a context menu with no flyouts to enable viewport scrolling. */
@@ -191,7 +193,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   const contextMenu = controller.getState().primitive === 'ContextMenu';
   rootPresence = createUIFnPresence(scope, { element: content, present: controller.getState().open, initialAnimation: false });
   const portalNode = options.portalNode ?? positioner();
-  if (portalNode && !options.portalManagedExternally) portal = createUIFnPortal(scope, { id: `${bindingId}-portal`, node: portalNode, target: options.portalTarget, disabled: options.portalDisabled });
+  if (portalNode && !options.portalManagedExternally) portal = createUIFnPortal(scope, { id: `${bindingId}-portal`, node: portalNode, target: options.portalTarget, environment: options.portalEnvironment, disabled: options.portalDisabled });
 
   const rootReference = () => virtualAnchor(controller.getState()) ?? trigger();
   if (rootReference() && positioner()) {

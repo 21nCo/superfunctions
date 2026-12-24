@@ -24,3 +24,16 @@ npm run verify:uifn-browser -- --framework react
 ```
 
 For Select, Menu, and ContextMenu popups, pass a custom `container` to `Positioner` when nesting `Content` inside it. Positioner and Content share that portal; a nested Content container throws a descriptive error. A standalone Content can receive its own container.
+
+A `container` is an element or shadow root, a selector, or a function called when the popup mounts, such as `() => ref.current`. A Root's `environment` sets the default for its portaled parts through the `portalContainer` capability:
+
+```tsx
+import { Popover } from '@uifn/react'
+import { UIFN_PORTAL_CONTAINER_CAPABILITY } from '@uifn/dom'
+
+const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: '#app-overlays' } }
+
+<Popover environment={environment}>…</Popover>
+```
+
+The part's own `container` comes first, then this default, then `document.body`. A selector that matches nothing falls back to the next step and, when the environment's `mode` is `development` or `test`, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to its `warn`. Content mounted this way inherits the container's CSS variables and scoped styles. A Root reads its `environment` once, when it mounts.

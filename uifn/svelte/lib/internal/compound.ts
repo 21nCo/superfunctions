@@ -837,6 +837,10 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     return this.elements.get(`${part}:${value === undefined ? '' : String(value)}`)?.element ?? null;
   }
 
+  getPortalTarget(part: string): UIFnPortalTarget | null | undefined {
+    return this.elements.get(elementKey(part, undefined))?.portalTarget;
+  }
+
   getElementEntries(part: string): ReadonlyArray<{ value: string; element: HTMLElement }> {
     const prefix = `${part}:`;
     return [...this.elements.entries()]
@@ -867,6 +871,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           id: record.element.id || `${this.definition.name.toLowerCase()}-${stableToken(key)}`,
           node: record.element,
           target: record.portalTarget,
+          environment: this.environment,
           restoreOnDestroy: true,
         });
         portals.set(record.element, portal);
@@ -880,6 +885,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           platform: lease.platform,
           root,
           portalManagedExternally,
+          portalEnvironment: this.environment,
           lateChildRegistration: true,
           add: (binding) => bindings.push(binding),
         });

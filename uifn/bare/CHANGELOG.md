@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.39
+
+- Update exact UIfn dependency pins for portal containers.
+
 ## 0.0.38
 
 - Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.

@@ -100,7 +100,22 @@ An `Input.Root` or `Textarea.Root` rendered inside `Field.Root` becomes the fiel
 
 Render the catalog's `HiddenInput` parts for form primitives. Checkbox and radio families use native checked controls; other value families serialize through hidden inputs. Form reset is delegated to the shared DOM platform.
 
-Portal parts render in place during SSR and move through `@uifn/dom` after mount. Pass `container` to target an element, shadow root, selector, or target function.
+Portal parts render in place during SSR and move through `@uifn/dom` after mount. Pass `container` to target an element, shadow root, selector, or target function. Menu, Popover, Tooltip, Select and the other popups without a Portal part take it on `Positioner`, or on `Content` when there is no Positioner.
+
+A default for every portaled part comes from the Root's `environment`, through the `portalContainer` capability:
+
+```svelte
+<script lang="ts">
+  import { Popover } from '@uifn/svelte';
+  import { UIFN_PORTAL_CONTAINER_CAPABILITY } from '@uifn/dom';
+
+  const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: '#app-overlays' } };
+</script>
+
+<Popover.Root {environment}>…</Popover.Root>
+```
+
+The part's own `container` comes first, then this default, then `document.body`. A selector that matches nothing falls back to the next step and, when the environment's `mode` is `development` or `test`, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to its `warn`. Content mounted this way inherits the container's CSS variables and scoped styles.
 
 ## Workbench
 

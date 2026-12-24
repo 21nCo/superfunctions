@@ -1,6 +1,6 @@
 import type { UIFnController } from '@uifn/core';
 import type { UIFnDomPlatform } from './platform';
-import { createUIFnPortal, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
+import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import {
   createUIFnPositioner,
   type UIFnPlacement,
@@ -38,6 +38,8 @@ export interface UIFnPopupDomBindingOptions {
   readonly restoreFocus?: boolean;
   readonly portalNode?: Node | null;
   readonly portalTarget?: UIFnPortalTarget;
+  /** The environment whose default container applies; the platform scope's when absent. */
+  readonly portalEnvironment?: UIFnPortalEnvironment;
   readonly portalDisabled?: boolean;
   readonly portalManagedExternally?: boolean;
   /**
@@ -146,6 +148,7 @@ export function createUIFnPopupDomBinding(
       id: `${options.id}-portal`,
       node: portalNode,
       target: options.portalTarget,
+      environment: options.portalEnvironment,
       registerBranch(element) {
         return layer.addBranch(element);
       },

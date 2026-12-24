@@ -105,6 +105,8 @@ const scope = createUIFnDomScope({
 
 The portal's own target comes first, then the environment default, then `document.body` (or the shadow root, in a shadow-rooted scope). A selector that matches nothing falls back to the next step and, outside production mode, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to the environment's `warn` once per scope. A target function that returns `null` throws `UIFN_DOM_SCOPE_INVALID`.
 
+The adapters share one scope per document, so they pass each Root's own environment instead: `createUIFnPortal` takes it as `environment`, the overlay, popup and menu bindings as `portalEnvironment`, and `resolveUIFnPortalTarget` as its third argument. It replaces the scope's environment for that portal.
+
 ## Verification
 
 ```sh

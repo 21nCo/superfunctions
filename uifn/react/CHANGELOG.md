@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.40
+
+- `container` accepts a selector, a shadow root or a function as well as an element, on portaled parts and on `Portal`.
+- Popover, Tooltip, Combobox and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it.
+- A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
+
 ## 0.0.39
 
 - Update exact UIfn dependency pins for theme stylesheet validation.

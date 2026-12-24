@@ -1,0 +1,31 @@
+<script lang="ts">
+  import { Dialog, Menu, Popover, Select, Tooltip } from '@uifn/svelte';
+  import { PORTAL_CONTENT_CSS, PORTAL_ITEMS, type PortalScenarioOptions } from '../portal-containers';
+
+  let { container, environment }: PortalScenarioOptions = $props();
+</script>
+
+<Menu.Root {environment}>
+  <Menu.Trigger>Open menu</Menu.Trigger>
+  <Menu.Content {container} data-portaled="menu" style={PORTAL_CONTENT_CSS}><Menu.Item value="alpha">Alpha</Menu.Item></Menu.Content>
+</Menu.Root>
+<Popover.Root {environment}>
+  <Popover.Trigger>Open popover</Popover.Trigger>
+  <Popover.Content {container} data-portaled="popover" aria-label="Popover" style={PORTAL_CONTENT_CSS}>Popover text</Popover.Content>
+</Popover.Root>
+<Tooltip.Root {environment}>
+  <Tooltip.Trigger>Open tooltip</Tooltip.Trigger>
+  <Tooltip.Content {container} data-portaled="tooltip" style={PORTAL_CONTENT_CSS}>Tooltip text</Tooltip.Content>
+</Tooltip.Root>
+<Select.Root items={PORTAL_ITEMS} {environment}>
+  <Select.Trigger>Open select</Select.Trigger>
+  <Select.Content {container} data-portaled="select" aria-label="Options" style={PORTAL_CONTENT_CSS}>
+    <Select.Item value="alpha">Alpha</Select.Item>
+  </Select.Content>
+</Select.Root>
+<Dialog.Root {environment}>
+  <Dialog.Trigger>Open dialog</Dialog.Trigger>
+  <Dialog.Portal {container} data-portaled="dialog">
+    <Dialog.Content aria-label="Dialog" style={PORTAL_CONTENT_CSS}><Dialog.Close>Close dialog</Dialog.Close></Dialog.Content>
+  </Dialog.Portal>
+</Dialog.Root>

@@ -10,7 +10,7 @@ import type { UIFnFocusScopeHandle } from './focus-scope';
 import type { UIFnDismissableLayerHandle } from './layers';
 import type { UIFnModalHandle } from './modal';
 import type { UIFnDomPlatform } from './platform';
-import { createUIFnPortal, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
+import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
 import { createUIFnPresence, type UIFnPresence, type UIFnPresenceState } from './presence';
 
@@ -28,6 +28,8 @@ export interface UIFnOverlayDomBindingOptions<TState extends UIFnOverlayBaseStat
   readonly arrow?: HTMLElement | (() => HTMLElement | null) | null;
   readonly portalNode?: Node | null;
   readonly portalTarget?: UIFnPortalTarget;
+  /** The environment whose default container applies; the platform scope's when absent. */
+  readonly portalEnvironment?: UIFnPortalEnvironment;
   readonly portalDisabled?: boolean;
   /** The framework renderer owns DOM placement; DOM services still own layers, focus, presence, and positioning. */
   readonly portalManagedExternally?: boolean;
@@ -180,6 +182,7 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       id: state().ids.portalId,
       node: portalNode,
       target: options.portalTarget,
+      environment: options.portalEnvironment,
       disabled: options.portalDisabled,
       registerBranch(element) {
         releaseParentBranch();

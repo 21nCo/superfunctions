@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.38
+
+- Portals can read their default container from an environment of their own: `createUIFnPortal` takes `environment`, the overlay, popup and menu bindings take `portalEnvironment`, and `resolveUIFnPortalTarget` takes it as a third argument. The adapter bindings pass the `container` of a Positioner or Content part to the portal. An input-only popup stays in place unless it has a container.
+
 ## 0.0.37
 
 - Update exact UIfn dependency pins for theme stylesheet validation.

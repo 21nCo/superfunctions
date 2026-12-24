@@ -172,4 +172,28 @@ describe('portal container that is not found', () => {
     expect(resolveUIFnPortalTarget(document, '#missing')).toBe(document.body);
     expect(resolveUIFnPortalTarget(document, '#part-container')).toBe(partContainer);
   });
+
+  describe('with an environment of its own', () => {
+    const own = (target: UIFnPortalTarget, mode?: UIFnEnvironmentMode) => ({
+      mode,
+      warn: (warning: UIFnEnvironmentWarning) => warnings.push(warning),
+      capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: target },
+    });
+
+    it.each(containerForms)('mounts in its default given as %s, ahead of the scope default', (_form, toTarget) => {
+      const scopeDefault = appendElement('scope-default');
+      mount(scopeWith(scopeDefault), { environment: own(toTarget(defaultContainer)) });
+      expect(node.parentElement).toBe(defaultContainer);
+    });
+
+    it('reports an unmatched selector to it once, and only outside production', () => {
+      const scope = scopeWith(undefined, { mode: 'production' });
+      const environment = own(defaultContainer, 'development');
+      expect(resolveUIFnPortalTarget(scope, '#missing', environment)).toBe(defaultContainer);
+      expect(resolveUIFnPortalTarget(document, '#missing', environment)).toBe(defaultContainer);
+      expect(warnings.map(({ code }) => code)).toEqual(['UIFN_PORTAL_CONTAINER_NOT_FOUND']);
+      expect(resolveUIFnPortalTarget(scope, '#missing', own(defaultContainer))).toBe(defaultContainer);
+      expect(warnings).toHaveLength(1);
+    });
+  });
 });

@@ -6,6 +6,8 @@ import { TabsScenario } from './TabsScenario';
 import { TypeaheadScenario } from './TypeaheadScenario';
 import { ToolbarScenario } from './ToolbarScenario';
 import { TOOLBAR_SCENARIOS } from '../toolbar';
+import { PORTAL_SCENARIOS } from '../portal-containers';
+import { PortalContainersScenario } from './PortalContainersScenario';
 
 // The polymorphic case renders a button as a link through React's render prop only.
 const toolbarScenarios = Object.entries(TOOLBAR_SCENARIOS).filter(([, options]) => !options.polymorphic);
@@ -17,7 +19,8 @@ const scenarios: Record<string, Component> = {
 };
 
 export const mountScenario: AdapterScenarioModule['mountScenario'] = (scenario, target) => {
-  const Scenario = scenarios[scenario];
+  const portalOptions = PORTAL_SCENARIOS[scenario]?.();
+  const Scenario = portalOptions ? () => <PortalContainersScenario {...portalOptions} /> : scenarios[scenario];
   if (!Scenario) throw new Error(`solid has no "${scenario}" scenario`);
   return render(() => <Scenario />, target);
 };

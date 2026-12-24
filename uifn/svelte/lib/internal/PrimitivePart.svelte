@@ -102,13 +102,13 @@
     mountedNode = node as HTMLElement | null;
     if (!mountedNode) return;
     registeredValue = many ? value : undefined;
-    registeredContainer = initialPart === 'portal' ? container : undefined;
+    registeredContainer = container;
     bridge.registerElement(initialPart, registeredValue, mountedNode, registeredContainer);
     if (partBehavior && mountedNode) detachBehavior = partBehavior.attach(mountedNode, bridge);
   }, () => bridge.notifyDomCommit());
   $effect(() => {
     const nextValue = many ? value : undefined;
-    const nextContainer = initialPart === 'portal' ? container : undefined;
+    const nextContainer = container;
     if (!mountedNode || (Object.is(nextValue, registeredValue) && Object.is(nextContainer, registeredContainer))) return;
     unregister(mountedNode);
     registeredValue = nextValue;

@@ -1,22 +1,40 @@
-import { resolveUIFnPortalTarget } from '@uifn/dom';
+import { resolveUIFnPortalTarget, type UIFnPortalEnvironment, type UIFnPortalTarget } from '@uifn/dom';
 import React from 'react';
 import ReactDOM from 'react-dom';
 
 export interface PortalProps {
   children?: React.ReactNode;
-  container?: HTMLElement | null;
+  /**
+   * An element or shadow root, a selector, or a function called when the portal mounts. The portal renders nothing while
+   * the function returns null, and calls it again after the next render.
+   */
+  container?: UIFnPortalTarget | null;
+  /** The environment whose `portalContainer` capability is the default container. */
+  environment?: UIFnPortalEnvironment;
+  /** The document that selectors and the default body belong to; the page's when absent. */
+  ownerDocument?: Document | null;
 }
 
-export const Portal: React.FC<PortalProps> = ({ children, container }) => {
+export const Portal: React.FC<PortalProps> = ({ children, container, environment, ownerDocument: givenDocument }) => {
   const [portalReady, setPortalReady] = React.useState(false);
-  const ownerDocument = container?.ownerDocument
+  const containerNode = container && typeof container === 'object' ? container : null;
+  const ownerDocument = containerNode?.ownerDocument
+    ?? givenDocument
     ?? (typeof document === 'undefined' ? null : document);
-  const mountNode = React.useMemo(
-    () => ownerDocument
-      ? resolveUIFnPortalTarget(ownerDocument, container ?? undefined)
-      : null,
-    [container, ownerDocument],
-  );
+  const [resolvedNode, setResolvedNode] = React.useState<Element | ShadowRoot | null>(null);
+  const resolvedFrom = React.useRef<{ container?: UIFnPortalTarget | null; ownerDocument: Document | null } | null>(null);
+  // Resolved after the commit, so selectors and refs reach elements that the same render created.
+  React.useEffect(() => {
+    if (containerNode) return;
+    const previous = resolvedFrom.current;
+    // An inline function is new on every render, so only a mount or a lost container calls it again.
+    const sameContainer = previous?.container === container
+      || (typeof previous?.container === 'function' && typeof container === 'function');
+    if (resolvedNode?.isConnected && sameContainer && previous?.ownerDocument === ownerDocument) return;
+    resolvedFrom.current = { container, ownerDocument };
+    setResolvedNode(ownerDocument ? resolveUIFnPortalTarget(ownerDocument, container, environment) : null);
+  });
+  const mountNode = containerNode ?? resolvedNode;
 
   const [fallbackHost, setFallbackHost] = React.useState<HTMLElement | null>(null);
   const needsFallbackHost = !!ownerDocument && mountNode === ownerDocument.documentElement && !ownerDocument.body;
