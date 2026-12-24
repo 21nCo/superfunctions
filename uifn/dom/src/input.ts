@@ -203,6 +203,7 @@ export function createUIFnNativeFilePickerCapability(
   return Object.freeze({
     pick(options: { readonly accept?: string; readonly multiple: boolean; readonly signal?: AbortSignal }) {
       platform.scope.assertAlive('open native file picker');
+      if (options.signal?.aborted) return Promise.reject(options.signal.reason);
       input.accept = options.accept ?? '';
       input.multiple = options.multiple;
       return new Promise<readonly UIFnFileDescriptor[]>((resolve, reject) => {

@@ -7,8 +7,10 @@
 
   const link = $derived(typeof rest.href === 'string');
   // Nothing the app passes makes a disabled link reachable or active.
-  const inert = { onclick: undefined, role: undefined, tabindex: undefined, tabIndex: undefined, 'aria-disabled': undefined };
-  const runtimeProps = $derived(link && (rest.disabled || rest.loading) ? { ...rest, ...inert } : { ...rest });
+  const enabledOnly = /^(?:on:?click|role|tabindex|aria-disabled)$/i;
+  const runtimeProps = $derived(link && (rest.disabled || rest.loading)
+    ? Object.fromEntries(Object.entries(rest).filter(([name]) => !enabledOnly.test(name)))
+    : { ...rest });
 </script>
 
 <PrimitiveRoot

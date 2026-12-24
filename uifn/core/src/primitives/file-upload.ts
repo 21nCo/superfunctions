@@ -162,17 +162,20 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
     getFiles() { return files; },
     setFieldsetDisabled(disabled) { fieldsetDisabled = disabled; patch({ disabled: intrinsicDisabled || fieldsetDisabled }); },
   };
+  // A trigger or delete button inside the dropzone handles its own click, which then reaches the dropzone.
+  let handledClick: unknown;
+  const nativeClick = (event: unknown) => (event as { nativeEvent?: unknown } | undefined)?.nativeEvent;
   const generated = (part: string, index: number | null): UIFnPartProps => {
     const state = store.getState();
     const id = index === null ? state.ids[part] : `${state.ids[part]}-${normalizeUIFnIdToken(String(index))}`;
     const common: UIFnPartProps = { id, data: { state: state.status, disabled: state.disabled, index: index ?? undefined } };
     if (part === 'root') return common;
-    if (part === 'dropzone') return { ...common, role: 'button', tabIndex: state.disabled ? -1 : 0, aria: { label: 'Drop files', disabled: state.disabled }, on: { click: () => { void actions.openPicker().catch(() => undefined); } } };
-    if (part === 'trigger') return { ...common, role: 'button', disabled: state.disabled, attributes: { type: 'button' }, on: { click: () => { void actions.openPicker().catch(() => undefined); } } };
+    if (part === 'dropzone') return { ...common, role: 'button', tabIndex: state.disabled ? -1 : 0, aria: { label: 'Drop files', disabled: state.disabled }, on: { click: (event) => { if (!nativeClick(event) || nativeClick(event) !== handledClick) void actions.openPicker().catch(() => undefined); } } };
+    if (part === 'trigger') return { ...common, role: 'button', disabled: state.disabled, attributes: { type: 'button' }, on: { click: (event) => { handledClick = nativeClick(event); void actions.openPicker().catch(() => undefined); } } };
     if (part === 'input') return { ...common, hidden: true, disabled: state.disabled, attributes: { type: 'file', name: currentProps.name, accept: currentProps.accept, multiple: state.multiple, required: state.required && state.invalid }, aria: { labelledby: state.ids.label, invalid: state.invalid } };
     if (part === 'itemGroup') return { ...common, role: 'list', aria: { label: 'Selected files' } };
     if (part === 'item') return { ...common, role: 'listitem' };
-    if (part === 'itemDelete') return { ...common, role: 'button', disabled: state.disabled, attributes: { type: 'button' }, aria: { label: 'Remove file' }, on: { click: () => index !== null && actions.remove(index) } };
+    if (part === 'itemDelete') return { ...common, role: 'button', disabled: state.disabled, attributes: { type: 'button' }, aria: { label: 'Remove file' }, on: { click: (event) => { handledClick = nativeClick(event); if (index !== null) actions.remove(index); } } };
     if (part === 'error') return { ...common, role: state.invalid || state.status === 'rejected' ? 'alert' : undefined, hidden: state.valid && state.status !== 'rejected' };
     if (part === 'status') return { ...common, role: 'status', aria: { live: 'polite', atomic: true }, data: { state: state.status, count: state.fileCount } };
     return common;

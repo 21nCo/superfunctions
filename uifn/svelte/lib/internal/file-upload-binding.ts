@@ -5,6 +5,9 @@ import type { SvelteDomBindingInstaller } from './compound.js';
 
 const cancelled = () => new DOMException('The file picker was closed without a choice.', 'AbortError');
 
+/** Also true for a file from another window, whose `File` is another class. */
+const isFile = (value: unknown): value is File => Object.prototype.toString.call(value) === '[object File]';
+
 /**
  * Connects FileUpload to its native input: the trigger opens the device's picker, the choice reaches the controller,
  * and the input always holds the files on screen, so the form sends those.
@@ -21,7 +24,7 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
 
   const holdFilesOnScreen = () => {
     if (open || destroyed) return;
-    const files = controller.actions.getFiles().map(({ native }) => native).filter((file) => file instanceof File);
+    const files = controller.actions.getFiles().map(({ native }) => native).filter(isFile);
     const held = Array.from(input.files ?? []);
     if (held.length === files.length && held.every((file, index) => file === files[index])) return;
     if (files.length === 0) input.value = '';
@@ -37,6 +40,12 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
     open = true;
     // Otherwise choosing the same file again is no change to the browser.
     input.value = '';
+    // Any handler of this click can still prevent it; then no picker opens and nothing else reports that.
+    setTimeout(() => {
+      if (!event.defaultPrevented || !open) return;
+      onCancel();
+      abandonPick?.abort(cancelled());
+    });
   };
   const onChange = () => { open = false; };
   const onCancel = () => {
@@ -54,8 +63,6 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
         ...controller.actions,
         // The controller takes the result of its own pick.
         selectFiles: (files) => { if (!abandonPick) controller.actions.selectFiles(files); },
-        // The bridge resets with the form around the root; the input can name another one.
-        reset: () => { if (input.form !== root.closest('form')) controller.actions.reset(); },
       } satisfies FileUploadController['actions'],
     },
   }), root, input);

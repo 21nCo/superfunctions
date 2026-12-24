@@ -859,7 +859,9 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     const controller = this.current;
     try {
       const reset = controller?.actions.reset;
-      if (typeof reset === 'function') {
+      // A file input can belong to another form than the one around the root; its own binding follows that form.
+      const fileInput = this.definition.name === 'FileUpload' && this.getElement('input');
+      if (typeof reset === 'function' && !fileInput) {
         bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, root, () => reset()));
       }
       for (const [key, record] of this.elements) {

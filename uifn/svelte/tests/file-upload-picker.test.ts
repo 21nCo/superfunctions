@@ -147,10 +147,56 @@ describe('the FileUpload input', () => {
   it('is cleared, once, by a reset of the form it names', async () => {
     const { reported } = await mount({ inputForm: 'other' });
     await choose(file('a.txt'));
+    byId<HTMLFormElement>('form').reset();
+    await settle();
+    expect(app()).toEqual(['a.txt']);
     byId<HTMLFormElement>('other-form').reset();
     await settle();
     expect([app(), names(input().files)]).toEqual([[], []]);
     expect(reported()).toEqual([['a.txt'], []]);
+  });
+
+  it('is cleared once by the form around it when it names a missing one', async () => {
+    const { reported } = await mount({ inputForm: 'missing' });
+    await choose(file('a.txt'));
+    byId<HTMLFormElement>('form').reset();
+    await settle();
+    expect(reported()).toEqual([['a.txt'], []]);
+  });
+
+  it('keeps the choice when the app prevents the click that would open the picker', async () => {
+    let prevented = false;
+    const { reported } = await mount({ onInputClick: (event: Event) => { if (prevented) event.preventDefault(); } });
+    await choose(file('a.txt'));
+    prevented = true;
+    for (const open of [() => input().click(), () => byId('trigger').click()]) {
+      open();
+      await new Promise((resolve) => { setTimeout(resolve); });
+      await settle();
+      expect([app(), sent(), byId('status').dataset.state]).toEqual([['a.txt'], ['a.txt'], 'accepted']);
+    }
+    prevented = false;
+    await userEvent.click(byId('trigger'));
+    await choose(file('b.txt'));
+    expect(reported()).toEqual([['a.txt'], ['b.txt']]);
+  });
+
+  it('opens once from a trigger inside a dropzone', async () => {
+    await mount({ dropzone: true });
+    await userEvent.click(byId('trigger'));
+    expect(opened).toBe(1);
+    await cancel();
+    await userEvent.click(byId('dropzone'));
+    expect(opened).toBe(2);
+  });
+
+  it('sends a file that comes from another window', async () => {
+    // Its File is another class; only the name of its kind is the same.
+    const foreign = file('a.txt');
+    vi.stubGlobal('File', class File {});
+    const shown = [{ name: 'a.txt', size: 1, type: 'text/plain', native: foreign }];
+    await mount({ files: shown });
+    expect(names(input().files)).toEqual(['a.txt']);
   });
 
   it('leaves no listener behind when it goes while the picker is open', async () => {
