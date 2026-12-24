@@ -455,6 +455,121 @@ describe('two accounts', () => {
     expect(server.checks()).toHaveLength(3);
   });
 
+  describe('when the CSRF cookie changes to the one of B while a check that two callers share is held', () => {
+    /** Both ask as A. The request leaves, with the cookies of the moment, only after `forward()`. */
+    async function sharedCheck(input?: { signal?: AbortSignal }) {
+      const credentials = { cookie: 'authfn.csrf=test-csrf-a' };
+      const { server, forward, wait } = waitingFetch(signedIn('user-b'));
+      const { client } = setup({
+        fetch: (...args) => wait(server.fetch, args),
+        cookieAccessor: () => credentials.cookie
+      });
+      server.state.hold = true;
+      const starter = client.getSession();
+      const joined = client.getSession(input);
+      await settle();
+      credentials.cookie = 'authfn.csrf=test-csrf-b';
+      return { client, credentials, server, forward, starter, joined };
+    }
+
+    it('gives the answer only to the caller that started it, and the other asks again', async () => {
+      const { server, forward, starter, joined } = await sharedCheck();
+      forward();
+      await settle();
+      expect(server.checks()).toHaveLength(1);
+      server.requests[0]!.release();
+      expect(actorOf(await starter)).toBe('user-b');
+      await settle();
+      expect(server.checks()).toHaveLength(2);
+      server.requests[1]!.release(signedIn('user-b2'));
+      expect(actorOf(await joined)).toBe('user-b2');
+    });
+
+    it('does so too when a caller as B has started a new check before the answer', async () => {
+      const { client, server, forward, starter, joined } = await sharedCheck();
+      const third = client.getSession();
+      await settle();
+      forward();
+      await settle();
+      server.requests[0]!.release();
+      expect(actorOf(await starter)).toBe('user-b');
+      await settle();
+      server.requests[1]!.release(signedIn('user-b2'));
+      expect([await joined, await third].map(actorOf)).toEqual(['user-b2', 'user-b2']);
+      expect(server.checks()).toHaveLength(2);
+    });
+
+    it.each([
+      ['a signed-out answer', signedOut, () => undefined],
+      ['an error answer', failed, () => undefined],
+      ['a signed-in answer after invalidateSession()', signedIn('user-b'),
+        (client: ReturnType<typeof createAuthFnClient>) => client.invalidateSession()]
+    ])('still gives both %s', async (_name, answer, change) => {
+      const { client, server, forward, starter, joined } = await sharedCheck();
+      change(client);
+      forward();
+      await settle();
+      server.requests[0]!.release(answer);
+      expect(await Promise.all([starter, joined])).toEqual([answer, answer]);
+      expect(server.checks()).toHaveLength(1);
+    });
+
+    it('settles the other at once when it aborts while it asks again', async () => {
+      const controller = new AbortController();
+      const { server, forward, starter, joined } = await sharedCheck({ signal: controller.signal });
+      forward();
+      await settle();
+      server.requests[0]!.release();
+      await starter;
+      await settle();
+      expect(server.checks()).toHaveLength(2);
+      controller.abort();
+      expect(actorOf(await joined)).toBe('AUTHFN_NETWORK_ERROR');
+    });
+
+    it('lets the other join one more check, and then sends a request for it alone', async () => {
+      const { client, credentials, server, forward, starter, joined } = await sharedCheck();
+      const second = client.getSession();
+      await settle();
+      forward();
+      await settle();
+      server.requests[0]!.release();
+      await starter;
+      await settle();
+      // The other has joined the second check. The cookie changes again, with a third check started.
+      expect(server.checks()).toHaveLength(2);
+      credentials.cookie = 'authfn.csrf=test-csrf-c';
+      const third = client.getSession();
+      await settle();
+      server.requests[1]!.release();
+      await second;
+      await settle();
+      expect(server.checks()).toHaveLength(4);
+      credentials.cookie = 'authfn.csrf=test-csrf-d';
+      server.requests[3]!.release(signedIn('user-d'));
+      expect(actorOf(await joined)).toBe('user-d');
+      server.requests[2]!.release();
+      await third;
+      expect(server.checks()).toHaveLength(4);
+    });
+  });
+
+  it('gives an answer only to the caller that started the check when the CSRF cookie differed as the request left', async () => {
+    // Read as each of the two callers asks, as the request leaves, and then by everyone after.
+    const cookies = ['authfn.csrf=test-csrf-a', 'authfn.csrf=test-csrf-a', 'authfn.csrf=test-csrf-b'];
+    const { client, server } = setup({ cookieAccessor: () => cookies.shift() ?? 'authfn.csrf=test-csrf-a' }, signedIn('user-b'));
+    server.state.hold = true;
+    const both = Promise.all([client.getSession(), client.getSession()]);
+    await settle();
+    expect(cookies).toHaveLength(0);
+    expect(server.checks()).toHaveLength(1);
+    server.state.hold = false;
+    server.state.answer = signedIn('user-a');
+    server.requests[0]!.release();
+    expect((await both).map(actorOf)).toEqual(['user-b', 'user-a']);
+    expect(server.checks()).toHaveLength(2);
+  });
+
   it('sends a shared check to the URL it is kept for, also when an own fetch waits while the page moves', async () => {
     vi.stubGlobal('location', { href: 'https://app.example.com/a/home' });
     const { server, forward, wait } = waitingFetch(signedIn('user-a'));

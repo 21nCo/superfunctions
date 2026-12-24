@@ -18,6 +18,8 @@ const REGION_LOOKUP_PATH = '/regions/lookup';
 const CLOCK_RESOLUTION_MS = 2;
 /** How much slower one clock may run than the other without having been set back. */
 const CLOCK_DRIFT = 0.0001;
+/** How many checks of others one call may wait for before it sends its own request. */
+const MAX_JOINS = 2;
 
 /** How one client (one base URL, and one region of a regional client) asks for its session. */
 export interface SessionSource {
@@ -64,7 +66,17 @@ interface ClockReading {
 
 interface Check extends Identity {
   startedAt: ClockReading;
-  answer: Promise<SessionAnswer>;
+  /** The count of invalidations as the check started. Another count means that one came since. */
+  invalidations: number;
+  /** Whether the CSRF cookie was another one as the request left. */
+  leftWithOtherCookie: boolean;
+  result: Promise<CheckResult>;
+}
+
+interface CheckResult {
+  answer: SessionAnswer;
+  /** Whether the answer may be for another account than the callers who joined asked as. */
+  onlyForStarter: boolean;
 }
 
 /** An answered check whose token is being read again, before its answer is kept. */
@@ -105,11 +117,17 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
   let inFlight: Check | undefined;
   let confirming: ConfirmingCheck | undefined;
   let changesInFlight = 0;
+  let invalidations = 0;
 
-  const invalidate = () => {
+  const forget = () => {
     kept = undefined;
     inFlight = undefined;
     confirming = undefined;
+  };
+
+  const invalidate = () => {
+    invalidations += 1;
+    forget();
   };
 
   const recentAnswer = (asker: Identity): SessionAnswer | undefined => {
@@ -129,24 +147,31 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     return kept.answer;
   };
 
-  const keep = (check: Check, answer: SessionAnswer) => {
-    if (inFlight !== check) {
-      return;
+  /** Takes in the answer of a check: who may get it, and whether it is kept. */
+  const settleCheck = (check: Check, answer: SessionAnswer): CheckResult => {
+    if (check.invalidations !== invalidations) {
+      // Whoever was waiting as the invalidation came still gets the answer.
+      return { answer, onlyForStarter: false };
     }
     const now = readClock();
-    const unchanged = sameTarget(check, check.source.readTarget());
+    const target = check.source.readTarget();
+    keep(check, answer, now, target);
+    // Compared also when a caller with another cookie has replaced this check.
+    return { answer, onlyForStarter: isSignedIn(answer) && (check.leftWithOtherCookie || target.csrf !== check.csrf) };
+  };
+
+  const keep = (check: Check, answer: SessionAnswer, now: ClockReading, target: Target) => {
     if (inFlight !== check) {
-      // Reading the cookie runs app code, which can invalidate.
+      // Another check replaced it, or reading the cookie ran app code that invalidated.
       return;
     }
     inFlight = undefined;
     if (
       maxAgeMs === 0
       || changesInFlight > 0
-      || !answer.ok
-      || !answer.data?.session
+      || !isSignedIn(answer)
       || movedBack(check.startedAt, now)
-      || !unchanged
+      || !sameTarget(check, target)
     ) {
       return;
     }
@@ -168,27 +193,33 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
   };
 
   const startCheck = (asker: Identity, url: string): Check => {
-    invalidate();
-    // If the cookie or the URL changed since the caller asked, the answer is only
-    // for those already waiting. `keep` compares them again as it arrives. A
+    forget();
+    // If the cookie or the URL changed since the caller asked, nobody joins from
+    // here on and nothing is kept. With another cookie, a signed-in answer is also
+    // not for those who joined before. Both are compared again as it arrives. A
     // wrapped `fetch` or a service worker can still send the request later, and
     // nothing here sees a cookie that changes and changes back in between. That
     // needs the exact old value again, while each session gets a random one, so
     // it is accepted and documented.
     const onDispatch = () => {
-      if (inFlight === check && !sameTarget(check, check.source.readTarget())) {
+      if (check.invalidations !== invalidations) {
+        return;
+      }
+      const target = check.source.readTarget();
+      check.leftWithOtherCookie = target.csrf !== check.csrf;
+      if (inFlight === check && !sameTarget(check, target)) {
         inFlight = undefined;
       }
     };
     const check: Check = {
       ...asker,
       startedAt: readClock(),
+      invalidations,
+      leftWithOtherCookie: false,
       // No caller's signal reaches the shared request. With a signal, even one
       // that never aborts, a body that fails to read settles as an error answer.
-      answer: asker.source.request(asker, new AbortController().signal, { url, onDispatch }).then((answer) => {
-        keep(check, answer);
-        return answer;
-      })
+      result: asker.source.request(asker, new AbortController().signal, { url, onDispatch })
+        .then((answer) => settleCheck(check, answer))
     };
     inFlight = check;
     return check;
@@ -197,7 +228,8 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
   /** The answer for one caller, which other callers may be given too. */
   const ask = async (
     source: SessionSource,
-    { signal, fresh = false }: { signal?: AbortSignal; fresh?: boolean }
+    { signal, fresh = false }: { signal?: AbortSignal; fresh?: boolean },
+    joins = 0
   ): Promise<SessionAnswer> => {
     if (fresh) {
       invalidate();
@@ -229,12 +261,15 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     if (recent) {
       return recent;
     }
-    const check = !fresh && inFlight && sameIdentity(inFlight, asker) ? inFlight : startCheck(asker, asker.url);
-    const answer = await untilAborted(check.answer, signal);
-    if (answer === undefined || signal?.aborted) {
+    const joined = !fresh && joins < MAX_JOINS && inFlight && sameIdentity(inFlight, asker) ? inFlight : undefined;
+    const result = await untilAborted((joined ?? startCheck(asker, asker.url)).result, signal);
+    if (result === undefined || signal?.aborted) {
       return source.aborted(signal as AbortSignal);
     }
-    return answer;
+    if (joined && result.onlyForStarter) {
+      return ask(source, { signal }, joins + 1);
+    }
+    return result.answer;
   };
 
   return {
@@ -339,6 +374,10 @@ function movedBack(from: ClockReading, to: ClockReading): boolean {
   const wall = to.wall - from.wall;
   const steady = to.steady - from.steady;
   return wall < 0 || wall < steady * (1 - CLOCK_DRIFT) - CLOCK_RESOLUTION_MS;
+}
+
+function isSignedIn(answer: SessionAnswer): answer is AuthFnSessionEnvelope {
+  return answer.ok && Boolean(answer.data?.session);
 }
 
 /** Whether the session's own end has passed. An end that is not a date counts as passed. */
