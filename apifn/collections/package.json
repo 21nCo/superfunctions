@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "pretest": "tsup --out-dir node_modules/.cache/test-build",
+    "pretest": "tsup --out-dir node_modules/.cache/test-build && node -e \"require('node:fs').writeFileSync('node_modules/.cache/test-build/package.json', JSON.stringify({ type: 'module' }))\"",
     "test": "vitest run",
     "lint": "tsc --noEmit"
   },

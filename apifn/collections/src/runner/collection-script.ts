@@ -69,6 +69,8 @@ export async function executeCollectionPreRequestScript(
           } else if (message.kind === "cookie" && cookies && signal) {
             try {
               try {
+                // The script's unawaited work must not change the jar once its result is kept.
+                if (completed) throw new Error("The script has already finished");
                 if (!COOKIE_METHODS.has(message.method)) throw new TypeError("Unsupported collection cookie method");
                 const value = Reflect.apply(cookies[message.method], cookies, message.args.map(decodeScriptArgument));
                 const reply: CookieReply = value === cookies
