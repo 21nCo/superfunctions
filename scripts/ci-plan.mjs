@@ -54,11 +54,13 @@ const STANDALONE_SCRIPTS = [
   "scripts/uifn-docs-cli-resolution.*",
   "scripts/assert-release-owner.*",
   "scripts/assert-release-ci.*",
+  "scripts/dev-ci-scope.*",
   "scripts/release-gate-workflows.*",
   "scripts/notify-next-sync-workflow.*",
   "scripts/turbo-cache-merge.*",
   "scripts/workflow-pins.test.mjs",
   "scripts/agent-check-guards.test.mjs",
+  "scripts/build-outside-turbo.test.mjs",
   "scripts/architecture/*",
 ];
 
@@ -229,7 +231,9 @@ function resolveDiffBase(event) {
   }
 
   if (ensureRemoteBranch(defaultBranch)) {
-    return git(["merge-base", "HEAD", `refs/remotes/origin/${defaultBranch}`]);
+    const remoteRef = `refs/remotes/origin/${defaultBranch}`;
+    // CI's depth-1 fetch cuts the history HEAD shares with a default branch that has moved on since this run started.
+    return mergeBaseWith(remoteRef) || resolveLiveMergeBase(defaultBranch) || git(["merge-base", "HEAD", remoteRef]);
   }
 
   if (gitOk(["rev-parse", "--verify", "HEAD^"])) {
