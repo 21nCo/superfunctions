@@ -7,7 +7,7 @@ const setup = (props: ToastProps = {}) => {
   const scheduler = createManualRuntimeScheduler();
   const onDismiss = vi.fn();
   const onAnnounce = vi.fn();
-  const toast = createToastController({ duration: null, onDismiss, onAnnounce, ...props }, { scheduler, now: scheduler.now });
+  const toast = createToastController({ duration: null, onDismiss, onAnnounce, ...props }, { scheduler, now: scheduler.now, scopeId: 'toast-controlled' });
   const visible = () => toast.state.visible.map((item) => item.id);
   const queued = () => toast.state.queued.map((item) => item.id);
   return { scheduler, onDismiss, onAnnounce, toast, visible, queued };
