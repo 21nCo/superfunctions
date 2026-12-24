@@ -249,7 +249,8 @@ const { file, version, created } = await fileFn.services.files.importObject({
   record that was stored but whose response was lost (the call fails and a rerun
   records again); a process stopped between the record and the insert; a failed
   take-back (the insert's error is thrown; a rerun after an insert that wrote
-  nothing records again); and, across processes, two imports of one object with
+  nothing records again); a file deleted while an import of an upload's own key
+  finishes; and, across processes, two imports of one object with
   the same `fileId` where the losing insert fails with an error other than a
   duplicate key: the loser cannot tell the winner's row from its own, so both
   calls return `created: true` and the bytes are counted twice. Exactly-once

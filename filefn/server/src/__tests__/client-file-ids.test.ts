@@ -5341,6 +5341,67 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
       expect((await versionRows(database, IMPORT_ID)).map((row) => row.versionId)).toContain(versionId);
     });
 
+    it('removes its version when its last check cannot read the file, and a rerun finishes the import', async () => {
+      const { database, app, versionId, importIt, expectNothingPublished } = await resumable();
+      const findOne = database.findOne.bind(database);
+      const create = database.create.bind(database);
+      let failing = false;
+      vi.spyOn(database, 'create').mockImplementation(async (params) => {
+        const row = await create(params);
+        failing = params.model === 'fileVersions';
+        return row;
+      });
+      const reads = vi.spyOn(database, 'findOne').mockImplementation(async (params) => {
+        if (failing && params.model === 'files') throw new Error('test-connection-lost');
+        return findOne(params);
+      });
+      await expect(importIt()).rejects.toThrow('test-connection-lost');
+      reads.mockRestore();
+      await expectNothingPublished();
+      await expect(importIt()).resolves.toMatchObject({ created: true, version: { versionId } });
+      expect(await app.readBytes(IMPORT_ID, 'user_b')).toBe(STITCHED);
+    });
+
+    it('takes its usage back once when a delete of the replaced file had already listed its version', async () => {
+      const { database, storageFixture, versionId, usage, usedKey, importIt } = await resumable();
+      const quota: QuotaProvider = { checkQuota: async () => ({ allowed: true }), recordUsage: async ({ bytes }) => { usage.push(bytes); } };
+      const deleter = createApp({ mode: 'proxy', database, storageFixture, quota });
+      const create = database.create.bind(database);
+      const findMany = database.findMany.bind(database);
+      let deleting: Promise<unknown> | undefined;
+      let listed!: () => void;
+      const atList = new Promise<void>((resolve) => { listed = resolve; });
+      let undone!: () => void;
+      const afterUndo = new Promise<void>((resolve) => { undone = resolve; });
+      const created = vi.spyOn(database, 'create').mockImplementation(async (params) => {
+        const row = await create(params);
+        if (params.model === 'fileVersions' && params.data.versionId === versionId) {
+          created.mockRestore();
+          await vanish.replaced(database);
+          const lists = vi.spyOn(database, 'findMany').mockImplementation(async (query) => {
+            const rows = await findMany(query);
+            if (query.model === 'fileVersions' && query.where?.[0]?.field === 'fileId') {
+              lists.mockRestore();
+              listed();
+              await afterUndo;
+            }
+            return rows;
+          });
+          deleting = deleter.fileFn.services.files.deleteFile(IMPORT_ID, { principalId: 'user_b' });
+          await atList;
+        }
+        return row;
+      });
+      await expect(importIt()).rejects.toMatchObject(RESERVED);
+      expect(usage).toEqual([STITCHED.length, -STITCHED.length]);
+      undone();
+      await deleting;
+      // The delete refunds the newer version, not the import again.
+      expect(usage).toEqual([STITCHED.length, -STITCHED.length, -STITCHED.length]);
+      expect(await versionRows(database, IMPORT_ID)).toEqual([]);
+      expect(storageFixture.objects.has(usedKey)).toBe(false);
+    });
+
     it('checks the object before it returns an import that stopped before its last check', async () => {
       const { database, storageFixture, usedKey, versionId, importIt } = await resumable();
       await publishSeededImport(database, usedKey, IMPORT_ID, versionId);
@@ -5486,6 +5547,21 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
         await part.sweep();
         expect(objects.has(partKey)).toBe(state === 'imported');
       }
+    });
+
+    it('tries again to delete a part written after its session was removed', async () => {
+      const part = await stagedPart();
+      const { database, app, staged, partKey, objects } = part;
+      await database.deleteMany({ model: 'uploadParts', where: [], namespace: 'filefn' });
+      const open = app.fixture.storage.openUploadStream!.bind(app.fixture.storage);
+      app.fixture.storage.openUploadStream = async (input) => {
+        await database.deleteMany({ model: 'uploadSessions', where: [], namespace: 'filefn' });
+        return open(input);
+      };
+      app.fixture.deleteFailures.set(partKey, 2);
+      const put = await app.call('PUT', `/upload/${staged.uploadSessionId}/parts/1`, { user: 'user_a', raw: Buffer.from(STITCHED), headers: { 'content-type': 'text/plain' } });
+      expect(put.status).toBe(404);
+      expect(objects.has(partKey)).toBe(false);
     });
 
     it('refuses to start or finish an import of a part, and says to copy it first', async () => {

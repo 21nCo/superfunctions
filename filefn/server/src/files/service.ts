@@ -18,7 +18,7 @@ import {
 } from '../processing/service.js';
 import { findImportedKeys, findReferencedStorageRefs, isObjectAlreadyDeleted, isUploadAbsent, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
-import { isUploadKey } from '../ids.js';
+import { deriveImportId, isUploadKey } from '../ids.js';
 import { createListCursorSealer, isSealedListCursor, type ListCursorKey, type ListCursorSealer } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
@@ -1662,6 +1662,19 @@ export function createFileService(config: FileServiceConfig) {
         ));
       }
 
+      // An import of an upload's own key may remove its version again since the
+      // list was read, and then takes its usage back itself (see confirmClaim).
+      const undoneImports = new Set<string>();
+      for (const { versionId, storageKey } of versions) {
+        const ref = storageRef(fileStorageTarget, storageKey);
+        if (!isUploadKey(storageKey) || versionId !== deriveImportId('ver', ref)) continue;
+        const removed = await db.deleteMany({
+          model: 'fileVersions',
+          where: [{ field: 'versionId', operator: 'eq', value: versionId }],
+          namespace,
+        });
+        if (removed === 0) undoneImports.add(ref);
+      }
       await db.deleteMany({
         model: 'fileVersions',
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],
@@ -1670,7 +1683,7 @@ export function createFileService(config: FileServiceConfig) {
 
       let totalBytesFreed = 0;
       for (const [ref, recordId] of versionRecordIds) {
-        totalBytesFreed += versionBytesByStorageRef.get(ref)!;
+        if (!undoneImports.has(ref)) totalBytesFreed += versionBytesByStorageRef.get(ref)!;
         await deleteRecordedObject(ref, recordId, fileId, 'version');
       }
 

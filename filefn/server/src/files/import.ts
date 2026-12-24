@@ -311,10 +311,17 @@ export function createImportObject(deps: ImportObjectDeps) {
    * is removed again and the import fails. Nothing points a file back at an
    * import's version: only a new import writes that, and those are refused for
    * upload keys. With `certain` false the row may be another call's that
-   * succeeded, so it stays.
+   * succeeded, so it stays. When the file cannot be read, the version is removed
+   * too: a file that still points at it is again an unfinished import, which a
+   * rerun finishes.
    */
   async function confirmClaim(request: ParsedImport, fileId: string, versionId: string, certain: boolean): Promise<void> {
-    if (isOwnClaim(await findFile(fileId), request, versionId)) return;
+    let failure: unknown;
+    try {
+      if (isOwnClaim(await findFile(fileId), request, versionId)) return;
+    } catch (error) {
+      failure = error;
+    }
     if (certain) {
       const removed = await db.deleteMany({
         model: 'fileVersions',
@@ -324,9 +331,11 @@ export function createImportObject(deps: ImportObjectDeps) {
         ],
         namespace,
       });
-      // Nothing removed: a delete of the file removed it, and took the usage back.
+      // Whoever removes the version takes its usage back. A delete of the file
+      // that removed it without having listed it does not, so it stays counted.
       if (removed > 0) await takeBackUsage(request, fileId);
     }
+    if (failure !== undefined) throw failure;
     throw reservedUploadKey(request.storageKey);
   }
 

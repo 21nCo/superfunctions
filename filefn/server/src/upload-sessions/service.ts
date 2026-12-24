@@ -578,14 +578,22 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   }
 
   // Deletes a part object written after its session ended, unless a finished
-  // import uses it. Returns whether nothing is left to do.
+  // import uses it. Returns whether nothing is left to do. Tried again before it
+  // gives up, since a session that is gone leaves no record for the sweep.
   async function deleteLatePart(key: string, target: StorageTargetName | undefined): Promise<boolean> {
     if (!storage.deleteObject || !isUploadKey(key)) return true;
-    try {
-      if (!(await findImportedKeys({ db, namespace, policies }, [key], target)).has(key)) await storage.deleteObject({ key, target });
-      return true;
-    } catch {
-      return false;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (!(await findImportedKeys({ db, namespace, policies }, [key], target)).has(key)) await storage.deleteObject({ key, target });
+        return true;
+      } catch (error) {
+        if (attempt < 3) continue;
+        logger?.warn('Upload part written after its session ended was not deleted', {
+          storageKey: key,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
     }
   }
 
