@@ -28,6 +28,7 @@ def scan(file_storage: FileStorage) -> Scan:
         checks.check_shared_password_past_the_search,
         checks.check_shared_ending_alone,
         checks.check_random_echoes,
+        checks.check_positions_and_contexts,
         checks.check_long_lines,
         checks.check_memory,
     ],

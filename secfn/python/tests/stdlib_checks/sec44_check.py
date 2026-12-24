@@ -287,8 +287,15 @@ def long_lines() -> Dict[str, str]:
         )
         + " "
         + "plain words " * (PROBE_SIZE // 24),
+        "separate URLs": separate_urls(PROBE_SIZE),
         **dense_echo_lines(PROBE_SIZE),
     }
+
+
+def separate_urls(size: int) -> str:
+    """Return a line, ended by a line break, with a finding for each of its URLs."""
+    scheme = "postgresql+asyncpg"
+    return " ".join(url(scheme, f"test-{i:06}") for i in range(size // 43)) + "\n"
 
 
 def dense_echo_lines(size: int) -> Dict[str, str]:
@@ -314,6 +321,19 @@ def dense_echo_lines(size: int) -> Dict[str, str]:
     }
 
 
+def check_positions_and_contexts(scan: Callable[[str], List[Any]]) -> None:
+    """Every finding keeps its own line, column and window, also when several share a line."""
+    secret = url("postgresql+psycopg2", "test-pw")
+    text = f"one\n{secret} {secret}\nthree\nfour\nfive {secret}\nsix\nseven\neight\n{secret}"
+    lines = text.replace(secret, "[redacted]").split("\n")
+    results = scan(text)
+    second = len(secret) + 2
+    assert [(r.line, r.column) for r in results] == [(2, 1), (2, second), (5, 6), (9, 1)]
+    for result in results:
+        window = lines[max(0, result.line - 3) : result.line + 2]
+        assert result.context == "\n".join(window), repr(result.context)
+
+
 def check_long_lines(scan: Callable[[str], List[Any]]) -> None:
     for name, line in long_lines().items():
         started = time.perf_counter()
@@ -325,6 +345,7 @@ def check_long_lines(scan: Callable[[str], List[Any]]) -> None:
 def check_memory(scan: Callable[[str], List[Any]], size: int = 64 * 1024) -> None:
     """Memory follows the size of the input, not the number of overlapping matches."""
     lines = dense_echo_lines(size)
+    lines["separate URLs"] = separate_urls(size)
     lines["heads sharing one password"] = "redis://:" * (size // 9) + "test-pw@h"
     for name, line in lines.items():
         tracemalloc.start()
@@ -387,6 +408,7 @@ def main() -> None:
         (check_shared_ending_alone, (scan,)),
         (check_random_echoes, (scan,)),
         (check_against_base_pattern, (scanner.SecretScanner, patterns)),
+        (check_positions_and_contexts, (scan,)),
         (check_long_lines, (scan,)),
         (check_memory, (scan,)),
     )

@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import time
+from bisect import bisect_right
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
@@ -158,21 +159,25 @@ class SecretScanner:
         if not found:
             return results
 
+        # Found once and shared by all results: one long line can hold many findings.
+        line_starts = [0] + [i + 1 for i, ch in enumerate(content) if ch == "\n"]
+        lines = [bisect_right(line_starts, start) for _, start, _, _ in found]
+
         # Other occurrences only need redacting where they reach a returned
         # context window, including ones (from a multi-line custom pattern)
         # that cross a window's edge.
         margin = max(map(len, (*values, *endings)), default=1) - 1
         reach = merge_spans(
             (max(0, start - margin), min(len(content), end + margin))
-            for start, end in self._context_windows(content, found)
+            for start, end in self._context_windows(content, line_starts, lines)
         )
         spans.extend(occurrence_spans(content, values, reach, endings))
         redacted_content = redact_spans(content, spans + private_key_spans(content))
+        redacted_lines = redacted_content.split("\n")
+        contexts = {line: self._extract_context(redacted_lines, line) for line in set(lines)}
 
-        for pattern_def, start, end, entropy in found:
-            # Get line and column
-            line_num = content.count("\n", 0, start) + 1
-            col_num = start - content.rfind("\n", 0, start)
+        for (pattern_def, start, end, entropy), line_num in zip(found, lines, strict=True):
+            col_num = start - line_starts[line_num - 1] + 1
             redacted_match = redact_secret(content[start:end])
 
             results.append(
@@ -187,7 +192,7 @@ class SecretScanner:
                     redactedMatch=redacted_match,
                     severity=pattern_def.severity,
                     entropy=entropy,
-                    context=self._extract_context(redacted_content, line_num),
+                    context=contexts[line_num],
                     resolved=False,
                     falsePositive=False,
                 )
@@ -329,36 +334,30 @@ class SecretScanner:
 
     @staticmethod
     def _context_windows(
-        content: str, found: List[Tuple[SecretPattern, int, int, float]], context_lines: int = 2
+        content: str, line_starts: List[int], lines: List[int], context_lines: int = 2
     ) -> List[Span]:
-        """Return merged character ranges of the lines around each finding."""
-        line_starts = [0] + [i + 1 for i, ch in enumerate(content) if ch == "\n"]
+        """Return merged character ranges of the lines around each 1-indexed line."""
         windows = []
-        for _, match_start, _, _ in found:
-            line = content.count("\n", 0, match_start)
-            first = max(0, line - context_lines)
-            last = min(len(line_starts) - 1, line + context_lines)
-            end = line_starts[last + 1] if last + 1 < len(line_starts) else len(content)
+        for line in set(lines):
+            first = max(0, line - context_lines - 1)
+            last = line + context_lines
+            end = line_starts[last] if last < len(line_starts) else len(content)
             windows.append((line_starts[first], end))
         return merge_spans(windows)
 
-    def _extract_context(self, content: str, line_num: int, context_lines: int = 2) -> str:
+    @staticmethod
+    def _extract_context(lines: List[str], line_num: int, context_lines: int = 2) -> str:
         """Extract context around a line.
 
         Args:
-            content: File content
+            lines: Lines of the file
             line_num: Line number (1-indexed)
             context_lines: Number of lines before/after to include
 
         Returns:
             Context string
         """
-        lines = content.split("\n")
-        start = max(0, line_num - context_lines - 1)
-        end = min(len(lines), line_num + context_lines)
-
-        context_lines_list = lines[start:end]
-        return "\n".join(context_lines_list)
+        return "\n".join(lines[max(0, line_num - context_lines - 1) : line_num + context_lines])
 
     def _is_excluded(self, path: str) -> bool:
         """Check if path should be excluded.
