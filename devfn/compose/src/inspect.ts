@@ -18,8 +18,9 @@ const COMMAND_TIMEOUT_MS = 8_000;
 const ENVIRONMENT_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TMP", "TEMP", "XDG_RUNTIME_DIR", "SystemRoot", "ComSpec", "PATHEXT"] as const;
 
 // The engine CLI selects these fields, so environment values, arguments, mounts,
-// other labels and health-check output never reach this process.
-const CONTAINER_FORMAT = `{"id":{{json .Id}},"created":{{json .Created}},"restartCount":{{json .RestartCount}},"managed":{{json (index .Config.Labels "devfn.managed")}},"instance":{{json (index .Config.Labels "devfn.instance")}},"lifecycle":{{json (index .Config.Labels "devfn.lifecycle")}},"status":{{json .State.Status}},"exitCode":{{json .State.ExitCode}},"oomKilled":{{json .State.OOMKilled}},"startedAt":{{json .State.StartedAt}},"finishedAt":{{json .State.FinishedAt}},"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}},"ports":{{json .NetworkSettings.Ports}}}`;
+// other labels and health-check output never reach this process. The names are the
+// CLI's own (.ID, not .Id): its raw-JSON fallback fails for an absent health check.
+const CONTAINER_FORMAT = `{"id":{{json .ID}},"created":{{json .Created}},"restartCount":{{json .RestartCount}},"managed":{{json (index .Config.Labels "devfn.managed")}},"instance":{{json (index .Config.Labels "devfn.instance")}},"lifecycle":{{json (index .Config.Labels "devfn.lifecycle")}},"status":{{json .State.Status}},"exitCode":{{json .State.ExitCode}},"oomKilled":{{json .State.OOMKilled}},"startedAt":{{json .State.StartedAt}},"finishedAt":{{json .State.FinishedAt}},"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}},"ports":{{json .NetworkSettings.Ports}}}`;
 const STATISTICS_FORMAT = `{"id":{{json .ID}},"cpuPercent":{{json .CPUPerc}},"memoryUsage":{{json .MemUsage}},"memoryPercent":{{json .MemPerc}},"networkIo":{{json .NetIO}},"blockIo":{{json .BlockIO}},"pids":{{json .PIDs}}}`;
 
 export type InspectionErrorCode =
