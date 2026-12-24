@@ -19,6 +19,10 @@ function commands(scripts, name, seen = new Set()) {
   return [command, ...followed.flatMap(next => commands(scripts, next, seen))];
 }
 
+/** Whether a command starts Turbo's build, or npm's for another package, wherever the option that names it stands. */
+const buildsAnother = command => command.split(/&&|\|\||;/).some(part =>
+  /\bturbo\s(?:.*\s)?build\b/.test(part) || (/\bnpm\b.*\brun(?:-script)? (?:.*\s)?build\b/.test(part) && /\s(?:--prefix|-C|--workspaces?|-w|-ws)\b/.test(part)));
+
 test('no package check starts Turbo or builds another package by itself', () => {
   const files = execFileSync('git', ['ls-files', '-z', '--', ':(glob)*/**/package.json'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
   const nested = [];
@@ -31,12 +35,24 @@ test('no package check starts Turbo or builds another package by itself', () => 
     }
     for (const name of ['build', 'typecheck', 'lint', 'test']) {
       for (const command of commands(scripts, name)) {
-        if (/\bturbo\b(?!\.mjs).*\bbuild\b|\bnpm (?:--prefix|--workspace|-w)[ =]\S+ run build\b/.test(command)) nested.push(`${file} ${name}: ${command}`);
+        if (buildsAnother(command)) nested.push(`${file} ${name}: ${command}`);
       }
     }
   }
   assert.ok(files.length > 100);
   assert.deepEqual(nested, []);
+});
+
+test('every way to build another package is found', () => {
+  for (const command of [
+    'turbo run build --filter=@example/fn^...',
+    'npx turbo build',
+    'npm --prefix ../../../../ run build -- --filter=@example/fn...',
+    'node a.mjs && npm --workspace @example/fn run build',
+    'npm run build --workspace=@example/fn',
+    'npm run build -w @example/fn && vite build',
+  ]) assert.ok(buildsAnother(command), command);
+  for (const command of ['vite build', 'npm run build && vitest run', 'npm run clean && tsc -p tsconfig.build.json', 'node ../../scripts/build-outside-turbo.mjs --filter=@example/fn && next build']) assert.ok(!buildsAnother(command), command);
 });
 
 test('the dependencies are built outside Turbo and left alone inside it', t => {

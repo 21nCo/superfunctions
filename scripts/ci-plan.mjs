@@ -59,6 +59,7 @@ const STANDALONE_SCRIPTS = [
   "scripts/turbo-cache-merge.*",
   "scripts/workflow-pins.test.mjs",
   "scripts/agent-check-guards.test.mjs",
+  "scripts/build-outside-turbo.test.mjs",
   "scripts/architecture/*",
 ];
 

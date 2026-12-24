@@ -1206,17 +1206,19 @@ describe("AdminDispatcher", () => {
     }] });
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => { release = resolve; });
-    let reserved!: () => void;
-    const winnerRuns = new Promise<void>((resolve) => { reserved = resolve; });
-    const handler = vi.fn(async () => { reserved(); await blocked; return { ok: true as const, data: { accepted: true } }; });
+    const handler = vi.fn(async () => { await blocked; return { ok: true as const, data: { accepted: true } }; });
     const registry = createAdminRegistry({ adapters: [createAdminCapabilityAdapter(manifest, { "examplefn.records.refresh": handler })], enabledModules: ["examplefn"] });
     const dispatcher = createAdminDispatcher({ registry, audit: new MemoryAdminAuditSink(), idempotency: new MemoryAdminIdempotencyStore() });
     // Each request hashes its input before it reserves the key, and two hashes started together can finish in either order.
+    // The other request follows right behind the winner, so both are reserving at the same time.
+    let hashed!: () => void;
+    const winnerHashed = new Promise<void>((resolve) => { hashed = resolve; });
     const digest = crypto.subtle.digest.bind(crypto.subtle);
     const hashes = vi.spyOn(crypto.subtle, "digest").mockImplementation(async (...input) => {
       const loses = hashes.mock.calls.length - 1 !== winner;
       const hash = await digest(...input);
-      if (loses) await winnerRuns;
+      if (loses) await winnerHashed;
+      else hashed();
       return hash;
     });
     const mutationContext = context({ actor: { id: "user_1", permissions: ["examplefn.records.refresh"] }, idempotencyKey: "atomic" });

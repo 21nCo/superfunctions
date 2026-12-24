@@ -77,9 +77,17 @@ describe("probeRoute", () => {
   it("keeps the route's last answer when a later probe only runs out of time", async () => {
     let answers = 1;
     const { port, seen } = await listener((_request, response) => { if (answers-- > 0) { response.writeHead(404); response.end(); } });
-    const answered = await waitForRouteHealth(input(port, { timeoutMs: 1_000 }), { intervalMs: 900 });
+    const answered = await waitForRouteHealth(input(port, { timeoutMs: 1_000 }), { intervalMs: 50 });
     expect(seen.length).toBeGreaterThanOrEqual(2);
     expect(answered).toMatchObject({ ok: false, state: "unexpected-status", status: 404, message: "Expected HTTP 200 but the route answered 404." });
+    // The same holds for the two HTTPS ports of one probe: nothing listens on the first, and the second never answers.
+    const hanging = net.createServer();
+    await new Promise<void>((resolve) => hanging.listen(0, "127.0.0.1", resolve));
+    const sockets = new Set<net.Socket>();
+    hanging.on("connection", (socket) => { sockets.add(socket); socket.on("error", () => undefined); });
+    closers.push(async () => { for (const socket of sockets) socket.destroy(); await new Promise<void>((resolve) => hanging.close(() => resolve())); });
+    expect(await waitForRouteHealth(input(0, { tls: "internal", httpsPort: 1, timeoutMs: 300 }), { fallbackHttpsPort: (hanging.address() as net.AddressInfo).port }))
+      .toMatchObject({ ok: false, state: "connection-failed" });
     const silent = await listener(() => undefined);
     expect(await waitForRouteHealth(input(silent.port, { timeoutMs: 200 }), { intervalMs: 50 })).toMatchObject({ ok: false, state: "timeout" });
   });
