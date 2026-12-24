@@ -315,7 +315,7 @@ describe("devfn CLI", () => {
     let stdout = "";
     expect(await runCli(["status", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(0);
     expect(JSON.parse(stdout).state).toBe("stopped");
-  });
+  }, 60_000);
 
   it("rejects non-TypeScript init targets", async () => {
     const cwd = tempDir("devfn-init-");

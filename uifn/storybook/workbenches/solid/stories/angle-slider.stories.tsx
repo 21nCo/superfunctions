@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/AngleSlider",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"angle-slider","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"6a872bbf2bd7e3222311189ec55e1f6dc283afb614c7f131cd3510ae148df595","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"angle-slider","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"288e50352f80bc2400007266c236e3c4ae76b64471d11ad6c2d554d95dcbeb0c","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

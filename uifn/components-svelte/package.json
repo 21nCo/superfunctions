@@ -1,6 +1,6 @@
 {
   "name": "@uifn/components-svelte",
-  "version": "0.0.37",
+  "version": "0.0.38",
   "description": "Framework-isolated Svelte styled component boundary for uifn",
   "type": "module",
   "main": "dist/index.js",
@@ -40,7 +40,7 @@
   },
   "dependencies": {
     "@uifn/components": "0.0.25",
-    "@uifn/svelte": "0.0.38",
+    "@uifn/svelte": "0.0.39",
     "@uifn/recipes": "0.0.17"
   },
   "peerDependencies": {
