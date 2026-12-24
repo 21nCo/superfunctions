@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.39
+## 0.0.40
 
 - Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
+## 0.0.39
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
 
 ## 0.0.38
 
