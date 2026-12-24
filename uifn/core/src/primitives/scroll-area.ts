@@ -61,6 +61,8 @@ export interface ScrollAreaRuntime {
   subscribe: (
     callback: (state: ScrollAreaState, meta?: ChangeMeta<number>) => void
   ) => () => void;
+  /** Applies a changed `dir` input; the scroll position keeps its distance from the inline start. */
+  update: (inputs: Partial<ScrollAreaProps>) => void;
   destroy: () => void;
 }
 
@@ -358,6 +360,9 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
     actions,
     getState: store.getState,
     subscribe: store.subscribe,
+    update(inputs) {
+      if ('dir' in inputs) store.patchState({ dir: inputs.dir ?? 'ltr' });
+    },
     destroy: store.destroy,
   };
 }

@@ -162,9 +162,15 @@ export const uifnColorPickerGestureDriver: UIFnRangeGestureDriver = {
 interface ScrollThumbGrab {
   readonly pointerId: number;
   readonly coordinate: number;
-  readonly position: number;
-  /** Pixels toward the inline end for the whole scroll range; negative when the thumb travels left. */
-  readonly travel: number;
+  /** Pixels between the track's top or left end and the thumb. */
+  readonly offset: number;
+}
+
+/** Track pixels the thumb leaves free: the thumb is `thumbSizePercent` of its track. */
+function scrollThumbFreeSpace(element: HTMLElement, axis: 'horizontal' | 'vertical', thumbSizePercent: number): number {
+  const rect = element.getBoundingClientRect();
+  const size = axis === 'horizontal' ? rect.width : rect.height;
+  return size * (100 - thumbSizePercent) / thumbSizePercent;
 }
 
 const scrollThumbGrabs = new WeakMap<HTMLElement, ScrollThumbGrab>();
@@ -175,15 +181,14 @@ export const uifnScrollAreaGestureDriver: UIFnRangeGestureDriver = {
     const axis = value === 'horizontal' ? 'horizontal' : 'vertical';
     const action = axis === 'horizontal' ? 'dragHorizontalThumb' : 'dragVerticalThumb';
     const coordinate = axis === 'horizontal' ? event.clientX : event.clientY;
+    const state = getState();
+    const { thumbSizePercent, thumbPositionPercent } = state[axis];
+    const mirrored = axis === 'horizontal' && state.dir === 'rtl';
+    // Read on every event, so a track or thumb that changes size mid-drag keeps following the pointer.
+    const free = () => scrollThumbFreeSpace(element, axis, thumbSizePercent);
     if (phase === 'start') {
-      const state = getState();
-      const { thumbSizePercent, thumbPositionPercent } = state[axis];
-      const rect = element.getBoundingClientRect();
-      const size = axis === 'horizontal' ? rect.width : rect.height;
-      // The thumb is thumbSizePercent of the track, so this is the free track space it moves across.
-      const free = size * (100 - thumbSizePercent) / thumbSizePercent;
-      const travel = axis === 'horizontal' && state.dir === 'rtl' ? -free : free;
-      scrollThumbGrabs.set(element, { pointerId: event.pointerId, coordinate, position: thumbPositionPercent, travel });
+      const fraction = (mirrored ? 100 - thumbPositionPercent : thumbPositionPercent) / 100;
+      scrollThumbGrabs.set(element, { pointerId: event.pointerId, coordinate, offset: fraction * free() });
       actions[action]?.(thumbPositionPercent);
       return;
     }
@@ -191,8 +196,13 @@ export const uifnScrollAreaGestureDriver: UIFnRangeGestureDriver = {
     // A later pointer takes the thumb over; the earlier one no longer moves or ends the drag.
     if (grab?.pointerId !== event.pointerId) return;
     if (phase === 'move') {
-      const moved = grab.travel === 0 ? 0 : (coordinate - grab.coordinate) / grab.travel * 100;
-      actions[action]?.(Math.max(0, Math.min(100, grab.position + moved)));
+      const space = free();
+      let position = thumbPositionPercent;
+      if (space > 0) {
+        const fromStart = (grab.offset + coordinate - grab.coordinate) / space * 100;
+        position = mirrored ? 100 - fromStart : fromStart;
+      }
+      actions[action]?.(Math.max(0, Math.min(100, position)));
       return;
     }
     scrollThumbGrabs.delete(element);

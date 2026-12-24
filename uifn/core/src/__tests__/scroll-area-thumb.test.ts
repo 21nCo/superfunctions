@@ -97,4 +97,49 @@ describe('scroll-area thumb travel', () => {
     expect('dir' in attributes).toBe(dir !== undefined);
     controller.destroy();
   });
+
+  it.each([
+    { from: 'ltr', to: 'rtl' },
+    { from: 'rtl', to: 'ltr' },
+    { from: undefined, to: 'rtl' },
+    { from: 'rtl', to: undefined },
+  ] as const)('keeps the root, thumb, offsets and keys in one direction when dir changes from $from to $to and back', ({ from, to }) => {
+    // Framework adapters pass live inputs and call update() after they change.
+    const inputs: { dir?: Dir } = { dir: from };
+    const controller = createScrollAreaController(inputs, { generateId: () => 'scroll-live-dir' });
+    controller.actions.setViewportMetrics({ scrollWidth: 400, clientWidth: CLIENT });
+    controller.actions.scrollTo({ left: 300 });
+    const expectDirection = (dir: Dir | undefined) => {
+      const resolved = dir ?? 'ltr';
+      const sign = resolved === 'rtl' ? -1 : 1;
+      expect(controller.parts.root.getProps().attributes?.dir).toBe(dir);
+      expect(controller.state.dir).toBe(resolved);
+      expect(controller.state.viewport.scrollLeft).toBe(300);
+      expect(thumbEdges(controller, 'horizontal', resolved).start).toBeCloseTo(resolved === 'rtl' ? 0 : 75);
+      controller.actions.onViewportScroll({ left: sign * 150 });
+      expect(thumbEdges(controller, 'horizontal', resolved).start).toBeCloseTo(37.5);
+      controller.actions.handleKeyDown('horizontal', 'ArrowRight');
+      expect(controller.state.viewport.scrollLeft).toBe(150 + sign * 40);
+      controller.actions.scrollTo({ left: sign * 300 });
+    };
+    expectDirection(from);
+    for (const next of [to, from]) {
+      inputs.dir = next;
+      // Until update() runs, the attribute stays with the direction the thumb still uses.
+      expect(controller.parts.root.getProps().attributes?.dir ?? 'ltr').toBe(controller.state.dir);
+      controller.update({ dir: next });
+      expectDirection(next);
+    }
+    controller.destroy();
+  });
+
+  it('notifies subscribers when dir becomes explicit without changing the direction', () => {
+    const controller = createScrollAreaController({}, { generateId: () => 'scroll-explicit-dir' });
+    const seen: unknown[] = [];
+    controller.subscribe(() => seen.push(controller.parts.root.getProps().attributes?.dir), { emitInitial: false });
+    controller.update({ dir: 'ltr' });
+    controller.update({ ariaLabel: 'Files' });
+    expect(seen).toEqual(['ltr']);
+    controller.destroy();
+  });
 });

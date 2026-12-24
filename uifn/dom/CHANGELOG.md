@@ -2,7 +2,7 @@
 
 ## 0.0.37
 
-- Dragging a scroll-area thumb keeps the grabbed point under the pointer, also in RTL. The position used to be measured against the moving thumb itself, so it jumped.
+- Dragging a scroll-area thumb keeps the grabbed point under the pointer, also in RTL. The position used to be measured against the moving thumb itself, so it jumped. The thumb stays with the pointer when its track or content changes size during a drag.
 - Update dependency pins for the scroll-area thumb fix in @uifn/core.
 
 ## 0.0.36

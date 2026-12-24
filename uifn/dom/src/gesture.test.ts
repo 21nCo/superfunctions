@@ -58,23 +58,26 @@ describe('range gesture DOM binding', () => {
 describe('scroll-area thumb drag', () => {
   const TRACK_START = 30;
   const TRACK_SIZE = 200;
+  type Dir = 'ltr' | 'rtl';
   type Axis = 'vertical' | 'horizontal';
   type Listener = (event: unknown) => void;
 
   /** Binds a real scroll area to a thumb whose rectangle follows the rendered style, starting mid-track. */
-  function mountThumb({ dir, axis, size }: { dir: 'ltr' | 'rtl'; axis: Axis; size: number }) {
+  function mountThumb({ dir, axis, size }: { dir: Dir; axis: Axis; size: number }) {
     const controller = createScrollAreaController({ dir }, { generateId: () => 'scroll-drag' });
     const scrollSize = 10_000 / size;
     const max = scrollSize - 100;
+    let trackSize = TRACK_SIZE;
     controller.actions.setViewportMetrics({
       scrollHeight: scrollSize, clientHeight: 100, scrollTop: max / 2,
       scrollWidth: scrollSize, clientWidth: 100, scrollLeft: max / 2,
     });
     const thumbSize = TRACK_SIZE * size / 100;
+    const currentThumbSize = () => trackSize * controller.state[axis].thumbSizePercent / 100;
     const thumbStart = () => {
       const { transform = '' } = controller.parts.thumb.getProps(axis).style as Record<string, string>;
-      const translate = Number.parseFloat(transform.slice('translateX('.length)) / 100 * thumbSize;
-      const anchor = axis === 'horizontal' && dir === 'rtl' ? TRACK_SIZE - thumbSize : 0;
+      const translate = Number.parseFloat(transform.slice('translateX('.length)) / 100 * currentThumbSize();
+      const anchor = axis === 'horizontal' && controller.state.dir === 'rtl' ? trackSize - currentThumbSize() : 0;
       return TRACK_START + anchor + translate;
     };
     const listeners = new Map<string, Set<Listener>>();
@@ -88,8 +91,8 @@ describe('scroll-area thumb drag', () => {
       addEventListener: listen,
       removeEventListener: (type: string, listener: Listener) => listeners.get(type)?.delete(listener),
       getBoundingClientRect: () => axis === 'vertical'
-        ? { left: 0, top: thumbStart(), width: 10, height: thumbSize }
-        : { left: thumbStart(), top: 0, width: thumbSize, height: 10 },
+        ? { left: 0, top: thumbStart(), width: 10, height: currentThumbSize() }
+        : { left: thumbStart(), top: 0, width: currentThumbSize(), height: 10 },
     } as unknown as HTMLElement;
     const scope = {
       assertAlive: () => undefined,
@@ -102,7 +105,8 @@ describe('scroll-area thumb drag', () => {
       const [clientX, clientY] = axis === 'vertical' ? [5, coordinate] : [coordinate, 5];
       [...listeners.get(type) ?? []].forEach((listener) => listener({ type, pointerId, button: 0, pointerType: 'mouse', clientX, clientY }));
     };
-    return { controller, binding, point, thumbStart, thumbSize, position: () => controller.state[axis].thumbPositionPercent };
+    const resizeTrack = (next: number) => { trackSize = next; };
+    return { controller, binding, point, resizeTrack, thumbStart, thumbSize, position: () => controller.state[axis].thumbPositionPercent };
   }
 
   const layouts = (['ltr', 'rtl'] as const).flatMap((dir) =>
@@ -144,6 +148,40 @@ describe('scroll-area thumb drag', () => {
     point('pointermove', initial - 20);
     expect(thumbStart()).toBeCloseTo(initial - 30);
     expect(position()).toBeCloseTo(70);
+    binding.destroy();
+    controller.destroy();
+  });
+
+  it.each(layouts)('keeps a $size% $axis thumb with the pointer in $dir when its track or content resizes mid-drag', ({ dir, axis, size }) => {
+    const { controller, binding, point, resizeTrack, thumbStart, position } = mountThumb({ dir, axis, size });
+    const initial = thumbStart();
+    point('pointerdown', initial + 10);
+    for (const track of [TRACK_SIZE * 1.5, TRACK_SIZE * 0.9]) {
+      resizeTrack(track);
+      for (const moved of [0, 15, -15]) {
+        point('pointermove', initial + 10 + moved);
+        expect(thumbStart()).toBeCloseTo(initial + moved);
+      }
+    }
+    controller.actions.setViewportMetrics({ scrollHeight: 1000, scrollWidth: 1000 });
+    point('pointermove', initial + 25);
+    expect(thumbStart()).toBeCloseTo(initial + 15);
+    resizeTrack(0);
+    const beforeHidden = position();
+    point('pointermove', initial + 60);
+    expect(position()).toBeCloseTo(beforeHidden);
+    binding.destroy();
+    controller.destroy();
+  });
+
+  it.each([['ltr', 'rtl'], ['rtl', 'ltr']] as const)('keeps following the pointer when dir changes from %s to %s', (from, to) => {
+    const { controller, binding, point, thumbStart, position } = mountThumb({ dir: from, axis: 'horizontal', size: 25 });
+    const initial = thumbStart();
+    point('pointerdown', initial + 10);
+    controller.update({ dir: to });
+    point('pointermove', initial + 40);
+    expect(thumbStart()).toBeCloseTo(initial + 30);
+    expect(position()).toBeCloseTo(to === 'rtl' ? 30 : 70);
     binding.destroy();
     controller.destroy();
   });
