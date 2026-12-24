@@ -191,7 +191,7 @@ describe('menu item lookup by data-value', () => {
     const controller = createMenuController({
       defaultOpen: true,
       items: [{ id: prefixValue, textValue: 'Prefix' }, { id: value, textValue: 'Exact' }],
-    });
+    }, { scopeId: 'example-menu' });
     controller.actions.focusItem(value);
     const trigger = document.createElement('button');
     const content = document.createElement('div');
