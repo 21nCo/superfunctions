@@ -18,8 +18,12 @@ const stable = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const number = '(?:0|[1-9][0-9]*)';
 const prerelease = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
 const exactVersion = new RegExp(`^${number}\\.${number}\\.${number}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
+// npm's bounded range forms: comparators, x-ranges with a fixed major, hyphen ranges.
 const smallNumber = '(?:0|[1-9][0-9]{0,8})';
-const semverComparator = new RegExp(`^(?:[<>]=?|[=~^])?${smallNumber}(?:\\.${smallNumber}(?:\\.${smallNumber}(?:-${prerelease}(?:\\.${prerelease})*)?)?)?$`);
+const wildcard = '[xX*]';
+const partialVersion = `v?${smallNumber}(?:\\.${wildcard}(?:\\.${wildcard})?|\\.${smallNumber}(?:\\.${wildcard}|\\.${smallNumber}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)?)?`;
+const comparator = `(?:(?:~>|[<>]=?|[=~^]) *)?${partialVersion}`;
+const semverRangeSet = new RegExp(`^(?:${partialVersion} +- +${partialVersion}|${comparator}(?: +${comparator})*)$`);
 
 // Preserve provenance only when generation reproduces an exact previously signed
 // payload. This lets changes to the trusted generator land before KMS signs again.
@@ -93,7 +97,7 @@ function runtimeDependency(packageDir) {
 function isSemverRange(range) {
   return typeof range === 'string'
     && range.length <= 256
-    && range.split(' || ').every((set) => set.split(' ').every((comparator) => semverComparator.test(comparator)));
+    && range.split(/ *\|\| */).every((set) => semverRangeSet.test(set));
 }
 
 function peerRanges(framework) {

@@ -270,6 +270,13 @@ test('package peer ranges accept only SemVer ranges for the known framework peer
       '',
       '>=1.9.0 <2 || npm:example-package@1.0.0',
       '>=1.9.0\n<2',
+      'x',
+      '1.9.0 -',
+      '1.9.0 - latest',
+      '1.9.0 - 1.9.x - 2',
+      '1.x || file:../solid',
+      '1.9.x/example-repo',
+      '1.9.x ||',
       '>=99999999999999999999.0.0',
       1,
     ].map((range) => ({ 'solid-js': range })),
@@ -279,13 +286,22 @@ test('package peer ranges accept only SemVer ranges for the known framework peer
     assert.deepEqual(readFileSync(file), bytes);
   }
 
-  const solid = { 'solid-js': '^1.9.0 || >=2.0.0-beta.1 <3' };
-  setPackagePeers('solid', solid);
-  generate('--write', '--package-peer-ranges');
-  const { artifacts } = JSON.parse(readFileSync(file, 'utf8'));
-  assert.deepEqual(artifacts[0].frameworks.solid.dependencies.filter(({ relationship }) => relationship === 'peer'), [
-    { name: 'solid-js', version: solid['solid-js'], relationship: 'peer' },
-  ]);
+  // Every bounded form npm accepts is copied verbatim.
+  for (const range of [
+    '^1.9.0 || >=2.0.0-beta.1 <3',
+    '1.9.0 - 1.9.13',
+    '1.9.x',
+    '1.x || 2.0.*',
+    '1.9 - 2.x||~3.1',
+    '>= 1.9.0  < 2',
+  ]) {
+    setPackagePeers('solid', { 'solid-js': range });
+    generate('--write', '--package-peer-ranges');
+    const { artifacts } = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(artifacts[0].frameworks.solid.dependencies.filter(({ relationship }) => relationship === 'peer'), [
+      { name: 'solid-js', version: range, relationship: 'peer' },
+    ]);
+  }
 });
 
 test('the existing KMS-signed catalog remains valid without a canvas digest', () => {
