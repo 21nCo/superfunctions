@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.25
+## 0.0.26
 
 - In forced colors, a disabled current pagination page reads as disabled (`GrayText`) instead of taking the `Highlight` fill.
+
+## 0.0.25
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
 
 ## 0.0.24
 

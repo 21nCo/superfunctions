@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.39
+## 0.0.40
 
 - Update exact UIfn pins for the forced-colors pagination fix.
+
+## 0.0.39
+
+- Update generated stories for the refreshed registry catalog.
 
 ## 0.0.38
 

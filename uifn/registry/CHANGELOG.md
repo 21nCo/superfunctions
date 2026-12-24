@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.38
+## 0.0.39
 
 - Refresh the catalog pins for the forced-colors pagination fix.
+
+## 0.0.38
+
+- Update theme, component and recipe pins in the preset and source-install catalog for theme stylesheet validation.
 
 ## 0.0.37
 

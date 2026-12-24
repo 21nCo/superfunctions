@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.37
+## 0.0.38
 
 - Update exact UIfn pins for the forced-colors pagination fix.
+
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
 
 ## 0.0.36
 
