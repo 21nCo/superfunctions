@@ -10,7 +10,7 @@
 
 import type { Span } from "../render.js";
 import type { Work } from "../work.js";
-import { ESCAPED_SPACE, isDecoded, toInput, type View } from "./escapes.js";
+import { decodedValue, ESCAPED_SPACE, isDecoded, toInput, type View } from "./escapes.js";
 
 export interface FieldRules {
   /** Exact field names whose values are credentials, compared without ASCII case. */
@@ -580,10 +580,45 @@ const CREDENTIAL_END = /[\s",\\\u0000]/;
 const AUTH_PARAMS = /=[^=]/;
 // Scheme names: one alone on an authorization line is not the credential.
 const SCHEME_NAMES = new Set(["bearer", "basic", "digest", "negotiate", "token", "dpop", "bot", "oauth", "apikey", "hoba", "mutual", "ntlm"]);
+// Request-signature schemes, which name a parameter list and never a credential of their own: also not the credential
+// when alone (AWS SigV4 and SigV4a, Google's GOOG4, and the Alibaba, Tencent and Huawei variants).
+const SIGNATURE_SCHEMES = new Set([
+  "aws4-hmac-sha256", "aws4-ecdsa-p256-sha256", "goog4-hmac-sha256", "goog4-rsa-sha256", "acs3-hmac-sha256", "tc3-hmac-sha256", "sdk-hmac-sha256",
+]);
+// Lowercasing turns the Kelvin sign into `k`, so a word holding one is ruled out first: only ASCII spells a scheme.
+const isSchemeName = (word: string): boolean => /^[\w-]+$/.test(word) && (SCHEME_NAMES.has(word.toLowerCase()) || SIGNATURE_SCHEMES.has(word.toLowerCase()));
+// Text another tool wrote in place of a credential (`[gone]`, `<hidden>`). No scheme has this form.
+const PLACEHOLDER = /^(?:\[[^\]]*\]|<[^>]*>|\([^)]*\)|\{[^}]*\})$/;
+/** Whether a character ends a word on an authorization header's line. */
+const headerBlank = (char: string): boolean => VALUE_STOP.has(char) || char === ESCAPED_SPACE;
+// What makes a quote before it an apostrophe of a word, or the opening quote of a parameter's value.
+const WORD_CHAR = /[\w\p{L}\p{M}\p{N}]/u;
+// A character written as an escape the view leaves alone (`\u00e9`).
+const ESCAPED_CHAR = /\\{1,7}u([0-9A-Fa-f]{4})/y;
+/** Whether a word character, written or escaped, is at `index`. */
+function wordCharAt(input: string, index: number): boolean {
+  ESCAPED_CHAR.lastIndex = index;
+  const escaped = ESCAPED_CHAR.exec(input);
+  const code = escaped ? Number.parseInt(escaped[1], 16) : input.codePointAt(index);
+  return code !== undefined && WORD_CHAR.test(String.fromCodePoint(code));
+}
+// The start of a Python string literal with a prefix (`b'…'`, `rb'…'`), up to its quote.
+const STRING_PREFIX = /(?:^|[^\w'])[bruf]{1,2}$/i;
+const VALUE_CHAR = /[\w/]/;
+// What follows a quote that closes a string, where no opening quote before it is known.
+const AFTER_CLOSING_QUOTE = /[\s\\"')\]}>,;:\u0000]/;
 // A header or field name (`Host:`, `Content-Type:`): the next line of an indented block, not a folded credential.
 const HEADER_NAME = /^[A-Za-z][A-Za-z0-9_-]*:$/;
 // A parameter name before a quoted value (`username="…"`): the token stops at the quote.
 const PARAM_NAME = /^[A-Za-z][\w-]*=$/;
+
+/** The quotes open where a header starts. */
+interface Quotes {
+  /** Each double-quoted string the header is in, outermost first, as the spelling of its quotes (see `quoteLevel`). */
+  double: number[];
+  /** The spelling of the single quote open where the header starts, or null; an apostrophe (`it's`) opens none. */
+  single: number | null;
+}
 
 interface Value {
   start: number;
@@ -680,19 +715,24 @@ function foldedEnd(input: string, end: number, work: Work, fold: Fold): number {
  */
 export type Mode = "hide" | "learn";
 
-/** The value of every credential-named assignment and every bearer token in the view, as input spans. */
-export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mode = "hide"): Finding[] {
+/**
+ * The value of every credential-named assignment and every bearer token in the view, as input spans. `marker` is the
+ * text the context writes in place of a hidden part, so a header it already cleaned is recognized.
+ */
+export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mode = "hide", marker = ""): Finding[] {
   const learning = mode === "learn";
   const input = view.text;
+  // The same text with look-alike letters as written: folding them is for key names, not for schemes and credentials.
+  const written = view.unfolded ?? input;
   const decoded: DecodedAt = view.origin ? (index) => isDecoded(view, index) : NOTHING_DECODED;
   const found: Finding[] = [];
   const add = (start: number, end: number, capture: boolean, runs = false) => {
     if (end <= start) return;
-    const decodedValue = capture && view.origin ? input.slice(start, end) : undefined;
+    const value = capture && view.origin ? decodedValue(view, start, end) : undefined;
     found.push({
       span: toInput(view, start, end),
       capture,
-      ...(decodedValue && !decodedValue.includes(ESCAPED_SPACE) ? { decoded: decodedValue } : {}),
+      ...(value && !value.includes(ESCAPED_SPACE) ? { decoded: value } : {}),
       ...(capture && runs ? { runs } : {}),
     });
   };
@@ -741,6 +781,49 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     work.step(slashes + 1);
     return slashes % 2 === 0;
   };
+  /** How the quote at `index` is spelled: the backslashes before it, or -1 when it was decoded (`\u0022`). */
+  const quoteLevel = (index: number): number => {
+    if (decoded(index)) return -1;
+    let slashes = 0;
+    while (input[index - 1 - slashes] === "\\") slashes += 1;
+    work.step(slashes + 1);
+    return slashes;
+  };
+  /** The quotes opened before `index` on its line. */
+  const quotesBefore = (index: number): Quotes => {
+    let from = index;
+    while (from > 0 && input[from - 1] !== "\n" && input[from - 1] !== "\r") from -= 1;
+    work.step(2 * (index - from) + 1);
+    const double: number[] = [];
+    let single: number | null = null;
+    for (let at = from; at < index; at += 1) {
+      if (input[at] !== '"' && input[at] !== "'") continue;
+      const level = quoteLevel(at);
+      // As for keys, at most seven backslashes: the list stays short, so reading it stays linear.
+      if (level > 7) continue;
+      if (input[at] === "'") {
+        const before = at - Math.max(level, 0);
+        const afterWord = before > from && WORD_CHAR.test(input[before - 1]) && !STRING_PREFIX.test(input.slice(Math.max(from, before - 3), before));
+        // A quote directly before the header's name opens it. Of the others, one after a word is an apostrophe
+        // (`it's`, `users'`) or closes the open quote, and one before a word opens.
+        if (at === index - 1 || (!afterWord && (single === null || wordCharAt(input, at + 1)))) single = level;
+        else if (!wordCharAt(input, at + 1)) single = null;
+        continue;
+      }
+      // A quote spelled like an open one closes it and the strings nested in it.
+      const open = double.indexOf(level);
+      if (open < 0) double.push(level);
+      else double.length = open;
+    }
+    return { double, single };
+  };
+  /** Whether a quote spelled like the one at `index` follows it on its line. */
+  const quoteFollows = (index: number): boolean => {
+    let at = index + 1;
+    while (at < input.length && input[at] !== "\n" && input[at] !== "\r" && input[at] !== input[index]) at += 1;
+    work.step(at - index);
+    return input[at] === input[index];
+  };
   /**
    * Where the line folded after the line break at `at` starts its content (RFC 7230 obs-fold, written or escaped in a
    * JSON string): blank lines are skipped, and the next line must begin with a blank; -1 when it starts in column 0.
@@ -764,7 +847,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
    * as well. A header name there (`Host:`, the next line of an indented header block) is not a credential. Returns
    * where the credential ends (`at` when there is none).
    */
-  const learnContinuation = (at: number, header: boolean): number => {
+  const learnContinuation = (at: number, header: Quotes | null): number => {
     const content = continuation(at);
     if (content < 0) return at;
     // A quoted credential (`"…"`, `\"…\"` in a JSON string) is read from inside its quote. Its words up to the closing
@@ -811,7 +894,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     if (end === start || HEADER_NAME.test(input.slice(start, end))) return quotedEnd;
     // On an authorization header a parameter (`username="…"`) is not one credential; after a credential's own name
     // (`api_key=basic\n  …`) the whole token is.
-    if (header) learnCredential(-1, start, end);
+    if (header) learnCredential(-1, start, end, header);
     else add(start, end, true);
     if (run > end) add(start, run, true);
     if (quoted > end) add(start, quoted, true);
@@ -828,7 +911,15 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     work.step(after - from + 1);
     return after === to && end > start;
   };
-  const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, foldTo: number, singleQuoted: boolean) => {
+  /**
+   * Whether the marker is at `index`, ending by `to`, as this engine writes it: its own text, not a look-alike or an
+   * escape of it.
+   */
+  const markerAt = (index: number, to = input.length): boolean => {
+    if (marker === "" || index + marker.length > to || !written.startsWith(marker, index)) return false;
+    return view.source.slice(...toInput(view, index, index + marker.length)) === marker;
+  };
+  const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, foldTo: number, quotes: Quotes, singleQuoted: boolean) => {
     // The header is hidden in place to the end of its line, but what it holds ends earlier: at an escaped line break
     // (a header in a JSON string, `"Authorization: x\nHost: y"`), and for an authorization header at a double quote,
     // which closes the string it was written in (`"Authorization: x", "status": 401`); a Digest parameter's quoted
@@ -860,10 +951,10 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       learnCookies(from, end, first);
       return;
     }
-    learnCredential(valueStart, from, to);
+    learnCredential(valueStart, from, to, quotes);
     // A word alone on the header's line may be its scheme (`Bearer`, or one the engine does not know), labelling the
     // credential folded onto the next line (written or escaped): that is remembered too.
-    if (wordAlone(valueStart, to) && (to < lineTo ? isBreak(to) : foldTo > lineTo)) learnContinuation(to, true);
+    if (wordAlone(valueStart, to) && (to < lineTo ? isBreak(to) : foldTo > lineTo)) learnContinuation(to, quotes);
     // When a single quote opens the header (a Python repr's `'Authorization: x', 'status': 401`), the credential may
     // also end at the next single quote, which may close that string; but an apostrophe can as well be part of the
     // credential (`saw 'Authorization: x'y`), so the part up to it is remembered as well as the whole.
@@ -871,30 +962,84 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     let quote = from;
     while (quote < to && input[quote] !== "'") quote += 1;
     work.step(quote - from + 1);
-    if (quote < to) learnCredential(valueStart, from, quote);
+    if (quote < to) learnCredential(valueStart, from, quote, quotes);
   };
-  const learnCredential = (valueStart: number, from: number, to: number) => {
-    const blank = (char: string) => VALUE_STOP.has(char) || char === ESCAPED_SPACE;
+  /**
+   * Whether the quote at `index` opens a parameter's value (`username="…"`, `realm=""`) rather than closing the string
+   * that a padded credential ends (`"Authorization: Basic …="`).
+   */
+  const opensParameter = (index: number, quotes: Quotes): boolean => {
+    const next = input[index + 1];
+    if (next === undefined) return false;
+    let before = 0;
+    while (input[index - 1 - before] === "\\") before += 1;
+    let after = 0;
+    while (input[index + 1 + after] === "\\") after += 1;
+    work.step(before + after + 1);
+    // No parameter name ends in two `=`: that is padding.
+    if (input[index - 1 - before] === "=" && input[index - 2 - before] === "=") return false;
+    // The same quote again, spelled the same way, is an empty value.
+    if (input[index + 1 + after] === input[index]) return before === after;
+    // Inside single quotes only a word character makes the quote an opening one (an apostrophe otherwise).
+    if (input[index] === "'" && quotes.single !== null) return wordCharAt(input, index + 1);
+    if (VALUE_CHAR.test(next)) return true;
+    // A quote that can close a string the header is in does; without one, a quote that another follows opens a value
+    // (`username=" Test User"`).
+    if (input[index] === '"' && quotes.double.includes(quoteLevel(index))) return false;
+    return !AFTER_CLOSING_QUOTE.test(next) || quoteFollows(index);
+  };
+  /**
+   * Remembers the credential in [from, to). After the marker, or a placeholder another tool wrote, a scheme name is no
+   * credential: the word after it is the one remembered, whatever it looks like.
+   */
+  const learnCredential = (valueStart: number, from: number, to: number, quotes: Quotes): void => {
+    const wordEnd = (at: number): number => {
+      let end = at;
+      while (end < to && !headerBlank(input[end])) end += 1;
+      work.step(end - at + 1);
+      return end;
+    };
+    const skipBlanks = (at: number): number => {
+      let next = at;
+      while (next < to && headerBlank(input[next])) next += 1;
+      work.step(next - at + 1);
+      return next;
+    };
     let start = from;
     if (start === valueStart) {
-      let word = start;
-      while (word < to && !blank(input[word])) word += 1;
-      let next = word;
-      while (next < to && blank(input[next])) next += 1;
-      work.step(next - start);
-      if (next < to) start = next;
+      const marked = markerAt(start, to) && (start + marker.length === to || headerBlank(input[start + marker.length]));
+      const word = marked ? start + marker.length : wordEnd(start);
+      const first = written.slice(start, word);
+      let next = skipBlanks(word);
+      if (marked && next >= to) return;
+      if (next < to) {
+        if (marked || PLACEHOLDER.test(first)) {
+          const second = wordEnd(next);
+          if (isSchemeName(written.slice(next, second))) next = skipBlanks(second);
+          if (next >= to) return;
+        }
+        start = next;
+      }
     }
+    learnToken(start, to, quotes, start === valueStart);
+  };
+  /** Remembers the credential at `start`; `whole` when it is the header's first word, which may be a lone scheme. */
+  const learnToken = (start: number, to: number, quotes: Quotes, whole: boolean): void => {
     let end = start;
     while (end < to && !CREDENTIAL_END.test(input[end])) end += 1;
+    // Padding before a single quote that closes a string (`'… Authorization: Basic …='`) ends the credential there.
+    const padded = input.slice(start, end).search(/='/);
+    if (padded >= 0 && !opensParameter(start + padded + 1, quotes)) end = start + padded + 1;
     // A parameter (`username="…"`, `username = "…"`, `realm=\"…\"` in escaped JSON) is not a credential token.
     let after = end;
     while (after < to && (input[after] === " " || input[after] === "\t" || input[after] === "\\")) after += 1;
     work.step(after - start + 1);
-    const token = input.slice(start, end);
-    const parameter = AUTH_PARAMS.test(token) || input[after] === "=" || (PARAM_NAME.test(token) && (input[after] === '"' || input[after] === "'"));
+    const token = written.slice(start, end);
+    const parameter = AUTH_PARAMS.test(token) || input[after] === "="
+      || (PARAM_NAME.test(token) && (input[after] === '"' || input[after] === "'") && opensParameter(after, quotes));
     // A scheme name that is the whole value (`Authorization: Bearer`) is not a credential either; after a scheme
     // (`ApiKey negotiate`) any word is.
-    const loneScheme = start === valueStart && SCHEME_NAMES.has(token.toLowerCase());
+    const loneScheme = whole && isSchemeName(token);
     if (!parameter && !loneScheme) add(start, end, true);
   };
   const run: Run = { from: 0, end: 0 };
@@ -935,16 +1080,19 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       const headerLine = (value === null || !value.quoted) && match[3].includes(":") && LINE_KEYS.has(normalizeKey(match[2]));
       if (headerLine) {
         const lineTo = lineEnd(input, valueStart, work);
+        const quotes = quotesBefore(match.index);
         // A header folded onto the lines after it (`Authorization: Bearer\n  <credential>`) runs on over them.
         const folded = foldedEnd(input, lineTo, work, fold);
         const end = Math.max(folded, value?.end ?? valueStart);
-        // The scheme word (`Bearer`, `Basic`) is not the credential and stays readable.
+        // The scheme word (`Bearer`, `Basic`) is not the credential and stays readable, unless a look-alike letter
+        // spells it.
         AUTH_SCHEME.lastIndex = valueStart;
         const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : valueStart;
+        const hideFrom = written.slice(valueStart, from) === input.slice(valueStart, from) ? from : valueStart;
         // The rest of the line is hidden; the credentials in it are remembered on their own (each cookie's value, the
         // authorization credential), so a later echo of one is hidden too. Hiding learns once, so learning skips them.
-        add(from, end, false);
-        if (!learning) learnHeaderValue(normalizeKey(match[2]), valueStart, from, lineTo, folded, match[1] === "" && input[match.index - 1] === "'");
+        add(hideFrom, end, false);
+        if (!learning) learnHeaderValue(normalizeKey(match[2]), valueStart, from, lineTo, folded, quotes, match[1] === "" && input[match.index - 1] === "'");
         // Keys on folded lines are still read, so a credential written there (`  password=…`) is remembered too.
         separator.lastIndex = Math.max(separator.lastIndex, lineTo, value?.end ?? valueStart);
         continue;
@@ -970,7 +1118,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         work.step(word - value.start + blank - word + 1);
         // A written fold runs over every folded line; an escaped one (in a JSON string) over the credential on it.
         const folded = input[blank] === "\n" || input[blank] === "\r" ? foldedEnd(input, blank, work, fold) : blank;
-        const credential = isBreak(blank) ? learnContinuation(blank, false) : blank;
+        const credential = isBreak(blank) ? learnContinuation(blank, null) : blank;
         if (Math.max(folded, credential) > blank) add(word, Math.max(folded, credential), false);
       }
       // Text glued to the value, and an unquoted value itself, is read again, so a credential key in it takes its

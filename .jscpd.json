@@ -23,6 +23,7 @@
     "*/bare/index.d.ts",
     "packages/superfunctions/bin/cli.mjs",
     "packages/superfunctions/test/front-door.test.mjs",
-    "secfn/core/test/redaction-corpus/drivers/vendor/oauth-core-0.2.2-redaction.ts"
+    "secfn/core/test/redaction-corpus/drivers/vendor/oauth-core-0.2.2-redaction.ts",
+    "secfn/core/src/redaction/matcher.ts"
   ]
 }

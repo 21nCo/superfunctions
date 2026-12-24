@@ -26,6 +26,12 @@ describe('toUIFnPartEvent', () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it('reports AltGr from the modifier state, and nothing for events without one', () => {
+    const native = { currentTarget: null, getModifierState: (modifier: string) => modifier === 'AltGraph' };
+    expect(toUIFnPartEvent('keydown', native as unknown as Event).altGraph).toBe(true);
+    expect(toUIFnPartEvent('focus', { currentTarget: null } as unknown as Event).altGraph).toBeUndefined();
+  });
+
   it('carries plain-text clipboard data on paste, and nothing when reading it throws', () => {
     const paste = toUIFnPartEvent('paste', { clipboardData: { getData: (type: string) => `text:${type}` }, currentTarget: null } as unknown as Event);
     expect(paste.data).toBe('text:text/plain');

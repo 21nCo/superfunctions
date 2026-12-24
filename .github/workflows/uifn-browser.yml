@@ -146,7 +146,7 @@ jobs:
           ./node_modules/.bin/turbo run build --filter=@uifn/example-svelte-workbench^...
 
       - name: Shape comparison tests
-        run: node --test uifn/examples/browser-qa/src/assertions/visual.test.mjs
+        run: node --test uifn/examples/browser-qa/src/assertions/visual.test.mjs uifn/examples/browser-qa/src/assertions/visual-containing-block.test.mjs
 
       - name: Verify shape baselines
         run: npm run verify:uifn-browser -- --shape-only
