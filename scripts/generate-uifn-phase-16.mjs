@@ -24,6 +24,7 @@ const exactVersion = new RegExp(`^${number}\\.${number}\\.${number}(?:-${prerele
 const signedCatalogs = [
   ['2d2c471207f78bf44fc7475561522c76d56bd3e66975a65b84f510d18701ab10', 'd932bfc784cfbfeb401661943b3bcb65da012e1b4862d257075461429d769a14'],
   ['53bf50cdacb8fe548024987505c3ca7f1a25dfa00ca4e4c1caed9488fd0c2adb', '103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e'],
+  ['c8cd96978444ec8e2a62b62f0e6e087cb71746823f99e8db4cd5c6f4131064d7', 'ec385d2cc40f0f5b4b92ff80a462389e1e569ca9a55b3165ecc25c262afaa29c'],
 ];
 
 function frameworkFiles(delivery, primitive, framework) {
