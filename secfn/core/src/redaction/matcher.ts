@@ -1,6 +1,7 @@
 /**
  * Known-value matcher: an Aho-Corasick automaton that finds every registered value in one pass over a text, a short
- * or numeric value only as a whole word. Ported from ApiFn's run registry (`apifn/core/src/redact-automaton.ts`).
+ * or numeric value only as a whole word. Ported from ApiFn's run registry (`apifn/core/src/redact-automaton.ts`); the
+ * repeated trie build is recorded in `.jscpd.json`, so this subpath stays dependency-free and browser-safe.
  */
 
 import type { Span } from "./render.js";

@@ -16,3 +16,13 @@ Rollback by running `devfn down` (and `devfn down --runtime <name>` for each run
 ## Changed `logs --json` shape
 
 `devfn logs --json` used to emit a bare map of process names to log text. It now emits `{ "ok": true, "runtime": <name or null>, "logs": { <name>: <text> } }`, so a process named `ok` cannot collide with the result field. Read `logs[<name>]` instead of `<name>`; the old shape is not kept behind a flag.
+
+## Repeated startup, shutdown and exit codes
+
+An unchanged healthy runtime now returns its existing receipt from `up` with `alreadyRunning: true` and exit 0. Scripts that used `DEVFN_ALREADY_RUNNING` can use that field and compare the `invocationId`. A profile with public exposure needs `--allow-public` on every `up`, also when it already runs; without it `up` exits 1 with `DEVFN_PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED` and leaves the runtime running. Review a changed manifest and approve it with `--trust` as usual. If `up` reports `DEVFN_RUNTIME_DRIFT`, use `restart` with the same selectors to apply the change. If it reports `DEVFN_RUNTIME_NOT_READY`, inspect `status` and use an explicit `down` or `restart` to recover the selected runtime.
+
+`down` on a missing or stopped runtime now exits 0 with `{ "ok": true, "state": "stopped", "alreadyStopped": true, "runtime": "default" }` for the default runtime. If other runtimes have live receipts, their names appear in `otherRuntimes`. `logs <name>` exits 1 with `DEVFN_LOG_SOURCE_NOT_FOUND` for a name absent from the receipt and lists available names. A known source with no log output still exits 0.
+
+The same applies to `@devfn/core`: `DevFnOrchestrator.up` resolves with `alreadyRunning: true` instead of rejecting, and rejects with `DEVFN_RUNTIME_DRIFT` or `DEVFN_RUNTIME_NOT_READY` instead of replacing a changed or degraded runtime unless `replace: true` is given. For a public profile, `up` needs `allowPublic: true` on every call. `down` resolves with `alreadyStopped: true` and no receipt fields when nothing runs. For a runtime whose receipt is gone but whose public routes still await withdrawal, it resolves with `state: "degraded"`, `runtime` and `cleanup` only. `up --rerun-task` on a ready runtime still fails with `DEVFN_ALREADY_RUNNING`; use `restart --rerun-task`.
+
+Text and JSON use the same exit codes. `status` exits 0 for `ready` or `stopped`, 2 for `degraded` or `failed`, and 3 for `planning`, `starting` or `stopping`. `down` exits 2 when cleanup leaves the runtime degraded. `up` and `restart` exit 2 if their result is degraded. Command errors use exit 1. `doctor` still exits 1 when `ok` is false.
