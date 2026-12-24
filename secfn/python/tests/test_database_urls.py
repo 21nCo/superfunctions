@@ -26,7 +26,10 @@ def scan(file_storage: FileStorage) -> Scan:
         checks.check_legacy_match_echo,
         checks.check_many_shared_passwords,
         checks.check_shared_password_past_the_search,
+        checks.check_shared_ending_alone,
+        checks.check_random_echoes,
         checks.check_long_lines,
+        checks.check_memory,
     ],
 )
 def test_database_urls_in_scan_results(scan: Scan, check: Callable[[Scan], None]) -> None:

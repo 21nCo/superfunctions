@@ -14,6 +14,7 @@ import random
 import re
 import sys
 import time
+import tracemalloc
 import types
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
@@ -163,6 +164,53 @@ def check_shared_password_past_the_search(scan: Callable[[str], List[Any]]) -> N
     assert "part" not in context, "a start before a URL is visible"
 
 
+def check_shared_ending_alone(scan: Callable[[str], List[Any]]) -> None:
+    """A copy of a short password redacts nothing but itself."""
+    starts = [f"redis://part-{i}:" for i in range(40)]
+    line = "".join(starts) + "test-last@h/a"
+    for index in range(1, 41):
+        ending = "".join(starts[index:]) + "test-last"
+        text = f"{line}\nkeep this line\nand this test-other:{ending} after\n"
+        context = scan(text)[0].context
+        assert "keep this line\nand this test-other:[redacted] after" in context, repr(context)
+
+
+def _learned_values(text: str) -> set:
+    """Return what the pattern matches in text and the password at every URL start."""
+    learned = {match[0] for match in BASE_PATTERN.finditer(text)}
+    for head in re.finditer("redis://", text):
+        match = BASE_PATTERN.match(text, head.start())
+        if match:
+            learned |= {match["secret"], unquote(match["secret"])}
+    return learned
+
+
+def check_random_echoes(scan: Callable[[str], List[Any]], runs: int = 1500) -> None:
+    """Exactly the text that belongs to a copy of a learned value is redacted."""
+    rng = random.Random(45)
+    for _ in range(runs):
+        groups = []
+        for _ in range(rng.randint(1, 4)):
+            users = [rng.choice(("", "a", "ab")) for _ in range(rng.randint(1, 12))]
+            ending = "".join(rng.choices(("a", "b", "%61", "%C3"), k=4))
+            groups.append("".join(f"redis://{user}:" for user in users) + ending + "@h")
+        line = rng.choice((",", "/")).join(groups)
+        learned = _learned_values(line)
+        words = [*rng.sample(sorted(learned), min(4, len(learned))), "a", "b", ":", "redis:/", " "]
+        echo = "x" + "".join(rng.choices(words, k=8)) + "x"
+
+        hidden = [False] * len(echo)
+        for value in learned | _learned_values(echo):
+            start = echo.find(value)
+            while start != -1:
+                hidden[start : start + len(value)] = [True] * len(value)
+                start = echo.find(value, start + 1)
+        kept = "".join("#" if hide else char for char, hide in zip(echo, hidden, strict=True))
+        expected = re.sub("#+", "[redacted]", kept)
+        context = scan(f"{line}\n{echo}")[0].context
+        assert context == f"[redacted]\n{expected}", repr((line, echo, context, expected))
+
+
 def _random_line(rng: random.Random) -> str:
     schemes = (*PLAIN_SCHEMES, *DRIVER_SCHEMES, "mongodb+postgres", "postgres+srv", "https", "amqp")
     passwords = ("p", "test-pw", "a%40b", "q'r", 'q"r', "redis://x:y", "a:b", "")
@@ -192,8 +240,9 @@ def check_against_base_pattern(scanner_class: Any, patterns: Any, runs: int = 40
     for _ in range(runs):
         line = _random_line(rng)
         spans: List[Tuple[int, int]] = []
-        values: set = set()
-        matches = scanner_class._find_database_urls(line, spans, values, {})
+        learned: Dict[str, Any] = {}
+        matches = scanner_class._find_database_urls(line, spans, learned)
+        values = {text[-length:] for text, lengths in learned.items() for length in lengths}
         assert matches == [match.span() for match in pattern.finditer(line)], repr(line)
 
         # Every offset the published pattern matches at, overlaps included.
@@ -237,6 +286,30 @@ def long_lines() -> Dict[str, str]:
         )
         + " "
         + "plain words " * (PROBE_SIZE // 24),
+        **dense_echo_lines(PROBE_SIZE),
+    }
+
+
+def dense_echo_lines(size: int) -> Dict[str, str]:
+    """Return lines whose learned values occur, or nearly occur, all over the text beside them."""
+    lengths = range(1, int(size**0.5) - 20)
+    groups = range(size // 200)
+    return {
+        "a password of every length beside copies": ",".join(
+            url("redis", "a" * length) for length in lengths
+        )
+        + " "
+        + "a" * (size // 2),
+        "different shared endings beside near copies": ",".join(
+            "redis://:" * 10 + "a" * 9 + f"-{i:05}" for i in groups
+        ).replace(",", "@h,")
+        + "@h "
+        + "a" * (size // 2),
+        "different shared endings beside their starts": ",".join(
+            "redis://:" * 10 + f"{i:05}-" + "a" * 9 + "@h" for i in groups
+        )
+        + " "
+        + ("a" * 9 + "-") * (size // 20),
     }
 
 
@@ -246,6 +319,20 @@ def check_long_lines(scan: Callable[[str], List[Any]]) -> None:
         scan(line)
         elapsed = time.perf_counter() - started
         assert elapsed < PROBE_SECONDS, f"{name}: {elapsed:.2f}s"
+
+
+def check_memory(scan: Callable[[str], List[Any]], size: int = 64 * 1024) -> None:
+    """Memory follows the size of the input, not the number of overlapping matches."""
+    lines = dense_echo_lines(size)
+    lines["heads sharing one password"] = "redis://:" * (size // 9) + "test-pw@h"
+    for name, line in lines.items():
+        tracemalloc.start()
+        try:
+            scan(line)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 256 * size, f"{name}: {peak // size} bytes per character"
 
 
 def _load_scanning() -> Tuple[Any, Any]:
@@ -296,8 +383,11 @@ def main() -> None:
         (check_legacy_match_echo, (scan,)),
         (check_many_shared_passwords, (scan,)),
         (check_shared_password_past_the_search, (scan,)),
+        (check_shared_ending_alone, (scan,)),
+        (check_random_echoes, (scan,)),
         (check_against_base_pattern, (scanner.SecretScanner, patterns)),
         (check_long_lines, (scan,)),
+        (check_memory, (scan,)),
     )
     failed = False
     for check, arguments in checks:
