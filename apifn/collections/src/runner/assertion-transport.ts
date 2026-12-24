@@ -274,6 +274,32 @@ const RECOGNISED_CLASSES = new Set([
   "Promise", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry", "ArrayBuffer", "SharedArrayBuffer", "TypedArray", ...VIEW_TYPES,
 ]);
 
+/**
+ * The platform's other global classes, such as Headers and Event, by name. Most are written in
+ * JavaScript, so nothing but their identity tells them from a script's own classes. Properties that
+ * a program adds to the global object are enumerable, unlike these. Some are getters that load the
+ * class, so each is read only when an object's class has its name.
+ */
+const PLATFORM_CLASSES = new Map(
+  Object.entries(Object.getOwnPropertyDescriptors(globalThis))
+    .filter(([name, { enumerable }]) => /^[A-Z]/.test(name) && !enumerable && !RECOGNISED_CLASSES.has(name)),
+);
+
+function isPlatformClass(value: unknown): boolean {
+  if (typeof value !== "function" || types.isProxy(value)) return false;
+  const name = Reflect.getOwnPropertyDescriptor(value, "name")?.value;
+  if (name === undefined) return false;
+  const known = PLATFORM_CLASSES.get(name);
+  if (!known) return false;
+  if (!known.get) return known.value === value;
+  // Loading a class also stores it in the global object, so whatever the program has there is put back.
+  const current = Reflect.getOwnPropertyDescriptor(globalThis, name);
+  const type = known.get.call(globalThis);
+  if (current) Object.defineProperty(globalThis, name, current);
+  else Reflect.deleteProperty(globalThis, name);
+  return type === value;
+}
+
 /** The source text of a built-in function, which a script cannot imitate, or undefined for any other value. */
 function builtInSource(value: unknown): string | undefined {
   if (typeof value !== "function" || types.isProxy(value)) return undefined;
@@ -283,18 +309,21 @@ function builtInSource(value: unknown): string | undefined {
 
 /**
  * Tells whether an object inherits from a built-in class or iterator that cannot be sent, in any
- * context. It reads only prototypes, and stops at a proxy because going on would run script code.
+ * context. An instance of a class written in JavaScript, whether a script's own or the platform's,
+ * cannot be told from a plain object once its prototype is replaced. This function reads only prototypes, and stops at a proxy because going on would run script code.
  */
 function inheritsUnsupported(value: object): boolean {
   for (let prototype = Object.getPrototypeOf(value); prototype; prototype = Object.getPrototypeOf(prototype)) {
     if (types.isProxy(prototype) || UNSUPPORTED_PROTOTYPES.has(prototype)) return true;
     if (prototype === Object.prototype) continue;
-    const own = (key: PropertyKey) => builtInSource(Reflect.getOwnPropertyDescriptor(prototype, key)?.value);
+    const own = (key: PropertyKey) => Reflect.getOwnPropertyDescriptor(prototype, key)?.value;
+    const constructor = own("constructor");
+    if (isPlatformClass(constructor)) return true;
     // A bound function has no name here, and is not a class.
-    const type = own("constructor")?.match(/^function (\w+)\(/)?.[1];
+    const type = builtInSource(constructor)?.match(/^function (\w+)\(/)?.[1];
     if (type) {
       if (!RECOGNISED_CLASSES.has(type)) return true;
-    } else if (own(Symbol.iterator)?.startsWith("function [Symbol.iterator](")) {
+    } else if (builtInSource(own(Symbol.iterator))?.startsWith("function [Symbol.iterator](")) {
       // Built-in iterators have no class. Borrowed array, Map and Set iterators have other names.
       return true;
     }
@@ -541,14 +570,22 @@ export function decodeCookieFrame<T>(bytes: Uint8Array): T {
   return decode(bytes) as T;
 }
 
-/** Returns the value when it can be reported in full, and a short description otherwise. */
-function reportable(value: unknown, capture: Capture): unknown {
+/**
+ * Returns the value when it can be reported in full, and a short description otherwise. `refused`
+ * keeps the descriptions, because many results can share one large value and nothing else limits
+ * how often it would be measured: a value that is not sent uses up no budget.
+ */
+function reportable(value: unknown, capture: Capture, refused: Map<unknown, string>): unknown {
+  const known = refused.get(value);
+  if (known !== undefined) return known;
   try {
     measure(value, MAX_DIAGNOSTIC_BYTES, true, capture);
     checkRealTypes(value);
     return value;
   } catch (error) {
-    return error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;
+    const description = error instanceof FrameTooLargeError ? TOO_LARGE : NOT_REPORTABLE;
+    if (typeof value === "object") refused.set(value, description);
+    return description;
   }
 }
 
@@ -577,7 +614,7 @@ function asText(value: unknown): string {
  * then both, then the end of the name. A value that fails to encode is given up the same
  * way, so that one result never costs the others.
  */
-function encodeAssertion(result: AssertionResult, brief: boolean): Uint8Array {
+function encodeAssertion(result: AssertionResult, brief: boolean, refused = new Map<unknown, string>()): Uint8Array {
   const { passed, expected, actual } = result;
   const name = asText(result.name);
   const error = result.error === undefined ? undefined : asText(result.error);
@@ -598,7 +635,7 @@ function encodeAssertion(result: AssertionResult, brief: boolean): Uint8Array {
   const attempts = brief
     ? [() => withError(outcome(boundedDiagnostic(name, BRIEF_TEXT_CHARS)), BRIEF_TEXT_CHARS)]
     : [
-        () => withError(withValues(name, (value) => reportable(value, capture)), MAX_TEXT_CHARS),
+        () => withError(withValues(name, (value) => reportable(value, capture, refused)), MAX_TEXT_CHARS),
         ...[MAX_TEXT_CHARS, BRIEF_TEXT_CHARS, MINIMAL_TEXT_CHARS, 1].map((limit) => () => withError(withValues(name, omit), limit)),
         () => outcome(name),
         () => withError(withValues(boundedDiagnostic(name), omit), BRIEF_TEXT_CHARS),
@@ -632,10 +669,11 @@ function* encodeAssertions(results: AssertionResult[]): Generator<Uint8Array> {
       return false;
     }
   };
+  const refused = new Map<unknown, string>();
   let shortened = false;
   for (const result of results) {
     if (!shortened) {
-      const bytes = encodeAssertion(result, false);
+      const bytes = encodeAssertion(result, false, refused);
       if (fits(detailed, bytes)) {
         yield bytes;
         continue;

@@ -55,6 +55,16 @@ const unsupportedObjects: [string, () => object][] = [
   ["a Blob", () => new Blob(["a"])],
   ["a WebAssembly memory", () => new WebAssembly.Memory({ initial: 0 })],
   ["a WebAssembly module", () => new WebAssembly.Module(EMPTY_MODULE)],
+  ["headers", () => new Headers({ a: "1" })],
+  ["form data", () => new FormData()],
+  ["a request", () => new Request("https://example.test/")],
+  ["a response", () => new Response("a")],
+  ["a stream", () => new ReadableStream()],
+  ["an event", () => new Event("a")],
+  ["an abort signal", () => new AbortController().signal],
+  ["a text decoder", () => new TextDecoder()],
+  ["a platform exception", () => new DOMException("a")],
+  ["an instance of a class that extends a platform class", () => new (class extends EventTarget { b = 1; })()],
 ];
 /** The object as it is, with a property of its own, and nested beside a view. */
 const variants = (create: () => object) => [
@@ -329,6 +339,18 @@ describe("assertion frames", () => {
     expect(platformChecked).toEqual([expected, actual]);
   });
 
+  it("measures a value that cannot be reported once, however many results share it", () => {
+    const [large, unsupported] = [{ text: "x".repeat(65 * KIB) }, { nested: { run() {} } }];
+    const results = Array.from({ length: 50 }, () => ({ name: "sample", passed: false, expected: unsupported, actual: large }));
+    let received: AssertionResult[] = [];
+    const { counts } = countEnumerations(() => {
+      received = [...assertionFrames(results)].flatMap(decodeAssertionFrame);
+    });
+
+    expect(received).toEqual(results.map((result) => ({ ...result, expected: "[value cannot be reported]", actual: "[value too large to report]" })));
+    expect([counts.get(large), counts.get(unsupported)]).toEqual([1, 1]);
+  });
+
   it("refuses an unsupported object everywhere it appears in a result", () => {
     const shared = Object.assign(new WeakMap(), { a: 1 });
     const { received } = transmit([{ name: "sample", passed: false, expected: shared, actual: { shared } }]);
@@ -462,11 +484,27 @@ describe("cookie frames", () => {
   it("accepts ordinary objects that inherit from built-in prototypes", () => {
     class Tagged { a = 1; get [Symbol.toStringTag]() { return "Tagged"; } }
     class Listed { a = 1; }
+    // A script's own class may have the name of a platform class.
+    class Response { a = 1; }
     Object.assign(Listed.prototype, { [Symbol.iterator]: Array.prototype[Symbol.iterator] });
     const inherited = Object.assign(Object.create(Error.prototype), { a: 1 });
-    const value = [new Tagged(), new Listed(), inherited];
+    const value = [new Tagged(), new Listed(), new Response(), inherited];
 
-    expect(decodeCookieFrame(encodeCookieFrame(value, meter()))).toEqual(Array(3).fill({ a: 1 }));
+    expect(decodeCookieFrame(encodeCookieFrame(value, meter()))).toEqual(Array(4).fill({ a: 1 }));
+  });
+
+  it("keeps the class that a program put in place of a platform class it never used", () => {
+    // No other test uses this name, because Node loads the class behind it only once.
+    const original = Object.getOwnPropertyDescriptor(globalThis, "MessageEvent")!;
+    const Own = { MessageEvent: class { a = 1; } }.MessageEvent;
+    try {
+      Object.defineProperty(globalThis, "MessageEvent", { value: Own, writable: true, configurable: true });
+      expect(decodeCookieFrame(encodeCookieFrame(new Own(), meter()))).toEqual({ a: 1 });
+      expect(globalThis.MessageEvent).toBe(Own);
+    } finally {
+      Object.defineProperty(globalThis, "MessageEvent", original);
+    }
+    expect(() => encodeCookieFrame(new MessageEvent("message"), meter())).toThrow("cannot be sent");
   });
 
   it.each(disguisedObjects)("refuses %s whose prototype was replaced", (_label, create) => {
