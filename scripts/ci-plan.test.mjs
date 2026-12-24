@@ -338,12 +338,12 @@ function pullRequestFixture(prefix) {
   const oldBase = gitIn(origin, "rev-parse", "HEAD");
   gitIn(dir, "clone", "--quiet", origin, work);
   gitIn(work, "checkout", "--quiet", "-b", "feature");
-  const plan = (pullRequest) => {
+  const plan = (pullRequest, { event = "pull_request", mode = "affected" } = {}) => {
     const eventFile = path.join(dir, "event.json");
     const outputFile = path.join(dir, "outputs");
     writeFileSync(eventFile, JSON.stringify({ pull_request: pullRequest, repository: { default_branch: "dev" } }));
     writeFileSync(outputFile, "");
-    execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: work, env: { ...env, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile }, stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: work, env: { ...env, CI_PLAN_MODE: mode, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile }, stdio: ["ignore", "pipe", "pipe"] });
     const outputs = readFileSync(outputFile, "utf8");
     return Object.fromEntries([...outputs.matchAll(/^(\w+)<<__CI_EOF__\n([\s\S]*?)\n__CI_EOF__$/gm)].map(([, name, value]) => [name, value]));
   };
@@ -371,6 +371,23 @@ for (const shallowRefresh of [false, true]) {
       assert.equal(outputs.full_python, "false");
       assert.equal(outputs.run_python, "false");
       assert.equal(outputs.python_matrix, "[]");
+    } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+  });
+}
+
+for (const event of ["schedule", "workflow_dispatch"]) {
+  test(`a ${event} run of dev plans after dev moved on and a shallow refresh cut its history`, () => {
+    const { dir, origin, work, oldBase, gitIn, commitIn, plan } = pullRequestFixture("ci-plan-moved-dev-");
+    try {
+      // CI checks out the commit the run started on, then "Refresh common target branches" fetches a newer dev.
+      commitIn(origin, "README.md", "# later change");
+      commitIn(origin, "README.md", "# still later change");
+      gitIn(work, "fetch", "--quiet", "--no-tags", "--depth=1", "origin", "dev");
+      assert.throws(() => gitIn(work, "merge-base", "HEAD", "refs/remotes/origin/dev"));
+      const outputs = plan(undefined, { event, mode: "full" });
+      assert.equal(outputs.base_ref, oldBase);
+      assert.equal(outputs.plan_mode, "full");
+      assert.equal(outputs.full_python, "true");
     } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
   });
 }
