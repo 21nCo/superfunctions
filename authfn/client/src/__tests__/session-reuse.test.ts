@@ -473,6 +473,49 @@ describe('two accounts', () => {
     expect(server.requests.map((request) => request.url)).toEqual(['https://app.example.com/a/auth/session']);
   });
 
+  it('gives an answer only to its own caller when only the own fetch can resolve a relative base URL', async () => {
+    const server = fakeServer();
+    const origins = ['https://a.example.com', 'https://b.example.com', 'https://a.example.com'];
+    const client = createAuthFnClient({
+      baseUrl: '/auth',
+      fetch: (input, init) => {
+        const origin = origins.shift()!;
+        server.state.answer = signedIn(origin.includes('//a.') ? 'user-a' : 'user-b');
+        return server.fetch(new URL(String(input), origin).href, init);
+      },
+      sessionReuse: { maxAgeMs: MAX_AGE_MS }
+    });
+    const answers = await Promise.all([client.getSession(), client.getSession()]);
+    answers.push(await client.getSession());
+    expect(answers.map(actorOf)).toEqual(['user-a', 'user-b', 'user-a']);
+    expect(server.checks()).toHaveLength(3);
+  });
+
+  it.each(['bearer token', 'cookie'])('keeps nothing when reading the %s as the answer arrives invalidates', async (read) => {
+    let arrived = false;
+    const invalidateOnce = () => {
+      if (arrived) {
+        arrived = false;
+        client.invalidateSession();
+      }
+    };
+    const { client, server } = setup(read === 'cookie'
+      ? { cookieAccessor: () => { invalidateOnce(); return undefined; } }
+      : { bearerToken: () => { invalidateOnce(); return 'test-token-a'; } });
+    server.state.hold = true;
+    const first = client.getSession();
+    await settle();
+    arrived = true;
+    server.state.hold = false;
+    server.requests[0]!.release();
+    expect(actorOf(await first)).toBe('user-a');
+    await settle();
+    expect(arrived).toBe(false);
+    server.state.answer = signedIn('user-b');
+    expect(actorOf(await client.getSession())).toBe('user-b');
+    expect(server.checks()).toHaveLength(2);
+  });
+
   it('shares and uses an answer again with an own fetch and a readable CSRF cookie when no cookies are sent', async () => {
     const credentials = { token: 'test-token-a' };
     const server = fakeServer();

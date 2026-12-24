@@ -47,8 +47,11 @@ export interface SessionSource {
 }
 
 interface Target {
-  /** The full URL: a relative base URL means another server path after the page moves. */
-  url: string;
+  /**
+   * The full URL: a relative base URL means another server path after the page
+   * moves. `undefined` when only `fetch` can tell what a relative one means.
+   */
+  url: string | undefined;
   /** The CSRF cookie value, when it can be read. */
   csrf: string | undefined;
 }
@@ -136,37 +139,41 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     if (inFlight !== check) {
       return;
     }
-    inFlight = undefined;
     const now = readClock();
+    const unchanged = sameTarget(check, check.source.readTarget());
+    if (inFlight !== check) {
+      // Reading the cookie runs app code, which can invalidate.
+      return;
+    }
+    inFlight = undefined;
     if (
       maxAgeMs === 0
       || changesInFlight > 0
       || !answer.ok
       || !answer.data?.session
       || movedBack(check.startedAt, now)
-      || !sameTarget(check, check.source.readTarget())
+      || !unchanged
     ) {
       return;
     }
     const { source, token, url, csrf, startedAt } = check;
     // Reading the token can take time. The callers waiting for this check do
     // not wait for it, and nobody else gets the answer until it is known.
-    const confirmation: ConfirmingCheck = {
-      source, token, url, csrf,
-      settled: source.readToken().then((current) => {
-        if (confirming !== confirmation) {
-          return;
-        }
-        confirming = undefined;
-        if (!('error' in current) && current.token === token) {
-          kept = { source, token, url, csrf, startedAt, seenAt: now, answer };
-        }
-      })
-    };
+    const confirmation: ConfirmingCheck = { source, token, url, csrf, settled: Promise.resolve() };
+    // Set before the token function runs, because that can invalidate at once.
     confirming = confirmation;
+    confirmation.settled = source.readToken().then((current) => {
+      if (confirming !== confirmation) {
+        return;
+      }
+      confirming = undefined;
+      if (!('error' in current) && current.token === token) {
+        kept = { source, token, url, csrf, startedAt, seenAt: now, answer };
+      }
+    });
   };
 
-  const startCheck = (asker: Identity): Check => {
+  const startCheck = (asker: Identity, url: string): Check => {
     invalidate();
     // The cookies that count are those at dispatch. If they or the URL changed
     // since the caller asked, the answer is only for those already waiting.
@@ -180,7 +187,7 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       startedAt: readClock(),
       // No caller's signal reaches the shared request. With a signal, even one
       // that never aborts, a body that fails to read settles as an error answer.
-      answer: asker.source.request(asker, new AbortController().signal, { url: asker.url, onDispatch }).then((answer) => {
+      answer: asker.source.request(asker, new AbortController().signal, { url, onDispatch }).then((answer) => {
         keep(check, answer);
         return answer;
       })
@@ -209,10 +216,6 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     }
 
     let asker: Identity = { source, token: credential.token, ...source.readTarget() };
-    if (asker.csrf !== undefined && source.mayReadCookiesLate) {
-      // Nothing ties the answer to this cookie, so it is for this caller only.
-      return source.request(credential, signal);
-    }
     if (!fresh && confirming && sameIdentity(confirming, asker)) {
       await untilAborted(confirming.settled, signal);
       if (signal?.aborted) {
@@ -220,11 +223,15 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       }
       asker = { ...asker, ...source.readTarget() };
     }
+    if (asker.url === undefined || (asker.csrf !== undefined && source.mayReadCookiesLate)) {
+      // Nothing ties the answer to this URL or cookie, so it is for this caller only.
+      return source.request(credential, signal);
+    }
     const recent = fresh ? undefined : recentAnswer(asker);
     if (recent) {
       return recent;
     }
-    const check = !fresh && inFlight && sameIdentity(inFlight, asker) ? inFlight : startCheck(asker);
+    const check = !fresh && inFlight && sameIdentity(inFlight, asker) ? inFlight : startCheck(asker, asker.url);
     const answer = await untilAborted(check.answer, signal);
     if (answer === undefined || signal?.aborted) {
       return source.aborted(signal as AbortSignal);
@@ -321,13 +328,13 @@ function sameTarget(left: Target, right: Target): boolean {
   return left.url === right.url && left.csrf === right.csrf;
 }
 
-/** `url` as fetch resolves it at this moment, or as it is when there is no page to resolve it against. */
-function resolveAsFetch(url: string): string {
+/** `url` as fetch resolves it at this moment, or `undefined` when there is no page to resolve it against. */
+function resolveAsFetch(url: string): string | undefined {
   const scope = globalThis as { document?: { baseURI?: string }; location?: { href?: string } };
   try {
     return new URL(url, scope.document?.baseURI ?? scope.location?.href).href;
   } catch {
-    return url;
+    return undefined;
   }
 }
 
