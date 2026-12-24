@@ -154,25 +154,29 @@ function moduleWithExports(count: number) {
   ]));
 }
 
-/** Counts how often each object is enumerated, and lists what the platform's own serializer is given. */
-function countEnumerations(run: () => void) {
+/** Counts how often the properties of each object are listed, and what the platform's own serializer is given. */
+function countListings(run: () => void) {
   const counts = new Map<unknown, number>();
-  const { keys } = Object;
-  const keysSpy = vi.spyOn(Object, "keys").mockImplementation((object: object) => {
+  const { ownKeys } = Reflect;
+  const keysSpy = vi.spyOn(Reflect, "ownKeys").mockImplementation((object: object) => {
     counts.set(object, (counts.get(object) ?? 0) + 1);
-    return keys(object);
+    return ownKeys(object);
   });
   const platformSpy = vi.spyOn(DefaultSerializer.prototype, "writeValue");
   try {
     run();
-    return { counts, platformChecked: platformSpy.mock.calls.map(([value]) => value) };
+    return { counts, total: [...counts.values()].reduce((sum, count) => sum + count, 0), platformChecked: platformSpy.mock.calls.map(([value]) => value) };
   } finally {
     keysSpy.mockRestore();
     platformSpy.mockRestore();
   }
 }
 
-class Place { x = 1; origin = { x: 0 }; }
+class Place { x = 1; }
+
+const NOT_REPORTED = expect.stringMatching(/^\[value cannot be reported(: class instance)?\]$/);
+const TOO_LARGE = "[value too large to report]";
+const LEFT_OUT = "[value left out after too many that could not be reported]";
 
 describe("assertion frames", () => {
   it("sends a small view without the buffer behind it", () => {
@@ -274,19 +278,12 @@ describe("assertion frames", () => {
     ]);
   });
 
-  it("reports sparse arrays and values at the deepest supported level", () => {
-    const sparse: number[] = [];
-    sparse[300_000] = 1;
+  it("reports values at the deepest supported level", () => {
     let nested: unknown = 1;
     for (let level = 0; level <= 128; level++) nested = [nested];
-    const result = { name: "sample", passed: false, expected: nested, actual: sparse };
-    const { received, total } = transmit([result, { ...result, expected: [nested] }]);
+    const { received } = transmit([{ name: "sample", passed: false, expected: nested, actual: [nested] }]);
 
-    expect(received[0].expected).toEqual(nested);
-    expect((received[0].actual as number[]).length).toBe(300_001);
-    expect(Object.keys(received[0].actual as number[])).toEqual(["300000"]);
-    expect(received[1].expected).toBe("[value cannot be reported]");
-    expect(total).toBeLessThan(KIB);
+    expect(received).toEqual([{ name: "sample", passed: false, expected: nested, actual: "[value cannot be reported]" }]);
   });
 
   it.each([
@@ -296,7 +293,8 @@ describe("assertion frames", () => {
     ["a BigInt", 1n << 600_000n, "[value too large to report]"],
     ["many views of one buffer", Array(100).fill(new ArrayBuffer(KIB)).map((buffer) => new Uint8Array(buffer)), "[value too large to report]"],
     ["a function", () => {}, "[value cannot be reported]"],
-    ["a promise", Promise.resolve(), "[value cannot be reported]"],
+    ["a promise", Promise.resolve(), "[value cannot be reported: class instance]"],
+    ["an instance of a class", new Place(), "[value cannot be reported: class instance]"],
     ["a proxy", new Proxy({}, {}), "[value cannot be reported]"],
   ])("abbreviates %s and keeps the name and outcome", (_label, actual, text) => {
     const { received } = transmit([
@@ -313,107 +311,66 @@ describe("assertion frames", () => {
   it.each(unsupportedObjects)("abbreviates %s with or without properties", (_label, create) => {
     const { received } = transmit(variants(create).map((actual) => ({ name: "sample", passed: false, actual })));
 
-    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: "[value cannot be reported]" }));
+    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: NOT_REPORTED }));
   });
 
-  it("reports class instances and small views of large or shared buffers", () => {
-    class Point { x = 1; }
-    const actual = { point: new Point(), bare: Object.create(null), views: [smallView(1024 * KIB), new Uint8Array(new SharedArrayBuffer(4))] };
+  it("reports objects without a prototype and small views of large or shared buffers", () => {
+    const actual = { bare: Object.assign(Object.create(null), { a: 1 }), views: [smallView(1024 * KIB), new Uint8Array(new SharedArrayBuffer(4))] };
     const { received } = transmit([{ name: "sample", passed: false, actual }]);
 
-    expect(received[0].actual).toEqual({ point: { x: 1 }, bare: {}, views: [new Uint8Array(16).fill(7), new Uint8Array(4)] });
+    expect(received[0].actual).toEqual({ bare: { a: 1 }, views: [new Uint8Array(16).fill(7), new Uint8Array(4)] });
   });
 
-  it("enumerates a value once however often its result is shortened", () => {
-    const [expected, inner] = [new Place(), { text: "x".repeat(60 * KIB) }];
+  it("examines a value once however often its result is shortened, and keeps a small one", () => {
+    const [expected, inner] = [{ id: 1 }, { text: "x".repeat(60 * KIB) }];
     const actual = { inner, list: [inner] };
     const result = { name: "n".repeat(200 * KIB), passed: false, expected, actual, error: "failed" };
     let received: AssertionResult[] = [];
-    const { counts, platformChecked } = countEnumerations(() => {
+    const { counts, platformChecked } = countListings(() => {
       received = [...assertionFrames([result])].flatMap(decodeAssertionFrame);
     });
 
-    expect(received[0]).toMatchObject({ name: result.name, actual: "[value too large to report]", error: "failed" });
-    expect([expected, expected.origin, actual, inner, actual.list].map((object) => counts.get(object))).toEqual([1, 1, 1, 1, 1]);
-    // The platform's check of a script's value also runs only once.
-    expect(platformChecked).toEqual([expected, actual]);
+    expect(received).toEqual([{ ...result, actual: TOO_LARGE }]);
+    expect([expected, actual, inner, actual.list].map((object) => counts.get(object))).toEqual([1, 1, 1, 1]);
+    expect([expected, actual].map((object) => platformChecked.filter((value) => value === object).length)).toEqual([1, 1]);
   });
 
-  it("measures a value that cannot be reported once, however many results share it", () => {
-    const [large, unsupported] = [{ text: "x".repeat(65 * KIB) }, { nested: { run() {} } }];
-    const results = Array.from({ length: 50 }, () => ({ name: "sample", passed: false, expected: unsupported, actual: large }));
-    let received: AssertionResult[] = [];
-    const { counts } = countEnumerations(() => {
-      received = [...assertionFrames(results)].flatMap(decodeAssertionFrame);
-    });
+  it("leaves out objects after too many that could not be reported, and keeps text and numbers", () => {
+    const small = { name: "small", passed: false, expected: { id: 1 }, actual: "text" };
+    const large = { name: "large", passed: false, expected: 5, actual: { text: "x".repeat(65 * KIB) } };
+    const { received } = transmit([...Array(31).fill(large), small, large, small]);
 
-    expect(received).toEqual(results.map((result) => ({ ...result, expected: "[value cannot be reported]", actual: "[value too large to report]" })));
-    expect([counts.get(large), counts.get(unsupported)]).toEqual([1, 1]);
+    expect(received.slice(0, 32)).toEqual([...Array(31).fill({ ...large, actual: TOO_LARGE }), small]);
+    expect(received.slice(32)).toEqual([{ ...large, actual: TOO_LARGE }, { ...small, expected: LEFT_OUT }]);
   });
 
-  it("limits the work for values that are not reported, over all results together", () => {
+  it.each<[string, (rows: object[]) => Partial<AssertionResult>]>([
+    ["are too large", (rows) => ({ actual: { rows } })],
+    ["cannot be sent", (rows) => ({ actual: [rows.slice(0, 3_000), () => {}] })],
+    ["are dropped to keep a long name", (rows) => ({ name: "n".repeat(300 * KIB), actual: rows.slice(0, 5_000) })],
+  ])("limits the work for objects that %s, over all results together", (_label, create) => {
     const rows = Array.from({ length: 20_000 }, (_, id) => ({ id }));
-    const results = Array.from({ length: 60 }, (_, index) => ({ name: `sample ${index}`, passed: false, actual: { rows } as unknown }));
-    results.splice(20, 0, { name: "small", passed: false, actual: { id: 1 } });
-    let received: AssertionResult[] = [];
-    const { counts } = countEnumerations(() => {
-      received = [...assertionFrames(results)].flatMap(decodeAssertionFrame);
+    const results = Array.from({ length: 200 }, () => ({ name: "sample", passed: false, ...create(rows) }));
+    const { total } = countListings(() => {
+      const received = [...assertionFrames(results)].flatMap(decodeAssertionFrame);
+      expect(received.filter(({ passed, actual }) => !passed && typeof actual === "string")).toHaveLength(200);
     });
 
-    expect(received).toEqual(results.map((result) => (result.name === "small" ? result : { ...result, actual: "[value too large to report]" })));
-    // One measurement lists about 7,000 of these objects.
-    expect([...counts.values()].reduce((sum, count) => sum + count, 0)).toBeLessThan(150_000);
+    // One of these objects takes at most about 8,000 listings, and 32 of them are examined.
+    expect(total).toBeLessThan(280_000);
   });
 
-  it("limits the work for values that are dropped to keep a long name", () => {
-    const rows = Array.from({ length: 5_000 }, (_, id) => ({ id }));
-    const results = Array.from({ length: 60 }, () => ({ name: "n".repeat(300 * KIB), passed: false, actual: { rows } }));
-    const { counts } = countEnumerations(() => {
-      for (const frame of assertionFrames(results)) expect(decodeAssertionFrame(frame)[0].passed).toBe(false);
-    });
-
-    expect([...counts.values()].reduce((sum, count) => sum + count, 0)).toBeLessThan(150_000);
-  });
-
-  it("lists an object with too many properties once, however many values contain it", () => {
+  it("lists an object with too many properties once, also when they are hidden", () => {
     const table = Object.fromEntries(Array.from({ length: 100_000 }, (_, id) => [`key ${id}`, id]));
-    const results = Array.from({ length: 20 }, () => ({ name: "sample", passed: false, actual: { table } }));
+    const hidden = Object.defineProperties({}, Object.fromEntries(Object.keys(table).map((key) => [key, { value: 1 }])));
+    const results = [table, hidden].flatMap((object) => Array.from({ length: 10 }, () => ({ name: "sample", passed: false, actual: { object } })));
     let received: AssertionResult[] = [];
-    const { counts } = countEnumerations(() => {
+    const { counts } = countListings(() => {
       received = [...assertionFrames(results)].flatMap(decodeAssertionFrame);
     });
 
-    expect(received).toEqual(results.map((result) => ({ ...result, actual: "[value too large to report]" })));
-    expect(counts.get(table)).toBe(1);
-  });
-
-  it("limits the listing of properties and prototypes, over all results together", () => {
-    const table = Object.fromEntries([["run", () => {}], ...Array.from({ length: 60_000 }, (_, id) => [`key ${id}`, id])]);
-    const { counts } = countEnumerations(() => {
-      const results = Array.from({ length: 100 }, () => ({ name: "sample", passed: false, actual: { table } }));
-      expect([...assertionFrames(results)].flatMap(decodeAssertionFrame)).toHaveLength(100);
-    });
-    expect(counts.get(table)).toBeLessThan(25);
-
-    let prototype = {};
-    for (let level = 0; level < 5_000; level++) prototype = Object.create(prototype);
-    const instances = Array.from({ length: 100 }, () => ({ name: "sample", passed: false, actual: Object.assign(Object.create(prototype), { a: 1 }) }));
-    const next = vi.spyOn(Object, "getPrototypeOf");
-    try {
-      expect([...assertionFrames(instances)].flatMap(decodeAssertionFrame).map(({ actual }) => actual)).toEqual(Array(100).fill({ a: 1 }));
-      expect(next.mock.calls.length).toBeLessThan(15_000);
-    } finally {
-      next.mockRestore();
-    }
-  });
-
-  it("limits the work for long arrays without items, also when they are sent", () => {
-    const sparse = new Array(30_000_000);
-    const { counts } = countEnumerations(() => {
-      const results = Array.from({ length: 50 }, () => ({ name: "sample", passed: false, actual: [sparse] }));
-      expect([...assertionFrames(results)].flatMap(decodeAssertionFrame)[0].actual).toEqual([sparse]);
-    });
-    expect(counts.get(sparse)).toBeLessThan(5);
+    expect(received).toEqual(results.map((result) => ({ ...result, actual: TOO_LARGE })));
+    expect([counts.get(table), counts.get(hidden)]).toEqual([1, 1]);
   });
 
   it("does not convert a BigInt that is just too large to text", () => {
@@ -435,20 +392,23 @@ describe("assertion frames", () => {
 
   it("refuses to decode frames that are too large or do not hold results", () => {
     const [[result]] = [...assertionFrames([{ name: "sample", passed: true }])];
+    const text = [...assertionFrames([{ name: "sample", passed: true, actual: "x".repeat(20 * KIB) }])][0][0];
     const cookie = (value: unknown) => encodeCookieFrame(value, createMeter("Cookie data"));
+    const parts = (...values: unknown[]) => Uint8Array.from(values.flatMap((value) => [...cookie(value)]));
 
-    expect(() => decodeAssertionFrame(Array(20).fill(new Uint8Array(20 * KIB)))).toThrow("chunk limit");
-    for (const bytes of [cookie("text"), cookie(null), cookie([]), cookie({ name: 1, passed: true }), cookie({ name: "sample" })]) {
-      expect(() => decodeAssertionFrame([result, bytes])).toThrow("not valid");
-    }
+    expect(() => decodeAssertionFrame(Array(20).fill(text))).toThrow("chunk limit");
+    expect(decodeAssertionFrame([parts(["sample", true, "error"], undefined, 1)])).toEqual([{ name: "sample", passed: true, error: "error", actual: 1 }]);
+    const headers = ["text", null, {}, [], [1, true, undefined], ["sample", 1, undefined], ["sample", true, 5], ["sample", true, { toString: 1 }], ["sample", true]];
+    const damaged = [...headers.map((header) => parts(header, undefined, undefined)), parts(["sample", true, undefined], 1), parts(["sample", true, undefined], 1, 1, 1)];
+    for (const bytes of [...damaged, "text", undefined]) expect(() => decodeAssertionFrame([result, bytes as never])).toThrow("not valid");
+    expect(() => decodeAssertionFrame([result, , result] as never)).toThrow("not valid");
   });
 
   it("refuses an unsupported object everywhere it appears in a result", () => {
     const shared = Object.assign(new WeakMap(), { a: 1 });
     const { received } = transmit([{ name: "sample", passed: false, expected: shared, actual: { shared } }]);
 
-    const text = "[value cannot be reported]";
-    expect(received).toEqual([{ name: "sample", passed: false, expected: text, actual: text }]);
+    expect(received).toEqual([{ name: "sample", passed: false, expected: NOT_REPORTED, actual: NOT_REPORTED }]);
   });
 
   it("does not run script code to turn a name or an error into text", () => {
@@ -481,14 +441,14 @@ describe("assertion frames", () => {
   it.each(disguisedObjects)("abbreviates %s whose prototype was replaced", (_label, create) => {
     const { received } = transmit(disguises(create).map((actual) => ({ name: "sample", passed: false, actual })));
 
-    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: "[value cannot be reported]" }));
+    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: NOT_REPORTED }));
   });
 
   it("abbreviates disguised iterators without running script code", () => {
     const { run, values } = watchedIterators();
     const { received } = transmit(values.map((actual) => ({ name: "sample", passed: false, actual })));
 
-    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: "[value cannot be reported]" }));
+    expect(received).toEqual(Array(3).fill({ name: "sample", passed: false, actual: NOT_REPORTED }));
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -496,7 +456,7 @@ describe("assertion frames", () => {
     const { run, own, inherited } = watchedBlobState();
     const { received } = transmit([...own, inherited].map((actual) => ({ name: "sample", passed: false, actual })));
 
-    expect(received.map(({ actual }) => actual)).toEqual([...Array(4).fill("[value cannot be reported]"), { a: 1 }]);
+    expect(received.map(({ actual }) => actual)).toEqual([...Array(4).fill(NOT_REPORTED), "[value cannot be reported: class instance]"]);
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -504,7 +464,7 @@ describe("assertion frames", () => {
     const { trap, value } = inheritsProxy();
     const { received } = transmit([{ name: "sample", passed: false, actual: [value] }, { name: "next", passed: true }]);
 
-    expect(received).toEqual([{ name: "sample", passed: false, actual: "[value cannot be reported]" }, { name: "next", passed: true }]);
+    expect(received).toEqual([{ name: "sample", passed: false, actual: NOT_REPORTED }, { name: "next", passed: true }]);
     expect(trap).not.toHaveBeenCalled();
   });
 
@@ -544,8 +504,6 @@ describe("cookie frames", () => {
       bigints: [0n, 255n, 256n, -(2n ** 70n)],
       references: [shared, shared, new Map([[shared, new Set([shared])]])],
       dates: [new Date(5), new Date(NaN)],
-      holes: [, 1, , "x", ,],
-      named: Object.assign([1, 2], { extra: true }),
       views: [new Float64Array([0.5, -1]), new BigInt64Array([-5n]), new Uint8Array(0), Uint8Array.of(1, 2).buffer],
     };
     value.self = value;
@@ -561,42 +519,50 @@ describe("cookie frames", () => {
 
   it("lists each object of a frame once, and has the platform check the frame once", () => {
     const shared = { id: 1 };
-    const [point, sparse] = [new Place(), [, shared]];
-    const value = { shared, point, sparse, map: new Map([["key", shared]]) };
+    const list = [shared];
+    const value = { shared, list, map: new Map([["key", shared]]) };
     let bytes = new Uint8Array();
-    const { counts, platformChecked } = countEnumerations(() => {
+    const { counts, platformChecked } = countListings(() => {
       bytes = encodeCookieFrame(value, meter());
     });
 
-    expect(decodeCookieFrame(bytes)).toEqual({ ...value, point: { x: 1, origin: { x: 0 } } });
-    expect([value, shared, point, point.origin, sparse].map((object) => counts.get(object))).toEqual([1, 1, 1, 1, 1]);
+    expect(decodeCookieFrame(bytes)).toEqual(value);
+    expect([value, shared, list, value.map].map((object) => counts.get(object))).toEqual([1, 1, 1, 1]);
     expect(platformChecked).toEqual([value]);
   });
 
-  it("accepts ordinary objects that inherit from built-in prototypes", () => {
-    class Tagged { a = 1; get [Symbol.toStringTag]() { return "Tagged"; } }
-    class Listed { a = 1; }
-    // A script's own class may have the name of a platform class.
-    class Response { a = 1; }
-    Object.assign(Listed.prototype, { [Symbol.iterator]: Array.prototype[Symbol.iterator] });
-    const inherited = Object.assign(Object.create(Error.prototype), { a: 1 });
-    const value = [new Tagged(), new Listed(), new Response(), inherited];
+  it("accepts plain objects of another context", () => {
+    const value = runInNewContext("({ list: [{ id: 1 }], map: new Map([['a', new Date(0)]]), bytes: Uint8Array.of(1, 2) })");
 
-    expect(decodeCookieFrame(encodeCookieFrame(value, meter()))).toEqual(Array(4).fill({ a: 1 }));
+    expect(decodeCookieFrame(encodeCookieFrame(value, meter()))).toStrictEqual({ list: [{ id: 1 }], map: new Map([["a", new Date(0)]]), bytes: Uint8Array.of(1, 2) });
   });
 
-  it("keeps the class that a program put in place of a platform class it never used", () => {
-    // No other test uses this name, because Node loads the class behind it only once.
-    const original = Object.getOwnPropertyDescriptor(globalThis, "MessageEvent")!;
-    const Own = { MessageEvent: class { a = 1; } }.MessageEvent;
-    try {
-      Object.defineProperty(globalThis, "MessageEvent", { value: Own, writable: true, configurable: true });
-      expect(decodeCookieFrame(encodeCookieFrame(new Own(), meter()))).toEqual({ a: 1 });
-      expect(globalThis.MessageEvent).toBe(Own);
-    } finally {
-      Object.defineProperty(globalThis, "MessageEvent", original);
-    }
-    expect(() => encodeCookieFrame(new MessageEvent("message"), meter())).toThrow("cannot be sent");
+  it.each<[string, () => unknown]>([
+    ["an instance of a class", () => new Place()],
+    ["an instance of a class from another context", () => runInNewContext("new (class Place { x = 1; })()")],
+    ["an object that inherits from another", () => Object.create({ a: 1 })],
+    ["an error", () => new Error("a")],
+    ["an error without a prototype", () => Object.setPrototypeOf(new Error("a"), null)],
+    ["a wrapped number without a prototype", () => Object.setPrototypeOf(Object.assign(Object(1), { a: 1 }), null)],
+    ["a regular expression", () => /x/],
+    ["an object with a hidden property", () => Object.defineProperty({ a: 1 }, "b", { value: 1 })],
+    ["an object with a symbol property", () => ({ a: 1, [Symbol("b")]: 1 })],
+    ["an object with a getter", () => ({ get a() { return 1; } })],
+    ["an array with a gap", () => [1, , 2]],
+    ["an array with only gaps", () => new Array(1_000)],
+    ["an array with a named property", () => Object.assign([1], { extra: true })],
+    ["an array with a named property and a gap", () => Object.assign([1, , 2], { extra: true })],
+    ["an array with a hidden item", () => Object.defineProperty([1, 2], 0, { enumerable: false })],
+    ["a resizable buffer", () => new (ArrayBuffer as any)(4, { maxByteLength: 16 })],
+    ["a view of a resizable buffer", () => new Uint8Array(new (ArrayBuffer as any)(4, { maxByteLength: 16 }))],
+    ["a shared buffer", () => new SharedArrayBuffer(4)],
+    ["a symbol", () => Symbol("a")],
+  ])("refuses %s", (_label, create) => {
+    for (const value of [create(), { list: [create()] }]) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+  });
+
+  it("names a class instance as the cause", () => {
+    expect(() => encodeCookieFrame({ place: new Place() }, meter())).toThrow(expect.objectContaining({ cause: expect.objectContaining({ message: expect.stringContaining("instance of a class") }) }));
   });
 
   it.each(disguisedObjects)("refuses %s whose prototype was replaced", (_label, create) => {
@@ -630,9 +596,8 @@ describe("cookie frames", () => {
 
   it("recognises disguised files without running getters stored in their place", () => {
     const { run, own, inherited } = watchedBlobState();
-    for (const value of own) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
+    for (const value of [...own, inherited]) expect(() => encodeCookieFrame(value, meter())).toThrow("cannot be sent");
 
-    expect(decodeCookieFrame(encodeCookieFrame(inherited, meter()))).toEqual({ a: 1 });
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -678,21 +643,14 @@ describe("cookie frames", () => {
     for (const view of [decoded.small, decoded.wide, decoded.data]) expect(view.buffer).toBe(decoded.buffer);
   });
 
-  it("sends sparse arrays whose items fit", () => {
-    const sparse: number[] = [];
-    sparse[300_000] = 1;
-    const decoded = decodeCookieFrame<unknown[][]>(encodeCookieFrame([sparse, new Array(150 * KIB)], meter()));
+  it("refuses a long array before looking at its items", () => {
+    const { counts } = countListings(() => {
+      for (const list of [new Array(300 * KIB), Array(300 * KIB).fill(0), new Array(2 ** 32 - 1)]) {
+        expect(() => encodeCookieFrame(list, meter())).toThrow("chunk limit");
+      }
+    });
 
-    expect(decoded.map((array) => [array.length, Object.keys(array)])).toEqual([[300_001, ["300000"]], [150 * KIB, []]]);
-  });
-
-  it("ignores array items that are not enumerable when refusing long arrays", () => {
-    const hidden: number[] = [];
-    for (let index = 0; index < 300 * KIB; index++) Object.defineProperty(hidden, index, { value: 0, configurable: true });
-    hidden[300 * KIB] = 1;
-    const decoded = decodeCookieFrame<number[]>(encodeCookieFrame(hidden, meter()));
-
-    expect([decoded.length, Object.keys(decoded)]).toEqual([300 * KIB + 1, [String(300 * KIB)]]);
+    expect(counts.size).toBe(0);
   });
 
   it.each(unsupportedObjects)("refuses %s with or without properties", (_label, create) => {
@@ -708,21 +666,49 @@ describe("cookie frames", () => {
     ["a data view", () => new DataView(new ArrayBuffer(8))],
   ])("refuses %s with properties of its own, which would be lost", (_label, create) => {
     expect(decodeCookieFrame(encodeCookieFrame(create(), meter()))).toEqual(create());
-    expect(() => encodeCookieFrame([Object.assign(create(), { label: "marker" })], meter())).toThrow("cannot be sent");
+    for (const key of ["label", Symbol("label")]) {
+      for (const enumerable of [true, false]) {
+        expect(() => encodeCookieFrame([Object.defineProperty(create(), key, { value: 1, enumerable })], meter())).toThrow("cannot be sent");
+      }
+    }
   });
 
   it("refuses to decode frames that are not valid", () => {
-    const [text, list] = [encodeCookieFrame("text", meter()), encodeCookieFrame([1], meter())];
-    // A list whose only item is replaced: by a reference to an object that is not there, and by nothing.
-    const reference = Uint8Array.from([...list.slice(0, -2), ...encodeCookieFrame([list, list], meter()).slice(-2)]);
-    reference[reference.length - 1] = 9;
-    const view = encodeCookieFrame(new Uint8Array(1), meter());
-    // A view of a number instead of a buffer would allocate that many bytes.
-    const viewOfNumber = Uint8Array.from([...view.slice(0, 4), ...encodeCookieFrame(1_000, meter())]);
+    const encoded = (value: unknown) => [...encodeCookieFrame(value, meter())];
+    const count = (value: number): number[] => (value < 128 ? [value] : [(value % 128) + 128, ...count(Math.floor(value / 128))]);
+    const shared = {};
+    const [listTag, mapTag, objectTag] = [[], new Map(), {}].map((value) => encoded(value)[0]);
+    const referenceTag = encoded([shared, shared]).at(-2)!;
+    const [viewTag, uint8] = encoded(new Uint8Array(1));
+    const [, int16] = encoded(new Int16Array(1));
+    const eightBytes = encoded(new ArrayBuffer(8));
+    const view = (kind: number, offset: number, length: number, buffer = eightBytes) => [viewTag, kind, ...count(offset), ...count(length), ...buffer];
+    expect(decodeCookieFrame(Uint8Array.from(view(int16, 2, 4)))).toEqual(new Int16Array(2));
 
-    for (const bytes of [Uint8Array.from([...text, 0]), reference, list.slice(0, -1), viewOfNumber]) {
-      expect(() => decodeCookieFrame(bytes)).toThrow(/not valid|incomplete/);
-    }
+    const frames: [string, number[]][] = [
+      ["bytes left over", [...encoded("text"), 0]],
+      ["nothing", []],
+      ["an unknown kind", [200]],
+      ["a missing item", [listTag, 2, ...encoded(1)]],
+      ["a list longer than its frame", [listTag, ...count(2 ** 32), ...encoded(1)]],
+      ["a map longer than its frame", [mapTag, ...count(2 ** 50)]],
+      ["a count that is too large", [listTag, ...Array(20).fill(255), 1]],
+      ["a count without an end", [listTag, ...Array(400).fill(128)]],
+      ["a count that is not a number", [listTag, ...Array(400).fill(128), 1]],
+      ["a reference to nothing", [listTag, 1, referenceTag, 9]],
+      ["a key that is not text", [objectTag, 1, ...encoded(1), ...encoded(1)]],
+      ["a view of a number", view(uint8, 0, 1, encoded(1_000_000))],
+      ["a view of itself", view(uint8, 0, 1, [referenceTag, 0])],
+      ["a view of an unknown kind", view(99, 0, 1)],
+      ["a view that ends inside an item", view(int16, 0, 1)],
+      ["a view that starts inside an item", view(int16, 1, 2)],
+      ["a view that starts after its buffer", view(uint8, 9, 0)],
+      ["a view longer than its buffer", view(uint8, 0, 9)],
+      ["a view that ends after its buffer", view(uint8, 4, 8)],
+    ];
+    for (const [label, bytes] of frames) expect(() => decodeCookieFrame(Uint8Array.from(bytes)), label).toThrow();
+    // A frame that is part of a larger buffer brought all of it along.
+    expect(() => decodeCookieFrame(encodeCookieFrame("text", meter()).subarray(1))).toThrow("not valid");
   });
 
   it("refuses detached buffers", () => {
