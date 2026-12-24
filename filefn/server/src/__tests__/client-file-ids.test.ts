@@ -5427,6 +5427,31 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
       expect(usage).toEqual(failure === 'refund' ? [STITCHED.length] : [STITCHED.length, -STITCHED.length]);
     });
 
+    it('keeps an object two versions of a file share until both are gone, and refunds it once', async () => {
+      const { database, storageFixture, usage, usedKey, importIt } = await resumable();
+      await importIt();
+      // Dedup gave a later upload of the file the same object.
+      await publishSeededImport(database, usedKey, IMPORT_ID, NEWER_VERSION);
+      await database.update({
+        model: 'fileVersions', where: [{ field: 'versionId', operator: 'eq', value: NEWER_VERSION }], data: { checksumSha256Base64: 'test-checksum' }, namespace: 'filefn',
+      });
+      const quota: QuotaProvider = { checkQuota: async () => ({ allowed: true }), recordUsage: async ({ bytes }) => { usage.push(bytes); } };
+      const app = createApp({ mode: 'proxy', database, storageFixture, quota });
+      const deleteMany = database.deleteMany.bind(database);
+      const spy = vi.spyOn(database, 'deleteMany').mockImplementation(async (params) => {
+        if (params.model === 'fileVersions' && params.where?.length === 1) throw new Error('test-connection-lost');
+        return deleteMany(params);
+      });
+      const remove = () => app.fileFn.services.files.deleteFile(IMPORT_ID, { principalId: 'user_b' });
+      await expect(remove()).rejects.toThrow('test-connection-lost');
+      expect(storageFixture.objects.has(usedKey)).toBe(true);
+      expect(await versionRows(database, IMPORT_ID)).toHaveLength(2);
+      spy.mockRestore();
+      await remove();
+      expect(storageFixture.objects.has(usedKey)).toBe(false);
+      expect(usage).toEqual([STITCHED.length, -STITCHED.length]);
+    });
+
     it('checks the object before it returns an import that stopped before its last check', async () => {
       const { database, storageFixture, usedKey, versionId, importIt } = await resumable();
       await publishSeededImport(database, usedKey, IMPORT_ID, versionId);

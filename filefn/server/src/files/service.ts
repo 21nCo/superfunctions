@@ -1676,10 +1676,12 @@ export function createFileService(config: FileServiceConfig) {
       // So whoever removes such a version refunds it. Here its object and usage
       // are settled straight away: a retry of this delete no longer lists it. An
       // upload's own key contains its version ID, and a version dedup shared has
-      // a checksum.
+      // a checksum. An object another version of the file shares waits until every
+      // version is gone (below).
       const settledImports = new Set<string>();
       for (const { versionId, storageKey, checksumSha256Base64 } of versions) {
         if (checksumSha256Base64 || !isUploadKey(storageKey) || storageKey.includes(versionId)) continue;
+        if (versions.some((other) => other.versionId !== versionId && other.storageKey === storageKey)) continue;
         const ref = storageRef(fileStorageTarget, storageKey);
         const removed = await db.deleteMany({
           model: 'fileVersions',
@@ -1690,11 +1692,10 @@ export function createFileService(config: FileServiceConfig) {
           namespace,
         });
         const recordId = versionRecordIds.get(ref);
-        const settled = settledImports.has(ref);
         settledImports.add(ref);
-        if (removed === 0 || recordId === undefined || settled) continue;
+        if (recordId === undefined) continue;
         await deleteRecordedObject(ref, recordId, fileId, 'version');
-        await refund(versionBytesByStorageRef.get(ref)!);
+        if (removed > 0) await refund(versionBytesByStorageRef.get(ref)!);
       }
       await db.deleteMany({
         model: 'fileVersions',
@@ -1704,7 +1705,8 @@ export function createFileService(config: FileServiceConfig) {
 
       let totalBytesFreed = 0;
       for (const [ref, recordId] of versionRecordIds) {
-        if (!settledImports.has(ref)) totalBytesFreed += versionBytesByStorageRef.get(ref)!;
+        if (settledImports.has(ref)) continue;
+        totalBytesFreed += versionBytesByStorageRef.get(ref)!;
         await deleteRecordedObject(ref, recordId, fileId, 'version');
       }
 
