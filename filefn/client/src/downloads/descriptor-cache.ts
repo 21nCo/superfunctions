@@ -96,8 +96,8 @@ export interface DownloadDescriptorResolveContext {
 }
 
 /**
- * A resolver's answer with its binding and expiry. Any answer that has a `descriptor` field, and
- * otherwise only the fields below, is read as this wrapper.
+ * A resolver's answer with its binding and expiry. Any answer that has a `descriptor` field is
+ * read as this wrapper, and fields other than those below are ignored.
  */
 export interface ResolvedDownloadDescriptor<TDescriptor = DownloadDescriptor> {
   descriptor: TDescriptor;
@@ -112,7 +112,7 @@ export interface ResolvedDownloadDescriptor<TDescriptor = DownloadDescriptor> {
 
 /**
  * What a resolver may answer. A descriptor type with a `descriptor` field of its own could be
- * mistaken for the wrapper, so it must always be wrapped.
+ * taken for the wrapper, so it must always be wrapped.
  */
 export type DownloadDescriptorResolverResult<TDescriptor = DownloadDescriptor> =
   | ResolvedDownloadDescriptor<TDescriptor>
@@ -286,6 +286,8 @@ const HTTP_GMT_DATE =
   /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+/** How often a scope that changes while it is being read is read again before the cache signs out. */
+const MAX_SCOPE_POLLS = 3;
 const MAX_DATE_MS = 8_640_000_000_000_000;
 
 const reached = (deadline: Deadline, clock: ClockReading): boolean =>
@@ -309,7 +311,11 @@ const isAborted = (signal: AbortSignal | undefined): boolean => signal !== undef
 
 function abortReason(signal: AbortSignal): unknown {
   const reason = reasonGetter?.call(signal);
-  return reason instanceof Error || (typeof DOMException !== 'undefined' && reason instanceof DOMException) ? reason : createAbortError();
+  // `instanceof` throws for a revoked proxy, which must not keep the caller from settling.
+  try {
+    if (reason instanceof Error || (typeof DOMException !== 'undefined' && reason instanceof DOMException)) return reason;
+  } catch { /* the default reason below is used instead */ }
+  return createAbortError();
 }
 
 function assertAbortSignal(signal: AbortSignal | undefined): void {
@@ -530,15 +536,7 @@ function parseExpiresAt(value: unknown): number {
 }
 
 function isResolvedWrapper<TDescriptor>(value: unknown): value is ResolvedDownloadDescriptor<TDescriptor> {
-  return (
-    Boolean(value) &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    'descriptor' in (value as object) &&
-    Object.keys(value as object).every(
-      (key) => key === 'descriptor' || key === 'authenticatedScope' || key === 'expiresAt' || key === 'ttlMs',
-    )
-  );
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && 'descriptor' in value;
 }
 
 /** Whether `proto` is an `Object.prototype`, of any realm, rather than an object that only ends a chain. */
@@ -632,7 +630,7 @@ export function createDownloadDescriptorCache<TDescriptor>(
 export function createDownloadDescriptorCache(options?: DownloadDescriptorCacheOptions): DownloadDescriptorCache;
 /** Lets a call name the default type explicitly. */
 export function createDownloadDescriptorCache<TDescriptor extends DownloadDescriptor>(
-  options?: DownloadDescriptor extends TDescriptor ? DownloadDescriptorCacheOptions : never,
+  ...args: DownloadDescriptor extends TDescriptor ? [options?: DownloadDescriptorCacheOptions] : [options: never]
 ): DownloadDescriptorCache;
 export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   options: DownloadDescriptorCacheOptions<TDescriptor> = {},
@@ -704,6 +702,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   let activeScopeKey: string | null = activeScope ? scopeKeyOf(activeScope) : null;
   let generation = 0;
   let setScopeCalls = 0;
+  let scopePolls = 0;
   let disposed = false;
   let lastWall = -Infinity;
   let lastMono = -Infinity;
@@ -813,36 +812,52 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     }
   }
 
+  function applyScope(next: NormalizedDownloadDescriptorCacheScope): void {
+    const nextKey = scopeKeyOf(next);
+    if (nextKey === activeScopeKey) return;
+    const frozenNext = Object.freeze(next);
+    if (activeScopeKey !== null || entries.size > 0 || activeRecords.size > 0) {
+      transitionState(
+        true,
+        frozenNext,
+        nextKey,
+        cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope switch'),
+      );
+    } else {
+      activeScope = frozenNext;
+      activeScopeKey = nextKey;
+    }
+  }
+
   function syncScope(): Readonly<NormalizedDownloadDescriptorCacheScope> | null {
     if (disposed) return null;
     if (!getScopeFn) return activeScope;
-    let raw: PolledDownloadDescriptorCacheScope | null | undefined;
-    try { raw = getScopeFn(); }
-    catch (error) { clearScopeIfDirty('Download descriptor invalidated by scope change'); throw error; }
-    if (disposed) return null;
-    if (raw === null || raw === undefined) {
-      clearScopeIfDirty('Download descriptor invalidated by scope sign-out');
-      return null;
-    }
-    let next: NormalizedDownloadDescriptorCacheScope;
-    try { next = normalizeScope(raw, true); }
-    catch (error) { clearScopeIfDirty('Download descriptor invalidated by invalid scope'); throw error; }
-    const nextKey = scopeKeyOf(next);
-    if (nextKey !== activeScopeKey) {
-      const frozenNext = Object.freeze(next);
-      if (activeScopeKey !== null || entries.size > 0 || activeRecords.size > 0) {
-        transitionState(
-          true,
-          frozenNext,
-          nextKey,
-          cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope switch'),
-        );
-      } else {
-        activeScope = frozenNext;
-        activeScopeKey = nextKey;
+    for (let attempt = 1; attempt <= MAX_SCOPE_POLLS; attempt += 1) {
+      const poll = ++scopePolls;
+      let next: NormalizedDownloadDescriptorCacheScope | null = null;
+      let failure: { error: unknown; message: string } | undefined;
+      let message = 'Download descriptor invalidated by scope change';
+      try {
+        const raw = getScopeFn();
+        if (disposed) return null;
+        message = 'Download descriptor invalidated by invalid scope';
+        if (raw !== null && raw !== undefined) next = normalizeScope(raw, true);
+      } catch (error) { failure = { error, message }; }
+      // `getScope` and the fields it returns can run host code that polls again. Either poll may
+      // then hold the newer scope, so unless they agree neither is trusted and the scope is read again.
+      const contested = scopePolls !== poll && (failure !== undefined || (next === null ? null : scopeKeyOf(next)) !== activeScopeKey);
+      if (contested && !disposed) continue;
+      if (failure) { clearScopeIfDirty(failure.message); throw failure.error; }
+      if (disposed) return null;
+      if (next === null) {
+        clearScopeIfDirty('Download descriptor invalidated by scope sign-out');
+        return null;
       }
+      applyScope(next);
+      return disposed ? null : activeScope;
     }
-    return disposed ? null : activeScope;
+    clearScopeIfDirty('Download descriptor invalidated by scope change');
+    throw cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Cache scope kept changing while it was read');
   }
 
   function isRecordLive(record: InFlightRecord<TDescriptor>): boolean {
@@ -1501,21 +1516,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         throw error;
       }
       if (superseded()) return;
-      const nextKey = scopeKeyOf(next);
-      if (nextKey !== activeScopeKey) {
-        const frozenNext = Object.freeze(next);
-        if (activeScopeKey !== null || entries.size > 0 || activeRecords.size > 0) {
-          transitionState(
-            true,
-            frozenNext,
-            nextKey,
-            cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope switch'),
-          );
-        } else {
-          activeScope = frozenNext;
-          activeScopeKey = nextKey;
-        }
-      }
+      applyScope(next);
     },
 
     getActiveScope() {

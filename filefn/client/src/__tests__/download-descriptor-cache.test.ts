@@ -890,6 +890,74 @@ describe('createDownloadDescriptorCache', () => {
       expect(cache.getActiveScope()).toMatchObject(SCOPE_B_TENANT);
     });
 
+    describe('when a scope is published while getScope is being read', () => {
+      const older: PolledDownloadDescriptorCacheScope = { ...SCOPE_A, sessionGeneration: 1 };
+      const newer: PolledDownloadDescriptorCacheScope = { ...SCOPE_B_PRINCIPAL, sessionGeneration: 2 };
+
+      /** Runs `during` inside the next `getScope` call only, with the listener the cache subscribed. */
+      function publishingCache(during: (host: { current: PolledDownloadDescriptorCacheScope; publish: () => void }) => PolledDownloadDescriptorCacheScope) {
+        const host = { current: older, publish: () => {} };
+        let armed = false;
+        const cache = createDownloadDescriptorCache({
+          getScope: () => {
+            if (!armed) return host.current;
+            armed = false;
+            return during(host);
+          },
+          subscribeScope: (listener) => { host.publish = listener; },
+          now: createClock().now,
+          defaultTtlMs: 60_000,
+        });
+        return { cache, arm: () => { armed = true; } };
+      }
+
+      it.each([
+        ['a field getter publishes it', (host) => ({
+          ...older,
+          get principalId() { host.current = newer; host.publish(); return older.principalId; },
+        })],
+        ['a field getter publishes it and throws', (host) => ({
+          ...older,
+          get principalId(): string { host.current = newer; host.publish(); throw new Error('unreadable scope'); },
+        })],
+        ['the listener runs before getScope moves on to it', (host) => { host.publish(); host.current = newer; return newer; }],
+      ] satisfies [string, Parameters<typeof publishingCache>[0]][])('ends on the newer scope when %s', async (_label, during) => {
+        const { cache, arm } = publishingCache(during);
+        expect(cache.getActiveScope()).toMatchObject(older);
+        arm();
+        expect(cache.getActiveScope()).toMatchObject(newer);
+
+        const loading = createDeferred<ResolvedDownloadDescriptor>();
+        const pending = cache.resolve({ fileId: 'file_newer', versionId: 'ver_1', intent: 'preview' }, () => loading.promise);
+        loading.resolve(makeBoundResult('newer', newer));
+        expect(await pending).toEqual(makeDescriptor('newer'));
+      });
+
+      it('signs out when the scope never settles', () => {
+        let reads = 0;
+        let nested = false;
+        let publish = () => {};
+        const cache = createDownloadDescriptorCache({
+          getScope: () => {
+            reads += 1;
+            const scope = { ...older, sessionGeneration: reads };
+            if (reads > 1 && !nested) {
+              nested = true;
+              publish();
+              nested = false;
+            }
+            return scope;
+          },
+          subscribeScope: (listener) => { publish = listener; },
+          now: createClock().now,
+        });
+        expect(cache.getActiveScope()).toMatchObject({ sessionGeneration: 1 });
+        const { generation } = cache;
+        expect(() => cache.getActiveScope()).toThrow('kept changing');
+        expect(cache.generation).toBeGreaterThan(generation);
+      });
+    });
+
     it('supports targeted invalidation and prevents superseded loads from overwriting fresh loads', async () => {
       const clock = createClock();
       const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: clock.now, defaultTtlMs: 60_000 });
@@ -1912,6 +1980,8 @@ describe('createDownloadDescriptorCache', () => {
       createDownloadDescriptorCache<RenderDescriptor>({ scope: SCOPE_A, validate: (value) => value as RenderDescriptor });
       createDownloadDescriptorCache<DownloadDescriptor>({ scope: SCOPE_A });
       createDownloadDescriptorCache<DownloadDescriptor>();
+      // @ts-expect-error A custom type cannot leave the options out either.
+      createDownloadDescriptorCache<DownloadDescriptor & { state: string }>();
     });
 
     it('takes a descriptor type with a descriptor field of its own only in the wrapper', async () => {
@@ -1927,6 +1997,12 @@ describe('createDownloadDescriptorCache', () => {
       const bare: Parameters<typeof cache.resolve>[1] = () => ({ descriptor: 'value' });
       expect(bare).toBeTypeOf('function');
       expect(await cache.resolve(req, () => ({ descriptor: { descriptor: 'value' } }))).toEqual({ descriptor: 'value' });
+    });
+
+    it('reads an answer with a descriptor field as the wrapper whatever else it carries', async () => {
+      const cache = createDownloadDescriptorCache({ scope: SCOPE_A, now: createClock().now });
+      const traced = { ...makeBoundResult('traced', SCOPE_A), traceId: 'test-trace' };
+      expect(await cache.resolve({ fileId: 'file_traced', versionId: 'ver_1', intent: 'preview' }, () => traced)).toEqual(makeDescriptor('traced'));
     });
 
     it('keeps a dictionary without a prototype free of inherited names', async () => {
@@ -2129,6 +2205,40 @@ describe('createDownloadDescriptorCache', () => {
       } finally {
         Object.defineProperty(AbortSignal, 'any', any);
       }
+    });
+
+    it('settles a caller that aborts with an unreadable reason during the last clock reads', async () => {
+      const cancelled = new AbortController();
+      // Without a working removal the cache still sees the abort only at its final check.
+      let detached = false;
+      vi.spyOn(cancelled.signal, 'removeEventListener').mockImplementation(() => { detached = true; });
+      cancelled.signal.addEventListener('abort', (event) => event.stopImmediatePropagation());
+      const clock = createClock();
+      let readsAfterDetach = 0;
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: () => {
+          // The second read after detaching is the last host code before the callers settle.
+          if (detached && ++readsAfterDetach === 2) {
+            const { proxy, revoke } = Proxy.revocable({}, {});
+            revoke();
+            cancelled.abort(proxy);
+          }
+          return clock.now();
+        },
+        defaultTtlMs: 60_000,
+      });
+      const load = createDeferred<ResolvedDownloadDescriptor>();
+      const req = { fileId: 'file_revoked_reason', versionId: 'ver_1', intent: 'download' as const };
+      const settled = vi.fn();
+      const aborted = cache.resolve({ ...req, signal: cancelled.signal }, () => load.promise);
+      aborted.then(settled, settled);
+      const live = cache.resolve(req, () => load.promise);
+      load.resolve(makeBoundResult('live', SCOPE_A));
+      expect(await live).toEqual(makeDescriptor('live'));
+      await settleLoads();
+      expect(readsAfterDetach).toBe(2);
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ name: 'AbortError' }));
     });
 
     it('stores and delivers the verified contents when the resolver result changes during verification', async () => {
