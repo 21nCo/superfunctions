@@ -4,12 +4,16 @@ import { executeCollectionPreRequestScript } from "../src/runner/collection-scri
 import { createCookieJar } from "../src/runner/http-client.js";
 
 const worker = vi.hoisted(() => ({ url: "" }));
-vi.mock("../src/runner/script-worker-url.js", () => ({ getScriptWorkerUrl: async () => worker.url }));
+vi.mock("../src/runner/script-worker-url.js", async (importOriginal) => {
+  const { getScriptWorkerUrl } = await importOriginal<typeof import("../src/runner/script-worker-url.js")>();
+  return { getScriptWorkerUrl: async () => worker.url || getScriptWorkerUrl() };
+});
 
 const CHANNEL = "apifn-script-worker-edges";
 let channel: BroadcastChannel;
 
 beforeEach(() => {
+  worker.url = "";
   channel = new BroadcastChannel(CHANNEL);
 });
 
@@ -76,11 +80,55 @@ it("answers a cookie call made after the result with an error and leaves the jar
   expect(data.after).toMatchObject({ woken: true, reply: { error: "The script has already finished" } });
 });
 
+it("keeps the result when the error from a late cookie call is left unhandled", async () => {
+  const { req, env } = scriptContext();
+  const cookies = createCookieJar();
+  const set = vi.spyOn(cookies, "set");
+
+  // The real worker runs unawaited work that is still calling the jar when the result is posted.
+  const result = await executeCollectionPreRequestScript({
+    code: `
+      env.set("kept", "yes");
+      req.headers["x-kept"] = "yes";
+      (async () => {
+        for (let call = 0; call < 1_000; call++) {
+          await null;
+          cookies.set("call", String(call), req.url);
+        }
+      })();
+    `,
+    req, env, cookies, timeoutMs: 4_000,
+  });
+
+  expect(result).toEqual({});
+  expect(req.headers).toEqual({ "x-kept": "yes" });
+  expect(env).toEqual({ kept: "yes" });
+  // The loop stops at the first refused call, so a full count would mean no call was late.
+  expect(set.mock.calls.length).toBeGreaterThan(0);
+  expect(set.mock.calls.length).toBeLessThan(1_000);
+});
+
+it("still reports a worker failure after the result when no cookie call was refused", async () => {
+  worker.url = stubWorker(`
+    channel.close();
+    postResult();
+    throw new Error("test worker failure");
+  `);
+  const { req, env } = scriptContext();
+
+  const result = await executeCollectionPreRequestScript({ code: "", req, env, timeoutMs: 4_000 });
+
+  expect(result.error?.message).toBe("Pre-request script failed: test worker failure");
+  expect(env).toEqual({});
+});
+
 it("reports the timeout when the first result is handled after the deadline but before the timer", async () => {
   worker.url = stubWorker(`
     channel.onmessage = () => {
       channel.close();
       postResult();
+      // Stay alive, so the host has to act on the message rather than on this worker's exit.
+      setTimeout(() => {}, 30_000);
     };
     channel.postMessage("ready");
   `);

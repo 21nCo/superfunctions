@@ -55,6 +55,7 @@ export async function executeCollectionPreRequestScript(
     try {
       result = await new Promise<ScriptWorkerResult>((resolve, reject) => {
         let completed: ScriptWorkerResult | undefined;
+        let refusedLateCall = false;
         const timeOut = () => reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
         // A result received in time is kept even while the worker is still flushing output.
         const reachDeadline = () => (completed ? resolve(completed) : timeOut());
@@ -70,7 +71,10 @@ export async function executeCollectionPreRequestScript(
             try {
               try {
                 // The script's unawaited work must not change the jar once its result is kept.
-                if (completed) throw new Error("The script has already finished");
+                if (completed) {
+                  refusedLateCall = true;
+                  throw new Error("The script has already finished");
+                }
                 if (!COOKIE_METHODS.has(message.method)) throw new TypeError("Unsupported collection cookie method");
                 const value = Reflect.apply(cookies[message.method], cookies, message.args.map(decodeScriptArgument));
                 const reply: CookieReply = value === cookies
@@ -93,10 +97,13 @@ export async function executeCollectionPreRequestScript(
           }
         });
         worker.once("messageerror", reject);
-        worker.once("error", reject);
+        worker.once("error", (error) => {
+          // Unawaited work can leave the refusal unhandled, which ends the worker. The exit below keeps the result.
+          if (!refusedLateCall) reject(error);
+        });
         worker.once("exit", (exitCode) => {
           // A natural exit lets Node deliver the worker's standard output.
-          if (exitCode === 0 && completed) resolve(completed);
+          if (completed && (exitCode === 0 || refusedLateCall)) resolve(completed);
           else if (performance.now() >= deadline) timeOut();
           else reject(new Error(`Script worker exited without a result (code ${exitCode})`));
         });
