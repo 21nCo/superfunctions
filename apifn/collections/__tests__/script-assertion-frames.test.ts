@@ -1,3 +1,4 @@
+import { Serializer } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import { assertionFrames, decodeAssertionFrame, encodeCookieFrame } from "../src/runner/assertion-transport.js";
@@ -14,16 +15,25 @@ const view = (backingBytes: number) => new Uint8Array(new ArrayBuffer(backingByt
 const receive = (results: AssertionResult[]) => [...assertionFrames(results)].flatMap(decodeAssertionFrame);
 const cookie = (value: unknown) => encodeCookieFrame(value, createMeter("Cookie data"));
 
+/** Structured-clone size of a whole message. Unlike `DefaultSerializer`, this counts the buffer behind each view. */
+function postedBytes(message: unknown): number {
+  const serializer = new Serializer();
+  serializer.writeHeader();
+  serializer.writeValue(message);
+  return serializer.releaseBuffer().byteLength;
+}
+
 /** Sends the frames through a real message port and returns what arrives, with the bytes sent in each message. */
 function transmit(results: AssertionResult[]) {
   const { port1, port2 } = new MessageChannel();
   const received: AssertionResult[] = [];
   const sizes: number[] = [];
   for (const assertions of assertionFrames(results)) {
-    port1.postMessage({ kind: "assertions", assertions });
+    const posted = { kind: "assertions", assertions };
+    port1.postMessage(posted);
     const { message } = receiveMessageOnPort(port2)!;
-    // Posting a view sends its whole buffer. The rest of the message takes at most 64 bytes.
-    sizes.push(message.assertions.buffer.byteLength + 64);
+    expect(message.assertions.buffer.byteLength).toBe(assertions.byteLength);
+    sizes.push(postedBytes(posted));
     received.push(...decodeAssertionFrame(message.assertions));
   }
   port1.close();
@@ -66,7 +76,7 @@ describe("assertion frames", () => {
     const results = Array.from({ length: 400 }, (_, index) => ({
       name: `sample ${index}`,
       passed: index % 2 === 0,
-      actual: [new Uint8Array(30 * KIB), view(64 * KIB), new DataView(new ArrayBuffer(8 * KIB), 8, 8)],
+      actual: [new Float64Array(30 * KIB / 8), view(64 * KIB), new DataView(new ArrayBuffer(8 * KIB), 8, 8)],
     }));
     const { received, sizes, total } = transmit(results);
 
@@ -99,8 +109,8 @@ describe("assertion frames", () => {
 
   it.each<[string, () => unknown, unknown]>([
     ["binary data", () => new Uint8Array(200 * KIB), TOO_LARGE],
-    ["text", () => "x".repeat(65 * KIB), TOO_LARGE],
-    ["two-byte text", () => "\u0100".repeat(40 * KIB), TOO_LARGE],
+    ["text", () => "x".repeat(65 * KIB), "[text of 66560 characters left out]"],
+    ["two-byte text", () => "\u0100".repeat(40 * KIB), "[text of 40960 characters left out]"],
     ["many views of one buffer", () => Array(100).fill(new ArrayBuffer(KIB)).map((buffer) => new Uint8Array(buffer)), TOO_LARGE],
     ["a long list", () => Array(70_000).fill(0), TOO_LARGE],
     ["an instance of a class", () => new Place(), "[value cannot be reported: class instance]"],
@@ -183,6 +193,8 @@ describe("assertion frames", () => {
     ["lists that hold something unsupported", () => [...Array(60_000).fill(0), () => {}]],
     ["text next to something unsupported", () => ["x".repeat(60 * KIB), () => {}]],
     ["sets that hold something unsupported", () => new Set([...Array(20_000).keys(), () => {}])],
+    ["lists that start with something unsupported", () => [() => {}, ...Array(60_000).fill(0)]],
+    ["objects with more properties than fit", () => Object.fromEntries(Array.from({ length: 60_000 }, (_, id) => [`key ${id}`, id]))],
     ["objects with too many properties", () => Object.fromEntries(Array.from({ length: 300_000 }, (_, id) => [`key ${id}`, id]))],
   ])("limits the work for %s, although none is sent", (_label, create) => {
     const actual = create();
@@ -193,16 +205,16 @@ describe("assertion frames", () => {
     expect(received.at(-1)).toEqual(sample({ actual: LEFT_OUT }));
   });
 
-  it("does not build very long errors in memory", () => {
+  it.each(["error", "actual"] as const)("does not build a very long text in memory: %s", (key) => {
     // Joined from two parts, so the engine builds the whole text only when something reads it.
-    const results = Array.from({ length: 24 }, (_, index) => sample({ error: `${index % 10}`.repeat(8_000_000) + "e".repeat(8_000_000) }));
+    const results = Array.from({ length: 24 }, (_, index) => sample({ [key]: `${index % 10}`.repeat(8_000_000) + "e".repeat(8_000_000) }));
 
     const before = process.memoryUsage().heapUsed;
     const received = receive(results);
     const added = process.memoryUsage().heapUsed - before;
 
     expect(added).toBeLessThan(32 * KIB * KIB);
-    expect(received).toEqual(Array(24).fill(sample({ error: "[text of 16000000 characters left out]" })));
+    expect(received).toEqual(Array(24).fill(sample({ [key]: "[text of 16000000 characters left out]" })));
   });
 
   it("refuses frames that are too large or do not hold results", () => {

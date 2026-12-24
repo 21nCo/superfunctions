@@ -22,12 +22,12 @@ const BRIEF_TEXT_CHARS = 2_000;
 const BRIEF_BUDGET_BYTES = 1024 * 1024;
 /**
  * Work for the objects of one list of results, sent or not, in steps of about the time that one number
- * in a list takes. It stops after 33,000 objects, or fewer when they hold many values.
+ * in a list takes. It stops after about 30,000 objects, or fewer when they hold many values.
  */
 const MAX_STEPS = 500_000;
 const OBJECT_STEPS = 15;
 /** View items and characters are cheaper than other values. */
-const VIEW_ITEMS_PER_STEP = 32;
+const VIEW_ITEMS_PER_STEP = 8;
 const CHARS_PER_STEP = 1_000;
 /** The tag and the length of the list of results in one message. */
 const LIST_OVERHEAD_BYTES = 8;
@@ -221,16 +221,18 @@ class Pieces {
       this.bytes(buffer, offset, length);
     } else this.add(buffer, depth + 1);
     const items = typed ? typedArrayLength.call(view) : 0;
-    this.work?.add(items / VIEW_ITEMS_PER_STEP);
     this.listedItems += items;
     if (this.listedItems > MAX_LISTED_ITEMS) throw unsupported("A value with this many overlapping views", "too many overlapping views");
     this.requireKeys(view, items);
   }
 
-  /** Lists all own properties. Listing far more than can be sent is work that no size shows. */
+  /**
+   * Lists all own properties. The engine cannot list only some, and a value may be refused right after,
+   * so every listing is charged. At most one listing goes past the work limit.
+   */
   private keys(object: object): PropertyKey[] {
     const keys = Reflect.ownKeys(object);
-    if (keys.length > this.limit) this.work?.add(keys.length);
+    this.work?.add(types.isTypedArray(object) ? keys.length / VIEW_ITEMS_PER_STEP : keys.length);
     return keys;
   }
 
@@ -511,8 +513,10 @@ export function decodeCookieFrame<T>(bytes: Uint8Array): T {
 /** Shortens a text. One far above any limit is replaced by its length, see `MAX_CUT_CHARS`. */
 function boundedText(text: string, limit: number): string {
   if (text.length <= limit) return text;
-  return text.length > MAX_CUT_CHARS ? `[text of ${text.length} characters left out]` : `${text.slice(0, limit - 1)}…`;
+  return text.length > MAX_CUT_CHARS ? textLeftOut(text) : `${text.slice(0, limit - 1)}…`;
 }
+
+const textLeftOut = (text: string) => `[text of ${text.length} characters left out]`;
 
 /**
  * Scripts written in JavaScript can use any value where the types declare text. Converting an
@@ -539,7 +543,7 @@ function encodeDiagnostic(value: unknown, work: Work): ArrayBufferLike | undefin
     return encode(value);
   } catch (error) {
     if (error instanceof WorkSpentError) return encode(LEFT_OUT);
-    if (error instanceof FrameTooLargeError) return encode("[value too large to report]");
+    if (error instanceof FrameTooLargeError) return encode(typeof value === "string" ? textLeftOut(value) : "[value too large to report]");
     return encode(`[value cannot be reported${error instanceof UnsupportedError ? `: ${error.reason}` : ""}]`);
   }
 }
