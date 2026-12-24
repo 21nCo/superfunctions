@@ -62,11 +62,59 @@ export type TransportOp =
   /** Moves a Map entry or Set member to the end, unless it is gone. */
   | ["K", number, TransportValue];
 
-/** The most bytes an operation can take once posted, whichever way the engine stores its parts. */
+/** What follows each operation's name: an object or text (i)d, (t)ext, a (k)ey, a (n)umber or a (v)alue. */
+const OP_PARTS = new Map<unknown, string>(Object.entries({
+  n: "it", t: "it", p: "ikv", x: "ik", l: "in", g: "in", u: "iv", d: "in",
+  M: "ivv", J: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
+}));
+
+const isId = (part: unknown) => Number.isSafeInteger(part) && (part as number) >= 0;
+
+/** Whether a value is a primitive or a plain record with nothing in it but one `r` or `s` number. */
+function isTransportValue(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return typeof value !== "symbol" && typeof value !== "function";
+  const prototype = Object.getPrototypeOf(value);
+  // The prototype of a plain object from any realm has none of its own; that of a Map or a Date does.
+  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) return false;
+  const [name, ...others] = Object.keys(value);
+  return others.length === 0 && (name === "r" || name === "s") && isId((value as Record<string, unknown>)[name]);
+}
+
+function isPart(kind: string, part: unknown): boolean {
+  switch (kind) {
+    case "i": return isId(part);
+    case "t": return typeof part === "string";
+    case "k": return typeof part === "string" || typeof part === "number";
+    case "n": return typeof part === "number";
+    default: return isTransportValue(part);
+  }
+}
+
+/**
+ * Throws unless an operation has exactly the parts its kind takes. A part left out would read as
+ * undefined when applied, and an extra field would be posted without being counted.
+ */
+function checkOp(op: TransportOp): void {
+  const parts = Array.isArray(op) ? OP_PARTS.get(op[0]) : undefined;
+  if (parts === undefined || op.length !== parts.length + 1 || Object.keys(op).length !== op.length) throw notValid();
+  for (let index = 1; index < op.length; index++) {
+    if (!Object.hasOwn(op, index) || !isPart(parts[index - 1], op[index])) throw notValid();
+  }
+}
+
+/**
+ * The first BigInts too large for any message, compared against so that a huge one is never converted.
+ * Both are kept, because negating one for each operation would copy 256 KiB.
+ */
+const BIGINT_LIMIT = 1n << BigInt(TRANSPORT_CHUNK_BYTES * 8);
+const NEGATIVE_BIGINT_LIMIT = -BIGINT_LIMIT;
+
+/** The most bytes a checked operation can take once posted, whichever way the engine stores its parts. */
 function opBytes(op: TransportOp): number {
   let bytes = 16;
   for (const part of op) {
     if (typeof part === "string") bytes += 8 + part.length * 2;
+    else if (typeof part === "bigint" && (part >= BIGINT_LIMIT || part <= NEGATIVE_BIGINT_LIMIT)) return Infinity;
     else if (typeof part === "bigint") bytes += 16 + Math.ceil(part.toString(16).length / 2);
     else bytes += part !== null && typeof part === "object" ? 16 : 9;
   }
@@ -75,12 +123,13 @@ function opBytes(op: TransportOp): number {
 
 /**
  * Splits operations, in order, into messages that stay within the chunk limit. Throws on reaching an
- * operation that is too large by itself, which may be after earlier messages were handed out.
+ * operation that is malformed or too large by itself, which may be after earlier messages were handed out.
  */
 export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> {
   let chunk: TransportOp[] = [];
   let bytes = MESSAGE_OVERHEAD_BYTES;
   for (const op of ops) {
+    checkOp(op);
     const size = opBytes(op);
     if (MESSAGE_OVERHEAD_BYTES + size > TRANSPORT_CHUNK_BYTES) {
       throw new RangeError("An operation exceeds the script transport chunk limit");
@@ -129,6 +178,11 @@ function fail(): never {
 function defineValue(target: object, key: PropKey, value: unknown): boolean {
   const existing = Reflect.getOwnPropertyDescriptor(target, key);
   if (existing) return "value" in existing && Reflect.set(target, key, value);
+  // The engine reserves memory up to a whole-number key, unless a hidden property is there first. An
+  // array is left alone: its length has to be budgeted by whoever encodes it.
+  if (!Array.isArray(target) && /^\d{2,10}$/.test(String(key))) {
+    if (!Reflect.defineProperty(target, key, { value: undefined, configurable: true })) return false;
+  }
   return Reflect.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
@@ -169,7 +223,7 @@ function applyToSet(target: Set<unknown>, op: TransportOp, resolve: (value: Tran
 /**
  * Builds or updates `objects` in place. `objects` and `texts` carry over from one message to the next.
  * An operation that a read-only target refuses is counted and passed to `onRefused`, and the rest still
- * apply. An operation that does not fit its target, or refers to something that never arrived, throws.
+ * apply. An operation that is malformed, does not fit its target, or refers to something that never arrived, throws.
  */
 export function applyTransportOps(
   objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
@@ -177,6 +231,7 @@ export function applyTransportOps(
   const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
   let refused = 0;
   for (const op of ops) {
+    checkOp(op);
     if (op[0] === "n") {
       objects[op[1]] = createNode(op[2]);
       continue;

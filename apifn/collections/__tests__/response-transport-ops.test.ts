@@ -1,4 +1,5 @@
-import { serialize } from "node:v8";
+import { serialize, setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import {
   applyTransportOps,
   chunkOps,
@@ -8,6 +9,13 @@ import {
 } from "../src/runner/response-transport.js";
 
 const postedBytes = (ops: TransportOp[]) => serialize({ kind: "ops", ops }).byteLength;
+
+/** The heap in use, in bytes, once garbage is gone. */
+function heapInUse(): number {
+  setFlagsFromString("--expose-gc");
+  runInNewContext("gc")();
+  return process.memoryUsage().heapUsed;
+}
 
 /** Sends the operations as separate messages and applies each one on arrival. */
 function replay(ops: TransportOp[], objects: object[] = []) {
@@ -48,6 +56,31 @@ describe("chunkOps", () => {
     expect(() => [...chunkOps([["n", 0, "object"], op])]).toThrow(
       new RangeError("An operation exceeds the script transport chunk limit"),
     );
+  });
+
+  const long = "a".repeat(TRANSPORT_CHUNK_BYTES);
+  it.each<[string, unknown]>([
+    ["a reference with another field", ["p", 0, "a", { r: 0, note: long }]],
+    ["a text reference with another field", ["M", 0, { s: 0, note: long }, 1]],
+    ["a reference that is not a number", ["a", 0, { r: long }]],
+    ["a Map posing as a reference", ["a", 0, Object.assign(new Map([[1, long]]), { r: 0 })]],
+    ["an object in place of a property name", ["x", 0, { note: long }]],
+    ["an extra part", ["x", 0, "a", { note: long }]],
+    ["a named field on the operation", Object.assign(["x", 0, "a"], { note: long })],
+  ])("refuses to send %s", (_label, op) => {
+    expect(() => [...chunkOps([op as TransportOp])]).toThrow(new TypeError("Script transport operation is not valid"));
+  });
+
+  it("refuses a huge BigInt without converting it to text", () => {
+    const convert = vi.spyOn(BigInt.prototype, "toString");
+    try {
+      for (const value of [1n << BigInt(TRANSPORT_CHUNK_BYTES * 8), -(1n << BigInt(TRANSPORT_CHUNK_BYTES * 8))]) {
+        expect(() => [...chunkOps([["a", 0, value]])]).toThrow(RangeError);
+      }
+      expect(convert).not.toHaveBeenCalled();
+    } finally {
+      convert.mockRestore();
+    }
   });
 
   it("sends nothing for no operations", () => {
@@ -168,5 +201,51 @@ describe("applyTransportOps", () => {
       new TypeError("Script transport operation is not valid"),
     );
     expect(objects).toEqual([{}, new Map(), new Set(), new URL("https://example.test/")]);
+  });
+
+  it.each<[string, unknown[]]>([
+    ["M", ["M", 1, "k"]], ["J", ["J", 1, "k"]], ["M with a hole", Object.assign(["M", 1, "k"], { length: 4 })],
+    ["X", ["X", 1]], ["K", ["K", 1]], ["a", ["a", 2]], ["A", ["A", 2]], ["r", ["r", 2]],
+    ["p", ["p", 0, "k"]], ["x", ["x", 0]], ["l", ["l", 3]], ["g", ["g", 3]],
+    ["u", ["u", 4]], ["d", ["d", 5]], ["n", ["n", 0]], ["t", ["t", 0]],
+  ])("changes nothing when a part of %s is missing", (_label, op) => {
+    const build = () => [
+      { k: "v", undefined: 1 }, new Map([["k", "v"], [undefined, "v"]]), new Set(["k", undefined]), [1, 2],
+      new URL("https://example.test/"), new Date(0),
+    ];
+    const objects = build();
+    const texts: string[][] = [];
+    expect(() => applyTransportOps(objects, [op as TransportOp], texts)).toThrow(
+      new TypeError("Script transport operation is not valid"),
+    );
+    expect(objects).toStrictEqual(build());
+    expect((objects[2] as Set<unknown>).size).toBe(2);
+    expect(texts).toEqual([]);
+  });
+
+  it("keeps a value that is explicitly undefined", () => {
+    const { objects, refused } = replay([
+      ["M", 0, "k", undefined], ["J", 0, undefined, undefined], ["a", 1, undefined], ["p", 2, "k", undefined],
+    ], [new Map([["k", "v"]]), new Set(), { k: "v" }]);
+    expect(refused).toBe(0);
+    expect([...(objects[0] as Map<unknown, unknown>)]).toEqual([["k", undefined], [undefined, undefined]]);
+    expect([...(objects[1] as Set<unknown>)]).toEqual([undefined]);
+    expect(objects[2]).toStrictEqual({ k: undefined });
+  });
+
+  it("does not reserve memory up to whole-number property names", () => {
+    const count = 5_000;
+    const ops = Array.from({ length: count }, (_, id): TransportOp[] => [
+      ["n", id, "object"], ["p", id, "999", 1], ["p", id, 2_500, 2],
+    ]).flat();
+    const before = heapInUse();
+    const { objects } = replay(ops);
+    // About 140 MiB when the engine reserves room for the names in between.
+    expect(heapInUse() - before).toBeLessThan(20 * 1024 * 1024);
+    expect(objects).toHaveLength(count);
+    expect(Object.getOwnPropertyDescriptors(objects[count - 1])).toEqual({
+      999: { value: 1, writable: true, enumerable: true, configurable: true },
+      2500: { value: 2, writable: true, enumerable: true, configurable: true },
+    });
   });
 });
