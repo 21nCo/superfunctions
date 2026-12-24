@@ -124,7 +124,9 @@ function buttonRootComponent() {
   let { children, render, ref = $bindable(null), ...rest }: ButtonRootOwnProps = $props();
 
   const link = $derived(typeof rest.href === 'string');
-  const runtimeProps = $derived(link && (rest.disabled || rest.loading) ? { ...rest, onclick: undefined } : { ...rest });
+  // Nothing the app passes makes a disabled link reachable or active.
+  const inert = { onclick: undefined, role: undefined, tabindex: undefined, tabIndex: undefined, 'aria-disabled': undefined };
+  const runtimeProps = $derived(link && (rest.disabled || rest.loading) ? { ...rest, ...inert } : { ...rest });
 </script>
 
 <PrimitiveRoot

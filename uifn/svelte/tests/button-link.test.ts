@@ -17,7 +17,7 @@ const shape = (container: ParentNode) => {
   const { id: _id, ...attributes } = Object.fromEntries([...root(container).attributes].map(({ name, value }) => [name, value]));
   return { tag: root(container).localName, attributes };
 };
-const link = { href: '/x', target: '_blank', rel: 'noopener', download: 'x.pdf' };
+const link = { href: '/x', target: '_blank', rel: 'noopener', download: 'x.pdf', hreflang: 'de' };
 
 describe.each([{ rendered: false }, { rendered: true }])('a Button with href (%j)', (how) => {
   it('is a link without the button-only attributes, on the server and in the browser', () => {
@@ -33,11 +33,13 @@ describe.each([{ rendered: false }, { rendered: true }])('a Button with href (%j
 
   it.each([{ disabled: true }, { loading: true }])('cannot be followed when %j', async (off) => {
     const onclick = vi.fn();
+    // The app's own attributes do not make a disabled link reachable.
     const props = { ...how, href: '/x', onclick };
+    const own = { tabindex: 0, role: 'button', 'aria-disabled': false };
     expect(shape(serverContainer(renderSsr({ ...props, ...off }))).attributes).not.toHaveProperty('href');
     const { container, rerender } = render(ButtonLinkHarness, { props });
     expect(root(container).getAttribute('href')).toBe('/x');
-    await rerender({ ...props, ...off });
+    await rerender({ ...props, ...own, ...off });
     expect(shape(container).attributes).toMatchObject({ 'aria-disabled': 'true', role: 'link', tabindex: '-1' });
     expect(root(container).hasAttribute('href')).toBe(false);
     await userEvent.tab();
@@ -45,7 +47,7 @@ describe.each([{ rendered: false }, { rendered: true }])('a Button with href (%j
     await fireEvent.click(root(container));
     expect(onclick).not.toHaveBeenCalled();
 
-    await rerender({ ...props, disabled: false, loading: false });
+    await rerender({ ...props, disabled: false, loading: false, tabindex: undefined, role: undefined, 'aria-disabled': undefined });
     expect(shape(container)).toEqual({ tag: 'a', attributes: { href: '/x', 'data-state': 'idle' } });
     root(container).addEventListener('click', (event) => event.preventDefault());
     await fireEvent.click(root(container));

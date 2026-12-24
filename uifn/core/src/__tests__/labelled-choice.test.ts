@@ -37,6 +37,19 @@ describe('the native input of Checkbox and RadioGroup', () => {
     expect(preventDefault).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a disabled radio item out of the form and the choice', () => {
+    const onValueChange = vi.fn();
+    const radio = createRadioGroupController({ items: ['a', { value: 'b', disabled: true }], defaultValue: 'a', nullable: true, onValueChange }, env);
+    const [a, b] = ['a', 'b'].map((key) => radio.parts.hiddenInput.getProps(key));
+    expect([a!.disabled, b!.disabled]).toEqual([false, true]);
+    const preventDefault = vi.fn();
+    b!.on!.click!({ type: 'click', preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    b!.on!.change!(change(true));
+    expect(radio.getState().value).toBe('a');
+    expect(onValueChange).not.toHaveBeenCalled();
+  });
+
   it('reports a reset of a controlled checkbox once', () => {
     const onCheckedChange = vi.fn();
     const checkbox = createCheckboxController({ checked: true, onCheckedChange }, env);

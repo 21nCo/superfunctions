@@ -1,15 +1,16 @@
 <script lang="ts">
   import { FileUpload } from '../../lib/index.js';
 
-  let { files = undefined, disabledSet = false, onFiles, ...props }: Record<string, any> = $props();
+  let { files = undefined, disabledSet = false, onFiles, inputForm = undefined, ...props }: Record<string, any> = $props();
   // svelte-ignore state_referenced_locally
   let chosen = $state.raw<any>(files);
 </script>
 
+<form id="other" data-testid="other-form"></form>
 <form data-testid="form">
   <fieldset disabled={disabledSet}>
     <FileUpload.Root name="attachment" {...props} bind:files={chosen} onFilesChange={onFiles}>
-      <FileUpload.Input data-testid="input" />
+      <FileUpload.Input data-testid="input" form={inputForm} />
       <FileUpload.Trigger data-testid="trigger">Choose</FileUpload.Trigger>
       <FileUpload.Status data-testid="status" />
       {#each chosen ?? [] as file, index (file.name)}
@@ -19,3 +20,4 @@
   </fieldset>
 </form>
 <output data-testid="app">{JSON.stringify((chosen ?? []).map((file: { name: string }) => file.name))}</output>
+<button type="button" data-testid="replace" onclick={() => (chosen = [{ name: 'replaced.txt', size: 1, type: 'text/plain', native: new File(['y'], 'replaced.txt') }])}>Replace</button>

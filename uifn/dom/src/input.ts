@@ -195,12 +195,13 @@ export function createUIFnClipboardCapability(platform: UIFnDomPlatform): UIFnCl
   });
 }
 
+/** `signal` ends a pick that is still open: it rejects with the signal's reason and leaves the input alone. */
 export function createUIFnNativeFilePickerCapability(
   platform: UIFnDomPlatform,
   input: HTMLInputElement,
-): UIFnFilePickerCapability {
+) {
   return Object.freeze({
-    pick(options: { readonly accept?: string; readonly multiple: boolean }) {
+    pick(options: { readonly accept?: string; readonly multiple: boolean; readonly signal?: AbortSignal }) {
       platform.scope.assertAlive('open native file picker');
       input.accept = options.accept ?? '';
       input.multiple = options.multiple;
@@ -217,19 +218,22 @@ export function createUIFnNativeFilePickerCapability(
           }))));
         };
         const onCancel = () => { cleanup(); reject(createUIFnError({ code: 'UIFN_FILE_REJECTED', package: '@uifn/dom', component: 'FileUpload', message: 'The native file picker was cancelled.', recoverable: true })); };
+        const onAbort = () => { cleanup(); reject(options.signal?.reason); };
         const cleanup = () => {
           input.removeEventListener('change', onChange);
           input.removeEventListener('cancel', onCancel);
+          options.signal?.removeEventListener('abort', onAbort);
           releaseResource();
         };
         input.addEventListener('change', onChange, { once: true });
         input.addEventListener('cancel', onCancel, { once: true });
+        options.signal?.addEventListener('abort', onAbort, { once: true });
         releaseResource = platform.scope.track('listener', cleanup, 'native-file-picker');
         try { input.click(); }
         catch (cause) { cleanup(); reject(isUIFnError(cause) ? cause : createUIFnError({ code: 'UIFN_INPUT_CAPABILITY_UNAVAILABLE', package: '@uifn/dom', component: 'FileUpload', cause })); }
       });
     },
-  });
+  }) satisfies UIFnFilePickerCapability;
 }
 
 export function createUIFnFileInputBinding(

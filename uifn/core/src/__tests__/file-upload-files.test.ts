@@ -101,6 +101,22 @@ describe('FileUpload openPicker', () => {
     expect(controller.getState().status).toBe('idle');
   });
 
+  it('ignores the late result of a picker another one took over from', async () => {
+    const picks: { resolve(files: UIFnFileDescriptor[]): void; reject(reason: unknown): void }[] = [];
+    const onFilesChange = vi.fn();
+    const controller = create({ onFilesChange, capability: { pick: () => new Promise((resolve, reject) => { picks.push({ resolve, reject }); }) } });
+    const [chosen, failed, latest] = [0, 1, 2].map(() => controller.actions.openPicker());
+    picks[2]!.resolve([file('latest.png')]);
+    await latest;
+    picks[0]!.resolve([file('late.png')]);
+    await chosen;
+    picks[1]!.reject(new Error('late'));
+    await expect(failed).rejects.toMatchObject({ code: 'UIFN_FILE_REJECTED' });
+    expect(controller.actions.getFiles()).toEqual([file('latest.png')]);
+    expect(controller.getState()).toMatchObject({ status: 'accepted', lastErrorCode: null });
+    expect(onFilesChange).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps files the app set while the picker was open', async () => {
     let cancel = () => undefined as void;
     const controller = create({ capability: { pick: () => new Promise((_resolve, reject) => { cancel = () => reject(cancelled()); }) } });
@@ -110,6 +126,15 @@ describe('FileUpload openPicker', () => {
     await opened;
     expect(controller.getState()).toMatchObject({ status: 'accepted', fileCount: 1 });
   });
+});
+
+it('FileUpload tells its subscribers about other files of the same count and size', () => {
+  const controller = create({ files: [file('a.png')] });
+  const seen: string[] = [];
+  controller.subscribe(() => { seen.push(controller.actions.getFiles()[0]!.name); }, { emitInitial: false });
+  controller.update({ files: [file('b.png')] });
+  controller.actions.selectFiles([file('c.png')]);
+  expect(seen).toEqual(['b.png', 'c.png']);
 });
 
 // A native File cannot be copied into the change's metadata, which used to stop the change from reaching anybody.

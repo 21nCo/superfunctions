@@ -7,6 +7,7 @@ export const accepted: ButtonRootOwnProps[] = [
   { href: '/x', target: '_blank', rel: 'noopener', download: 'x.pdf', hreflang: 'en' },
   { href: maybe, disabled: true, loading: false },
   { type: 'submit', name: 'save', value: '1', pressed: true, formaction: '/x' },
+  { onclick: (event) => event.currentTarget.form },
   {},
 ];
 // @ts-expect-error a link cannot submit a form

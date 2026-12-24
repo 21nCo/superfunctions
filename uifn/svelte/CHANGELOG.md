@@ -2,7 +2,7 @@
 
 ## 0.0.39
 
-- Input and Textarea: typing in the middle of a bound value no longer moves the caret, breaks undo or clears a half-typed date or number.
+- Input and Textarea: typing in the middle of a bound value no longer moves the caret, breaks undo or clears a half-typed date or number. A value the app takes away empties the field.
 - What a person types, ticks or picks in a server-rendered Input, Textarea, Checkbox, RadioGroup or `Select.Native` before the scripts load stays, and the app is told once. A Textarea's text is in the server HTML.
 - Checkbox and RadioGroup: a click on the label text changes the control, on screen, in the form and in the app.
 - Button: `href` renders a link with the button look and without the button-only attributes. A disabled or loading link cannot be followed.

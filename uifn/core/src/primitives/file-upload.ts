@@ -74,12 +74,19 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
   const token = resolved.generateId('file-upload');
   const ids = Object.freeze(Object.fromEntries(anatomy.map((part) => [part, allocator.fromToken(`file-upload-${part}`, token, part)])));
   let currentProps = props;
+  const setFiles = (next: readonly UIFnFileDescriptor[]) => {
+    files = Object.freeze([...next]);
+    filesVersion += 1;
+  };
   const refusal = (next: readonly UIFnFileDescriptor[]): 'type' | 'size' | 'count' | null => {
     if (next.length > (currentProps.multiple ? currentProps.maxFiles ?? Number.POSITIVE_INFINITY : 1)) return 'count';
     if (next.some((file) => !accepted(file, currentProps.accept))) return 'type';
     return next.some((file) => file.size > (currentProps.maxSize ?? Number.POSITIVE_INFINITY)) ? 'size' : null;
   };
   let givenFiles = props.files;
+  // Counts the lists of files, unseen in the state, so a change to files of the same count and size is published too.
+  const FILES = Symbol('files');
+  let filesVersion = 0;
   const initialRefused = refusal(givenFiles ?? []) !== null;
   let files: readonly UIFnFileDescriptor[] = Object.freeze(initialRefused ? [] : [...givenFiles ?? []]);
   let active = true;
@@ -87,7 +94,8 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
   let fieldsetDisabled = false;
   const stateFor = (base: Omit<FileUploadState, 'fileCount' | 'totalBytes' | 'valid' | 'invalid'>): FileUploadState => {
     const valid = !base.required || files.length > 0;
-    return Object.freeze({ ...base, fileCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), valid, invalid: !valid });
+    const state = { ...base, fileCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), valid, invalid: !valid };
+    return Object.freeze(Object.defineProperty(state, FILES, { value: filesVersion }));
   };
   const store = createStateChannel<FileUploadState>(stateFor({ status: initialRefused ? 'rejected' : files.length > 0 ? 'accepted' : 'idle', rejectedCount: initialRefused ? 1 : 0, required: props.required ?? false, disabled: intrinsicDisabled, multiple: props.multiple ?? false, accept: props.accept, lastErrorCode: initialRefused ? 'UIFN_FILE_REJECTED' : null, ids }));
   const patch = (partial: Partial<FileUploadState>) => store.setState(stateFor({ ...store.getState(), ...partial }));
@@ -100,11 +108,11 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
     if (next.length === files.length && next.every((file, index) => sameFile(file, files[index]!))) return;
     const refused = refusal(next);
     if (refused) return rejection(refused);
-    files = Object.freeze([...next]);
+    setFiles(next);
     patch({ status: files.length > 0 ? 'accepted' : 'idle', lastErrorCode: null });
   };
   const clearFiles = () => {
-    files = Object.freeze([]);
+    setFiles([]);
     patch({ status: 'idle', lastErrorCode: null });
     currentProps.onFilesChange?.(files);
   };
@@ -121,14 +129,14 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
       patch({ status: 'picking', lastErrorCode: null });
       try {
         const selected = await currentProps.capability.pick({ accept: currentProps.accept, multiple: currentProps.multiple ?? false });
-        if (active) this.selectFiles(selected);
+        if (active && pick === latestPick) this.selectFiles(selected);
       } catch (error) {
         if ((error as { name?: unknown } | null)?.name === 'AbortError') {
           if (active && pick === latestPick && store.getState().status === 'picking') patch(beforePicking);
           return;
         }
         const stable = isUIFnError(error) ? error : createUIFnError({ code: 'UIFN_FILE_REJECTED', component: 'FileUpload', cause: error, recoverable: true });
-        if (active) patch({ status: 'error', lastErrorCode: stable.code });
+        if (active && pick === latestPick) patch({ status: 'error', lastErrorCode: stable.code });
         throw stable;
       }
     },
@@ -136,13 +144,13 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
       if (store.getState().disabled) return;
       const refused = refusal(nextFiles);
       if (refused) return rejection(refused);
-      files = Object.freeze([...nextFiles]);
+      setFiles(nextFiles);
       patch({ status: 'accepted', lastErrorCode: null });
       currentProps.onFilesChange?.(files);
     },
     remove(index) {
       if (store.getState().disabled || index < 0 || index >= files.length) return;
-      files = Object.freeze(files.filter((_, candidate) => candidate !== index));
+      setFiles(files.filter((_, candidate) => candidate !== index));
       patch({ status: files.length ? 'accepted' : 'idle' });
       currentProps.onFilesChange?.(files);
     },
@@ -175,6 +183,7 @@ export function createFileUploadController(props: FileUploadProps = {}, env: UIF
     parts,
     getState: store.getState,
     subscribe: store.subscribe,
+    getPartVersion: () => String(filesVersion),
     // Subscribers get the chosen files without their native File, which cannot be copied into a change.
     normalizeMeta: (_meta, operation) => (Array.isArray(operation.requestedValue)
       ? { ...operation, requestedValue: (operation.requestedValue as readonly UIFnFileDescriptor[]).map(({ native: _native, ...described }) => described) }

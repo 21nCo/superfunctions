@@ -23,12 +23,13 @@ function assignRef<TElement>(ref: UIFnPartRef<TElement>, value: TElement | null)
 
 /**
  * Whether the field already holds this value, so writing it would only move the caret, drop the undo history or clear
- * a partly typed date or number. A number field typed as `1.0` holds the number 1.
+ * a partly typed date or number. A number field typed as `1.0` holds the number 1, but not the text `1`.
  */
-function holdsValue(node: HTMLInputElement, value: string): boolean {
-  if (node.value === value) return true;
-  return node.type === 'number' && node.value !== '' && value !== '' && Number(node.value) === Number(value);
+function holdsValue(node: HTMLInputElement, value: unknown): boolean {
+  if (node.value === String(value)) return true;
+  return typeof value === 'number' && node.type === 'number' && node.value !== '' && Number(node.value) === value;
 }
+
 
 function setAttribute(node: HTMLElement, name: string, value: unknown): void {
   if (value === null || value === undefined || (value === false && !name.startsWith('aria-'))) {
@@ -40,7 +41,7 @@ function setAttribute(node: HTMLElement, name: string, value: unknown): void {
   }
   if (['checked', 'disabled', 'required', 'readonly', 'multiple', 'selected'].includes(name)) {
     (node as unknown as Record<string, unknown>)[name === 'readonly' ? 'readOnly' : name] = Boolean(value);
-  } else if (name === 'value' && 'value' in node && !holdsValue(node as HTMLInputElement, String(value))) {
+  } else if (name === 'value' && 'value' in node && !holdsValue(node as HTMLInputElement, value)) {
     (node as HTMLInputElement).value = String(value);
   }
   node.setAttribute(name, value === true && !name.startsWith('aria-') ? '' : String(value));
@@ -176,6 +177,8 @@ export function createSveltePartAction(
     let inlineStyleParser: CSSStyleDeclaration | undefined;
     let inlineStyle: { original: string | null; applied: string } | undefined;
     let eventCleanups: Array<() => void> = [];
+    let hadValue = false;
+    let appliedDefault: unknown = initial.attributes?.defaultValue;
 
     const clearAppliedStyles = () => {
       if (inlineStyle && node.getAttribute('style') === inlineStyle.applied) {
@@ -188,7 +191,16 @@ export function createSveltePartAction(
     };
 
     const apply = (next: UIFnPartProps) => {
-      const attributes = toSvelteSpreadProps(next);
+      const { defaultValue, ...attributes } = toSvelteSpreadProps(next);
+      // An input gets its default from the renderer; a textarea's is its text, which the renderer sets only once.
+      if (node.localName === 'textarea' && defaultValue !== appliedDefault) {
+        (node as HTMLTextAreaElement).defaultValue = String(defaultValue ?? '');
+        appliedDefault = defaultValue;
+      }
+      // The app took the value away: the text is no longer its own, so the field starts empty.
+      const hasValue = attributes.value !== undefined && attributes.value !== null;
+      if (hadValue && !hasValue && ['input', 'textarea'].includes(node.localName)) (node as HTMLInputElement).value = '';
+      hadValue = hasValue;
       const nextAttributes = new Set(
         Object.keys(attributes).filter((name) => name !== 'style'),
       );

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import AccordionHarness from './fixtures/AccordionHarness.svelte';
 import FileUploadPickerHarness from './fixtures/FileUploadPickerHarness.svelte';
 import { settle } from './typing-support';
 
@@ -132,6 +133,44 @@ describe('the FileUpload input', () => {
     }
     expect(reported()).toEqual([['a.txt'], ['a.txt']]);
     expect(sent()).toEqual(['a.txt']);
+  });
+
+  it('sends the file the app replaces another of the same size with', async () => {
+    const shown = (name: string) => [{ name, size: 1, type: 'text/plain', native: file(name) }];
+    const { reported } = await mount({ files: shown('a.txt') });
+    expect(sent()).toEqual(['a.txt']);
+    byId('replace').click();
+    await settle();
+    expect([app(), sent(), reported()]).toEqual([['replaced.txt'], ['replaced.txt'], []]);
+  });
+
+  it('is cleared, once, by a reset of the form it names', async () => {
+    const { reported } = await mount({ inputForm: 'other' });
+    await choose(file('a.txt'));
+    byId<HTMLFormElement>('other-form').reset();
+    await settle();
+    expect([app(), names(input().files)]).toEqual([[], []]);
+    expect(reported()).toEqual([['a.txt'], []]);
+  });
+
+  it('leaves no listener behind when it goes while the picker is open', async () => {
+    const { unmount } = await mount();
+    // Another component keeps the document's shared platform alive.
+    render(AccordionHarness);
+    const node = input();
+    const live = new Map<unknown, string>();
+    for (const [name, track] of [['addEventListener', true], ['removeEventListener', false]] as const) {
+      const native = node[name].bind(node) as (...args: unknown[]) => void;
+      node[name] = ((type: string, listener: unknown, options: unknown) => {
+        if (track) live.set(listener, type); else live.delete(listener);
+        native(type, listener, options);
+      }) as never;
+    }
+    await userEvent.click(byId('trigger'));
+    expect([...live.values()]).toEqual(expect.arrayContaining(['change', 'cancel']));
+    unmount();
+    await settle();
+    expect([...live.values()]).toEqual([]);
   });
 
   it('sends the files on screen after a refused, a removed and a reset choice', async () => {

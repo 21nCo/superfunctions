@@ -17,7 +17,7 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
   /** The device's picker is open: its input is empty until the person chooses or cancels. */
   let open = false;
   /** Ends the pick the controller waits for, as cancelled. */
-  let abandonPick: (() => void) | null = null;
+  let abandonPick: AbortController | null = null;
 
   const holdFilesOnScreen = () => {
     if (open || destroyed) return;
@@ -52,29 +52,30 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
     actions: {
       value: {
         ...controller.actions,
-        // The controller takes the result of its own pick; the bridge already handles a form reset.
+        // The controller takes the result of its own pick.
         selectFiles: (files) => { if (!abandonPick) controller.actions.selectFiles(files); },
-        reset: () => undefined,
+        // The bridge resets with the form around the root; the input can name another one.
+        reset: () => { if (input.form !== root.closest('form')) controller.actions.reset(); },
       } satisfies FileUploadController['actions'],
     },
   }), root, input);
 
   const native = createUIFnNativeFilePickerCapability(platform, input);
   const devicePicker: NonNullable<FileUploadProps['capability']> = {
-    pick: (options) => new Promise((resolve, reject) => {
-      if (destroyed) {
-        reject(createUIFnError({ code: 'UIFN_INPUT_CAPABILITY_UNAVAILABLE', package: '@uifn/svelte', component: 'FileUpload' }));
-        return;
-      }
-      abandonPick?.();
-      const abandon = () => reject(cancelled());
+    async pick(options) {
+      if (destroyed) throw createUIFnError({ code: 'UIFN_INPUT_CAPABILITY_UNAVAILABLE', package: '@uifn/svelte', component: 'FileUpload' });
+      abandonPick?.abort(cancelled());
+      const abandon = new AbortController();
       abandonPick = abandon;
-      native.pick(options)
+      try {
+        return await native.pick({ ...options, signal: abandon.signal });
+      } catch (error) {
         // The native picker reports a cancel as a refused file.
-        .catch((error) => { throw isUIFnError(error) && error.code === 'UIFN_FILE_REJECTED' ? cancelled() : error; })
-        .finally(() => { if (abandonPick === abandon) abandonPick = null; })
-        .then(resolve, reject);
-    }),
+        throw isUIFnError(error) && error.code === 'UIFN_FILE_REJECTED' ? cancelled() : error;
+      } finally {
+        if (abandonPick === abandon) abandonPick = null;
+      }
+    },
   };
   const ownPicker = () => (bridge.getInputs() as FileUploadProps).capability;
   let given = ownPicker();
@@ -103,7 +104,7 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
       input.removeEventListener('change', onChange);
       input.removeEventListener('cancel', onCancel);
       // Still open: the next binding takes the choice from the input itself.
-      if (open) abandonPick?.();
+      if (open) abandonPick?.abort(cancelled());
     },
   };
   add(handle);

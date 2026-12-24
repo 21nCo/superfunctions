@@ -1288,10 +1288,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const nativeChecked = config.primitive === 'Checkbox'
         ? state.selectedKeys.includes('on')
         : selected;
+      const disabledItem = config.primitive === 'RadioGroup' && (item?.disabled ?? false);
       return {
         ...common,
         hidden: true,
-        disabled: state.disabled,
+        disabled: state.disabled || disabledItem,
         attributes: {
           type: nativeChoice
             ? (config.primitive === 'RadioGroup' ? 'radio' : 'checkbox')
@@ -1305,14 +1306,14 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         on: labelledChoice ? {
           // Cancelling the click of a read-only control makes the browser put the earlier choice back.
           click: (event) => {
-            if (store.getState().disabled || store.getState().readOnly) event?.preventDefault?.();
+            if (disabledItem || store.getState().disabled || store.getState().readOnly) event?.preventDefault?.();
           },
           // The browser has already changed the native input for a click on the label text. When a controlled app keeps
           // its value, the next projection of `checked` puts the input back.
           change: (event) => {
             const { checked } = (event?.currentTarget ?? {}) as { checked?: boolean };
             const choice = config.primitive === 'Checkbox' ? 'on' : key;
-            if (choice === null || checked === store.getState().selectedKeys.includes(choice)) return;
+            if (choice === null || disabledItem || checked === store.getState().selectedKeys.includes(choice)) return;
             if (config.primitive === 'Checkbox') actions.toggle(choice, 'pointer');
             else actions.select(choice, 'pointer');
           },

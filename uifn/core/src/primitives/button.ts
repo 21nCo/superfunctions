@@ -45,7 +45,7 @@ function linkProps(inputs: ButtonLinkProps, scopeId: string, state: ButtonState)
     id: createUIFnPartId(scopeId, 'button', 'root'),
     role: state.disabled ? 'link' : undefined,
     tabIndex: state.disabled ? -1 : undefined,
-    attributes: { href: state.disabled ? undefined : inputs.href, download },
+    attributes: { href: state.disabled ? undefined : inputs.href, target: inputs.target, rel: inputs.rel, download },
     aria: { busy: inputs.loading ? true : undefined, disabled: state.disabled ? true : undefined },
     data: { state: state.status },
   };
