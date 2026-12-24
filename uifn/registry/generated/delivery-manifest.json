@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatorVersion": "16.6.0",
   "definitionSha256": "9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2",
-  "generatorSha256": "ec385d2cc40f0f5b4b92ff80a462389e1e569ca9a55b3165ecc25c262afaa29c",
-  "catalogSha256": "4606e61006c2eae86784d1b6f8a9d9d9f943a075cce75f7c77e6bdf84aae58f2",
+  "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+  "catalogSha256": "cc0eb7196f5971cc7eb99e18ad877260c9700c2f03590b04ad7c64e464766257",
   "componentCount": 69,
   "partCount": 466,
   "outputCount": 1351,
@@ -3395,8 +3395,8 @@
     },
     {
       "path": "uifn/components/styles.css",
-      "sha256": "1b87a6f1538ba2477c7ac4d444ce9a8482af278cc06dc08399bb8a13c945676b",
-      "bytes": 194866
+      "sha256": "f4f91ee7b1e8925df5fa60485163e310ef9c5bb83bbae10e4541df06cda9c5be",
+      "bytes": 195008
     },
     {
       "path": "uifn/registry/generated/templates/react/accordion.ts",

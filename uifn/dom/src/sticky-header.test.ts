@@ -7,7 +7,8 @@ function mount(heights: number[] | null) {
   const values = new Map<string, string>();
   const setProperty = vi.fn((name: string, value: string) => void values.set(name, value));
   const cells = (heights ?? []).map((offsetHeight) => ({ offsetHeight }));
-  const header = heights && { querySelector: () => ({ children: cells }) };
+  const row = { children: cells };
+  const header = heights && { querySelector: () => row };
   const root = {
     style: {
       getPropertyValue: (name: string) => values.get(name) ?? '',
@@ -16,13 +17,18 @@ function mount(heights: number[] | null) {
     },
   };
   const release = vi.fn();
-  const observed: Record<'resize' | 'style', () => void> = { resize: () => undefined, style: () => undefined };
+  const observed: Record<'resize' | 'rowResize' | 'style', () => void> = {
+    resize: () => undefined, rowResize: () => undefined, style: () => undefined,
+  };
   const bindings: Array<{ destroy(): void }> = [];
   createUIFnStickyHeaderAdapterBinding({ header: 'header', property: PROPERTY })({
     bridge: { getElement: (part: string) => (part === 'header' ? header : null) },
     platform: {
       scope: {
-        observeResize: (_target: unknown, callback: () => void) => { observed.resize = callback; return release; },
+        observeResize: (target: unknown, callback: () => void) => {
+          observed[target === row ? 'rowResize' : 'resize'] = callback;
+          return release;
+        },
         observeMutation: (_target: unknown, callback: () => void) => { observed.style = callback; return release; },
       },
     },
@@ -41,6 +47,13 @@ describe('sticky header height binding', () => {
     expect(values.get(PROPERTY)).toBe('90px');
   });
 
+  it('follows the first row when it grows inside a header whose own size stays the same', () => {
+    const { values, cells, observed } = mount([41]);
+    cells[0]!.offsetHeight = 73;
+    observed.rowResize();
+    expect(values.get(PROPERTY)).toBe('73px');
+  });
+
   it('restores the height when the root style is rewritten, without writing an unchanged value', () => {
     const { values, observed, setProperty } = mount([57]);
     observed.style();
@@ -56,6 +69,6 @@ describe('sticky header height binding', () => {
     const { values, bindings, release } = mount([57]);
     bindings[0]!.destroy();
     expect(values.has(PROPERTY)).toBe(false);
-    expect(release).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledTimes(3);
   });
 });

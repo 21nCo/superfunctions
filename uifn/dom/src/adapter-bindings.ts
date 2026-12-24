@@ -375,8 +375,11 @@ export function createUIFnStickyHeaderAdapterBinding(parts: UIFnAdapterStickyHea
       else root.style.removeProperty(parts.property);
     };
     sync();
+    const row = header.querySelector('tr');
     const releases = [
       platform.scope.observeResize(header, sync, true),
+      // Rows can trade height without resizing the header around them.
+      ...(row ? [platform.scope.observeResize(row, sync, true)] : []),
       // An adapter that rewrites the root's style attribute drops the property.
       platform.scope.observeMutation(root, sync, { attributes: true, attributeFilter: ['style'] }, true),
     ];

@@ -35,6 +35,10 @@ describe('styled table accessibility', () => {
     expect(stickyHead).toContain(`block-size: ${height};`);
   });
 
+  it('keeps the published height on the root that published it, so a nested table uses its own', () => {
+    expect(root).toContain('--uifn-table-header-rendered-size: initial;');
+  });
+
   it('marks selected rows with one logical border that needs no RTL override', () => {
     expect(markers).toHaveLength(1);
     const [{ selector, body }] = markers;

@@ -2917,6 +2917,8 @@
     inline-size: 100%;
     max-block-size: var(--uifn-table-max-block-size, none);
     overflow: auto;
+    /* The published height is inline on its own root; a nested table must not inherit it. */
+    --uifn-table-header-rendered-size: initial;
     scroll-padding-block-start: calc(var(--uifn-table-header-rendered-size, var(--uifn-table-header-block-size, var(--uifn-data-row-size))) + var(--uifn-space-1, .25rem));
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
     border-radius: var(--uifn-component-panel-radius, var(--uifn-component-radius-lg));
