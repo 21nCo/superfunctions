@@ -1,6 +1,7 @@
 import { buttonTailwindClasses } from '@uifn/recipes';
 import { PUBLIC_TOKEN_GROUPS } from '@uifn/tokens';
 import selectorParser from 'postcss-selector-parser';
+import { FOCUS_RING_COLOR } from './tailwind4';
 
 export { themeToTailwind4Css } from './tailwind4';
 
@@ -78,7 +79,7 @@ function createSemanticColorMap(): Record<string, string> {
       names.map((name) => [`uifn-${group}-${name}`, `var(--uifn-color-${group}-${name})`])
     )
   );
-  colors['uifn-focus-ring'] = 'var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)))';
+  colors['uifn-focus-ring'] = FOCUS_RING_COLOR;
   return colors;
 }
 

@@ -45,7 +45,7 @@ exports[`themeToTailwind4Css > emits aliases for uifn-dark 1`] = `
   --color-uifn-info-emphasis: var(--uifn-color-info-emphasis);
   --color-uifn-info-border: var(--uifn-color-info-border);
   --color-uifn-overlay-scrim: var(--uifn-color-overlay-scrim);
-  --color-uifn-focus-ring: var(--uifn-color-focus-ring);
+  --color-uifn-focus-ring: var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)));
   --color-uifn-custom-emphasis: var(--uifn-color-custom-emphasis);
   --color-uifn-custom-border: var(--uifn-color-custom-border);
   --text-uifn-xs: var(--uifn-typography-size-xs);
@@ -121,7 +121,7 @@ exports[`themeToTailwind4Css > emits aliases for uifn-high-contrast-dark 1`] = `
   --color-uifn-info-emphasis: var(--uifn-color-info-emphasis);
   --color-uifn-info-border: var(--uifn-color-info-border);
   --color-uifn-overlay-scrim: var(--uifn-color-overlay-scrim);
-  --color-uifn-focus-ring: var(--uifn-color-focus-ring);
+  --color-uifn-focus-ring: var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)));
   --color-uifn-custom-emphasis: var(--uifn-color-custom-emphasis);
   --color-uifn-custom-border: var(--uifn-color-custom-border);
   --text-uifn-xs: var(--uifn-typography-size-xs);
@@ -197,7 +197,7 @@ exports[`themeToTailwind4Css > emits aliases for uifn-high-contrast-light 1`] = 
   --color-uifn-info-emphasis: var(--uifn-color-info-emphasis);
   --color-uifn-info-border: var(--uifn-color-info-border);
   --color-uifn-overlay-scrim: var(--uifn-color-overlay-scrim);
-  --color-uifn-focus-ring: var(--uifn-color-focus-ring);
+  --color-uifn-focus-ring: var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)));
   --color-uifn-custom-emphasis: var(--uifn-color-custom-emphasis);
   --color-uifn-custom-border: var(--uifn-color-custom-border);
   --text-uifn-xs: var(--uifn-typography-size-xs);
@@ -273,7 +273,7 @@ exports[`themeToTailwind4Css > emits aliases for uifn-light 1`] = `
   --color-uifn-info-emphasis: var(--uifn-color-info-emphasis);
   --color-uifn-info-border: var(--uifn-color-info-border);
   --color-uifn-overlay-scrim: var(--uifn-color-overlay-scrim);
-  --color-uifn-focus-ring: var(--uifn-color-focus-ring);
+  --color-uifn-focus-ring: var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)));
   --color-uifn-custom-emphasis: var(--uifn-color-custom-emphasis);
   --color-uifn-custom-border: var(--uifn-color-custom-border);
   --text-uifn-xs: var(--uifn-typography-size-xs);

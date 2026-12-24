@@ -10,6 +10,10 @@ const themeNamespaces = [
   ['font', ['typography', 'family'], typography.family],
 ] as const;
 
+/** Themes may leave the focus ring at `initial`, so it falls back to the accent colour. */
+export const FOCUS_RING_COLOR =
+  'var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)))';
+
 /** Emit Tailwind v4 utility aliases for the supported public tokens in a theme. */
 export function themeToTailwind4Css(theme: DesignTokenTheme): string {
   const tokenPaths = new Set(flattenTokens(theme.tokens).map(({ path }) => JSON.stringify(path)));
@@ -20,7 +24,9 @@ export function themeToTailwind4Css(theme: DesignTokenTheme): string {
       const path = [...prefix, name];
       if (!tokenPaths.has(JSON.stringify(path))) continue;
       const suffix = namespace === 'color' ? `${prefix[1]}-${name}` : name;
-      lines.push(`  --${namespace}-uifn-${suffix}: var(${cssVariableName(path)});`);
+      const alias = `--${namespace}-uifn-${suffix}`;
+      const value = alias === '--color-uifn-focus-ring' ? FOCUS_RING_COLOR : `var(${cssVariableName(path)})`;
+      lines.push(`  ${alias}: ${value};`);
     }
   }
 

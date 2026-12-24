@@ -30,6 +30,10 @@ describe('themeToTailwind4Css', () => {
     const compiler = await compile(`@tailwind utilities;\n${aliases}`);
     const utilities = {
       'bg-uifn-surface-raised': ['background-color', 'var(--uifn-color-surface-raised)'],
+      'outline-uifn-focus-ring': [
+        'outline-color',
+        'var(--uifn-color-focus-ring, var(--uifn-component-accent, var(--uifn-color-accent-solid, #1d4ed8)))',
+      ],
       'text-uifn-md': ['font-size', 'var(--uifn-typography-size-md)'],
       'rounded-uifn-md': ['border-radius', 'var(--uifn-radius-md)'],
       'p-uifn-4': ['padding', 'var(--uifn-space-4)'],
