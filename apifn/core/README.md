@@ -58,7 +58,7 @@ const routes = introspectRouter(router, { include: ["/v1"] });
 
 ### generateOpenAPI
 
-Build the document from already-introspected routes. `fromRouter` is `introspectRouter` + `generateOpenAPI`.
+Build the document from already-introspected routes. `fromRouter` does both steps and also fails if a published route has a `$ref` into an internal route.
 
 ```typescript
 import { introspectRouter, generateOpenAPI } from "@apifn/core";
