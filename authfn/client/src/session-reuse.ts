@@ -14,14 +14,19 @@ type Credential = { token: string | undefined } | { error: unknown };
 
 /** The one POST that changes no session. */
 const REGION_LOOKUP_PATH = '/regions/lookup';
-/**
- * How far the two clocks may differ between two readings before the wall
- * clock counts as moved back. It covers rounding and slow clock correction.
- */
-const CLOCK_TOLERANCE_MS = 100;
+/** How coarse the two clocks are together, in milliseconds. */
+const CLOCK_RESOLUTION_MS = 2;
+/** How much slower one clock may run than the other without having been set back. */
+const CLOCK_DRIFT = 0.0001;
 
 /** How one client (one base URL, and one region of a regional client) asks for its session. */
 export interface SessionSource {
+  /**
+   * Whether the session cookie is read as the request leaves. A `fetch` the
+   * app passes in may wait first, and by then the cookies can be another
+   * account's without any reading here showing it.
+   */
+  readsCookiesAtDispatch: boolean;
   /** The current bearer token, or the error its provider failed with; never rejects. */
   readToken(): Promise<Credential>;
   /** The rest of what decides whose session a request sent now asks for. */
@@ -59,6 +64,12 @@ interface Check extends Identity {
   answer: Promise<SessionAnswer>;
 }
 
+/** An answered check whose token is being read again, before its answer is kept. */
+interface ConfirmingCheck extends Identity {
+  /** Settles when the answer is kept or dropped; never rejects. */
+  settled: Promise<void>;
+}
+
 interface KeptAnswer extends Identity {
   startedAt: ClockReading;
   /** When the answer was last looked at, to see the clock move back since. */
@@ -89,8 +100,7 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
 
   let kept: KeptAnswer | undefined;
   let inFlight: Check | undefined;
-  /** The answered check whose token is being read again, before its answer is kept. */
-  let confirming: Check | undefined;
+  let confirming: ConfirmingCheck | undefined;
   let changesInFlight = 0;
 
   const invalidate = () => {
@@ -135,16 +145,19 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     const { source, token, url, csrf, startedAt } = check;
     // Reading the token can take time. The callers waiting for this check do
     // not wait for it, and nobody else gets the answer until it is known.
-    confirming = check;
-    void source.readToken().then((current) => {
-      if (confirming !== check) {
-        return;
-      }
-      confirming = undefined;
-      if (!('error' in current) && current.token === token) {
-        kept = { source, token, url, csrf, startedAt, seenAt: now, answer };
-      }
-    });
+    const confirmation: ConfirmingCheck = {
+      source, token, url, csrf,
+      settled: source.readToken().then((current) => {
+        if (confirming !== confirmation) {
+          return;
+        }
+        confirming = undefined;
+        if (!('error' in current) && current.token === token) {
+          kept = { source, token, url, csrf, startedAt, seenAt: now, answer };
+        }
+      })
+    };
+    confirming = confirmation;
   };
 
   const startCheck = (asker: Identity): Check => {
@@ -170,37 +183,52 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     return check;
   };
 
-  return {
-    invalidate,
-    getSession: async (source, input) => {
-      const signal = input?.signal;
-      const fresh = input?.fresh === true;
-      if (fresh) {
-        invalidate();
-      }
+  /** The answer for one caller, which other callers may be given too. */
+  const ask = async (
+    source: SessionSource,
+    { signal, fresh = false }: { signal?: AbortSignal; fresh?: boolean }
+  ): Promise<SessionAnswer> => {
+    if (fresh) {
+      invalidate();
+    }
+    if (signal?.aborted) {
+      return source.aborted(signal);
+    }
+    const credential = await untilAborted(source.readToken(), signal);
+    if (credential === undefined || signal?.aborted) {
+      return source.aborted(signal as AbortSignal);
+    }
+    if ('error' in credential) {
+      return source.request(credential, signal);
+    }
+
+    let asker: Identity = { source, token: credential.token, ...source.readTarget() };
+    if (asker.csrf !== undefined && !source.readsCookiesAtDispatch) {
+      // Nothing ties the answer to this cookie, so it is for this caller only.
+      return source.request(credential, signal);
+    }
+    if (!fresh && confirming && sameIdentity(confirming, asker)) {
+      await untilAborted(confirming.settled, signal);
       if (signal?.aborted) {
         return source.aborted(signal);
       }
-      const credential = await untilAborted(source.readToken(), signal);
-      if (credential === undefined || signal?.aborted) {
-        return source.aborted(signal as AbortSignal);
-      }
-      if ('error' in credential) {
-        return source.request(credential, signal);
-      }
+      asker = { ...asker, ...source.readTarget() };
+    }
+    const recent = fresh ? undefined : recentAnswer(asker);
+    if (recent) {
+      return recent;
+    }
+    const check = !fresh && inFlight && sameIdentity(inFlight, asker) ? inFlight : startCheck(asker);
+    const answer = await untilAborted(check.answer, signal);
+    if (answer === undefined || signal?.aborted) {
+      return source.aborted(signal as AbortSignal);
+    }
+    return answer;
+  };
 
-      const asker: Identity = { source, token: credential.token, ...source.readTarget() };
-      const recent = fresh ? undefined : recentAnswer(asker);
-      if (recent) {
-        return copyAnswer(recent);
-      }
-      const check = !fresh && inFlight && sameIdentity(inFlight, asker) ? inFlight : startCheck(asker);
-      const answer = await untilAborted(check.answer, signal);
-      if (answer === undefined || signal?.aborted) {
-        return source.aborted(signal as AbortSignal);
-      }
-      return copyAnswer(answer);
-    },
+  return {
+    invalidate,
+    getSession: async (source, input) => copyAnswer(await ask(source, input ?? {})),
     guard: (http) => ({
       requestJson: async <T>(request: Parameters<HttpClient['requestJson']>[0]) => {
         if (request.method === 'GET' || request.path === REGION_LOOKUP_PATH) {
@@ -232,6 +260,8 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
     });
 
   return {
+    // The browser's own fetch takes the cookies as it is called.
+    readsCookiesAtDispatch: fetchImpl === globalThis.fetch,
     readToken: () =>
       // Called on the options object, as the HTTP client calls it.
       resolveToken(typeof options.bearerToken === 'function' ? options.bearerToken.bind(options) : options.bearerToken).then(
@@ -298,7 +328,8 @@ function elapsed(from: ClockReading, to: ClockReading): number {
 /** Whether the wall clock was set back between two readings. */
 function movedBack(from: ClockReading, to: ClockReading): boolean {
   const wall = to.wall - from.wall;
-  return wall < 0 || wall < to.steady - from.steady - CLOCK_TOLERANCE_MS;
+  const steady = to.steady - from.steady;
+  return wall < 0 || wall < steady * (1 - CLOCK_DRIFT) - CLOCK_RESOLUTION_MS;
 }
 
 /** Whether the session's own end has passed. An end that is not a date counts as passed. */
@@ -316,7 +347,8 @@ function copyAnswer(answer: SessionAnswer): SessionAnswer {
       throw error;
     }
     // Only the client's own transport error can hold something that cannot be
-    // cloned: the `cause` in its otherwise flat details. The caller gets what
+    // cloned: the `cause` (what the app's fetch, token function or abort
+    // failed with) in its otherwise flat details. The caller gets what
     // JSON can carry of it, so that nothing stays shared.
     return { ...answer, error: { ...answer.error, details: copyAsJson(answer.error.details) } };
   }

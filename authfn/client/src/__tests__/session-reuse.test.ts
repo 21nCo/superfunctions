@@ -73,11 +73,12 @@ function fakeServer(answer: Answer = signedIn('user-a')) {
   };
 }
 
+/** The client uses the global fetch, as in a browser, unless `options` has its own. */
 function setup(options: AuthFnClientOptions = {}, answer?: Answer) {
   const server = fakeServer(answer);
+  vi.stubGlobal('fetch', server.fetch);
   const client = createAuthFnClient({
     baseUrl: BASE_URL,
-    fetch: server.fetch,
     sessionReuse: { maxAgeMs: MAX_AGE_MS },
     ...options
   });
@@ -152,11 +153,20 @@ describe('session reuse', () => {
     expect(server.requests).toHaveLength(2);
   });
 
-  it('counts the time that passed when the clock runs slightly behind', async () => {
+  it('does not use an answer again after the clock was set back by a few milliseconds', async () => {
+    const { server, client } = setup();
+    await client.getSession();
+    vi.advanceTimersByTime(1_000);
+    vi.setSystemTime(START + 990);
+    await client.getSession();
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it('counts the time that passed when the clock runs slightly slow', async () => {
     const { server, client } = setup();
     await client.getSession();
     vi.advanceTimersByTime(MAX_AGE_MS - 1);
-    vi.setSystemTime(START + MAX_AGE_MS - 51);
+    vi.setSystemTime(START + MAX_AGE_MS - 6);
     await client.getSession();
     expect(server.requests).toHaveLength(1);
     vi.advanceTimersByTime(1);
@@ -218,6 +228,17 @@ describe('session reuse', () => {
       (first!.details!.cause as { nested: { note: string } }).nested.note = 'changed';
       expect(second!.details!.cause).toEqual(copied);
     }
+  });
+
+  it.each(['bearer token function', 'abort signal'])('gives callers separate errors when one object comes from their %s', async (origin) => {
+    const reason = { note: 'offline' };
+    const { client } = setup(origin === 'abort signal' ? {} : { bearerToken: () => Promise.reject(reason) });
+    const input = origin === 'abort signal' ? { signal: AbortSignal.abort(reason) } : undefined;
+    const answers = await Promise.all([client.getSession(input), client.getSession(input)]);
+    const [first, second] = answers.map((answer) => (answer as AuthFnErrorEnvelope).error.details!.cause as typeof reason);
+    expect(first).toEqual(reason);
+    first!.note = 'changed';
+    expect([second, reason]).toEqual([{ note: 'offline' }, { note: 'offline' }]);
   });
 
   it.each([undefined, null, -1, Number.NaN, Number.POSITIVE_INFINITY, '60000'])('refuses maxAgeMs %s', (maxAgeMs) => {
@@ -363,20 +384,97 @@ describe('two accounts', () => {
     expect(server.checks()).toHaveLength(2);
   });
 
-  it('does not use an answer again before its token is confirmed', async () => {
-    let confirm!: (token: string) => void;
-    const slow = new Promise<string>((resolve) => { confirm = resolve; });
-    // Read as the first caller asks, slowly as the answer arrives, and then by everyone after.
-    const reads: Array<string | Promise<string>> = ['test-token-a', slow];
-    const { client, server } = setup({ bearerToken: () => reads.shift() ?? 'test-token-a' });
-    // The first caller does not wait for the slow read.
-    expect(actorOf(await client.getSession())).toBe('user-a');
-    server.state.answer = signedIn('user-a2');
-    expect(actorOf(await client.getSession())).toBe('user-a2');
-    confirm('test-token-a');
+  it('gives an answer only to its own caller when an own fetch waits and the CSRF cookie can be read', async () => {
+    const credentials = { cookie: 'authfn.csrf=test-csrf-a' };
+    const server = fakeServer(signedIn('user-b'));
+    let forward!: () => void;
+    const turn = new Promise<void>((resolve) => { forward = resolve; });
+    const client = createAuthFnClient({
+      baseUrl: BASE_URL,
+      fetch: async (input, init) => {
+        await turn;
+        return server.fetch(input, init);
+      },
+      cookieAccessor: () => credentials.cookie,
+      sessionReuse: { maxAgeMs: MAX_AGE_MS }
+    });
+    const first = client.getSession();
     await settle();
-    expect(actorOf(await client.getSession())).toBe('user-a2');
-    expect(server.checks()).toHaveLength(2);
+    // The request leaves as B, and A is back before anything is answered.
+    credentials.cookie = 'authfn.csrf=test-csrf-b';
+    forward();
+    await Promise.resolve();
+    credentials.cookie = 'authfn.csrf=test-csrf-a';
+    expect(actorOf(await first)).toBe('user-b');
+    await settle();
+    server.state.answer = signedIn('user-a');
+    expect((await Promise.all([client.getSession(), client.getSession()])).map(actorOf)).toEqual(['user-a', 'user-a']);
+    expect(server.checks()).toHaveLength(3);
+  });
+
+  it('uses an answer again with an own fetch when no CSRF cookie can be read', async () => {
+    const server = fakeServer();
+    const client = createAuthFnClient({ baseUrl: BASE_URL, fetch: server.fetch, sessionReuse: { maxAgeMs: MAX_AGE_MS } });
+    await Promise.all([client.getSession(), client.getSession()]);
+    await client.getSession();
+    expect(server.checks()).toHaveLength(1);
+  });
+
+  describe('while the token of an answer is read again', () => {
+    /** Tokens are read as the first caller asks, slowly as the answer arrives, and then by everyone after. */
+    async function unconfirmed() {
+      let confirm!: (token: string) => void;
+      const slow = new Promise<string>((resolve) => { confirm = resolve; });
+      const reads: Array<string | Promise<string>> = ['test-token-a', slow];
+      const credentials = { cookie: 'authfn.csrf=test-csrf-a' };
+      const world = setup({
+        bearerToken: () => reads.shift() ?? 'test-token-a',
+        cookieAccessor: () => credentials.cookie
+      });
+      // The first caller does not wait for the slow read.
+      expect(actorOf(await world.client.getSession())).toBe('user-a');
+      world.server.state.answer = signedIn('user-a2');
+      return { ...world, confirm, credentials };
+    }
+
+    it.each([
+      ['uses the answer once the token is confirmed', 'test-token-a', 'user-a', 1],
+      ['sends a request when the token is another one', 'test-token-b', 'user-a2', 2]
+    ])('a caller waits, and %s', async (_name, token, actor, checks) => {
+      const { client, server, confirm } = await unconfirmed();
+      const waiting = client.getSession();
+      await settle();
+      expect(server.checks()).toHaveLength(1);
+      confirm(token);
+      expect(actorOf(await waiting)).toBe(actor);
+      expect(server.checks()).toHaveLength(checks);
+    });
+
+    it.each([
+      ['invalidateSession()', ({ client }: Awaited<ReturnType<typeof unconfirmed>>) => client.invalidateSession()],
+      ['a CSRF cookie change', ({ credentials }: Awaited<ReturnType<typeof unconfirmed>>) => {
+        credentials.cookie = 'authfn.csrf=test-csrf-b';
+      }]
+    ])('a waiting caller does not get the answer after %s', async (_name, change) => {
+      const world = await unconfirmed();
+      const waiting = world.client.getSession();
+      await settle();
+      change(world);
+      world.confirm('test-token-a');
+      expect(actorOf(await waiting)).toBe('user-a2');
+      expect(world.server.checks()).toHaveLength(2);
+    });
+
+    it('a waiting caller that aborts settles at once, and a fresh check does not wait', async () => {
+      const { client, server } = await unconfirmed();
+      const controller = new AbortController();
+      const waiting = client.getSession({ signal: controller.signal });
+      await settle();
+      controller.abort();
+      expect(actorOf(await waiting)).toBe('AUTHFN_NETWORK_ERROR');
+      expect(server.checks()).toHaveLength(1);
+      expect(actorOf(await client.getSession({ fresh: true }))).toBe('user-a2');
+    });
   });
 
   it('calls the bearer token function on the options, as other requests do', async () => {
