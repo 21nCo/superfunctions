@@ -185,6 +185,9 @@ export interface DownloadDescriptorCacheOptions<TDescriptor = DownloadDescriptor
    */
   monotonicNow?: () => number;
   /**
+   * Defaults to FileFn's own check, which keeps only `url` and `headers`, so a custom
+   * descriptor type needs its own.
+   *
    * Checks a loaded descriptor and returns it as plain data: primitives, arrays, plain
    * objects and dates, with enumerable string-named fields only. The cache keeps a private
    * copy of the result; `verifyBinding`, `shouldCache` and every caller receive their own.
@@ -526,6 +529,20 @@ function isResolvedWrapper<TDescriptor>(value: unknown): value is ResolvedDownlo
   );
 }
 
+/** Whether `proto` is an `Object.prototype`, of any realm, rather than an object that only ends a chain. */
+function isRootPrototype(proto: object | null): boolean {
+  return proto !== null && Object.getPrototypeOf(proto) === null && Object.prototype.hasOwnProperty.call(proto, 'isPrototypeOf');
+}
+
+/** Whether `value` is an array, date or object without a class or prototype of its own. */
+function isPlain(value: object): boolean {
+  const proto: object | null = Object.getPrototypeOf(value);
+  // `Array.prototype` is itself an array, unlike the prototype of a subclass.
+  if (Array.isArray(value)) return Array.isArray(proto) && isRootPrototype(Object.getPrototypeOf(proto));
+  if (value instanceof Date) return proto === Date.prototype;
+  return proto === null || isRootPrototype(proto);
+}
+
 /**
  * Copies plain data only, reading each field once. Anything else is refused: a non-plain object
  * may keep sharing memory with its source (a `SharedArrayBuffer` or a view on one stays shared
@@ -537,14 +554,11 @@ function clonePlainData<T>(value: T, seen = new Map<unknown, unknown>()): T {
   }
   if (value === null || typeof value !== 'object') return value;
   if (seen.has(value)) return seen.get(value) as T;
-  const isArray = Array.isArray(value);
-  const isDate = value instanceof Date;
-  const proto: unknown = Object.getPrototypeOf(value);
-  // A plain prototype is null or the root of its realm's chain.
-  if (!isArray && !isDate && proto !== null && Object.getPrototypeOf(proto) !== null) {
+  if (!isPlain(value)) {
     throw new TypeError('Unable to clone non-plain download descriptor; validate must reduce it to plain data');
   }
-  const out: object = isDate ? new Date(Date.prototype.getTime.call(value)) : isArray ? [] : {};
+  const isArray = Array.isArray(value);
+  const out: object = value instanceof Date ? new Date(Date.prototype.getTime.call(value)) : isArray ? [] : {};
   seen.set(value, out);
   if (isArray) (out as unknown[]).length = value.length;
   for (const key of Reflect.ownKeys(value)) {
@@ -585,6 +599,11 @@ function captureWrapper<TDescriptor>(wrapper: ResolvedDownloadDescriptor<TDescri
   };
 }
 
+/** A custom descriptor type must bring its own `validate`: the default keeps only `url` and `headers`. */
+export function createDownloadDescriptorCache<TDescriptor>(
+  options: DownloadDescriptorCacheOptions<TDescriptor> & { validate: (descriptor: unknown) => TDescriptor },
+): DownloadDescriptorCache<TDescriptor>;
+export function createDownloadDescriptorCache(options?: DownloadDescriptorCacheOptions): DownloadDescriptorCache;
 export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   options: DownloadDescriptorCacheOptions<TDescriptor> = {},
 ): DownloadDescriptorCache<TDescriptor> {
@@ -654,6 +673,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     options.scope !== undefined && options.scope !== null ? Object.freeze(normalizeScope(options.scope)) : null;
   let activeScopeKey: string | null = activeScope ? scopeKeyOf(activeScope) : null;
   let generation = 0;
+  let setScopeCalls = 0;
   let disposed = false;
   let lastWall = -Infinity;
   let lastMono = -Infinity;
@@ -806,6 +826,16 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     );
   }
 
+  /** Ends a load that no caller waits for any more. */
+  function abandonIfUnused(record: InFlightRecord<TDescriptor>): void {
+    if (record.waiters.size > 0 || record.settled) return;
+    record.stale = true;
+    record.settled = true;
+    activeRecords.delete(record);
+    if (inFlight.get(record.key) === record) inFlight.delete(record.key);
+    record.controller.abort(createAbortError());
+  }
+
   function pruneAbortedWaiters(record: InFlightRecord<TDescriptor>): boolean {
     for (const waiter of Array.from(record.waiters)) {
       if (isAborted(waiter.signal)) {
@@ -814,32 +844,26 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         waiter.reject(abortReason(waiter.signal!));
       }
     }
-    if (record.waiters.size === 0) {
-      if (!record.settled) {
-        record.stale = true;
-        record.settled = true;
-        activeRecords.delete(record);
-        if (inFlight.get(record.key) === record) inFlight.delete(record.key);
-        record.controller.abort(createAbortError());
-      }
-      return false;
-    }
-    return true;
+    abandonIfUnused(record);
+    return record.waiters.size > 0;
   }
 
   function ensureLiveOrSettle(record: InFlightRecord<TDescriptor>): boolean {
-    if (record.stale || record.settled) return false;
-    if (!pruneAbortedWaiters(record)) return false;
-    try { syncScope(); }
-    catch {
-      settleRecordError(record, cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope change'), true);
-      return false;
-    }
-    if (!isRecordLive(record)) {
-      if (!record.settled) settleRecordError(record, staleOrDisposedError(), true);
-      return false;
-    }
-    return pruneAbortedWaiters(record);
+    do {
+      if (record.stale || record.settled) return false;
+      if (!pruneAbortedWaiters(record)) return false;
+      try { syncScope(); }
+      catch {
+        settleRecordError(record, cacheError('FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE', 'Download descriptor invalidated by scope change'), true);
+        return false;
+      }
+      if (!isRecordLive(record)) {
+        if (!record.settled) settleRecordError(record, staleOrDisposedError(), true);
+        return false;
+      }
+      // The poll can cancel a caller, and detaching that caller runs host code, so poll again after it.
+    } while (Array.from(record.waiters).some((waiter) => isAborted(waiter.signal)));
+    return true;
   }
 
   const rawUnsubscribe = options.subscribeScope?.(() => {
@@ -877,14 +901,13 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
 
   /**
    * Fulfilling a promise reads `then`, which must not run host code after the final fence, so a
-   * copy that has one, its own or inherited from a changed prototype, is refused.
+   * copy that has one, its own or inherited from a changed prototype, is refused. Called after
+   * the last host callback, which could still add an inherited one.
    */
-  function cloneForCaller(descriptor: TDescriptor): TDescriptor {
-    const cloned = clonePlainData(descriptor);
-    if (typeof cloned === 'object' && cloned !== null && 'then' in cloned) {
+  function assertNoThen(copy: TDescriptor): void {
+    if (typeof copy === 'object' && copy !== null && 'then' in copy) {
       throw new TypeError('Download descriptor copies must not have a then property');
     }
-    return cloned;
   }
 
   function storeEntry(key: string, entry: CacheEntry<TDescriptor>, now: ClockReading): void {
@@ -1018,25 +1041,26 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   ): void {
     if (isAborted(signal)) {
       reject(abortReason(signal!));
+      abandonIfUnused(record);
       return;
     }
     let finished = false;
     let detached = false;
     let forwarded: AbortSignal | undefined;
     const anyFn = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
-    const onAbort = () => {
+    const leave = (reason: unknown) => {
       if (finished) return;
       finished = true;
       waiter.cleanup();
       record.waiters.delete(waiter);
-      reject(abortReason(signal!));
-      if (record.waiters.size === 0 && !record.settled) {
-        record.stale = true;
-        record.settled = true;
-        activeRecords.delete(record);
-        if (inFlight.get(record.key) === record) inFlight.delete(record.key);
-        record.controller.abort(createAbortError());
-      }
+      reject(reason);
+      abandonIfUnused(record);
+    };
+    const onAbort = () => leave(abortReason(signal!));
+    const removeListeners = () => {
+      try { signal?.removeEventListener('abort', onAbort); }
+      catch { /* a throwing override must not keep any waiter from settling */ }
+      forwarded?.removeEventListener('abort', onAbort);
     };
     const waiter: InFlightWaiter<TDescriptor> = {
       signal,
@@ -1047,17 +1071,21 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       cleanup: () => {
         if (detached) return;
         detached = true;
-        try { signal?.removeEventListener('abort', onAbort); }
-        catch { /* a throwing override must not keep any waiter from settling */ }
-        forwarded?.removeEventListener('abort', onAbort);
+        removeListeners();
       },
     };
     record.waiters.add(waiter);
     if (signal) {
-      forwarded = typeof anyFn === 'function' ? anyFn.call(AbortSignal, [signal]) : undefined;
-      signal.addEventListener('abort', onAbort, { once: true });
-      forwarded?.addEventListener('abort', onAbort, { once: true });
-      if (isAborted(signal)) onAbort();
+      try {
+        forwarded = typeof anyFn === 'function' ? anyFn.call(AbortSignal, [signal]) : undefined;
+        signal.addEventListener('abort', onAbort, { once: true });
+        forwarded?.addEventListener('abort', onAbort, { once: true });
+      } catch (error) {
+        leave(error);
+      }
+      // An overridden `addEventListener` can settle this caller before its listeners are in place.
+      if (detached) removeListeners();
+      else if (isAborted(signal)) onAbort();
     }
   }
 
@@ -1163,7 +1191,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         const cached = entries.get(target.key);
         if (cached) {
           if (!reached(cached.freshUntil, startedAt)) {
-            const cloned = cloneForCaller(cached.descriptor);
+            const cloned = clonePlainData(cached.descriptor);
             assertLookupLive(target, targetGen, request.signal, cached);
             readNow();
             assertLookupLive(target, targetGen, request.signal, cached);
@@ -1171,6 +1199,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             const hitNowMs = readNow();
             assertLookupCurrent(target, targetGen, request.signal, cached);
             if (!reached(cached.freshUntil, hitNowMs)) {
+              assertNoThen(cloned);
               entries.delete(target.key);
               entries.set(target.key, cached);
               fulfil(cloned);
@@ -1212,13 +1241,13 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         stale: false,
         settled: false,
       };
-      attachWaiter(record, request.signal, fulfil, reject);
-      if (record.waiters.size === 0 || record.settled) return;
-
       // Only a load registered here can be joined or stored. One for the current version is
-      // neither, since a later caller may need a newer version.
+      // neither, since a later caller may need a newer version. Attaching to the caller's signal
+      // can run host code, so the load is registered first for any invalidation there to reach it.
       if (target.versionId !== null || target.variant !== null) inFlight.set(target.key, record);
       activeRecords.add(record);
+      attachWaiter(record, request.signal, fulfil, reject);
+      if (record.waiters.size === 0 || record.settled) return;
 
       const frozenScope = Object.freeze({ ...target.scope });
 
@@ -1347,7 +1376,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
               if (!ensureLiveOrSettle(record)) return;
               continue;
             }
-            const cloned = cloneForCaller(validated);
+            const cloned = clonePlainData(validated);
             if (!ensureLiveOrSettle(record)) return;
             if (!record.waiters.has(waiter)) continue;
             waiterClones.set(waiter, cloned);
@@ -1379,6 +1408,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
             return;
           }
 
+          for (const copy of waiterClones.values()) assertNoThen(copy);
           if (shouldStore && expiry.freshUntil !== undefined && !reached(expiry.freshUntil, storeNowMs) && inFlight.get(target.key) === record) {
             storeEntry(target.key, { ...target, descriptor: validated, freshUntil: expiry.freshUntil }, storeNowMs);
           }
@@ -1427,6 +1457,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
         if (scope === null) return;
         throw cacheError('FILEFN_DESCRIPTOR_CACHE_DISPOSED', 'Download descriptor cache was disposed');
       }
+      const call = ++setScopeCalls;
       if (scope === null) {
         clearScopeIfDirty('Download descriptor invalidated by scope sign-out');
         return;
@@ -1434,6 +1465,8 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
       let next: NormalizedDownloadDescriptorCacheScope;
       try { next = normalizeScope(scope); }
       catch (error) { clearScopeIfDirty('Download descriptor invalidated by invalid scope'); throw error; }
+      // Reading the scope can run host code: a sign-out, switch or disposal made there wins.
+      if (disposed || setScopeCalls !== call) return;
       const nextKey = scopeKeyOf(next);
       if (nextKey !== activeScopeKey) {
         const frozenNext = Object.freeze(next);
