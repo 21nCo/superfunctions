@@ -745,6 +745,35 @@ describe("DATA-157 DataFn grant classifier edge cases", () => {
       .toEqual({ status: "unclassified" });
   });
 
+  it("item 2: quarantines memory grants whose values a marker cannot record and continues the sweep", async () => {
+    const db = memoryAdapter();
+    const policy = { namespace: grantNamespace, rowLevelNamespace: false, regionField: "resourceRegion" } as const;
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const add = (id: string, overrides: Record<string, unknown> = {}) => db.create({
+      model: GLOBAL_PERMISSIONS_TABLE,
+      namespace: grantNamespace,
+      data: {
+        id, resourceType: "notes", resourceNs: grantNamespace, resourceId: `note-${id}`, resourceRegion: "eu",
+        principalId: "user:sam", grantKind: "record", level: "viewer", grantedBy: "user:owner",
+        sourceRef: null, grantedAt: 1, revokedAt: null, ...overrides,
+      },
+    });
+    await add("boxed", { resourceRegion: new Number(1) });
+    await add("nested", { resourceRegion: circular });
+    await add("timestamp", { grantedAt: circular });
+    await add("valid");
+    const results = await classifyLegacyGrantIdentities(db, { ...policy, verifyRecipients: proveGrantRecipient() });
+    expect(results.map((result) => [result.id, "status" in result ? result.status : result.outcome])).toEqual([
+      ["boxed", "quarantined"], ["nested", "quarantined"], ["timestamp", "quarantined"], ["valid", "qualified"],
+    ]);
+    for (const id of ["boxed", "nested", "timestamp"]) {
+      expect(await datafnServer.readStoredLegacyGrantClassification(db, id, policy)).toEqual({ status: "quarantined" });
+    }
+    expect(await datafnServer.readStoredLegacyGrantClassification(db, "valid", policy))
+      .toMatchObject({ status: "qualified" });
+  });
+
   it("reads a memory grant without its stored partition as unclassified", async () => {
     const db = memoryAdapter();
     await db.create({

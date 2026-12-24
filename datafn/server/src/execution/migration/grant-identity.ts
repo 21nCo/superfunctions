@@ -141,17 +141,19 @@ function recordScope(row: GrantRow): QualifiedRecordGrantIdentity["scope"] | nul
   return { resourceNs, resourceType, resourceId };
 }
 
-/** JSON form of a stored value that keeps types JSON would merge apart. Plain
- * objects are tagged too, so none can look like an encoded bigint, number or buffer. */
+/** Values a marker cannot record exactly, such as nested or boxed objects. No SQL
+ * column stores them, and a grant that holds one is never qualified. */
+function isOpaqueValue(value: unknown): boolean {
+  return typeof value === "function" || typeof value === "symbol" ||
+    (typeof value === "object" && value !== null && !(value instanceof Uint8Array));
+}
+
+/** JSON form of a stored value that keeps types JSON would merge apart. */
 function encodeStoredValue(value: unknown): unknown {
+  if (isOpaqueValue(value)) return { opaque: typeof value };
   if (typeof value === "bigint") return { bigint: value.toString() };
   if (typeof value === "number" && !Number.isFinite(value)) return { number: String(value) };
   if (value instanceof Uint8Array) return { bytes: Array.from(value) };
-  if (value instanceof Date) return { date: String(value.getTime()) };
-  if (Array.isArray(value)) return value.map(encodeStoredValue);
-  if (typeof value === "object" && value !== null) {
-    return { object: Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, encodeStoredValue(entry)])) };
-  }
   return value;
 }
 
@@ -872,7 +874,7 @@ export async function classifyLegacyGrantIdentities(
     const unique = typeof id === "string" &&
       byId.get(id)!.filter((entry) => samePartition(entry.storagePartition, storagePartition)).length === 1;
     const eligible = candidate.lossless !== false && unique && (!column || storagePartition === namespace) &&
-      snapshot.resourceNs === namespace && recordScope(snapshot);
+      snapshot.resourceNs === namespace && !Object.values(snapshot).some(isOpaqueValue) && recordScope(snapshot);
     const recipients = eligible && verifyRecipients ? await verifyRecipients(Object.freeze(snapshot)) : [];
     const recipientNs = recipients[0]?.namespace;
     const provenNs = isGrantIdentityPart(recipientNs) && recipients.every((recipient) =>

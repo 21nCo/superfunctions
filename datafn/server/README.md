@@ -1011,8 +1011,8 @@ The grant's resource namespace and a matching directory name alone are
 insufficient evidence. Qualification requires a direct grant for one record and
 a `viewer`, `editor`, or `owner` level. Missing evidence, conflicting recipients,
 a missing or mismatched partition when partitioning is enabled, wildcard or
-inherited scope, unsupported levels, and malformed timestamps are classified for
-quarantine. Qualification requires timestamps within the JavaScript safe integer range.
+inherited scope, unsupported levels, malformed timestamps, and object values that
+no SQL column stores are classified for quarantine. Qualification requires timestamps within the JavaScript safe integer range.
 The sweep reads SQL integers losslessly. A reader that receives an unsafe
 number projection treats the row as unclassified.
 
