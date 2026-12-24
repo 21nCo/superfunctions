@@ -3,7 +3,7 @@ import { createToastController } from './toast';
 
 describe('toast action and close buttons', () => {
   it('are non-submitting buttons with no redundant role', () => {
-    const toast = createToastController({ toasts: [{ id: 'a', title: 'Saved', duration: null }] });
+    const toast = createToastController({ toasts: [{ id: 'a', title: 'Saved', duration: null }] }, { scopeId: 'test-toast' });
     for (const part of [toast.parts.action, toast.parts.close]) {
       const props = part.getProps('a');
       expect(props.attributes).toMatchObject({ type: 'button' });

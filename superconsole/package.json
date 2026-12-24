@@ -28,7 +28,7 @@
     "@superfunctions/admin": "0.1.9",
     "@sveltejs/kit": "2.70.4",
     "@uifn/components": "0.0.24",
-    "@uifn/components-svelte": "0.0.36",
+    "@uifn/components-svelte": "0.0.37",
     "@uifn/theme": "0.0.14",
     "@uifn/theme-tailwind": "0.0.18",
     "svelte": "5.59.2"
