@@ -93,6 +93,7 @@ exports[`createUtilityManifest > serializes the default uifn-light manifest in a
     "uifn-button--ghost",
     "uifn-button--lg",
     "uifn-button--md",
+    "uifn-button--outline",
     "uifn-button--primary",
     "uifn-button--secondary",
     "uifn-button--sm",

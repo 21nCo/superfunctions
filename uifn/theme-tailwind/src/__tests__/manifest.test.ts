@@ -1,3 +1,4 @@
+import { buttonTailwindClasses } from '@uifn/recipes';
 import { getTheme, listFirstPartyThemes, themeToVars } from '@uifn/theme';
 import type { TokenTree } from '@uifn/tokens';
 import { describe, expect, it } from 'vitest';
@@ -110,4 +111,12 @@ describe('createUtilityManifest', () => {
     }
     expect(manifest.recipeClasses).toEqual([...preset.safelist].sort());
   });
+
+  it.each(['primary', 'secondary', 'outline', 'ghost', 'danger'] as const)(
+    'lists every class the button recipe emits for the %s variant',
+    (variant) => {
+      const { recipeClasses } = createUtilityManifest();
+      expect(recipeClasses).toEqual(expect.arrayContaining(buttonTailwindClasses({ variant }).className.split(' ')));
+    },
+  );
 });
