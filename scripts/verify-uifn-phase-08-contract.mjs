@@ -78,7 +78,7 @@ export async function verifyPhase08Contract({ requireDist = false } = {}) {
     }
     const rtlDown = publicCore.resolveUIFnNavigationCommand('Menubar','ArrowDown',{ direction: 'rtl', region: 'root' });
     if (rtlDown !== 'open-first') issues.push(issue('UIFN_KEYBOARD_MODEL_DIVERGED', 'RTL Menubar ArrowDown was incorrectly mirrored.', 'uifn/core/dist/index.mjs'));
-    const tabs = publicCore.createTabsController({ items: ['a','b','c'], defaultValue: 'b' });
+    const tabs = publicCore.createTabsController({ items: ['a','b','c'], defaultValue: 'b' }, { scopeId: 'phase08-tabs' });
     tabs.actions.unregisterItem('b');
     if (tabs.state.focusedItem !== 'c' || tabs.state.value !== 'c') issues.push(issue('UIFN_NAVIGATION_FOCUS_REPAIR_MISSING', 'Tabs removal did not repair the prior logical slot.', 'uifn/core/dist/index.mjs'));
     tabs.destroy();

@@ -9,7 +9,7 @@ const meta = {
   title: "Stable/CheckboxGroup",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"checkbox-group","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"2be9a831aafbdf20b53cac7eecb4a1d3e5c298a379e0d81a9182cb19c9519b28","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"checkbox-group","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"3c0d5fce930f4f94fb074875fb13eca7b063fa48768d118372c1b03968584ba0","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

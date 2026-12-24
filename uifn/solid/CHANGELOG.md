@@ -1,8 +1,22 @@
 # Changelog
 
-## 0.0.35
+## 0.0.38
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
+
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.36
+
+- Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed.
+- A container selector that matches nothing falls back to the document body instead of failing the mount.
+- Toolbar: Tab enters the toolbar on one button, and the arrow keys, Home and End move between its enabled, visible buttons.
+
+## 0.0.35
+
+- Update exact UIfn pins for the Svelte popup style fix.
 
 ## 0.0.34
 

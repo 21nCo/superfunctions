@@ -19,7 +19,8 @@ an HTTP router. SMS has only a console adapter for development.
 ## Installation
 
 ```bash
-npm install sendfn @superfunctions/db@0.1.4 @superfunctions/http@0.1.2 @superfunctions/http-express@0.1.2 express
+npm install sendfn @superfunctions/db@0.4.3 zod@4 @superfunctions/http-express@0.2.2 express
+npm install @aws-sdk/client-ses@^3.400.0 apns2@^11
 ```
 
 ## Quick Start

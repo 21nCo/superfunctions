@@ -3,12 +3,17 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const temporary = mkdtempSync(join(tmpdir(), 'sendfn-ses-consumer-'));
 const npm = process.env.SENDFN_NPM_CLI;
 const runNpm = (args, cwd) => execFileSync(npm ? process.execPath : 'npm', npm ? [npm, ...args] : args, { cwd, encoding: 'utf8', timeout: 180000 });
 try {
-  const dependencies = {};
+  const dependencies = {
+    '@aws-sdk/client-ses': process.env.SENDFN_SES_VERSION ?? '^3.400.0',
+    zod: '^4.0.0',
+  };
   for (const path of ['sendfn/typescript', 'packages/db', 'packages/http', 'packages/delivery', 'packages/observability']) {
     const directory = join(root, path);
     const manifest = JSON.parse(readFileSync(join(directory, 'package.json')));
@@ -16,7 +21,6 @@ try {
     dependencies[manifest.name] = 'file:' + join(temporary, pack.filename);
   }
   const overrides = Object.fromEntries(Object.keys(dependencies).map(name => [name, '$' + name]));
-  if (process.env.SENDFN_SES_VERSION) overrides['@aws-sdk/client-ses'] = process.env.SENDFN_SES_VERSION;
   writeFileSync(join(temporary, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies, overrides }));
   runNpm(['install', '--ignore-scripts'], temporary);
   const body = `
@@ -41,9 +45,39 @@ try {
     writeFileSync(path, imports + '\n(async()=>{' + body + '})().catch(error=>{console.error(error);process.exitCode=1;});');
     execFileSync(process.execPath, [path], { cwd: temporary, stdio: 'inherit', timeout: 30000 });
   }
-  const typed = `import {AwsSesAdapter,type AwsSesConfig,type SesSendOptions,type SendEmailRequest} from 'sendfn/adapters/aws-ses';const config:AwsSesConfig={region:'us-east-1',accessKeyId:'local',secretAccessKey:'local',timeoutMs:1000,maxResponseBytes:1024};const request:SendEmailRequest={from:'a@example.test',to:['b@example.test'],subject:'local'};const options:SesSendOptions={signal:new AbortController().signal};async function send(){const provider=new AwsSesAdapter(config);try{return await provider.sendEmail(request,options);}finally{await provider.close();}}void send;`;
+  const bundle = await build({
+    absWorkingDir: temporary,
+    entryPoints: ['consumer.mjs'],
+    platform: 'node',
+    format: 'cjs',
+    bundle: true,
+    metafile: true,
+    write: false,
+  });
+  assert(Object.keys(bundle.metafile.inputs).some(path => path.includes('/@aws-sdk/client-ses/')),
+    'The SES SDK must be reachable from a bundled SendFn consumer');
+  const bundleDirectory = mkdtempSync(join(tmpdir(), 'sendfn-ses-bundle-'));
+  try {
+    const path = join(bundleDirectory, 'consumer.cjs');
+    writeFileSync(path, bundle.outputFiles[0].contents);
+    execFileSync(process.execPath, [path], { cwd: bundleDirectory, stdio: 'inherit', timeout: 30000 });
+  } finally {
+    rmSync(bundleDirectory, { recursive: true, force: true });
+  }
+  const typed = `import type {AwsSesAdapter as RootSesAdapter} from 'sendfn';import {AwsSesAdapter,type AwsSesConfig,type SesSendOptions,type SendEmailRequest} from 'sendfn/adapters/aws-ses';const config:AwsSesConfig={region:'us-east-1',accessKeyId:'local',secretAccessKey:'local',timeoutMs:1000,maxResponseBytes:1024};const request:SendEmailRequest={from:'a@example.test',to:['b@example.test'],subject:'local'};const options:SesSendOptions={signal:new AbortController().signal};async function send(){const provider:RootSesAdapter=new AwsSesAdapter(config);try{return await provider.sendEmail(request,options);}finally{await provider.close();}}void send;`;
   // Both resolution modes: import (.d.mts) and require (.d.ts).
   for (const extension of ['mts', 'cts']) writeFileSync(join(temporary, 'consumer.' + extension), typed);
   execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--strict', '--skipLibCheck', '--noEmit', '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', 'consumer.mts', 'consumer.cts'], { cwd: temporary, stdio: 'inherit', timeout: 30000 });
+  writeFileSync(join(temporary, 'legacy.ts'), `
+    import { AwsSesAdapter, awsSesAdapter, ValidationError } from 'sendfn';
+    const adapter: AwsSesAdapter = awsSesAdapter({
+      region: 'us-east-1', accessKeyId: 'local', secretAccessKey: 'local',
+    });
+    void adapter;
+    void new ValidationError('test-error');
+  `);
+  execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--strict',
+    '--skipLibCheck', '--noEmit', '--target', 'ES2022', '--module', 'CommonJS', '--moduleResolution',
+    'node10', 'legacy.ts'], { cwd: temporary, stdio: 'inherit', timeout: 30000 });
   console.log('Fresh five-tarball SES typed ESM/CJS consumers passed; SDK ' + (process.env.SENDFN_SES_VERSION ?? 'resolved declared range'));
 } finally { rmSync(temporary, { recursive: true, force: true }); }

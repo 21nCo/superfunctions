@@ -1,8 +1,23 @@
 # Changelog
 
-## 0.0.36
+## 0.0.39
 
 - Toast's `toasts` input stays in sync after the controller is created. A toast added to the list is shown or queued like one in the initial list, with its politeness, announcement and timer; a changed one is patched in place; a removed one is dismissed with the reason `controlled`, which `onDismiss` receives. A toast already dismissed does not return while the list still holds it, and toasts added through `actions.add` are left alone. A removed toast that was still queued is dismissed the same way, without being shown.
+
+## 0.0.38
+
+- Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.
+
+## 0.0.37
+
+- **Breaking:** an environment needs an ID source. `createUIFnEnvironment` and every controller factory throw `UIFN_CORE_ENVIRONMENT_INVALID` when `scopeId`, `hydrationSeed` and `generateId` are all missing or unusable, instead of taking IDs from a process-wide counter. An overlay with an explicit `idBase` needs no other source. The framework adapters already pass IDs. See `MIGRATION.md`.
+- Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed. In a Listbox, focus moves with the match.
+- `UIFnPartEvent` has an optional `altGraph`, which the adapters fill in, so letters typed with AltGr count as text.
+- Toolbar keyboard navigation follows the mounted items: Tab enters the toolbar on one button, and the arrow keys, Home and End move between its enabled, visible buttons.
+
+## 0.0.36
+
+- Align the version with the Svelte popup style fix; no code changes.
 
 ## 0.0.35
 
