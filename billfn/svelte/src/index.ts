@@ -7,3 +7,7 @@ export {
   type BillFnEntitlementsStore,
   type BillFnEntitlementsStoreValue
 } from './stores.js';
+export {
+  createBillFnPlanSelectionStore,
+  type BillFnPlanSelectionStore
+} from './plan-selection-store.js';

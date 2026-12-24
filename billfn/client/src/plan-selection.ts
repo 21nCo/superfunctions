@@ -1,0 +1,208 @@
+import type {
+  BillableSubject,
+  BillFnCatalog,
+  BillFnEntitlementsResponse,
+  BillFnPlanDefinition,
+  BillFnPriceDefinition,
+  BillingProviderName
+} from '@billfn/core';
+import { err, ok, type Envelope } from '@superfunctions/envelope';
+import type { BillFnClient, BillFnClientErrorEnvelope } from './types.js';
+
+/**
+ * Why a price cannot be selected:
+ * - `current`: the account's subscription is already on it.
+ * - `provider`: another provider sells it than the one offered or the one that holds the subscription.
+ * - `restricted`: it has an `eligibility` tag and `isPriceEligible` did not approve it.
+ * - `entitlements_unavailable`: the account's entitlements failed to load, so its subscription is unknown.
+ */
+export type BillFnPlanPriceBlock = 'current' | 'provider' | 'restricted' | 'entitlements_unavailable';
+
+export interface BillFnPlanPriceOption {
+  price: BillFnPriceDefinition;
+  selectable: boolean;
+  /** Set when `selectable` is false. */
+  blockedBy?: BillFnPlanPriceBlock;
+}
+
+export interface BillFnPlanOption {
+  plan: BillFnPlanDefinition;
+  /** Whether the account is entitled to this plan now, through a subscription or a grant. */
+  current: boolean;
+  /** Whether at least one price is selectable. */
+  selectable: boolean;
+  prices: BillFnPlanPriceOption[];
+}
+
+export interface BillFnSelectedPlan {
+  plan: BillFnPlanDefinition;
+  price: BillFnPriceDefinition;
+}
+
+export interface BillFnPlanSelectionState {
+  /** True during a refresh; the other fields keep their last settled values until it ends. */
+  loading: boolean;
+  /** The last catalog response; null before the first refresh. */
+  catalog: Envelope<BillFnCatalog> | null;
+  /** The last entitlements response; null before the first refresh and for a signed-out visitor. */
+  entitlements: BillFnEntitlementsResponse | BillFnClientErrorEnvelope | null;
+  /** The catalog's plans in catalog order; empty when the catalog failed to load. */
+  plans: BillFnPlanOption[];
+  selected: BillFnSelectedPlan | null;
+}
+
+export interface BillFnPlanSelectionOptions {
+  /** Offer only this provider's prices, for example `dodo` on the web. */
+  provider?: BillingProviderName;
+  /**
+   * Whether to offer a price with an `eligibility` tag; without it, such prices are not selectable.
+   * The server still decides at checkout through its own `checkout.isPriceEligible` hook.
+   */
+  isPriceEligible?: (price: BillFnPriceDefinition, plan: BillFnPlanDefinition) => boolean;
+}
+
+export interface BillFnPlanSelectionRefreshInput {
+  subject?: BillableSubject;
+  /** Load only the catalog: entitlements need a subject. */
+  signedOut?: boolean;
+}
+
+export interface BillFnPlanSelection {
+  getState(): BillFnPlanSelectionState;
+  /** Calls the listener on every state change; returns the unsubscribe function. */
+  subscribe(listener: (state: BillFnPlanSelectionState) => void): () => void;
+  /**
+   * Reloads the catalog and entitlements and keeps the selection only if it is still selectable. Returns the
+   * plans, or the first error envelope. When refreshes overlap, only the latest one changes the state.
+   */
+  refresh(input?: BillFnPlanSelectionRefreshInput): Promise<Envelope<BillFnPlanOption[]>>;
+  /** Selects a price. A price that cannot be selected returns an error envelope and leaves the selection as it was. */
+  select(priceId: string): Envelope<BillFnSelectedPlan>;
+  clear(): void;
+}
+
+/** The `getEntitlements` and `getUsage` query for a subject. */
+export function toBillFnSubjectQuery(subject: BillableSubject): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(subject).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+  );
+}
+
+/** Plan-selection state and actions over a client's catalog and entitlements, for any UI framework. */
+export function createBillFnPlanSelection(
+  client: Pick<BillFnClient, 'getCatalog' | 'getEntitlements'>,
+  options: BillFnPlanSelectionOptions = {}
+): BillFnPlanSelection {
+  const listeners = new Set<(state: BillFnPlanSelectionState) => void>();
+  let state: BillFnPlanSelectionState = { loading: false, catalog: null, entitlements: null, plans: [], selected: null };
+  let latestRefresh = 0;
+
+  function update(change: Partial<BillFnPlanSelectionState>) {
+    state = { ...state, ...change };
+    for (const listener of [...listeners]) listener(state);
+  }
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      // A wrapper per subscription, so one listener subscribed twice unsubscribes independently.
+      const entry = (next: BillFnPlanSelectionState) => listener(next);
+      listeners.add(entry);
+      return () => {
+        listeners.delete(entry);
+      };
+    },
+    async refresh({ subject, signedOut = false } = {}) {
+      const refreshId = ++latestRefresh;
+      update({ loading: true });
+      const [catalog, entitlements] = await Promise.all([
+        client.getCatalog(),
+        signedOut ? null : client.getEntitlements(subject && toBillFnSubjectQuery(subject))
+      ]);
+      const plans = catalog.ok ? catalog.data.plans.map((plan) => toPlanOption(plan, entitlements, options)) : [];
+      if (refreshId === latestRefresh) {
+        const selected = state.selected && findPrice(plans, state.selected.price.priceId);
+        update({
+          loading: false,
+          catalog,
+          entitlements,
+          plans,
+          selected: selected?.option.selectable ? { plan: selected.plan, price: selected.option.price } : null
+        });
+      }
+      if (!catalog.ok) return catalog;
+      if (entitlements && !entitlements.ok) return entitlements;
+      return ok(plans);
+    },
+    select(priceId) {
+      if (state.catalog && !state.catalog.ok) return state.catalog;
+      if (state.entitlements && !state.entitlements.ok) return state.entitlements;
+      const found = findPrice(state.plans, priceId);
+      if (!found) {
+        return err({
+          code: 'BILLFN_CATALOG_PRICE_NOT_FOUND',
+          message: 'The price is not in the loaded catalog',
+          status: 404,
+          retryable: false,
+          details: { priceId }
+        });
+      }
+      if (!found.option.selectable) {
+        return err({
+          code: 'BILLFN_PRICE_NOT_ELIGIBLE',
+          message: 'The price is not available to this account',
+          status: 403,
+          retryable: false,
+          details: { priceId, blockedBy: found.option.blockedBy }
+        });
+      }
+      const selected = { plan: found.plan, price: found.option.price };
+      update({ selected });
+      return ok(selected);
+    },
+    clear: () => update({ selected: null })
+  };
+}
+
+function toPlanOption(
+  plan: BillFnPlanDefinition,
+  entitlements: BillFnPlanSelectionState['entitlements'],
+  options: BillFnPlanSelectionOptions
+): BillFnPlanOption {
+  const snapshot = entitlements?.ok ? entitlements.data.entitlements : null;
+  const prices = plan.prices.map((price): BillFnPlanPriceOption => {
+    const blockedBy = findPriceBlock(price, plan, entitlements, options);
+    return blockedBy ? { price, selectable: false, blockedBy } : { price, selectable: true };
+  });
+  return {
+    plan,
+    current: snapshot !== null && snapshot.status !== 'inactive' && snapshot.planKey === plan.planKey,
+    selectable: prices.some((option) => option.selectable),
+    prices
+  };
+}
+
+function findPriceBlock(
+  price: BillFnPriceDefinition,
+  plan: BillFnPlanDefinition,
+  entitlements: BillFnPlanSelectionState['entitlements'],
+  options: BillFnPlanSelectionOptions
+): BillFnPlanPriceBlock | undefined {
+  if (entitlements && !entitlements.ok) return 'entitlements_unavailable';
+  const subscription = entitlements?.data.subscription;
+  if (subscription?.priceId === price.priceId && subscription.provider === price.provider) return 'current';
+  if (options.provider && price.provider !== options.provider) return 'provider';
+  // A subscription changes only to a price of its own provider.
+  if (subscription && price.provider !== subscription.provider) return 'provider';
+  const restricted = price.eligibility !== undefined && price.eligibility !== null;
+  if (restricted && options.isPriceEligible?.(price, plan) !== true) return 'restricted';
+  return undefined;
+}
+
+function findPrice(plans: BillFnPlanOption[], priceId: string) {
+  for (const { plan, prices } of plans) {
+    const option = prices.find((candidate) => candidate.price.priceId === priceId);
+    if (option) return { plan, option };
+  }
+  return null;
+}

@@ -1,0 +1,172 @@
+import { createBillFnClient } from '@billfn/client';
+import type { BillFnPriceDefinition } from '@billfn/core';
+import { get } from 'svelte/store';
+import { describe, expect, it } from 'vitest';
+import { createBillFnPlanSelectionStore } from '../index.js';
+
+const meta = { timestamp: '2026-01-01T00:00:00.000Z' };
+
+function price(priceId: string, overrides: Partial<BillFnPriceDefinition> = {}): BillFnPriceDefinition {
+  return {
+    priceId, provider: 'dodo', providerProductId: `product_${priceId}`, currency: 'USD', amount: 900,
+    kind: 'subscription', interval: 'month', ...overrides
+  };
+}
+
+function plan(planKey: string, prices: BillFnPriceDefinition[]) {
+  return { productKey: 'example', planKey, displayName: planKey, features: {}, limits: {}, prices };
+}
+
+const catalog = {
+  plans: [
+    plan('free', []),
+    plan('starter', [price('starter_month')]),
+    plan('pro', [price('pro_intro', { eligibility: 'first-purchase' }), price('pro_month')]),
+    plan('mobile', [price('mobile_month', { provider: 'apple' })]),
+    plan('launch', [price('launch_month', { eligibility: 'first-purchase' })])
+  ]
+};
+
+const success = (data: unknown) => ({ ok: true, data, meta });
+const failure = (code: string, status: number) => ({
+  ok: false, error: { code, message: 'Example failure', status, retryable: status >= 500 }, meta
+});
+const noAccount = success({ entitlements: null, subscription: null, grants: [] });
+
+function subscribed(planKey: string, status = 'active', provider = 'dodo') {
+  return success({
+    entitlements: { planKey, status, features: {}, limits: {} },
+    subscription: { id: 'sub_example', planKey, priceId: `${planKey}_month`, provider, status: 'active' },
+    grants: []
+  });
+}
+
+/** A real client over canned replies; a reply may be a promise, to control when it settles. */
+function setup(replies: { catalog?: unknown; entitlements?: unknown } = {}, options?: Parameters<typeof createBillFnPlanSelectionStore>[1]) {
+  const current = { catalog: success(catalog) as unknown, entitlements: noAccount as unknown, ...replies };
+  const requests: string[] = [];
+  const client = createBillFnClient({
+    baseUrl: 'https://billing.example.test/billfn',
+    fetch: async (input) => {
+      const url = new URL(String(input));
+      requests.push(`${url.pathname.replace('/billfn', '')}${url.search}`);
+      const body = await (url.pathname.endsWith('/catalog') ? current.catalog : current.entitlements);
+      return new Response(JSON.stringify(body));
+    }
+  });
+  const store = createBillFnPlanSelectionStore(client, options);
+  const selectablePrices = () => get(store).plans
+    .flatMap((option) => option.prices.filter((entry) => entry.selectable).map((entry) => entry.price.priceId));
+  return { store, current, requests, selectablePrices };
+}
+
+describe('BillFn plan selection', () => {
+  it('makes eligible catalog plans selectable and ineligible ones not', async () => {
+    const { store, selectablePrices } = setup({}, { provider: 'dodo' });
+    await expect(store.refresh()).resolves.toMatchObject({ ok: true, data: { length: 5 } });
+
+    expect(get(store).plans.map((option) => [option.plan.planKey, option.selectable])).toEqual([
+      ['free', false], ['starter', true], ['pro', true], ['mobile', false], ['launch', false]
+    ]);
+    expect(selectablePrices()).toEqual(['starter_month', 'pro_month']);
+
+    expect(store.select('pro_month')).toMatchObject({
+      ok: true, data: { plan: { planKey: 'pro' }, price: { priceId: 'pro_month' } }, meta: { timestamp: expect.any(String) }
+    });
+    expect(store.select('launch_month')).toMatchObject({
+      ok: false,
+      error: { code: 'BILLFN_PRICE_NOT_ELIGIBLE', status: 403, retryable: false, details: { blockedBy: 'restricted' } }
+    });
+    expect(store.select('mobile_month')).toMatchObject({ ok: false, error: { details: { blockedBy: 'provider' } } });
+    expect(store.select('missing')).toMatchObject({ ok: false, error: { code: 'BILLFN_CATALOG_PRICE_NOT_FOUND', status: 404 } });
+    expect(get(store).selected?.price.priceId).toBe('pro_month');
+    store.clear();
+    expect(get(store).selected).toBeNull();
+  });
+
+  it('offers a tagged price only when the host approves it', async () => {
+    const { store, selectablePrices } = setup({}, { isPriceEligible: (_price, { planKey }) => planKey === 'launch' });
+    await store.refresh();
+    expect(selectablePrices()).toEqual(['starter_month', 'pro_month', 'mobile_month', 'launch_month']);
+  });
+
+  it.each([
+    { name: 'its own provider only, without the current price', reply: subscribed('starter'), current: ['starter'], selectable: ['pro_month'] },
+    { name: 'nothing from another provider', reply: subscribed('mobile', 'active', 'apple'), current: ['mobile'], selectable: [] },
+    { name: 'no current plan while entitlements are inactive', reply: subscribed('starter', 'inactive'), current: [], selectable: ['pro_month'] },
+    {
+      name: 'every price of a plan held through a grant',
+      reply: success({ entitlements: { planKey: 'pro', status: 'active' }, subscription: null, grants: [] }),
+      current: ['pro'],
+      selectable: ['starter_month', 'pro_month', 'mobile_month']
+    }
+  ])('offers a subscribed account $name', async ({ reply, current, selectable }) => {
+    const { store, selectablePrices } = setup({ entitlements: reply });
+    await store.refresh();
+    expect(get(store).plans.filter((option) => option.current).map((option) => option.plan.planKey)).toEqual(current);
+    expect(selectablePrices()).toEqual(selectable);
+  });
+
+  it('reloads the catalog and entitlements on refresh and drops a selection that is no longer selectable', async () => {
+    const { store, current, requests } = setup();
+    await store.refresh({ subject: { principalId: 'user & 1', tenantId: undefined } });
+    expect(requests).toEqual(['/catalog', '/entitlements?principalId=user+%26+1']);
+    store.select('pro_month');
+
+    current.catalog = success({ plans: [plan('pro', [price('pro_month', { amount: 1200 })])] });
+    await store.refresh();
+    expect(requests.slice(2)).toEqual(['/catalog', '/entitlements']);
+    expect(get(store).plans).toHaveLength(1);
+    expect(get(store).selected?.price.amount).toBe(1200);
+
+    current.entitlements = subscribed('pro');
+    await store.refresh();
+    expect(get(store)).toMatchObject({ selected: null, plans: [{ current: true, selectable: false }] });
+  });
+
+  it('keeps the settled state while loading and ignores an overtaken refresh', async () => {
+    const { store, current } = setup();
+    const seen: boolean[] = [];
+    const unsubscribe = store.subscribe((state) => seen.push(state.loading));
+    await store.refresh();
+    expect(seen).toEqual([false, true, false]);
+
+    let settleSlow!: (reply: unknown) => void;
+    current.entitlements = new Promise((resolve) => { settleSlow = resolve; });
+    const slow = store.refresh();
+    expect(get(store)).toMatchObject({ loading: true, plans: { length: 5 } });
+    current.entitlements = subscribed('starter');
+    await store.refresh();
+    settleSlow(subscribed('pro'));
+    await slow;
+    expect(get(store).loading).toBe(false);
+    expect(get(store).plans.find((option) => option.current)?.plan.planKey).toBe('starter');
+    unsubscribe();
+  });
+
+  it('keeps error envelopes and selects nothing while the account is unknown', async () => {
+    const { store, current, selectablePrices } = setup();
+    await store.refresh();
+    store.select('pro_month');
+
+    current.entitlements = failure('BILLFN_PROVIDER_ERROR', 503);
+    await expect(store.refresh()).resolves.toEqual(current.entitlements);
+    expect(get(store)).toMatchObject({ catalog: { ok: true }, entitlements: current.entitlements, selected: null });
+    expect(get(store).plans).toHaveLength(5);
+    expect(selectablePrices()).toEqual([]);
+    expect(store.select('pro_month')).toEqual(current.entitlements);
+
+    current.catalog = failure('BILLFN_INTERNAL_ERROR', 500);
+    await expect(store.refresh()).resolves.toEqual(current.catalog);
+    expect(get(store)).toMatchObject({ loading: false, catalog: current.catalog, plans: [] });
+    expect(store.select('pro_month')).toEqual(current.catalog);
+  });
+
+  it('loads only the catalog for a signed-out visitor', async () => {
+    const { store, requests, selectablePrices } = setup();
+    await store.refresh({ signedOut: true });
+    expect(requests).toEqual(['/catalog']);
+    expect(get(store).entitlements).toBeNull();
+    expect(selectablePrices()).toEqual(['starter_month', 'pro_month', 'mobile_month']);
+  });
+});

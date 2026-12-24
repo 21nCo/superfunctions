@@ -32,12 +32,12 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@billfn/client": "^0.9.0",
+    "@billfn/client": "^0.9.1",
     "@billfn/core": "^0.9.0 || ^0.10.0",
     "svelte": "^5.0.0"
   },
   "devDependencies": {
-    "@billfn/client": "^0.9.0",
+    "@billfn/client": "^0.9.1",
     "@billfn/core": "^0.9.0 || ^0.10.0",
     "@types/node": "^22.0.0",
     "svelte": "^5.0.0",
