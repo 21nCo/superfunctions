@@ -5402,23 +5402,29 @@ describe('expiry cleanup keeps its record until storage confirms removal', () =>
       expect(storageFixture.objects.has(usedKey)).toBe(false);
     });
 
-    it('refunds a finished import once when the first delete of its file fails halfway', async () => {
-      const { database, storageFixture, usage, importIt } = await resumable();
+    it.each(['version delete', 'refund'])('deletes the object of a finished import, and refunds it at most once, when the first delete of its file fails at the %s', async (failure) => {
+      const { database, storageFixture, usage, usedKey, importIt } = await resumable();
       await importIt();
-      const quota: QuotaProvider = { checkQuota: async () => ({ allowed: true }), recordUsage: async ({ bytes }) => { usage.push(bytes); } };
+      let failing = true;
+      const quota: QuotaProvider = { checkQuota: async () => ({ allowed: true }), recordUsage: async ({ bytes }) => {
+        if (failing && failure === 'refund') throw new Error('test-connection-lost');
+        usage.push(bytes);
+      } };
       const app = createApp({ mode: 'proxy', database, storageFixture, quota });
       // The version was imported before its policy moved to another target.
       app.fileFn.definePolicy('doc', { contentTypes: ['text/plain'], visibility: 'private', storageTarget: 'temporary' });
       const deleteMany = database.deleteMany.bind(database);
-      const spy = vi.spyOn(database, 'deleteMany').mockImplementation(async (params) => {
-        if (params.model === 'fileVersions' && params.where?.length === 1) throw new Error('test-connection-lost');
+      vi.spyOn(database, 'deleteMany').mockImplementation(async (params) => {
+        if (failing && failure === 'version delete' && params.model === 'fileVersions' && params.where?.length === 1) throw new Error('test-connection-lost');
         return deleteMany(params);
       });
       const remove = () => app.fileFn.services.files.deleteFile(IMPORT_ID, { principalId: 'user_b' });
       await expect(remove()).rejects.toThrow('test-connection-lost');
-      spy.mockRestore();
+      failing = false;
       await remove();
-      expect(usage).toEqual([STITCHED.length, -STITCHED.length]);
+      expect(storageFixture.objects.has(usedKey)).toBe(false);
+      // A refund that failed is not tried again: usage is only ever over-counted.
+      expect(usage).toEqual(failure === 'refund' ? [STITCHED.length] : [STITCHED.length, -STITCHED.length]);
     });
 
     it('checks the object before it returns an import that stopped before its last check', async () => {

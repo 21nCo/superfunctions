@@ -1673,9 +1673,10 @@ export function createFileService(config: FileServiceConfig) {
       };
       // An import of an upload's own key may remove its version again since the
       // list was read, and then takes its usage back itself (see confirmClaim).
-      // So whoever removes such a version refunds it, here straight away: a
-      // retry of this delete no longer lists it. An upload's own key contains
-      // its version ID, and a version dedup shared has a checksum.
+      // So whoever removes such a version refunds it. Here its object and usage
+      // are settled straight away: a retry of this delete no longer lists it. An
+      // upload's own key contains its version ID, and a version dedup shared has
+      // a checksum.
       const settledImports = new Set<string>();
       for (const { versionId, storageKey, checksumSha256Base64 } of versions) {
         if (checksumSha256Base64 || !isUploadKey(storageKey) || storageKey.includes(versionId)) continue;
@@ -1688,8 +1689,12 @@ export function createFileService(config: FileServiceConfig) {
           ],
           namespace,
         });
+        const recordId = versionRecordIds.get(ref);
+        const settled = settledImports.has(ref);
         settledImports.add(ref);
-        if (removed > 0 && versionRecordIds.has(ref)) await refund(versionBytesByStorageRef.get(ref)!);
+        if (removed === 0 || recordId === undefined || settled) continue;
+        await deleteRecordedObject(ref, recordId, fileId, 'version');
+        await refund(versionBytesByStorageRef.get(ref)!);
       }
       await db.deleteMany({
         model: 'fileVersions',
