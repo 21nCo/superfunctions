@@ -115,8 +115,9 @@ target for a missing policy. A policy that moved before the sweep started is not
 detected. An unfinished session it keeps is ended as
 aborted, so a stale completion claim does not hold up deleting its file; a
 refused one stays refused. One that an earlier FileFn left partly published
-stays as it is, since its file may use the object, and deleting that file can
-answer `409` until the policy is back. Deleting a file likewise aborts nothing for a session
+is finished from its version row. If that row is missing, the session stays as it
+is, since its file may use the object, and deleting that file can answer `409`
+until the policy is back. Deleting a file likewise aborts nothing for a session
 without its policy. An expired multipart session's
 own object, which a failed or stalled completion may have finalized, is deleted
 once the sweep has ended the session as aborted (a version or artifact that

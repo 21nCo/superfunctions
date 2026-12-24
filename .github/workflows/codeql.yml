@@ -17,12 +17,12 @@ on:
 
 permissions: {}
 
-# Only first attempts of pull request runs share a group (a new commit cancels
-# the older run). Pushes, scheduled and manual runs, and re-runs get their own
-# group, so no dev commit is dropped from a queue and re-running an older
-# commit never cancels the latest scan.
+# A newer push to a pull request cancels its older run. Pushes to one branch
+# share a group too: the run that has it finishes, and of the runs waiting
+# behind it GitHub keeps only the newest. Scheduled and manual runs and re-runs get
+# a group of their own, so re-running an older commit never cancels the current one.
 concurrency:
-  group: codeql-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: codeql-${{ github.run_attempt == '1' && (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

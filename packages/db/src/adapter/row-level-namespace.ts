@@ -12,8 +12,10 @@ import type {
   RowLevelNamespaceConfig,
   TransactionAdapter,
   WhereClause,
+  WhereNode,
 } from './types.js';
 import { inheritAdapterCodecs } from './schema-codecs.js';
+import { isUnfilteredWhere, isWhereGroup, listSupportedWhereClauses, listWhereClauses, markScopeClause } from './where-groups.js';
 import { carryDeleteReturningScopes } from './delete-returning-scope.js';
 
 // ---------------------------------------------------------------------------
@@ -71,38 +73,38 @@ function resolveNamespace(
   return ns ?? undefined;
 }
 
+/** AND a clause onto the whole tree: the last top-level clause joins everything before it. */
 function appendWhere(
-  existing: WhereClause[] | undefined,
+  existing: WhereNode[] | undefined,
   clause: WhereClause,
-): WhereClause[] {
+): WhereNode[] {
   return [...(existing ?? []), clause];
 }
 
 function withNamespaceWhere(
-  where: WhereClause[] | undefined,
+  where: WhereNode[] | undefined,
   col: string,
   namespace: string | undefined,
-): WhereClause[] | undefined {
+): WhereNode[] | undefined {
   if (!namespace) {
     return where;
   }
-  const operator = where?.some((clause) => clause.operator === 'eq_exact') ? 'eq_exact' : 'eq';
-  return appendWhere(where, { field: col, operator, value: namespace });
-}
-
-function buildScopedWhere(
-  where: WhereClause[] | undefined,
-  col: string,
-  namespace: string | undefined,
-): WhereClause[] {
-  return withNamespaceWhere(removeNamespaceWhere(where, col), col, namespace) ?? [];
+  const operator = listWhereClauses(where).some((clause) => clause.operator === 'eq_exact') ? 'eq_exact' : 'eq';
+  return appendWhere(where, markScopeClause({ field: col, operator, value: namespace }));
 }
 
 function removeNamespaceWhere(
-  where: WhereClause[] | undefined,
+  where: WhereNode[] | undefined,
   col: string,
-): WhereClause[] | undefined {
+): WhereNode[] | undefined {
   return where?.filter((clause) => {
+    if (isWhereGroup(clause)) {
+      // Dropping the clause could widen an update or delete, for example under `not`.
+      if (listWhereClauses([clause]).some(({ field }) => field === col)) {
+        throw new TypeError('A where group cannot filter on the namespace column; use the namespace parameter');
+      }
+      return true;
+    }
     if (clause.field !== col) return true;
     if (clause.operator === 'eq_exact') {
       throw new TypeError('Use the namespace parameter to scope an exact text predicate');
@@ -183,6 +185,14 @@ function createNamespaceWrappedBase(
   const deleteManyReturning = typeof adapter.deleteManyReturning === 'function'
     ? adapter.deleteManyReturning.bind(adapter)
     : undefined;
+  // Check support here too, so an adapter that ignores groups never receives one.
+  const visibleTree = (where: WhereNode[] | undefined) => {
+    const present = where?.filter(() => true); // Skip the holes of a sparse list.
+    listSupportedWhereClauses(present, adapter);
+    return removeNamespaceWhere(present, col);
+  };
+  const buildScopedWhere = (where: WhereNode[] | undefined, namespace: string | undefined) =>
+    withNamespaceWhere(visibleTree(where), col, namespace) ?? [];
   return {
     // --- Pass-through metadata ---
     id: adapter.id,
@@ -218,7 +228,7 @@ function createNamespaceWrappedBase(
       const namespace = resolveNamespace(params.namespace, mandatory);
       const result = await adapter.findOne({
         ...params,
-        where: buildScopedWhere(params.where, col, namespace),
+        where: buildScopedWhere(params.where, namespace),
       });
       return result ? stripColumn(result, col) : null;
     },
@@ -240,15 +250,15 @@ function createNamespaceWrappedBase(
       const namespace = resolveNamespace(params.namespace, mandatory);
       const results = await adapter.findMany({
         ...params,
-        where: buildScopedWhere(params.where, col, namespace),
+        where: buildScopedWhere(params.where, namespace),
       });
       return stripColumnFromArray(results, col);
     },
 
     async update(params) {
       const namespace = resolveNamespace(params.namespace, mandatory);
-      const visibleWhere = removeNamespaceWhere(params.where, col);
-      if (!visibleWhere || visibleWhere.length === 0) {
+      const visibleWhere = visibleTree(params.where);
+      if (isUnfilteredWhere(visibleWhere)) {
         throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
       }
       const data = removeColumnFromData(params.data, col);
@@ -265,15 +275,15 @@ function createNamespaceWrappedBase(
       const data = removeColumnFromData(params.data, col);
       return adapter.updateMany({
         ...params,
-        where: buildScopedWhere(params.where, col, namespace),
+        where: buildScopedWhere(params.where, namespace),
         data,
       });
     },
 
     async delete(params) {
       const namespace = resolveNamespace(params.namespace, mandatory);
-      const visibleWhere = removeNamespaceWhere(params.where, col);
-      if (!visibleWhere || visibleWhere.length === 0) {
+      const visibleWhere = visibleTree(params.where);
+      if (isUnfilteredWhere(visibleWhere)) {
         throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
       }
       return adapter.delete({
@@ -286,7 +296,7 @@ function createNamespaceWrappedBase(
       const namespace = resolveNamespace(params.namespace, mandatory);
       return adapter.deleteMany({
         ...params,
-        where: buildScopedWhere(params.where, col, namespace),
+        where: buildScopedWhere(params.where, namespace),
       });
     },
 
@@ -296,7 +306,7 @@ function createNamespaceWrappedBase(
         const scope = { columnName: col, hasPredicate: !!namespace };
         const rows = await deleteManyReturning<T>(carryDeleteReturningScopes(params, {
           ...params,
-          where: buildScopedWhere(params.where, col, namespace),
+          where: buildScopedWhere(params.where, namespace),
         }, scope));
         // Drivers may also remove physical names; the logical field is never returned.
         return stripColumnFromArray(rows, col);
@@ -314,7 +324,7 @@ function createNamespaceWrappedBase(
       );
       const result = await adapter.upsert({
         ...params,
-        where: buildScopedWhere(params.where, col, namespace),
+        where: buildScopedWhere(params.where, namespace),
         create,
         update,
         conflictTarget,
@@ -326,7 +336,7 @@ function createNamespaceWrappedBase(
       const namespace = resolveNamespace(params.namespace, mandatory);
       return adapter.count({
         ...params,
-        where: buildScopedWhere(params.where, col, namespace),
+        where: buildScopedWhere(params.where, namespace),
       });
     },
 

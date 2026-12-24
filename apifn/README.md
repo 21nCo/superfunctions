@@ -42,7 +42,7 @@ tracks the lockfile pin, workflow default, and external caller example.
 
 ## Python SDK
 
-[`apifn`](./python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages.
+[`apifn`](./python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. The Python package is versioned separately from the npm packages.
 
 ## Quick Start
 

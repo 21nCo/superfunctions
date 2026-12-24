@@ -108,6 +108,10 @@ export interface SchemaDescriptorResponse {
 }
 
 export interface SchemaDescriptor {
+  /** Omit this route from generated OpenAPI documents when true */
+  internal?: boolean;
+  /** Alias for internal */
+  hidden?: boolean;
   /** Human-readable summary */
   summary?: string;
   /** Detailed description */
