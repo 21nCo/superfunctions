@@ -90,7 +90,7 @@ export function createEmailFailoverRunner(
     }
     try {
       const response = await provider.sendEmail(request);
-      return response.success ? { response } : { failure: responseFailure(response) };
+      return response.success === true ? { response } : { failure: responseFailure(response) };
     } catch (error) {
       return { failure: thrownFailure(error, 'never') };
     }
@@ -139,9 +139,9 @@ const DEFAULT_FAILURE_MESSAGE = 'SendFn email delivery failed';
 
 function responseFailure(response: SendEmailResponse): AttemptFailure {
   const error = response.error;
-  const failureClass = error?.failureClass;
+  // Provider responses are untrusted: anything unrecognised never causes a second send.
+  const failureClass = response.success === false ? error?.failureClass : undefined;
   return {
-    // Provider responses are untrusted: anything unrecognised never causes a second send.
     failureClass: failureClass === 'failover' || failureClass === 'uncertain' ? failureClass : 'never',
     message: nonEmptyString(error?.message) ?? DEFAULT_FAILURE_MESSAGE,
     code: nonEmptyString(error?.code),
@@ -150,14 +150,22 @@ function responseFailure(response: SendEmailResponse): AttemptFailure {
 }
 
 function thrownFailure(error: unknown, failureClass: EmailFailureClass, defaultCode?: string): AttemptFailure {
-  const { message, code } = (error ?? {}) as { message?: unknown; code?: unknown };
   return {
     failureClass,
-    message: nonEmptyString(message) ?? nonEmptyString(error) ?? DEFAULT_FAILURE_MESSAGE,
-    code: nonEmptyString(code) ?? defaultCode,
+    message: nonEmptyString(readField(error, 'message')) ?? nonEmptyString(error) ?? DEFAULT_FAILURE_MESSAGE,
+    code: nonEmptyString(readField(error, 'code')) ?? defaultCode,
     retryable: false,
     cause: error,
   };
+}
+
+/** Reads a field of an untrusted thrown value, whose accessor can itself throw. */
+function readField(value: unknown, field: 'message' | 'code'): unknown {
+  try {
+    return (value as Record<string, unknown> | null | undefined)?.[field];
+  } catch {
+    return undefined;
+  }
 }
 
 function nonEmptyString(value: unknown): string | undefined {

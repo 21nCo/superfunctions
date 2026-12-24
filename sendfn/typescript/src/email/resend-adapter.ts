@@ -99,9 +99,10 @@ export class ResendAdapter implements EmailProvider {
 
   async sendEmail(params: SendEmailRequest): Promise<SendEmailResponse> {
     const timestamp = new Date();
+    let requestStarted = false;
 
     try {
-      const response = await fetch(this.endpoint, {
+      const init = {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${this.config.apiKey}`,
@@ -130,7 +131,10 @@ export class ResendAdapter implements EmailProvider {
             ...(params.metadata ? { 'X-Sendfn-Metadata': metadataHeader(params.metadata) } : {}),
           },
         }),
-      });
+      };
+
+      requestStarted = true;
+      const response = await fetch(this.endpoint, init);
 
       const payload = (await response.json().catch(() => ({}))) as ResendEmailResponse;
 
@@ -162,7 +166,8 @@ export class ResendAdapter implements EmailProvider {
           code: 'RESEND_REQUEST_FAILED',
           message: error instanceof Error ? error.message : 'Resend request failed',
           retryable: true,
-          failureClass: requestFailureClass(error),
+          // A message that cannot be serialized was never sent and fails for its content.
+          failureClass: requestStarted ? requestFailureClass(error) : 'never',
         },
       };
     }

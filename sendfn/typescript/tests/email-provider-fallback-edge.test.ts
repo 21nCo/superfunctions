@@ -104,6 +104,8 @@ describe('ordered email provider list sending', () => {
     ['no class', () => failed(), 'never', 'message for TEST_FAILURE'],
     ['an unknown class', () => failed('retry-please'), 'never', 'message for TEST_FAILURE'],
     ['no error details', () => ({ success: false, timestamp: new Date() }), 'never', 'SendFn email delivery failed'],
+    ['a success flag that is not a boolean', () => ({ ...failed('failover'), success: 'false' }), 'never', 'message for TEST_FAILURE'],
+    ['a missing success flag', () => ({ ...failed('failover'), success: undefined }), 'never', 'message for TEST_FAILURE'],
     ['no response', () => undefined, 'never', expect.any(String)],
     ['a thrown value', () => { throw new Error('provider threw'); }, 'never', 'provider threw'],
     ['uncertain', () => failed('uncertain'), 'uncertain', 'message for TEST_FAILURE'],
@@ -155,6 +157,19 @@ describe('ordered email provider list sending', () => {
     await expect(sendfn.email(message)).resolves.toMatchObject({ provider: 'first' });
     await sendfn.email(message);
     expect(first.initialize).toHaveBeenCalledTimes(2);
+  });
+
+  it('tries the next provider when the initialize error cannot be read', async () => {
+    const first = fakeProvider('first');
+    const unreadable = { get message() { throw new Error('unreadable'); }, get code() { throw new Error('unreadable'); } };
+    first.initialize.mockRejectedValueOnce(unreadable);
+    await expect(client([first, fakeProvider('second')]).email(message)).resolves.toMatchObject({
+      provider: 'second',
+      attempts: [
+        { provider: 'first', outcome: 'failover', errorCode: 'SENDFN_EMAIL_PROVIDER_INITIALIZE_FAILED' },
+        { provider: 'second', outcome: 'sent' },
+      ],
+    });
   });
 
   it('checks the message once, against the first provider, before any send', async () => {
@@ -269,6 +284,14 @@ describe('Resend failure classes', () => {
       code: 'RESEND_REQUEST_FAILED', retryable: true, failureClass,
     });
   });
+});
+
+it('classes a Resend message that cannot be serialized as never', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  const { error } = await resendAdapter({ apiKey: 'test-api-key' }).sendEmail({ ...request, metadata: { id: 1n } });
+  expect(error).toMatchObject({ code: 'RESEND_REQUEST_FAILED', retryable: true, failureClass: 'never' });
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it('classes connected-mailbox failures as uncertain', async () => {
