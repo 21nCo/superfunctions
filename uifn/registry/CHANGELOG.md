@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.39
+
+- Update dependency pins for the @uifn/dom selector safety fixes.
+
 ## 0.0.38
 
 - Update theme, component and recipe pins in the preset and source-install catalog for theme stylesheet validation.

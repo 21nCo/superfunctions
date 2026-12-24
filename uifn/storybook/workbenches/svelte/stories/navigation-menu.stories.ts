@@ -9,7 +9,7 @@ const meta = {
   component: StoryHarness,
   tags: ['autodocs'],
   args: { Root: NavigationMenuRoot, parts, primitive: "navigation-menu", scenario: 'default', rootId: "root", rootElement: "nav", rootProps: {}, rootVoid: false },
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"navigation-menu","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"288e50352f80bc2400007266c236e3c4ae76b64471d11ad6c2d554d95dcbeb0c","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"navigation-menu","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"3076d99a8688b9861edd2b9a6208bc303b692a897a93e3232f651ed7b3005021","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

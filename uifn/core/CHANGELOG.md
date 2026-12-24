@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.39
+
+- Release alongside @uifn/registry and the uifn front door for the @uifn/dom selector safety fixes.
+
 ## 0.0.38
 
 - Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.38
+
+- Treat a malformed selector as matching nothing instead of throwing a raw `SyntaxError`: a tour anchor resolves to no target, and a portal container or environment default container falls back as any unmatched selector does, with one development warning.
+- Keep a mounted portal, its options and its dismissable-layer branch when an update is rejected.
+- Find menu items by comparing `data-value` exactly, so values with quotes, backslashes or line breaks resolve without building a selector.
+
 ## 0.0.37
 
 - Update exact UIfn dependency pins for theme stylesheet validation.

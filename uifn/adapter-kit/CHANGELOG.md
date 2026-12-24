@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.38
+
+- Update dependency pins for the @uifn/dom selector safety fixes.
+
 ## 0.0.37
 
 - Update exact UIfn dependency pins for theme stylesheet validation.
