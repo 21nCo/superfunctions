@@ -190,7 +190,8 @@ export interface DownloadDescriptorCacheOptions<TDescriptor = DownloadDescriptor
    * Must return an independent copy. The cache keeps a private copy of each validated
    * descriptor; `verifyBinding`, `shouldCache` and every caller receive their own.
    * The default copies plain data only (primitives, arrays, plain objects, dates) and
-   * refuses anything else, such as binary buffers or class instances.
+   * refuses anything else, such as binary buffers or class instances. What `resolve`
+   * returns is always a plain-data copy, so a custom copy must hold plain data only too.
    */
   clone?: (descriptor: TDescriptor) => TDescriptor;
 }
@@ -542,7 +543,7 @@ function defaultClone<T>(value: T, seen = new Map<unknown, unknown>()): T {
   const proto: unknown = Object.getPrototypeOf(value);
   // A plain prototype is null or the root of its realm's chain.
   if (!isArray && proto !== null && Object.getPrototypeOf(proto) !== null) {
-    throw new TypeError('Unable to clone non-plain download descriptor; provide a clone option');
+    throw new TypeError('Unable to clone non-plain download descriptor; validate or clone must reduce it to plain data');
   }
   const out: object = isArray ? [] : {};
   seen.set(value, out);
@@ -640,6 +641,7 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
   const transportFetch = options.fetch;
   const validateFn = (options.validate ?? validateDescriptor) as (descriptor: unknown) => TDescriptor;
   const shouldCacheFn = options.shouldCache;
+  const hasCustomClone = options.clone !== undefined;
   const cloneFn = options.clone ?? ((descriptor: TDescriptor) => defaultClone(descriptor));
 
   const entries = new Map<string, CacheEntry<TDescriptor>>();
@@ -871,13 +873,23 @@ export function createDownloadDescriptorCache<TDescriptor = DownloadDescriptor>(
     return { ...target, key: entryKeyOf(target), scopeKey: scopeKeyOf(scope) };
   }
 
-  /** Fulfilling a promise reads `then`, which must not run host code after the final fence. */
-  function cloneForCaller(descriptor: TDescriptor): TDescriptor {
-    const cloned = cloneFn(descriptor);
-    if (((typeof cloned === 'object' && cloned !== null) || typeof cloned === 'function') && 'then' in cloned) {
+  function assertNoThen(copy: TDescriptor): void {
+    if (((typeof copy === 'object' && copy !== null) || typeof copy === 'function') && 'then' in copy) {
       throw new TypeError('Download descriptor copies must not have a then property');
     }
-    return cloned;
+  }
+
+  /**
+   * Fulfilling a promise reads `then`, which must not run host code after the final fence. A
+   * custom copy can be a proxy that hides `then`, so callers get a plain copy the cache made.
+   */
+  function cloneForCaller(descriptor: TDescriptor): TDescriptor {
+    const cloned = cloneFn(descriptor);
+    assertNoThen(cloned);
+    if (!hasCustomClone) return cloned;
+    const plain = defaultClone(cloned);
+    assertNoThen(plain);
+    return plain;
   }
 
   function storeEntry(key: string, entry: CacheEntry<TDescriptor>, now: ClockReading): void {

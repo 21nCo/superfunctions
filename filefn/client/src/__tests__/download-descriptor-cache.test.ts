@@ -2176,5 +2176,51 @@ describe('createDownloadDescriptorCache', () => {
       expect(loader).toHaveBeenCalledTimes(1);
       expect(then).not.toHaveBeenCalled();
     });
+
+    it.each(['a load', 'a cache hit'] as const)('never runs a then read hidden by a proxy copy when delivering %s', async (delivery) => {
+      let armed = delivery === 'a load';
+      const thenRead = vi.fn();
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: createClock().now,
+        defaultTtlMs: 60_000,
+        clone: (descriptor) => {
+          const copy = { ...descriptor };
+          if (!armed) return copy;
+          return new Proxy(copy, {
+            get(target, key, receiver) {
+              if (key === 'then') {
+                thenRead();
+                cache.setScope(null);
+              }
+              return Reflect.get(target, key, receiver);
+            },
+          });
+        },
+      });
+      const req = { fileId: 'file_proxy_then', versionId: 'ver_1', intent: 'download' as const };
+      const loader = vi.fn(async () => makeBoundResult('proxy-then', SCOPE_A));
+      if (!armed) {
+        await cache.resolve(req, loader);
+        armed = true;
+      }
+      // Counted before the test reads the result, so only the cache's own reads are seen.
+      const delivered = await cache.resolve(req, loader);
+      expect(thenRead).not.toHaveBeenCalled();
+      expect(cache.getActiveScope()).toMatchObject(SCOPE_A);
+      expect(delivered).toEqual(makeDescriptor('proxy-then'));
+      expect(loader).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a then property that a proxy copy only reveals when it is copied', async () => {
+      const cache = createDownloadDescriptorCache({
+        scope: SCOPE_A,
+        now: createClock().now,
+        clone: (descriptor) => new Proxy({ ...descriptor, then: 'hidden' }, { has: (target, key) => key !== 'then' && key in target }),
+      });
+      await expect(
+        cache.resolve({ fileId: 'file_proxy_reveal', versionId: 'ver_1', intent: 'download' }, async () => makeBoundResult('reveal', SCOPE_A)),
+      ).rejects.toThrow('must not have a then property');
+    });
   });
 });
