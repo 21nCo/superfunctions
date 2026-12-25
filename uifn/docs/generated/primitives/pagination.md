@@ -121,6 +121,7 @@ Stable data attributes:
 CSS variables:
 
 - `--uifn-color-accent-border` (shared)
+- `--uifn-color-accent-solid` (shared)
 - `--uifn-color-accent-subtle` (shared)
 - `--uifn-color-accent-text` (shared)
 - `--uifn-color-text-disabled` (shared)
@@ -148,6 +149,7 @@ CSS variables:
 - `--uifn-data-selected-bg` (shared)
 - `--uifn-data-selected-border` (shared)
 - `--uifn-data-selected-fg` (shared)
+- `--uifn-data-selected-marker` (shared)
 - `--uifn-data-stripe-bg` (shared)
 - `--uifn-data-transition` (shared)
 - `--uifn-motion-duration-fast` (shared)

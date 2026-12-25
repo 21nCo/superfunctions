@@ -2,6 +2,7 @@ import { parentPort, receiveMessageOnPort, workerData } from "node:worker_thread
 import type { CookieJar } from "../types.js";
 import { executePreRequestScript } from "./script-sandbox.js";
 import {
+  LATE_COOKIE_CALL,
   decodeScriptRequest,
   encodeScriptArgument,
   encodeScriptRequest,
@@ -15,8 +16,23 @@ if (!parentPort) throw new Error("Collection script workers require a parent por
 const port = parentPort;
 port.ref(); // Keep pending scripts alive until the parent reaches the deadline.
 
+let finished = false;
+function finish(message: ScriptWorkerMessage): void {
+  port.postMessage(message);
+  finished = true;
+}
+
+function cookieError(reply: Extract<CookieReply, { error: string }>): Error {
+  const error = reply.name === "TypeError" ? new TypeError(reply.error) : new Error(reply.error);
+  if (reply.name) error.name = reply.name;
+  if (reply.code) Object.assign(error, { code: reply.code });
+  return error;
+}
+
 function createCookieProxy(signal: Int32Array, deadline: number): CookieJar {
   function call<K extends keyof CookieJar>(method: K, ...args: Parameters<CookieJar[K]>): ReturnType<CookieJar[K]> {
+    // The port closes after the result, so the host could not answer and the wait would last until the deadline.
+    if (finished) throw cookieError(LATE_COOKIE_CALL);
     Atomics.store(signal, 0, 0);
     port.postMessage({ kind: "cookie", method, args: args.map(encodeScriptArgument) } satisfies ScriptWorkerMessage);
     if (Atomics.wait(signal, 0, 0, Math.max(0, deadline - performance.now())) === "timed-out") {
@@ -24,12 +40,7 @@ function createCookieProxy(signal: Int32Array, deadline: number): CookieJar {
     }
     const reply = receiveMessageOnPort(port)?.message as CookieReply | undefined;
     if (!reply) throw new Error("Missing reply from the collection cookie jar");
-    if ("error" in reply) {
-      const error = reply.name === "TypeError" ? new TypeError(reply.error) : new Error(reply.error);
-      if (reply.name) error.name = reply.name;
-      if (reply.code) Object.assign(error, { code: reply.code });
-      throw error;
-    }
+    if ("error" in reply) throw cookieError(reply);
     return ("returnsJar" in reply ? proxy : reply.value) as ReturnType<CookieJar[K]>;
   }
 
@@ -52,11 +63,11 @@ async function run(): Promise<void> {
   const originalHeaders = req.headers;
   const cookies = cookieSignal && createCookieProxy(cookieSignal, deadline);
   const { error } = await executePreRequestScript({ code, req, env, cookies, timeoutMs });
-  port.postMessage({ kind: "result", ...encodeScriptRequest(req), env, originalHeaders, error } satisfies ScriptWorkerMessage);
+  finish({ kind: "result", ...encodeScriptRequest(req), env, originalHeaders, error });
 }
 
 void run()
   .catch((error) => {
-    port.postMessage({ kind: "error", error: scriptErrorMessage(error) } satisfies ScriptWorkerMessage);
+    finish({ kind: "error", error: scriptErrorMessage(error) });
   })
   .finally(() => port.close());

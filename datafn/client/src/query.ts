@@ -36,6 +36,7 @@ import {
   stripNullsForNonNullableFields,
 } from "@datafn/core";
 import { createClientError } from "./errors.js";
+import { snapshotReadPayload, type RemoteReadSender } from "./remote/rate-limit-retry.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { executeLocalQuery } from "./offline/query.js";
 import { applyOptimisticMutationToStorage } from "./offline/mutate.js";
@@ -1481,6 +1482,28 @@ async function executeLocalBatchQuery(
 }
 
 /**
+ * Whether executeQuery() would now serve a query from storage. Takes the
+ * query the plugins produced, since that is the one it routes.
+ */
+export async function canQueryRunLocally(
+  query: unknown,
+  schema: DatafnSchema,
+  storage: DatafnStorageAdapter | undefined,
+  nativeRemoteMode?: DatafnNativeRemoteMode,
+): Promise<boolean> {
+  if (!storage || (Array.isArray(query) && nativeRemoteMode === "icloud")) return false;
+  const resources = (Array.isArray(query) ? query : [query]).map((entry) =>
+    schema.resources.find((item) => item.name === entry?.resource),
+  );
+  const states = await Promise.all(
+    resources.map((resource) =>
+      resource && !resource.isRemoteOnly ? storage.getHydrationState(resource.name) : undefined,
+    ),
+  );
+  return states.every((state) => state === "ready");
+}
+
+/**
  * Execute a query (single or batch) via the remote adapter or local storage.
  *
  * When storage is configured and table hydration state is 'ready', queries execute locally.
@@ -1490,6 +1513,9 @@ async function executeLocalBatchQuery(
  * @param q - Query or array of queries
  * @param storage - Optional storage adapter for local-first execution
  * @param plugins - Optional plugins for hook execution
+ * @param sendRead - Optional sender that retries a rate-limited remote read
+ * @param preparedQuery - What an earlier try of `q` gave `observeQuery`; it is
+ *   run as it is, without the beforeQuery hooks
  * @returns Query result(s)
  */
 export async function executeQuery<T = unknown>(
@@ -1503,11 +1529,22 @@ export async function executeQuery<T = unknown>(
   temporal?: DatafnTemporalConfig,
   e2ee?: DatafnE2eeConfig,
   observeQuery?: (query: unknown) => void,
+  sendRead?: RemoteReadSender,
+  preparedQuery?: unknown,
 ): Promise<T | T[]> {
+  // One signal per query of a batch, so the wait ends once all are aborted.
+  const signalsOf = (query: unknown): unknown =>
+    Array.isArray(query)
+      ? query.map(signalsOf)
+      : (query as { signal?: unknown } | null | undefined)?.signal;
+  // Read before the hooks run: they may rebuild the query without its signal.
+  const callerSignals = signalsOf(q);
   // Run beforeQuery hooks (fail-closed)
-  const transformedQuery = schema
-    ? await runBeforeQuery(plugins, schema, q)
-    : q;
+  const transformedQuery = preparedQuery !== undefined
+    ? preparedQuery
+    : schema
+      ? await runBeforeQuery(plugins, schema, q)
+      : q;
   const metadataNormalizedQuery = Array.isArray(transformedQuery)
     ? transformedQuery.map((entry) =>
         typeof entry === "object" && entry !== null
@@ -1517,12 +1554,15 @@ export async function executeQuery<T = unknown>(
     : typeof transformedQuery === "object" && transformedQuery !== null
       ? normalizeQueryMetadata(transformedQuery as Record<string, unknown>)
       : transformedQuery;
-  const normalizedQuery = metadataNormalizedQuery;
+  // The one copy that is sent, sent again and used on the result: the caller
+  // may change its own query while a refused read waits.
+  const normalizedQuery = snapshotReadPayload(metadataNormalizedQuery);
   // Lets a caller see the query the plugins produced without running them again.
   observeQuery?.(normalizedQuery);
   const runRemoteQuery = async (): Promise<unknown> => {
     assertRemoteQueryAllowedForE2ee(e2ee, normalizedQuery);
-    return remote.query(normalizedQuery);
+    const send = () => remote.query(normalizedQuery);
+    return sendRead ? sendRead(send, [callerSignals, signalsOf(normalizedQuery)]) : send();
   };
 
   const emptyResult = resolveEmptyQueryResult(normalizedQuery);

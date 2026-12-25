@@ -20,17 +20,35 @@ on:
       # A root dependency bump (floating-ui, Vite, framework plugins) changes bundle sizes without touching uifn/.
       - "package.json"
       - "package-lock.json"
+  # The same paths as for a pull request; the nightly run covers what the list does not name.
   push:
     branches:
       - dev
+    paths:
+      - "uifn/**"
+      - ".github/workflows/uifn-browser.yml"
+      - "scripts/verify-uifn-browser.mjs"
+      - "scripts/verify-uifn-bundle-size.mjs"
+      - "scripts/verify-uifn-bundle-size.test.mjs"
+      - "scripts/uifn-adapter-dom-bindings.mjs"
+      - "scripts/uifn-adapter-dom-bindings.test.mjs"
+      # A root dependency bump (floating-ui, Vite, framework plugins) changes bundle sizes without touching uifn/.
+      - "package.json"
+      - "package-lock.json"
   workflow_dispatch:
+  # Nightly full run of dev (the default branch), as after a push: the Svelte shape baselines run on pull requests only.
+  schedule:
+    - cron: "41 3 * * *"
 
 permissions:
   contents: read
 
-# A newer push supersedes a PR's run; every dev push keeps its own run as evidence.
+# A newer push to a pull request cancels its older run. Pushes to one branch
+# share a group too: the run that has it finishes, and of the runs waiting
+# behind it GitHub keeps only the newest. Manual runs and re-runs get a group of
+# their own, so re-running an older commit never cancels the current one.
 concurrency:
-  group: uifn-browser-${{ github.event.pull_request.number || github.sha }}
+  group: uifn-browser-${{ github.run_attempt == '1' && (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -143,7 +161,7 @@ jobs:
           ./node_modules/.bin/turbo run build --filter=@uifn/example-svelte-workbench^...
 
       - name: Shape comparison tests
-        run: node --test uifn/examples/browser-qa/src/assertions/visual.test.mjs
+        run: node --test uifn/examples/browser-qa/src/assertions/visual.test.mjs uifn/examples/browser-qa/src/assertions/visual-containing-block.test.mjs
 
       - name: Verify shape baselines
         run: npm run verify:uifn-browser -- --shape-only

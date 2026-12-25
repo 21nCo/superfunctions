@@ -91,10 +91,11 @@ describe("named runtimes", () => {
         expect.objectContaining({ runtime: "default", instanceId: base.instanceId, state: "ready", attributed: true }),
       ]);
       // A duplicate start of one runtime does not touch the others.
-      expect((await run(primary, "up", "--runtime", "a")).value.error).toMatchObject({ code: "DEVFN_ALREADY_RUNNING", message: expect.stringContaining("runtime a") });
+      expect(await run(primary, "up", "--runtime", "a")).toMatchObject({ code: 0, value: { ok: true, alreadyRunning: true, runtime: "a", invocationId: a.invocationId } });
 
       // Reconfiguring one runtime replaces only it.
-      const reconfigured = (await run(primary, "up", "--runtime", "a", "--profile", "alt")).value;
+      expect((await run(primary, "up", "--runtime", "a", "--profile", "alt")).value.error).toMatchObject({ code: "DEVFN_RUNTIME_DRIFT", message: expect.stringContaining("runtime a") });
+      const reconfigured = (await run(primary, "restart", "--runtime", "a", "--profile", "alt")).value;
       expect(reconfigured).toMatchObject({ state: "ready", instanceId: a.instanceId, profile: "alt" });
       expect(reconfigured.invocationId).not.toBe(a.invocationId);
       expect((await served(reconfigured.allocations[0].port)).mode).toBe("alt");
@@ -118,7 +119,8 @@ describe("named runtimes", () => {
       await expect.poll(() => processExists(restartedA.processes[0].pid)).toBe(false);
       expect((await run(primary, "status", "--runtime", "a")).value).toMatchObject({ ok: false, state: "degraded" });
       expect((await run(primary, "status")).value).toMatchObject({ ok: true, state: "ready" });
-      const recoveredA = (await run(primary, "up", "--runtime", "a")).value;
+      expect((await run(primary, "up", "--runtime", "a")).value.error).toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining("runtime a") });
+      const recoveredA = (await run(primary, "restart", "--runtime", "a")).value;
       expect(recoveredA).toMatchObject({ state: "ready", instanceId: a.instanceId });
       expect((await run(primary, "status")).value).toMatchObject({ state: "ready" });
       expect(await served(base.allocations[0].port)).toMatchObject({ instance: base.instanceId });
@@ -152,7 +154,7 @@ describe("named runtimes", () => {
       expect((await run(primary, "status", "--runtime", "c")).value).toMatchObject({ runtime: "c", state: "starting" });
       // Recovering c takes over both of the dead holder's locks within the lock timeout (nothing is aged),
       // stops the orphan and starts again, concurrently with stopping a.
-      const [recoveredC, stoppedA, baseStatus] = await Promise.all([run(primary, "up", "--runtime", "c"), run(primary, "down", "--runtime", "a"), run(primary, "status")]);
+      const [recoveredC, stoppedA, baseStatus] = await Promise.all([run(primary, "restart", "--runtime", "c"), run(primary, "down", "--runtime", "a"), run(primary, "status")]);
       expect(recoveredC.value, JSON.stringify(recoveredC.value)).toMatchObject({ state: "ready", runtime: "c", instanceId: c.instanceId });
       expect(processExists(orphan)).toBe(false);
       expect(stoppedA.value.state).toBe("stopped");
@@ -161,7 +163,7 @@ describe("named runtimes", () => {
       // Cleanup never guesses which runtime was meant.
       expect((await run(primary, "down")).value.state).toBe("stopped");
       const notRunning = await run(primary, "down");
-      expect(notRunning.value.error).toMatchObject({ code: "DEVFN_NOT_RUNNING", details: { runtime: "default", otherRuntimes: ["c"] } });
+      expect(notRunning).toEqual({ code: 0, value: { ok: true, state: "stopped", alreadyStopped: true, runtime: "default", otherRuntimes: ["c"] } });
       expect(processExists(recoveredC.value.processes[0].pid)).toBe(true);
       // A receipt at runtime d's paths that records runtime c is refused, not adopted or stopped.
       const d = await resolveInstanceIdentity("runtimes-fixture", primary, "d");
@@ -308,7 +310,7 @@ describe("named runtimes", () => {
 
       // (f) The winner rewrites its own files on a profile switch and after down and up; down releases only its claim.
       const winner = winners[0].runtime;
-      const switched = (await run("up", "--runtime", winner, "--profile", "alt")).value;
+      const switched = (await run("restart", "--runtime", winner, "--profile", "alt")).value;
       expect(switched).toMatchObject({ state: "ready", profile: "alt" });
       expect(await read("config/app.a-b.env")).toContain(`DEVFN_PORT_APP=${switched.allocations[0].port}`);
       expect((await run("down", "--runtime", winner)).value.state).toBe("stopped");
@@ -393,7 +395,7 @@ describe("named runtimes", () => {
       await chmod(path.join(cwd, "ro"), 0o555);
       expect((await run("up", "--runtime", "p")).value.error).toMatchObject({ code: "DEVFN_START_FAILED" });
       await chmod(path.join(cwd, "ro"), 0o755);
-      expect((await run("down", "--runtime", "p")).value.error).toMatchObject({ code: "DEVFN_NOT_RUNNING" });
+      expect((await run("down", "--runtime", "p")).value).toMatchObject({ ok: true, state: "stopped", alreadyStopped: true });
       expect((await run("up", "--runtime", "p")).value.state).toBe("ready");
       expect((await run("down", "--runtime", "p")).value.state).toBe("stopped");
 

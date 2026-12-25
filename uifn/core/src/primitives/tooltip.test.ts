@@ -6,7 +6,7 @@ describe('tooltip primitive', () => {
     const tooltip = createTooltipController({
       delayDuration: 700,
       defaultOpen: false,
-    });
+    }, { scopeId: 'test-tooltip' });
 
     tooltip.actions.openWithDelay();
     expect(tooltip.state.open).toBe(false);
@@ -33,7 +33,7 @@ describe('tooltip primitive', () => {
     const tooltip = createTooltipController({
       side: 'bottom',
       delayDuration: 700,
-    });
+    }, { scopeId: 'test-tooltip' });
 
     expect(tooltip.state.policy.position).toBe('anchor');
     expect(tooltip.state.placement).toBe('bottom');

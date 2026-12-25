@@ -198,6 +198,13 @@ still work, the default is `1em`, and explicit `width` and `height` take precede
 Icons with a `currentColor` stroke also accept `stroke="regular"` or `stroke="strong"`.
 These use `--uifn-icon-stroke-regular` and `--uifn-icon-stroke-strong`, with fallbacks
 of `1.75` and `2.25`. Stroke tokens override literal stroke widths in eligible icons.
+In single-artwork icons, a root width that you set with `strokeWidth` in React or
+`stroke-width` in Svelte takes precedence over the token. Every path that inherits
+its width from the root uses your value, including paths revealed by host CSS.
+Literal widths authored on individual paths still follow the token. When a visible
+path already uses the token, this includes literal widths on fixed-colour paths in
+the same icon. In style variants and sprites, the token takes precedence over a
+root width.
 Icons without a `currentColor` stroke ignore the tokens. Width expressions such
 as `calc()` keep their authored values. The fallbacks work without installing UIfn.
 Single-artwork React and Svelte icons can apply tokens to eligible
@@ -206,6 +213,25 @@ geometry revealed by host CSS and display animations that target their own
 element. Fixed-colour copies, mask geometry, and inherited width expressions
 keep their widths. A caller-supplied `style` disables the revealed stroke token.
 Style variants and sprites determine token eligibility from visible artwork.
+
+## React imports in Next.js
+
+Set `extensionlessImports` to `true` on the React target in `iconfn.config.json`
+if your app builds the generated TypeScript source with Next.js Turbopack.
+
+```json
+{
+  "icons": ["lucide:house"],
+  "targets": [{ "framework": "react", "outDir": "src/icons", "importPath": "./icons", "extensionlessImports": true }]
+}
+```
+
+Rerun `iconfn generate`, then use named imports from the generated barrel, such
+as `import { LucideHouse } from "./icons"` inside `src`. Set `importPath` to the
+specifier your app uses so `iconfn check` counts these imports. With
+`extensionlessImports` omitted or `false`, IconFn emits `.js` specifiers for
+TypeScript projects that compile the generated files to Node-compatible
+JavaScript.
 
 ## Svelte target
 

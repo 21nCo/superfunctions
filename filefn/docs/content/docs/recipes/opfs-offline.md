@@ -9,22 +9,56 @@ Goal: a flaky-network-friendly upload that persists across tab reloads and resum
 
 ## Enable
 
+Upgrade the server first: built-in replay needs a server that confirms the replay scope (on npm, `@filefn/server` 0.8.1 or later) and its [schema version 2 upgrade](../reference/schema). See the [client 0.5 migration](../reference/changelog).
+
+Start one client and its sync when your app initializes a signed-in session, including after a reload. `readSession` reads your current local session without a network request, including any account changes from other tabs.
+
 ```ts
-const client = createFileFnClient({
-  baseUrl: "/filefn",
-  offline: {
-    enabled: true,
-    partition: { serviceId: "app", principal: { kind: "user", principalId: session.userId } },
-    // Who the live credentials act for now (another tab may have switched
-    // accounts), read from local state: it is called offline too.
-    currentPrincipal: () => readLocalSessionPrincipal(),
-    // Credentials issued for exactly this principal (null when there are none).
-    getAuthHeaders: (principal) => readHeadersFor(principal),
-  },
-});
+// offline-session.ts
+import { createFileFnClient } from "@filefn/client";
+
+type Session = { userId: string; tenantId?: string; accessToken: string };
+
+export function startOfflineUploads(session: Session, readSession: () => Session | null) {
+  const { userId, tenantId } = session;
+  function headersFor(id: string, tenant?: string): Record<string, string> | null {
+    const live = readSession();
+    return live?.userId === id && live.tenantId === tenant
+      ? { Authorization: `Bearer ${live.accessToken}` }
+      : null;
+  }
+
+  const client = createFileFnClient({
+    // Absolute, so a <base href> cannot send the bearer token to another origin.
+    baseUrl: new URL("/filefn", location.origin).href,
+    credentials: "omit",
+    getAuthHeaders: () => {
+      const headers = headersFor(userId, tenantId);
+      if (!headers) throw new Error("The signed-in account changed");
+      return headers;
+    },
+    offline: {
+      enabled: true,
+      implicitReplay: false,
+      partition: { serviceId: "app", principal: { kind: "user", principalId: userId, tenantId } },
+      currentPrincipal: () => {
+        const live = readSession();
+        return live ? { kind: "user", principalId: live.userId, tenantId: live.tenantId } : null;
+      },
+      getAuthHeaders: (principal) => principal.kind === "user"
+        ? headersFor(principal.principalId, principal.tenantId)
+        : null,
+    },
+  });
+  // Without OPFS or Web Locks there is no queue to replay; online uploads still work.
+  if (client.getOfflineQueue().capabilities().durable) client.createOfflineSync().start();
+  return client;
+}
 ```
 
-That's it. Every `uploadFile(...)` call made offline:
+Keep the returned client for that user and tenant. Call `client.dispose()` on sign-out, before creating a client for a different account, and when your app tears down the session. Disposal stops the sync and keeps its queued uploads for the next time that account signs in. See the [SvelteKit root layout](../frameworks/sveltekit#client-wiring) for a framework example.
+
+Where `capabilities().durable` is false, an upload started offline is refused with `FILEFN_QUEUE_REFUSED`. Otherwise, every `uploadFile(...)` call made offline:
 
 1. Stages the bytes as a new generation in the user's partition of the durable queue.
 2. Returns an `UploadHandle` whose `done()` waits for publication.
@@ -68,7 +102,9 @@ const handle = client.uploadFile({ policy: "user-image", file });
 handle.abort();
 ```
 
-An abort before the first upload request was admitted removes the staged generation and sends nothing. Once a request was admitted nothing is removed: `done()` rejects with `FILEFN_QUEUE_UPLOAD_STARTED` and the generation can still be published, so cancel it through the queue (`client.getOfflineQueue().cancel(...)`) if it must not be. See [Features › Offline](../features/offline).
+For an upload staged offline, aborting before the first upload request is admitted removes the staged generation without sending a request. Once a request has been admitted, `done()` rejects with `FILEFN_QUEUE_UPLOAD_STARTED` and the generation stays in the queue. Use `client.getOfflineQueue().cancel(...)` to request cancellation of that generation. See [Features › Offline](../features/offline) for how cancellation interacts with publication.
+
+For a direct online upload, `abort()` cancels in-flight upload requests. There is no staged generation to cancel or resume.
 
 ## Quota
 
@@ -84,20 +120,24 @@ if (quota - usage < file.size) {
 
 ## Headless mode
 
-If you want full control over when queued work runs (e.g. an Electron app),
-turn implicit replay off and drive the partitioned queue with an explicit
-`OfflineSync`:
+For full control over when queued work runs (e.g. in Electron), keep the same
+`implicitReplay: false` configuration. To handle sync errors yourself, replace
+the line in `startOfflineUploads` that starts the sync, so the client still has
+only one:
 
 ```ts
-const client = createFileFnClient({
-  baseUrl: "/filefn",
-  offline: { enabled: true, implicitReplay: false, partition, currentPrincipal, getAuthHeaders },
-});
+// Replaces the createOfflineSync() line in startOfflineUploads; do not add a second sync.
+if (client.getOfflineQueue().capabilities().durable) {
+  client.createOfflineSync({ onSyncError: (error, entryId) => report(error, entryId) }).start();
+}
+```
 
-const sync = client.createOfflineSync({ onSyncError: (error, entryId) => report(error, entryId) });
-sync.start();                               // online events, cross-tab wakeups, idle polls
+That sync runs on online events, cross-tab wakeups and idle polls. With the
+returned client, you can also advance one entry yourself:
+
+```ts
 await client.getOfflineQueue().process(id); // advance one entry now
-sync.dispose();                             // or client.dispose(), which disposes it too
+client.dispose();                           // at session teardown, stops the sync too
 ```
 
 ## See also

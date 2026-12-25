@@ -293,7 +293,7 @@ const primitiveDefinitions = [
   }),
   define('HoverCard', {
     family: 'modal-overlay', requirements: ['PRIM-002'],
-    anatomy: ['root:div', 'trigger:a', 'positioner:div', 'content:div', 'arrow:div'], inputs: ['open:boolean', 'defaultOpen:boolean', 'openDelay:number', 'closeDelay:number', 'placement:string'], events: ['POINTER_ENTER', 'POINTER_LEAVE', 'FOCUS', 'BLUR', 'OPEN', 'CLOSE'], states: ['closed', 'opening-delay', 'open', 'closing-delay'],
+    anatomy: ['root:div', 'trigger:a', 'positioner:div', 'content:div', 'arrow:div'], inputs: ['open:boolean', 'defaultOpen:boolean', 'openDelay:number', 'closeDelay:number', 'placement:string', 'sideOffset:number', 'alignOffset:number', 'collisionPadding:number'], events: ['POINTER_ENTER', 'POINTER_LEAVE', 'FOCUS', 'BLUR', 'OPEN', 'CLOSE'], states: ['closed', 'opening-delay', 'open', 'closing-delay'],
     controlledModel: controlled('open', 'defaultOpen', 'OPEN_CHANGE'), domServices: [D.root, D.layer, D.focus, D.position, D.portal],
   }),
   define('ImageCropper', {
@@ -355,7 +355,7 @@ const primitiveDefinitions = [
   }),
   define('Popover', {
     family: 'modal-overlay', requirements: ['PRIM-002'],
-    anatomy: ['root:div', 'anchor:div', 'trigger:button', 'positioner:div', 'content:div', 'title:heading', 'description:p', 'arrow:div', 'close:button'], inputs: ['open:boolean', 'defaultOpen:boolean', 'modal:boolean', 'placement:string', 'closeOnEscape:boolean', 'closeOnInteractOutside:boolean'], events: ['OPEN', 'CLOSE', 'ESCAPE', 'INTERACT_OUTSIDE'], states: ['closed', 'opening', 'open', 'closing'],
+    anatomy: ['root:div', 'anchor:div', 'trigger:button', 'positioner:div', 'content:div', 'title:heading', 'description:p', 'arrow:div', 'close:button'], inputs: ['open:boolean', 'defaultOpen:boolean', 'modal:boolean', 'placement:string', 'sideOffset:number', 'alignOffset:number', 'collisionPadding:number', 'closeOnEscape:boolean', 'closeOnInteractOutside:boolean'], events: ['OPEN', 'CLOSE', 'ESCAPE', 'INTERACT_OUTSIDE'], states: ['closed', 'opening', 'open', 'closing'],
     controlledModel: controlled('open', 'defaultOpen', 'OPEN_CHANGE'), domServices: [D.root, D.layer, D.focus, D.position, D.portal],
   }),
   define('Progress', {
@@ -457,7 +457,7 @@ const primitiveDefinitions = [
   }),
   define('Tooltip', {
     family: 'modal-overlay', requirements: ['PRIM-002'],
-    anatomy: ['root:span', 'trigger:button', 'positioner:div', 'content:div', 'arrow:div'], inputs: ['open:boolean', 'defaultOpen:boolean', 'openDelay:number', 'closeDelay:number', 'placement:string', 'disabled:boolean'], events: ['POINTER_ENTER', 'POINTER_LEAVE', 'FOCUS', 'BLUR', 'OPEN', 'CLOSE', 'ESCAPE'], states: ['closed', 'opening-delay', 'open', 'closing-delay'],
+    anatomy: ['root:span', 'trigger:button', 'positioner:div', 'content:div', 'arrow:div'], inputs: ['open:boolean', 'defaultOpen:boolean', 'openDelay:number', 'closeDelay:number', 'placement:string', 'sideOffset:number', 'alignOffset:number', 'collisionPadding:number', 'disabled:boolean'], events: ['POINTER_ENTER', 'POINTER_LEAVE', 'FOCUS', 'BLUR', 'OPEN', 'CLOSE', 'ESCAPE'], states: ['closed', 'opening-delay', 'open', 'closing-delay'],
     controlledModel: controlled('open', 'defaultOpen', 'OPEN_CHANGE'), domServices: [D.root, D.layer, D.position, D.portal], accessibilityNotes: ['Content supplies a description relationship and never replaces the trigger accessible name by accident.'],
   }),
   define('Tour', {

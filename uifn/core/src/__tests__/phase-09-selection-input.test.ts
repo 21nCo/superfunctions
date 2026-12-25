@@ -24,16 +24,16 @@ import {
 describe('PHASE_09 selection and input vectors', () => {
   it('TV-PRIM-004-P exposes canonical state and anatomy for all ten selection primitives', () => {
     const controllers = [
-      createCheckboxController({ defaultChecked: true }),
-      createCheckboxGroupController({ items: ['a', 'b'], defaultValue: ['a'] }),
-      createComboboxController({ items: ['a', 'b'], defaultValue: 'a' }),
-      createListboxController({ items: ['a', 'b'], defaultValue: 'a' }),
-      createRadioGroupController({ items: ['a', 'b'], defaultValue: 'a' }),
-      createSegmentGroupController({ items: ['a', 'b'], defaultValue: 'a' }),
-      createSelectController({ items: ['a', 'b'], defaultValue: 'a' }),
-      createTagsInputController({ defaultValue: ['a'] }),
-      createToggleController({ defaultPressed: true }),
-      createToggleGroupController({ items: ['a', 'b'], type: 'multiple', defaultValue: ['a'] }),
+      createCheckboxController({ defaultChecked: true }, { scopeId: 'test-checkbox' }),
+      createCheckboxGroupController({ items: ['a', 'b'], defaultValue: ['a'] }, { scopeId: 'test-checkbox-group' }),
+      createComboboxController({ items: ['a', 'b'], defaultValue: 'a' }, { scopeId: 'test-combobox' }),
+      createListboxController({ items: ['a', 'b'], defaultValue: 'a' }, { scopeId: 'test-listbox' }),
+      createRadioGroupController({ items: ['a', 'b'], defaultValue: 'a' }, { scopeId: 'test-radio-group' }),
+      createSegmentGroupController({ items: ['a', 'b'], defaultValue: 'a' }, { scopeId: 'test-segment-group' }),
+      createSelectController({ items: ['a', 'b'], defaultValue: 'a' }, { scopeId: 'test-select' }),
+      createTagsInputController({ defaultValue: ['a'] }, { scopeId: 'test-tags-input' }),
+      createToggleController({ defaultPressed: true }, { scopeId: 'test-toggle' }),
+      createToggleGroupController({ items: ['a', 'b'], type: 'multiple', defaultValue: ['a'] }, { scopeId: 'test-toggle-group' }),
     ];
 
     expect(controllers.map((controller) => controller.state.primitive)).toEqual([
@@ -50,13 +50,13 @@ describe('PHASE_09 selection and input vectors', () => {
 
   it('TV-PRIM-005-P exposes composition-safe state and anatomy for all seven input primitives', () => {
     const controllers = [
-      createAutocompleteController({ items: ['a', 'b'] }),
-      createClipboardController({ capability: { writeText: async () => {} } }),
-      createEditableController({ defaultValue: 'draft' }),
-      createFileUploadController(),
-      createNumberInputController({ defaultValue: '1' }),
-      createPasswordInputController({ defaultValue: 'password' }),
-      createPinInputController({ defaultValue: '12', length: 4 }),
+      createAutocompleteController({ items: ['a', 'b'] }, { scopeId: 'test-autocomplete' }),
+      createClipboardController({ capability: { writeText: async () => {} } }, { scopeId: 'test-clipboard' }),
+      createEditableController({ defaultValue: 'draft' }, { scopeId: 'test-editable' }),
+      createFileUploadController({}, { scopeId: 'test-file-upload' }),
+      createNumberInputController({ defaultValue: '1' }, { scopeId: 'test-number-input' }),
+      createPasswordInputController({ defaultValue: 'password' }, { scopeId: 'test-password-input' }),
+      createPinInputController({ defaultValue: '12', length: 4 }, { scopeId: 'test-pin-input' }),
     ];
 
     expect(controllers.map((controller) => Object.keys(controller.parts).length)).toEqual([9, 3, 9, 12, 9, 6, 6]);
@@ -76,7 +76,7 @@ describe('PHASE_09 selection and input vectors', () => {
       itemAdapter: adapter,
       defaultValue: '2',
       name: 'city',
-    });
+    }, { scopeId: 'test-select' });
 
     expect(controller.state.value).toBe('2');
     expect(controller.state.formValues).toEqual(['city:2']);
@@ -90,7 +90,7 @@ describe('PHASE_09 selection and input vectors', () => {
       items: ['member', 'administrator'],
       defaultValue: 'member',
       name: 'role',
-    });
+    }, { scopeId: 'test-listbox' });
     expect(single.parts.hiddenInput.getProps('member').attributes?.value).toBe('member');
     single.actions.select('administrator', 'pointer');
     expect(single.state.formValues).toEqual(['administrator']);
@@ -101,7 +101,7 @@ describe('PHASE_09 selection and input vectors', () => {
       defaultValue: ['member', 'administrator'],
       multiple: true,
       name: 'roles',
-    });
+    }, { scopeId: 'test-listbox' });
     expect(multiple.parts.hiddenInput.getProps('administrator').attributes?.value).toBe('administrator');
     single.destroy();
     multiple.destroy();
@@ -112,7 +112,7 @@ describe('PHASE_09 selection and input vectors', () => {
       items: ['alpha', 'beta'],
       defaultValue: 'alpha',
       defaultOpen: true,
-    });
+    }, { scopeId: 'test-select' });
     const preventDefault = vi.fn();
 
     controller.parts.trigger.getProps().on?.keydown?.({ key: 'Escape', preventDefault });
@@ -133,7 +133,7 @@ describe('PHASE_09 selection and input vectors', () => {
     const combobox = createComboboxController({
       items: ['alpha', 'beta'],
       defaultOpen: true,
-    });
+    }, { scopeId: 'test-combobox' });
     combobox.parts.input.getProps().on?.keydown?.({ key: 'ArrowDown' });
 
     expect(combobox.parts.input.getProps().aria?.activedescendant).toBe(
@@ -144,7 +144,7 @@ describe('PHASE_09 selection and input vectors', () => {
     const select = createSelectController({
       items: ['alpha', 'beta'],
       defaultOpen: true,
-    });
+    }, { scopeId: 'test-select' });
     select.parts.trigger.getProps().on?.keydown?.({ key: 'ArrowDown' });
     expect(select.parts.trigger.getProps().aria?.activedescendant).toBe(
       select.parts.item.getProps('beta').id,
@@ -159,7 +159,7 @@ describe('PHASE_09 selection and input vectors', () => {
       items: ['left', 'center', 'right'],
       type: 'single',
       defaultValue: 'left',
-    });
+    }, { scopeId: 'test-toggle-group' });
 
     controller.parts.item.getProps('center').on?.click?.({ type: 'click' });
 
@@ -174,7 +174,7 @@ describe('PHASE_09 selection and input vectors', () => {
     const controller = createTagsInputController({
       defaultValue: ['alpha'],
       name: 'tags',
-    });
+    }, { scopeId: 'test-tags-input' });
     const preventDefault = vi.fn();
     const input = controller.parts.input;
 
@@ -197,8 +197,8 @@ describe('PHASE_09 selection and input vectors', () => {
       { id: 'two', value: 'two', label: 'Second option', textValue: 'Second option' },
     ];
     for (const controller of [
-      createAutocompleteController({ items }),
-      createComboboxController({ items, defaultValue: 'one' }),
+      createAutocompleteController({ items }, { scopeId: 'test-autocomplete' }),
+      createComboboxController({ items, defaultValue: 'one' }, { scopeId: 'test-combobox' }),
     ]) {
       controller.actions.setInputValue('Second');
       controller.parts.item.getProps('two').on?.click?.({ type: 'click' });
@@ -211,7 +211,7 @@ describe('PHASE_09 selection and input vectors', () => {
   });
 
   it('honors Editable controlled and default editing inputs', () => {
-    const uncontrolled = createEditableController({ defaultEditing: true });
+    const uncontrolled = createEditableController({ defaultEditing: true }, { scopeId: 'test-editable' });
     expect(uncontrolled.state.editing).toBe(true);
     uncontrolled.actions.cancel();
     expect(uncontrolled.state.editing).toBe(false);
@@ -221,7 +221,7 @@ describe('PHASE_09 selection and input vectors', () => {
     const controlled = createEditableController({
       editing: true,
       onEditingChange: (editing) => changes.push(editing),
-    });
+    }, { scopeId: 'test-editable' });
     controlled.actions.submit();
     expect(controlled.state.editing).toBe(true);
     expect(changes).toEqual([false]);
@@ -233,7 +233,7 @@ describe('PHASE_09 selection and input vectors', () => {
   });
 
   it('TV-PRIM-004-P keeps Checkbox form values separate from controlled checked state', () => {
-    const controller = createCheckboxController({ value: 'accepted', defaultChecked: false, name: 'terms' });
+    const controller = createCheckboxController({ value: 'accepted', defaultChecked: false, name: 'terms' }, { scopeId: 'test-checkbox' });
     expect(controller.state.controlled).toBe(false);
     expect(controller.parts.root.getProps().on?.click).toBeUndefined();
     controller.actions.setChecked(true);
@@ -243,7 +243,7 @@ describe('PHASE_09 selection and input vectors', () => {
   });
 
   it('TV-PRIM-004-P keeps the Checkbox indicator synchronized with checked state', () => {
-    const controller = createCheckboxController({ defaultChecked: true });
+    const controller = createCheckboxController({ defaultChecked: true }, { scopeId: 'test-checkbox' });
 
     expect(controller.parts.indicator.getProps()).toMatchObject({
       hidden: false,
@@ -261,11 +261,11 @@ describe('PHASE_09 selection and input vectors', () => {
   });
 
   it('TV-PRIM-004-P preserves disabled Checkbox diagnostics without enabled label activation', () => {
-    const enabled = createCheckboxController({ defaultChecked: false });
+    const enabled = createCheckboxController({ defaultChecked: false }, { scopeId: 'test-checkbox' });
     expect(enabled.parts.root.getProps().on?.click).toBeUndefined();
     enabled.destroy();
 
-    const disabled = createCheckboxController({ defaultChecked: false, disabled: true });
+    const disabled = createCheckboxController({ defaultChecked: false, disabled: true }, { scopeId: 'test-checkbox' });
     disabled.parts.root.getProps().on?.click?.({ type: 'click' });
     expect(disabled.state.checked).toBe(false);
     expect(disabled.state.lastError?.code).toBe('UIFN_ERR_DISABLED_INTERACTION');
@@ -277,7 +277,7 @@ describe('PHASE_09 selection and input vectors', () => {
       items: [{ id: 'tokyo', value: { code: 13 }, label: 'Tokyo' }],
       defaultValue: 'tokyo',
       name: 'city',
-    })).toThrowError(expect.objectContaining<Partial<UIFnError>>({ code: 'UIFN_FORM_VALUE_SERIALIZATION' }));
+    }, { scopeId: 'test-select' })).toThrowError(expect.objectContaining<Partial<UIFnError>>({ code: 'UIFN_FORM_VALUE_SERIALIZATION' }));
   });
 
   it('TV-PRIM-004-P keeps controlled state authoritative and rejects stale reconciliation', () => {
@@ -287,7 +287,7 @@ describe('PHASE_09 selection and input vectors', () => {
       value: 'alpha',
       syncSequence: 10,
       onValueChange: (value) => changes.push(value),
-    });
+    }, { scopeId: 'test-select' });
 
     controller.actions.select('beta');
     expect(controller.state.value).toBe('alpha');
@@ -311,7 +311,7 @@ describe('PHASE_09 selection and input vectors', () => {
       required: true,
       nullable: false,
       name: 'choice',
-    });
+    }, { scopeId: 'test-listbox' });
     controller.actions.setItems(['alpha']);
     expect(controller.state.value).toBe('alpha');
     expect(controller.state.valid).toBe(true);
@@ -332,7 +332,7 @@ describe('PHASE_09 selection and input vectors', () => {
     const controller = createAutocompleteController({
       items: [{ value: 'tokyo', textValue: '東京', label: '東京' }],
       onInputValueChange: (value) => selectionChanges.push(value),
-    });
+    }, { scopeId: 'test-autocomplete' });
 
     controller.actions.compositionStart();
     controller.actions.compositionUpdate('とう');
@@ -349,7 +349,7 @@ describe('PHASE_09 selection and input vectors', () => {
   });
 
   it('TV-PRIM-005-P preserves caret, paste, autofill, locale step, completion, and reset semantics', () => {
-    const number = createNumberInputController({ defaultValue: '1,5', locale: 'de-DE', step: 0.5 });
+    const number = createNumberInputController({ defaultValue: '1,5', locale: 'de-DE', step: 0.5 }, { scopeId: 'test-number-input' });
     expect(number.state.numberValue).toBe(1.5);
     number.actions.increment();
     expect(number.state.numberValue).toBe(2);
@@ -364,7 +364,7 @@ describe('PHASE_09 selection and input vectors', () => {
     expect(number.state.numberValue).toBe(1.5);
 
     const pinComplete = vi.fn();
-    const pin = createPinInputController({ length: 4, onComplete: pinComplete });
+    const pin = createPinInputController({ length: 4, onComplete: pinComplete }, { scopeId: 'test-pin-input' });
     pin.actions.compositionStart();
     pin.actions.compositionUpdate('１２');
     expect(pin.state.valueLength).toBe(0);
@@ -388,7 +388,7 @@ describe('PHASE_09 selection and input vectors', () => {
   it('TV-PRIM-005-N reports denied clipboard and rejected files without fake success', async () => {
     const clipboard = createClipboardController({
       capability: { writeText: async () => { throw new DOMException('Denied', 'NotAllowedError'); } },
-    });
+    }, { scopeId: 'test-clipboard' });
     await expect(clipboard.actions.copy('public')).rejects.toMatchObject({ code: 'UIFN_CLIPBOARD_DENIED' });
     expect(clipboard.state.status).toBe('error');
     expect(clipboard.state.operationCount).toBe(0);
@@ -399,7 +399,7 @@ describe('PHASE_09 selection and input vectors', () => {
       maxSize: 100,
       required: true,
       onReject: (code) => rejected.push(code),
-    });
+    }, { scopeId: 'test-file-upload' });
     expect(files.parts.input.getProps().attributes?.required).toBe(true);
     files.actions.selectFiles([{ name: 'notes.txt', size: 10, type: 'text/plain' }]);
     expect(files.state.status).toBe('rejected');
@@ -433,9 +433,9 @@ describe('PHASE_09 selection and input vectors', () => {
 
   it('TV-PRIM-005-N redacts password, pin, and file payloads from state and snapshots', () => {
     const secret = 'correct horse battery staple';
-    const password = createPasswordInputController({ defaultValue: secret });
-    const pin = createPinInputController({ defaultValue: '9876', length: 4 });
-    const files = createFileUploadController();
+    const password = createPasswordInputController({ defaultValue: secret }, { scopeId: 'test-password-input' });
+    const pin = createPinInputController({ defaultValue: '9876', length: 4 }, { scopeId: 'test-pin-input' });
+    const files = createFileUploadController({}, { scopeId: 'test-file-upload' });
     files.actions.selectFiles([{ name: 'private-tax-return.pdf', size: 42, type: 'application/pdf', native: { bytes: 'classified' } }]);
 
     const evidence = JSON.stringify({

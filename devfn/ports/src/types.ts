@@ -107,6 +107,10 @@ export interface ReservationInput {
   proxyListenerPorts?: readonly number[];
   /** The same instance's ready invocation whose leases will be replaced after validation. */
   replacingInvocationId?: string;
+  /** Optional owner identities to record atomically in the reservation transaction. */
+  owners?: readonly LifecycleOwner[];
+  /** Initial invocation state (defaults to "planning"; "ready" allows atomic attach registration). */
+  initialState?: "planning" | "ready";
 }
 
 export interface ListenerInfo {

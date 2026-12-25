@@ -18,7 +18,7 @@
     "@superfunctions/http-hono": "file:../../../../packages/http-hono",
     "dotenv": "^17.2.3",
     "drizzle-orm": "^0.45.1",
-    "hono": "4.11.9",
+    "hono": "4.13.27",
     "@plugfn/core": "file:../../../core",
     "postgres": "^3.4.7"
   },
