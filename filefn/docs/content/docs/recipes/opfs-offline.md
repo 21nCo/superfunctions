@@ -9,7 +9,7 @@ Goal: a flaky-network-friendly upload that persists across tab reloads and resum
 
 ## Enable
 
-Upgrade the server first: built-in replay needs the [schema version 2 upgrade](../reference/schema) and `@filefn/server` 0.8.1 or later. See the [client 0.5 migration](../reference/changelog).
+Upgrade the server first: built-in replay needs a server that confirms the replay scope (on npm, `@filefn/server` 0.8.1 or later) and its [schema version 2 upgrade](../reference/schema). See the [client 0.5 migration](../reference/changelog).
 
 Start one client and its sync when your app initializes a signed-in session, including after a reload. `readSession` reads your current local session without a network request, including any account changes from other tabs.
 

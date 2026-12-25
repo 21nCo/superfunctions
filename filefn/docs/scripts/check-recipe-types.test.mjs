@@ -500,3 +500,111 @@ test("the SvelteKit framework starts one account sync and authorizes only mounte
     assert.deepEqual(calls, ["started", "disposed", "started", "disposed", "disposed"]);
   });
 });
+
+/** Imports the page's Svelte snippets, compiled for the browser, over the page's own client helper. */
+async function importSvelteSnippets(markdown, markers, fakes) {
+  const { compile } = await import("svelte/compiler");
+  // Node resolves "svelte" to its server build, which cannot mount a component.
+  const browserSvelte = (path) => new URL(path, import.meta.resolve("svelte")).href;
+  const snippets = [...markdown.matchAll(/^```svelte[ \t]*\r?\n([\s\S]*?)^```/gm)].map((match) => match[1]);
+  const names = Object.keys(markers);
+  const modules = names.map((name) => {
+    const matches = snippets.filter((code) => code.includes(markers[name]));
+    assert.equal(matches.length, 1, `one Svelte snippet with ${markers[name]}`);
+    const { js } = compile(matches[0], { filename: `${name}.svelte`, generate: "client", discloseVersion: false });
+    const code = js.code
+      .replace(/^import '([^']+)'/gm, (_, specifier) => `import "${browserSvelte(`${specifier.replace("svelte/", "./")}.js`)}"`)
+      .replace(/(from\s+)'([^']+)'/g, '$1"$2"')
+      .replaceAll('"$lib/client/filefn"', '"../lib/client/filefn"');
+    return `\`\`\`ts\n// src/snippets/${name}.ts\n${code}\n\`\`\``;
+  });
+  const entry = [...names.map((name) => `export { default as ${name} } from "./${name}";`), 'export { mount, unmount, flushSync, createRawSnippet } from "svelte";'];
+  modules.push(`\`\`\`ts\n// src/snippets/entry.ts\n${entry.join("\n")}\n\`\`\``);
+  return importBlock([markdown, ...modules].join("\n\n"), "src/snippets/entry.ts", { ...fakes, svelte: `export * from "${browserSvelte("./index-client.js")}";` });
+}
+
+test("the SvelteKit root layout and preview component follow the live session", async () => {
+  const { JSDOM } = await import("jsdom");
+  const { writable } = await import("svelte/store");
+  const { window } = new JSDOM("<!doctype html><body></body>", { url: "https://app.example/" });
+  const localSession = writable({ userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" });
+  const calls = [];
+  const renders = [];
+  const globals = {
+    window,
+    ...Object.fromEntries(["document", "navigator", "location", "Node", "Element", "HTMLElement", "Text", "Comment"].map((name) => [name, window[name]])),
+    localSession,
+    makeClient: ({ offline }) => {
+      const { principalId, tenantId } = offline.partition.principal;
+      const account = `${principalId}/${tenantId}`;
+      return {
+        getOfflineQueue: () => ({ capabilities: () => ({ durable: true }) }),
+        createOfflineSync: () => ({ start: () => calls.push(`started ${account}`) }),
+        dispose: () => calls.push(`disposed ${account}`),
+        resolveRenderable: ({ fileId }) => new Promise((done) => {
+          renders.push({ account, fileId, ready: (url) => done({ state: "ready", source: { mode: "original", url } }) });
+        }),
+      };
+    },
+  };
+  const fakes = {
+    "$app/environment": "export const browser = true;",
+    "$lib/client/session": "export const localSession = globalThis.localSession;",
+    "@filefn/client": "export const createFileFnClient = (options) => globalThis.makeClient(options);",
+  };
+
+  await withGlobals(globals, async () => {
+    const { Layout, Preview, mount, unmount, flushSync, createRawSnippet } = await importSvelteSnippets(
+      read(sveltekitFramework),
+      { Layout: "<!-- src/routes/+layout.svelte -->", Preview: "client.resolveRenderable(" },
+      fakes,
+    );
+    const target = window.document.body;
+    const settle = async () => {
+      await new Promise((done) => setTimeout(done));
+      flushSync();
+    };
+    const imageSource = () => target.querySelector("img")?.getAttribute("src") ?? null;
+
+    // The layout alone starts replay on load, and follows every session change.
+    const layout = mount(Layout, { target, props: { children: createRawSnippet(() => ({ render: () => "<main></main>" })) } });
+    flushSync();
+    assert.ok(target.querySelector("main"));
+    assert.deepEqual(calls.splice(0), ["started user-a/tenant-1"]);
+    localSession.update((session) => ({ ...session, accessToken: "test-token-a2" }));
+    assert.deepEqual(calls.splice(0), [], "a token refresh keeps the client");
+    localSession.set({ userId: "user-a", tenantId: "tenant-2", accessToken: "test-token-b" });
+    assert.deepEqual(calls.splice(0), ["disposed user-a/tenant-1", "started user-a/tenant-2"]);
+    localSession.set(null);
+    assert.deepEqual(calls.splice(0), ["disposed user-a/tenant-2"]);
+    localSession.set({ userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" });
+    assert.deepEqual(calls.splice(0), ["started user-a/tenant-1"]);
+
+    const preview = mount(Preview, { target, props: { fileId: "file-1" } });
+    flushSync();
+    renders[0].ready("blob:preview-a");
+    await settle();
+    assert.equal(imageSource(), "blob:preview-a");
+
+    // An account switch clears the previous account's preview before the next one resolves.
+    localSession.set({ userId: "user-b", tenantId: "tenant-1", accessToken: "test-token-b" });
+    flushSync();
+    assert.equal(imageSource(), null);
+    // A result for user B that arrives after sign-out is not shown.
+    localSession.set(null);
+    flushSync();
+    renders[1].ready("blob:preview-b");
+    await settle();
+    assert.equal(imageSource(), null);
+    assert.deepEqual(renders.map(({ account, fileId }) => [account, fileId]), [["user-a/tenant-1", "file-1"], ["user-b/tenant-1", "file-1"]]);
+    await unmount(preview);
+
+    // Leaving the layout stops the sync and the session subscription.
+    localSession.set({ userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" });
+    calls.length = 0;
+    await unmount(layout);
+    localSession.set({ userId: "user-b", tenantId: "tenant-1", accessToken: "test-token-b" });
+    assert.deepEqual(calls, ["disposed user-a/tenant-1"]);
+  });
+  window.close();
+});
