@@ -1,9 +1,9 @@
 import { KeyObject } from "node:crypto";
 import { PerformanceEntry } from "node:perf_hooks";
-import { TextDecoderStream, TextEncoderStream } from "node:stream/web";
+import { CompressionStream, DecompressionStream, TextDecoderStream, TextEncoderStream } from "node:stream/web";
 import { URL, URLSearchParams } from "node:url";
 import { MIMEParams, MIMEType, types } from "node:util";
-import { Serializer } from "node:v8";
+import { serialize, Serializer } from "node:v8";
 import { BroadcastChannel, MessageChannel, MessagePort } from "node:worker_threads";
 
 /** Most bytes one kind of script traffic may carry in total. */
@@ -118,6 +118,9 @@ const CAN_READ_URLS = Object.entries(URL_GETTERS).every(([part, getter]) => isNa
   && LOADED_QUERY_READS.every(([key, loaded]) => key === "size"
     ? isNativeMember(URLSearchParams, loaded?.get, "get size(")
     : isNativeMember(URLSearchParams, loaded?.value, "toString("));
+
+/** Whether the engine keeps a URL's address up to date at every edit, as Node.js does before 20.12, so that reading it runs nothing. */
+const IS_ADDRESS_CURRENT = CAN_READ_URLS && !Function.prototype.toString.call(URL_GETTERS.href).includes("SearchParams");
 
 /** Reads a part of a URL natively, whatever properties of its own the URL has. Throws for anything else. */
 const readUrl = <Part extends UrlPart>(url: object, part: Part): URL[Part] =>
@@ -253,6 +256,8 @@ const inheritsPlatformReads = () => Object.getPrototypeOf(URLSearchParams.protot
  * the caller. A query of 12 MB took about 0.2 to 0.6 seconds and 100 to 180 MB of memory.
  */
 function canReadAddress(url: object): boolean {
+  // There it is the search parameters whose reading runs code of the caller's: a search getter of the URL's own.
+  if (IS_ADDRESS_CURRENT) return true;
   const query = readUrl(url, "searchParams");
   return Object.getPrototypeOf(query) === URLSearchParams.prototype && !QUERY_READS.some((key) => Object.hasOwn(query, key))
     && inheritsPlatformReads();
@@ -267,8 +272,8 @@ const MAX_IDLE_STEPS = 16 * 1024;
 
 /** Global classes that Node.js writes in JavaScript. To the engine their objects look like those of a caller's class. */
 const PLATFORM_CLASSES = [
-  "AbortController", "AbortSignal", "Blob", "ByteLengthQueuingStrategy", "CloseEvent", "CompressionStream",
-  "CountQueuingStrategy", "Crypto", "CryptoKey", "CustomEvent", "DecompressionStream", "DOMException", "ErrorEvent",
+  "AbortController", "AbortSignal", "Blob", "ByteLengthQueuingStrategy", "CloseEvent",
+  "CountQueuingStrategy", "Crypto", "CryptoKey", "CustomEvent", "DOMException", "ErrorEvent",
   "Event", "EventSource", "EventTarget", "File", "FormData", "Headers", "MessageEvent", "Navigator", "Performance",
   "PerformanceObserver", "PerformanceObserverEntryList", "QuotaExceededError", "ReadableByteStreamController",
   "ReadableStream", "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest", "ReadableStreamDefaultController",
@@ -281,7 +286,7 @@ const PLATFORM_CLASSES = [
  * How the getters begin with which Node.js loads some of those classes on first use. No other getter is run here.
  * Node.js itself looks up URLSearchParams, Event and EventTarget when it loads its fetch classes that way.
  */
-const NODE_LAZY_GETTER = /^(function get\(\) \{\s*mod \?\?= require\(id\);|\(\) => \{\s*const DOMException = lazyDOMExceptionClass\(\);)/;
+const NODE_LAZY_GETTER = /^(function get\(\) \{\s*mod \?\?= require\(id\);|get\(\) \{\s*return lazyUndici\(\)\[name\];|\(\) => \{\s*const DOMException = lazyDOMExceptionClass\(\);)/;
 
 /** What the prototype of Navigator has in Node.js 22 and later; Node.js 20 has none. It carries no tag. */
 const NAVIGATOR_GETTERS = ["hardwareConcurrency", "language", "languages", "userAgent", "platform"];
@@ -313,7 +318,7 @@ const PLATFORM_PROTOTYPES = new Set<unknown>([
   ...PLATFORM_CLASSES.map(globalPrototype),
   URL.prototype, URLSearchParams.prototype, KeyObject.prototype, MIMEType.prototype, MIMEParams.prototype,
   BroadcastChannel.prototype, MessageChannel.prototype, MessagePort.prototype, PerformanceEntry.prototype,
-  TextDecoderStream.prototype, TextEncoderStream.prototype,
+  CompressionStream.prototype, DecompressionStream.prototype, TextDecoderStream.prototype, TextEncoderStream.prototype,
 ]);
 
 const ITERATOR_PROTOTYPE = Object.getPrototypeOf(Object.getPrototypeOf([].values()));
@@ -458,7 +463,7 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
 
   /**
    * Charges the size of the value in compact JSON, or what the engine posts for the text or number if that is
-   * more, so that the budget follows the size of a response. What frames it in an operation is not charged.
+   * more, so that a response above the budget is refused early. What frames it is charged with each message.
    */
   const encode = (value: unknown): TransportValue => {
     if (typeof value === "string") return encodeText(value);
@@ -556,8 +561,8 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
  * objects by number. An object that is reached more than once arrives once.
  *
  * Waits for `turn` after every message, and after much work with nothing to send, so that the caller can
- * stop at a deadline by throwing there. Rejects with a RangeError once the values exceed the budget, which
- * may be after earlier messages were sent.
+ * stop at a deadline by throwing there. Rejects with a RangeError once the values, or the messages as they are
+ * posted, the one for the roots included, exceed the budget, which may be after earlier messages were sent.
  *
  * Carried are primitives, arrays, Maps, Sets, dates, URLs, and the enumerable properties of other objects,
  * whose class is lost. Anything else arrives as undefined: functions, symbols, accessors, proxies, binary data,
@@ -573,6 +578,8 @@ export async function encodeGraph(
 ): Promise<{ roots: TransportValue[]; live: object[] }> {
   const live: object[] = [];
   const steps = describeGraph(roots, live, createMeter("Script input"));
+  const sent = createMeter("Script input");
+  const chargeMessage = (content: unknown) => sent.spend(serialize(content).byteLength + MESSAGE_OVERHEAD_BYTES);
   let step = steps.next();
   function* untilIdle(): Generator<TransportOp> {
     for (let idle = 0; !step.done && idle < MAX_IDLE_STEPS; step = steps.next()) {
@@ -582,11 +589,13 @@ export async function encodeGraph(
   }
   while (!step.done) {
     for (const ops of chunkOps(untilIdle())) {
+      chargeMessage(ops);
       send(ops);
       await turn();
     }
     await turn();
   }
+  chargeMessage(step.value);
   return { roots: step.value, live };
 }
 

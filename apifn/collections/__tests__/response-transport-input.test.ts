@@ -8,6 +8,7 @@ import ts from "typescript";
 import {
   applyTransportOps,
   encodeGraph,
+  MAX_TRANSPORT_BYTES,
   resolveTransportValue,
   TRANSPORT_CHUNK_BYTES,
   type TransportOp,
@@ -27,7 +28,9 @@ async function transfer(roots: unknown[], turn = async () => {}, encodeRoots = e
   };
   const { roots: encoded, live } = await encodeRoots(roots, send, turn);
   expect(Math.max(0, ...sizes)).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
-  expect(serialize({ kind: "end", roots: encoded }).byteLength).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
+  sizes.push(serialize({ kind: "end", roots: encoded }).byteLength);
+  expect(sizes.at(-1)).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
+  expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(MAX_TRANSPORT_BYTES);
   const received = structuredClone(encoded).map((root) => resolveTransportValue(objects, root, texts)) as any[];
   return { received, live, objects, sizes };
 }
@@ -140,9 +143,41 @@ describe("encodeGraph", () => {
     });
 
     it("accepts a text just below it", async () => {
-      const text = "a".repeat(10 * 1024 * 1024 - 100);
+      // The rest is what frames the 160 pieces of the text.
+      const text = "a".repeat(10 * 1024 * 1024 - 16 * 1024);
       const { received } = await transfer([{ text }]);
       expect(received[0].text === text).toBe(true);
+    });
+
+    it.each<[string, (count: number) => unknown, number, number]>([
+      ["references to one object", (count) => new Array(count).fill({ a: 1 }), 470_000, 550_000],
+      ["empty objects", (count) => many(count, () => ({})), 200_000, 350_000],
+      ["Set members", (count) => new Set(many(count, (index) => index)), 600_000, 850_000],
+    ])("charges what frames %s in the messages", async (_label, create, below, above) => {
+      const accepted = await transfer([create(below)]);
+      expect(accepted.sizes.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(8 * 1024 * 1024);
+      let posted = 0;
+      const send = (ops: TransportOp[]) => { posted += serialize({ kind: "ops", ops }).byteLength; };
+      await expect(encodeGraph([create(above)], send, async () => {})).rejects.toThrow(budgetError);
+      expect(posted).toBeLessThanOrEqual(MAX_TRANSPORT_BYTES);
+    });
+
+    it("charges the message for the roots", async () => {
+      // As values these roots fit the budget, and so do the messages before the one for the roots.
+      const roots = (spare: number) => ["a".repeat(MAX_TRANSPORT_BYTES - 20_000 * 9 - spare), ...many(20_000, () => 0.5)];
+      await expect(encodeGraph(roots(8_000), () => {}, async () => {})).rejects.toThrow(budgetError);
+      expect((await transfer(roots(100_000))).received).toHaveLength(20_001);
+    });
+
+    it("sends an ordinary graph in the same operations as ever", async () => {
+      const shared = { note: "shared" };
+      const send = vi.fn();
+      const { roots } = await encodeGraph([{ shared, list: [1, shared] }, new Set([shared])], send, async () => {});
+      expect(roots).toEqual([{ r: 0 }, { r: 1 }]);
+      expect(send.mock.calls).toEqual([[[
+        ["n", 0, "object"], ["n", 1, "set"], ["n", 2, "object"], ["p", 0, "shared", { r: 2 }], ["n", 3, "array"], ["p", 0, "list", { r: 3 }],
+        ["a", 1, { r: 2 }], ["p", 2, "note", "shared"], ["l", 3, 2], ["p", 3, 0, 1], ["p", 3, 1, { r: 2 }],
+      ]]]);
     });
 
     it("charges mostly narrow text what the engine posts for it", async () => {
@@ -395,7 +430,8 @@ describe("encodeGraph", () => {
 
     it.each([
       "BroadcastChannel", "MessageChannel", "MessagePort", "Navigator", "PerformanceEntry", "TextDecoderStream",
-      "TextEncoderStream", "MessageEvent", "Headers", "EventTarget", "Blob",
+      "TextEncoderStream", "MessageEvent", "Headers", "EventTarget", "Blob", "FormData", "Request", "Response",
+      "CompressionStream", "DecompressionStream",
     ])("delivers an empty object of the platform's %s as undefined", async (name) => {
       const found = (globalThis as Record<string, any>)[name];
       // Node.js 20 has no Navigator.
@@ -456,6 +492,8 @@ describe("encodeGraph", () => {
 
     describe("the address of a URL", () => {
       const append = (query: URLSearchParams) => query.append("b", "2 3");
+      // Before Node.js 20.12 an edit brings the address up to date at once, and reading it runs nothing of the parameters.
+      const isCurrent = /^20\.([0-9]|1[01])\./.test(process.versions.node);
 
       it.each([
         "https://example.test/?q=a%20b", "https://example.test/?flag", "https://example.test/#", "https://example.test/?",
@@ -488,7 +526,7 @@ describe("encodeGraph", () => {
           // Changed after the edit, because an edit may read it, in the caller's own code.
           change(url.searchParams);
           const { received } = await transfer([url, { url }, new Map([[url, "left out"]])]);
-          expect(received).toEqual([undefined, { url: undefined }, new Map()]);
+          expect(received).toEqual(isCurrent ? [url, { url }, new Map([[url, "left out"]])] : [undefined, { url: undefined }, new Map()]);
         }
       });
 
@@ -512,6 +550,12 @@ describe("encodeGraph", () => {
         }
       });
 
+      it("arrives without running a search getter of the URL's own", async () => {
+        const url = Object.defineProperty(new URL("https://example.test/?a=1"), "search", { get: failingGetter });
+        const { received } = await transfer([url]);
+        expect(received[0].href).toBe("https://example.test/?a=1");
+      });
+
       it.each<[string, object, PropertyKey]>([
         ["size", URLSearchParams.prototype, "size"],
         ["toString", URLSearchParams.prototype, "toString"],
@@ -531,8 +575,8 @@ describe("encodeGraph", () => {
           Reflect.deleteProperty(target, name);
           if (before) Object.defineProperty(target, name, before);
         }
-        expect(roots).toEqual([undefined]);
-        expect(send).not.toHaveBeenCalled();
+        expect(roots).toEqual([isCurrent ? { r: 0 } : undefined]);
+        expect(send).toHaveBeenCalledTimes(isCurrent ? 1 : 0);
         expect(run).not.toHaveBeenCalled();
         expect(url.href).toBe("https://example.test/path?b=2+3");
         expect((await transfer([url])).received[0].href).toBe("https://example.test/path?b=2+3");
