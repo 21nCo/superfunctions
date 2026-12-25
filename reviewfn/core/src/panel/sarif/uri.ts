@@ -90,6 +90,8 @@ export function classifySarifUri(uri: string, root: string): SarifUriPlacement {
   if (forbiddenPattern.test(uri) || brokenEscapePattern.test(uri)) return rejected("malformed-uri");
 
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(uri)?.[1].toLowerCase();
+  // A colon in the first segment ends a scheme, so without a valid one it has to be escaped or follow "./".
+  if (scheme === undefined && /^[^/?#]*:/.test(uri)) return rejected("malformed-uri");
   if (scheme === "https") {
     // `URL` would also find a host in "https:host" and "https:///host".
     const remotePath = /^https:\/\/[^/?#]+([^?#]*)/i.exec(uri)?.[1];
@@ -97,7 +99,10 @@ export function classifySarifUri(uri: string, root: string): SarifUriPlacement {
     // A server may give an empty segment or an escaped separator a meaning, so only the text has to be readable.
     return decodeSegments(remotePath) ? { status: "external", scheme } : rejected("unreadable-path");
   }
-  if (scheme !== undefined && scheme !== "file") return { status: "unplaced", reason: "unsupported-form" };
+  if (scheme !== undefined && scheme !== "file") {
+    const brokenAuthority = uri.startsWith("//", scheme.length + 1) && hostOf(uri) === undefined;
+    return brokenAuthority ? rejected("malformed-uri") : { status: "unplaced", reason: "unsupported-form" };
+  }
 
   // A reference without a scheme has the workspace's own, so "//host/path" names a file on another host too.
   const rest = scheme === undefined ? uri : uri.slice("file:".length);

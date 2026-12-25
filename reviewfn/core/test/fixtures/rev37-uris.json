@@ -2,6 +2,9 @@
   "root": "/work/repo",
   "cases": {
     "relative references": [
+      ["./1:report.ts",{"status":"repository","path":"1:report.ts"}],
+      ["1%3Areport.ts",{"status":"repository","path":"1:report.ts"}],
+      ["src/1:report.ts",{"status":"repository","path":"src/1:report.ts"}],
       ["src/a.ts",{"status":"repository","path":"src/a.ts"}],
       ["./src/./a.ts",{"status":"repository","path":"src/a.ts"}],
       ["src/../lib/a.ts",{"status":"repository","path":"lib/a.ts"}],
@@ -107,6 +110,15 @@
       ["file://server.example.test/src%2Fa.ts",{"status":"rejected","reason":"unreadable-path"}]
     ],
     "malformed URIs": [
+      ["1:report.ts",{"status":"rejected","reason":"malformed-uri"}],
+      [":a.ts",{"status":"rejected","reason":"malformed-uri"}],
+      ["a_b:c.ts",{"status":"rejected","reason":"malformed-uri"}],
+      ["%61:b.ts",{"status":"rejected","reason":"malformed-uri"}],
+      ["1:a/../b.ts",{"status":"rejected","reason":"malformed-uri"}],
+      ["http://[::1/a.ts",{"status":"rejected","reason":"malformed-uri"}],
+      ["git://[::1/a.ts",{"status":"rejected","reason":"malformed-uri"}],
+      ["http://example.test:port/a.ts",{"status":"rejected","reason":"malformed-uri"}],
+      ["http://",{"status":"rejected","reason":"malformed-uri"}],
       ["src/%.ts",{"status":"rejected","reason":"malformed-uri"}],
       ["src/%2",{"status":"rejected","reason":"malformed-uri"}],
       ["src/%zz.ts",{"status":"rejected","reason":"malformed-uri"}],
@@ -134,6 +146,10 @@
       ["file://%zz/work/repo/src/a.ts",{"status":"rejected","reason":"malformed-uri"}]
     ],
     "unplaced forms": [
+      ["http://[::1]/a.ts",{"status":"unplaced","reason":"unsupported-form"}],
+      ["git://example.test/a.ts",{"status":"unplaced","reason":"unsupported-form"}],
+      ["vscode-remote://wsl%2Bubuntu/work/a.ts",{"status":"unplaced","reason":"unsupported-form"}],
+      ["custom:///work/a.ts",{"status":"unplaced","reason":"unsupported-form"}],
       ["http://example.test/a.ts",{"status":"unplaced","reason":"unsupported-form"}],
       ["git:src/a.ts",{"status":"unplaced","reason":"unsupported-form"}],
       ["urn:example:a",{"status":"unplaced","reason":"unsupported-form"}],
@@ -170,5 +186,5 @@
     ["/work/repo/nested","file:///work/repo/a.ts",{"status":"rejected","reason":"outside-repository"}],
     ["/w%20x","file:///w%2520x/a.ts",{"status":"repository","path":"a.ts"}]
   ],
-  "invalidRoots": ["","work/repo","/work/../repo","/work//repo","/work/./repo","file:///work/repo"]
+  "invalidRoots": ["","//","work/repo","/work/../repo","/work//repo","/work/./repo","file:///work/repo"]
 }
