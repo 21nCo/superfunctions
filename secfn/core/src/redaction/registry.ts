@@ -118,6 +118,19 @@ export function unescapedForms(written: string): string[] {
   return forms;
 }
 
+/** Most characters of spellings recorded for a long value read on past an apostrophe: four of the longest value. */
+const MAX_LONG_SPELLINGS = 4 * MAX_VALUE_LENGTH;
+
+/** The value as written, always, and those of its other spellings (in the order of `spellingsOf`) that fit the limit. */
+function spellingsWithin(text: string, limit: number): string[] {
+  let left = limit;
+  return spellingsOf(text).filter((form, index) => {
+    if (index > 0 && form.length > left) return false;
+    left -= form.length;
+    return true;
+  });
+}
+
 interface Level {
   values: Map<string, boolean>;
   chars: number;
@@ -144,11 +157,11 @@ export class Registry {
   /**
    * Records a value and its spellings. A value the caller supplies (`exact`) is matched anywhere at any length; a value
    * learned from text is recorded only at four or more characters, and a short or digit-only one matches whole words
-   * only. Returns whether the value was recorded.
+   * only. A `long` one is recorded under fewer spellings (see `spellingsWithin`). Returns whether the value was recorded.
    */
-  add(value: string, work: Work, exact = false): boolean {
+  add(value: string, work: Work, exact = false, long = false): boolean {
     if (value.length === 0 || value.length > MAX_VALUE_LENGTH || (!exact && value.length < MIN_VALUE_LENGTH)) return false;
-    const forms = spellingsOf(value);
+    const forms = long ? spellingsWithin(value, MAX_LONG_SPELLINGS) : spellingsOf(value);
     let added = 0;
     for (const form of forms) {
       work.step(form.length);

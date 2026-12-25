@@ -955,20 +955,28 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho("password='test-it's a pass phrase' next", `password='${M}' next`, "echo test-it's a pass phrase", `echo ${M}`);
     // A word of the value may start with a hyphen, as an option does.
     inPlaceAndEcho("password='test-it's a pass -phrase' next", `password='${M}' next`, "echo test-it's a pass -phrase", `echo ${M}`);
-    // A very long one is hidden whole, and remembered up to its first apostrophe only: its spellings are slow to build.
-    const long = "&also'more".repeat(1_000);
-    inPlaceAndEcho(`token='test-it's${long}' next`, `token='${M}' next`, "echo test-it's", `echo ${M}`);
-    const longContext = createRedactionContext();
-    longContext.clean(`token='test-it's${long}' next`);
-    expect(longContext.clean("echo also'more")).toBe("echo also'more");
+    // Nor does a double quote in the value, before or after such a word, make its closing quote part of an argument.
+    for (const value of ["test-it's a \"pass -phrase", "test-it's a -word \"phrase", "test-it's a -word \"don't say\" it", "test-it's a -word \"don't say", "test-it's \"a\" -word \"phrase"]) {
+      inPlaceAndEcho(`password='${value}' next`, `password='${M}' next`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(`--token '${value}'`, `--token '${M}'`, `echo ${value}`, `echo ${M}`);
+    }
+    // A very long one is hidden and remembered whole too, also written in JSON.
+    for (const more of [" long words".repeat(400), " long words".repeat(5_900), "&also'more".repeat(1_000), "&also'more".repeat(6_000)]) {
+      const value = `test-it's${more}`;
+      expect(value.length).toBeGreaterThan(4_096);
+      inPlaceAndEcho(`token='${value}' next`, `token='${M}' next`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(`token='${value}' next`, `token='${M}' next`, JSON.stringify({ m: value }), `{"m":"${M}"}`);
+    }
     // A value inside the text an apostrophe added to an earlier one is remembered up to its own closing quote.
-    for (const value of ["test-it's&also-secret", "test-it's&bob's&more"]) {
+    for (const value of ["test-it's&also-secret", "test-it's&bob's&more", `test-it's${"&bob's".repeat(12)}`, `test-it's${"&bob's".repeat(300)}`]) {
       inPlaceAndEcho(`?token='test-a'b&password='${value}'&q=1`, `?token='${M}'&q=1`, `echo ${value}`, `echo ${M}`);
       inPlaceAndEcho(`?token='test-a'b&password='${value}'x&api_key='test-c'&q=1`, `?token='${M}'&q=1`, "echo test-c", `echo ${M}`);
     }
+    // So is the part up to the apostrophe, also where the key is itself in another value.
+    inPlaceAndEcho("token=token='test-it's more' next", `${M}=${M}' next`, "echo test-it's", `echo ${M}`);
     // A shell argument may go on after its closing quote: the arguments after it are not part of the value.
     inPlaceAndEcho("--token 'test-a'b --password 'test-second-cred'", `--token '${M} --password '${M}'`, "echo test-second-cred", `echo ${M}`);
-    for (const next of ["--label 'release candidate'", "--label='release candidate'", "--label \"it's ready\"", "'release candidate'", "LABEL='release candidate'",
+    for (const next of ["--label 'release candidate'", "--label='release candidate'", "--label \"it's ready\"", "--label \"it's ready\" --other 'x y'", "--label \"it's ready\" --other \"it's fine\"", "'release candidate'", "LABEL='release candidate'",
       "'/tmp/release candidate'", "'$HOME x' '{a b}'", "--label '' --other 'x y'"]) {
       for (const flag of ["--token ", "--token=", "TOKEN="]) expect(redactText(`${flag}'test-cred'suffix ${next}`)).toBe(`${flag}'${M} ${next}`);
     }
@@ -997,9 +1005,11 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
 
   it("remembers a folded credential in doubled quotes without them", () => {
     const M = DEFAULT_MARKER;
-    for (const [quoted, bare] of [["''test-dq''", "test-dq"], ["'''test-dq'''", "test-dq"], ["''test-it's''", "test-it's"], ["''test-dq second''", "test-dq second"]]) {
+    for (const [quoted, bare] of [["''test-dq''", "test-dq"], ["'''test-dq'''", "test-dq"], ["''test-it's''", "test-it's"], ["''test-dq second''", "test-dq second"],
+      ["''test-it's second third''", "test-it's second third"], ["'''test-it's second third'''", "test-it's second third"], ['""test-a" second third""', 'test-a" second third']]) {
       inPlaceAndEcho(`Authorization: Bearer\n ${quoted}`, `Authorization: ${M}\n${M}`, `echo ${bare}`, `echo ${M}`);
       inPlaceAndEcho(`api_key=bearer\n ${quoted}`, `api_key=${M}\n${M}`, `echo ${bare}`, `echo ${M}`);
+      inPlaceAndEcho(JSON.stringify({ m: `api_key=bearer\n ${quoted} next` }), `{"m":"api_key=${M} next"}`, `echo ${bare}`, `echo ${M}`);
     }
   });
 
@@ -1040,7 +1050,8 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       "--token 'a'b ", "cookie='a'b;", '"Cookie: a=b","', '"Authorization: x","', "Cookie: a=b ", "Authorization: x ", "Cookie: a\\n =b", "Set-Cookie: a\\n Cookie: b=\\n ",
       "'Authorization: Bearer\\n ", '"Cookie":"', "Cookie: [", "Authorization: x=' ", "cooki%65: a ", "token=bearer\n ''a'' ", "token=bearer\n ''''", "Cookie: a\n =\n",
       "token='a'b --c 'd ", "token='a'b 'c ", "authorization: string\n | a", "authorization: string\n a(", "Cookie: a; Authorization: string;", "Cookie: a; Authorization: string\n b ",
-      "token='a'b&password='it's&", "token='a'b&x==", "Cookie: a\\r\\n =b", "Cookie: a\n\n\n", "\n", "Authorization: string\n Custom 'a' ", "Authorization: string\\n Custom 'a' ", "Authorization: string\\n"]) {
+      "token='a'b&password='it's&", "token='a'b&x==", "Cookie: a\\r\\n =b", "Cookie: a\n\n\n", "\n", "Authorization: string\n Custom 'a' ", "Authorization: string\\n Custom 'a' ", "Authorization: string\\n",
+      "token='a'b --c \"d'e ", "token='a'b --c \"d'e\" ", "token='a'b -c \"d'e\" f'g ", "token='a'b&password='i's's's's's's's's's's&", "token=bearer\n ''a'b c'' ", "token=bearer\n ''a'b ", "token=bearer\n \\'\\'a\\\\"]) {
       const text = unit.repeat(Math.ceil(250_000 / unit.length));
       const context = createRedactionContext();
       const started = performance.now();
