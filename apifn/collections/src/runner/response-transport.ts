@@ -34,16 +34,25 @@ export function createMeter(what: string, limit = MAX_TRANSPORT_BYTES): Meter {
 /** Room in one message for the envelope around its operations. */
 const MESSAGE_OVERHEAD_BYTES = 64;
 
-type NodeKind = "object" | "bare" | "array" | "map" | "set" | "date" | "url";
+const createNode = {
+  object: (): object => ({}),
+  bare: (): object => Object.create(null),
+  array: (): object => [],
+  map: (): object => new Map(),
+  set: (): object => new Set(),
+  date: (): object => new Date(Number.NaN),
+  url: (): object => new URL("about:blank"),
+};
+type NodeKind = keyof typeof createNode;
 /** A primitive, a reference to the object numbered `r`, or one to the long text numbered `s`. */
 export type TransportValue = string | number | boolean | bigint | null | undefined | { r: number } | { s: number };
 type PropKey = string | number;
 
 /** One step that builds or changes the object numbered by its second item, or the text for `t`. */
 export type TransportOp =
-  /** Creates an empty object. */
+  /** Creates an empty object under a number that is not in use. */
   | ["n", number, NodeKind]
-  /** Adds the next piece of a long text. */
+  /** Adds the next piece of a long text, until an operation uses that text. */
   | ["t", number, string]
   /** Sets or deletes a property or array item. */
   | ["p", number, PropKey, TransportValue]
@@ -62,14 +71,30 @@ export type TransportOp =
   /** Moves a Map entry or Set member to the end, unless it is gone. */
   | ["K", number, TransportValue];
 
-/** What follows each operation's name: an object or text (i)d, (t)ext, a (k)ey, a (n)umber or a (v)alue. */
+/**
+ * What follows each operation's name: an object or text (i)d, an object's kind (o),
+ * (t)ext, a (k)ey, a (l)ength, a (n)umber or a (v)alue.
+ */
 const OP_PARTS = new Map<unknown, string>(Object.entries({
-  n: "it", t: "it", p: "ikv", x: "ik", l: "in", g: "in", u: "iv", d: "in",
+  n: "io", t: "it", p: "ikv", x: "ik", l: "il", g: "il", u: "iv", d: "in",
   M: "ivv", J: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
 }));
 
 /** Whether a part can number a slot, so that it is an array index and never the name of another property. */
 const isId = (part: unknown): part is number => typeof part === "number" && part >>> 0 === part && part < 2 ** 32 - 1;
+
+const isLength = (part: unknown): part is number => typeof part === "number" && part >>> 0 === part;
+
+const readAddress = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get!;
+
+function isUrl(value: object): boolean {
+  try {
+    readAddress.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Whether an object keeps contents that its own properties do not show, whatever its prototype says. */
 const hasHiddenContents = (value: object) =>
@@ -83,6 +108,8 @@ function readValue(value: unknown): TransportValue {
   const prototype = Object.getPrototypeOf(value);
   // The prototype of a plain object from any realm has none of its own; that of a Map or a Date does.
   if ((prototype !== null && Object.getPrototypeOf(prototype) !== null) || hasHiddenContents(value)) throw notValid();
+  // Asked only of an unusual record, because each "no" costs an exception.
+  if (prototype !== Object.prototype && isUrl(value)) throw notValid();
   const [name, ...others] = Object.keys(value);
   const id = others.length === 0 && (name === "r" || name === "s") ? (value as Record<string, unknown>)[name] : undefined;
   if (!isId(id)) throw notValid();
@@ -93,6 +120,8 @@ function readPart(kind: string, part: unknown): unknown {
   const valid = kind === "i" ? isId(part)
     : kind === "t" ? typeof part === "string"
     : kind === "k" ? typeof part === "string" || typeof part === "number"
+    : kind === "o" ? typeof part === "string" && Object.hasOwn(createNode, part)
+    : kind === "l" ? isLength(part)
     : kind !== "n" || typeof part === "number";
   if (!valid) throw notValid();
   return kind === "v" ? readValue(part) : part;
@@ -104,12 +133,14 @@ function readPart(kind: string, part: unknown): unknown {
  * parts its kind takes: one left out would read as undefined, and an extra one would be lost unseen.
  */
 function readOp(op: TransportOp): TransportOp {
-  const name = Array.isArray(op) && Object.hasOwn(op, 0) ? op[0] : undefined;
+  // Every part has to be among the enumerable fields that are counted, or an extra field could take its place.
+  const holds = (index: number) => Object.prototype.propertyIsEnumerable.call(op, index);
+  const name = Array.isArray(op) && holds(0) ? op[0] : undefined;
   const parts = OP_PARTS.get(name);
   if (parts === undefined || op.length !== parts.length + 1 || Object.keys(op).length !== op.length) throw notValid();
   const copy: unknown[] = [name];
   for (let index = 1; index <= parts.length; index++) {
-    if (!Object.hasOwn(op, index)) throw notValid();
+    if (!holds(index)) throw notValid();
     copy.push(readPart(parts[index - 1], op[index]));
   }
   return copy as TransportOp;
@@ -158,19 +189,6 @@ export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> 
   if (chunk.length) yield chunk;
 }
 
-function createNode(kind: NodeKind): object {
-  switch (kind) {
-    case "array": return [];
-    case "map": return new Map();
-    case "set": return new Set();
-    case "date": return new Date(Number.NaN);
-    case "url": return new URL("about:blank");
-    case "bare": return Object.create(null);
-    case "object": return {};
-    default: throw notValid();
-  }
-}
-
 const notValid = () => new TypeError("Script transport operation is not valid");
 
 /** What arrived for a number. Throws for an empty slot, which would otherwise read from the array's prototype. */
@@ -184,8 +202,10 @@ export function resolveTransportValue(objects: object[], value: TransportValue, 
   if (typeof checked !== "object" || checked === null) return checked;
   if (Object.hasOwn(checked, "r")) return readSlot(objects, (checked as { r: number }).r);
   const parts = readSlot(texts, (checked as { s: number }).s);
-  // Joined once, however often the text is used.
+  // Joined once, however often the text is used, and complete from then on: a text that kept growing
+  // between uses would leave a copy of every stage behind.
   if (parts.length > 1) parts.splice(0, parts.length, parts.join(""));
+  Object.freeze(parts);
   return parts[0];
 }
 
@@ -193,29 +213,41 @@ function fail(): never {
   throw notValid();
 }
 
+/**
+ * The end of the last item that cannot be deleted, for each array looked through so far. No operation adds
+ * or removes such an item, so one look is enough for all the operations of a message.
+ */
+type FixedEnds = Map<unknown[], number>;
+
 /** Whether every item from `length` up can be deleted. The engine finds out only after deleting those above. */
-function canShrink(target: unknown[], length: number): boolean {
+function canShrink(target: unknown[], length: number, fixedEnds: FixedEnds): boolean {
   const isFixed = (key: PropKey) => Reflect.getOwnPropertyDescriptor(target, key)?.configurable === false;
-  if (target.length - length > 1_000) {
-    // Lists the names there are, because the length of a sparse array says little about its contents.
-    return !Object.getOwnPropertyNames(target).some((key) => {
-      const index = Number(key) >>> 0;
-      return index >= length && index < target.length && String(index) === key && isFixed(key);
-    });
+  let fixedEnd = fixedEnds.get(target);
+  if (fixedEnd === undefined && target.length - length <= 100) {
+    for (let index = length; index < target.length; index++) if (isFixed(index)) return false;
+    return true;
   }
-  for (let index = length; index < target.length; index++) if (isFixed(index)) return false;
-  return true;
+  if (fixedEnd === undefined) {
+    fixedEnd = 0;
+    // Lists the names there are, because the length of a sparse array says little about its contents.
+    for (const key of Object.getOwnPropertyNames(target)) {
+      const index = Number(key);
+      if (index >= fixedEnd && isId(index) && String(index) === key && isFixed(key)) fixedEnd = index + 1;
+    }
+    fixedEnds.set(target, fixedEnd);
+  }
+  return fixedEnd <= length;
 }
 
 /** Sets an array's length, or changes nothing when the array refuses. */
-function setLength(target: unknown[], length: unknown): boolean {
-  if (typeof length !== "number" || length >>> 0 !== length) throw notValid();
-  return canShrink(target, length) && Reflect.set(target, "length", length);
+function setLength(target: unknown[], length: unknown, fixedEnds: FixedEnds): boolean {
+  if (!isLength(length)) throw notValid();
+  return canShrink(target, length, fixedEnds) && Reflect.set(target, "length", length);
 }
 
 /** Defines a new property, or assigns an existing writable data property so its attributes stay. */
-function defineValue(target: object, key: PropKey, value: unknown): boolean {
-  if (key === "length" && Array.isArray(target)) return setLength(target, value);
+function defineValue(target: object, key: PropKey, value: unknown, fixedEnds: FixedEnds): boolean {
+  if (key === "length" && Array.isArray(target)) return setLength(target, value, fixedEnds);
   const existing = Reflect.getOwnPropertyDescriptor(target, key);
   if (existing) return "value" in existing && Reflect.set(target, key, value);
   // The engine reserves memory up to a whole-number key, unless a hidden property is there first. An
@@ -266,30 +298,35 @@ function applyToSet(target: Set<unknown>, op: TransportOp, resolve: (value: Tran
 /**
  * Builds or updates `objects` in place. `objects` and `texts` carry over from one message to the next.
  * An operation that a read-only target refuses is counted and passed to `onRefused`, and the rest still
- * apply. An operation that is malformed, does not fit its target, or refers to something that never arrived, throws.
+ * apply; `onRefused` must not change what the objects hold. An operation that is malformed, does not fit its
+ * target, refers to something that never arrived, creates an object twice or adds to a text already used, throws.
  */
 export function applyTransportOps(
   objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
 ): number {
   const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
+  const fixedEnds: FixedEnds = new Map();
   let refused = 0;
   for (const given of ops) {
     const op = readOp(given);
     if (op[0] === "n") {
-      objects[op[1]] = createNode(op[2]);
+      // A second object here would split what earlier references hold from what later ones find.
+      if (Object.hasOwn(objects, op[1])) throw notValid();
+      objects[op[1]] = createNode[op[2]]();
       continue;
     }
     if (op[0] === "t") {
       const pieces = Object.hasOwn(texts, op[1]) ? texts[op[1]] : (texts[op[1]] = []);
+      if (Object.isFrozen(pieces)) throw notValid();
       pieces.push(op[2]);
       continue;
     }
     const target = readSlot(objects, op[1]);
     let applied = true;
-    if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]));
+    if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
     else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
     else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
-      if (op[0] === "l" || target.length < op[2]) applied = setLength(target, op[2]);
+      if (op[0] === "l" || target.length < op[2]) applied = setLength(target, op[2], fixedEnds);
     } else if (op[0] === "u" && target instanceof URL) applied = setHref(target, resolve(op[2]));
     else if (op[0] === "d" && types.isDate(target)) Date.prototype.setTime.call(target, op[2]);
     else if (types.isMap(target)) applyToMap(target, op, resolve);

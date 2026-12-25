@@ -405,4 +405,55 @@ describe("applyTransportOps", () => {
       2500: { value: 2, writable: true, enumerable: true, configurable: true },
     });
   });
+
+  const invalid = new TypeError("Script transport operation is not valid");
+  const withHiddenPart = (op: unknown[], index: number) =>
+    Object.assign(Object.defineProperty(op, index, { enumerable: false }), { extra: true });
+  const urlReference = Object.setPrototypeOf(Object.assign(new URL("https://example.test/"), { r: 0 }), null);
+  it.each<[string, unknown[]]>([
+    ["an unknown kind of object", ["n", 5, "other"]],
+    ["a kind of object that names a method", ["n", 5, "toString"]],
+    ...["l", "g"].flatMap((name) => [-1, 0.5, Number.NaN, 2 ** 32].map((length): [string, unknown[]] =>
+      [`the length ${length} for ${name}`, [name, 1, length]])),
+    ["a URL without a prototype posing as a reference", ["p", 0, "a", urlReference]],
+    ["an extra field in place of a hidden name", withHiddenPart(["x", 0, "keep"], 0)],
+    ["an extra field in place of a hidden part", withHiddenPart(["x", 0, "keep"], 2)],
+  ])("refuses %s when sending and applying, and changes nothing", (_label, op) => {
+    const objects = [{ keep: 1 }, [1, 2, 3]];
+    expect(() => [...chunkOps([op as TransportOp])]).toThrow(invalid);
+    expect(() => applyTransportOps(objects, [op as TransportOp])).toThrow(invalid);
+    expect(objects).toEqual([{ keep: 1 }, [1, 2, 3]]);
+  });
+
+  it("does not replace an object that already has the number", () => {
+    const live = { keep: 1 };
+    const objects: object[] = [live];
+    expect(() => applyTransportOps(objects, [["n", 0, "object"]])).toThrow(invalid);
+    expect(objects[0]).toBe(live);
+    expect(() => applyTransportOps(objects, [["n", 1, "map"], ["p", 0, "map", { r: 1 }], ["n", 1, "map"]])).toThrow(invalid);
+    expect((live as { map?: unknown }).map).toBe(objects[1]);
+  });
+
+  it.each([["one piece", ["a"]], ["several pieces", ["a", "b"]]])("adds nothing to a text of %s once it is used", (_label, pieces) => {
+    const objects: Record<string, unknown>[] = [{}];
+    const texts: string[][] = [];
+    applyTransportOps(objects, [...pieces.map((piece): TransportOp => ["t", 0, piece]), ["p", 0, "a", { s: 0 }]], texts);
+    expect(() => applyTransportOps(objects, [["t", 0, "c"]], texts)).toThrow(invalid);
+    applyTransportOps(objects, [["p", 0, "b", { s: 0 }]], texts);
+    expect(objects).toEqual([{ a: pieces.join(""), b: pieces.join("") }]);
+  });
+
+  it("looks through an array once, however often a message grows and shrinks it", () => {
+    const list = Array.from({ length: 2_000 }, (_, index) => index);
+    Object.defineProperty(list, 1_500, { configurable: false });
+    const ops = Array.from({ length: 50 }, (): TransportOp[] => [["g", 0, 4_000], ["l", 0, 2_000]]).flat();
+    const listNames = vi.spyOn(Object, "getOwnPropertyNames");
+    try {
+      expect(applyTransportOps([list], [...ops, ["l", 0, 1_500], ["l", 0, 1_501]])).toBe(1);
+      expect(listNames.mock.calls.filter(([target]) => target === list)).toHaveLength(1);
+    } finally {
+      listNames.mockRestore();
+    }
+    expect(list).toEqual(Array.from({ length: 1_501 }, (_, index) => index));
+  });
 });
