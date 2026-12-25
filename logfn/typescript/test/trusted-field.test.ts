@@ -349,7 +349,7 @@ describe("trusted field redaction", () => {
     for (const [name, pipeline, sink] of cases.slice(-2)) expect(await send(pipeline, sink), name).toEqual({ region: "eu" });
   });
 
-  it("masks another field that the rules rename to `trusted` when the app lists that name, and only then", async () => {
+  it("masks another field that the rules rename to `trusted`, whether or not the app lists that name", async () => {
     const rename = { patterns: [/old/], replacement: "trust" };
     const keys = ["trusted"];
     const stage: PipelineStage = (event) => ({ ...event, olded: "test-private-diagnostic" }) as unknown as LogEvent;
@@ -372,10 +372,10 @@ describe("trusted field redaction", () => {
       expect((await renamed([both, both], { ...rename, keys }, context)).sent["trusted#2"]).toBe("trust");
       expect((await renamed([], { ...rename, keys }, context)).sent["trusted#2"]).toBe("trust");
       // One redactor renames the field, another one only lists the name, also when its rules change the written name again.
-      expect((await renamed([redactSecFn(rename)], { keys }, context)).sent["trusted#2"]).toBe("[redacted]");
-      expect((await renamed([redactSecFn(rename)], { keys, patterns: [/trusted/] }, context)).sent["[redacted]#2"]).toBe("[redacted]");
+      expect((await renamed([redactSecFn(rename)], { keys }, context)).sent["trusted#2"]).toBe("trust");
+      expect((await renamed([redactSecFn(rename)], { keys, patterns: [/trusted/] }, context)).sent["[redacted]#2"]).toBe("trust");
       const open = await renamed([redactSecFn(rename)], {}, context);
-      expect(open.sent["trusted#2"]).toBe("test-private-diagnostic");
+      expect(open.sent["trusted#2"]).toBe("trust");
       expect(open.sent.trusted).toEqual(context);
     }
   });
@@ -384,8 +384,58 @@ describe("trusted field redaction", () => {
     const fields: PipelineStage = (event) => ({ ...event, olded: "test-private-1", "old#2": 1, "olded#2": "test-private-2" }) as unknown as LogEvent;
     const { logger, events } = collect({ pipeline: [fields, redactSecFn({ patterns: [/old/], replacement: "trust" }), redactSecFn({ keys: ["trusted"] })] });
     logger.info("m");
-    expect(events[0]).toMatchObject({ "trusted#2": "[redacted]", "trusted#2#2": "[redacted]", "trust#2": 1 });
+    expect(events[0]).toMatchObject({ "trusted#2": "trust", "trusted#2#2": "trust", "trust#2": 1 });
     expect(JSON.stringify(events[0])).not.toContain("test-private");
+  });
+
+  describe("names that the rules rename to or from `trusted`", () => {
+    const [one, two] = ["test-private-1", "test-private-2"];
+    const rename = { patterns: [/old|late/], replacement: "trust" };
+    const own = { patterns: [/trust/], replacement: "own", keys: ["owned"] };
+    const listed = { keys: ["trusted"] };
+    const both = { ...rename, ...listed };
+    const checked = { region: "eu" };
+
+    // What a stage sets, the redactors in order, the fields expected for it, and what becomes of the logger's checked facts.
+    it.each<[string, Fields, RedactionOptions[], Fields, unknown?]>([
+      ["a numbered name in the list, two fields renamed one after the other", { olded: one, "olded#2": two }, [rename, { keys: ["trusted#2"] }], { "trusted#2": "[redacted]", "trusted#2#2": "trust" }],
+      ["a numbered name in the list, two fields renamed to one name", { olded: one, lateed: two }, [rename, { keys: ["trusted#2"] }], { "trusted#2": "[redacted]", "trusted#3": "trust" }],
+      ["a numbered name in the list, taken by a renamed field", { olded: one, "trusted#2": two }, [rename, { keys: ["trusted#2"] }], { "trusted#2": "[redacted]", "trusted#2#2": "trust" }],
+      ["the name the rules would give a record in trusted", { trusted: { note: one } }, [own], { trusted: "own" }],
+      ["the name the rules would give a text in trusted", { trusted: one }, [own], { trusted: "own" }],
+      ["the name the rules would give an Error in trusted", { trusted: new Error(one) }, [own], { trusted: "own" }],
+      ["the name the rules would give trusted, allowlisted", { trusted: "eu" }, [{ ...own, allowlist: ["trusted"] }], { trusted: "eu" }],
+      ["a stage's own numbered name of a listed key", { "batch#1": "b1" }, [{ keys: ["batch"] }], { "batch#1": "b1" }],
+      ["a stage's own numbered name of a default key", { "token#2": "t2" }, [{}], { "token#2": "t2" }],
+      ["one redactor that renames and lists", { olded: one }, [both], { "trusted#2": "trust" }, "trust"],
+      ["the same redactor twice", { olded: one }, [both, both], { "trusted#2": "trust" }, "trust"],
+      ["one redactor renames, the next one lists", { olded: one }, [rename, listed], { "trusted#2": "trust" }, "[redacted]"],
+      ["one redactor renames, the next one lists and rewrites", { olded: one }, [rename, { ...listed, patterns: [/trusted/] }], { "[redacted]#2": "trust" }, "[redacted]"],
+      ["one redactor renames, no list", { olded: one }, [rename], { "trusted#2": "trust" }],
+      ["one redactor lists, the next one renames", { olded: one }, [listed, rename], { "trusted#2": "trust" }, "[redacted]"],
+      ["checked facts and no rule for the name", {}, [{}], {}],
+      ["checked facts and trusted in the list", {}, [listed], {}, "[redacted]"],
+      ["a stage's own trusted#2 and no rule for it", { "trusted#2": "eu-2" }, [{}], { "trusted#2": "eu-2" }],
+      ["a stage's own trusted#2 and trusted in the list", { "trusted#2": "eu-2" }, [listed], { "trusted#2": "eu-2" }, "[redacted]"],
+    ])("%s", async (_name, fields, redactors, expected, facts = checked) => {
+      const stage: PipelineStage = (event) => ({ ...event, ...fields }) as unknown as LogEvent;
+      for (const trustedContext of [undefined, checked]) {
+        const fetch = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true, status: 200 }));
+        const stages = redactors.map((options) => redactSecFn(options));
+        const piped = collect({ trustedContext, pipeline: [stage, ...stages] });
+        const posted = collect({ trustedContext, pipeline: [stage, ...stages.slice(0, -1)], sinks: [sinkHttp({ url: "https://logs.example.com/ingest", fetch, redact: redactors.at(-1) })] });
+        for (const { logger, errors } of [piped, posted]) {
+          logger.info("m");
+          await logger.flush();
+          expect(errors).toEqual([]);
+        }
+        const sent = (JSON.parse(fetch.mock.calls[0][1].body) as { events: LogEvent[] }).events[0];
+        for (const event of [piped.events[0], sent]) {
+          const { ts, level, msg, name, version, ...rest } = event as unknown as Fields;
+          expect(rest).toEqual({ ...(trustedContext && { trusted: facts }), ...expected });
+        }
+      }
+    });
   });
 
   it.each(["[redacted]", "test-mask"])("gives a valid event when the whole field is masked with %j", (replacement) => {

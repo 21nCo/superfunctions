@@ -59,7 +59,7 @@ sanitization. Distinct keys that redact
 to the same text (two email keys) keep every value: later ones are stored
 under `"<key>#2"`, `"#3"` and so on, in key order (an allowlisted top-level name too). Schema field names (`msg`, `level`,
 `ctx`, `trusted`, `tags`, the ids) are never renamed or taken: an extra field whose name
-redacts to one is kept under `"<name>#2"`.
+redacts to one is kept under `"<name>#2"`, for `trusted` with its value masked.
 
 Every value kind is handled alike by redaction and sanitization: `NaN` and
 `Infinity` become text; `new String`, `new Number` and `new Boolean` (JS only) become

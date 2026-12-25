@@ -87,6 +87,10 @@ when `url` is given.
     or hides its size marks. An app that lists `trusted` as a sensitive key
     (`keys: ["trusted"]`) hides the checked facts too: the whole field becomes
     `"[redacted]"`, a text instead of a record, unless `allowlist` names `trusted`.
+    The same happens when a redactor's own rules would change the name `trusted`
+    to one it treats as sensitive. Another field that redaction renames to
+    `trusted` or `trusted#<n>` is kept under a numbered name such as
+    `trusted#2`, always with its value masked.
   - It counts towards the 64 KB event limit, but an oversized event loses its
     `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to
@@ -223,7 +227,7 @@ sanitization. Distinct keys that redact
 to the same text (two email keys) keep every value: later ones are stored
 under `"<key>#2"`, `"#3"` and so on, in key order (an allowlisted top-level name too). Schema field names (`msg`, `level`,
 `ctx`, `trusted`, `tags`, the ids) are never renamed or taken: an extra field whose name
-redacts to one is kept under `"<name>#2"`.
+redacts to one is kept under `"<name>#2"`, for `trusted` with its value masked.
 
 Every value kind is handled alike by redaction and sanitization: `NaN` and
 `Infinity` become text; `new String`, `new Number` and `new Boolean` (JS only) become

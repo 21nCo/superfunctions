@@ -39,6 +39,10 @@ description: "Create a logger, log at each level, add child loggers and flush pe
     or hides its size marks. An app that lists `trusted` as a sensitive key
     (`keys: ["trusted"]`) hides the checked facts too: the whole field becomes
     `"[redacted]"`, a text instead of a record, unless `allowlist` names `trusted`.
+    The same happens when a redactor's own rules would change the name `trusted`
+    to one it treats as sensitive. Another field that redaction renames to
+    `trusted` or `trusted#<n>` is kept under a numbered name such as
+    `trusted#2`, always with its value masked.
   - It counts towards the 64 KB event limit, but an oversized event loses its
     `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to
