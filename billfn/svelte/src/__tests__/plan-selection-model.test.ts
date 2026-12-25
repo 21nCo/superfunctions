@@ -251,6 +251,73 @@ describe('BillFn plan selection', () => {
     unsubscribe();
   });
 
+  describe('while a refresh is pending', () => {
+    const first = { subject: { principalId: 'user_1', tenantId: 'tenant_1' } };
+    const second = { subject: { principalId: 'user_2', tenantId: 'tenant_1' } };
+    const pendingError = { ok: false, error: { code: 'BILLFN_PLANS_LOADING', status: 409, retryable: true } };
+
+    /** Settles a refresh for the first account and selects a price, then holds back the next catalog replies. */
+    async function setupPending() {
+      const context = setup();
+      await context.store.refresh(first);
+      expect(context.store.select('starter_month')).toMatchObject({ ok: true });
+      let settle!: () => void;
+      context.current.catalog = new Promise((resolve) => { settle = () => resolve(success(catalog)); });
+      return { ...context, settle };
+    }
+
+    it('refuses to select for a newly subscribed account until its plans load', async () => {
+      const { store, current, settle } = await setupPending();
+      current.entitlements = subscribed('pro');
+      const switched = store.refresh(second);
+      expect(store.select('pro_month')).toMatchObject(pendingError);
+      expect(get(store)).toMatchObject({ loading: true, plans: { length: 5 }, selected: { price: { priceId: 'starter_month' } } });
+
+      settle();
+      await switched;
+      expect(store.select('pro_month')).toMatchObject({ ok: false, error: { details: { blockedBy: 'current' } } });
+      expect(store.select('starter_month')).toMatchObject({ ok: true });
+    });
+
+    it('refuses to select across signing out and back in', async () => {
+      const { store, current, settle } = await setupPending();
+      const signedOut = store.refresh({ signedOut: true });
+      expect(store.select('pro_month')).toMatchObject(pendingError);
+      settle();
+      await signedOut;
+      expect(store.select('pro_month')).toMatchObject({ ok: true });
+
+      current.entitlements = subscribed('pro');
+      const signedIn = store.refresh(first);
+      expect(store.select('pro_month')).toMatchObject(pendingError);
+      await signedIn;
+      expect(get(store).selected).toBeNull();
+    });
+
+    it('stays refused when an overtaken switch settles first', async () => {
+      const { store, current, settle } = await setupPending();
+      const overtaken = store.refresh(second);
+      let settleLatest!: () => void;
+      current.catalog = new Promise((resolve) => { settleLatest = () => resolve(success(catalog)); });
+      const latest = store.refresh({ signedOut: true });
+      settle();
+      await overtaken;
+      expect(store.select('pro_month')).toMatchObject(pendingError);
+      settleLatest();
+      await latest;
+      expect(store.select('pro_month')).toMatchObject({ ok: true });
+    });
+
+    it('still selects for the same account, whatever order its fields are in', async () => {
+      const { store, settle } = await setupPending();
+      const same = store.refresh({ subject: { actorId: undefined, tenantId: 'tenant_1', principalId: 'user_1' } });
+      expect(store.select('pro_month')).toMatchObject({ ok: true });
+      settle();
+      await same;
+      expect(get(store).selected?.price.priceId).toBe('pro_month');
+    });
+  });
+
   it('keeps error envelopes and selects nothing while the account is unknown', async () => {
     const { store, current, selectablePrices } = setup();
     await store.refresh();

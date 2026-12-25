@@ -80,6 +80,10 @@ export interface BillFnPlanSelection {
    * Selects a price. A price that cannot be selected returns an error envelope and leaves the selection as it was.
    * Pass `provider` and `planKey` when the catalog reuses a price id across providers or plans; without them, the
    * first selectable match is used.
+   *
+   * After a refresh for another subject, or for a signed-out visitor, starts, it returns a retryable
+   * `BILLFN_PLANS_LOADING` envelope until the latest refresh settles, because the loaded eligibility is not that account's.
+   * A refresh without a subject counts as one account, so pass the subject when the signed-in account can change.
    */
   select(priceId: string, provider?: BillingProviderName, planKey?: string): Envelope<BillFnSelectedPlan>;
   clear(): void;
@@ -92,6 +96,13 @@ export function toBillFnSubjectQuery(subject: BillableSubject): Record<string, s
   );
 }
 
+/** Identifies the account a refresh is for, whatever order the subject's fields are in. */
+function toAccountKey({ subject, signedOut }: BillFnPlanSelectionRefreshInput): string {
+  if (signedOut) return 'signed-out';
+  const query = subject ? toBillFnSubjectQuery(subject) : {};
+  return JSON.stringify(Object.keys(query).sort().map((key) => [key, query[key]]));
+}
+
 /** Plan-selection state and actions over a client's catalog and entitlements, for any UI framework. */
 export function createBillFnPlanSelection(
   client: Pick<BillFnClient, 'getCatalog' | 'getEntitlements'>,
@@ -100,6 +111,9 @@ export function createBillFnPlanSelection(
   const listeners = new Set<(state: BillFnPlanSelectionState) => void>();
   let state: BillFnPlanSelectionState = { loading: false, catalog: null, entitlements: null, plans: [], selected: null };
   let latestRefresh = 0;
+  // The account the latest refresh asked for, and the one the settled state was computed for.
+  let requestedAccount: string | null = null;
+  let settledAccount: string | null = null;
 
   function update(change: Partial<BillFnPlanSelectionState>) {
     state = { ...state, ...change };
@@ -118,6 +132,8 @@ export function createBillFnPlanSelection(
     },
     async refresh({ subject, signedOut = false } = {}) {
       const refreshId = ++latestRefresh;
+      const account = toAccountKey({ subject, signedOut });
+      requestedAccount = account;
       update({ loading: true });
       const [catalogReply, entitlementsReply] = await Promise.all([
         client.getCatalog(),
@@ -129,6 +145,7 @@ export function createBillFnPlanSelection(
       const changeProvider = findChangeProvider(catalogPlans, entitlements);
       const plans = catalogPlans.map((plan) => toPlanOption(plan, entitlements, changeProvider, options));
       if (refreshId === latestRefresh) {
+        settledAccount = account;
         const { plan, price } = state.selected ?? {};
         const selected = plan && price && findPrice(plans, price.priceId, price.provider, plan.planKey);
         update({
@@ -144,6 +161,15 @@ export function createBillFnPlanSelection(
       return ok(plans);
     },
     select(priceId, provider, planKey) {
+      if (requestedAccount !== settledAccount) {
+        return err({
+          code: 'BILLFN_PLANS_LOADING',
+          message: 'The plans for this account are still loading',
+          status: 409,
+          retryable: true,
+          details: { priceId }
+        });
+      }
       if (state.catalog && !state.catalog.ok) return state.catalog;
       if (state.entitlements && !state.entitlements.ok) return state.entitlements;
       const found = findPrice(state.plans, priceId, provider, planKey);
