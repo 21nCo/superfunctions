@@ -9,9 +9,11 @@ import {
   dfqlKey,
   endpointList,
   findRelationMatch,
+  KV_RESOURCE_NAME,
   relationTargetEndpoint,
 } from "@datafn/core";
 import type { EventBus } from "../events/bus.js";
+import { KV_SET_MUTATION_ID_PREFIX } from "../kv.js";
 import { isRateLimitCode, snapshotReadPayload } from "../remote/rate-limit-retry.js";
 import type { DatafnSignalOptions } from "./options.js";
 
@@ -238,6 +240,44 @@ function extractRecordIds(result: any): Set<string> | null {
 }
 
 /**
+ * Whether a KV value merges key by key: a plain object, also one made in
+ * another realm such as an iframe, whose `Object.prototype` is not this
+ * realm's. Dates and other class instances are replaced whole.
+ */
+function isMergeableValue(value: unknown): value is Record<string, unknown> {
+  if (!isPlainObject(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
+/**
+ * A cached record with a merge's fields applied. Fields are replaced whole,
+ * except a KV record's `value`: like storage's `mergeRecord` and the server, a
+ * KV merge keeps the value's other top-level keys. `kv.set` is also sent as a
+ * merge and is told apart, as on the server, by its mutation id.
+ */
+function patchRecord(record: any, event: any): any {
+  const patched = { ...record, ...event.record };
+  if (
+    event.resource === KV_RESOURCE_NAME &&
+    !(
+      typeof event.mutationId === "string" &&
+      event.mutationId.startsWith(KV_SET_MUTATION_ID_PREFIX)
+    )
+  ) {
+    try {
+      if (isMergeableValue(record.value) && isMergeableValue(event.record.value)) {
+        patched.value = { ...record.value, ...event.record.value };
+      }
+    } catch {
+      // A value that cannot be inspected, such as a throwing proxy, is replaced
+      // whole. Throwing here would skip the re-read that follows the patch.
+    }
+  }
+  return patched;
+}
+
+/**
  * Apply optimistic patch to signal cache (SIG-003)
  * 
  * Attempts to patch cached records with mutation data without re-fetching.
@@ -261,8 +301,7 @@ function applyOptimisticPatch(currentValue: any, event: any): any | null {
     const patchedData = currentValue.data.map((record: any) => {
       if (record && typeof record.id === "string" && mutationIds.includes(record.id)) {
         patched = true;
-        // Shallow merge: spread existing record, then apply mutation fields
-        return { ...record, ...event.record };
+        return patchRecord(record, event);
       }
       return record;
     });
@@ -285,7 +324,7 @@ function applyOptimisticPatch(currentValue: any, event: any): any | null {
     const patchedArray = currentValue.map((record: any) => {
       if (record && typeof record.id === "string" && mutationIds.includes(record.id)) {
         patched = true;
-        return { ...record, ...event.record };
+        return patchRecord(record, event);
       }
       return record;
     });
@@ -299,7 +338,7 @@ function applyOptimisticPatch(currentValue: any, event: any): any | null {
   
   // Handle single record result
   if (currentValue && typeof currentValue.id === "string" && mutationIds.includes(currentValue.id)) {
-    return { ...currentValue, ...event.record };
+    return patchRecord(currentValue, event);
   }
   
   // Unknown format or no match
