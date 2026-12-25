@@ -28,15 +28,18 @@ function transmit(results: AssertionResult[]) {
   const { port1, port2 } = new MessageChannel();
   const received: AssertionResult[] = [];
   const sizes: number[] = [];
-  for (const assertions of assertionFrames(results)) {
-    const posted = { kind: "assertions", assertions };
-    port1.postMessage(posted);
-    const { message } = receiveMessageOnPort(port2)!;
-    expect(message.assertions.buffer.byteLength).toBe(assertions.byteLength);
-    sizes.push(postedBytes(posted));
-    received.push(...decodeAssertionFrame(message.assertions));
+  try {
+    for (const assertions of assertionFrames(results)) {
+      const posted = { kind: "assertions", assertions };
+      port1.postMessage(posted);
+      const { message } = receiveMessageOnPort(port2)!;
+      expect(message.assertions.buffer.byteLength).toBe(assertions.byteLength);
+      sizes.push(postedBytes(posted));
+      received.push(...decodeAssertionFrame(message.assertions));
+    }
+  } finally {
+    port1.close();
   }
-  port1.close();
   return { received, sizes, total: sizes.reduce((sum, size) => sum + size, 0) };
 }
 
@@ -228,6 +231,19 @@ describe("assertion frames", () => {
       change(4, new Uint8Array(buffer)), change(4, new ArrayBuffer(0)), change(4, Uint8Array.of(255).buffer),
     ];
     for (const frame of invalid) expect(() => decodeAssertionFrame(cookie(frame))).toThrow("not valid");
+    // Text and values are held to the limits of the encoder, also when the frame has room.
+    const longest = "x".repeat(16 * KIB);
+    const bytes = (length: number) => cookie(new Uint8Array(length)).buffer;
+    const overhead = bytes(60 * KIB).byteLength - 60 * KIB;
+    const largest = bytes(64 * KIB - overhead);
+    expect(largest.byteLength).toBe(64 * KIB);
+    expect(decodeAssertionFrame(cookie([[longest, true, longest, largest, undefined]]))).toEqual([
+      { name: longest, passed: true, error: longest, expected: new Uint8Array(64 * KIB - overhead) },
+    ]);
+    const above = bytes(64 * KIB - overhead + 1);
+    for (const frame of [change(0, `${longest}x`), change(2, `${longest}x`), change(3, above), change(4, above)]) {
+      expect(() => decodeAssertionFrame(cookie(frame))).toThrow("not valid");
+    }
     // One buffer that is referred to over and over.
     const { buffer: large } = cookie("x".repeat(60 * KIB));
     expect(() => decodeAssertionFrame(cookie(Array.from({ length: 5 }, () => parts.with(4, large))))).toThrow("not valid");

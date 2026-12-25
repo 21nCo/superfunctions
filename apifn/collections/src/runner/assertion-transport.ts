@@ -626,13 +626,14 @@ export function decodeAssertionFrame(bytes: Uint8Array): AssertionResult[] {
   let left = bytes.byteLength;
   const value = (key: "expected" | "actual", buffer: unknown) => {
     if (buffer === undefined) return {};
-    if (!types.isArrayBuffer(buffer) || (left -= buffer.byteLength) < 0) throw notValid();
+    if (!types.isArrayBuffer(buffer) || buffer.byteLength > MAX_DIAGNOSTIC_BYTES || (left -= buffer.byteLength) < 0) throw notValid();
     return { [key]: decode(new Uint8Array(buffer)) };
   };
+  const isText = (text: unknown): text is string => typeof text === "string" && text.length <= MAX_TEXT_CHARS;
   return frame.map((result) => {
     if (!Array.isArray(result) || result.length !== 5) throw notValid();
     const [name, passed, error, expected, actual] = result;
-    if (typeof name !== "string" || typeof passed !== "boolean" || (error !== undefined && typeof error !== "string")) throw notValid();
+    if (!isText(name) || typeof passed !== "boolean" || (error !== undefined && !isText(error))) throw notValid();
     return { name, passed, ...value("expected", expected), ...value("actual", actual), ...(error !== undefined && { error }) };
   });
 }
