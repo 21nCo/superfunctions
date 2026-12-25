@@ -18,6 +18,20 @@ function declarationsFor(selector: string): string {
   return declarationBlocksFor(selector).join('\n');
 }
 
+// The body of the first block opened by the given at-rule prelude, matched by braces so nothing after it leaks in.
+function atRuleBody(prelude: string): string {
+  const styles = sourceStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+  const start = styles.indexOf(`${prelude} {`);
+  expect(start, prelude).toBeGreaterThanOrEqual(0);
+  const open = styles.indexOf('{', start);
+  let depth = 0;
+  for (let index = open; index < styles.length; index += 1) {
+    if (styles[index] === '{') depth += 1;
+    if (styles[index] === '}' && --depth === 0) return styles.slice(open + 1, index);
+  }
+  throw new Error(`Unclosed block: ${prelude}`);
+}
+
 function expectTokenPaint(blocks: string[], selector: string): void {
   const declarations = blocks.flatMap(block => [...block.matchAll(/([\w-]+)\s*:\s*([^;]+)(?:;|$)/g)]);
   for (const [, property, value] of declarations) {
@@ -200,7 +214,7 @@ describe('styled presentation contract', () => {
   });
 
   it('keeps data display state visible in forced colors', () => {
-    const forced = sourceStyles.slice(sourceStyles.indexOf('Data display state drawn with a fill'));
+    const forced = sourceStyles.slice(sourceStyles.indexOf('Data display state drawn with a fill')).split('\n  }\n')[0];
     expect(forced).toContain('[data-uifn-component="progress"][data-uifn-part="range"]');
     expect(forced).toContain('background: CanvasText;');
     expect(forced).toContain('[data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"]');
@@ -211,7 +225,7 @@ describe('styled presentation contract', () => {
     // The current page's ring sits outside its fill, on Canvas, so it keeps Highlight.
     expect(focus?.[1]).not.toContain('pagination');
     expect(focus?.[1]).toContain(':not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):focus-visible');
-    const stillForced = sourceStyles.slice(sourceStyles.indexOf('@media (forced-colors: active) and (prefers-reduced-motion: reduce)'));
+    const stillForced = sourceStyles.slice(sourceStyles.indexOf('@media (forced-colors: active) and (prefers-reduced-motion: reduce)')).split('\n  }\n')[0];
     expect(stillForced).toMatch(/\[data-state="indeterminate"\]:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*forced-color-adjust: none;\n\s*background: repeating-linear-gradient\(-45deg, CanvasText/);
     expect(forced).toMatch(/\[data-disabled="false"\]\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) > [^{]*\{\n\s*color: GrayText;/);
     expect(forced).toMatch(/\[data-uifn-component="card"\]\[data-uifn-part="root"\]:is\([^{]*\{\n\s*border-color: Highlight;/);
@@ -224,6 +238,32 @@ describe('styled presentation contract', () => {
     // The scrolling table root is not a containing block, so absolutely placed cell menus keep their own.
     expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="root"]')).not.toContain('position:');
     expect(forced).toMatch(/:not\(:focus-visible\)\):where\(:not\(\[data-uifn-unstyled="true"\]\)\) \{\n\s*outline: var\(--uifn-border-width-strong, 2px\) solid Highlight;/);
+  });
+
+  it('keeps data display forced colors inside the media block and a disabled current page in GrayText', () => {
+    const rules = [...atRuleBody('@media (forced-colors: active)').matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+      .map(([, selectors, declarations]) => ({ selectors, declarations }));
+    const find = (part: string, declaration: string) => rules.filter(({ selectors, declarations }) =>
+      selectors.includes(part) && declarations.includes(declaration));
+    const pageTrigger = '[data-uifn-component="pagination"][data-uifn-part="pageTrigger"]';
+    const disabled = ':disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])';
+
+    expect(find('[data-uifn-component="progress"][data-uifn-part="range"]', 'background: CanvasText;')).toHaveLength(1);
+    expect(find('[data-uifn-component="table"][data-uifn-part="row"]', 'background: Highlight;')).toHaveLength(1);
+    expect(find('[data-uifn-component="table"][data-uifn-part="row"]', 'outline-color: HighlightText;')).toHaveLength(1);
+    expect(find('[data-uifn-component="table"][data-uifn-part="row"]', 'color: GrayText;')).toHaveLength(1);
+    expect(find('[data-uifn-component="table"][data-uifn-part="cell"][aria-invalid="true"]', 'dashed CanvasText;')).toHaveLength(1);
+    expect(find('[data-uifn-component="card"][data-uifn-part="root"]', 'border-color: Highlight;')).toHaveLength(1);
+
+    const fills = find(pageTrigger, 'background: Highlight;');
+    expect(fills).toHaveLength(1);
+    expect(fills[0].selectors).toContain(`${pageTrigger}:is([aria-current="page"], [data-selected]:not([data-selected="false"])):where(:not(${disabled}))`);
+    expect(fills[0].declarations).toMatch(/^\s*color: HighlightText;/m);
+    const grayed = find(pageTrigger, 'color: GrayText;');
+    expect(grayed).toHaveLength(1);
+    expect(grayed[0].selectors).toContain(`${pageTrigger}:is(${disabled})`);
+    expect(grayed[0].declarations).toMatch(/^\s*color: GrayText;/m);
+    expect(grayed[0].declarations).not.toContain('background');
   });
 
   it('places the standard backdrop filter after its prefixed fallback', () => {

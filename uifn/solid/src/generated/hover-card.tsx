@@ -17,7 +17,7 @@ export const HoverCardDefinition: SolidPrimitiveDefinition<CreateHoverCardProps>
   family: 'modal-overlay',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["open","defaultOpen","openDelay","closeDelay","placement"],
+  inputNames: ["open","defaultOpen","openDelay","closeDelay","placement","sideOffset","alignOffset","collisionPadding"],
   context: HoverCardContext,
   createController: createHoverCardController as never,
   domBindings: [uifnOverlayAdapterBinding],

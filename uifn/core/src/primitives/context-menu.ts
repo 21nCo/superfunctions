@@ -5,11 +5,13 @@ import {
   type MenuController,
   type MenuControllerParts,
   type MenuItem,
+  type MenuItemSelectEvent,
   type MenuProps,
   type MenuState,
 } from './menu';
 
 export type ContextMenuItem = MenuItem;
+export type ContextMenuItemSelectEvent = MenuItemSelectEvent;
 export type ContextMenuProps = MenuProps;
 export type ContextMenuState = MenuState;
 export type ContextMenuActions = MenuActions;
