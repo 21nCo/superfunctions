@@ -930,6 +930,31 @@ describe('a relative base URL with an own fetch', () => {
     expect(addresses).toEqual(Array(6).fill('/auth/session'));
     expect(server.requests.map((request) => request.url)).toEqual(Array(6).fill('https://api.example.com/auth/session'));
   });
+
+  it('reads no cookie and gives the error cause itself, as without the option', async () => {
+    vi.stubGlobal('location', { href: 'https://app.example.com/home' });
+    const cause = { retry: () => undefined };
+    const cookieAccessor = vi.fn(() => undefined);
+    const { client } = setup({ baseUrl: '/auth', fetch: () => Promise.reject(cause), cookieAccessor });
+    const answer = await client.getSession() as AuthFnErrorEnvelope;
+    expect(answer.error.details!.cause).toBe(cause);
+    expect(cookieAccessor).not.toHaveBeenCalled();
+  });
+
+  it('drops the answer of another region with a full base URL on a fresh check', async () => {
+    const server = fakeServer();
+    const client = createAuthFnRegionalClient({
+      defaultRegionId: 'region-a',
+      resolveBaseUrl: (regionId) => (regionId === 'region-a' ? BASE_URL : '/auth'),
+      clientOptions: { fetch: server.fetch, sessionReuse: { maxAgeMs: MAX_AGE_MS } }
+    });
+    await client.getSession();
+    client.setCurrentRegionId('region-b');
+    await client.getSession({ fresh: true });
+    client.setCurrentRegionId('region-a');
+    await client.getSession();
+    expect(server.checks()).toHaveLength(3);
+  });
 });
 
 describe('regional client', () => {

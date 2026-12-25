@@ -45,7 +45,7 @@ export interface SessionSource {
 interface Target {
   /**
    * The full URL: a relative base URL means another server path after the page
-   * moves. `undefined` when only `fetch` can tell what a relative one means.
+   * moves. `undefined` when there is no page to resolve a relative one against.
    */
   url: string | undefined;
   /** The CSRF cookie value, when it can be read. */
@@ -254,7 +254,7 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       asker = { ...asker, ...source.readTarget() };
     }
     if (asker.url === undefined) {
-      // Only `fetch` can tell where this goes, so the answer is for this caller only.
+      // Nothing here can tell where this goes, so the answer is for this caller only.
       return source.request(credential, signal);
     }
     const recent = fresh ? undefined : recentAnswer(asker);
@@ -293,12 +293,17 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
   };
 }
 
-export function createSessionSource(options: AuthFnClientOptions): SessionSource {
+/**
+ * `undefined` for a relative base URL with the app's own `fetch`, which may send
+ * it elsewhere than the page would. Those checks go out as without the option.
+ */
+export function createSessionSource(options: AuthFnClientOptions): SessionSource | undefined {
   const fetchImpl = options.fetch ?? fetch;
   const base: AuthFnClientOptions = { ...options, fetch: fetchImpl };
   const url = `${(options.baseUrl ?? '/auth').replace(/\/$/, '')}/session`;
-  // The app's own fetch may send a relative address elsewhere than the page would.
-  const onlyFetchResolves = Boolean(options.fetch) && resolveUrl(url) === undefined;
+  if (options.fetch && resolveUrl(url) === undefined) {
+    return undefined;
+  }
   const cookieAccessor = options.cookieAccessor ?? defaultCookieAccessor;
   const send = (overrides: AuthFnClientOptions, signal?: AbortSignal) =>
     createAuthFnHttpClient({ ...base, ...overrides }).requestJson<AuthFnSessionEnvelope>({
@@ -321,7 +326,7 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
       } catch {
         // A session check never needed the cookie, so it must not fail on it.
       }
-      return { url: onlyFetchResolves ? undefined : resolveAsFetch(url), csrf };
+      return { url: resolveAsFetch(url), csrf };
     },
     request: (credential, signal, shared) =>
       send({

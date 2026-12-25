@@ -35,14 +35,20 @@ export function createAuthFnClientWithReuse(
         cookieAccessor: input?.cookieAccessor ?? options.cookieAccessor,
         cookiePrefix: input?.cookiePrefix ?? options.cookiePrefix
       }),
-    getSession: (input) =>
-      reuse && sessionSource
-        ? reuse.getSession(sessionSource, input)
-        : http.requestJson({
-            method: 'GET',
-            path: '/session',
-            ...(input?.signal ? { signal: input.signal } : {})
-          }),
+    getSession: (input) => {
+      if (reuse && sessionSource) {
+        return reuse.getSession(sessionSource, input);
+      }
+      if (input?.fresh) {
+        // Another region of a regional client can have an answer kept.
+        reuse?.invalidate();
+      }
+      return http.requestJson({
+        method: 'GET',
+        path: '/session',
+        ...(input?.signal ? { signal: input.signal } : {})
+      });
+    },
     invalidateSession: () => reuse?.invalidate(),
     getAccountDetails: () =>
       http.requestJson({
