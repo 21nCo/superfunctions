@@ -110,7 +110,8 @@ export class ResendAdapter implements EmailProvider {
 
   async sendEmail(params: SendEmailRequest): Promise<SendEmailResponse> {
     const timestamp = new Date();
-    let requestStarted = false;
+    // A message that cannot be serialized was never sent and fails for its content.
+    let failureClass: EmailFailureClass = 'never';
 
     try {
       const init = {
@@ -144,8 +145,15 @@ export class ResendAdapter implements EmailProvider {
         }),
       };
 
-      requestStarted = true;
-      const response = await fetch(this.endpoint, init);
+      let response: Response;
+      try {
+        response = await fetch(this.endpoint, init);
+      } catch (error) {
+        failureClass = requestFailureClass(error);
+        throw error;
+      }
+      // Resend has answered, so an answer that cannot be read may belong to a sent message.
+      failureClass = 'uncertain';
 
       const payload = (await response.json().catch(() => ({}))) as ResendEmailResponse;
 
@@ -178,8 +186,7 @@ export class ResendAdapter implements EmailProvider {
           code: 'RESEND_REQUEST_FAILED',
           message: typeof message === 'string' ? message : 'Resend request failed',
           retryable: true,
-          // A message that cannot be serialized was never sent and fails for its content.
-          failureClass: requestStarted ? requestFailureClass(error) : 'never',
+          failureClass,
         },
       };
     }

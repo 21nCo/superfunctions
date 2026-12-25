@@ -140,51 +140,28 @@ describe('ordered email provider list sending', () => {
 
   it('gives every provider and the result the nested metadata present when the send began', async () => {
     const nested = () => ({
-      order: { lines: [{ sku: 'original' }] }, at: new Date(0), byId: new Map([['a', { sku: 'original' }]]),
-      flags: new Set(['original']),
+      order: { lines: [{ sku: 'original' }] }, at: new Date(0), bytes: Buffer.from('original'), raw: new Uint8Array([1]),
     });
     const metadata = nested();
-    const change = (target: ReturnType<typeof nested>) => {
-      target.order.lines[0]!.sku = 'changed';
+    const change = (target: any) => {
+      target.order.lines[0].sku = 'changed';
       target.order.lines.push({ sku: 'extra' });
-      target.at.setTime(1);
-      target.byId.get('a')!.sku = 'changed';
-      target.flags.add('extra');
+      target.at.setTime?.(1);
+      target.bytes.fill?.(0);
+      target.raw[0] = 2;
     };
+    const text = JSON.stringify(nested());
     const [first, second] = [fakeProvider('first'), fakeProvider('second')];
     first.sendEmail.mockImplementation(async (received: any) => {
-      expect(received.metadata).toEqual(nested());
+      expect(JSON.stringify(received.metadata)).toBe(text);
       change(metadata);
       change(received.metadata);
       return failed('failover');
     });
     const result = await client([first, second]).email({ ...message, metadata });
-    expect(second.sendEmail.mock.calls[0]![0]).toMatchObject({ metadata: nested() });
-    expect(result.metadata).toEqual(nested());
-  });
-
-  it('sends metadata that cannot be cloned, and serializes it as before', async () => {
-    class Account { #id = 'test-account'; toJSON() { return this.#id; } }
-    const cycle: Record<string, unknown> = { toJSON: () => 'cycle' };
-    cycle.self = cycle;
-    const { proxy, revoke } = Proxy.revocable({}, {});
-    revoke();
-    const serializable = {
-      nested: {
-        account: new Account(), list: [1, , 3], run: () => 'result', cycle, bytes: Buffer.from('original'),
-        own: JSON.parse('{"__proto__":{"admin":true}}'), bare: Object.assign(Object.create(null), { a: 1 }),
-        frozen: Object.freeze([Object.freeze({ a: 1 })]),
-      },
-    };
-    const unreadableParts = { proxy, get broken() { return unreadable(); } };
-    const provider = fakeProvider('first');
-    await client([provider]).email({ ...message, metadata: { ...serializable, unreadableParts } });
-    const received = (provider.sendEmail.mock.calls[0]![0] as any).metadata;
-    expect(JSON.stringify({ nested: received.nested })).toBe(JSON.stringify(serializable));
-    expect(received.nested.run()).toBe('result');
-    expect(received.nested.cycle.self).toBe(received.nested.cycle);
-    expect(received.unreadableParts.proxy).toBe(proxy);
-    expect(() => received.unreadableParts.broken).toThrow('unreadable');
+    expect(JSON.stringify((second.sendEmail.mock.calls[0]![0] as any).metadata)).toBe(text);
+    expect(JSON.stringify(result.metadata)).toBe(text);
+    expect(result.metadata).toMatchObject({ at: '1970-01-01T00:00:00.000Z' });
   });
 
   it.each<[string, () => unknown, string, unknown]>([
@@ -450,6 +427,100 @@ describe.each([
     expect(last.sendEmail).not.toHaveBeenCalled();
     await expect(client([adapter, last], { failoverOnUncertain: true }).email(message))
       .resolves.toMatchObject({ attempts: [attempt, { provider: 'last', outcome: 'sent' }] });
+  });
+});
+
+describe.each(['emailProvider', 'emailProviders'])('metadata sent through %s', (setting) => {
+  class Account {
+    #id = 'test-account';
+    internalNote = 'left out';
+    toJSON() { return { id: this.#id }; }
+  }
+  const withToJSON = <T extends object>(value: T, json: unknown) => Object.assign(value, { toJSON: () => json });
+  const cycle: Record<string, unknown> = {};
+  cycle.self = cycle;
+
+  async function send(provider: EmailProvider, metadata: Record<string, any>) {
+    const config = setting === 'emailProvider' ? { emailProvider: provider } : { emailProviders: [provider] };
+    return createSendFn({ ...config, email: { from: 'hello@example.com' } }).email({ ...message, metadata });
+  }
+
+  function stubResend() {
+    const fetchMock = vi.fn(async (_url: string, _init: { body: string }) => Response.json({ id: 'resend-message' }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it.each<[string, () => Record<string, any>]>([
+    ['a class instance whose toJSON leaves a field out', () => new Account()],
+    ['a nested class instance', () => ({ account: new Account() })],
+    ['a nested Map, Set and Date with their own toJSON', () => ({
+      map: withToJSON(new Map([['a', 1]]), { a: 1 }), set: withToJSON(new Set(['a']), ['a']),
+      date: withToJSON(new Date(0), 'epoch'),
+    })],
+    ['nested bytes, a date and a Map', () => ({ bytes: Buffer.from('a'), raw: new Uint8Array([1]), at: new Date(0), map: new Map([['a', 1]]) })],
+    ['a function, undefined and a sparse array', () => ({ run: () => 'result', none: undefined, list: [1, , 3] })],
+    ['a __proto__ key', () => ({ own: JSON.parse('{"__proto__":{"admin":true}}') })],
+  ])('reaches Resend as its JSON text: %s', async (_label, create) => {
+    const fetchMock = stubResend();
+    await send(resendAdapter({ apiKey: 'test-api-key' }), create());
+    const { headers } = JSON.parse(fetchMock.mock.calls[0]![1].body);
+    expect(Buffer.from(headers['X-Sendfn-Metadata'], 'base64url').toString()).toBe(JSON.stringify(create()));
+  });
+
+  describe.each<[string, Record<string, any>, boolean]>([
+    ['a cycle', cycle, false],
+    ['a BigInt', { id: 1n }, false],
+    ['a toJSON that throws', { toJSON: unreadable }, false],
+    ['a toJSON that returns nothing', { toJSON: () => undefined }, true],
+  ])('without JSON text: %s', (_label, metadata, resendSends) => {
+    it('is passed on as it is to a custom provider and the result', async () => {
+      const provider = fakeProvider('custom');
+      const result = await send(provider, metadata);
+      expect((provider.sendEmail.mock.calls[0]![0] as any).metadata).toBe(metadata);
+      expect(result.metadata).toBe(metadata);
+    });
+
+    it('sends through Cloudflare', async () => {
+      const binding = { send: vi.fn(async () => ({ messageId: 'cloudflare-message' })) };
+      await expect(send(cloudflareEmailAdapter({ binding }), metadata))
+        .resolves.toMatchObject({ providerMessageId: 'cloudflare-message' });
+      expect(binding.send).toHaveBeenCalledOnce();
+    });
+
+    it(resendSends ? 'sends through Resend with an empty header' : 'is refused by Resend before any request', async () => {
+      const fetchMock = stubResend();
+      const sending = send(resendAdapter({ apiKey: 'test-api-key' }), metadata);
+      if (resendSends) {
+        await expect(sending).resolves.toMatchObject({ providerMessageId: 'resend-message' });
+        expect(JSON.parse(fetchMock.mock.calls[0]![1].body).headers).toEqual({ 'X-Sendfn-Metadata': '' });
+      } else {
+        await expect(sending).rejects.toThrow();
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    });
+  });
+});
+
+describe('Resend acknowledgment', () => {
+  const refuse = () => { throw Object.assign(new Error('late'), { code: 'ECONNREFUSED', syscall: 'connect' }); };
+
+  it.each<[string, () => object]>([
+    ['status flag', () => Object.defineProperty({ json: async () => ({}) }, 'ok', { get: refuse })],
+    ['body', () => ({ ok: true, json: refuse })],
+    ['message id', () => ({ ok: true, json: async () => Object.defineProperty({}, 'id', { get: refuse }) })],
+    ['error name', () => ({ ok: false, status: 503, json: async () => Object.defineProperty({}, 'name', { get: refuse }) })],
+  ])('is uncertain when the %s cannot be read, so the opt-in decides', async (_label, answer) => {
+    const fetchMock = vi.fn(async () => answer());
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = resendAdapter({ apiKey: 'test-api-key' });
+    const second = fakeProvider('second');
+    const attempt = { provider: 'resend', outcome: 'uncertain', errorCode: 'RESEND_REQUEST_FAILED' };
+    expect((await rejection(client([adapter, second]).email(message))).attempts).toEqual([attempt]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(second.sendEmail).not.toHaveBeenCalled();
+    await expect(client([adapter, second], { failoverOnUncertain: true }).email(message))
+      .resolves.toMatchObject({ attempts: [attempt, { provider: 'second', outcome: 'sent' }] });
   });
 });
 
