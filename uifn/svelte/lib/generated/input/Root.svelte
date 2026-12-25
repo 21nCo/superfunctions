@@ -2,6 +2,7 @@
   import type { InputProps } from '@uifn/core/primitives/input';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
+  import { readSvelteTextEdit } from '../../internal/early-edits.js';
   import { InputDefinition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<InputProps, 'input'>;
@@ -20,4 +21,5 @@
   {children}
   {render}
   bind:ref
+  readEarlyEdit={readSvelteTextEdit}
 />
