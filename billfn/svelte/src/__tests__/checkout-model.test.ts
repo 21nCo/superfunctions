@@ -353,6 +353,53 @@ describe('BillFn checkout', () => {
       await expect(store.launch(purchase)).resolves.toMatchObject({ ok: true });
     });
 
+    it.each([
+      { name: 'pending', reply: verified('pending') },
+      { name: 'unverified', reply: failure('BILLFN_PROVIDER_ERROR', 502) }
+    ])('keeps blocking when an earlier check settles before a later one of the same checkout ends $name', async ({ reply }) => {
+      for (const launchedHere of [false, true]) {
+        const { store, replies, requests } = setup();
+        if (launchedHere) await store.launch(purchase);
+        const sent = () => requests.filter(({ path }) => path === '/checkouts').length;
+        const before = sent();
+        const [earlier, later] = [deferred(), deferred()];
+        replies.verify = earlier.promise;
+        const first = store.verifyReturn(returned);
+        replies.verify = later.promise;
+        const second = store.verifyReturn(returned);
+        earlier.resolve(verified('failed', 'inactive'));
+        await first;
+        expect(get(store).returnStatus).toBe('verifying');
+        await expect(store.launch(purchase)).resolves.toMatchObject(openError);
+
+        later.resolve(reply);
+        await second;
+        await expect(store.launch(purchase)).resolves.toMatchObject(openError);
+        expect(sent()).toBe(before);
+
+        replies.verify = verified('failed', 'inactive');
+        await store.verifyReturn(returned);
+        await expect(store.launch(purchase)).resolves.toMatchObject({ ok: true });
+      }
+    });
+
+    it('releases the open checkout that settles after a check of another one overtook it', async () => {
+      const { store, replies } = context;
+      await store.launch(purchase);
+      const slow = deferred();
+      replies.verify = slow.promise;
+      const overtaken = store.verifyReturn(returned);
+      const other = verified('succeeded', 'active', 'chk_other');
+      replies.verify = other;
+      await store.verifyReturn({ checkoutSessionId: 'chk_other' });
+      await expect(store.launch(purchase)).resolves.toMatchObject(openError);
+
+      slow.resolve(verified('failed', 'inactive'));
+      await overtaken;
+      expect(get(store)).toMatchObject({ launchStatus: 'idle', checkout: null, returnStatus: 'succeeded', verification: other });
+      await expect(store.launch(purchase)).resolves.toMatchObject({ ok: true });
+    });
+
     it('sends nothing when a subscriber resets during the verification', async () => {
       const { store, requests } = context;
       store.subscribe(({ returnStatus }) => { if (returnStatus === 'verifying') store.reset(); });

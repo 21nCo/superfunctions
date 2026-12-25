@@ -63,14 +63,15 @@ export interface BillFnCheckout {
    * Creates a checkout with the entered contact. The host navigates: open the checkout only when the result is ok.
    *
    * It sends nothing and returns `BILLFN_CHECKOUT_NOT_AVAILABLE` while a checkout is being created, is open, or has a
-   * return that is not settled, so a second click cannot open a second payment. Each return blocks until a
-   * verification of that same checkout settles it. This covers one model: it does not see a checkout from another tab
+   * return that is not settled, so a second click cannot open a second payment. Each return blocks until the
+   * latest verification of that same checkout settles it. This covers one model: it does not see a checkout from another tab
    * or before a page reload. `reset()` gives up the open checkout and the unsettled returns.
    */
   launch(input: BillFnCheckoutLaunchInput): Promise<Envelope<BillFnCreateCheckoutResponseData>>;
   /**
    * Verifies a checkout the customer returned from, also on a page that did not launch it. When calls overlap, only
-   * the latest one changes the state.
+   * the latest one sets `returnStatus` and `verification`; an earlier one for another checkout can still release that
+   * checkout for the next launch.
    */
   verifyReturn(input: BillFnCheckoutReturnInput): Promise<Envelope<BillFnVerifyCheckoutResponseData>>;
   /** Forgets the contact, the checkout and the return, for example when the account changes. Late replies are ignored. */
@@ -98,8 +99,9 @@ export function createBillFnCheckout(
   let held: { checkoutSessionId: string; checkout: Envelope<BillFnCreateCheckoutResponseData> } | null = null;
   let resets = 0;
   let latestReturn = 0;
-  // The checkouts whose return is not settled. `returnStatus` shows only the latest one.
-  const unsettledReturns = new Set<string>();
+  // The checkouts whose return is not settled, each with its latest verification: an earlier one may be out of date, so
+  // it settles nothing. `returnStatus` shows only the latest verification of all.
+  const unsettledReturns = new Map<string, number>();
 
   return {
     getState,
@@ -149,7 +151,7 @@ export function createBillFnCheckout(
       const returnId = ++latestReturn;
       const startedAt = resets;
       const { checkoutSessionId } = input;
-      unsettledReturns.add(checkoutSessionId);
+      unsettledReturns.set(checkoutSessionId, returnId);
       update({ returnStatus: 'verifying' });
       // A subscriber can reset the model during the update: the checkout is then given up, so nothing is sent.
       if (startedAt !== resets) return checkoutReset();
@@ -157,16 +159,22 @@ export function createBillFnCheckout(
       const verification = reply.ok && !reply.data?.checkoutSession?.status ? invalidResponse('verification') : reply;
       if (startedAt !== resets) return verification;
       const returnStatus = toReturnStatus(verification);
-      const settled = returnStatus !== 'pending' && returnStatus !== 'unverified';
-      // Also for an overtaken call: its outcome is final, although the state shows a later one.
+      const settled = returnStatus !== 'pending' && returnStatus !== 'unverified'
+        && unsettledReturns.get(checkoutSessionId) === returnId;
       if (settled) unsettledReturns.delete(checkoutSessionId);
-      if (returnId !== latestReturn) return verification;
-      const { launchStatus } = getState();
       // A settled return closes its own open checkout, or clears a refusal that no other return still causes.
-      const unblocked = held ? held.checkoutSessionId === checkoutSessionId : unsettledReturns.size === 0;
-      const freed = settled && unblocked && (held !== null || launchStatus === 'duplicate');
+      const freed = settled && (held
+        ? held.checkoutSessionId === checkoutSessionId
+        : unsettledReturns.size === 0 && getState().launchStatus === 'duplicate');
       if (freed) held = null;
-      update({ returnStatus, verification, ...(freed ? { launchStatus: 'idle', checkout: null } : {}) });
+      // Also when a check of another checkout overtook this one: the state then keeps showing that later return.
+      const shown = returnId === latestReturn;
+      if (shown || freed) {
+        update({
+          ...(shown ? { returnStatus, verification } : {}),
+          ...(freed ? { launchStatus: 'idle', checkout: null } : {})
+        });
+      }
       return verification;
     },
     reset() {
