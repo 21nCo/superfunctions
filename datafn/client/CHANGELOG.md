@@ -10,6 +10,10 @@
   `refreshing` meanwhile. Configure it with `sync.readRateLimitRetry`, which takes
   the same fields as `sync.cloneRateLimitRetry`; `maxRetries: 0` restores the
   earlier behaviour (DATA-216).
+- `cache.staleTimeMs` on a signal, and `signals.staleTimeMs` as the client's
+  default: a reader that returns within this time after the last successful read
+  gets the cached result without a request, unless a local write may have changed
+  it. The default, 0, re-reads on every return as before (DATA-219).
 
 ### Changed
 

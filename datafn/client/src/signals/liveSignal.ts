@@ -172,7 +172,8 @@ export class LiveSignal<T> implements DatafnSignal<T> {
         // while idle). A re-read of changed records only is not enough.
         const raw = this.raw as any;
         const reading = raw?.fullReadRunning ?? (raw?.refreshing || raw?.loading);
-        if (!this.disposed && this.subscribers.size > 0 && !reading) {
+        const fresh = raw?.isFresh?.(this.cacheOptions?.staleTimeMs ?? 0) === true;
+        if (!this.disposed && this.subscribers.size > 0 && !reading && !fresh) {
           void raw?.refresh?.();
         }
       });
@@ -223,6 +224,10 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     return this.cacheOptions?.idleTtlMs;
   }
 
+  get staleTimeMs(): number | undefined {
+    return this.cacheOptions?.staleTimeMs;
+  }
+
   get loading(): boolean {
     return this.raw?.loading ?? false;
   }
@@ -257,13 +262,24 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   }
 }
 
+/** Bundlers replace `process.env.NODE_ENV`; without one, `process` may not exist. */
+function isProduction(): boolean {
+  try {
+    return process.env.NODE_ENV === "production";
+  } catch {
+    return false;
+  }
+}
+
 export class LiveSignalRegistry {
   private signals = new Map<string, LiveSignal<any>>();
+  private warnedStaleTime = false;
   private idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private options: {
       defaultIdleTtlMs?: number;
+      defaultStaleTimeMs?: number;
       maxIdleSignals?: number;
     } = {},
   ) {}
@@ -337,6 +353,10 @@ export class LiveSignalRegistry {
   }
 
   private trackSignal(key: string, signal: LiveSignal<any>): void {
+    if (signal.staleTimeMs === undefined) {
+      signal.updateCacheOptions({ staleTimeMs: this.options.defaultStaleTimeMs });
+    }
+    this.warnIfDroppedWhileFresh(signal);
     this.signals.set(key, signal);
     this.scheduleIdleEviction(key, signal);
     this.evictOverflowIdleSignals();
@@ -348,6 +368,7 @@ export class LiveSignalRegistry {
     cacheOptions?: DatafnSignalCacheOptions,
   ): void {
     signal.updateCacheOptions(cacheOptions);
+    this.warnIfDroppedWhileFresh(signal);
     signal.touch();
     this.scheduleIdleEviction(key, signal);
     this.evictOverflowIdleSignals();
@@ -356,6 +377,23 @@ export class LiveSignalRegistry {
   private handleSubscriberChange(key: string, signal: LiveSignal<any>): void {
     this.scheduleIdleEviction(key, signal);
     this.evictOverflowIdleSignals();
+  }
+
+  private idleTtlOf(signal: LiveSignal<any>): number {
+    return signal.idleTtlMs ?? this.options.defaultIdleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+  }
+
+  /** Warns, once per client, when a result is dropped before it goes stale. */
+  private warnIfDroppedWhileFresh(signal: LiveSignal<any>): void {
+    const staleTimeMs = signal.staleTimeMs ?? 0;
+    const idleTtlMs = this.idleTtlOf(signal);
+    if (this.warnedStaleTime || signal.keepAlive || staleTimeMs <= idleTtlMs) return;
+    if (isProduction()) return;
+    this.warnedStaleTime = true;
+    console.warn(
+      `[datafn] A signal's cache.staleTimeMs (${staleTimeMs}) is longer than its idleTtlMs (${idleTtlMs}): ` +
+        "its cached result is dropped before it goes stale. Raise cache.idleTtlMs to at least staleTimeMs.",
+    );
   }
 
   private clearIdleTimer(key: string): void {
@@ -372,7 +410,7 @@ export class LiveSignalRegistry {
       return;
     }
 
-    const ttl = signal.idleTtlMs ?? this.options.defaultIdleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+    const ttl = this.idleTtlOf(signal);
     if (ttl <= 0) {
       signal.dispose();
       return;

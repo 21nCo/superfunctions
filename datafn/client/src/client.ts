@@ -31,7 +31,7 @@ import { executeMutation, type MutationPushScheduler } from "./mutate.js";
 import { executeTransact } from "./transact.js";
 import { SignalRegistry } from "./signals/querySignal.js";
 import { LiveSignalRegistry } from "./signals/liveSignal.js";
-import type { DatafnSignalOptions } from "./signals/options.js";
+import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./signals/options.js";
 import {
   createSyncFacade,
   type SyncControlMethods,
@@ -401,6 +401,10 @@ export interface DatafnClientConfig<S extends DatafnSchema> {
    * Sync configuration.
    */
   sync?: DatafnSyncConfig;
+  /**
+   * Defaults for every live query's `cache` options; a signal's own options win.
+   */
+  signals?: Pick<DatafnSignalCacheOptions, "staleTimeMs">;
   /**
    * Optional plugins for client-side hook execution
    */
@@ -1708,10 +1712,13 @@ function _buildRawClient<S extends DatafnSchema>(
     async transact(payload: unknown) {
       guardDestroyed();
       await awaitNativeBridgeReady();
-      return executeTransact(
-        remote,
-        await prepareTransactPayloadForE2ee(schema, config.e2ee, payload),
-      );
+      const prepared = await prepareTransactPayloadForE2ee(schema, config.e2ee, payload);
+      try {
+        return await executeTransact(remote, prepared);
+      } finally {
+        // A transaction sends no events, so signals cannot tell what it wrote.
+        signalRegistry.markAllChanged();
+      }
     },
 
     /**
@@ -1723,7 +1730,7 @@ function _buildRawClient<S extends DatafnSchema>(
       await searchProviderInitPromise;
       await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
       await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
-      return executeMutation(
+      const execution = executeMutation(
         remote,
         eventBus,
         getTimestamp,
@@ -1740,6 +1747,12 @@ function _buildRawClient<S extends DatafnSchema>(
         syncEngine?.withLocalWrite.bind(syncEngine),
         syncEngine?.maxPushAgeMs,
       );
+      const items: unknown[] = Array.isArray(mutation) ? mutation : [mutation];
+      if (!items.some((item) => (item as { silent?: unknown } | null)?.silent === true)) {
+        return execution;
+      }
+      // Silent writes send no events, so signals are told here.
+      return execution.finally(() => signalRegistry.markAllChanged());
     },
 
     /**
@@ -1878,6 +1891,7 @@ function _buildRawClient<S extends DatafnSchema>(
         debouncerMap.discard();
         if (syncEngine) await syncEngine.clearLocalStorage();
         else await resolvedStorage.clearAll();
+        signalRegistry.markAllChanged();
 
         // 2. Reset hydration states
         // clearAll() already cleared the hydration state metadata, so all resources
@@ -2581,7 +2595,9 @@ export function createDatafnClient<S extends DatafnSchema>(
   }> = [];
   const subscribers = new Set<(c: DatafnClient<S>) => void>();
 
-  const liveRegistry = new LiveSignalRegistry();
+  const liveRegistry = new LiveSignalRegistry({
+    defaultStaleTimeMs: config.signals?.staleTimeMs,
+  });
 
   // Cache of wrapped table handles, keyed by table name.
   // Ensures `client.table("task") === client.task` (identity preserved across calls).

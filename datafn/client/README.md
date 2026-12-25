@@ -167,6 +167,9 @@ interface DatafnClientConfig<S extends DatafnSchema> {
   /** Auth context for multi-user/multi-tenant data isolation */
   authContext?: AuthContext | AuthContextProvider;
 
+  /** Default for every signal's `cache.staleTimeMs` (see "Stale time") */
+  signals?: { staleTimeMs?: number };
+
   /** Optional plugins for hook execution */
   plugins?: DatafnPlugin[];
 
@@ -452,6 +455,25 @@ activeTasks.refreshing;  // true while background refresh is in progress
 - Auto-refresh: re-runs when mutations affect the query footprint
 - Debounced batching: multiple rapid mutations trigger a single refresh
 - Caching: signals with the same query share a single cached instance (via `dfqlKey`)
+
+#### Stale time
+
+When a signal without subscribers gets one again, it delivers its cached result and re-reads the query. Set `cache.staleTimeMs` to skip that re-read while the last successful read is younger than the given time. The default, 0, always re-reads.
+
+```typescript
+const activeTasks = tasks.signal(
+  { filters: { completed: false } },
+  { cache: { staleTimeMs: 30_000 } },
+);
+
+// Or for every signal of the client; a signal's own option wins.
+const client = createDatafnClient({ schema, clientId: "device-1", signals: { staleTimeMs: 30_000 } });
+```
+
+- A write made through this client that could change the result always causes a re-read on return, whatever the time. That includes writes to resources linked to the query's resource through relations, silent writes and transactions.
+- Changes made on another device are not seen until the time passes, unless sync brings them in first.
+- An unsubscribed signal is dropped after `cache.idleTtlMs` (default 5 minutes), so keep that at least as long as `staleTimeMs`. The client warns once in development when it is not.
+- KV and batch signals (such as `resourceCountsSignal`) already re-read on return only after a write, so the option changes nothing for them.
 
 ### table.subscribe(handler, filter?)
 

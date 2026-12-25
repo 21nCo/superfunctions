@@ -111,6 +111,8 @@ interface DatafnSignalOptions {
     idleTtlMs?: number;
     /** Keep this signal cached indefinitely even with zero subscribers. */
     keepAlive?: boolean;
+    /** Serve a returning reader from cache for this long (ms) after a read. Default: 0. */
+    staleTimeMs?: number;
   };
 }
 ```
@@ -137,6 +139,16 @@ const pinned = client.table("todos").signal({ limit: 10 }, { cache: { keepAlive:
 // Custom idle TTL
 const shortLived = client.table("todos").signal({ limit: 10 }, { cache: { idleTtlMs: 1000 } });
 ```
+
+### Stale Time
+
+By default a signal re-reads its query each time it gets its first subscriber again. With `cache.staleTimeMs`, a reader that returns within that time after the last successful read gets the cached result without a request:
+
+```typescript
+const recent = client.table("todos").signal({ limit: 10 }, { cache: { staleTimeMs: 30_000 } });
+```
+
+A local write that could change the result always causes a re-read. Changes made on another device are not seen until the time passes, unless sync brings them in first. Keep `idleTtlMs` at least as long as `staleTimeMs`. Set a default for all signals with the client's [`signals`](/docs/reference/client/config) option.
 
 `cache` options also apply when re-fetching an existing cached signal. KV signals accept the same `cache` option (see [KV](/docs/documentation/client/kv)).
 

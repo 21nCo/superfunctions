@@ -11,6 +11,7 @@ import {
   findRelationMatch,
   KV_RESOURCE_NAME,
   relationTargetEndpoint,
+  TIMEZONE_CHANGE_RESOURCE_NAME,
 } from "@datafn/core";
 import type { EventBus } from "../events/bus.js";
 import { KV_SET_MUTATION_ID_PREFIX } from "../kv.js";
@@ -154,6 +155,11 @@ export class SignalRegistry {
    */
   private removeSignal(key: string): void {
     this.signals.delete(key);
+  }
+
+  /** Makes every signal re-read on return after a write that sends no event. */
+  markAllChanged(): void {
+    this.signals.forEach((signal) => (signal as { markChanged?: () => void }).markChanged?.());
   }
 
   /**
@@ -444,6 +450,24 @@ function resourceHasRelations(schema: DatafnSchema, resource: string): boolean {
   );
 }
 
+/**
+ * Every resource a write to which could change a result of `resource`: those
+ * linked to it through relations, directly or not, since a filter can read
+ * them and a delete or trash can cascade from them, and the timezone history,
+ * which moves date boundaries.
+ */
+function linkedResources(schema: DatafnSchema, resource: string): Set<string> {
+  const linked = new Set([resource, TIMEZONE_CHANGE_RESOURCE_NAME]);
+  for (let size = 0; size !== linked.size; ) {
+    size = linked.size;
+    for (const relation of schema.relations ?? []) {
+      const ends = [...endpointList(relation.from), ...endpointList(relation.to)];
+      if (ends.some((end) => linked.has(end))) ends.forEach((end) => linked.add(end));
+    }
+  }
+  return linked;
+}
+
 /** Fields a local merge stamps without the caller naming them. */
 const IMPLICIT_MERGE_FIELDS = ["updatedAt", "updatedBy"];
 
@@ -704,6 +728,7 @@ function createQuerySignal<T>(
     isRefresh = refresh;
     queuedRefresh = false;
     staleWhileIdle = false;
+    changedSinceRead = false;
     // A full read supersedes any per-record re-read still running, the only
     // kind that can be here: that one need not wait to be sent again.
     fullFetchSeq++;
@@ -740,6 +765,7 @@ function createQuerySignal<T>(
       ) as T;
       currentCursor = queryResult.nextCursor ?? null;
       currentError = null;
+      lastReadAt = Date.now();
 
       // Extract and cache record IDs from result (SIG-002)
       cachedIds = countValue ? null : extractRecordIds(currentValue);
@@ -880,6 +906,24 @@ function createQuerySignal<T>(
   // A write that could change the result arrived, or a read was cancelled,
   // while no one subscribed.
   let staleWhileIdle = false;
+  // When the last successful full read ended, and whether a write that no
+  // refresh covers could have changed the result since it started; see isFresh().
+  let lastReadAt: number | undefined;
+  let changedSinceRead = false;
+  // Plugins can make the query read any resource.
+  const linked = queryHooks.length > 0 ? null : linkedResources(schema, resource);
+  /** Notes a change to `resources` unless a refresh for subscribers covers it. */
+  const noteChange = (resources: string[], refreshes: boolean) => {
+    if (
+      resources.some(
+        (name) =>
+          (!linked || linked.has(name)) &&
+          !(refreshes && subscribers.size > 0 && footprint.has(name)),
+      )
+    ) {
+      changedSinceRead = true;
+    }
+  };
 
   const flushScheduled = () => {
     refreshTimerPending = false;
@@ -1025,6 +1069,7 @@ function createQuerySignal<T>(
       const phase = ctx?.phase;
       if (phase === "clone" || phase === "pull" || phase === "reconcile") {
         const affectedResources: string[] = ctx?.resources ?? [];
+        noteChange(affectedResources, true);
         // Only refresh when specific resources that overlap with this signal's footprint
         // changed.  Removing the "length === 0" broadcast avoids refreshing all signals
         // (including KV) on every pull that returns no records (RC-3 / issue 2026-03-02-k7m4x9r8).
@@ -1044,6 +1089,16 @@ function createQuerySignal<T>(
         }
       }
       return;
+    }
+
+    // A refused write counts too: it may have been applied all the same, as
+    // when the reply was lost.
+    if (
+      (event.type === "mutation_applied" || event.type === "mutation_rejected") &&
+      event.resource &&
+      !(event.resource === resource && pinnedWriteDecision(event) === "skip")
+    ) {
+      noteChange([event.resource], event.type === "mutation_applied");
     }
 
     if (event.type === "mutation_applied" && event.resource) {
@@ -1235,6 +1290,23 @@ function createQuerySignal<T>(
 
     refresh(): Promise<void> {
       return fetchQuery(true);
+    },
+
+    /**
+     * Whether the last read succeeded less than `staleTimeMs` ago and no local
+     * write could have changed its result since; see LiveSignal.
+     */
+    isFresh(staleTimeMs: number): boolean {
+      if (lastReadAt === undefined || currentError !== null) return false;
+      if (staleWhileIdle || changedSinceRead) return false;
+      const age = Date.now() - lastReadAt;
+      // A clock set back says nothing about the age.
+      return age >= 0 && age < staleTimeMs;
+    },
+
+    /** See SignalRegistry.markAllChanged(). */
+    markChanged(): void {
+      changedSinceRead = true;
     },
 
     /** See cancelIdleWait() in derived.ts. */
