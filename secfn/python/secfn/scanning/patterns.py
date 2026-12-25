@@ -9,8 +9,9 @@ _DATABASE_SCHEME = r"(?i)\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|red
 # An optional driver suffix ("postgresql+psycopg2"). "+srv" is only valid where
 # the scheme lists it, on mongodb.
 _DATABASE_DRIVER = r"(?:\+(?!srv://)[a-z0-9_]+)"
+# The host may be empty: clients then use a default one, and the password is as real.
 DATABASE_URL_PATTERN = (
-    _DATABASE_SCHEME + _DATABASE_DRIVER + r"?://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]+"
+    _DATABASE_SCHEME + _DATABASE_DRIVER + r"?://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]*"
 )
 
 # The part of DATABASE_URL_PATTERN before the password. Only the scheme is
@@ -51,10 +52,9 @@ def iter_database_urls(content: str) -> Iterator[DatabaseUrl]:
         if host_end <= userinfo_end:
             stop = _HOST_END.search(content, userinfo_end + 1)
             host_end = stop.start() if stop else size
-        if host_end > userinfo_end + 1:
-            yield DatabaseUrl(
-                head.start(), password_start, userinfo_end, host_end, head["driver"] is not None
-            )
+        yield DatabaseUrl(
+            head.start(), password_start, userinfo_end, host_end, head["driver"] is not None
+        )
 
 
 DEFAULT_PATTERNS = [

@@ -10,6 +10,7 @@ line looks like a connection string with credentials.
 """
 
 import enum
+import multiprocessing
 import random
 import re
 import sys
@@ -72,6 +73,17 @@ def echo_vectors() -> Dict[str, Tuple[str, Tuple[str, ...]]]:
     )
     vectors["list with an empty host"] = (
         f"{url('postgres', first, '/a')},{url('redis', second, '/b')}",
+        (first, second),
+    )
+    for scheme in (*PLAIN_SCHEMES, *DRIVER_SCHEMES):
+        vectors[f"{scheme} without a host"] = (url(scheme, first, ""), (first,))
+    for name, quote in (("double", '"'), ("single", "'")):
+        vectors[f"without a host in {name} quotes"] = (
+            quote + url("postgresql", first, "") + quote,
+            (first,),
+        )
+    vectors["list that ends without a host"] = (
+        f"{url('postgres', first)},{url('postgresql+asyncpg', second, '')}",
         (first, second),
     )
     vectors["password containing a scheme"] = (
@@ -348,19 +360,41 @@ def check_long_lines(scan: Callable[[str], List[Any]]) -> None:
         assert elapsed < PROBE_SECONDS, f"{name}: no try took under {PROBE_SECONDS}s"
 
 
-def peak_memory(scan: Callable[[str], List[Any]], line: str) -> int:
-    """Return the most bytes a scan holds, also when allocations are already being traced."""
-    was_tracing = tracemalloc.is_tracing()
-    if not was_tracing:
-        tracemalloc.start()
+def _traced_peak(scan: Callable[[str], List[Any]], line: str) -> int:
+    tracemalloc.start()
     try:
-        tracemalloc.reset_peak()
         before = tracemalloc.get_traced_memory()[0]
         scan(line)
         return tracemalloc.get_traced_memory()[1] - before
     finally:
-        if not was_tracing:
-            tracemalloc.stop()
+        tracemalloc.stop()
+
+
+def peak_memory(scan: Callable[[str], List[Any]], line: str) -> int:
+    """Return the most bytes a scan holds.
+
+    When allocations are already being traced, the scan runs in a forked copy
+    of this process, so that the caller keeps its own trace and peak.
+    """
+    if not tracemalloc.is_tracing():
+        return _traced_peak(scan, line)
+
+    def measure() -> None:
+        tracemalloc.stop()
+        sender.send(_traced_peak(scan, line))
+
+    context = multiprocessing.get_context("fork")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=measure)
+    process.start()
+    sender.close()
+    try:
+        # Raises EOFError when the scan failed; the copy prints its error.
+        peak: int = receiver.recv()
+        return peak
+    finally:
+        receiver.close()
+        process.join()
 
 
 def check_memory(scan: Callable[[str], List[Any]], size: int = 64 * 1024) -> None:
