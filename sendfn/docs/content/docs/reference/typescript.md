@@ -104,6 +104,8 @@ import { toExpress } from '@superfunctions/http-express';
 const app = express();
 // Adapter 0.2.2 builds the request from req.body: parse JSON, including SNS text/plain.
 app.use(express.json({ type: ['application/json', 'text/plain'], limit: '2mb' }));
+// Limit and forward bodies of every other type too: SendFn cannot limit a body that no parser reads.
+app.use(express.text({ type: () => true, limit: '2mb' }));
 if (!client.router) throw new Error('Set enableApi: true before mounting');
 app.use(toExpress(client.router));
 app.listen(3000);
@@ -121,6 +123,8 @@ app.listen(3000);
 // GET  /events           - Query communication events
 // POST /webhooks/aws-ses - Present only when awsSns.topicArns is configured
 ```
+
+Every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
 
 ## Configuration
 
@@ -144,6 +148,7 @@ interface SendfnConfig {
   enableApi?: boolean;            // default: false
   apiConfig?: {
     adminKey?: string;           // Required if enableApi is true
+    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB)
   };
 }
 ```

@@ -24,6 +24,8 @@ export interface SendfnConfig {
   enableApi?: boolean;
   apiConfig?: {
     adminKey?: string;
+    /** Largest request body of the HTTP routes, in bytes. A positive whole number. Default 16 MiB. */
+    maxBodyBytes?: number;
   };
   awsSns?: {
     /** SNS topics authorized to deliver SES lifecycle events. */
