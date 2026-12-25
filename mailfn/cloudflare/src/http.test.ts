@@ -240,6 +240,27 @@ describe('MailFn Cloudflare HTTP API', () => {
     expect(responses[1].headers.get('Access-Control-Allow-Origin')).toBe('https://app.example.com');
   });
 
+  it('returns a custom streaming 400 without waiting for its body', async () => {
+    const router = createMailFnRouter({ mailfn: createTestMailFn() });
+    let finish = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        finish = () => {
+          controller.enqueue(new TextEncoder().encode('{"code":"INVALID_PATH_ENCODING"}'));
+          controller.close();
+        };
+      },
+    });
+    const custom = new Response(body, { status: 400 });
+    router.addRoute({ method: 'GET', path: '/custom', handler: () => custom });
+
+    // The body is still open here, so reading it before returning would never settle.
+    const response = await router.handle(new Request('https://mailfn.test/custom'));
+    expect(response).toBe(custom);
+    finish();
+    await expect(response.json()).resolves.toEqual({ code: 'INVALID_PATH_ENCODING' });
+  });
+
   it('returns 413 in the MailFn envelope for a body over the router limit', async () => {
     const mailfn = createTestMailFn();
     const { credential } = await mailfn.bootstrapProject({ slug: 'body-limit', displayName: 'Body Limit' });

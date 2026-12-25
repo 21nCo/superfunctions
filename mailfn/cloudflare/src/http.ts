@@ -68,26 +68,29 @@ export function createMailFnHttpHandler(config: MailFnHttpHandlerConfig): (reque
 }
 
 export function createMailFnRouter(config: MailFnHttpHandlerConfig): Router<MailFnHttpContext> {
+  // Requests that reached a route or onError, so MailFn already chose their response.
+  const answered = new WeakSet<Request>();
   const router = createRouter<MailFnHttpContext>({
     routes: createMailFnRoutes(config),
-    context: (request) => ({ requestId: requestId(request) }),
-    onError: mailFnRouterErrorResponse,
+    context: (request) => {
+      answered.add(request);
+      return { requestId: requestId(request) };
+    },
+    onError: (error, request) => {
+      answered.add(request);
+      return mailFnRouterErrorResponse(error, request);
+    },
   });
   const handle = router.handle;
-  // The shared router answers malformed path parameters itself, without calling onError.
+  // The shared router answers malformed path parameters itself, without calling either hook.
+  // Tracking the hooks avoids reading response bodies, which would delay streamed ones.
   const handleWithEnvelope = async (request: Request): Promise<Response> => {
     const response = await handle(request);
-    return await isInvalidPathResponse(response) ? invalidPathResponse(requestId(request)) : response;
+    return response.status === 400 && !answered.has(request) ? invalidPathResponse(requestId(request)) : response;
   };
   router.handle = handleWithEnvelope;
   router.handler = handleWithEnvelope;
   return router;
-}
-
-async function isInvalidPathResponse(response: Response): Promise<boolean> {
-  if (response.status !== 400) return false;
-  const body: unknown = await response.clone().json().catch(() => undefined);
-  return (body as { code?: unknown } | null | undefined)?.code === 'INVALID_PATH_ENCODING';
 }
 
 function invalidPathResponse(id: string): Response {
