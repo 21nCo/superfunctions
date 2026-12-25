@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.41
+
+- Update exact UIfn pins for the styled table accessibility fixes.
+
 ## 0.0.40
 
 - Every styled part passes the bindings of its headless part through: `bind:value`, `bind:checked`, `bind:files`, `bind:open`, `bind:ref` and the others now reach the app, and their types are the headless part's. As before, a Textarea does not report typed text through `bind:value`; use `value` with `oninput`.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.42
+
+- Table roots carry the rendered header height as `--uifn-table-header-rendered-size`, so styled scroll padding clears a tall sticky header. `@uifn/svelte/dom-bindings` exports the matching `stickyHeaderDomBinding`.
+- Update exact UIfn pins for the styled table accessibility fixes.
+
 ## 0.0.41
 
 - Input: typing in the middle of a bound value no longer moves the caret, breaks undo or clears a half-typed date or number.

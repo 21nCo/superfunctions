@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.42
+
+- Table roots carry the rendered header height as `--uifn-table-header-rendered-size`, so styled scroll padding clears a tall sticky header.
+- Update exact UIfn pins for the styled table accessibility fixes.
+
 ## 0.0.41
 
 - Menu, ContextMenu and Menubar accept `onItemSelect` and `closeOnSelect`; see `@uifn/core` 0.0.40.
