@@ -14,7 +14,6 @@ import {
 } from "@datafn/core";
 import type { EventBus } from "../events/bus.js";
 import { KV_SET_MUTATION_ID_PREFIX } from "../kv.js";
-import { isObjectValue } from "../query.js";
 import type { DatafnSignalOptions } from "./options.js";
 
 /** Options the client uses for signals it builds itself. */
@@ -208,6 +207,17 @@ function extractRecordIds(result: any): Set<string> | null {
 }
 
 /**
+ * Whether a KV value merges key by key: a plain object, also one made in
+ * another realm such as an iframe, whose `Object.prototype` is not this
+ * realm's. Dates and other class instances are replaced whole.
+ */
+function isMergeableValue(value: unknown): value is Record<string, unknown> {
+  if (!isPlainObject(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
+/**
  * A cached record with a merge's fields applied. Fields are replaced whole,
  * except a KV record's `value`: like storage's `mergeRecord` and the server, a
  * KV merge keeps the value's other top-level keys. `kv.set` is also sent as a
@@ -218,8 +228,8 @@ function patchRecord(record: any, event: any): any {
   if (
     event.resource === KV_RESOURCE_NAME &&
     !String(event.mutationId).startsWith(KV_SET_MUTATION_ID_PREFIX) &&
-    isObjectValue(record.value) &&
-    isObjectValue(event.record.value)
+    isMergeableValue(record.value) &&
+    isMergeableValue(event.record.value)
   ) {
     patched.value = { ...record.value, ...event.record.value };
   }

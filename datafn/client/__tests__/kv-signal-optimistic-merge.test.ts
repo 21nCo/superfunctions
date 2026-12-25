@@ -3,6 +3,7 @@
  * other keys. The value it shows before the background re-read returns follows
  * the same one-level merge as storage and the server.
  */
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DatafnSchema } from "@datafn/core";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
@@ -132,6 +133,16 @@ describe("live KV signal while a write is saved (no storage)", () => {
     expect(settings.sent).toHaveLength(1);
     expect(settings.sent[0].mutationId).toMatch(/^kv-set-/);
     expect(settings.sent[0].record).toEqual({ value: { b: 5 } });
+  });
+
+  it("keeps the other keys when the patch was made in another realm", async () => {
+    const settings = await openSettings({ a: 1, b: 2, c: 3 });
+    const patch = runInNewContext("({ b: 5 })");
+    expect(Object.getPrototypeOf(patch)).not.toBe(Object.prototype);
+
+    expect(await settings.client.kv.merge("settings", patch)).toMatchObject({ ok: true });
+
+    expect(settings.current()).toEqual({ a: 1, b: 5, c: 3 });
   });
 
   it("replaces the value when a merge's value is not a plain object", async () => {
