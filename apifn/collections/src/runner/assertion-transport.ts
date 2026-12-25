@@ -227,8 +227,11 @@ class Pieces {
   }
 
   /**
-   * Lists all own properties. The engine cannot list only some, and a value may be refused right after,
-   * so every listing is charged. At most one listing goes past the work limit.
+   * Lists all own properties. A value may be refused right after, so every listing is charged.
+   *
+   * Known limit: one object may be listed in full once per list of results. The engine cannot list only
+   * some of an object's keys, so that one listing can go past the work limit, however many keys the
+   * object has. The objects after it are left out.
    */
   private keys(object: object): PropertyKey[] {
     const keys = Reflect.ownKeys(object);
