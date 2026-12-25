@@ -390,9 +390,11 @@ export function createUIFnStickyHeaderAdapterBinding(parts: UIFnAdapterStickyHea
     const releases = [
       scope.on('focusin', (event) => {
         const target = event.target as Element;
-        // A pointer already reached its target; scrolling would move it from under the press.
-        if (!modality.focusVisible || !root.contains(target) || header.querySelector('tr')?.contains(target)) return;
+        // Focus has moved on from the control a waiting scroll was for.
         cancelReveal();
+        // A pointer already reached its target; scrolling would move it from under the press.
+        if (!modality.focusVisible || target === root || !root.contains(target)) return;
+        if (header.querySelector('tr')?.contains(target)) return;
         // The browser's own focus scrolling comes first.
         cancelReveal = scope.requestAnimationFrame(() => reveal(target));
       }),

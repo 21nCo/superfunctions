@@ -1,6 +1,7 @@
 import { chromium, firefox } from "playwright";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 import { parseFilters, routeMatches } from "./filters.mjs";
 import { ensureWorkbenchServer } from "./server.mjs";
@@ -1499,7 +1500,8 @@ async function assertFocusClearsTableHeader(page) {
  * buttons under a header row that its contents grow to 76px. Each button and its focus outline must stop clear.
  */
 async function assertFirefoxTableHeaderFocus({ url, framework, selector, viewport }) {
-  const browser = await firefox.launch({ headless: true });
+  // Firefox refuses to start as root when HOME belongs to another user, as it does in a GitHub container job.
+  const browser = await firefox.launch({ headless: true, env: { ...process.env, HOME: userInfo().homedir } });
   try {
     const page = await browser.newPage({ viewport, reducedMotion: "reduce", locale: "en-US", timezoneId: "UTC" });
     await navigateToWorkbenchRoute(page, { url, framework, selector });

@@ -58,7 +58,7 @@ function mount(heights: number[] | null) {
     root,
     add: (binding: { destroy(): void }) => bindings.push(binding),
   } as never);
-  return { values, cells, observed, bindings, release, setProperty, focus, scrollBy };
+  return { root, values, cells, observed, bindings, release, setProperty, focus, scrollBy };
 }
 
 describe('sticky header height binding', () => {
@@ -127,6 +127,21 @@ describe('sticky header height binding', () => {
     focus.padding = '80px';
     focus.modality.focusVisible = false;
     focus.to(control(163));
+    focus.paint();
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it('leaves the scroll position alone when the scrolling root itself takes focus', () => {
+    const { focus, root, scrollBy } = mount([76]);
+    focus.to(root);
+    focus.paint();
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it.each(['header control', 'outside', 'root'])('cancels a waiting scroll when focus moves on to: %s', (next) => {
+    const { focus, root, scrollBy } = mount([76]);
+    focus.to(control(163));
+    focus.to(next === 'root' ? root : next);
     focus.paint();
     expect(scrollBy).not.toHaveBeenCalled();
   });
