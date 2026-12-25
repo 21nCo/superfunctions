@@ -144,27 +144,29 @@ function isDomScope(value: UIFnDomScope | UIFnDomRoot): value is UIFnDomScope {
 interface PortalDefaults {
   /** Identifies the environment, which reports a given problem once. */
   readonly source: object;
-  readonly target: UIFnPortalTarget | null | undefined;
+  /** Read only when the portal has no target of its own that applies. */
+  readonly readTarget: () => UIFnPortalTarget | null | undefined;
   readonly mode: UIFnEnvironmentMode;
   readonly warn?: UIFnEnvironment['warn'];
 }
 
 function portalDefaults(scope: UIFnDomScope | null, environment?: UIFnPortalEnvironment): PortalDefaults | null {
-  const scopeTarget = scope?.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
-  const target = (environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as PortalDefaults['target']) ?? scopeTarget;
+  const readTarget: PortalDefaults['readTarget'] = () => (
+    environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as UIFnPortalTarget | null | undefined
+  ) ?? scope?.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
   // An environment that says nothing about warnings leaves them to the scope, as it does the default container.
   if (environment && (!scope || environment.mode !== undefined || environment.warn !== undefined)) {
     const { mode = 'production' } = environment;
     return {
       source: environment,
-      target,
+      readTarget,
       mode,
       warn: mode === 'production' || !environment.warn ? undefined : (warning) => environment.warn?.(warning),
     };
   }
   return scope && {
     source: scope,
-    target,
+    readTarget,
     mode: scope.environment.mode,
     warn: scope.environment.mode === 'production' ? undefined : (warning) => scope.environment.warn(warning),
   };
@@ -181,21 +183,22 @@ function warnPortalTarget({ source, warn }: PortalDefaults, message: string, det
   warn({ code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND', component: 'Portal', message, details });
 }
 
-/** `@uifn/components/styles.css` sets this on every styled part. */
-const STYLESHEET_VARIABLE = '--uifn-component-bg';
+/** `@uifn/components/styles.css` sets these on every styled part. Several, because an app may let one inherit. */
+const STYLESHEET_VARIABLES = ['--uifn-component-bg', '--uifn-component-fg', '--uifn-component-border'];
 /** Shadow roots that wait for their stylesheet check or were reported. */
 const checkedShadowRoots = new WeakSet<ShadowRoot>();
 
-/** Reads the variable below a parent that overrides it, because a shadow root inherits the page's value. */
+/** Reads the variables below a parent that overrides them, because a shadow root inherits the page's values. */
 function hasUIfnStylesheet(root: ShadowRoot, view: Window): boolean {
   const parent = root.ownerDocument.createElement('div');
   const part = parent.appendChild(root.ownerDocument.createElement('div'));
-  parent.style.setProperty(STYLESHEET_VARIABLE, 'uifn-missing');
+  for (const name of STYLESHEET_VARIABLES) parent.style.setProperty(name, 'uifn-missing');
   part.setAttribute('data-uifn-component', '');
   root.append(parent);
-  const value = view.getComputedStyle(part).getPropertyValue(STYLESHEET_VARIABLE).trim();
+  const style = view.getComputedStyle(part);
+  const found = STYLESHEET_VARIABLES.some((name) => style.getPropertyValue(name).trim() !== 'uifn-missing');
   parent.remove();
-  return value !== 'uifn-missing';
+  return found;
 }
 
 /** Whether a stylesheet, or one it imports, is empty, still loading or closed to scripts. */
@@ -235,7 +238,7 @@ function checkShadowRoot(root: ShadowRoot, warn: UIFnEnvironment['warn'], delay 
 }
 
 function resolveDefaultPortalTarget(root: UIFnDomRoot, defaults: PortalDefaults): Element | ShadowRoot | null {
-  const { target } = defaults;
+  const target = defaults.readTarget();
   if (!target) return null;
   const resolved = typeof target === 'function' ? target() : typeof target === 'string' ? queryUIFnSelector(root, target) : target;
   if (!resolved) {

@@ -24,6 +24,7 @@ const STYLESHEET_SCENARIOS = [
   { scenario: 'portal-stylesheet-missing-production', expected: [], when: 'in production' },
   { scenario: 'portal-stylesheet-element', expected: [], when: 'for a normal element' },
   { scenario: 'portal-stylesheet-style', expected: [], when: 'with the stylesheet in a style element' },
+  { scenario: 'portal-stylesheet-inherit', expected: [], when: 'with the stylesheet and an app rule that lets its background variable inherit' },
   { scenario: 'portal-stylesheet-adopted', expected: [], when: 'with an adopted stylesheet' },
   { scenario: 'portal-stylesheet-link', expected: [], when: 'while a link loads the stylesheet, or after' },
   { scenario: 'portal-stylesheet-import', expected: [], when: 'while a style element imports the stylesheet, or after' },

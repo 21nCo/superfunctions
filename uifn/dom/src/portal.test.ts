@@ -227,6 +227,15 @@ describe('portal container that is not found', () => {
 
 // jsdom does not style a shadow tree, so these fake what the stylesheet sets there. The real stylesheet is checked in
 // uifn/dom/browser/adapters/portal-containers.spec.ts.
+it.each(['production', 'development'] as const)('does not read the default container when the target is a function in %s', (mode) => {
+  const capabilities = {
+    get [UIFN_PORTAL_CONTAINER_CAPABILITY](): never {
+      throw new Error('The default container was read.');
+    },
+  };
+  expect(resolveUIFnPortalTarget(document, () => partContainer, { mode, capabilities })).toBe(partContainer);
+});
+
 describe('portal container that is a shadow root', () => {
   let shadow: ShadowRoot;
   let stylesheetApplies: boolean;
@@ -287,6 +296,15 @@ describe('portal container that is a shadow root', () => {
     ['it is not in the document', () => { defaultContainer.remove(); mount(scopeWith(shadow)); }],
   ])('does not warn when %s', (_reason, open) => {
     open();
+    settle();
+    expect(warnings).toEqual([]);
+  });
+
+  it('does not warn when the app lets a stylesheet variable inherit', () => {
+    vi.mocked(window.getComputedStyle).mockImplementation(() => (
+      { getPropertyValue: (name: string) => (name === '--uifn-component-bg' ? 'uifn-missing' : 'Canvas') } as unknown as CSSStyleDeclaration
+    ));
+    mount(scopeWith(shadow));
     settle();
     expect(warnings).toEqual([]);
   });

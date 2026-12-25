@@ -102,6 +102,11 @@ export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptio
     sheet.replaceSync(stylesheet);
     shadow.adoptedStyleSheets = [sheet];
   }),
+  'portal-stylesheet-inherit': styledShadowScenario((shadow) => {
+    shadow.append(Object.assign(document.createElement('style'), {
+      textContent: `${stylesheet}\n[data-uifn-component] { --uifn-component-bg: inherit; }`,
+    }));
+  }),
   // The spec holds back the answer to `late` requests.
   'portal-stylesheet-link': styledShadowScenario((shadow) => appendLink(shadow, `${stylesheetUrl}?late`)),
   'portal-stylesheet-import': styledShadowScenario((shadow) => {
