@@ -116,7 +116,7 @@ Without Svelte, use `createBillFnPlanSelection` from `@billfn/client`. It has th
 
 <button disabled={$checkout.launchStatus === "launching"} onclick={buy}>Buy</button>
 {#if $checkout.launchStatus === "duplicate"}
-  <p>You already have an open checkout or a subscription.</p>
+  <p>You already have an open checkout.</p>
 {:else if $checkout.launchStatus === "failed" && $checkout.checkout?.ok === false}
   <p>{$checkout.checkout.error.message}</p>
 {/if}
@@ -137,8 +137,9 @@ if (checkoutSessionId) await checkout.verifyReturn({ checkoutSessionId });
 | `failed` | The payment failed |
 | `unverified` | The check itself failed, so the outcome is unknown; `$checkout.verification` holds the error envelope |
 
-- The contact is optional. By default the server or the provider supplies it, and the router uses a contact from the browser only with [`checkout.allowClientCustomer`](/docs/server/setup#checkout-through-the-router). To ask for one, pass `requiredContact`, for example `["email", "country"]`, and fill it with `setContact()`. A launch with missing or invalid fields sends nothing, sets `launchStatus` to `contact_required` and names them in `$checkout.contactErrors`. An address always needs its country.
-- `launch()` creates one checkout at a time. While one is being created, is open, or has a return that is still `verifying`, `pending` or `unverified`, it sends nothing and returns `BILLFN_CHECKOUT_NOT_AVAILABLE`. `$checkout.checkout` keeps a checkout launched from this store, so you can offer its link again. The same code from the server also sets `duplicate`.
+- The contact is optional. By default the server or the provider supplies it, and the router uses a contact from the browser only with [`checkout.allowClientCustomer`](/docs/server/setup#checkout-through-the-router). To ask for one, pass `requiredContact`, for example `["email", "country"]`, and fill it with `setContact()`; `$checkout.contact` is a read-only copy, so do not bind inputs to it. A launch with missing or invalid fields sends nothing, sets `launchStatus` to `contact_required` and names them in `$checkout.contactErrors`. An address always needs its country.
+- `launch()` creates one checkout at a time. While one is being created, is open, or has a return that is still `verifying`, `pending` or `unverified`, it sends nothing and returns `BILLFN_CHECKOUT_NOT_AVAILABLE`. `$checkout.checkout` keeps a checkout launched from this store, so you can offer its link again. This guard covers one store: it does not see a checkout from another tab or before a page reload.
+- The BillFn server does not refuse a second checkout or a checkout for an account that already has a subscription. Check the entitlements, or offer only selectable prices from the plan selection store, before you call `launch()`. If your own server refuses with `BILLFN_CHECKOUT_NOT_AVAILABLE`, `launchStatus` also becomes `duplicate`.
 - `reset()` forgets the contact, the checkout and the return. Call it when the account changes, or when the customer gives up the open checkout. It does not close that checkout at the provider.
 
 Without Svelte, use `createBillFnCheckout` from `@billfn/client`.

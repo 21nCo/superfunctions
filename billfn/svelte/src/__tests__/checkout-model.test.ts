@@ -5,14 +5,14 @@ import { createBillFnCheckoutStore } from '../index.js';
 
 const meta = { timestamp: '2026-01-01T00:00:00.000Z' };
 const success = <T>(data: T) => ({ ok: true, data, meta });
-const failure = (code: string, status: number, details: Record<string, unknown> = {}) => ({
-  ok: false, error: { code, message: 'Example failure', status, retryable: status >= 500, details }, meta
+const failure = (code: string, status: number, details: Record<string, unknown> = {}, message = 'Example failure') => ({
+  ok: false, error: { code, message, status, retryable: status >= 500, details }, meta
 });
 const created = (checkoutSessionId = 'chk_example', status = 'requires_action') => success({
   checkoutSession: { checkoutSessionId, status, checkoutUrl: `https://pay.example.test/${checkoutSessionId}` }
 });
-const verified = (status: string, entitlement = 'active', checkoutSessionId = 'chk_example') => success({
-  checkoutSession: { checkoutSessionId, status }, subscription: { id: 'sub_example' }, entitlements: { status: entitlement }
+const verified = (status: string, entitlement = 'active', checkoutSessionId = 'chk_example', subscription = 'active') => success({
+  checkoutSession: { checkoutSessionId, status }, subscription: { id: 'sub_example', status: subscription }, entitlements: { status: entitlement }
 });
 const purchase = { planKey: 'pro', provider: 'dodo', priceId: 'pro_month' } as const;
 const returned = { checkoutSessionId: 'chk_example' };
@@ -78,7 +78,42 @@ describe('BillFn checkout', () => {
     });
   });
 
+  describe('contact isolation', () => {
+    it('shares no contact between stores, resets or the snapshots a host writes into', async () => {
+      const { store, requests } = context;
+      const other = setup();
+      const write = () => Object.assign(get(store).contact, { email: 'written@example.test' });
+      write();
+      Object.assign(get(store).contactErrors, { email: 'invalid' });
+      for (const { store: clean } of [other, setup()]) {
+        expect(get(clean).contact).toEqual({});
+        expect(get(clean).contactErrors).toEqual({});
+      }
+
+      store.reset();
+      expect(get(store).contact).toEqual({});
+      expect(get(store).contactErrors).toEqual({});
+      write();
+      store.reset();
+      expect(get(store).contact).toEqual({});
+
+      store.setContact({ name: 'Example Name' });
+      write();
+      await store.launch(purchase);
+      expect(requests[0].body).toEqual({ ...purchase, customer: { name: 'Example Name' } });
+    });
+  });
+
   describe('launch', () => {
+    it('launches an Apple purchase that has a client action instead of a page', async () => {
+      const reply = success({
+        checkoutSession: { checkoutSessionId: 'chk_example', status: 'requires_action', clientAction: { type: 'apple_purchase' } }
+      });
+      context.replies.create = reply;
+      await expect(context.store.launch(purchase)).resolves.toEqual(reply);
+      expect(get(context.store).launchStatus).toBe('ready');
+    });
+
     it('hands the created checkout to the host', async () => {
       const { store } = context;
       const seen: string[] = [];
@@ -118,6 +153,7 @@ describe('BillFn checkout', () => {
     it.each([
       { name: 'an error envelope', reply: failure('BILLFN_PRICE_NOT_ELIGIBLE', 403), code: 'BILLFN_PRICE_NOT_ELIGIBLE' },
       { name: 'a reply without a checkout', reply: success({}), code: 'BILLFN_INVALID_RESPONSE' },
+      { name: 'a checkout with nothing to open', reply: success({ checkoutSession: { checkoutSessionId: 'chk_example', status: 'requires_action' } }), code: 'BILLFN_PROVIDER_ERROR' },
       { name: 'a checkout that already failed', reply: created('chk_example', 'failed'), code: 'BILLFN_PROVIDER_ERROR' }
     ])('fails on $name and can launch again', async ({ reply, code }) => {
       const { store, replies } = context;
@@ -154,7 +190,10 @@ describe('BillFn checkout', () => {
       { name: 'a checkout the customer has not paid', reply: verified('requires_action'), status: 'pending' },
       { name: 'a payment the provider still processes', reply: failure('BILLFN_CONFLICT', 409, { checkoutStatus: 'pending' }), status: 'pending' },
       { name: 'an expired checkout', reply: verified('expired', 'inactive'), status: 'stale' },
-      { name: 'an unknown checkout', reply: failure('BILLFN_NOT_FOUND', 404), status: 'stale' },
+      { name: 'an unknown checkout', reply: failure('BILLFN_NOT_FOUND', 404, {}, 'Checkout session not found'), status: 'stale' },
+      { name: 'a plan gone from the catalog', reply: failure('BILLFN_NOT_FOUND', 404, {}, 'Plan not found: pro'), status: 'unverified' },
+      { name: 'an Apple answer without transactions', reply: failure('BILLFN_NOT_FOUND', 404, {}, 'Apple history response did not contain any transactions'), status: 'unverified' },
+      { name: 'an Apple subscription that has expired', reply: verified('failed', 'inactive', 'chk_example', 'expired'), status: 'stale' },
       { name: 'an old checkout whose purchase has ended', reply: verified('succeeded', 'inactive'), status: 'stale' },
       { name: 'a failed payment', reply: verified('failed', 'inactive'), status: 'failed' },
       { name: 'a checkout of another account', reply: failure('BILLFN_CONFLICT', 409), status: 'unverified' },

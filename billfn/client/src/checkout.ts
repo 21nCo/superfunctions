@@ -14,7 +14,9 @@ export type BillFnBillingContactErrors = Partial<Record<BillFnBillingContactFiel
  * - `contact_required`: `contactErrors` names the fields to correct; nothing was sent.
  * - `launching`: the checkout is being created.
  * - `ready`: the checkout exists; the host opens its `checkoutUrl` or runs its `clientAction`.
- * - `duplicate`: refused, because another checkout or a running subscription is in the way.
+ * - `duplicate`: refused, because this model already has a checkout or an unsettled return, or because the server
+ *   answered `BILLFN_CHECKOUT_NOT_AVAILABLE`. BillFn core does not send that code: it creates a second checkout, also
+ *   for an account with a subscription, so check the entitlements before a launch.
  * - `failed`: the checkout was not created; `checkout` holds the error envelope.
  */
 export type BillFnCheckoutLaunchStatus = 'idle' | 'contact_required' | 'launching' | 'ready' | 'duplicate' | 'failed';
@@ -30,9 +32,10 @@ export type BillFnCheckoutReturnStatus =
   | 'idle' | 'verifying' | 'succeeded' | 'pending' | 'stale' | 'failed' | 'unverified';
 
 export interface BillFnCheckoutState {
-  contact: BillFnBillingContact;
+  /** A copy: only `setContact` changes what a launch sends. */
+  contact: Readonly<BillFnBillingContact>;
   /** Set by a launch with an incomplete contact, and kept current by `setContact` until it is complete. */
-  contactErrors: BillFnBillingContactErrors;
+  contactErrors: Readonly<BillFnBillingContactErrors>;
   launchStatus: BillFnCheckoutLaunchStatus;
   /** The open checkout, or the envelope of the launch that was refused or failed. */
   checkout: Envelope<BillFnCreateCheckoutResponseData> | null;
@@ -59,7 +62,8 @@ export interface BillFnCheckout {
    * Creates a checkout with the entered contact. The host navigates: open the checkout only when the result is ok.
    *
    * It sends nothing and returns `BILLFN_CHECKOUT_NOT_AVAILABLE` while a checkout is being created, is open, or has a
-   * return that is not settled, so a second click cannot open a second payment. `reset()` gives up the open checkout.
+   * return that is not settled, so a second click cannot open a second payment. This covers one model: it does not see
+   * a checkout from another tab or before a page reload. `reset()` gives up the open checkout.
    */
   launch(input: BillFnCheckoutLaunchInput): Promise<Envelope<BillFnCreateCheckoutResponseData>>;
   /**
@@ -71,17 +75,22 @@ export interface BillFnCheckout {
   reset(): void;
 }
 
-const INITIAL_STATE: BillFnCheckoutState = {
-  contact: {}, contactErrors: {}, launchStatus: 'idle', checkout: null, returnStatus: 'idle', verification: null
-};
+/** New objects on every call, so that no contact is shared between models or survives a reset. */
+function createInitialState(): BillFnCheckoutState {
+  return {
+    contact: {}, contactErrors: {}, launchStatus: 'idle', checkout: null, returnStatus: 'idle', verification: null
+  };
+}
 
 /** Billing-contact, checkout-launch and checkout-return state and actions over a client, for any UI framework. */
 export function createBillFnCheckout(
   client: Pick<BillFnClient, 'createCheckout' | 'verifyCheckout'>,
   options: BillFnCheckoutOptions = {}
 ): BillFnCheckout {
-  const { getState, subscribe, update } = createModelState(INITIAL_STATE);
+  const { getState, subscribe, update } = createModelState(createInitialState());
   const requiredContact = options.requiredContact ?? [];
+  // Never handed out: a host that writes into a snapshot must not change what a launch sends.
+  let contact: BillFnBillingContact = {};
   let resets = 0;
   let latestReturn = 0;
 
@@ -89,13 +98,14 @@ export function createBillFnCheckout(
     getState,
     subscribe,
     setContact(change) {
-      const contact = { ...getState().contact, ...change };
-      if (getState().launchStatus !== 'contact_required') return update({ contact });
+      contact = { ...contact, ...change };
+      if (getState().launchStatus !== 'contact_required') return update({ contact: { ...contact } });
       const contactErrors = findContactErrors(contact, requiredContact);
-      update({ contact, contactErrors, launchStatus: hasErrors(contactErrors) ? 'contact_required' : 'idle' });
+      const launchStatus = hasErrors(contactErrors) ? 'contact_required' : 'idle';
+      update({ contact: { ...contact }, contactErrors, launchStatus });
     },
     async launch(input) {
-      const { contact, launchStatus, checkout: held, returnStatus } = getState();
+      const { launchStatus, checkout: held, returnStatus } = getState();
       if (launchStatus === 'launching') return checkoutOpen();
       if (held?.ok || ['verifying', 'pending', 'unverified'].includes(returnStatus)) {
         const refusal = checkoutOpen();
@@ -143,7 +153,8 @@ export function createBillFnCheckout(
     reset() {
       resets += 1;
       latestReturn += 1;
-      update(INITIAL_STATE);
+      contact = {};
+      update(createInitialState());
     }
   };
 }
@@ -197,7 +208,9 @@ function toUsableCheckout(reply: Envelope<BillFnCreateCheckoutResponseData>): En
   if (!reply.ok) return reply;
   const session = reply.data?.checkoutSession;
   if (!session?.checkoutSessionId) return invalidResponse('checkout');
-  if (session.status !== 'failed' && session.status !== 'expired') return reply;
+  // A provider can answer without a page or an action to open; as `ready` it would only block the next launch.
+  const canOpen = session.status !== 'requires_action' || session.checkoutUrl || session.clientAction;
+  if (session.status !== 'failed' && session.status !== 'expired' && canOpen) return reply;
   return err({
     code: 'BILLFN_PROVIDER_ERROR',
     message: 'The provider did not open the checkout',
@@ -211,15 +224,19 @@ function toReturnStatus(verification: Envelope<BillFnVerifyCheckoutResponseData>
   if (!verification.ok) {
     // Providers report a checkout without a finished payment as a conflict with this detail.
     if (verification.error.details?.checkoutStatus === 'pending') return 'pending';
-    return verification.error.code === 'BILLFN_NOT_FOUND' ? 'stale' : 'unverified';
+    // Core uses the same code when the plan left the catalog or the provider returned no transaction; the checkout may
+    // then be paid. Only the message tells them apart, so any other wording stays unverified and blocks a new launch.
+    const { code, message } = verification.error;
+    return code === 'BILLFN_NOT_FOUND' && message === 'Checkout session not found' ? 'stale' : 'unverified';
   }
-  const { checkoutSession, entitlements } = verification.data;
+  const { checkoutSession, subscription, entitlements } = verification.data;
   switch (checkoutSession.status) {
     case 'succeeded':
       // An old return link: the purchase was paid once, but has ended or was refunded.
       return entitlements?.status === 'inactive' ? 'stale' : 'succeeded';
     case 'failed':
-      return 'failed';
+      // Apple reports a paid subscription that has since expired as a failed checkout.
+      return subscription?.status === 'expired' ? 'stale' : 'failed';
     case 'expired':
       return 'stale';
     default:
