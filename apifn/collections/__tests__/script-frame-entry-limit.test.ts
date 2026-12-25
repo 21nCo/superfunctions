@@ -94,13 +94,12 @@ describe("script frame Set and Map entry limit", () => {
     const rest = MAX_FRAME_ENTRIES - half;
     const atLimit = {
       first: new Set(Array.from({ length: half }, (_, index) => BigInt(index))),
-      second: new Map(Array.from({ length: rest - 1 }, (_, index) => [`k${index}`, index])),
+      second: new Map(Array.from({ length: rest - 2 }, (_, index) => [`k${index}`, index])),
       nested: new Set([new Map([["last", 1]])]),
       emptySet: new Set(),
       emptyMap: new Map(),
     };
-    // nested holds 1 entry (the Map) + the Map holds 1 entry = 2 entries; adjust rest so total is exact.
-    atLimit.second.delete(`k${rest - 2}`);
+    // `nested` holds two entries: the Map, and the one entry of that Map.
     expect(atLimit.first.size + atLimit.second.size + atLimit.nested.size + 1).toBe(MAX_FRAME_ENTRIES);
 
     const decoded = decodeCookieFrame<typeof atLimit>(encodeCookieFrame(atLimit, meter()));
