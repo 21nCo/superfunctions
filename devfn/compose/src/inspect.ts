@@ -1,9 +1,11 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
 import { Agent, get, type IncomingMessage } from "node:http";
 import { connect, isIP } from "node:net";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
-import { promisify } from "node:util";
 
 import type { ManagedComposeService } from "./index.js";
 
@@ -16,8 +18,10 @@ const PORT = /^[1-9]\d{0,4}$/;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_PORTS = 64;
 const READ_TIMEOUT_MS = 8_000;
-// DOCKER_* is deliberately absent: only the caller's selection names an engine.
-const ENVIRONMENT_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TMP", "TEMP", "XDG_RUNTIME_DIR", "SystemRoot", "ComSpec", "PATHEXT"] as const;
+/** The system's limit for a socket address, with its closing NUL. Node reports a longer one as an uncaught error. */
+const MAX_SOCKET_PATH_BYTES = process.platform === "darwin" ? 104 : 108;
+/** What Docker's built-in context names; it has no stored metadata. */
+const DEFAULT_ENDPOINT = "unix:///var/run/docker.sock";
 
 export type InspectionErrorCode =
   | "DEVFN_INSPECT_ENGINE_NOT_SELECTED"
@@ -37,14 +41,14 @@ export class InspectionError extends Error {
 
 /** An explicit local engine. Inherited DOCKER_HOST and DOCKER_CONTEXT values are never consulted. */
 export type LocalEngineSelection =
-  /** unix:///absolute/path (not on Windows) or npipe:////./pipe/name. */
+  /** unix:///absolute/path. Named pipes are refused, so no engine can be selected on Windows. */
   | { endpoint: string; context?: undefined }
-  /** A named Docker context whose endpoint is one of those. */
+  /** A Docker context with such an endpoint, stored in the default configuration directory, ~/.docker. */
   | { context: string; endpoint?: undefined };
 
 export interface ResolvedEngine {
   endpoint: string;
-  /** Identifies this engine at this endpoint; the user approves it before any container is read. */
+  /** Identifies this engine and the socket file it serves; the user approves it before any container is read. A recreated socket needs a new approval. */
   fingerprint: string;
 }
 
@@ -118,23 +122,41 @@ export interface ContainerInspectionAdapter {
   inspect(target: ContainerInspectionTarget, handle: ContainerInspectionHandle, options?: { statistics?: boolean }): Promise<ContainerInspection>;
 }
 
-export type InspectionCommandRunner = (file: string, args: string[], options: { env: NodeJS.ProcessEnv; timeout: number; maxBuffer: number; killSignal: "SIGKILL" }) => Promise<{ stdout: string }>;
-
 function localEndpoint(value: string): boolean {
   if (value.length > 1024 || /[\x00-\x1f\x7f]/.test(value)) return false;
-  // Windows opens any local path as a named pipe, and one like /\host/pipe/name is on another machine.
-  return (process.platform !== "win32" && /^unix:\/\/\/[^/]/.test(value) && !value.split("/").includes("..")) || /^npipe:\/\/\/\/\.\/pipe\/[A-Za-z0-9_.-]+$/.test(value);
+  // Which process serves a named pipe cannot be verified, and Windows opens any local path as one.
+  return process.platform !== "win32" && /^unix:\/\/\/[^/]/.test(value) && !value.split("/").includes("..");
 }
 
 type Json = Record<string, unknown>;
 
 const unavailable = () => new InspectionError("DEVFN_INSPECT_ENGINE_UNAVAILABLE", "The selected Docker engine or context could not be read in time.");
+const changed = () => new InspectionError("DEVFN_INSPECT_ENGINE_CHANGED", "The selected Docker engine is not the approved one.");
 const noIdLookup = () => new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine cannot look up a container by its ID alone.");
 const oversized = () => new InspectionError("DEVFN_INSPECT_OUTPUT_INVALID", "Docker output exceeded the inspection limit.");
 const malformed = () => new InspectionError("DEVFN_INSPECT_OUTPUT_INVALID", "Docker returned malformed inspection output.");
 
 /** The value as an object; anything else reads as one without fields. */
 const object = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
+
+interface EngineSocket {
+  /** The socket file itself, with every symbolic link resolved. */
+  path: string;
+  /** Differs for every socket file, also for a new one at the same path or one moved away and back. */
+  identity: string;
+}
+
+async function locate(endpoint: string): Promise<EngineSocket> {
+  let path: string;
+  let file: { dev: bigint; ino: bigint; ctimeNs: bigint; isSocket(): boolean };
+  try {
+    path = await realpath(endpoint.slice("unix://".length));
+    file = await lstat(path, { bigint: true });
+  } catch { throw unavailable(); }
+  if (!file.isSocket()) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine endpoint is not a unix socket.");
+  if (Buffer.byteLength(path) >= MAX_SOCKET_PATH_BYTES) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The resolved path of the engine socket is too long to connect to.");
+  return { path, identity: `${file.dev}\0${file.ino}\0${file.ctimeNs}\0${path}` };
+}
 
 /**
  * One connection to the engine API, for GET requests only. It never reconnects:
@@ -144,15 +166,14 @@ const object = (value: unknown): Json => value && typeof value === "object" && !
 class EngineConnection {
   private readonly agent: Agent;
 
-  public constructor(endpoint: string) {
-    const path = endpoint.replace(/^(?:unix|npipe):\/\//, "");
+  public constructor(private readonly socket: EngineSocket) {
     let opened = false;
     this.agent = new (class extends Agent {
       public override createConnection(_options: unknown, done?: (error: Error | null, stream: Duplex) => void): Duplex | undefined {
         // Reported through the callback: the agent also calls this from a socket event, where a throw would be uncaught.
         if (opened) { done?.(unavailable(), undefined as unknown as Duplex); return undefined; }
         opened = true;
-        return connect(path);
+        return connect(socket.path);
       }
     })({ keepAlive: true, maxSockets: 1 });
   }
@@ -179,7 +200,40 @@ class EngineConnection {
     try { return JSON.parse(body); } catch { throw malformed(); }
   }
 
+  /** The fingerprint of the engine that answers here, once the endpoint is seen to still name the same socket file. */
+  public async fingerprint(endpoint: string): Promise<string> {
+    const id = object(await this.read("/info")).ID;
+    // The engine reports its own ID, so another listener can claim it; the socket file shows which one was reached.
+    const now = await locate(endpoint).catch(() => undefined);
+    if (now?.identity !== this.socket.identity) throw changed();
+    if (typeof id !== "string" || !ENGINE_ID.test(id)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine does not report a usable identity.");
+    return createHash("sha256").update(`devfn-engine-v1\0${id}\0${endpoint}\0${this.socket.identity}`).digest("hex");
+  }
+
   public close(): void { this.agent.destroy(); }
+}
+
+/** The endpoint a context names, from Docker's own metadata file. No executable is run and no DOCKER_* variable is read. */
+async function contextEndpoint(context: string, home: string): Promise<unknown> {
+  if (context === "default") return DEFAULT_ENDPOINT;
+  if (!isAbsolute(home)) throw unavailable();
+  let text: string;
+  try {
+    // Without O_NONBLOCK, opening a FIFO would wait for a writer.
+    const file = await open(join(home, ".docker", "contexts", "meta", createHash("sha256").update(context).digest("hex"), "meta.json"), constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) throw unavailable();
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of file.createReadStream({ autoClose: false, end: MAX_OUTPUT_BYTES }) as AsyncIterable<Buffer>) { size += chunk.length; chunks.push(chunk); }
+      if (size > MAX_OUTPUT_BYTES) throw oversized();
+      text = Buffer.concat(chunks).toString("utf8");
+    } finally { await file.close(); }
+  } catch (error) { throw error instanceof InspectionError ? error : unavailable(); }
+  let endpoint: unknown;
+  try { endpoint = object(object(object(JSON.parse(text)).Endpoints).docker).Host; } catch { throw malformed(); }
+  if (typeof endpoint !== "string") throw malformed();
+  return endpoint;
 }
 
 /**
@@ -207,8 +261,10 @@ function amount(value: unknown): number {
   return value;
 }
 
-function selectStatistics(raw: Json): ContainerStatistics {
+/** Undefined for a sample without the Linux counters. */
+function selectStatistics(raw: Json): ContainerStatistics | undefined {
   const [cpu, previous, memory] = [object(raw.cpu_stats), object(raw.precpu_stats), object(raw.memory_stats)];
+  if (cpu.system_cpu_usage === undefined || memory.usage === undefined) return undefined;
   const used = amount(object(cpu.cpu_usage).total_usage) - amount(object(previous.cpu_usage).total_usage);
   const elapsed = amount(cpu.system_cpu_usage) - amount(previous.system_cpu_usage);
   const cpuPercent = used > 0 && elapsed > 0 ? Math.round(used / elapsed * amount(cpu.online_cpus) * 10_000) / 100 : 0;
@@ -294,7 +350,8 @@ const OWNERSHIP_MISMATCH: UnverifiedContainer = { state: "stale", reason: "Conta
 
 /** Read-only inspection of the containers a DevFn receipt records. */
 export class ContainerInspector implements ContainerInspectionAdapter {
-  public constructor(private readonly run: InspectionCommandRunner = promisify(execFile), private readonly source: NodeJS.ProcessEnv = process.env) {}
+  /** `home` holds the .docker directory in which contexts are found. */
+  public constructor(private readonly home: string = homedir()) {}
 
   public async resolveEngine(selection: LocalEngineSelection): Promise<ResolvedEngine> {
     const endpoint = await this.selectEndpoint(selection);
@@ -303,20 +360,20 @@ export class ContainerInspector implements ContainerInspectionAdapter {
 
   /** The fingerprint of whatever engine a new connection to the endpoint reaches. */
   private async identify(endpoint: string): Promise<string> {
-    const engine = new EngineConnection(endpoint);
-    try { return await this.fingerprint(engine, endpoint); } finally { engine.close(); }
+    const engine = new EngineConnection(await locate(endpoint));
+    try { return await engine.fingerprint(endpoint); } finally { engine.close(); }
   }
 
   private async selectEndpoint(selection: LocalEngineSelection): Promise<string> {
     if ((selection?.context === undefined) === (selection?.endpoint === undefined)) {
       throw new InspectionError("DEVFN_INSPECT_ENGINE_NOT_SELECTED", "Select one local Docker engine by endpoint or context name; inherited DOCKER_HOST and DOCKER_CONTEXT are not used.");
     }
-    let endpoint = selection.endpoint;
+    let endpoint: unknown = selection.endpoint;
     if (selection.context !== undefined) {
       if (!CONTEXT_NAME.test(selection.context)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The Docker context name contains unsupported characters.");
-      endpoint = await this.contextEndpoint(selection.context);
+      endpoint = await contextEndpoint(selection.context, this.home);
     }
-    if (typeof endpoint !== "string" || !localEndpoint(endpoint)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "Only a local unix socket or named pipe can be inspected; other engine endpoints are refused.");
+    if (typeof endpoint !== "string" || !localEndpoint(endpoint)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "Only an engine on a local unix socket can be inspected; named pipes and other endpoints are refused.");
     return endpoint;
   }
 
@@ -353,8 +410,10 @@ export class ContainerInspector implements ContainerInspectionAdapter {
       const result = describe(raw, { version: 1, engineFingerprint: handle.engineFingerprint, containerId, createdAt, ownership });
       if (!options.statistics) return result;
       if (raw.status !== "running") return { ...result, statisticsDiagnostic: "Statistics are read only from a running container." };
-      try { return { ...result, statistics: await this.statistics(engine, containerId) }; }
-      catch { return { ...result, statisticsDiagnostic: "Statistics were unavailable, malformed or exceeded their limits." }; }
+      try {
+        const statistics = await this.statistics(engine, containerId);
+        return { ...result, ...(statistics ? { statistics } : { statisticsDiagnostic: "Statistics are not supported for this engine: its sample has no Linux counters." }) };
+      } catch { return { ...result, statisticsDiagnostic: "Statistics were unavailable, malformed or exceeded their limits." }; }
     });
   }
 
@@ -366,22 +425,16 @@ export class ContainerInspector implements ContainerInspectionAdapter {
     if (!FINGERPRINT.test(target.approvedFingerprint ?? "")) throw new InspectionError("DEVFN_INSPECT_ENGINE_NOT_APPROVED", "Approve the engine fingerprint before inspecting a container.");
     const endpoint = await this.selectEndpoint(target.engine);
     const requireApproved = (fingerprint: string) => {
-      if (fingerprint !== target.approvedFingerprint) throw new InspectionError("DEVFN_INSPECT_ENGINE_CHANGED", "The selected Docker engine is not the approved one.");
+      if (fingerprint !== target.approvedFingerprint) throw changed();
     };
-    const engine = new EngineConnection(endpoint);
+    const engine = new EngineConnection(await locate(endpoint));
     let result: T;
     try {
-      requireApproved(await this.fingerprint(engine, endpoint));
+      requireApproved(await engine.fingerprint(endpoint));
       result = await read(engine);
     } finally { engine.close(); }
     requireApproved(await this.identify(endpoint));
     return result;
-  }
-
-  private async fingerprint(engine: EngineConnection, endpoint: string): Promise<string> {
-    const id = object(await engine.read("/info")).ID;
-    if (typeof id !== "string" || !ENGINE_ID.test(id)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine does not report a usable identity.");
-    return createHash("sha256").update(`devfn-engine-v1\0${id}\0${endpoint}`).digest("hex");
   }
 
   /** Undefined when the engine has no container with this ID. */
@@ -399,18 +452,9 @@ export class ContainerInspector implements ContainerInspectionAdapter {
     return raw.id === containerId ? raw : undefined;
   }
 
-  private async statistics(engine: EngineConnection, containerId: string): Promise<ContainerStatistics> {
+  private async statistics(engine: EngineConnection, containerId: string): Promise<ContainerStatistics | undefined> {
     const raw = object(await engine.read(`${containerPath(containerId)}/stats?stream=false`));
     if (raw.id !== containerId) throw malformed();
     return selectStatistics(raw);
-  }
-
-  /** The Docker CLI knows where contexts are stored; it is used for nothing else. */
-  private async contextEndpoint(context: string): Promise<string> {
-    const env = Object.fromEntries(ENVIRONMENT_KEYS.flatMap((key) => this.source[key] === undefined ? [] : [[key, this.source[key]]]));
-    try {
-      const { stdout } = await this.run("docker", ["context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"], { env, timeout: READ_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, killSignal: "SIGKILL" });
-      return stdout.trim();
-    } catch (error) { throw (error as { code?: unknown } | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? oversized() : unavailable(); }
   }
 }

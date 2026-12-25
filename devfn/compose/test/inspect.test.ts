@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { Agent, createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
@@ -8,8 +9,25 @@ import { inspect as inspectValue } from "node:util";
 
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import { ContainerInspector, type ContainerInspectionHandle, type ContainerInspectionTarget, type InspectionCommandRunner } from "../src/index.js";
+import { ContainerInspector, type ContainerInspectionHandle, type ContainerInspectionTarget } from "../src/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
+
+const files = vi.hoisted(() => ({ afterLstat: undefined as (() => Promise<unknown>) | undefined, redirect: new Map<string, string>() }));
+/** The real file system, with a step after the socket is examined and with paths that stand for another one. */
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    realpath: async (file: string) => await real.realpath(files.redirect.get(file) ?? file),
+    lstat: async (file: string, options: { bigint: true }) => {
+      const found = await real.lstat(file, options);
+      const step = files.afterLstat;
+      files.afterLstat = undefined;
+      await step?.();
+      return found;
+    },
+  };
+});
 
 const ID = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -19,7 +37,7 @@ const SENTINEL = "do-not-return";
 const BY_ID = `/containers/${ID}%00`;
 
 type Reply = Record<string, unknown> | "missing" | { status: number } | { text: string };
-interface FakeEngine { engineId?: unknown; container?: Reply; listed?: unknown; named?: Reply; stats?: Reply; createReply?: Reply; posted?: Array<{ Labels?: object }>; contextHost?: string | Error; hangUpAfter?: string; requests?: string[]; commands?: Array<{ args: string[]; options: unknown }> }
+interface FakeEngine { engineId?: unknown; container?: Reply; listed?: unknown; named?: Reply; stats?: Reply; createReply?: Reply; posted?: Array<{ Labels?: object }>; hangUpAfter?: string; requests?: string[] }
 
 /** One container as the engine API describes it, with fields that must never be returned. */
 function container({ state, labels, ports, ...overrides }: { state?: object; labels?: object; ports?: object; [key: string]: unknown } = {}): Record<string, unknown> {
@@ -37,8 +55,8 @@ const STATS = {
   blkio_stats: { io_service_bytes_recursive: [{ op: "read", value: 7 }, { op: "Read", value: 1 }, { op: "write", value: 3 }] }, pids_stats: { current: 4 },
 };
 
-/** An engine API on a unix socket or named pipe. `container` has the recorded ID; `named` is another container that has that ID as its name. */
-async function serve(socket: string, engine: () => FakeEngine, afterInfo?: () => Promise<unknown>): Promise<Server> {
+/** An engine API on a unix socket. `after` runs before the answer to that path is sent. `container` has the recorded ID; `named` is another container that has that ID as its name. */
+async function serve(socket: string, engine: () => FakeEngine, after: Record<string, () => Promise<unknown>> = {}): Promise<Server> {
   const server = createServer(async (request, response) => {
     const { pathname, searchParams } = new URL(request.url!, "http://docker");
     const { engineId = "engine-1", listed = [], named = "missing", stats = STATS, hangUpAfter, requests, ...fake } = engine();
@@ -46,7 +64,7 @@ async function serve(socket: string, engine: () => FakeEngine, afterInfo?: () =>
     const replies: Record<string, unknown> = { "/info": { ID: engineId, HttpProxy: SENTINEL }, "/containers/json": listed, [`${BY_ID}/json`]: fake.container ?? container(), [`${BY_ID}/stats`]: stats, [`/containers/${ID}/json`]: named, [`/containers/${ID}/stats`]: named, "/containers/create": fake.createReply };
     if (pathname === "/containers/json") expect(JSON.parse(searchParams.get("filters")!)).toEqual({ id: [ID] });
     if (pathname === "/containers/create") fake.posted?.push(JSON.parse(await text(request)) as { Labels?: object });
-    if (pathname === "/info") await afterInfo?.();
+    await after[pathname]?.();
     const reply = (replies[pathname] ?? "missing") as Reply;
     const status = reply === "missing" ? 404 : "status" in (reply as object) ? (reply as { status: number }).status : 200;
     response.writeHead(status).end(status === 200 ? (reply as { text?: string }).text ?? JSON.stringify(reply) : JSON.stringify({ message: SENTINEL }), () => { if (pathname === hangUpAfter) request.socket.destroy(); });
@@ -55,28 +73,34 @@ async function serve(socket: string, engine: () => FakeEngine, afterInfo?: () =>
   return server;
 }
 
-const directory = temporaryDirectories(afterAll)("dfi-");
+const directory = temporaryDirectories(afterAll)("i-");
 const windows = process.platform === "win32";
-const UNIX_ENDPOINT = `unix://${path.join(directory, "engine.sock")}`;
-const PIPE = `devfn_test_${randomUUID()}`;
-const ENDPOINT = windows ? `npipe:////./pipe/${PIPE}` : UNIX_ENDPOINT;
-/** Another spelling of the endpoint that reaches the same engine; Windows ignores case in pipe names. */
-const ALIAS = windows ? `npipe:////./pipe/${PIPE.toUpperCase()}` : `unix://${directory}/./engine.sock`;
+const ENDPOINT = `unix://${path.join(directory, "e.sock")}`;
+/** Another spelling of the endpoint that reaches the same engine. */
+const ALIAS = `unix://${directory}/./e.sock`;
+const HOME = path.join(directory, "home");
 let current: FakeEngine = {};
-const shared = await serve(windows ? `\\\\.\\pipe\\${PIPE}` : path.join(directory, "engine.sock"), () => current);
-afterAll(() => { shared.close(); });
+// No engine can be inspected on Windows, so the tests that need one are skipped there.
+const shared = windows ? undefined : await serve(path.join(directory, "e.sock"), () => current);
+afterAll(() => { shared?.close(); });
 
 /** An inspector whose calls the shared engine answers as described, until the next one is made. */
-function inspector(engine: FakeEngine = {}, source: NodeJS.ProcessEnv = { PATH: "/bin" }): ContainerInspector {
+function inspector(engine: FakeEngine = {}): ContainerInspector {
   current = engine;
-  return new ContainerInspector(async (_file, args, options) => {
-    engine.commands?.push({ args, options });
-    if (engine.contextHost instanceof Error) throw engine.contextHost;
-    return { stdout: `${engine.contextHost ?? ENDPOINT}\n` };
-  }, source);
+  return new ContainerInspector(HOME);
 }
 
-const { fingerprint } = await inspector().resolveEngine({ endpoint: ENDPOINT });
+/** Where Docker stores a context: the directory is the SHA-256 of its name. */
+function contextFile(name: string): string {
+  const store = path.join(HOME, ".docker", "contexts", "meta", createHash("sha256").update(name).digest("hex"));
+  rmSync(store, { recursive: true, force: true });
+  mkdirSync(store, { recursive: true });
+  return path.join(store, "meta.json");
+}
+const metadata = (Host: unknown) => JSON.stringify({ Name: SENTINEL, Metadata: { Description: SENTINEL }, Endpoints: { docker: { Host, SkipTLSVerify: false } } });
+const storeContext = (name: string, host: unknown) => { writeFileSync(contextFile(name), metadata(host)); };
+
+const fingerprint = windows ? "0".repeat(64) : (await inspector().resolveEngine({ endpoint: ENDPOINT })).fingerprint;
 
 function target(overrides: Partial<ContainerInspectionTarget> = {}, service: Partial<ContainerInspectionTarget["service"]> = {}): ContainerInspectionTarget {
   return { engine: { endpoint: ENDPOINT }, approvedFingerprint: fingerprint, instanceId: "inst", service: { name: "db", containerIds: [ID], preExisting: false, ...service }, ...overrides };
@@ -88,10 +112,10 @@ async function issue(engine: FakeEngine = {}, scope = target()): Promise<Contain
   return bound.handle;
 }
 
-const handle = await issue();
+const handle = windows ? undefined as never : await issue();
 const inspect = async (engine: FakeEngine, options?: { statistics?: boolean }) => await inspector(engine).inspect(target(), handle, options);
 
-describe("ContainerInspector", () => {
+describe.skipIf(windows)("ContainerInspector", () => {
   it("returns the documented fields and drops any other field the engine sends", async () => {
     const result = await inspect({}, { statistics: true });
     expect(result).toEqual({
@@ -136,13 +160,21 @@ describe("ContainerInspector", () => {
   });
 
   it.each<[string, Reply]>([
-    ["malformed", { text: "not json" }], ["for another container", { ...STATS, id: OTHER }], ["incomplete", { ...STATS, memory_stats: {} }], ["not numbers", { ...STATS, networks: { eth0: { rx_bytes: SENTINEL, tx_bytes: 0 } } }],
+    ["malformed", { text: "not json" }], ["for another container", { ...STATS, id: OTHER }], ["incomplete", { ...STATS, memory_stats: { usage: 5_000 } }], ["not numbers", { ...STATS, networks: { eth0: { rx_bytes: SENTINEL, tx_bytes: 0 } } }],
     ["oversized", { ...STATS, padding: "1".repeat(1024 * 1024) }], ["refused", { status: 500 }], ["for a container that is gone", "missing"],
   ])("keeps the state and adds a diagnostic when statistics are %s", async (_name, stats) => {
     const result = await inspect({ stats }, { statistics: true });
-    expect(result).toMatchObject({ state: "ready", statisticsDiagnostic: expect.any(String) });
+    expect(result).toMatchObject({ state: "ready", statisticsDiagnostic: "Statistics were unavailable, malformed or exceeded their limits." });
     expect(result).not.toHaveProperty("statistics");
     expect(JSON.stringify(result)).not.toContain(SENTINEL);
+  });
+
+  it.each<[string, Reply]>([
+    ["system CPU time", { ...STATS, cpu_stats: { cpu_usage: { total_usage: 300 }, online_cpus: 4 } }], ["memory use", { ...STATS, memory_stats: { privateworkingset: 5_000 } }],
+  ])("says that statistics are not supported for an engine that does not count %s", async (_name, stats) => {
+    const result = await inspect({ stats }, { statistics: true });
+    expect(result).toMatchObject({ state: "ready", statisticsDiagnostic: expect.stringContaining("not supported for this engine") });
+    expect(result).not.toHaveProperty("statistics");
   });
 
   it("never reads a container that is only named like the recorded ID", async () => {
@@ -216,25 +248,84 @@ describe("ContainerInspector", () => {
     expect(requests.every((request) => request === "GET /info")).toBe(true);
   });
 
-  // Windows has no socket file that another engine could replace while the first connection is open.
-  it.skipIf(windows)("reports an engine that takes over the endpoint and never reads a container from it", async () => {
-    const socket = path.join(directory, "swap.sock");
+  /** Two engines that report the same ID; `swap` puts the second one at the socket path of the first. */
+  async function rivals(after: (swap: () => Promise<void>) => Record<string, () => Promise<unknown>> = () => ({})) {
+    const socket = path.join(directory, "s.sock");
     const [approved, other]: string[][] = [[], []];
     let replacement: Server | undefined;
-    let swap = false;
-    const original = await serve(socket, () => ({ requests: approved }), async () => {
-      if (!swap) return;
+    const swap = async () => {
+      if (replacement) return;
       rmSync(socket);
-      replacement = await serve(socket, () => ({ requests: other, engineId: "engine-2" }));
-    });
+      replacement = await serve(socket, () => ({ requests: other }));
+    };
+    const original = await serve(socket, () => ({ requests: approved }), after(swap));
+    return { engine: { endpoint: `unix://${socket}` }, socket, approved, other, swap, close: () => { files.afterLstat = undefined; original.close(); replacement?.close(); } };
+  }
+
+  it("refuses another listener at the approved path that reports the same engine ID", async () => {
+    const { engine, other, swap, close } = await rivals();
     try {
-      const engine = { endpoint: `unix://${socket}` };
       const { fingerprint: approvedFingerprint } = await inspector().resolveEngine(engine);
-      swap = true;
+      const scope = target({ engine, approvedFingerprint });
+      const issued = await issue({}, scope);
+      await swap();
+      await expect(inspector().bind(scope, ID)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_CHANGED" });
+      await expect(inspector().inspect(scope, issued)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_CHANGED" });
+      expect(other).toEqual(["GET /info", "GET /info"]);
+    } finally { close(); }
+  });
+
+  it("refuses a listener that takes the path after the socket is examined and before the connection", async () => {
+    const { engine, approved, other, swap, close } = await rivals();
+    try {
+      const { fingerprint: approvedFingerprint } = await inspector().resolveEngine(engine);
+      files.afterLstat = swap;
       await expect(inspector().bind(target({ engine, approvedFingerprint }), ID)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_CHANGED" });
-      expect(approved.at(-1)).toBe(`GET ${BY_ID}/json`);
-      expect(other).toEqual(["GET /info"]);
-    } finally { original.close(); replacement?.close(); }
+      expect([approved, other]).toEqual([["GET /info"], ["GET /info"]]);
+    } finally { close(); }
+  });
+
+  it.each([["/info", []], [`${BY_ID}/json`, ["GET /info"]]])("reports an engine that is replaced during %s and never reads a container from the new one", async (during, reached) => {
+    let armed = false;
+    const { engine, approved, other, close } = await rivals((swap) => ({ [during]: async () => { if (armed) await swap(); } }));
+    try {
+      const { fingerprint: approvedFingerprint } = await inspector().resolveEngine(engine);
+      armed = true;
+      await expect(inspector().bind(target({ engine, approvedFingerprint }), ID)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_CHANGED" });
+      expect(approved.at(-1)).toBe(`GET ${during}`);
+      expect(other).toEqual(reached);
+    } finally { close(); }
+  });
+
+  it("refuses a socket that was moved away and back, and a link that now names another socket", async () => {
+    const { engine, socket, close } = await rivals();
+    const link = path.join(directory, "link.sock");
+    symlinkSync(socket, link);
+    try {
+      const linked = { endpoint: `unix://${link}` };
+      const throughLink = target({ engine: linked, approvedFingerprint: (await inspector().resolveEngine(linked)).fingerprint });
+      expect(await inspector().bind(throughLink, ID)).toHaveProperty("handle");
+      rmSync(link);
+      symlinkSync(path.join(directory, "e.sock"), link);
+      await expect(inspector().bind(throughLink, ID)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_CHANGED" });
+
+      const direct = target({ engine, approvedFingerprint: (await inspector().resolveEngine(engine)).fingerprint });
+      renameSync(socket, `${socket}.away`);
+      renameSync(`${socket}.away`, socket);
+      await expect(inspector().bind(direct, ID)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_CHANGED" });
+    } finally { rmSync(link, { force: true }); close(); }
+  });
+
+  it("refuses a socket whose resolved path is too long to connect to", async () => {
+    const deep = path.join(directory, "d".repeat(100));
+    const link = path.join(directory, "l.sock");
+    mkdirSync(deep);
+    const server = await serve(path.join(directory, "m.sock"), () => ({}));
+    try {
+      renameSync(path.join(directory, "m.sock"), path.join(deep, "m.sock"));
+      symlinkSync(path.join(deep, "m.sock"), link);
+      await expect(inspector().resolveEngine({ endpoint: `unix://${link}` })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED", message: expect.stringContaining("too long") });
+    } finally { server.close(); }
   });
 
   it.each(["/info", `${BY_ID}/json`])("does not reconnect when the connection ends after %s", async (hangUpAfter) => {
@@ -243,56 +334,71 @@ describe("ContainerInspector", () => {
     expect(requests.at(-1)).toBe(`GET ${hangUpAfter}`);
   });
 
-  it("resolves a context once per run and refuses one that now names another engine", async () => {
-    const commands: FakeEngine["commands"] = [];
+  it("resolves a context on every run and refuses one that now names another engine", async () => {
     const byContext = target({ engine: { context: "desktop" } });
-    expect(await inspector({ commands }).inspect(byContext, handle, { statistics: true })).toMatchObject({ state: "ready" });
-    expect(commands).toHaveLength(1);
-    await expect(inspector({ contextHost: ALIAS }).inspect(byContext, handle)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_CHANGED" });
-    await expect(inspector({ contextHost: "ssh://ci@build.example.test" }).inspect(byContext, handle)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED" });
+    storeContext("desktop", ENDPOINT);
+    expect(await inspector().inspect(byContext, handle, { statistics: true })).toMatchObject({ state: "ready" });
+    storeContext("desktop", ALIAS);
+    await expect(inspector().inspect(byContext, handle)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_CHANGED" });
+    storeContext("desktop", "ssh://ci@build.example.test");
+    await expect(inspector().inspect(byContext, handle)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED" });
+  });
+
+  it("takes the default context as Docker's own socket, whatever is stored under that name", async () => {
+    storeContext("default", "tcp://203.0.113.5:2376");
+    files.redirect.set("/var/run/docker.sock", path.join(directory, "e.sock"));
+    try { expect(await inspector().resolveEngine({ context: "default" })).toMatchObject({ endpoint: "unix:///var/run/docker.sock" }); } finally { files.redirect.clear(); }
   });
 
   it("accepts only one explicit local engine", async () => {
     const resolve = async (selection: unknown) => await inspector().resolveEngine(selection as { endpoint: string });
     for (const selection of [undefined, {}, { context: "a", endpoint: ENDPOINT }]) await expect(resolve(selection)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_NOT_SELECTED" });
-    for (const endpoint of ["", "tcp://203.0.113.5:2376", "ssh://ci@build.example.test", "unix://relative.sock", "unix:///run/../x.sock", "unix:///run/a\n.sock", "npipe:////host/pipe/docker"]) {
+    for (const endpoint of ["", "tcp://203.0.113.5:2376", "ssh://ci@build.example.test", "unix://relative.sock", "unix:///run/../x.sock", "unix:///run/a\n.sock", `unix://${directory}`]) {
       await expect(resolve({ endpoint })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED" });
     }
     await expect(resolve({ context: "--help" })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED" });
     // A local endpoint that nothing serves is accepted and then found unavailable.
-    for (const endpoint of [...(windows ? [] : [`unix://${directory}/no engine.sock`]), "npipe:////./pipe/devfn_test_no_engine"]) await expect(resolve({ endpoint })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNAVAILABLE" });
+    await expect(resolve({ endpoint: `unix://${directory}/no engine.sock` })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNAVAILABLE" });
   });
 
-  it("connects to no unix endpoint on Windows, where its path can name a remote pipe", async () => {
-    const requests: string[] = [];
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  it("sends only read requests, and resolves a context without running docker or using its variables", async () => {
+    const bin = path.join(directory, "bin");
+    const ran = path.join(directory, "docker-ran");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "docker"), `#!/bin/sh\n: > '${ran}'\n`, { mode: 0o755 });
+    const planted = { PATH: `${bin}:${process.env.PATH}`, DOCKER_HOST: "tcp://203.0.113.5:2376", DOCKER_CONTEXT: "remote", DOCKER_CONFIG: "/tmp/other", DOCKER_TLS_VERIFY: "1" };
+    for (const [name, value] of Object.entries(planted)) vi.stubEnv(name, value);
     try {
-      for (const endpoint of [UNIX_ENDPOINT, "unix:///\\host.example.test/pipe/docker", "unix:///\\host.example.test\\pipe\\docker"]) {
-        await expect(inspector({ requests }).resolveEngine({ endpoint })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED" });
-        await expect(inspector({ requests, contextHost: endpoint }).resolveEngine({ context: "desktop" })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED" });
-      }
-      // A local pipe is still accepted, and then found unavailable.
-      await expect(inspector().resolveEngine({ endpoint: "npipe:////./pipe/devfn_test_no_engine" })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNAVAILABLE" });
-    } finally { Object.defineProperty(process, "platform", platform); }
+      // The planted command is the one a lookup by name finds.
+      execFileSync("docker");
+      expect(existsSync(ran)).toBe(true);
+      rmSync(ran);
+      const requests: string[] = [];
+      storeContext("desktop", ENDPOINT);
+      await inspector({ requests }).inspect(target({ engine: { context: "desktop" } }), handle, { statistics: true });
+      expect(requests).toEqual(["GET /info", `GET ${BY_ID}/json`, `GET ${BY_ID}/stats`, "GET /info"]);
+      expect(existsSync(ran)).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each<[string, (file: string) => void]>([
+    ["ENGINE_UNAVAILABLE", () => undefined], ["ENGINE_UNAVAILABLE", (file) => { mkdirSync(file); }], ["ENGINE_UNAVAILABLE", (file) => { execFileSync("mkfifo", [file]); }],
+    ["OUTPUT_INVALID", (file) => { writeFileSync(file, SENTINEL); }], ["OUTPUT_INVALID", (file) => { writeFileSync(file, "[]"); }], ["OUTPUT_INVALID", (file) => { writeFileSync(file, metadata(7)); }],
+    ["OUTPUT_INVALID", (file) => { writeFileSync(file, metadata(ENDPOINT).padEnd(1024 * 1024 + 1)); }],
+  ])("reports DEVFN_INSPECT_%s for unusable context metadata, without its text (%#)", async (code, store) => {
+    store(contextFile("broken"));
+    const requests: string[] = [];
+    const error = await inspector({ requests }).resolveEngine({ context: "broken" }).catch((reason: unknown) => reason) as Error;
+    expect(error).toMatchObject({ code: `DEVFN_INSPECT_${code}` });
+    expect(inspectValue(error)).not.toContain(SENTINEL);
     expect(requests).toEqual([]);
   });
 
-  it("sends only read requests, and resolves a context without inherited Docker variables", async () => {
-    const requests: string[] = [];
-    const commands: FakeEngine["commands"] = [];
-    const remote = { DOCKER_HOST: "tcp://203.0.113.5:2376", DOCKER_CONTEXT: "remote", DOCKER_CONFIG: "/tmp/other", DOCKER_TLS_VERIFY: "1" };
-    await inspector({ requests, commands }, { PATH: "/bin", ...remote }).inspect(target({ engine: { context: "desktop" } }), handle, { statistics: true });
-    expect(requests).toEqual(["GET /info", `GET ${BY_ID}/json`, `GET ${BY_ID}/stats`, "GET /info"]);
-    expect(commands).toEqual([{ args: ["context", "inspect", "desktop", "--format", "{{.Endpoints.docker.Host}}"], options: { env: { PATH: "/bin" }, timeout: 8_000, maxBuffer: 1024 * 1024, killSignal: "SIGKILL" } }]);
-  });
-
   it.each<[string, FakeEngine]>([
-    ["ENGINE_UNAVAILABLE", { container: { status: 500 } }], ["ENGINE_UNAVAILABLE", { contextHost: new Error(SENTINEL) }],
+    ["ENGINE_UNAVAILABLE", { container: { status: 500 } }],
     ["OUTPUT_INVALID", { container: { text: SENTINEL } }], ["OUTPUT_INVALID", { container: { text: "1".repeat(1024 * 1024 + 1) } }], ["OUTPUT_INVALID", { container: { text: "[]" } }], ["OUTPUT_INVALID", { container: "missing", listed: {} }],
-    ["OUTPUT_INVALID", { contextHost: Object.assign(new Error(SENTINEL), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }) }],
   ])("reports DEVFN_INSPECT_%s without the engine's own text (%#)", async (code, engine) => {
-    const error = await inspector(engine).inspect(target({ engine: { context: "desktop" } }), handle).catch((reason: unknown) => reason) as Error;
+    const error = await inspector(engine).inspect(target(), handle).catch((reason: unknown) => reason) as Error;
     expect(error).toMatchObject({ code: `DEVFN_INSPECT_${code}` });
     expect(`${error.stack}${JSON.stringify(error)}`).not.toContain(SENTINEL);
   });
@@ -314,6 +420,26 @@ describe("ContainerInspector", () => {
   });
 });
 
+describe("engines that cannot be verified", () => {
+  const refuses = async (endpoint: string) => {
+    const requests: string[] = [];
+    storeContext("desktop", endpoint);
+    for (const engine of [{ endpoint }, { context: "desktop" }]) {
+      await expect(inspector({ requests }).resolveEngine(engine)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED" });
+      await expect(inspector({ requests }).bind(target({ engine }), ID)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED" });
+    }
+    expect(requests).toEqual([]);
+  };
+
+  it.each(["npipe:////./pipe/docker_engine", "npipe:////host/pipe/docker", `npipe://${directory}/engine.sock`])("refuses the named pipe %s before connecting, given directly or through a context", refuses);
+
+  it.each([ENDPOINT, "unix:///\\host.example.test/pipe/docker", "npipe:////./pipe/docker_engine"])("refuses %s on Windows before connecting", async (endpoint) => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try { await refuses(endpoint); } finally { Object.defineProperty(process, "platform", platform); }
+  });
+});
+
 // Opt in by naming a local engine, for example DEVFN_REAL_ENGINE=unix:///var/run/docker.sock.
 const realEngine = process.env.DEVFN_REAL_ENGINE;
 const MARKER = "devfn.test.fixture";
@@ -323,12 +449,13 @@ const MARKER = "devfn.test.fixture";
  * so an engine that takes over the endpoint is never changed.
  */
 async function fixtureEngine({ endpoint, fingerprint: approved }: { endpoint: string; fingerprint: string }) {
+  const socket = realpathSync(endpoint.slice("unix://".length));
   let opened = false;
   const agent = new Agent({ keepAlive: true, maxSockets: 1 });
   agent.createConnection = (_options, done) => {
     if (opened) { done?.(new Error("The fixture's engine connection ended."), undefined as never); return undefined; }
     opened = true;
-    return connect(endpoint.replace(/^(?:unix|npipe):\/\//, ""));
+    return connect(socket);
   };
   // Errors name only the operation and the HTTP status: a response, or an error made from one, can contain sensitive engine output.
   const call = async (operation: string, method: string, url: string, body?: object): Promise<{ status: number; body: string }> => {
@@ -349,7 +476,9 @@ async function fixtureEngine({ endpoint, fingerprint: approved }: { endpoint: st
     try { return Object(JSON.parse(body)) as Record<string, unknown>; } catch { return {}; }
   };
   const { ID: engineId } = fields((await call("identify the engine", "GET", "/info")).body);
-  if (createHash("sha256").update(`devfn-engine-v1\0${String(engineId)}\0${endpoint}`).digest("hex") !== approved) { agent.destroy(); throw new Error("The fixture reached another engine."); }
+  // The approval covers the socket file, so the same file now is also the one this connection opened.
+  const { dev, ino, ctimeNs } = lstatSync(socket, { bigint: true });
+  if (createHash("sha256").update(["devfn-engine-v1", engineId, endpoint, dev, ino, ctimeNs, socket].map(String).join("\0")).digest("hex") !== approved) { agent.destroy(); throw new Error("The fixture reached another engine."); }
   const created = new Set<string>();
   return {
     pullImage: async () => { if ((await call("find the test image", "GET", "/images/busybox:latest/json")).status === 404) await change("pull the test image", "POST", "/images/create?fromImage=busybox&tag=latest"); },
@@ -380,7 +509,7 @@ async function fixtureEngine({ endpoint, fingerprint: approved }: { endpoint: st
   };
 }
 
-describe("fixtureEngine", () => {
+describe.skipIf(windows)("fixtureEngine", () => {
   it.each([`${OTHER}/json?`, `${OTHER}#`, OTHER.slice(1), `${OTHER}\n`, [OTHER], undefined])("changes nothing by a malformed ID from the engine (%#)", async (Id) => {
     const requests: string[] = [];
     current = { requests, createReply: { Id } };
