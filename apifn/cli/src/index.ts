@@ -14,6 +14,8 @@ import { runServeCommand } from "./commands/serve.js";
 import { runMockCommand } from "./commands/mock.js";
 import { runSnippetCommand } from "./commands/snippet.js";
 import { runSdkGenerateCommand } from "./commands/sdk.js";
+import { parseMcpArgv, ownStderrDrained, runMcpCommand, writeOwnStderr } from "./commands/mcp.js";
+import { mcpCacArgv, McpUsageError, type McpArgs } from "./commands/mcp-args.js";
 import { createOutput } from "./utils/output.js";
 
 export { defineConfig, loadConfig };
@@ -30,6 +32,12 @@ export interface CliRunOptions {
   signal?: AbortSignal;
   /** Called with true when `apifn check` starts writing files and with false once they are committed or rolled back. */
   onPublishing?: (publishing: boolean) => void;
+  /**
+   * Called with true when `apifn mcp` starts (before it starts the child process that loads the
+   * config and router) and with false once it has stopped; the `apifn` binary turns SIGINT,
+   * SIGTERM and SIGHUP into an abort of `signal` meanwhile, so the loader stops first.
+   */
+  onMcpRunning?: (running: boolean) => void;
 }
 
 function toArray(value: string | string[] | undefined): string[] | undefined {
@@ -550,18 +558,44 @@ export async function runCli(
       }
     });
 
+  let mcpArgs: McpArgs | undefined;
+  const mcpCommand = cli
+    .command("mcp [routerPath]", "List the MCP tools for the router's or a spec's operations")
+    .option("--spec <path>", "OpenAPI document to read instead of the router")
+    .option("--base-url <url>", "API base URL (default: the spec's single servers entry)")
+    .option("--include <selector>", "Expose only matching operations: operationId, tag:<name> or 'METHOD /path' (repeatable)")
+    .option("--exclude <selector>", "Never expose matching operations (repeatable)")
+    .option("--allow-mutations", "Expose methods other than GET and HEAD")
+    .option("--include-deprecated", "Expose deprecated operations")
+    .option("--prefix <prefix>", "Prefix for generated tool names")
+    .option("--header-env <headerEnv>", "Send header <Header> with the value of environment variable <ENV_VAR>: <Header>=<ENV_VAR> (repeatable)")
+    .option("--timeout <ms>", "Per-call upstream timeout in milliseconds (default: 30000)")
+    .option("--max-response-bytes <n>", "Largest upstream response body (default: 1048576)")
+    .option("--list", "Print the tools and skipped operations, then exit")
+    // The options above are declared for help and for cac's own parse errors; the action reads
+    // the arguments itself (see mcp-args.ts), so cac's number coercion never reaches the command.
+    .action(async () => {
+      const args = mcpArgs ?? parseMcpArgv(argv);
+      runOptions.onMcpRunning?.(true);
+      let result: number;
+      try {
+        result = await runMcpCommand({
+          args,
+          cwd: runOptions.cwd,
+          writeStdout: runOptions.stdout,
+          writeStderr: runOptions.stderr,
+          signal: runOptions.signal,
+        });
+        // Until the loader's output is delivered, a signal must still get the owner's drain.
+        if (runOptions.onMcpRunning && !runOptions.stderr) await ownStderrDrained(runOptions.signal);
+      } finally {
+        runOptions.onMcpRunning?.(false);
+      }
+      if (result !== 0) exitCode = result;
+    });
+
   cli.help();
   cli.version(version);
-
-  let trustOptions: ReturnType<typeof readCollectionTrustOptions>;
-  try {
-    trustOptions = readCollectionTrustOptions(argv);
-  } catch (error) {
-    createOutput({ writeStdout: runOptions.stdout, writeStderr: runOptions.stderr, color: false }).error(
-      error instanceof Error ? error.message : String(error)
-    );
-    return 2;
-  }
 
   // `apifn check` reads its own arguments first: cac would print help (exit 0) for a malformed
   // check invocation that also names --help, instead of the usage error (exit 2).
@@ -572,31 +606,42 @@ export async function runCli(
       ? "--allowScripts=true"
       : arg
   );
-  if (isCheckInvocation(argv)) {
-    try {
+  const checkInvocation = isCheckInvocation(argv);
+  const mcpArgv = mcpCacArgv(cli, argv);
+  // cac gives an unknown option the next token, so it can claim `--typo value mcp`, which is not
+  // an mcp invocation here: remember the claim, to report the option if no command takes argv.
+  let mcpClaimed = false;
+  if (!mcpArgv) {
+    mcpCommand.isMatched = (name) => {
+      mcpClaimed = name === "mcp";
+      return false;
+    };
+  }
+  let trustOptions: ReturnType<typeof readCollectionTrustOptions>;
+  try {
+    trustOptions = readCollectionTrustOptions(argv);
+    if (mcpArgv) {
+      mcpArgs = parseMcpArgv(argv);
+      cacArgv = mcpArgv;
+    } else if (checkInvocation) {
       parseCheckArgv(argv);
       cacArgv = attachCheckValues(argv);
-    } catch (error) {
-      createOutput({ writeStdout: runOptions.stdout, writeStderr: runOptions.stderr, color: false }).error(
-        error instanceof Error ? error.message : String(error)
-      );
-      return 2;
     }
-  }
 
-  try {
     cli.parse(["node", "apifn", ...cacArgv], { run: false });
+    if (mcpClaimed && !cli.matchedCommand && !cli.options.help && !cli.options.version) parseMcpArgv(argv);
     await cli.runMatchedCommand();
   } catch (error) {
-    const usageExit = cli.matchedCommandName === "check" || cli.matchedCommandName === "test" ? 2 : 1;
+    const usageExit = ["check", "test", "mcp"].includes(cli.matchedCommandName ?? "") ? 2 : 1;
     const message = error instanceof Error ? error.message : String(error);
     const output = createOutput({
       writeStdout: runOptions.stdout,
-      writeStderr: runOptions.stderr,
+      // mcp's exit code survives a closed stderr here too, as in runMcpCommand.
+      writeStderr: runOptions.stderr ?? (mcpArgv || error instanceof McpUsageError ? writeOwnStderr : undefined),
       color: false,
     });
     output.error(message);
-    return usageExit;
+    return error instanceof McpUsageError || !cli.rawArgs.length ? 2 : usageExit;
   }
 
   return exitCode;
