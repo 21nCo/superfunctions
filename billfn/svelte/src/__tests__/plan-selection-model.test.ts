@@ -316,6 +316,21 @@ describe('BillFn plan selection', () => {
       await same;
       expect(get(store).selected?.price.priceId).toBe('pro_month');
     });
+
+    it('refuses to select while a refresh without a subject is pending', async () => {
+      const { store, current } = setup();
+      await store.refresh();
+      store.select('starter_month');
+      let settle!: (reply: unknown) => void;
+      current.catalog = new Promise((resolve) => { settle = resolve; });
+      current.entitlements = subscribed('pro');
+      const reloaded = store.refresh();
+      expect(store.select('pro_month')).toMatchObject(pendingError);
+      settle(success(catalog));
+      await reloaded;
+      expect(store.select('pro_month')).toMatchObject({ ok: false, error: { details: { blockedBy: 'current' } } });
+      expect(get(store).selected).toMatchObject({ price: { priceId: 'starter_month' } });
+    });
   });
 
   it('keeps error envelopes and selects nothing while the account is unknown', async () => {

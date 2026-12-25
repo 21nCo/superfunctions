@@ -81,9 +81,10 @@ export interface BillFnPlanSelection {
    * Pass `provider` and `planKey` when the catalog reuses a price id across providers or plans; without them, the
    * first selectable match is used.
    *
-   * After a refresh for another subject, or for a signed-out visitor, starts, it returns a retryable
-   * `BILLFN_PLANS_LOADING` envelope until the latest refresh settles, because the loaded eligibility is not that account's.
-   * A refresh without a subject counts as one account, so pass the subject when the signed-in account can change.
+   * While a refresh for another subject, across signed-in and signed-out states, or without a subject is in flight, it
+   * returns a retryable `BILLFN_PLANS_LOADING` envelope until the latest refresh settles, because the loaded
+   * eligibility may not be that account's. A refresh for the same passed subject or another signed-out refresh keeps
+   * `select` working.
    */
   select(priceId: string, provider?: BillingProviderName, planKey?: string): Envelope<BillFnSelectedPlan>;
   clear(): void;
@@ -96,10 +97,16 @@ export function toBillFnSubjectQuery(subject: BillableSubject): Record<string, s
   );
 }
 
-/** Identifies the account a refresh is for, whatever order the subject's fields are in. */
-function toAccountKey({ subject, signedOut }: BillFnPlanSelectionRefreshInput): string {
+/**
+ * Identifies the account a refresh is for, whatever order the subject's fields are in.
+ * Without a subject, each refresh gets its own key, because the server may resolve a different account from the session.
+ */
+function toAccountKey({ subject, signedOut }: BillFnPlanSelectionRefreshInput, refreshId: number): string {
   if (signedOut) return 'signed-out';
   const query = subject ? toBillFnSubjectQuery(subject) : {};
+  if (!query.actorId && !query.principalId && !query.organizationId && !query.tenantId) {
+    return `refresh:${refreshId}`;
+  }
   return JSON.stringify(Object.keys(query).sort().map((key) => [key, query[key]]));
 }
 
@@ -132,7 +139,7 @@ export function createBillFnPlanSelection(
     },
     async refresh({ subject, signedOut = false } = {}) {
       const refreshId = ++latestRefresh;
-      const account = toAccountKey({ subject, signedOut });
+      const account = toAccountKey({ subject, signedOut }, refreshId);
       requestedAccount = account;
       update({ loading: true });
       const [catalogReply, entitlementsReply] = await Promise.all([
