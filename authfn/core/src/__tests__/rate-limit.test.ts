@@ -464,7 +464,10 @@ describe('rate limit counting on the shared limiter', () => {
     { ipLimit: 2.5, admitted: 2 },
     { ipLimit: 0, admitted: 0 },
     { ipLimit: -1, admitted: 0 },
-    { ipLimit: Number.POSITIVE_INFINITY, admitted: 5 }
+    { ipLimit: Number.POSITIVE_INFINITY, admitted: 5 },
+    // Untyped configuration, for example from an environment variable.
+    { ipLimit: '2' as unknown as number, admitted: 2 },
+    { ipLimit: null as unknown as number, admitted: 0 }
   ])('admits $admitted of 5 requests at ipLimit $ipLimit', async ({ ipLimit, admitted }) => {
     freezeClock(WINDOW_START + 5_000);
     const { config } = createModeConfig('strict', `rate-limit-limit-${ipLimit}`, {
@@ -493,13 +496,17 @@ describe('rate limit counting on the shared limiter', () => {
     await expect(outcomes([send(10_000)])).resolves.toEqual([200]);
   }, 30_000);
 
-  it.each(['strict', 'best-effort'] as const)('%s mode shares counters with versions before the shared limiter', async (mode) => {
-    freezeClock(WINDOW_START + 5_000);
+  it.each([
+    { mode: 'strict', windowStart: WINDOW_START },
+    { mode: 'best-effort', windowStart: WINDOW_START },
+    { mode: 'strict', windowStart: -60_000 }
+  ] as const)('$mode mode shares counters with versions before the shared limiter (window at $windowStart)', async ({ mode, windowStart }) => {
+    freezeClock(windowStart + 5_000);
     const namespace = `rate-limit-upgrade-${mode}`;
     const { config } = createModeConfig(mode, namespace, { 'otp-send': { ipLimit: 3, windowSeconds: 60 } });
     const store = (config.stores!.atomicKv ?? config.stores!.kv)!;
     // The key earlier versions write: the window index follows the value directly.
-    const key = `authfn:${namespace}:ratelimit:otp-send:ip:203.0.113.35:${WINDOW_START / 60_000}`;
+    const key = `authfn:${namespace}:ratelimit:otp-send:ip:203.0.113.35:${windowStart / 60_000}`;
     await store.set({ key, value: '2', ttlSeconds: 60 });
     const send = () => outcomes([postRateLimitedRoute(config, path, { ip: '203.0.113.35', email: 'upgrade@example.com' })]);
 
@@ -541,6 +548,33 @@ describe('rate limit counting on the shared limiter', () => {
     await expect(postRateLimitedRoute(config, path, client)).rejects.toMatchObject({
       details: { dimension: 'identifier', resetAt: new Date(WINDOW_START + 60_000).toISOString() }
     });
+  });
+
+  it('best-effort mode keeps counters no longer than one window after a write', async () => {
+    freezeClock(WINDOW_START + 5_000);
+    const { config } = createModeConfig('best-effort', 'rate-limit-best-effort-ttl', {
+      'otp-send': { ipLimit: 2, identifierLimit: 2, windowSeconds: 60 }
+    });
+    const set = vi.spyOn(config.stores!.kv!, 'set');
+    await postRateLimitedRoute(config, path, { ip: '203.0.113.39', email: 'ttl@example.com' });
+    expect(set.mock.calls.map(([input]) => input.ttlSeconds)).toEqual([60, 60]);
+  });
+
+  it.each([
+    { client: 'seen', expected: 'ip' },
+    { client: 'unseen', expected: 200 }
+  ])('local mode answers $expected to a $client client when a sweep runs as its window ends', async ({ client, expected }) => {
+    freezeClock(WINDOW_START);
+    const { config } = createModeConfig('local', `rate-limit-sweep-${client}`, { account: { ipLimit: 1, windowSeconds: 60 } });
+    const send = (ip: string) => postRateLimitedRoute(config, '/auth/account', { ip, email: 'sweep@example.com' });
+    await send('seen');
+    // The next increment is the 128th, which sweeps ended windows.
+    for (let i = 1; i < 127; i += 1) {
+      await send(`other-${i}`);
+    }
+    // The request reads the clock in the window's last millisecond; every later reading is past its end.
+    vi.spyOn(Date, 'now').mockReturnValue(WINDOW_START + 60_000).mockReturnValueOnce(WINDOW_START + 59_999);
+    await expect(outcomes([send(client)])).resolves.toEqual([expected]);
   });
 
   it('refuses a request whose count arrives after its counter may have expired', async () => {
