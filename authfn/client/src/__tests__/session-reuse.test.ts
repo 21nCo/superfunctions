@@ -570,16 +570,13 @@ describe('two accounts', () => {
     expect(server.checks()).toHaveLength(2);
   });
 
-  it('sends a shared check to the URL it is kept for, also when an own fetch waits while the page moves', async () => {
+  it('sends a shared check to the URL it is kept for, also when a wrapped global fetch waits while the page moves', async () => {
     vi.stubGlobal('location', { href: 'https://app.example.com/a/home' });
     const { server, forward, wait } = waitingFetch(signedIn('user-a'));
-    const client = createAuthFnClient({
-      baseUrl: './auth',
-      // As a browser does, resolves the URL only when the request leaves.
-      fetch: (...args) => wait((input, init) =>
-        server.fetch(new URL(String(input), globalThis.location.href).href, init), args),
-      sessionReuse: { maxAgeMs: MAX_AGE_MS }
-    });
+    // As a browser does, resolves the URL only when the request leaves.
+    vi.stubGlobal('fetch', (...args: Parameters<Fetch>) => wait((input, init) =>
+      server.fetch(new URL(String(input), globalThis.location.href).href, init), args));
+    const client = createAuthFnClient({ baseUrl: './auth', sessionReuse: { maxAgeMs: MAX_AGE_MS } });
     server.state.hold = true;
     const first = client.getSession();
     await settle();
@@ -883,6 +880,55 @@ describe('a signal aborted by the bearer token function', () => {
     });
     expect(actorOf(await client.getSession({ signal: controller.signal }))).toBe('AUTHFN_NETWORK_ERROR');
     expect(server.requests).toHaveLength(0);
+  });
+});
+
+describe('a relative base URL with an own fetch', () => {
+  /** A page, and an app whose fetch sends relative addresses to its API. */
+  function setupMapped(create: (options: AuthFnClientOptions) => ReturnType<typeof createAuthFnClient>) {
+    vi.stubGlobal('location', { href: 'https://app.example.com/home' });
+    const server = fakeServer();
+    const addresses: unknown[] = [];
+    const client = create({
+      fetch: (input, init) => {
+        addresses.push(input);
+        return server.fetch(new URL(String(input), 'https://api.example.com').href, init);
+      },
+      sessionReuse: { maxAgeMs: MAX_AGE_MS }
+    });
+    return { client, server, addresses };
+  }
+
+  it.each([
+    ['client', (options: AuthFnClientOptions) => createAuthFnClient({ ...options, baseUrl: '/auth' })],
+    ['client without a baseUrl', (options: AuthFnClientOptions) => createAuthFnClient(options)],
+    ['regional client', (options: AuthFnClientOptions) => createAuthFnRegionalClient({
+      defaultRegionId: 'region-a',
+      resolveBaseUrl: () => '/auth',
+      clientOptions: options
+    })]
+  ])('sends each check of a %s on its own, with the address unchanged', async (_name, create) => {
+    const { client, server, addresses } = setupMapped(create);
+    server.state.hold = true;
+    const atOnce = [client.getSession(), client.getSession()];
+    await settle();
+    expect(server.requests).toHaveLength(2);
+    server.state.hold = false;
+    server.requests.forEach((request) => request.release());
+    await Promise.all(atOnce);
+
+    server.state.answer = signedIn('user-b');
+    expect(actorOf(await client.getSession())).toBe('user-b');
+    server.state.answer = signedIn('user-c');
+    expect(actorOf(await client.getSession({ fresh: true }))).toBe('user-c');
+    server.state.answer = signedIn('user-d');
+    expect(actorOf(await client.getSession())).toBe('user-d');
+    client.invalidateSession();
+    server.state.answer = signedIn('user-e');
+    expect(actorOf(await client.getSession())).toBe('user-e');
+
+    expect(addresses).toEqual(Array(6).fill('/auth/session'));
+    expect(server.requests.map((request) => request.url)).toEqual(Array(6).fill('https://api.example.com/auth/session'));
   });
 });
 

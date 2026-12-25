@@ -199,8 +199,8 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     // not for those who joined before. Both are compared again as it arrives. A
     // wrapped `fetch` or a service worker can still send the request later, and
     // nothing here sees a cookie that changes and changes back in between. That
-    // needs the exact old value again, while each session gets a random one, so
-    // it is accepted and documented.
+    // needs the exact old value again, which is random for each session, or no
+    // cookie both before and after. It is accepted and documented.
     const onDispatch = () => {
       if (check.invalidations !== invalidations) {
         return;
@@ -297,6 +297,8 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
   const fetchImpl = options.fetch ?? fetch;
   const base: AuthFnClientOptions = { ...options, fetch: fetchImpl };
   const url = `${(options.baseUrl ?? '/auth').replace(/\/$/, '')}/session`;
+  // The app's own fetch may send a relative address elsewhere than the page would.
+  const onlyFetchResolves = Boolean(options.fetch) && resolveUrl(url) === undefined;
   const cookieAccessor = options.cookieAccessor ?? defaultCookieAccessor;
   const send = (overrides: AuthFnClientOptions, signal?: AbortSignal) =>
     createAuthFnHttpClient({ ...base, ...overrides }).requestJson<AuthFnSessionEnvelope>({
@@ -319,7 +321,7 @@ export function createSessionSource(options: AuthFnClientOptions): SessionSource
       } catch {
         // A session check never needed the cookie, so it must not fail on it.
       }
-      return { url: resolveAsFetch(url), csrf };
+      return { url: onlyFetchResolves ? undefined : resolveAsFetch(url), csrf };
     },
     request: (credential, signal, shared) =>
       send({
@@ -350,8 +352,12 @@ function sameTarget(left: Target, right: Target): boolean {
 /** `url` as fetch resolves it at this moment, or `undefined` when there is no page to resolve it against. */
 function resolveAsFetch(url: string): string | undefined {
   const scope = globalThis as { document?: { baseURI?: string }; location?: { href?: string } };
+  return resolveUrl(url, scope.document?.baseURI ?? scope.location?.href);
+}
+
+function resolveUrl(url: string, base?: string): string | undefined {
   try {
-    return new URL(url, scope.document?.baseURI ?? scope.location?.href).href;
+    return new URL(url, base).href;
   } catch {
     return undefined;
   }
