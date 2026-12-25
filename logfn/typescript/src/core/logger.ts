@@ -150,13 +150,23 @@ export class Logger {
     };
   }
 
-  // A snapshot, so a sink that attaches or detaches one does not change a delivery in progress.
-  // An attached sink is listed once, however often it is configured.
-  private allSinks(): Sink[] {
-    const configured = this.options.sinks.filter(
-      (sink, index, all) => !this.attached.has(sink) || all.indexOf(sink) === index
-    );
-    return [...configured, ...[...this.attached.keys()].filter((sink) => !configured.includes(sink))];
+  // The attached sinks are taken once, so attaching or detaching one does not
+  // change a delivery in progress. `sinks` is read live: a fallback that onError
+  // appends to it still gets the event whose delivery failed. An attached sink
+  // is listed once, however often it is configured.
+  private *eachSink(): Generator<Sink, void> {
+    const configured = this.options.sinks;
+    const attached = new Set(this.attached.keys());
+    const waiting = [...attached];
+    const listed = new Set<Sink>();
+    let index = 0;
+    while (index < configured.length || waiting.length > 0) {
+      // One attached sink at a time: its failure can append to `sinks` too.
+      const sink = index < configured.length ? configured[index++] : waiting.shift()!;
+      if (attached.has(sink) && listed.has(sink)) continue;
+      listed.add(sink);
+      yield sink;
+    }
   }
 
   /**
@@ -259,16 +269,14 @@ export class Logger {
     const finalEvent = sanitizeEvent(event);
 
     // Send to sinks; each sink gets its own batch and event, so one that
-    // changes its event does not change another's. The event is plain JSON data
-    // here, and the last sink takes it without a copy. A later rejection is
-    // reported with the handlers running now, so an onError that logged this
-    // event is not called for that rejection.
+    // changes its event does not change another's. The last one gets a copy too:
+    // its failure can add another. A later rejection is reported with the
+    // handlers running now, so an onError that logged this event is not called
+    // for that rejection.
     const provenance = activeHandlers;
-    const sinks = this.allSinks();
-    for (const [index, sink] of sinks.entries()) {
+    for (const sink of this.eachSink()) {
       try {
-        const own = index === sinks.length - 1 ? finalEvent : copyPlain(finalEvent);
-        const result = sink([own]);
+        const result = sink([copyPlain(finalEvent)]);
         if (result && typeof (result as Promise<void>).then === "function") {
           // Not awaited here; flush() waits for it.
           const settled = Promise.resolve(result).then(
@@ -363,7 +371,7 @@ export class Logger {
     // the wait still is.
     const attached = [...this.attached.keys()];
     await this.drain();
-    const current = this.allSinks();
+    const current = [...this.eachSink()];
     const sinks = [...current, ...attached.filter((sink) => !current.includes(sink))];
     const pending = sinks.map(async (sink) => {
       try {

@@ -167,6 +167,46 @@ describe("attached sinks", () => {
     expect(onError.mock.calls.map(([error]) => (error as Error).message)).toEqual(["sync failure"]);
   });
 
+  it.each([
+    ["configured", false],
+    ["configured", true],
+    ["attached", false],
+    ["attached", true],
+  ])("gives a fallback appended when a %s sink throws the same event once (also attached: %s)", (fails, alsoAttached) => {
+    const { events, sink } = capture();
+    const failing: Sink = (batch) => {
+      batch[0].msg = "mutated";
+      throw new Error("storage unavailable");
+    };
+    const sinks: Sink[] = [fails === "configured" ? failing : quiet];
+    const logger = new Logger({ name: "app", sinks, onError: () => void sinks.push(sink) });
+    if (fails === "attached") logger.addSink(failing);
+    if (alsoAttached) logger.addSink(sink);
+    logger.info("accepted");
+    expect(events.map((event) => event.msg)).toEqual(["accepted"]);
+  });
+
+  it("reports a configured entry that is not a sink and still delivers to the others", () => {
+    const { events, sink } = capture();
+    const onError = vi.fn();
+    const logger = new Logger({ name: "app", sinks: [undefined as never, sink], onError });
+    logger.addSink(sink);
+    logger.info("accepted");
+    expect(events).toHaveLength(1);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("gives a sink attached when another throws later events only", () => {
+    const { events, sink } = capture();
+    const failing: Sink = () => {
+      throw new Error("storage unavailable");
+    };
+    const logger = new Logger({ name: "app", sinks: [failing], onError: () => void logger.addSink(sink) });
+    logger.info("first");
+    logger.info("second");
+    expect(events.map((event) => event.msg)).toEqual(["second"]);
+  });
+
   it("reference-counts duplicate attachments without duplicate delivery", () => {
     const { events, sink } = capture();
     const parent = new Logger({ name: "parent", sinks: [quiet] });

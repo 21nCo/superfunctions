@@ -176,6 +176,39 @@ def test_sync_failure_is_reported_without_interrupting_other_sinks() -> None:
     assert errors == ["sync failure"]
 
 
+@pytest.mark.parametrize("fails", ["configured", "attached"])
+@pytest.mark.parametrize("also_attached", [False, True])
+def test_fallback_appended_by_a_synchronous_failure_gets_the_same_event_once(fails: str, also_attached: bool) -> None:
+    events: list[LogEvent] = []
+
+    def failing(batch: list[LogEvent]) -> None:
+        batch[0]["msg"] = "mutated"
+        raise RuntimeError("storage unavailable")
+
+    def switch(error: BaseException, context: dict[str, str]) -> None:
+        logger.sinks.append(events.extend)
+
+    logger = Logger("app", [failing if fails == "configured" else quiet], on_error=switch)
+    if fails == "attached":
+        logger.add_sink(failing)
+    if also_attached:
+        logger.add_sink(events.extend)
+    logger.info("accepted")
+    assert [event["msg"] for event in events] == ["accepted"]
+
+
+def test_sink_attached_by_a_synchronous_failure_gets_later_events_only() -> None:
+    events: list[LogEvent] = []
+
+    def failing(batch: list[LogEvent]) -> None:
+        raise RuntimeError("storage unavailable")
+
+    logger = Logger("app", [failing], on_error=lambda error, _: logger.add_sink(events.extend) and None)
+    logger.info("first")
+    logger.info("second")
+    assert [event["msg"] for event in events] == ["second"]
+
+
 def test_repeated_bound_method_attachment_delivers_once_and_is_reference_counted() -> None:
     class Store:
         def __init__(self) -> None:
@@ -427,3 +460,22 @@ def test_a_copied_family_keeps_its_attached_sinks_apart_from_the_original(duplic
     parent.add_sink(later)  # the copies are still one family
     child.info("later")
     assert later.messages == ["later"]
+
+
+class SlottedLogger(Logger):
+    __slots__ = ("region",)
+
+
+@pytest.mark.parametrize("kind", [Logger, SlottedLogger])
+def test_a_logger_pickled_before_correlation_and_attached_sinks_still_delivers(kind: type[Logger]) -> None:
+    logger = kind("app", [Recorder()])
+    if isinstance(logger, SlottedLogger):
+        logger.region = "test-region"
+    del logger.correlation, logger._attached  # the state an earlier version pickled
+    restored = pickle.loads(pickle.dumps(logger))
+    attached = Recorder()
+    restored.add_sink(attached)
+    restored.child().info("kept")
+    asyncio.run(restored.flush())
+    assert restored.sinks[0].messages == attached.messages == ["kept"]
+    assert getattr(restored, "region", None) == getattr(logger, "region", None)

@@ -9,8 +9,9 @@ import inspect
 import os
 import sys
 import threading
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
 from datetime import datetime, timezone
+from itertools import islice
 from types import BuiltinMethodType, MethodType, MethodWrapperType
 from typing import Any, cast
 
@@ -133,6 +134,10 @@ def _same_sink(left: Sink, right: Sink) -> bool:
     return kind is type(right) and (kind is BuiltinMethodType or kind is MethodWrapperType) and left == right
 
 
+def _has_sink(sinks: list[Sink], sink: Sink) -> bool:
+    return any(_same_sink(sink, other) for other in sinks)
+
+
 class _AttachedSinks:
     """The sinks added by ``add_sink`` to one logger family, which may log
     from several threads. A list of [sink, count], since a sink may be
@@ -227,16 +232,39 @@ class Logger:
             raise TypeError("A sink must be callable")
         return self._attached.attach(sink)
 
-    def _all_sinks(self) -> list[Sink]:
-        # A snapshot, so a sink that attaches or detaches one does not change a delivery in progress.
-        # An attached sink is listed once, however often it is configured.
+    def __setstate__(self, state: Any) -> None:
+        # A logger pickled before these two attributes existed gets empty ones.
+        # The state is a pair when a subclass adds __slots__.
+        attributes, slots = state if isinstance(state, tuple) else (state, None)
+        self.__dict__.update(attributes or {})
+        for name, value in (slots or {}).items():
+            setattr(self, name, value)
+        self.__dict__.setdefault("correlation", {})
+        self.__dict__.setdefault("_attached", _AttachedSinks())
+
+    def _each_sink(self) -> Iterator[Sink]:
+        # The attached sinks are taken once, so attaching or detaching one does not change a
+        # delivery in progress. ``sinks`` is read live: a fallback that on_error appends to it
+        # still gets the event whose delivery failed. An attached sink is listed once, however
+        # often it is configured.
         attached = self._attached.snapshot()
-        configured: list[Sink] = []
-        for sink in list(self.sinks):
-            repeated = any(_same_sink(sink, other) for other in configured)
-            if not (repeated and any(_same_sink(sink, other) for other in attached)):
-                configured.append(sink)
-        return [*configured, *(sink for sink in attached if not any(_same_sink(sink, other) for other in configured))]
+        waiting = iter(attached)
+        configured = self.sinks
+        visited = 0
+        listed: list[Sink] = []
+        while True:
+            for sink in islice(configured, visited, None):
+                visited += 1
+                if _has_sink(attached, sink) and _has_sink(listed, sink):
+                    continue
+                listed.append(sink)
+                yield sink
+            # One at a time: an attached sink's failure can append to ``sinks`` too.
+            unlisted = next((sink for sink in waiting if not _has_sink(listed, sink)), None)
+            if unlisted is None:
+                return
+            listed.append(unlisted)
+            yield unlisted
 
     def _report(self, error: BaseException, context: dict[str, str]) -> None:
         # An on_error that logs through a failing sink fails again, at once or
@@ -305,12 +333,10 @@ class Logger:
         final = sanitize_event(current)
 
         # Each sink gets its own event, so one that changes it does not change
-        # another's; the last sink takes the sanitized event without a copy.
-        sinks = self._all_sinks()
-        for index, sink in enumerate(sinks):
+        # another's. The last one gets a copy too: its failure can add another.
+        for sink in self._each_sink():
             try:
-                own = final if index == len(sinks) - 1 else cast(LogEvent, _copy_plain(final))
-                result = sink([own])
+                result = sink([cast(LogEvent, _copy_plain(final))])
                 if inspect.isawaitable(result):
                     self._schedule(result, sink)
             except _FAILURE as error:
@@ -459,8 +485,8 @@ class Logger:
         # during the wait still is.
         attached = self._attached.snapshot()
         await self._drain()
-        current = self._all_sinks()
-        sinks = [*current, *(sink for sink in attached if not any(_same_sink(sink, other) for other in current))]
+        current = list(self._each_sink())
+        sinks = [*current, *(sink for sink in attached if not _has_sink(current, sink))]
 
         async def flush_one(sink: Sink) -> None:
             async def call() -> None:
