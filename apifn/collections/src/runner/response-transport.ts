@@ -1,4 +1,4 @@
-import { types } from "node:util";
+import { MIMEParams, MIMEType, types } from "node:util";
 
 /** Most bytes one kind of script traffic may carry in total. */
 export const MAX_TRANSPORT_BYTES = 10 * 1024 * 1024;
@@ -85,11 +85,15 @@ const isId = (part: unknown): part is number => typeof part === "number" && part
 
 const isLength = (part: unknown): part is number => typeof part === "number" && part >>> 0 === part;
 
-const readAddress = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get!;
+type UrlPart = "href" | "protocol" | "username" | "password" | "host" | "pathname" | "hash" | "searchParams";
+/** Reads a part of a URL natively, whatever properties of its own the URL has. Throws for anything else. */
+const readUrl = <Part extends UrlPart>(url: object, part: Part): URL[Part] =>
+  Object.getOwnPropertyDescriptor(URL.prototype, part)!.get!.call(url);
 
 function isUrl(value: object): boolean {
   try {
-    readAddress.call(value);
+    // Not the address: reading that can run code of the caller's, see `readAddress`.
+    readUrl(value, "protocol");
     return true;
   } catch {
     return false;
@@ -195,6 +199,22 @@ export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> 
   if (chunk.length) yield chunk;
 }
 
+/**
+ * A URL's address, without running code of the caller's. After an edit of the search parameters the engine
+ * brings the address up to date only when it is read, through properties that the caller can replace. Then the
+ * address is put together from its parts, with the query as the parameters write it.
+ */
+function readAddress(url: object): string {
+  const query = readUrl(url, "searchParams");
+  const replaced = Object.getPrototypeOf(query) !== URLSearchParams.prototype
+    || ["size", "toString", Symbol.toPrimitive].some((name) => Object.hasOwn(query, name));
+  if (!replaced) return readUrl(url, "href");
+  const [protocol, user, password, host] = (["protocol", "username", "password", "host"] as const).map((part) => readUrl(url, part));
+  const login = user || password ? `${user}${password && `:${password}`}@` : "";
+  const search = URLSearchParams.prototype.toString.call(query);
+  return `${protocol}${host || protocol === "file:" ? "//" : ""}${login}${host}${readUrl(url, "pathname")}${search && `?${search}`}${readUrl(url, "hash")}`;
+}
+
 /** Longest property name, and longest piece of a text, in one operation. */
 const MAX_PIECE_CHARS = 64 * 1024;
 /** Longer text is sent ahead in pieces. Two texts of this length, or one and a name, fit one operation. */
@@ -202,24 +222,27 @@ const MAX_INLINE_CHARS = 32 * 1024;
 /** Most steps that send nothing, such as gaps in an array, before the caller gets a turn. */
 const MAX_IDLE_STEPS = 16 * 1024;
 
+/** Prototypes of platform classes that hide their contents and carry no tag. */
+const UNTAGGED_PROTOTYPES = new Set<object>([
+  MIMEType.prototype, MIMEParams.prototype, TextEncoderStream.prototype, TextDecoderStream.prototype,
+  Object.getPrototypeOf(new Intl.Segmenter("en").segment("")),
+]);
+
 /**
- * Whether an object's class is marked the way the platform marks its own: a read-only tag on the prototype,
- * as Headers, Intl formats and iterators have in every realm. Their contents show nowhere else. Looks up
- * nothing by the class's name, and stops at a proxy, whose traps must not run.
+ * Whether an object's class is marked the way the platform marks its own: a tag on the prototype that is
+ * read-only but configurable, as Headers, Intl formats and iterators have in every realm. Their contents show
+ * nowhere else. Looks up nothing by the class's name, and stops at a proxy, whose traps must not run.
  */
-function hasPlatformTag(value: object): boolean {
+function isPlatformObject(value: object): boolean {
   let prototype = Object.getPrototypeOf(value);
   while (prototype !== null && prototype !== Object.prototype && !types.isProxy(prototype)) {
+    if (UNTAGGED_PROTOTYPES.has(prototype)) return true;
     const tag = Reflect.getOwnPropertyDescriptor(prototype, Symbol.toStringTag);
-    if (typeof tag?.value === "string" && !tag.writable && !tag.enumerable) return true;
+    if (typeof tag?.value === "string" && !tag.writable && !tag.enumerable && tag.configurable) return true;
     prototype = Object.getPrototypeOf(prototype);
   }
   return false;
 }
-
-/** Whether an object has a property to carry, so that a caller's class never loses data for how it is marked. */
-const hasOwnData = (value: object) =>
-  Object.keys(value).some((name) => Object.hasOwn(Reflect.getOwnPropertyDescriptor(value, name) ?? {}, "value"));
 
 /** How to rebuild an object, or undefined when it cannot be carried. Runs no code of the object's own. */
 function kindOf(value: object): NodeKind | undefined {
@@ -232,15 +255,13 @@ function kindOf(value: object): NodeKind | undefined {
     hasHiddenContents(value) || types.isPromise(value) || types.isWeakMap(value) || types.isWeakSet(value)
     || types.isGeneratorObject(value) || types.isMapIterator(value) || types.isSetIterator(value)
   ) return undefined;
-  if (hasPlatformTag(value)) {
+  if (isPlatformObject(value)) {
     if (isUrl(value)) return "url";
-    if (!hasOwnData(value)) return undefined;
+    // With a property to carry it is kept, accessors too, so that a caller's class loses nothing for how it is marked.
+    if (Object.keys(value).length === 0) return undefined;
   }
   return Object.getPrototypeOf(value) === null ? "bare" : "object";
 }
-
-const canCarry = (value: unknown) =>
-  typeof value === "object" && value !== null ? kindOf(value) !== undefined : typeof value !== "function" && typeof value !== "symbol";
 
 /** How many of an array's listed names are items. The engine lists those first, so a few looks find the end. */
 function countItems(names: string[]): number {
@@ -254,19 +275,26 @@ function countItems(names: string[]): number {
   return low;
 }
 
-/** Shortest text worth copying to save a byte per character: below it, the envelope outweighs the text. */
-const MIN_COMPACTED_CHARS = 32;
+/** Short texts are copied through this buffer, which is much faster than a new one for each. */
+const scratch = Buffer.alloc(64);
 
 /**
  * A text as it is posted, and the bytes it is charged: its UTF-8 size, or what the engine posts if that is
  * more. One character outside Latin-1 makes the engine post two bytes for every character. So does being
- * cut from such a text, which a copy undoes.
+ * cut from such a text, however short the cut, which a copy undoes.
  */
 function measureText(text: string): [text: string, bytes: number] {
   const bytes = Buffer.byteLength(text);
   if (bytes !== text.length && /[^\x00-\xff]/.test(text)) return [text, Math.max(bytes, text.length * 2)];
-  return [text.length < MIN_COMPACTED_CHARS ? text : Buffer.from(text, "latin1").toString("latin1"), bytes];
+  if (text.length > scratch.length) return [Buffer.from(text, "latin1").toString("latin1"), bytes];
+  return [scratch.toString("latin1", 0, scratch.write(text, "latin1")), bytes];
 }
+
+/** Bytes the engine posts for a number that it does not keep as a small integer. */
+const DOUBLE_BYTES = 9;
+
+/** Whether a value could not be carried, told from its encoding so that no object is looked through again. */
+const isLost = (value: unknown, encoded: TransportValue) => encoded === undefined && value !== undefined;
 
 /** The value of an own property, undefined for an accessor, which is never run. */
 const readOwn = (node: object, key: PropKey): { value?: unknown } | undefined => {
@@ -303,7 +331,10 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
     return { s: texts++ };
   };
 
-  /** Charges about the size of the value in compact JSON, or more for wide text, so that the budget follows the size of a response. */
+  /**
+   * Charges the size of the value in compact JSON, or what the engine posts for the text or number if that is
+   * more, so that the budget follows the size of a response. What frames it in an operation is not charged.
+   */
   const encode = (value: unknown): TransportValue => {
     if (typeof value === "string") return encodeText(value);
     if (typeof value === "bigint") {
@@ -319,6 +350,12 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
         meter.spend(2);
         return { r: known ?? register(value, kind!) };
       }
+    } else if (typeof value === "number") {
+      // The engine may keep a whole number as a double, for example beside fractions. This makes it small.
+      const small = value | 0;
+      const isSmall = Object.is(small, value);
+      meter.spend(Math.max(String(value).length + 1, isSmall ? 0 : DOUBLE_BYTES));
+      return isSmall ? small : value;
     } else if (typeof value !== "function" && typeof value !== "symbol") {
       meter.spend(value === undefined ? 1 : String(value).length + 1);
       return value as TransportValue;
@@ -328,26 +365,23 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
   };
 
   function* describe(id: number, node: object, kind: NodeKind): Generator<TransportOp | undefined, void> {
-    if (kind === "date") return yield ["d", id, Date.prototype.getTime.call(node)];
-    if (kind === "url") return yield ["u", id, encodeText(readAddress.call(node))];
+    if (kind === "date") {
+      meter.spend(DOUBLE_BYTES);
+      return yield ["d", id, Date.prototype.getTime.call(node)];
+    }
+    if (kind === "url") return yield ["u", id, encodeText(readAddress(node))];
     // A key or member that cannot be carried is left out: as undefined it could replace a real one.
     if (kind === "map") {
       for (const [key, value] of Map.prototype.entries.call(node)) {
-        if (canCarry(key)) yield ["M", id, encode(key), encode(value)];
-        else {
-          meter.spend(1);
-          yield undefined;
-        }
+        const encoded = encode(key);
+        yield isLost(key, encoded) ? undefined : ["M", id, encoded, encode(value)];
       }
       return;
     }
     if (kind === "set") {
       for (const member of Set.prototype.values.call(node)) {
-        if (canCarry(member)) yield ["a", id, encode(member)];
-        else {
-          meter.spend(1);
-          yield undefined;
-        }
+        const encoded = encode(member);
+        yield isLost(member, encoded) ? undefined : ["a", id, encoded];
       }
       return;
     }
@@ -403,8 +437,10 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
  * Carried are primitives, arrays, Maps, Sets, dates, URLs, and the enumerable properties of other objects,
  * whose class is lost. Anything else arrives as undefined: functions, symbols, accessors, proxies,
  * binary data, regular expressions, errors, promises, and objects of platform classes such as Headers and
- * Intl formats that have no properties of their own. An object that can be carried is listed in one go,
- * because the engine cannot list only some of its properties.
+ * Intl formats that have no properties of their own. The few platform classes without the usual tag, other
+ * than the ones listed above, cannot be told from a caller's class and arrive as an object with the properties
+ * they show. An object is listed in one go, because the engine cannot list only some of its properties, and
+ * at most twice.
  */
 export async function encodeGraph(
   roots: unknown[], send: (ops: TransportOp[]) => void, turn: () => Promise<void>,

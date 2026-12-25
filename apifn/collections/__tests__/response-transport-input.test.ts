@@ -1,4 +1,5 @@
 import { createSecretKey } from "node:crypto";
+import { MIMEType } from "node:util";
 import { serialize } from "node:v8";
 import { runInNewContext } from "node:vm";
 import {
@@ -162,6 +163,32 @@ describe("encodeGraph", () => {
       expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(10 * 1024 * 1024);
     });
 
+    it.each<[string, (index: number) => unknown]>([
+      ["fractions", () => 0.5],
+      ["dates", (index) => new Date(index)],
+    ])("charges %s what the engine posts for them", async (_label, create) => {
+      // The text leaves room for the values at their size in JSON or less, but not at the nine bytes posted for each.
+      const roots = ["a".repeat(9.5 * 1024 * 1024), many(60_000, create)];
+      await expect(encodeGraph(roots, () => {}, async () => {})).rejects.toThrow(budgetError);
+    });
+
+    const total = async (root: unknown) => (await transfer([root])).sizes.reduce((sum, size) => sum + size, 0);
+
+    it("posts whole numbers as small integers, however the engine keeps them", async () => {
+      // A fraction in one object makes the engine keep that property as a double in all objects of the same shape.
+      const mixed = [0.5, ...many(1_000, (index) => index)].map((mixed) => ({ mixed }));
+      const whole = ["0.5", ...many(1_000, (index) => index)].map((whole) => ({ whole }));
+      expect(Math.abs((await total(mixed)) - (await total(whole)))).toBeLessThan(100);
+    });
+
+    it.each([2, 8, 12, 13, 24, 31, 64, 65])("posts texts of %i characters cut from a wide text at one byte each", async (length) => {
+      const wide = `\u0100${"abcdefgh\u00e9".repeat(20)}`;
+      const cut = many(100, (index) => wide.slice(1 + (index % 50), 1 + (index % 50) + length)) as string[];
+      const flat = many(100, (index) => Buffer.from(wide.slice(1 + (index % 50), 1 + (index % 50) + length), "latin1").toString("latin1"));
+      expect(await total(cut)).toBe(await total(flat));
+      expect((await transfer([cut])).received[0]).toEqual(flat);
+    });
+
     it("refuses too many named properties of an array before it looks at any", async () => {
       const list: unknown[] = [1, 2];
       for (let index = 0; index < 100; index++) Object.assign(list, { [`name${index}`]: index });
@@ -270,6 +297,10 @@ describe("encodeGraph", () => {
       ["a key object", createSecretKey(Buffer.from("test-key"))],
       ["a WebAssembly memory", new WebAssembly.Memory({ initial: 1 })],
       ["an event, whose only property is an accessor", new Event("sample")],
+      ["a MIME type", new MIMEType("text/plain;a=b")],
+      ["MIME parameters", new MIMEType("text/plain;a=b").params],
+      ["the segments of a text", new Intl.Segmenter("en").segment("a b")],
+      ["a text encoder stream", new TextEncoderStream()],
       ["a subclass of URLSearchParams", new (class Query extends URLSearchParams {})("a=1")],
     ])("delivers %s as undefined, wherever it is", async (_label, value) => {
       const map = new Map<unknown, unknown>([[undefined, "kept"], [value, "left out"], ["value", value]]);
@@ -307,6 +338,78 @@ describe("encodeGraph", () => {
         vi.unstubAllGlobals();
         Reflect.deleteProperty(globalThis, "Lazy");
       }
+    });
+
+    /** An object of a class that is marked just as the platform marks its own. */
+    const tagged = (properties: PropertyDescriptorMap) =>
+      Object.create(Object.defineProperty({}, Symbol.toStringTag, { value: "Tagged", configurable: true }), properties);
+
+    it("carries a caller's tagged object that has only accessors, also as a key or member", async () => {
+      const lazy = tagged({ computed: { get: failingGetter, enumerable: true } });
+      const { received } = await transfer([lazy, new Map([[lazy, "kept"]]), new Set([lazy])]);
+      expect(received[0]).toStrictEqual({ computed: undefined });
+      expect(received[1].get(received[0])).toBe("kept");
+      expect(received[2].has(received[0])).toBe(true);
+    });
+
+    it("carries an empty object whose class has a tag that the platform would not use", async () => {
+      const empty = Object.create(Object.defineProperty({}, Symbol.toStringTag, { value: "Tagged" }));
+      const { received } = await transfer([new Map([[empty, "kept"]])]);
+      expect([...received[0]]).toEqual([[{}, "kept"]]);
+    });
+
+    it("lists an object at most twice, wherever it is", async () => {
+      const create = () => tagged({ a: { value: 1, enumerable: true } });
+      const [key, member, item] = [create(), create(), create()];
+      const keys = vi.spyOn(Object, "keys");
+      try {
+        await encodeGraph([new Map([[key, 1]]), new Set([member]), [item]], () => {}, async () => {});
+        for (const object of [key, member, item]) {
+          expect(keys.mock.calls.filter(([target]) => target === object).length).toBeLessThanOrEqual(2);
+        }
+      } finally {
+        keys.mockRestore();
+      }
+    });
+
+    describe("a URL whose search parameters have properties of their own", () => {
+      const edited = (address: string, edit: (query: URLSearchParams) => void, name: PropertyKey) => {
+        const url = new URL(address);
+        edit(url.searchParams);
+        // Added after the edit, because an edit may read it, in the caller's own code.
+        Object.defineProperty(url.searchParams, name, { get: failingGetter });
+        return url;
+      };
+      const append = (query: URLSearchParams) => query.append("b", "2 3");
+      it.each<[string, (query: URLSearchParams) => void, string]>([
+        ["https://example.test/path", append, "https://example.test/path?b=2+3"],
+        ["https://example.test:8443/?a=1#part", append, "https://example.test:8443/?a=1&b=2+3#part"],
+        ["https://example-user@example.test/#part", append, "https://example-user@example.test/?b=2+3#part"],
+        ["https://example.test/#part", (query) => query.delete("a"), "https://example.test/#part"],
+        ["file:///sample.txt", append, "file:///sample.txt?b=2+3"],
+        ["mailto:sample", append, "mailto:sample?b=2+3"],
+      ])("reads %s after an edit without running them", async (address, edit, expected) => {
+        for (const name of ["size", "toString", Symbol.toPrimitive]) {
+          const url = edited(address, edit, name);
+          const { received } = await transfer([url, new Map([[url, "kept"]])]);
+          expect(received[0]).toBeInstanceOf(URL);
+          expect(received[0].href).toBe(expected);
+          expect(received[1].get(received[0])).toBe("kept");
+        }
+      });
+
+      it("reads a login, and a changed prototype of the parameters", async () => {
+        const url = new URL("https://example.test/");
+        Object.assign(url, { username: "example-user", password: "test-password" });
+        append(url.searchParams);
+        const expected = new URL(url).href;
+        const again = new URL("https://example.test/");
+        Object.assign(again, { username: "example-user", password: "test-password" });
+        append(again.searchParams);
+        Object.setPrototypeOf(again.searchParams, guarded({}));
+        const { received } = await transfer([again]);
+        expect(received[0].href).toBe(expected);
+      });
     });
 
     it("never runs a trap or accessor behind an object's prototype", async () => {
