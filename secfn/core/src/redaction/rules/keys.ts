@@ -276,6 +276,8 @@ interface Run {
   end: number;
   /** Where the text an apostrophe last added to a quoted value starts and ends: a value closing in it adds none. */
   added: Span;
+  /** The rest of the line a quoted value was last followed by (see `strayQuote`). */
+  strings: Strings;
 }
 
 function unquotedValueEnd(input: string, from: number, work: Work, run: Run): number {
@@ -670,8 +672,10 @@ interface Value {
   tail: number;
   quoted: boolean;
   bracketed: boolean;
-  /** Where the value ends when its first closing quote is read as one, not as an apostrophe (see `apostropheEnd`). */
-  cut?: number;
+  /** Where a single-quoted value's last closing quote ends (see `closingQuotes`). */
+  last?: number;
+  /** The earlier places a single-quoted value may end at, the first closing quote's first (see `closingQuotes`). */
+  cuts?: number[];
   /**
    * For a value that closes in the text an apostrophe added to an earlier one (`token='a'b&password='it's&more'`): its
    * opening quote, where it first closes, and where that text ends. That text is hidden already; `keyFindings` reads
@@ -684,52 +688,22 @@ interface Value {
 const rememberedWhole = (value: Value): boolean => !value.bracketed || value.end - value.start <= MAX_WHOLE_BRACKET;
 /** Longest value read on past an apostrophe that is remembered as any other value is (see `Finding.long`). */
 const MAX_SPELLED_APOSTROPHE = 4_096;
-const isLong = (value: Value): boolean => value.cut !== undefined && value.end - value.start > MAX_SPELLED_APOSTROPHE;
+const isLong = (value: Value, end = value.end): boolean => value.cuts !== undefined && end - value.start > MAX_SPELLED_APOSTROPHE;
+/** Most characters the ends between a value's first and last ones add to what is remembered (see `valueCuts`). */
+const MAX_CUT_CHARS = MAX_SPELLED_APOSTROPHE;
 
 const isSpace = (char: string): boolean => char === " " || char === "\t";
-/** A command-line option (`-l`, `--label`). */
-const OPTION = /--?[A-Za-z]/y;
-// What follows a quote that closes a shell argument or a parameter's value; any other character makes a quote after a
-// blank the opening one of the next argument (`'/tmp/x'`).
-const AFTER_ARGUMENT = /[\s\\"')\]}>,;:&#?|\u0000]/;
-// What stands before the opening quote of a later value (`&password='…'`).
-const BEFORE_OPENING_QUOTE = /[\s=:>([{,]/;
-/** The most opening quotes read past to find a value's closing quote after them (see `strayQuote`). */
-const MAX_OPENERS_AHEAD = 8;
-/** The most single quotes read ahead to tell an argument's double-quoted string from a value holding a double quote. */
-const MAX_QUOTES_AHEAD = 8;
+// What follows a quote that closes a value: a blank, another quote or a delimiter, also after a sentence's punctuation.
+const AFTER_VALUE = /[.!]?(?:[\s\\"')\]}>,;:&#?|\u0000]|$)/y;
 
-/** Whether a blank, a delimiter, another quote or the end follows the quote at `index`. */
-const endsAfter = (input: string, index: number): boolean =>
-  index + 1 >= input.length || input[index + 1] === "'" || AFTER_ARGUMENT.test(input[index + 1]);
-/** Whether the single quote at `index` stands where one closes a value: after its text, before a blank or a delimiter. */
-const closesValue = (input: string, index: number): boolean =>
-  !isSpace(input[index - 1]) && input[index - 1] !== "=" && endsAfter(input, index);
-
-/**
- * Whether the single quote at `index`, with a double quote and an option before it, is in an argument's double-quoted
- * string (`--label "it's ready"`), not in the value (`'it's a "pass -phrase'`). It is when that string closes and no
- * later quote on the line closes the value; where both readings fit, it is the value's, so the value is hidden whole.
- */
-function inDoubleQuoted(input: string, index: number, work: Work): boolean {
-  let inside = true;
-  let closed = false;
-  let at = index;
-  for (let quotes = 0; quotes < MAX_QUOTES_AHEAD; quotes += 1) {
-    if (closesValue(input, at)) return false;
-    // Outside the string, a quote opens the next argument or is an apostrophe of the value.
-    if (!inside) return isSpace(input[at - 1]) || input[at - 1] === "=";
-    const from = at;
-    for (at += 1; at < input.length && input[at] !== "'" && input[at] !== "\n" && input[at] !== "\r" && input[at] !== ESCAPED_SPACE; at += 1) {
-      if (input[at] !== '"') continue;
-      inside = !inside;
-      closed = true;
-    }
-    work.step(at - from);
-    if (input[at] !== "'") return closed;
-  }
-  return false;
+/** Whether a blank, a delimiter, sentence punctuation or the end follows the quote at `index`. */
+function endsAfter(input: string, index: number): boolean {
+  AFTER_VALUE.lastIndex = index + 1;
+  return AFTER_VALUE.test(input);
 }
+
+/** Whether a word goes on at `index`, after an apostrophe: at a letter or digit, not at a `_`. */
+const inWord = (input: string, index: number): boolean => input[index] !== "_" && wordCharAt(input, index);
 
 /** The next single quote from `from`, before `to` and on the same line (written or escaped), or -1. */
 function nextQuote(input: string, from: number, to: number, work: Work): number {
@@ -740,73 +714,103 @@ function nextQuote(input: string, from: number, to: number, work: Work): number 
 }
 
 /**
- * The next single quote after the one before `from`, which a word character follows (`'it's&more'`), where the value may
- * run on to it, or -1. A next quote that opens another string (`'value'suffix --label 'other'`) ends the value.
+ * The closing quote of the separate string that the quote at `opener` opens (`user='bob'`, `''`, `'it''s'`), or -1 when
+ * it opens none for sure: a quote that a blank or a delimiter follows may as well close a value (`'… x=' next`), and so
+ * may one after which another quote opens first.
  */
-function gluedQuote(input: string, from: number, to: number, work: Work): number {
-  const next = nextQuote(input, from, to, work);
-  if (next < 0) return -1;
-  // Whether a blank, and an option after one (`--label`), is between the two quotes, and an open double quote.
-  let blank = false;
-  let option = false;
-  let double = false;
-  for (let at = from; at < next; at += 1) {
-    if (isSpace(input[at])) {
-      blank = true;
-      OPTION.lastIndex = at + 1;
-      option ||= OPTION.test(input);
-    } else if (input[at] === '"') double = !double;
-  }
-  // A quote after a blank or `=` opens a string, unless what follows shows it closes one. After an option, one in a
-  // double-quoted string (`--label "it's"`) is not the value's either, but a word of the value may start with a
-  // hyphen too (`'it's a -word'`), so any other quote may still close it.
-  const opening = isSpace(input[next - 1]) || input[next - 1] === "=";
-  if (blank && opening && (option || !endsAfter(input, next))) return -1;
-  return option && double && inDoubleQuoted(input, next, work) ? -1 : next;
-}
-
-/**
- * The next single quote from `from` that closes no string opened after `from`, or -1: the value's own closing quote,
- * the ones before it being apostrophes (`'the users' words'`, `'it's a -word x='`). Strings opened and closed on the way
- * (`'value' --label 'other'`) are read past, and so is an apostrophe in a word.
- */
-function strayQuote(input: string, from: number, to: number, work: Work): number {
-  let inside = false;
-  let openers = 0;
-  for (let at = nextQuote(input, from, to, work); at >= 0; ) {
-    const next = nextQuote(input, at + 1, to, work);
-    const ends = endsAfter(input, at);
-    const opener = BEFORE_OPENING_QUOTE.test(input[at - 1]);
-    // Every later value's opening quote is one, so each part of a line is read for a few values only (linear).
-    if (opener && (openers += 1) > MAX_OPENERS_AHEAD) return -1;
-    if (inside) {
-      // A quote written twice in a string (`'it''s'`) is part of it.
-      if (ends && input[at + 1] !== "'") inside = false;
-    } else if (opener) {
-      // Before a blank or a delimiter it opens a string (`''`, `' x'`) only where the next quote closes that.
-      if (ends && !(next >= 0 && (closesValue(input, next) || (endsAfter(input, next) && input.slice(at + 1, next).trim() === "")))) return at;
-      inside = true;
-    } else if (ends) return at;
-    at = next;
+function stringClose(input: string, opener: number, to: number, work: Work): number {
+  let at = nextQuote(input, opener + 1, to, work);
+  if (at >= 0 && input.slice(opener + 1, at).trim() === "") return endsAfter(input, at) ? at : -1;
+  if (endsAfter(input, opener)) return -1;
+  while (at >= 0) {
+    const before = input[at - 1];
+    if (inWord(input, at + 1)) {
+      if (!WORD_CHAR.test(before)) return -1;
+      at = nextQuote(input, at + 1, to, work);
+    } else if (input[at + 1] === "'" && inWord(input, at + 2)) at = nextQuote(input, at + 2, to, work);
+    else return isSpace(before) || (before === "=" && !endsAfter(input, at)) ? -1 : at;
   }
   return -1;
 }
 
+/** The rest of a line read last for a quote that closes no string of its own: where its strings end, and that quote. */
+interface Strings {
+  ends: Set<number>;
+  stray: number;
+}
+
 /**
- * The end of a single-quoted value whose first closing quote is before `closed`, reading no further than `to`: a quote
- * that a word character or a blank follows may be an apostrophe (`'it's&more'`, `'the users' words'`), so the value runs
- * on to a later quote on its line that may close it; with none there, the first one closes it.
+ * The next single quote from `from`, just after a quote that may close a value, that belongs to no separate string and
+ * to no word (`isn't`), or -1: the value may as well run on to it (`'the users' words'`). `read` keeps the rest of the
+ * line read last, so the later values on it do not read it again (linear).
  */
-function apostropheEnd(input: string, closed: number, to: number, work: Work): number {
-  let end = closed;
-  while (end < to) {
-    const glued = wordCharAt(input, end);
-    let next = glued ? gluedQuote(input, end, to, work) : -1;
-    if (next < 0 && (glued || isSpace(input[end]))) next = strayQuote(input, end, to, work);
-    if (next < 0) break;
+function strayQuote(input: string, from: number, to: number, work: Work, read: Strings): number {
+  if (read.ends.has(from)) return read.stray;
+  read.ends = new Set([from]);
+  read.stray = -1;
+  let at = nextQuote(input, from, to, work);
+  while (at >= 0) {
+    const word = WORD_CHAR.test(input[at - 1]);
+    const glued = inWord(input, at + 1);
+    if (word && !glued) break;
+    let next = at + 1;
+    if (!word) {
+      const close = stringClose(input, at, to, work);
+      if (close < 0) {
+        // It opens no string, so it closes the value itself, or the next quote that no word character follows does.
+        if (!glued && (!isSpace(input[at - 1]) || endsAfter(input, at))) break;
+        do at = nextQuote(input, at + 1, to, work); while (at >= 0 && inWord(input, at + 1));
+        break;
+      }
+      next = close + 1;
+      read.ends.add(next);
+    }
+    at = nextQuote(input, next, to, work);
+  }
+  read.stray = at;
+  return at;
+}
+
+/**
+ * Every quote, in order, that may close a single-quoted value whose first closing quote is before `closed`, reading no
+ * further than `to`. A quote closes the value without doubt only where a blank, a delimiter or the end follows it and
+ * the later quotes on its line all belong to strings or words of their own. In any other case the value may run on to a
+ * later quote (`'it's&more'`, `'the users' words'`), and it is hidden up to the last one: hiding text after the value
+ * is safe, showing a part of it is not.
+ */
+function closingQuotes(input: string, closed: number, to: number, work: Work, read: Strings): number[] {
+  const quotes = [closed - 1];
+  for (let end = closed; ; ) {
+    const next = endsAfter(input, end - 1) && input[end] !== "'" ? strayQuote(input, end, to, work, read) : nextQuote(input, end, to, work);
+    if (next < 0) return quotes;
+    quotes.push(next);
     end = next + 1;
   }
-  return end;
+}
+
+/**
+ * The value `value` hidden up to the last quote that may close it (see `closingQuotes`), with the earlier ends to
+ * remember it up to as well, since any of them may be the real one: the first, and of the others that no word character
+ * follows the outermost two and, from the outside in, as many as fit a few times the value's own length.
+ */
+function valueCuts(input: string, value: Value, closed: number, to: number, work: Work, read: Strings): Value {
+  const quotes = closingQuotes(input, closed, to, work, read);
+  const last = quotes[quotes.length - 1];
+  const end = Math.max(value.end, quotedEnd(input, last + 1, 0, work));
+  const others = quotes.slice(1).filter((quote) => !inWord(input, quote + 1));
+  work.step(quotes.length);
+  const cuts = new Set(quotes.length > 1 ? [value.end, closed - 1] : []);
+  // A long value is not remembered twice for a word's ending after its last quote (`it's`): that costs too much.
+  if (!inWord(input, last + 1) || end - value.start <= MAX_SPELLED_APOSTROPHE) cuts.add(last);
+  let left = Math.min(MAX_CUT_CHARS, 256 + 4 * (end - value.start));
+  for (let first = 0, final = others.length - 1, turn = 0; first <= final; turn += 1) {
+    const cut = turn % 2 === 0 ? others[final--] : others[first++];
+    if (cut - value.start > left && turn > 1) continue;
+    left -= cut - value.start;
+    cuts.add(cut);
+  }
+  cuts.delete(end);
+  return { ...value, end, last: last + 1, nested: undefined, ...(cuts.size > 0 ? { cuts: [...cuts] } : {}) };
 }
 
 /** The end of what a quoted value that closes at `close` hides, after `slashes` backslashes: text glued to it too. */
@@ -837,10 +841,9 @@ function scanValue(input: string, start: number, work: Work, decoded: DecodedAt,
     // Only hiding reads on past an apostrophe; the value up to it is remembered as well.
     if (mode !== "hide" || quote !== "'" || slashes > 0 || closed < 0) return value;
     if (closed > run.added[0] && closed <= run.added[1]) return { ...value, nested: [position, closed, run.added[1]] };
-    const last = apostropheEnd(input, closed, input.length, work);
-    if (last === closed) return value;
-    run.added = [closed, last];
-    return { ...value, end: Math.max(value.end, quotedEnd(input, last, 0, work)), cut: value.end };
+    const whole = valueCuts(input, value, closed, input.length, work, run.strings);
+    if (whole.last !== undefined && whole.last > closed) run.added = [closed, whole.last];
+    return whole;
   }
   for (const from of position === start ? [start] : [position, start]) {
     if (mode === "learn") {
@@ -946,7 +949,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       for (const [start, end] of bracketParts(input, value.start, value.tail, work, decoded, fields)) add(start, end, true);
     } else if (!learning && key.includes("cookie")) {
       learnCookies(value.start, value.end, key.startsWith("setcookie"));
-      if (value.cut !== undefined) learnCookies(value.start, value.cut, key.startsWith("setcookie"));
+      for (const cut of value.cuts ?? []) learnCookies(value.start, cut, key.startsWith("setcookie"));
     }
   };
   // The value last found in the text an apostrophe added to an earlier one, read on when the next one shows how far.
@@ -956,16 +959,15 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     const { name, strong, value } = nested;
     const [, closed, to] = nested.value.nested;
     nested = null;
-    const last = apostropheEnd(input, closed, Math.min(before, to), work);
-    if (last > closed) addValue(name, strong, { ...value, end: Math.max(value.end, quotedEnd(input, last, 0, work)), cut: value.end, nested: undefined }, false);
+    addValue(name, strong, valueCuts(input, value, closed, Math.min(before, to), work, { ends: new Set(), stray: -1 }), false);
   };
   /** Hides the value of the key `name`, and remembers it and its parts when it is a credential. */
   const addValue = (name: string, strong: boolean, value: Value, unquoted: boolean) => {
     const remembered = (end: number): boolean =>
       (strong && rememberedWhole(value)) || (!value.bracketed && learned(name, input.slice(value.start, end), unquoted));
     add(value.start, value.end, remembered(value.end), unquoted, isLong(value));
-    // The part up to the apostrophe may be the whole value: learning does not read it where the key is in another value.
-    if (value.cut !== undefined && remembered(value.cut)) add(value.start, value.cut, true);
+    // Each earlier end may be the real one: learning does not read the value where the key is in another value.
+    for (const cut of value.cuts ?? []) if (remembered(cut)) add(value.start, cut, true, false, isLong(value, cut));
     if (strong) learnParts(normalizeKey(name), value);
     if (!value.nested) return;
     addNested(value.nested[0]);
@@ -1343,7 +1345,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     const loneScheme = whole && isSchemeName(token);
     if (!parameter && !loneScheme) add(start, end, true);
   };
-  const run: Run = { from: 0, end: 0, added: [-1, -1] };
+  const run: Run = { from: 0, end: 0, added: [-1, -1], strings: { ends: new Set(), stray: -1 } };
   // The folded block last read in the current pass (see `Fold`).
   let fold: Fold = { from: -1, end: -1, cookies: -1 };
   // The rest of the line of the header last read, hidden already: its line's end, the end of its folded lines, and
@@ -1352,13 +1354,25 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   // A further header on that line, remembered when the next one (or the line's end) shows where it ends, so each part
   // of the line is read for one further header only (linear).
   let further: { key: string; start: number; quotes: Quotes; singleQuoted: boolean } | null = null;
+  // Where the value of a further header read last ends, when header-like text in it was read as the next header.
+  let furtherValue = -1;
   const learnFurther = (to: number) => {
     if (!further) return;
     const { key, start, quotes, singleQuoted } = further;
     further = null;
     AUTH_SCHEME.lastIndex = start;
     const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : start;
-    if (from <= to) learnHeaderValue(key, start, from, to, to === rest.lineTo ? rest.folded : to, quotes, singleQuoted);
+    if (from > to) return;
+    learnHeaderValue(key, start, from, to, to === rest.lineTo ? rest.folded : to, quotes, singleQuoted);
+    // Header-like text inside a value (`sid=Cookie:…`) starts no header: the value is remembered up to its own end too,
+    // once for each value, so the line is still read a bounded number of times.
+    const ends = key.endsWith("cookie") ? COOKIE_VALUE_END : CREDENTIAL_END;
+    if (to >= rest.lineTo || to < furtherValue || ends.test(input[to - 1])) return;
+    let end = to;
+    while (end < rest.lineTo && !ends.test(input[end])) end += 1;
+    work.step(end - to + 1);
+    furtherValue = end;
+    learnHeaderValue(key, start, from, end, end, quotes, singleQuoted);
   };
   /** What a header whose value reads as a type (`Authorization: string`) holds on the line folded after `at`. */
   const typedFold = (key: string, index: number, at: number) => {
@@ -1381,6 +1395,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // Each pass reads the text from its start, so each pass keeps its own record of the folded block last read.
     fold = { from: -1, end: -1, cookies: -1 };
     rest = { lineTo: -1, folded: -1, end: -1 };
+    furtherValue = -1;
     let match: RegExpExecArray | null;
     while ((match = separator.exec(input)) !== null) {
       work.step(match[0].length);
@@ -1499,7 +1514,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // A flag inside a quoted or bracketed value (or, when learning, any value) is part of it: reading on after it
     // keeps the scan linear. When hiding, a flag glued into an unquoted value is read, so its own value after the next
     // whitespace is hidden too.
-    if (learning || value.quoted || value.bracketed) FLAG.lastIndex = Math.max(FLAG.lastIndex, value.cut ?? value.end);
+    // The text an apostrophe added to a value is read too, for the credentials in it.
+    const extended = value.last !== undefined && value.last > value.tail;
+    if (learning || value.quoted || value.bracketed) FLAG.lastIndex = Math.max(FLAG.lastIndex, extended ? value.tail : value.end);
   }
   addNested();
   // Prose markers and bearer tokens are read the same way in both modes, so learning adds nothing there.

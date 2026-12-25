@@ -161,7 +161,7 @@ export class Registry {
       work.step(form.length);
       if (form.length > left) apart.add(form);
       else left -= form.length;
-      if (!this.values.has(form) && !(apart.has(form) && this.apart.has(form))) added += form.length;
+      if (!this.values.has(form) && !this.apart.has(form)) added += form.length;
     }
     // Checked before anything is recorded, so a rejected value leaves the registry as it was.
     if (this.chars + added > MAX_REGISTRY_CHARS) throw new RegistryFullError();
@@ -176,6 +176,7 @@ export class Registry {
       if (!this.values.has(form) || (this.values.get(form) && !bounded)) {
         this.values.set(form, bounded);
         this.fresh.set(form, bounded);
+        this.apart.delete(form);
       }
     }
     return true;

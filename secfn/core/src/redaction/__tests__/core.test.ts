@@ -992,16 +992,60 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     inPlaceAndEcho("?token='test-a'b&password='test-users' secret words'&q=1", `?token='${M}'&q=1`, "echo test-users' secret words", `echo ${M}`);
     // So is the part up to the apostrophe, also where the key is itself in another value.
     inPlaceAndEcho("token=token='test-it's more' next", `${M}=${M}' next`, "echo test-it's", `echo ${M}`);
-    // A shell argument may go on after its closing quote: the arguments after it are not part of the value.
-    inPlaceAndEcho("--token 'test-a'b --password 'test-second-cred'", `--token '${M} --password '${M}'`, "echo test-second-cred", `echo ${M}`);
-    for (const next of ["--label 'release candidate'", "--label='release candidate'", "--label \"it's ready\"", "--label \"it's ready\" --other 'x y'", "--label \"it's ready\" --other \"it's fine\"", "'release candidate'", "LABEL='release candidate'",
-      "'/tmp/release candidate'", "'$HOME x' '{a b}'", "--label '' --other 'x y'"]) {
-      for (const flag of ["--token ", "--token=", "TOKEN="]) expect(redactText(`${flag}'test-cred'suffix ${next}`)).toBe(`${flag}'${M} ${next}`);
-    }
+    // Text glued to the first closing quote makes that quote an apostrophe as well, so the value runs on to the last quote
+    // that may close it. A credential in the text hidden with it is remembered on its own.
+    inPlaceAndEcho("--token 'test-a'b --password 'test-second-cred'", `--token '${M}'`, "echo test-second-cred then test-a", `echo ${M} then ${M}`);
+    inPlaceAndEcho("--token 'test-cred'suffix --label 'x y' next", `--token '${M}' next`, "echo test-cred", `echo ${M}`);
+    expect(redactText("--token 'test-cred'suffix --label ready")).toBe(`--token '${M} --label ready`);
     // A quote that a delimiter follows closes the value, and so does one with no later quote on its line.
     expect(redactText("{'password': 'test-closed', 'user': 'bob's'}")).toBe(`{'password': '${M}', 'user': 'bob's'}`);
     expect(redactText("token='test-closed'x y\nz'w")).toBe(`token='${M} y\nz'w`);
   });
+
+  it("hides a single-quoted value whole whatever punctuation follows its apostrophes and its closing quote", () => {
+    const M = DEFAULT_MARKER;
+    const punctuation = [..."!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", " ", ""];
+    for (const inner of punctuation) {
+      for (const outer of punctuation) {
+        const context = createRedactionContext();
+        const values = [`test-it'${inner}more secret-tail`, `test-users'${inner} secret words`, `test-it's a -word${inner} x='${inner}y last`, `test-users'${inner}secret&more x=`];
+        for (const value of values) {
+          // `x=''` reads as an empty string of its own.
+          if (outer === "'" && value.endsWith("=")) continue;
+          for (const [before, after] of [["password='", " next"], ["?token='", "&q=1"], ["--token '", ""]]) {
+            const cleaned = context.clean(`${before}${value}'${outer}${after}`);
+            expect(cleaned.slice(0, before.length + M.length), value).toBe(before + M);
+            expect(cleaned, value).not.toMatch(/test|more|secret|last|word /);
+          }
+          expect(context.clean(`echo ${value} end`), value).toBe(`echo ${M} end`);
+        }
+      }
+    }
+  }, 30_000);
+
+  it("remembers a single-quoted value up to each quote that may close it", () => {
+    const M = DEFAULT_MARKER;
+    // A later quote on the line may close the value too, so the text up to it is hidden, and either end is remembered.
+    for (const [value, next, rest] of [["test-it's a -word x=", " \"the users' guide\"", " guide\""], ["test-users' secret words", " for the users' list", " list"],
+      ["test-users'-group secret words", ". The users' list", " list"], [`test-users'${" bob's' secret'".repeat(40)} words`, " the users' list", " list"],
+      [`test-it's${" long words".repeat(500)}`, " the users' list", " list"]]) {
+      inPlaceAndEcho(`password='${value}'${next}`, `password='${M}'${rest}`, `echo ${value}`, `echo ${M}`);
+    }
+    inPlaceAndEcho("cookie='sid=test-it'$x' for the users' list", `cookie='${M}' list`, "echo test-it'$x", `echo ${M}`);
+    // Whole strings and words with apostrophes after a closing quote leave no doubt.
+    for (const next of ["user='bob', x='y z'", "&user='bob'&x='c'd'", ", 'user': 'bob's', 'n': ''", "; isn't 'x y'.", "; he's 'x' (it's 'y')", ` ${"x='a b' ".repeat(50)}`]) {
+      expect(redactText(`password='test-closed'${/^\w/.test(next) ? " " : ""}${next}`)).toBe(`password='${M}'${/^\w/.test(next) ? " " : ""}${next}`);
+    }
+  });
+
+  it("counts each spelling of a long value once, however it is seen again", () => {
+    const context = createRedactionContext();
+    const values = [1, 2, 3].map((n) => `test-it's${n}${"&also'more".repeat(5_900)}`);
+    for (const value of values) context.clean(`token='${value}' next`);
+    for (const value of values) context.clean(JSON.stringify({ token: value }));
+    expect(context.clean("plain text")).toBe("plain text");
+    for (const value of values) expect(context.clean(`echo ${value} end`)).toBe(`echo ${DEFAULT_MARKER} end`);
+  }, 30_000);
 
   it("remembers the credentials of every header on one JSON line", () => {
     const M = DEFAULT_MARKER;
@@ -1012,6 +1056,12 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       `{"a":"Authorization: ${M}`, "echo test-first-cred test-later-cred test-third-cred Path", `echo ${M} ${M} ${M} Path`);
     inPlaceAndEcho(JSON.stringify({ a: "Authorization: test-first-cred", Cookie: "sid=test-later-cred" }), `{"a":"Authorization: ${M}`, "echo test-later-cred", `echo ${M}`);
     inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Authorization: Bearer\n test-later-cred" }), `{"a":"Cookie: ${M}`, "echo test-later-cred", `echo ${M}`);
+    // Header-like text in a value starts no header: the value is remembered whole.
+    for (const value of ["Cookie:test-later-cred", "test-a/Cookie:test-later-cred", "Cookie:Cookie:test-later-cred", "Authorization:test-later-cred"]) {
+      inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: `Cookie: sid=${value}`, c: "x" }), `{"a":"Cookie: ${M}`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: `Cookie: sid=${value}; lang=en` }), `{"a":"Cookie: ${M}`, `echo ${value}`, `echo ${M}`);
+    }
+    inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Authorization: Bearer test-a/Cookie:test-later-cred" }), `{"a":"Cookie: ${M}`, "echo test-a/Cookie:test-later-cred", `echo ${M}`);
     // A further header whose value reads as a type holds no credential on its line, only one folded after it.
     for (const text of ["function h(cookie: Cookie, authorization: string): Promise<void>", "{ cookie: Cookie; authorization: string; userId: string }"]) {
       const context = createRedactionContext();
@@ -1070,7 +1120,8 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       "token='a'b --c 'd ", "token='a'b 'c ", "authorization: string\n | a", "authorization: string\n a(", "Cookie: a; Authorization: string;", "Cookie: a; Authorization: string\n b ",
       "token='a'b&password='it's&", "token='a'b&x==", "Cookie: a\\r\\n =b", "Cookie: a\n\n\n", "\n", "Authorization: string\n Custom 'a' ", "Authorization: string\\n Custom 'a' ", "Authorization: string\\n",
       "token='a'b --c \"d'e ", "token='a'b --c \"d'e\" ", "token='a'b -c \"d'e\" f'g ", "token='a'b&password='i's's's's's's's's's's&", "token=bearer\n ''a'b c'' ", "token=bearer\n ''a'b ", "token=bearer\n \\'\\'a\\\\",
-      "token='a' b' ", "token='a' 'b ", "token='a' b=' ", "token='a' 'b' ", "token='a' it's ", "token='a'b --c=' ", "token='a'b&password='it's a:'b&", "token='a'b&password='c' d' ", "token='a'b&password='", "--token 'a' b'c "]) {
+      "token='a' b' ", "token='a' 'b ", "token='a' b=' ", "token='a' 'b' ", "token='a' it's ", "token='a'b --c=' ", "token='a'b&password='it's a:'b&", "token='a'b&password='c' d' ", "token='a'b&password='", "--token 'a' b'c ",
+      "token='a'. b'. ", "token='a'-'", "token=''", "token='a' ' b", "token='it's' users' ", "cookie='a=b' c' ", "token='a', 'b' ", "Cookie: a=Cookie:", "Cookie: a=b/Authorization:x", "Authorization: Cookie:"]) {
       const text = unit.repeat(Math.ceil(250_000 / unit.length));
       const context = createRedactionContext();
       const started = performance.now();
