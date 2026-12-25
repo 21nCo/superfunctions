@@ -896,13 +896,27 @@ function readSchema(schema: unknown, where: string): Record<string, unknown> {
   return schema;
 }
 
+/** The decimal the contract text states for a number a parameter uses. Throws when the text does not settle it. */
+function exactNumber(value: number, where: string, numbers: ContractNumbers): ContractNumber {
+  const known = numbers.get(value);
+  if (known === null) {
+    throw new OpenAPIRequestValidatorContractError(
+      `Unsupported schema for ${where}: the contract text does not give one exact value for the number ${value}`,
+    );
+  }
+  return known ?? { decimal: numberToDecimal(value), text: String(value) };
+}
+
+/** Reads a length or item limit, which readSchema has checked to be a count. */
+function readCount(value: unknown, where: string, numbers: ContractNumbers): number | undefined {
+  if (typeof value !== "number") return undefined;
+  exactNumber(value, where, numbers);
+  return value;
+}
+
 function compileScalar(schema: Record<string, unknown>, where: string, numbers: ContractNumbers): ScalarRule {
   const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: ${detail}`);
-  const exact = (value: number): ContractNumber => {
-    const known = numbers.get(value);
-    if (known === null) throw refuse(`the contract text does not give one exact value for the number ${value}`);
-    return known ?? { decimal: numberToDecimal(value), text: String(value) };
-  };
+  const exact = (value: number) => exactNumber(value, where, numbers);
   const print = (value: unknown) => (typeof value === "number" ? exact(value).text : JSON.stringify(value));
 
   const constants: Array<{ values: unknown[]; message: string }> = [];
@@ -960,8 +974,8 @@ function compileScalar(schema: Record<string, unknown>, where: string, numbers: 
     ...(typeof multipleOf === "number"
       ? { multipleOf: { divisor: exact(multipleOf).decimal, message: `Value must be a multiple of ${exact(multipleOf).text}` } }
       : {}),
-    minLength: schema.minLength as number | undefined,
-    maxLength: schema.maxLength as number | undefined,
+    minLength: readCount(schema.minLength, where, numbers),
+    maxLength: readCount(schema.maxLength, where, numbers),
     pattern,
     format: schema.format as string | undefined,
   };
@@ -1017,8 +1031,8 @@ function compileParameter(
       kind: "list",
       list: {
         item: compileScalar(readSchema(schema.items, `the items of ${where}`), `the items of ${where}`, numbers),
-        minItems: schema.minItems as number | undefined,
-        maxItems: schema.maxItems as number | undefined,
+        minItems: readCount(schema.minItems, where, numbers),
+        maxItems: readCount(schema.maxItems, where, numbers),
         uniqueItems: schema.uniqueItems === true,
         delimiter: exploded ? undefined : DELIMITERS[style],
       },
@@ -1204,7 +1218,6 @@ function parseIncomingRequest(
 
     if (typeof rawUrl === "string" && rawUrl.length > 0) {
       if (CONTROL_CHAR_RE.test(rawUrl)) return invalid("request", "Request URL contains invalid control characters");
-      let target = rawUrl;
       if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)) {
         let parsed: URL;
         try {
@@ -1215,11 +1228,15 @@ function parseIncomingRequest(
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
           return invalid("request", "Request URL must use http or https with a valid path");
         }
-        target = rawUrlTarget(rawUrl);
+        const sent = parseRelativeUrl(rawUrlTarget(rawUrl));
+        if (!sent.ok) return invalid("request", sent.message);
+        pathname = parsed.pathname;
+        search = parsed.search.slice(1);
+      } else {
+        const relative = parseRelativeUrl(rawUrl);
+        if (!relative.ok) return invalid("request", relative.message);
+        ({ pathname, search } = relative);
       }
-      const relative = parseRelativeUrl(target);
-      if (!relative.ok) return invalid("request", relative.message);
-      ({ pathname, search } = relative);
     } else if (typeof rawPath === "string" && rawPath.length > 0) {
       if (CONTROL_CHAR_RE.test(rawPath)) return invalid("request", "Request path contains invalid control characters");
       const relative = parseRelativeUrl(rawPath);

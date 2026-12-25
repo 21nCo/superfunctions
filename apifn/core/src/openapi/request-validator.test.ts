@@ -1029,6 +1029,16 @@ paths:
     });
 
     it.each([
+      ["minLength", "{ type: string, minLength: 012 }"],
+      ["maxLength", "{ type: string, maxLength: 0777 }"],
+      ["minItems", "{ type: array, items: { type: string }, minItems: 012 }"],
+      ["maxItems", "{ type: array, items: { type: string }, maxItems: 0777 }"],
+    ])("refuses a YAML 1.1 octal %s", async (_label, schema) => {
+      const text = `%YAML 1.1\n---${yamlContract("maximum: 5").replace(/schema: \{.*?\}/, `schema: ${schema}`)}`;
+      await expect(createOpenAPIRequestValidator(text)).rejects.toThrow(/does not give one exact value for the number/);
+    });
+
+    it.each([
       ["012", "12", "13"],
       ["0o17", "15", "16"],
     ])("reads the YAML 1.2 literal %s as %s", async (literal, accepted, refused) => {
@@ -1218,6 +1228,15 @@ paths:
     for (const url of ["https://example.invalid", "https://example.invalid?q=a", "https://example.invalid#top"]) {
       expect(root.validate({ method: "GET", url }).valid, url).toBe(true);
     }
+  });
+
+  it("reads an unpaired surrogate in an absolute URL as URL parsing does", async () => {
+    const parameters = [{ name: "id", in: "path", required: true, schema: { type: "string" } }];
+    const validator = await createQueryValidator(parameters, "/{id}");
+    expect(validator.validate({ method: "GET", url: "https://example.invalid/\ud800" })).toMatchObject({
+      valid: true,
+      parameters: { path: { id: "\ufffd" } },
+    });
   });
 
   it("upper-cases only the methods Fetch does", async () => {
