@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import semver from 'semver';
 import { buildRegistry, type BuiltRegistry } from './build-registry';
-import { npmDependencyAdvanceConflict } from './npm-dependencies';
+import { npmDependencyAdvanceConflict, npmInstalledSpec } from './npm-dependencies';
 import {
   checksumContent,
   checksumFile,
@@ -85,11 +85,13 @@ function dependencyVersion({ name, relationship, version }: RegistryDependency):
   return preferred && semver.satisfies(preferred, version) ? preferred : version;
 }
 
-function dependencyCompatible(actual: string, { relationship, version }: RegistryDependency): boolean {
+function dependencyCompatible(actual: string, { name, relationship, version }: RegistryDependency): boolean {
   if (actual.startsWith('file:') || actual.startsWith('workspace:')) return true;
   if (relationship === 'peer') {
-    const actualRange = semver.validRange(actual);
-    const requiredRange = semver.validRange(version);
+    const alias = `npm:${name}@`;
+    const actualRange = semver.validRange(actual.startsWith(alias) ? actual.slice(alias.length) : actual);
+    // semver reads "<20" as "<20.0.0-0", and "<20.0.0" is not a subset of that. Both exclude the 20.0.0 prereleases.
+    const requiredRange = semver.validRange(version)?.replace(/(<\d+\.\d+\.\d+)-0(?![\w.-])/g, '$1');
     return Boolean(actualRange && requiredRange && semver.subset(actualRange, requiredRange));
   }
   return actual === version || actual === `^${version}` || actual === `~${version}`;
@@ -287,7 +289,10 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
   artifacts.forEach(({ manifest, framework }) => inferFrameworkDependencies(manifest, framework).forEach((dependency) => dependencyMap.set(dependency.name, dependency)));
   const dependencies: RegistryPlanDependency[] = [];
   for (const dependency of [...dependencyMap.values()].sort((left, right) => left.name.localeCompare(right.name))) {
-    const current = packageDependencies[dependency.name];
+    // Vite's Svelte template, for one, declares the framework in devDependencies.
+    const current = dependency.relationship === 'peer'
+      ? npmInstalledSpec(packageResult.value, dependency.name)
+      : packageDependencies[dependency.name];
     let operation: RegistryPlanDependency['operation'] = current ? 'present' : 'add';
     if (current && !dependencyCompatible(current, dependency)) {
       if (!updateSnapshot || !canAdvanceLockedDependency(current, dependency, lockfile, updatedKeys)) {
@@ -295,7 +300,7 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
       }
       operation = 'update';
     }
-    const resolvedVersion = operation === 'present' ? current : dependencyVersion(dependency);
+    const resolvedVersion = current && operation === 'present' ? current : dependencyVersion(dependency);
     dependencies.push({ ...dependency, operation, resolvedVersion });
     if (operation !== 'present') packageDependencies[dependency.name] = resolvedVersion;
   }
