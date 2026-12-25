@@ -120,13 +120,22 @@ if (quota - usage < file.size) {
 
 ## Headless mode
 
-For full control over when queued work runs (e.g. in Electron), use the same
-`implicitReplay: false` configuration. Create one sync with your options in
-`startOfflineUploads` and advance an entry manually when needed:
+For full control over when queued work runs (e.g. in Electron), keep the same
+`implicitReplay: false` configuration. To handle sync errors yourself, replace
+the line in `startOfflineUploads` that starts the sync, so the client still has
+only one:
 
 ```ts
-const sync = client.createOfflineSync({ onSyncError: (error, entryId) => report(error, entryId) });
-sync.start();                               // online events, cross-tab wakeups, idle polls
+// Replaces the createOfflineSync() line in startOfflineUploads; do not add a second sync.
+if (client.getOfflineQueue().capabilities().durable) {
+  client.createOfflineSync({ onSyncError: (error, entryId) => report(error, entryId) }).start();
+}
+```
+
+That sync runs on online events, cross-tab wakeups and idle polls. With the
+returned client, you can also advance one entry yourself:
+
+```ts
 await client.getOfflineQueue().process(id); // advance one entry now
 client.dispose();                           // at session teardown, stops the sync too
 ```

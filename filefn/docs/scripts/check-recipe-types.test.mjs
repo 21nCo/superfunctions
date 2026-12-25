@@ -508,6 +508,7 @@ for (const [file, start] of [
   ["features/offline.md", ({ setupFileFn }, { session, readSession }) => setupFileFn(session, readSession, () => ({ Authorization: `Bearer ${session.accessToken}` }), {})],
   ["recipes/opfs-offline.md", ({ startOfflineUploads }, { session, readSession }) => startOfflineUploads(session, readSession)],
   ["sdk/client.md", () => {}], // creates its client when imported
+  ["quickstart/sveltekit.md", ({ createFilefnClient }, { session, readSession }) => createFilefnClient(session, readSession)],
 ]) {
   test(`${file}: a <base href> cannot send the offline client's bearer token to another origin`, async () => {
     const markdown = read({ file: `filefn/docs/content/docs/${file}` });
