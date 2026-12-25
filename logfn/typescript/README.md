@@ -122,6 +122,11 @@ unknown fields, and it checks the shape only: redact an event that did not come
 from these functions before you log it. Put a credential of any other format
 under a credential-named key, as for all text rules.
 
+Scopes such as `secrets:read` are names and are kept. LogFn's general redaction,
+which `sinkHttp` always runs, reads them as `name: value` text and writes
+`secrets:[redacted]`; exempt their paths with its `allowlist` option (for example
+`keyDecision.identity.scopes[0]`) if the destination needs them.
+
 ## Redaction
 
 `redactSecFn(options)` (stage) and `redactEvent(event, options)` redact the
@@ -133,7 +138,7 @@ every other event field, object keys and top-level field names included (it reda
   `token`, `jwt` or `signature`, and a few exact names such as `auth`, `sid`).
   Keys are compared lowercased with punctuation removed; `maxTokens` and
   `tokenCount` are kept. A key whose redacted text is such a name counts too.
-- URL credentials (`scheme://user:pass@host`, up to the last `@` of the
+- URL credentials (`scheme://<userinfo>@host`, up to the last `@` of the
   authority as URL parsers read it), credential query and fragment
   values (names are percent-decoded; the value runs to the next `&`, `#`,
   whitespace or quote; parameters inside a percent-encoded URL such as a

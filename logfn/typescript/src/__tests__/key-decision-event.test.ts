@@ -363,9 +363,9 @@ describe("key-decision event redaction", () => {
     expect(redactKeyDecisionEvent(redacted)).toEqual(redacted);
   });
 
-  it("redacts AuthFn secrets with a custom prefix but keeps prefixed ids", () => {
+  it.each(["acme_live", "21n", "_acme", ""])("redacts AuthFn secrets with the custom prefix %j but keeps prefixed ids", (prefix) => {
     // The shape AuthFn issues: a configurable prefix plus 24 bytes in base64url.
-    const secret = `acme_live_${base64Url("test-custom-prefix-key-1")}`;
+    const secret = `${prefix}_${base64Url("test-custom-prefix-key-1")}`;
     const ids = {
       hexId: `key_${"0".repeat(15)}1`,
       compactUuid: `org_${"0".repeat(31)}1`,
@@ -418,6 +418,75 @@ describe("key-decision event redaction", () => {
       header: ["X-Custom-Auth", REDACTED],
       note: `rejected ${REDACTED}`,
     });
+  });
+
+  it.each([
+    "X-Auth-Data",
+    "X-Custom-Auth",
+    "X-Custom-Key",
+    "x-authfn-routing-assertion",
+    "x-authfn-handoff-verifier",
+    "x-authfn-csrf",
+  ])("redacts the %s header in every shape", (name) => {
+    const opaque = "test-opaque-header-val";
+    const redacted = createKeyDecisionEvent({
+      ...KEY_DECISION_FAMILY_FIXTURES.verify,
+      metadata: {
+        headers: { [name]: opaque },
+        pair: [name, opaque],
+        requestHeaders: [name, opaque, "Content-Length", 12, "Accept"],
+        records: [{ name, value: opaque }],
+        line: `${name}: ${opaque} ${opaque}`,
+        assignment: `${name}=${opaque}`,
+        json: JSON.stringify({ [name]: `${opaque}" ${opaque}`, ok: 1 }),
+        jsonList: JSON.stringify({ [name]: [opaque, `] ${opaque}`], ok: 1 }),
+        nestedJson: JSON.stringify(JSON.stringify({ [name]: `${opaque}" ${opaque}` })),
+      },
+    });
+
+    expect(JSON.stringify(redacted)).not.toContain(opaque);
+    expect(redacted.metadata).toMatchObject({
+      requestHeaders: [name, REDACTED, "Content-Length", 12, "Accept"],
+      json: `{${REDACTED},"ok":1}`,
+      jsonList: `{${REDACTED},"ok":1}`,
+    });
+    expect(redactKeyDecisionEvent(redacted)).toEqual(redacted);
+  });
+
+  it.each(["a:b", "test-user:test-pass", "test-user:test-pass1", "test-user:test-pass12"])(
+    "redacts the whole Basic credential for %s, padded or not",
+    (pair) => {
+      const encoded = Buffer.from(pair, "utf8").toString("base64");
+      const redacted = createKeyDecisionEvent({
+        ...KEY_DECISION_FAMILY_FIXTURES.verify,
+        metadata: { padded: `got Basic ${encoded}.`, bare: `got basic ${encoded.replace(/=+$/, "")}.` },
+      });
+      expect(redacted.metadata).toEqual({ padded: `got ${REDACTED}.`, bare: `got ${REDACTED}.` });
+    }
+  );
+
+  it("keeps diagnostic prose and scope names, but not credentials used as scopes", () => {
+    const metadata = { basic: "Basic Authentication required", scheme: "api-key missing from request" };
+    const scopes = ["secret:DATABASE_URL", "secrets:read", "api_keys:write", "token:manage", "x-auth:read", "session:*"];
+    const rawKey = ["ak", "test", "placeholder", "raw", "key"].join("_");
+    const event = createKeyDecisionEvent({
+      ...KEY_DECISION_FAMILY_FIXTURES.permission,
+      identity: { scopes: [...scopes, `keys:${rawKey}`, "password=test-scope-password"] },
+      metadata,
+    });
+
+    expect(event.metadata).toEqual(metadata);
+    expect(event.identity.scopes).toEqual([...scopes, `keys:${REDACTED}`, `password=${REDACTED}`]);
+    expect(redactKeyDecisionEvent(event)).toEqual(event);
+    expect(fromKeyDecisionLogEvent(toKeyDecisionLogEvent(event))).toEqual({ valid: true, event, issues: [] });
+  });
+
+  it("redacts long header-like text in linear time", () => {
+    const text = `X-${"Auth-".repeat(40_000)}`;
+    const started = performance.now();
+    createKeyDecisionEvent({ ...KEY_DECISION_FAMILY_FIXTURES.verify, metadata: { text, [text.slice(0, 40_000)]: 1 } });
+    // Quadratic matching takes several seconds here.
+    expect(performance.now() - started).toBeLessThan(1_500);
   });
 
   it("keeps the required fields when oversized metadata comes first", () => {
@@ -601,6 +670,18 @@ describe("key-decision event validator", () => {
     if (!result.valid) {
       expect(result.issues.some((issue) => issue.code === expectedCode)).toBe(true);
     }
+  });
+
+  it("reads own enumerable fields only", () => {
+    const inherited = { ...validEvent, correlation: Object.create({ requestId: "req-inherited" }) };
+    expect(validateKeyDecisionEvent(inherited).valid).toBe(false);
+    expect(() => redactKeyDecisionEvent(inherited)).toThrow(KeyDecisionEventError);
+  });
+
+  it("always wraps an event in a LogEvent that fromKeyDecisionLogEvent accepts", () => {
+    const logEvent = toKeyDecisionLogEvent(validEvent, { redaction: { keys: ["keyDecision"] } });
+    expect(fromKeyDecisionLogEvent(logEvent)).toEqual({ valid: true, event: validEvent, issues: [] });
+    expect(() => toKeyDecisionLogEvent(validEvent, { name: "" })).toThrow(KeyDecisionEventError);
   });
 
   it("refuses invalid LogEvent inputs in fromKeyDecisionLogEvent", () => {
