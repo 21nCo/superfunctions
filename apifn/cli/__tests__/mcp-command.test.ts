@@ -327,8 +327,8 @@ describe("apifn mcp options and config (in process)", () => {
     // Selectors still match the operationId as the spec writes it, not as it is shown.
     expectToolTable(await list("--include", operationId), 1);
     expectToolTable(await list("--exclude", operationId), 0);
-    await writeFile(path.join(dir, "openapi.json"), spec("ftp://example.test/\n\u001b"));
-    expectUsageFailure(await list(), "server URL 'ftp://example.test/\\x0a\\x1b' is not an absolute http(s) URL");
+    await writeFile(path.join(dir, "openapi.json"), spec("https://{a\n\u001b}.example.test"));
+    expectUsageFailure(await list(), "server variable 'a\\x0a\\x1b' has no default");
   }, 60_000);
 
   it("lists a router's secured route through the mcp block's securitySchemes", async () => {
@@ -363,11 +363,25 @@ describe("apifn mcp options and config (in process)", () => {
         "",
         route("/users", `{ operationId: "listUsers", internal: false, ${responses} }`),
         route("/admin", `{ operationId: "getAdmin", internal: true, ${responses} }`),
-        route("/stats", `{ operationId: "getStats", hidden: true, security: [{ keyAuth: [] }], ${responses} }`)
+        route("/stats", `{ operationId: "getStats", hidden: true, security: [{ keyAuth: [] }], ${responses} }`),
+        // Nothing else in an internal route's meta is read, as generate reads nothing else there.
+        route("/unread", `{ internal: true, get security() { throw new Error("read"); }, get responses() { throw new Error("read"); } }`)
       )
     );
     const result = await runCaptured(["mcp", "./router.ts", "--list", "--base-url", BASE], { cwd: dir });
     expect(result).toMatchObject({ code: 0, stdout: "Tools (1):\n  listUsers  GET /users (listUsers)  read-only\n" });
+  }, 60_000);
+
+  it.each([
+    ["a relative server URL", `{ "openapi": "3.1.0", "servers": [{ "url": "/api?token=test-spec-credential" }], "paths": {} }`, "server URL is not an absolute http(s) URL"],
+    ["a syntax error", `openapi: 3.1.0\nx-key: "test-spec-credential" test-spec-credential\n`, /openapi\.yml is not valid YAML or JSON: [A-Z_]+ at line 2, column \d+/],
+    ["an unresolved alias", "openapi: 3.1.0\nx-key: *test-spec-credential\n", "openapi.yml is not valid YAML or JSON"],
+  ] as const)("refuses a spec with %s without printing its text", async (_name, source, message) => {
+    const dir = await tempDir("apifn-mcp-spec-text-");
+    await writeFile(path.join(dir, "openapi.yml"), source);
+    const result = await runCaptured(["mcp", "--spec", "openapi.yml", "--list"], { cwd: dir });
+    expectUsageFailure(result, message);
+    expect(result.stderr).not.toContain("test-spec-credential");
   }, 60_000);
 
   it("uses the spec's single servers entry, with its variable defaults, as the base URL", async () => {
@@ -386,7 +400,7 @@ describe("apifn mcp options and config (in process)", () => {
     };
     expectToolTable(await list({ default: "http" }), 1);
     expectUsageFailure(await list({}), "The spec's server variable 'scheme' has no default; pass --base-url <url>.");
-    expectUsageFailure(await list({ default: "ftp" }), "server URL 'ftp://127.0.0.1:9' is not an absolute http(s) URL");
+    expectUsageFailure(await list({ default: "ftp" }), "server URL is not an absolute http(s) URL");
   }, 60_000);
 
   it("lists mutations with --allow-mutations and deprecated operations with --include-deprecated", async () => {
@@ -1146,6 +1160,13 @@ describe("apifn mcp loader", () => {
       expectUsageFailure(listed, message, { argv });
     }
   }, 90_000);
+
+  it("forwards what a user module wrote to a stream it left corked", async () => {
+    const cwd = await fixtureRouterConfig("apifn-mcp-corked-", `process.stdout.cork();\nprocess.stdout.cork();\nprocess.stdout.write("corked output\\n");\n`);
+    const result = await runBin(["mcp", "--list"], { cwd });
+    expectToolTable(result, 2);
+    expect(result.stderr).toContain("corked output\n");
+  }, 30_000);
 
   it("reports a trial parse cac throws on through the guarded parse, not a rejection", async () => {
     const result = await runCaptured(["--no-_", "mcp"]);

@@ -10,7 +10,8 @@
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { parse as parseYaml } from "yaml";
+import { Writable } from "node:stream";
+import { LineCounter, YAMLParseError, parse as parseYaml } from "yaml";
 import { loadConfig, snapshotMcpConfig, type ApifnMcpConfig } from "../config.js";
 import { isDeepStrictEqual, types } from "node:util";
 import { introspectRouter } from "@apifn/core";
@@ -61,7 +62,7 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
   if (!request.list && mcp.list !== true) throw new Error(SERVING_UNAVAILABLE);
   const specPath = request.specPath ?? (request.routerPath === undefined ? mcp.spec : undefined);
   if (specPath !== undefined) {
-    const parsed: unknown = parseYaml(await readFile(path.resolve(cwd, specPath), "utf8"));
+    const parsed = parseSpec(await readFile(path.resolve(cwd, specPath), "utf8"), specPath);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error(`${specPath} is not an OpenAPI document object`);
     }
@@ -111,6 +112,18 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
   return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
 }
 
+/** Parses a spec. An error names the place only: the text there may hold a credential. */
+function parseSpec(text: string, specPath: string): unknown {
+  const lineCounter = new LineCounter();
+  try {
+    return parseYaml(text, { prettyErrors: false, lineCounter });
+  } catch (error) {
+    if (!(error instanceof YAMLParseError)) throw new Error(`${specPath} is not valid YAML or JSON`);
+    const { line, col } = lineCounter.linePos(error.pos[0]);
+    throw new Error(`${specPath} is not valid YAML or JSON: ${error.code} at line ${line}, column ${col}`);
+  }
+}
+
 /** A route as the snapshot read it, with the frozen copy of its `security` (undefined when absent). */
 interface CheckedRoute {
   listed: unknown[];
@@ -141,6 +154,8 @@ function snapshotRouter(router: Router<unknown>, checked: CheckedRoute[]): Route
     const [method, routePath, meta] = ["method", "path", "meta"].map((key) => ownData(route, key, where)?.value);
     if (typeof method !== "string" || typeof routePath !== "string") throw new Error(`${where}: method and path must be strings`);
     const name = `${method.toUpperCase()} ${routePath}`;
+    const internal = internalFlags(meta, `Route ${name}: meta`);
+    if (internal) return { method, path: routePath, meta: internal };
     const security = isMetaObject(meta) ? ownData(meta, "security", `Route ${name}: meta`) : undefined;
     const copy = snapshotMeta(meta, name, security);
     checked.push({ listed, index, route, meta, security: security?.value === undefined ? undefined : (copy as { security: unknown }).security, name });
@@ -184,10 +199,7 @@ function ownData(object: object, key: string, where: string): { value: unknown }
   return own;
 }
 
-/**
- * The fields the generator reads from a route's meta: KNOWN_DESCRIPTOR_KEYS in @apifn/core's
- * introspect.ts, and the two flags that keep an internal route out of the document.
- */
+/** The fields the introspector reads from a published route's meta (KNOWN_DESCRIPTOR_KEYS in @apifn/core's introspect.ts). */
 const DESCRIPTOR_KEYS = [
   "body",
   "query",
@@ -200,8 +212,6 @@ const DESCRIPTOR_KEYS = [
   "deprecated",
   "headers",
   "security",
-  "internal",
-  "hidden",
 ] as const;
 
 function isEmptyList(value: unknown): boolean {
@@ -210,6 +220,16 @@ function isEmptyList(value: unknown): boolean {
 
 function isMetaObject(meta: unknown): meta is object {
   return meta !== null && (typeof meta === "object" || typeof meta === "function");
+}
+
+/**
+ * The flags of a route the generator leaves out of the document, or undefined for a published one.
+ * Only its method and path are used then, so nothing else in its meta is read or checked.
+ */
+function internalFlags(meta: unknown, where: string): Record<string, unknown> | undefined {
+  if (meta === null || typeof meta !== "object" || Array.isArray(meta)) return undefined;
+  const [internal, hidden] = ["internal", "hidden"].map((key) => ownData(meta, key, where)?.value);
+  return internal === true || hidden === true ? { internal, hidden } : undefined;
 }
 
 function snapshotMeta(meta: unknown, route: string, security: ReturnType<typeof ownData>): unknown {
@@ -290,9 +310,13 @@ function flushThenExit(): void {
     pending -= 1;
     if (pending === 0) process.exit(0);
   };
-  // The streams' own writes: a user module may have replaced the instances' write methods.
-  for (const [stream, write] of ownWrites) write.call(stream, "", done);
-  // A callback that never comes (a user module corked or broke a stream) cannot hold the loader,
+  // The streams' own writes: a user module may have replaced the instances' write methods, or
+  // corked a stream and left what it wrote there.
+  for (const [stream, write] of ownWrites) {
+    while (stream.writableCorked > 0) Writable.prototype.uncork.call(stream);
+    write.call(stream, "", done);
+  }
+  // A callback that never comes (a user module broke a stream) cannot hold the loader,
   // but it exits only once nothing is left queued for a pipe, or the queue has made no progress
   // for a long time: a command that is slow to read (busy, or loaded) still gets everything.
   let queued = Number.NaN;

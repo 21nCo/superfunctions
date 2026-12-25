@@ -312,7 +312,8 @@ function resolveBaseUrl(doc: Record<string, unknown>, baseUrl: string | undefine
     return value;
   });
   if (!/^https?:\/\//i.test(url)) {
-    throw new McpUsageError(`The spec's server URL '${printable(url)}' is not an absolute http(s) URL; pass --base-url <url>.`);
+    // Never the URL: it may carry a credential.
+    throw new McpUsageError("The spec's server URL is not an absolute http(s) URL; pass --base-url <url>.");
   }
   return url;
 }
@@ -402,7 +403,7 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
   const fail = (error: unknown) => {
     if (error instanceof StderrClosedError) return 2;
     try {
-      // An error can quote the API description; its own line breaks (a YAML excerpt, say) stay.
+      // An error can quote the API description; its own line breaks stay.
       const message = error instanceof Error ? error.message : String(error);
       writeStderr(`${message.split("\n").map(printable).join("\n")}\n`);
     } catch {
