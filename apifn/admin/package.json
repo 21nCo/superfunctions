@@ -1,6 +1,6 @@
 {
   "name": "@apifn/admin",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Function-owned Super Console administration capability for ApiFn",
   "type": "module",
   "main": "./dist/index.js",
@@ -44,7 +44,7 @@
     "@superfunctions/admin": "^0.1.4"
   },
   "devDependencies": {
-    "@apifn/collections": "0.0.8",
+    "@apifn/collections": "0.0.9",
     "@superfunctions/admin": "^0.1.4",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"

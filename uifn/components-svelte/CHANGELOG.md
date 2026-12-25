@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.41
+
+- Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.40
+
+- Every styled part passes the bindings of its headless part through: `bind:value`, `bind:checked`, `bind:files`, `bind:open`, `bind:ref` and the others now reach the app, and their types are the headless part's. As before, a Textarea does not report typed text through `bind:value`; use `value` with `oninput`.
+- Button: `href` renders a link with the button look.
+- Through `@uifn/svelte`: typing in an Input keeps the caret, early edits stay, label clicks change Checkbox and RadioGroup, and the FileUpload trigger opens the file picker.
+- The composed Menu calls `onSelect` once per selection, including when an item holds the app's own control.
+- Update the exact UIfn pins.
+
+## 0.0.38
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.37
+
+- Update exact UIfn pins for Toolbar keyboard navigation, Select and Listbox typeahead, portal containers and the required ID source in `@uifn/core`.
+
+## 0.0.36
+
+- Update exact UIfn pins for the Svelte popup style fix.
+
 ## 0.0.35
 
 - Accept CSS strings on styled parts such as Button.Root and preserve their precedence over styles for that part.

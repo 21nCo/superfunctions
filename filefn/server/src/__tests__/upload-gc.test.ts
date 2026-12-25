@@ -191,7 +191,7 @@ describe('PHASE_02 upload cleanup semantics', () => {
       uploadSessionId: 's_proxy',
       status: 'pending',
       uploadMode: 'proxy',
-      storageKey: 'k_proxy',
+      storageKey: 'k_proxy/ver_00000000000000000001',
       storageUploadId: null,
       ownerId: 'user_1',
       tenantId: null,
@@ -229,7 +229,7 @@ describe('PHASE_02 upload cleanup semantics', () => {
       uploadSessionId: 's_done',
       status: 'completed',
       uploadMode: 'proxy',
-      storageKey: 'k_done',
+      storageKey: 'k_done/ver_00000000000000000001',
       storageUploadId: null,
       ownerId: 'user_1',
       tenantId: null,
@@ -249,8 +249,8 @@ describe('PHASE_02 upload cleanup semantics', () => {
     await db.db.create({ model: 'uploadParts', data: { uploadSessionId: 's_multipart', partNumber: 1, etag: 'e3', size: 3 }, namespace: 'filefn' });
     await db.db.create({ model: 'uploadParts', data: { uploadSessionId: 's_done', partNumber: 1, etag: 'e4', size: 3 }, namespace: 'filefn' });
 
-    storage.objects.set('k_proxy.part1', new TextEncoder().encode('a'));
-    storage.objects.set('k_proxy.part2', new TextEncoder().encode('bc'));
+    storage.objects.set('k_proxy/ver_00000000000000000001.part1', new TextEncoder().encode('a'));
+    storage.objects.set('k_proxy/ver_00000000000000000001.part2', new TextEncoder().encode('bc'));
 
     const result = await service.cleanupExpiredSessions();
 
@@ -265,10 +265,10 @@ describe('PHASE_02 upload cleanup semantics', () => {
     // cleanup failed) are deleted with their objects.
     const remainingParts = db.all('uploadParts').map((p) => p.uploadSessionId);
     expect(remainingParts).toEqual([]);
-    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_done.part1', target: 'durable' });
+    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_done/ver_00000000000000000001.part1', target: 'durable' });
 
-    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_proxy.part1', target: 'durable' });
-    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_proxy.part2', target: 'durable' });
+    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_proxy/ver_00000000000000000001.part1', target: 'durable' });
+    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_proxy/ver_00000000000000000001.part2', target: 'durable' });
 
     const secondRun = await service.cleanupExpiredSessions();
     expect(secondRun.deletedSessions).toBe(0);
@@ -291,7 +291,7 @@ describe('PHASE_02 upload cleanup semantics', () => {
       uploadSessionId: 's_abort',
       status: 'in_progress',
       uploadMode: 'proxy',
-      storageKey: 'k_abort',
+      storageKey: 'k_abort/ver_00000000000000000001',
       storageUploadId: null,
       ownerId: 'user_1',
       tenantId: null,
@@ -309,8 +309,8 @@ describe('PHASE_02 upload cleanup semantics', () => {
     await db.db.create({ model: 'uploadParts', data: { uploadSessionId: 's_abort', partNumber: 1, etag: 'e1', size: 1 }, namespace: 'filefn' });
     await db.db.create({ model: 'uploadParts', data: { uploadSessionId: 's_abort', partNumber: 2, etag: 'e2', size: 2 }, namespace: 'filefn' });
 
-    storage.objects.set('k_abort.part1', new TextEncoder().encode('a'));
-    storage.objects.set('k_abort.part2', new TextEncoder().encode('bc'));
+    storage.objects.set('k_abort/ver_00000000000000000001.part1', new TextEncoder().encode('a'));
+    storage.objects.set('k_abort/ver_00000000000000000001.part2', new TextEncoder().encode('bc'));
 
     await service.abortSession('s_abort', { principalId: 'user_1', requestId: 'req_abort' });
 
@@ -328,7 +328,7 @@ describe('PHASE_02 upload cleanup semantics', () => {
     });
     expect(parts).toHaveLength(0);
 
-    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_abort.part1', target: 'durable' });
-    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_abort.part2', target: 'durable' });
+    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_abort/ver_00000000000000000001.part1', target: 'durable' });
+    expect(storage.adapter.deleteObject).toHaveBeenCalledWith({ key: 'k_abort/ver_00000000000000000001.part2', target: 'durable' });
   });
 });

@@ -20,7 +20,7 @@ const ROVING_FOCUS = Object.freeze({
   SegmentGroup: ITEM_CONTROLS,
   Tabs: { stateKey: 'focusedItem', parts: ['trigger'] },
   ToggleGroup: ITEM_CONTROLS,
-  Toolbar: { stateKey: 'focusedItem', parts: ['button', 'link'] },
+  Toolbar: { stateKey: 'focusedItem', parts: ['button', 'link'], collectionParts: ['button', 'link'] },
   TreeView: { stateKey: 'focusedItem', parts: ['item'] },
 });
 // Range gestures: single-element surface parts, then many-part entries (with their values).
@@ -44,6 +44,10 @@ const POPUP = Object.freeze({
   Combobox: { trigger: 'trigger', fallbackTrigger: 'input', reference: CONTROL_REFERENCE, insideParts: ['label', 'input', 'clear'], matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
   DatePicker: { trigger: 'trigger', reference: ['input', 'trigger'] },
   Select: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
+});
+// Sticky headers: the part that sticks and the root property that carries its rendered height.
+const STICKY_HEADER = Object.freeze({
+  Table: { header: 'header', property: '--uifn-table-header-rendered-size' },
 });
 const MENU_PRIMITIVES = new Set(['ContextMenu', 'Menu']);
 
@@ -71,6 +75,7 @@ export function adapterDomBindingSpecs(primitive) {
   if (RANGE_GESTURE[primitive.name]) {
     specs.push({ ...described('rangeGestureDomBinding', 'createUIFnRangeGestureAdapterBinding', RANGE_GESTURE[primitive.name]), driver: `uifn${primitive.name}GestureDriver` });
   }
+  if (STICKY_HEADER[primitive.name]) specs.push(described('stickyHeaderDomBinding', 'createUIFnStickyHeaderAdapterBinding', STICKY_HEADER[primitive.name]));
   return specs;
 }
 

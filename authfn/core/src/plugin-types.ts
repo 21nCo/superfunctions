@@ -89,6 +89,11 @@ export interface ApiKeyPluginRuntimeConfig {
 }
 export interface TwoFactorPluginConfig extends AuthFnBundledPluginConfig {
 }
+/** The signed-in user passed to `authorizeEnrollment`. */
+export interface TwoFactorEnrollmentUser {
+  id: string;
+  primaryEmail?: string;
+}
 export interface TwoFactorPluginRuntimeConfig {
   /** Issuer name displayed by authenticator apps for generated TOTP enrollments. */
   issuer?: string;
@@ -119,6 +124,16 @@ export interface TwoFactorPluginRuntimeConfig {
    * codes still work). Whole number from 60 to 31536000; defaults to 900.
    */
   lockoutSeconds?: number;
+  /**
+   * Decides whether a signed-in user may enroll an authenticator. Runs on
+   * `/2fa/enroll` and `/2fa/confirm` after the session and CSRF checks and
+   * before any enrollment is read or written. Only `true` allows the request;
+   * any other value, a throw or a rejection fails it with
+   * `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). Sign-in challenges, recovery
+   * codes and disabling two-factor never call it. Omit it to let every
+   * signed-in user enroll.
+   */
+  authorizeEnrollment?: (user: TwoFactorEnrollmentUser) => boolean | Promise<boolean>;
 }
 
 export interface NativeHandoffPluginConfig extends AuthFnBundledPluginConfig {

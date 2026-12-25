@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `8` with seventeen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `9` with eighteen table definitions.
 
 ## Tables
 
@@ -13,8 +13,9 @@ description: The normalized BillFn persistence model in the current TypeScript c
 | `subscriptions` | Normalized provider subscription snapshots |
 | `checkoutSessions` | Checkout lifecycle and provider reference ids |
 | `entitlementSnapshots` | Current feature and limit projection for an account |
-| `usageMeters` | Current usage per billing account and resource |
+| `usageMeters` | Committed usage and active quota holds per billing account and resource |
 | `usageLedger` | Append-only usage deltas |
+| `usageReservations` | Quota holds and their terminal outcomes |
 | `webhookReceipts` | Dedupe and audit trail for provider webhook deliveries |
 | `billingEvents` | Internal normalized billing event stream |
 | `refunds` | Normalized refund and revoke operations |
@@ -60,9 +61,15 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `8`. Both helpers expose the same seventeen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `9`. Both helpers expose the same eighteen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 8 to 9 (usage reservations)
+
+Before deploying this version, apply schema 9 and update the ORM mappings. Add the nullable `reserved` number, `usageRevision` string, `pendingUsage` JSON and `pendingUsageAt` string columns to `usageMeters`. Index `pendingUsageAt` for the cleanup sweep. A set `pendingUsageAt` marks an unfinished write. `pendingUsage` keeps the last write after it finishes. Add nullable `idempotencyKey` to `usageLedger` with a unique index on `billingAccountId, resource, idempotencyKey`. BillFn stores a digest for keyed records. Create `usageReservations` and its expiry and per-meter indexes from the schema helper. Existing rows need no backfill. A missing reserved total means zero, and existing ledger entries have no key.
+
+The new reservation and recording APIs use whole units up to 2,147,483,647 to fit generated 32-bit usage columns. Upgrade all meter writers before enabling reservations or keyed records. For each meter that needs quota guarantees, move every quota-gated writer to reserve, commit and release before relying on holds. Legacy signed writes and direct recording account for usage outside quota admission. Finish active holds and any interrupted usage writes before rolling back to a version that cannot read them.
 
 ### Schema 7 to 8 (`@billfn/core` 0.10.0)
 

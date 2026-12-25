@@ -43,6 +43,12 @@ unsubscribe()
 select.destroy()
 ```
 
+Every environment needs an ID source: `scopeId`, `hydrationSeed` or `generateId`. Without one, `createUIFnEnvironment` and every controller factory throw `UIFN_CORE_ENVIRONMENT_INVALID`; only an overlay with an explicit `idBase` prop can do without. The framework adapters supply one for you.
+
+Without `generateId`, generated IDs combine the part name, `hydrationSeed` (or `scopeId` when there is no seed) and a counter that follows the order in which an environment's controllers are created, for example `select-root-settings-request-select-1`. For IDs that match after hydration, use the same seed and create an environment's controllers in the same order on the server and the client.
+
+Give each root on a page its own seed. Seeds are lowercased and reduced to `a-z`, `0-9` and dashes, so `Team A` and `team-a` are the same seed, and `child('preferences')` of `account` uses the seed `account-preferences`. A custom `generateId` replaces the seed and the counter, so it has to return stable tokens that are unique on the page itself.
+
 Share one resolved environment within each render or request root. Use child scopes for nested roots. Browser objects and optional capabilities are injected; core does not discover `document` or `window` during construction.
 
 ## Command line

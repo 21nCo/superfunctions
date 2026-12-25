@@ -1,0 +1,4 @@
+{
+  "adapter": { "type": "drizzle", "drizzle": { "dialect": "postgres" } },
+  "libraries": ["./src/profile.mjs"]
+}

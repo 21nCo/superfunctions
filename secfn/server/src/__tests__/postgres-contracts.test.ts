@@ -377,3 +377,59 @@ it.skipIf(!url)("preflights duplicate legacy sets without deleting their data", 
     await sql.end();
   }
 });
+
+it.skipIf(!url)("backfills the environment of earlier secret-set events only where the set proves it", async () => {
+  const v = server.vault;
+  const scope = {tenantId:"backfill",namespace:"backfill",createdBy:"test"};
+  const bound = await v.createSecretSet({...scope,environment:"production",name:"bound"});
+  const unbound = await v.createSecretSet({...scope,name:"unbound"});
+  const event = (action: string, setId: string, extra = {}) => server.audit.write({
+    type:"secret_accessed",severity:"info",tenantId:scope.tenantId,namespaceId:bound.namespaceId,resource:"secret-set:example",action,metadata:{setId},...extra,
+  });
+  await event("bound",bound.id);
+  await event("unbound",unbound.id);
+  await event("deleted","set_deleted");
+  await event("other-tenant",bound.id,{tenantId:"backfill-2"});
+  await event("other-namespace",bound.id,{namespaceId:"ns_other"});
+  await event("other-resource",bound.id,{resource:"secret:EXAMPLE"});
+  const migration = await readFile(new URL("../../migrations/0005_audit_event_environment.sql",import.meta.url),"utf8");
+  const connection = await client!.reserve();
+  try {
+    await connection`SELECT set_config('secfn.migration_schema',${schemaName},false)`;
+    await connection.unsafe(migration);
+    await connection.unsafe(migration);
+  } finally {
+    await connection.unsafe("ROLLBACK");
+    await connection`SELECT set_config('secfn.migration_schema','',false)`;
+    connection.release();
+  }
+  const rows = await client!`SELECT action FROM secfn_audit_events WHERE environment_id=${bound.environmentId!}`;
+  expect(rows.map(row => row.action)).toEqual(["bound"]);
+  expect((await server.audit.queryEvents({tenantId:scope.tenantId,environmentId:bound.environmentId})).map(row => row.action)).toEqual(["bound"]);
+});
+
+it.skipIf(!url)("provisions a renamed inherited environment's old name once for concurrent calls", async () => {
+  const v = server.vault;
+  const input = {tenantId:"provision",name:"production",createdBy:"test"};
+  const first = await v.provisionInheritedEnvironment(input);
+  await v.updateEnvironment(first.id,{name:"renamed"});
+  const again = await Promise.all(Array.from({length:4},() => v.provisionInheritedEnvironment(input)));
+  expect(new Set(again.map(row => row.id)).size).toBe(1);
+  expect(again[0].id).not.toBe(first.id);
+});
+
+it.skipIf(!url)("keeps one inherited environment per name when a rename races with provisioning it", async () => {
+  const v = server.vault;
+  for (let round = 0; round < 25; round++) {
+    const scope = {tenantId:`rename-race-${round}`,createdBy:"test"};
+    const [other,third] = [await v.createEnvironment({...scope,name:"other"}),await v.createEnvironment({...scope,name:"third"})];
+    const results = await Promise.allSettled([
+      v.updateEnvironment(other.id,{name:"production"}),
+      v.provisionInheritedEnvironment({...scope,name:"production"}),
+      v.updateEnvironment(third.id,{name:"production"}),
+    ]);
+    const named = (await v.listEnvironments({tenantId:scope.tenantId})).filter(row => row.name === "production");
+    expect(named).toHaveLength(1);
+    expect(results[1]).toMatchObject({status:"fulfilled",value:{id:named[0].id}});
+  }
+});

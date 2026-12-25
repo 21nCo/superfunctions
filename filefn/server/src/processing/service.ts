@@ -8,7 +8,12 @@ import type { Logger } from '../observability/logger.js';
 import { recordProcessingDuration, type FileFnMetrics } from '../metrics.js';
 import { contentTypeEssence, isInlineSafeContentType, signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
-import { createBackgroundScheduler, type BackgroundScheduler } from '../runtime.js';
+import {
+  createBackgroundScheduler,
+  type BackgroundScheduler,
+  type DeferredDrainOptions,
+  type DeferredDrainResult,
+} from '../runtime.js';
 import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
 import {
   CLIENT_ARTIFACT_KINDS,
@@ -1786,6 +1791,20 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       return enabled && processors.length > 0;
     },
 
+    /**
+     * Waits for the work this service's scheduler deferred (queue-less
+     * processing and the events and metrics it defers), and only that work;
+     * see {@link BackgroundScheduler.drain}. Rejects with
+     * `FILEFN_DEFERRED_DRAIN_UNSUPPORTED` when the configured `background`
+     * scheduler cannot drain.
+     */
+    async drainDeferred(options?: DeferredDrainOptions): Promise<DeferredDrainResult> {
+      if (typeof background.drain !== 'function') {
+        throw new TypeError('FILEFN_DEFERRED_DRAIN_UNSUPPORTED: the background scheduler cannot drain deferred work');
+      }
+      return background.drain(options);
+    },
+
     async triggerProcessing(
       input: {
         fileId: string;
@@ -2514,4 +2533,11 @@ function isRenderableRaster(mimeType: string): boolean {
   return contentTypeEssence(mimeType).startsWith('image/') && isInlineSafeContentType(mimeType);
 }
 
-export type ProcessingService = ReturnType<typeof createProcessingService>;
+/** The service `createProcessingService` returns, which can also drain its deferred work. */
+export type DrainableProcessingService = ReturnType<typeof createProcessingService>;
+
+/**
+ * The processing service FileFn's public factories accept. It leaves out
+ * `drainDeferred`, so a host's own implementation need not provide it.
+ */
+export type ProcessingService = Omit<DrainableProcessingService, 'drainDeferred'>;
