@@ -129,8 +129,9 @@ describe('styled presentation contract', () => {
     const selected = declarationsFor('[data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])))');
     expect(selected).toContain('background: var(--uifn-data-selected-bg);');
     expect(selected).toContain('color: var(--uifn-data-selected-fg);');
-    expect(sourceStyles).toContain('box-shadow: inset var(--uifn-border-width-strong, 2px) 0 0 0 var(--uifn-data-selected-border);');
-    expect(sourceStyles).toContain(':first-child:dir(rtl)) {\n    box-shadow: inset calc(var(--uifn-border-width-strong, 2px) * -1) 0 0 0 var(--uifn-data-selected-border);');
+    const markers = sourceStyles.match(/[^\n]*:first-child\) \{\n    border-inline-start: [^\n]*data-selected-marker/g) ?? [];
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toContain('border-inline-start: var(--uifn-border-width-strong, 2px) solid var(--uifn-data-selected-marker');
     // Selection is declared after hover, so a hovered selected row keeps its fill.
     expect(sourceStyles.indexOf('background: var(--uifn-data-selected-bg);\n    color: var(--uifn-data-selected-fg);'))
       .toBeGreaterThan(sourceStyles.indexOf('background: var(--uifn-data-hover-bg);'));
@@ -138,7 +139,7 @@ describe('styled presentation contract', () => {
     expect(declarationsFor('[data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"]), [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])):not([data-uifn-unstyled="true"]) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"])'))
       .toContain('color: inherit;');
     // An unstyled row draws no selection marker.
-    for (const marker of sourceStyles.match(/[^\n]*:first-child(?::dir\(rtl\))?\) \{\n    box-shadow: inset[^\n]*data-selected-border/g) ?? []) {
+    for (const marker of markers) {
       expect(marker).toContain(':not([data-uifn-unstyled="true"]) > ');
     }
     const numeric = declarationsFor('[data-uifn-component="table"][data-uifn-part="cell"]:is([data-numeric]:not([data-numeric="false"]), [data-align="end"])');
