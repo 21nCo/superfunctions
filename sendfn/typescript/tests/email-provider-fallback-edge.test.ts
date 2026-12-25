@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -228,6 +229,30 @@ describe('ordered email provider list sending', () => {
     expect(last.sendEmail).not.toHaveBeenCalled();
   });
 
+  it('keeps the opt-in the client was made with', async () => {
+    const config: SendFnEdgeConfig = { failoverOnUncertain: false, email: { from: 'hello@example.com' } };
+    const first = fakeProvider('first', () => {
+      config.failoverOnUncertain = true;
+      return failed('uncertain');
+    });
+    const second = fakeProvider('second');
+    config.emailProviders = [first, second];
+    const sendfn = createSendFn(config);
+    for (let send = 0; send < 2; send += 1) {
+      expect((await rejection(sendfn.email(message))).attempts).toHaveLength(1);
+    }
+    expect(second.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('is not retryable when any attempt was uncertain', async () => {
+    const error = await rejection(client([
+      fakeProvider('first', () => failed('uncertain', 'FIRST_LOST', true)),
+      fakeProvider('second', () => failed('failover', 'SECOND_DOWN', true)),
+    ], { failoverOnUncertain: true }).email(message));
+    expect(error).toMatchObject({ code: 'SECOND_DOWN', retryable: false });
+    expect(error.attempts?.map(({ outcome }) => outcome)).toEqual(['uncertain', 'failover']);
+  });
+
   it('throws the last provider error with the ordered attempts when every provider failed over', async () => {
     const error = await rejection(client([
       fakeProvider('first', () => failed('failover', 'FIRST_DOWN')),
@@ -349,6 +374,17 @@ describe('ordered email provider list sending', () => {
 
 describe('a single emailProvider', () => {
   const single = (emailProvider: EmailProvider) => createSendFn({ emailProvider, email: { from: 'hello@example.com' } });
+
+  it('is read when a message is sent, not when the client is made', async () => {
+    let provider: EmailProvider | undefined;
+    const sendfn = createSendFn({
+      email: { from: 'hello@example.com' },
+      get emailProvider() { return provider ?? unreadable(); },
+    });
+    await expect(sendfn.email(message)).rejects.toThrow('unreadable');
+    provider = fakeProvider('later');
+    await expect(sendfn.email(message)).resolves.toMatchObject({ provider: 'later' });
+  });
 
   it('reads the message after initialize', async () => {
     const params = { ...message };
@@ -518,6 +554,48 @@ describe('Resend failure classes', () => {
     vi.stubGlobal('fetch', async () => { throw Object.assign(new TypeError('fetch failed'), { cause }); });
     expect((await adapter.sendEmail(request)).error).toMatchObject({
       code: 'RESEND_REQUEST_FAILED', retryable: true, failureClass,
+    });
+  });
+});
+
+describe('a Resend endpoint that redirects after taking the message', () => {
+  async function redirecting(status: number, run: (endpoint: string, followed: () => number) => Promise<void>) {
+    let followed = 0;
+    const server = createServer((incoming, answer) => {
+      if (incoming.url === '/emails') {
+        answer.writeHead(303, { location: '/status' }).end();
+      } else {
+        followed += 1;
+        answer.writeHead(status, { 'content-type': 'application/json' }).end('{"id":"resend-message"}');
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      await run(`http://127.0.0.1:${(server.address() as { port: number }).port}/emails`, () => followed);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  it.each([200, 429])('is uncertain with a list, and the redirect to HTTP %s is not followed', async (status) => {
+    await redirecting(status, async (endpoint, followed) => {
+      const second = fakeProvider('second');
+      const adapter = resendAdapter({ apiKey: 'test-api-key', endpoint });
+      const error = await rejection(client([adapter, second]).email(message));
+      expect(error.attempts).toEqual([{ provider: 'resend', outcome: 'uncertain', errorCode: 'RESEND_303' }]);
+      expect(error.retryable).toBe(false);
+      expect(second.sendEmail).not.toHaveBeenCalled();
+      expect(followed()).toBe(0);
+    });
+  });
+
+  it('is followed with a single emailProvider', async () => {
+    await redirecting(200, async (endpoint, followed) => {
+      const emailProvider = resendAdapter({ apiKey: 'test-api-key', endpoint });
+      await expect(createSendFn({ emailProvider, email: { from: 'hello@example.com' } }).email(message))
+        .resolves.toMatchObject({ provider: 'resend', providerMessageId: 'resend-message' });
+      expect(followed()).toBe(1);
     });
   });
 });

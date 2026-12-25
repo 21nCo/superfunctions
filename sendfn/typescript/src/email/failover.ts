@@ -1,5 +1,6 @@
 import { EmailProviderError } from 'sendfn/errors';
 import {
+  PROVIDER_LIST_REQUEST,
   readErrorField,
   type EmailFailureClass,
   type EmailProvider,
@@ -57,9 +58,9 @@ interface AttemptFailure {
 
 /** Checks the provider settings and returns a copy of the ordered list, or `undefined` when no list is set. */
 export function resolveEmailProviderList(selection: EmailProviderSelection): EmailProvider[] | undefined {
-  const { emailProvider, emailProviders } = selection;
+  const { emailProviders } = selection;
   if (emailProviders === undefined) return undefined;
-  if (emailProvider !== undefined) {
+  if (selection.emailProvider !== undefined) {
     throw new Error('Set either emailProvider or emailProviders, not both.');
   }
   if (!Array.isArray(emailProviders) || emailProviders.length === 0) {
@@ -77,6 +78,7 @@ export function createEmailFailoverRunner(
   providers: readonly EmailProvider[],
   options: EmailFailoverOptions = {},
 ): EmailFailoverRunner {
+  const failoverOnUncertain = options.failoverOnUncertain === true;
   const initializations = new Map<EmailProvider, Promise<void>>();
   const activeSends = new Set<Promise<EmailFailoverResult>>();
 
@@ -117,7 +119,7 @@ export function createEmailFailoverRunner(
 
     for (const provider of providers) {
       // A copy per attempt: a provider that edits its request cannot change the next one's message.
-      const result = await attempt(provider, copyRequest(request));
+      const result = await attempt(provider, Object.assign(copyRequest(request), { [PROVIDER_LIST_REQUEST]: true }));
       if ('response' in result) {
         attempts.push({ provider: provider.name, outcome: 'sent' });
         return { provider, response: result.response, request, attempts };
@@ -130,14 +132,14 @@ export function createEmailFailoverRunner(
         ...(failure.code ? { errorCode: failure.code } : {}),
       });
       const tryNext = failure.failureClass === 'failover' ||
-        (failure.failureClass === 'uncertain' && options.failoverOnUncertain === true);
+        (failure.failureClass === 'uncertain' && failoverOnUncertain);
       if (!tryNext) break;
     }
 
     throw new EmailProviderError(failure?.message ?? DEFAULT_FAILURE_MESSAGE, {
       ...(failure?.code ? { code: failure.code } : {}),
       // Repeating an uncertain send could deliver the message twice.
-      retryable: failure?.failureClass !== 'uncertain' && failure?.retryable === true,
+      retryable: failure?.retryable === true && !attempts.some(({ outcome }) => outcome === 'uncertain'),
       cause: failure?.cause,
       attempts,
     });

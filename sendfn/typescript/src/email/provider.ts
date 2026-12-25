@@ -73,6 +73,9 @@ export interface SendEmailResponse {
   };
 }
 
+/** Marks a request sent through a provider list. `Symbol.for`, because entry points are bundled separately. */
+export const PROVIDER_LIST_REQUEST = Symbol.for('sendfn.providerListRequest');
+
 /** Reads a field of an untrusted thrown value, whose accessor can itself throw. */
 export function readErrorField(error: unknown, field: 'message' | 'code'): unknown {
   try {

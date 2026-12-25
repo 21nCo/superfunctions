@@ -5,6 +5,7 @@
  */
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -37,13 +38,35 @@ afterAll(async () => {
 
 const refused = { provider: 'resend', outcome: 'uncertain', errorCode: 'RESEND_REQUEST_FAILED' };
 
+async function send(endpoint: string, failoverOnUncertain: boolean): Promise<unknown> {
+  const response = await mf.dispatchFetch('https://sendfn.workerd.test/', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint, failoverOnUncertain }),
+  });
+  return response.json();
+}
+
+it('a redirect after the message was taken is uncertain and not followed', async () => {
+  const paths: (string | undefined)[] = [];
+  const server = createHttpServer((incoming, answer) => {
+    paths.push(incoming.url);
+    answer.writeHead(incoming.url === '/emails' ? 303 : 429, { location: '/status' }).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = server.address() as { port: number };
+    expect(await send(`http://127.0.0.1:${port}/emails`, false))
+      .toEqual({ ok: false, attempts: [{ provider: 'resend', outcome: 'uncertain', errorCode: 'RESEND_303' }] });
+    expect(paths).toEqual(['/emails']);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 it.each([
   [false, { ok: false, attempts: [refused] }],
   [true, { ok: true, attempts: [refused, { provider: 'cloudflare-email', outcome: 'sent' }] }],
 ])('a refused connection with failoverOnUncertain %s', async (failoverOnUncertain, expected) => {
-  const response = await mf.dispatchFetch('https://sendfn.workerd.test/', {
-    method: 'POST',
-    body: JSON.stringify({ endpoint: refusedEndpoint, failoverOnUncertain }),
-  });
-  expect(await response.json()).toEqual(expected);
+  expect(await send(refusedEndpoint, failoverOnUncertain)).toEqual(expected);
 });

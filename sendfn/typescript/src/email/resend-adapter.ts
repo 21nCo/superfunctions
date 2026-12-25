@@ -1,4 +1,5 @@
 import {
+  PROVIDER_LIST_REQUEST,
   readErrorField,
   type EmailFailureClass,
   type EmailProvider,
@@ -58,6 +59,8 @@ const OUTAGE_ERROR_NAMES: ReadonlySet<unknown> = new Set(['service_unavailable',
 function responseFailureClass(status: number, name: unknown): EmailFailureClass {
   // Another request with the same key is still in progress and may send the message.
   if (name === 'concurrent_idempotent_requests') return 'uncertain';
+  // A redirect that was not followed: the endpoint may already have taken the message.
+  if (status < 400) return 'uncertain';
   // Any other server or gateway error can follow a message that Resend already accepted.
   if (status >= 500) return OUTAGE_ERROR_NAMES.has(name) ? 'failover' : 'uncertain';
   if (CREDENTIAL_ERROR_NAMES.has(name) || status === 401 || status === 429) return 'failover';
@@ -119,6 +122,7 @@ export class ResendAdapter implements EmailProvider {
     try {
       const init = {
         method: 'POST',
+        ...(PROVIDER_LIST_REQUEST in params ? { redirect: 'manual' as const } : {}),
         headers: {
           Authorization: `Bearer ${this.config.apiKey}`,
           'Content-Type': 'application/json',
