@@ -95,16 +95,33 @@ async function enforceBodyLimit(ctx: Pick<RouteContext, 'text'>): Promise<void> 
   }
 }
 
+/** The router's own 413 error, answered in the SendFn envelope when middleware lets it through to the router. */
+class EnvelopedPayloadTooLargeError extends RouterPayloadTooLargeError {
+  constructor(error: RouterPayloadTooLargeError, private readonly request: Request) {
+    super(error.message, error.code);
+  }
+
+  override toResponse(): Response {
+    const { code, message, retryable } = new PayloadTooLargeError(this.message);
+    return buildErrorResponse({ code, message, retryable }, createRequestId(this.request), this.statusCode);
+  }
+}
+
 /**
  * Refuses a body that was read from outside the route context: it is incomplete, even when the rest parses.
  * A body read through the context is cached there, so middleware and the handler can share it.
+ * A body over the limit gets the SendFn envelope, also when middleware is the first to read it.
  */
 const guardBodyReads: Middleware = (req, ctx, next) => {
   let readByContext = false;
   const guard = <T>(read: () => Promise<T>) => async (): Promise<T> => {
     if (!readByContext && req.bodyUsed) throw new TypeError('Request body was already read');
     readByContext = true;
-    return read();
+    try {
+      return await read();
+    } catch (error) {
+      throw error instanceof RouterPayloadTooLargeError ? new EnvelopedPayloadTooLargeError(error, req) : error;
+    }
   };
   ctx.json = guard(ctx.json) as RouteContext['json'];
   ctx.text = guard(ctx.text);

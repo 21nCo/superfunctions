@@ -1,3 +1,4 @@
+import { ForbiddenError } from '@superfunctions/http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EmailProvider } from '../src/email/provider';
 import { sendfn } from '../src/sendfn';
@@ -194,6 +195,50 @@ describe('HTTP request body limit', () => {
 
     expect((await post(router, emailBody(4096).body)).status).toBe(201);
     expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['json', 'declared'],
+    ['json', 'stream'],
+    ['text', 'declared'],
+    ['text', 'stream'],
+    ['formData', 'declared'],
+    ['formData', 'stream'],
+  ] as const)('answers 413 in the envelope when middleware reads a body over the limit with ctx.%s() (%s)', async (method, transfer) => {
+    const { create, sendEmail } = setup(4096);
+    const { router } = create();
+    router.use(async (_req: Request, ctx: any, next: () => Promise<Response>) => {
+      await ctx[method]();
+      return next();
+    });
+
+    const response = await post(router, emailBody(4097).body, transfer);
+
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      data: null,
+      error: {
+        code: 'SENDFN_PAYLOAD_TOO_LARGE',
+        message: 'Request body exceeds the maximum allowed size of 4096 bytes',
+        retryable: false,
+      },
+      meta: { requestId: 'req_body_limit', version: 'v0' },
+    });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('keeps the answers of the router for other errors', async () => {
+    const { router } = setup().create();
+    router.use(async () => {
+      throw new ForbiddenError('Not from here', 'HOST_FORBIDDEN');
+    });
+
+    const forbidden = await post(router, emailBody(4096).body);
+    expect(forbidden.status).toBe(403);
+    await expect(forbidden.json()).resolves.toEqual({ error: 'Not from here', code: 'HOST_FORBIDDEN' });
+    expect((await router.handle(request('', 'declared', 'POST', '/missing'))).status).toBe(404);
+    expect((await router.handle(request('', 'declared', 'PUT', '/email'))).status).toBe(405);
   });
 
   it('answers 400 for a body that router middleware has partly read outside the context', async () => {
