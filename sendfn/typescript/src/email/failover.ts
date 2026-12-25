@@ -158,7 +158,7 @@ export function createEmailFailoverRunner(
   };
 }
 
-/** Copies every container in the request and the attachment bytes; nested metadata values stay shared. */
+/** Copies every container in the request, nested metadata included, and the attachment bytes. */
 function copyRequest(request: SendEmailRequest): SendEmailRequest {
   return {
     ...request,
@@ -172,8 +172,66 @@ function copyRequest(request: SendEmailRequest): SendEmailRequest {
     })),
     headers: request.headers && { ...request.headers },
     tags: request.tags && { ...request.tags },
-    metadata: request.metadata && { ...request.metadata },
+    metadata: request.metadata && copyMetadataValue({ ...request.metadata }, new Map()),
   };
+}
+
+/**
+ * Copies nested plain objects, arrays, dates, maps and sets. Anything else (a function, a class
+ * instance) and anything that cannot be read stays shared: unlike `structuredClone`, this never
+ * throws, so it refuses no metadata that a provider accepts.
+ */
+function copyMetadataValue<T>(value: T, copies: Map<unknown, unknown>): T {
+  if (typeof value !== 'object' || value === null) return value;
+  if (copies.has(value)) return copies.get(value) as T;
+  try {
+    return copyMetadataContainer(value, copies) as T;
+  } catch {
+    copies.set(value, value);
+    return value;
+  }
+}
+
+function copyMetadataContainer(source: object, copies: Map<unknown, unknown>): unknown {
+  // Each copy is registered before its contents are copied, so a cycle ends.
+  const register = <C extends object>(copy: C): C => {
+    copies.set(source, copy);
+    return copy;
+  };
+  const prototype: unknown = Object.getPrototypeOf(source);
+  if (prototype === Date.prototype) return register(new Date((source as Date).getTime()));
+  if (prototype === Map.prototype) {
+    const copy = register(new Map<unknown, unknown>());
+    for (const [key, item] of source as Map<unknown, unknown>) {
+      copy.set(copyMetadataValue(key, copies), copyMetadataValue(item, copies));
+    }
+    return copy;
+  }
+  if (prototype === Set.prototype) {
+    const copy = register(new Set<unknown>());
+    for (const item of source as Set<unknown>) copy.add(copyMetadataValue(item, copies));
+    return copy;
+  }
+
+  const isArray = Array.isArray(source);
+  // Also true for a plain object or array of another realm; false for a class instance.
+  const objectPrototype = isArray && prototype !== null ? Object.getPrototypeOf(prototype) : prototype;
+  if (objectPrototype !== null && Object.getPrototypeOf(objectPrototype) !== null) return register(source);
+
+  const copy = register(isArray ? [] : Object.create(prototype as object | null) as object);
+  for (const key of Reflect.ownKeys(source)) {
+    let property = Object.getOwnPropertyDescriptor(source, key)!;
+    // A hidden property, such as an array's length, and one whose getter throws are kept as they are.
+    if (property.enumerable) {
+      try {
+        const value = copyMetadataValue(Reflect.get(source, key), copies);
+        property = { value, enumerable: true, writable: true, configurable: true };
+      } catch {}
+    }
+    // Defined, not assigned, so a `__proto__` key stays data.
+    Object.defineProperty(copy, key, property);
+  }
+  return copy;
 }
 
 const DEFAULT_FAILURE_MESSAGE = 'SendFn email delivery failed';

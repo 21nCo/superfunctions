@@ -138,6 +138,55 @@ describe('ordered email provider list sending', () => {
     expect(result).toMatchObject(delivered);
   });
 
+  it('gives every provider and the result the nested metadata present when the send began', async () => {
+    const nested = () => ({
+      order: { lines: [{ sku: 'original' }] }, at: new Date(0), byId: new Map([['a', { sku: 'original' }]]),
+      flags: new Set(['original']),
+    });
+    const metadata = nested();
+    const change = (target: ReturnType<typeof nested>) => {
+      target.order.lines[0]!.sku = 'changed';
+      target.order.lines.push({ sku: 'extra' });
+      target.at.setTime(1);
+      target.byId.get('a')!.sku = 'changed';
+      target.flags.add('extra');
+    };
+    const [first, second] = [fakeProvider('first'), fakeProvider('second')];
+    first.sendEmail.mockImplementation(async (received: any) => {
+      expect(received.metadata).toEqual(nested());
+      change(metadata);
+      change(received.metadata);
+      return failed('failover');
+    });
+    const result = await client([first, second]).email({ ...message, metadata });
+    expect(second.sendEmail.mock.calls[0]![0]).toMatchObject({ metadata: nested() });
+    expect(result.metadata).toEqual(nested());
+  });
+
+  it('sends metadata that cannot be cloned, and serializes it as before', async () => {
+    class Account { #id = 'test-account'; toJSON() { return this.#id; } }
+    const cycle: Record<string, unknown> = { toJSON: () => 'cycle' };
+    cycle.self = cycle;
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const serializable = {
+      nested: {
+        account: new Account(), list: [1, , 3], run: () => 'result', cycle, bytes: Buffer.from('original'),
+        own: JSON.parse('{"__proto__":{"admin":true}}'), bare: Object.assign(Object.create(null), { a: 1 }),
+        frozen: Object.freeze([Object.freeze({ a: 1 })]),
+      },
+    };
+    const unreadableParts = { proxy, get broken() { return unreadable(); } };
+    const provider = fakeProvider('first');
+    await client([provider]).email({ ...message, metadata: { ...serializable, unreadableParts } });
+    const received = (provider.sendEmail.mock.calls[0]![0] as any).metadata;
+    expect(JSON.stringify({ nested: received.nested })).toBe(JSON.stringify(serializable));
+    expect(received.nested.run()).toBe('result');
+    expect(received.nested.cycle.self).toBe(received.nested.cycle);
+    expect(received.unreadableParts.proxy).toBe(proxy);
+    expect(() => received.unreadableParts.broken).toThrow('unreadable');
+  });
+
   it.each<[string, () => unknown, string, unknown]>([
     ['never', () => failed('never'), 'never', 'message for TEST_FAILURE'],
     ['no class', () => failed(), 'never', 'message for TEST_FAILURE'],
@@ -304,6 +353,28 @@ describe('Cloudflare failure classes', () => {
   ])('classes %s', async (_label, binding, extra, failureClass) => {
     const { error } = await cloudflareEmailAdapter({ binding: binding as never }).sendEmail({ ...request, ...extra });
     expect(error?.failureClass).toBe(failureClass);
+  });
+});
+
+describe('Cloudflare acknowledgment', () => {
+  it('does not send again when the message id cannot be read after the send went through', async () => {
+    const readMessageId = vi.fn(() => { throw Object.assign(new Error('late'), { code: 'E_RATE_LIMIT_EXCEEDED' }); });
+    const send = vi.fn(async () => Object.defineProperty({}, 'messageId', { get: readMessageId }));
+    const second = fakeProvider('second');
+    const error = await rejection(client([cloudflareEmailAdapter({ binding: { send } }), second]).email(message));
+    expect(error.attempts).toEqual([
+      { provider: 'cloudflare-email', outcome: 'uncertain', errorCode: 'CLOUDFLARE_EMAIL_NO_MESSAGE_ID' },
+    ]);
+    expect(send).toHaveBeenCalledOnce();
+    expect(readMessageId).toHaveBeenCalledOnce();
+    expect(second.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('reads the message id once', async () => {
+    const readMessageId = vi.fn<() => unknown>(() => undefined).mockReturnValueOnce('test-message');
+    const send = async () => Object.defineProperty({}, 'messageId', { get: readMessageId });
+    await expect(cloudflareEmailAdapter({ binding: { send } }).sendEmail(request))
+      .resolves.toMatchObject({ success: true, messageId: 'test-message', providerMessageId: 'test-message' });
   });
 });
 
