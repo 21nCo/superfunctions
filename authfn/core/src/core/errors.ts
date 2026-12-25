@@ -157,18 +157,16 @@ export class AuthFnRegionMismatchError extends AuthFnError {
   }
 }
 
-/** Raised when the region lookup store does not show who owns an identifier after a claim. Retry the request. */
+/**
+ * Raised when the region lookup store does not show who owns an identifier
+ * after a claim. Retry the request when `retryable` is true.
+ */
 export class AuthFnRegionLookupUnavailableError extends AuthFnError {
-  constructor(
-    message: string = 'Region lookup ownership could not be confirmed',
-    details?: Record<string, unknown>,
-    cause?: unknown
-  ) {
-    super('AUTHFN_REGION_LOOKUP_UNAVAILABLE', message, {
+  constructor(options: { retryable?: boolean; cause?: unknown } = {}) {
+    super('AUTHFN_REGION_LOOKUP_UNAVAILABLE', 'Region lookup ownership could not be confirmed', {
       status: 503,
-      retryable: true,
-      details,
-      cause
+      retryable: options.retryable ?? true,
+      cause: options.cause
     });
     this.name = 'AuthFnRegionLookupUnavailableError';
   }

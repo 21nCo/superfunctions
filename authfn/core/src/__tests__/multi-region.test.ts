@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestServer } from './test-server.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { authFnEmailOtpPlugin } from '@authfn/email-otp';
@@ -8,7 +8,7 @@ import {
   type AuthFnRegionLookupRecord
 } from '@authfn/multi-region';
 import { authFnPasswordPlugin } from '@authfn/password';
-import type { ConditionalKVStoreAdapter } from '@superfunctions/db';
+import type { ConditionalKVStoreAdapter, KVStoreAdapter } from '@superfunctions/db';
 import type { AuthFnDeliveryRequest, AuthFnPlugin, AuthFnRuntimeConfig } from '../index.js';
 import { findUserByPrimaryEmail } from '../core/users.js';
 import { buildLookupResult, lookupRegionByIdentifier, registerUserRegion } from '../core/regions.js';
@@ -1173,7 +1173,7 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   });
 
   /** One directory shared by every region, keeping the exact stored strings. */
-  function createSharedDirectory(): { values: Map<string, string>; store: Required<ConditionalKVStoreAdapter> } {
+  function createSharedDirectory(keepExpiring = false): { values: Map<string, string>; store: Required<ConditionalKVStoreAdapter> } {
     const values = new Map<string, string>();
     const store = {
       get: async (id: string) => values.get(id) ?? null,
@@ -1186,10 +1186,12 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
         values.set(input.key, input.value);
         return { inserted: true };
       },
-      compareAndSet: async (input: { key: string; expected: string | null; value: string }) => {
+      compareAndSet: async (input: { key: string; expected: string | null; value: string; ttlSeconds?: number }) => {
         const existing = values.get(input.key);
         if ((existing ?? null) !== input.expected) return { updated: false, existing };
-        values.set(input.key, input.value);
+        // A value with a lifetime expires at once, which keeps the tests free of waits.
+        if (input.ttlSeconds === undefined || keepExpiring) values.set(input.key, input.value);
+        else values.delete(input.key);
         return { updated: true };
       },
       delete: async (id: string) => {
@@ -1200,7 +1202,7 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   }
 
   /** A region with its own database. `failProfileWrites` fails that many profile inserts. */
-  function createRegion(regionId: 'us' | 'eu', lookupStore: ConditionalKVStoreAdapter, failProfileWrites = 0) {
+  function createRegion(regionId: 'us' | 'eu', lookupStore: ConditionalKVStoreAdapter, failProfileWrites = 0, kv?: KVStoreAdapter) {
     const database = memoryAdapter({ debug: false });
     const create = database.create.bind(database);
     database.create = (async (input: Parameters<typeof create>[0]) => {
@@ -1215,7 +1217,8 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
       namespace: 'authfn',
       environment: authFnMultiRegionEnvironment({ regions, lookupStore }),
       plugins: [authFnPasswordPlugin(), authFnMultiRegionPlugin()],
-      pluginRuntime: {}
+      pluginRuntime: {},
+      ...(kv ? { stores: { kv } } : {})
     };
     const auth = createTestServer(config);
     return {
@@ -1285,7 +1288,12 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     expect((await us.signUp()).status).toBe(200);
     await expect(us.rowCounts()).resolves.toEqual([1, 1, 1]);
     const user = await findUserByPrimaryEmail(us.config, email);
-    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: 'us' });
+    if (before && !conditional) {
+      // Without an atomic swap the older entry stays exactly as it was.
+      expect(values.get(key)).toBe(before);
+    } else {
+      expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: 'us' });
+    }
   });
 
   it('keeps the entry of the same owner when a repeated registration fails, then completes it', async () => {
@@ -1319,11 +1327,16 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id });
   });
 
-  it.each(['direct', 'gateway'] as const)('removes its own %s entry when a later critical step fails', async (mode) => {
+  it.each([
+    { mode: 'direct', passState: true, conditional: true },
+    { mode: 'direct', passState: false, conditional: true },
+    { mode: 'direct', passState: false, conditional: false },
+    { mode: 'gateway', passState: true, conditional: true }
+  ] as const)('removes its own $mode entry when a later critical step fails (hook passes state: $passState, swap: $conditional)', async ({ mode, passState, conditional }) => {
     const { values, store } = createSharedDirectory();
     const pluginConfig = {
       regions,
-      lookupStore: store,
+      lookupStore: { ...store, compareAndSet: conditional ? store.compareAndSet : undefined },
       ...(mode === 'gateway' ? {
         routing: { mode, publicAuthority: 'https://account.example.com', cell: { regionId: 'us' } }
       } : {})
@@ -1338,7 +1351,7 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
         await registerUserRegion(config, pluginConfig, {
           user: { id: String(user.id), primaryEmail: email },
           environment: { issuer: regions[0].authority, baseUrl: regions[0].authority, regionId: 'us' },
-          operationState: ctx.operationState
+          ...(passState ? { operationState: ctx.operationState } : {})
         });
         expect(values.has(key)).toBe(true);
         throw new AuthFnConflictError('later step failed');
@@ -1347,5 +1360,187 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
 
     expect(values.size).toBe(0);
     await expect(findUserByPrimaryEmail(config, email)).resolves.toBeNull();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const registerOwner = (config: AuthFnRuntimeConfig, lookupStore: ConditionalKVStoreAdapter) =>
+    registerUserRegion(config, { regions, lookupStore }, {
+      user: { id: 'user_owner', primaryEmail: email },
+      environment: { issuer: regions[0].authority, baseUrl: regions[0].authority, regionId: 'us' }
+    });
+
+  it.each(['loses', 'wins'] as const)('keeps the entry when a registration that %s the claim fails after its twin committed', async (outcome) => {
+    // Both registrations of the same user carry the same timestamps.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T00:00:00.000Z') });
+    const { values, store } = createSharedDirectory();
+    const { config } = createRegion('us', store);
+    const failing = createRegion('us', store, 1).config.database;
+    failing.findOne = config.database.findOne.bind(config.database);
+    let twinRan = false;
+    let committed: string | undefined;
+
+    await expect(registerOwner({ ...config, database: failing }, {
+      ...store,
+      setIfAbsent: async (input) => {
+        const early = outcome === 'wins' ? await store.setIfAbsent(input) : undefined;
+        if (!twinRan) {
+          twinRan = true;
+          await registerOwner(config, store);
+          committed = values.get(key);
+        }
+        return early ?? store.setIfAbsent(input);
+      }
+    })).rejects.toThrow('profile write failed');
+
+    expect(committed).toBeDefined();
+    expect(values.get(key)).toBe(committed);
+  });
+
+  it.each([
+    { undo: 'works', swapDown: false },
+    { undo: 'is unavailable too', swapDown: true }
+  ])('converges on retry after an unseen claim landed and its undo $undo', async ({ swapDown }) => {
+    const { values, store } = createSharedDirectory();
+    let down = false;
+    let recovered = false;
+    const us = createRegion('us', {
+      ...store,
+      get: async (id) => {
+        if (down) throw new Error('store unavailable');
+        return store.get(id);
+      },
+      setIfAbsent: async (input) => {
+        const result = await store.setIfAbsent(input);
+        if (!recovered) {
+          down = true;
+          throw new Error('response lost');
+        }
+        return result;
+      },
+      compareAndSet: async (input) => {
+        if (down && swapDown) throw new Error('store unavailable');
+        return store.compareAndSet(input);
+      }
+    });
+
+    const failed = await us.signUp();
+    expect(failed.status).toBe(503);
+    expect((await failed.json()).error).toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', retryable: true });
+    expect(values.has(key)).toBe(swapDown);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+
+    down = false;
+    recovered = true;
+    expect((await us.signUp()).status).toBe(200);
+    const user = await findUserByPrimaryEmail(us.config, email);
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: 'us' });
+  });
+
+  it('does not promise a retry when an unseen claim cannot be undone', async () => {
+    const { values, store } = createSharedDirectory();
+    let landed = false;
+    const us = createRegion('us', {
+      ...store,
+      compareAndSet: undefined,
+      get: async (id) => (landed ? null : store.get(id)),
+      setIfAbsent: async (input) => {
+        await store.setIfAbsent(input);
+        landed = true;
+        throw new Error('response lost');
+      }
+    });
+
+    const failed = await us.signUp();
+    expect(failed.status).toBe(503);
+    expect((await failed.json()).error).toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', retryable: false });
+    expect(values.has(key)).toBe(true);
+  });
+
+  it.each([
+    { entry: 'of another namespace', extra: { namespace: 'other', claimId: 'claim_test' }, authority: regions[0].authority },
+    { entry: 'written without a claim', extra: {}, authority: regions[0].authority },
+    { entry: 'of another authority', extra: { namespace: 'authfn', claimId: 'claim_test' }, authority: 'https://other.example.com' }
+  ])('never takes over an entry $entry', async ({ extra, authority }) => {
+    const { values, store } = createSharedDirectory();
+    const entry = JSON.stringify({ ...JSON.parse(ownerlessEntry), userId: 'user_elsewhere', authority, ...extra });
+    values.set(key, entry);
+    const us = createRegion('us', store);
+
+    expect((await us.signUp()).status).toBe(409);
+    expect(values.get(key)).toBe(entry);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+  });
+
+  it('never takes over the entry of a user that this region still has', async () => {
+    const { values, store } = createSharedDirectory();
+    const us = createRegion('us', store);
+    expect((await us.signUp()).status).toBe(200);
+    const entry = values.get(key);
+    // The owner changed the email, so the address is free in the database only.
+    const owner = await findUserByPrimaryEmail(us.config, email);
+    await us.config.database.update({
+      model: 'users',
+      where: [{ field: 'id', operator: 'eq', value: owner?.id }],
+      data: { primaryEmail: 'renamed@example.com' },
+      namespace: 'authfn'
+    });
+
+    expect((await us.signUp()).status).toBe(409);
+    expect(values.get(key)).toBe(entry);
+  });
+
+  it.each([
+    { failure: 'the swap reports an error', conditional: true, failing: 'store' },
+    { failure: 'the delete reports an error', conditional: false, failing: 'store' },
+    { failure: 'the cache cannot be cleared', conditional: true, failing: 'cache' },
+    { failure: 'the cache cannot be cleared, without a swap', conditional: false, failing: 'cache' }
+  ])('keeps an entry claimed by another region right after the undo when $failure', async ({ conditional, failing }) => {
+    const { values, store } = createSharedDirectory();
+    const eu = createRegion('eu', store);
+    let winningEntry: string | undefined;
+    // The undo has landed. The other region takes the address, then the step fails.
+    const claimElsewhereAndFail = async () => {
+      if (!winningEntry && !values.has(key)) {
+        expect((await eu.signUp()).status).toBe(200);
+        winningEntry = values.get(key);
+      }
+      throw new Error('response lost');
+    };
+    const kv: KVStoreAdapter = {
+      get: async () => null,
+      set: async () => undefined,
+      delete: claimElsewhereAndFail
+    };
+    const us = createRegion('us', {
+      ...store,
+      delete: async (id) => {
+        await store.delete(id);
+        if (failing === 'store') await claimElsewhereAndFail();
+      },
+      compareAndSet: conditional ? async (input) => {
+        const result = await store.compareAndSet(input);
+        if (failing === 'store') await claimElsewhereAndFail();
+        return result;
+      } : undefined
+    }, 1, failing === 'cache' ? kv : undefined);
+
+    expect((await us.signUp()).status).toBe(500);
+    expect(winningEntry).toBeDefined();
+    expect(values.get(key)).toBe(winningEntry);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+  });
+
+  it.each(['us', 'eu'] as const)('lets region %s claim an entry that was released but has not expired', async (next) => {
+    const { values, store } = createSharedDirectory(true);
+    expect((await createRegion('us', store, 1).signUp()).status).toBe(500);
+    expect(values.has(key)).toBe(true);
+
+    const region = createRegion(next, store);
+    expect((await region.signUp()).status).toBe(200);
+    const user = await findUserByPrimaryEmail(region.config, email);
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: next });
   });
 });

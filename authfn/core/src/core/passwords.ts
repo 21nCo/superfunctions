@@ -32,6 +32,7 @@ import { updateRowIfMatches } from './conditional-update.js';
 import {
   getMultiRegionPluginConfig,
   releaseRegisteredRegionLookup,
+  trackSignUpRegionLookups,
   unregisterRegionLookupForIdentifier
 } from './regions.js';
 import {
@@ -163,6 +164,7 @@ export async function signUpWithPassword(
     });
     let credential: AuthFnPasswordCredentialRecord | undefined;
     const operationState = new Map<symbol, unknown>();
+    const endLookupTracking = trackSignUpRegionLookups(user.id, operationState);
 
     try {
       credential = await createPasswordCredential(config, {
@@ -192,6 +194,8 @@ export async function signUpWithPassword(
     } catch (error) {
       await rollbackPasswordSignUp(config, user.id, operationState, user.primaryEmail, credential?.id);
       throw error;
+    } finally {
+      endLookupTracking();
     }
   });
 }
