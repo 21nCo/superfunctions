@@ -16,14 +16,20 @@
   "scripts": {
     "build": "node scripts/compile-schema.mjs && tsup",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test test/validation.test.mjs test/pack.test.mjs test/migrations.test.cjs",
+    "test": "npm run build && node --test test/validation.test.mjs test/pack.test.mjs test/compile-react.test.mjs test/migrations.test.cjs",
     "prepack": "npm run build"
   },
   "dependencies": {
     "@uifn/tokens": "0.0.8"
   },
   "devDependencies": {
+    "@iterbar/react": "0.6.0",
+    "@uifn/components-react": "0.0.40",
     "ajv": "8.20.0",
+    "esbuild": "0.21.5",
+    "jsdom": "^27.0.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
     "tsup": "^8.0.0",
     "tsx": "4.21.0",
     "typescript": "^5.0.0"

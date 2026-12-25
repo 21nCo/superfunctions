@@ -18,6 +18,25 @@ if (result.ok) {
 
 The catalog can be the canonical catalog document itself. The API needs its `catalogVersion` and `primitives[].id`. A successful result preserves the input's arrays, IDs, literal text, token references and alternative selections. Diagnostics use JSON Pointer paths, with the empty string pointing to the entire document.
 
+## Compile to React
+
+```ts
+import { compileReact } from '@uifn/design';
+
+const result = compileReact(parsedJson, canvasMetadata);
+if (result.ok) await writeFile('design.jsx', result.code);
+```
+
+The second argument is the parsed UIfn [canvas metadata](../catalog/README.md#canvas-metadata) for the document's catalog version. Verify its signature before you pass it. The result is `{ ok: true, code }`, or the same path-based diagnostics as `validateDesign` and no code. The same input always gives the same code.
+
+The code is a JSX module for the automatic JSX runtime, with a default-exported `Design` component. It imports each part from `@uifn/components-react/<primitive>` and, when the document has alternatives, `Variants` from `@iterbar/react`. Install both packages and React in the app, load `@uifn/components/styles.css` once, and apply the document's theme with `@uifn/theme`; the code does neither. In development, Iterbar switches between the alternatives. A production build renders the default.
+
+- A slot's nodes go inside the matching part, wrapped in the parts the catalog places around it. Only the slots a file names, and those wrappers, are rendered: name a slot with an empty array to render an empty part, such as a meter's `track` and `range`.
+- Slots within one component follow the catalog's anatomy order. Nodes within a slot keep the file's order.
+- A token reference reads the theme value from a `tokens` constant in the module.
+- Text and props are printed as JavaScript literals, never as markup.
+- Unknown props and slots, values that don't match the catalog's prop type, missing required props and nodes inside an `img` or `input` are reported. So are parts that need their own prop, such as a tab trigger's `value`, because format v1 has no place for it.
+
 ## Format v1
 
 The [JSON Schema](schema/v1.json) is available at the package subpath `@uifn/design/schema/v1.json`. See the complete [workspace settings design](examples/workspace-settings.uifn.json) in the source repository.
