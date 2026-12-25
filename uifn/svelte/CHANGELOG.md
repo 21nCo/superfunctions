@@ -14,6 +14,7 @@
 - In an open Menu or ContextMenu, focus stays on a control inside the menu while the highlight stays the same.
 - In an open Menubar, Enter or Space on a control inside the menu no longer moves focus back to the highlighted item, so a button there gets its click.
 - Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+- Update exact UIfn pins for the forced-colors pagination fix.
 
 ## 0.0.39
 

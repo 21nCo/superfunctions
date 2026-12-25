@@ -4,6 +4,7 @@
 
 - Button: a link with the button look (`<a>`) has no underline, except in the `link` variant.
 - Document `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip props in the generated catalog.
+- In forced colors, a disabled current pagination page reads as disabled (`GrayText`) instead of taking the `Highlight` fill.
 
 ## 0.0.25
 

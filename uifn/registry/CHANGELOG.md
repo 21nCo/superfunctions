@@ -5,6 +5,7 @@
 - Refresh preset pins and the delivery catalog for the form control fixes.
 - Refresh preset pins and the delivery catalog for menu item selection and `closeOnSelect`.
 - Regenerate the registry catalog with the Popover, HoverCard and Tooltip offset inputs.
+- Refresh the catalog pins for the forced-colors pagination fix.
 
 ## 0.0.38
 

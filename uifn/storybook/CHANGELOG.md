@@ -5,6 +5,7 @@
 - Use the registry catalog for the form control fixes.
 - Use the registry catalog for menu item selection and `closeOnSelect`.
 - Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
+- Update exact UIfn pins for the forced-colors pagination fix.
 
 ## 0.0.39
 

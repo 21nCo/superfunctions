@@ -4517,10 +4517,15 @@
 
     :where(
       [data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])),
-      [data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"], [data-selected]:not([data-selected="false"]))
+      [data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is([aria-current="page"], [data-selected]:not([data-selected="false"])):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])))
     ):where(:not([data-uifn-unstyled="true"])) {
       background: Highlight;
       color: HighlightText;
+    }
+
+    /* A disabled page reads as disabled even when it is the current one. */
+    :where([data-uifn-component="pagination"][data-uifn-part="pageTrigger"]:is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))):where(:not([data-uifn-unstyled="true"])) {
+      color: GrayText;
     }
 
     :where([data-uifn-component="table"][data-uifn-part="row"]:is([aria-selected="true"], [data-state="selected"], [data-selected]:not([data-selected="false"])):where(:not([data-uifn-unstyled="true"])) > [data-uifn-component="table"]:is([data-uifn-part="cell"], [data-uifn-part="head"]):not([data-uifn-unstyled="true"])) {

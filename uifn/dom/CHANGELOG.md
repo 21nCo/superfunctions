@@ -6,6 +6,7 @@
 - `createUIFnNativeFilePickerCapability`: `pick` takes an optional `signal` that ends an open pick and removes its listeners.
 - A Menu or ContextMenu no longer moves focus back to the highlighted item while the highlight stays the same and focus is on another control inside the menu. In Svelte, any key press on such a control moved focus away, so a button lost its Space press. A letter that matches an item still moves the highlight and focus.
 - The shared overlay binding reads `sideOffset`, `alignOffset` and `collisionPadding` from the controller state and follows later changes, so they reach the positioner (side offset 5 and collision padding 8 by default). This also covers direct `createUIFnOverlayDomBinding` calls: for Popover, HoverCard and Tooltip set the values on the controller, because the options of the same name now apply only to controllers without these fields.
+- Update exact UIfn pins for the forced-colors pagination fix.
 
 ## 0.0.37
 

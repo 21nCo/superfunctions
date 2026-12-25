@@ -7,6 +7,7 @@
 - Through `@uifn/svelte`: typing in an Input keeps the caret, early edits stay, label clicks change Checkbox and RadioGroup, and the FileUpload trigger opens the file picker.
 - The composed Menu calls `onSelect` once per selection, including when an item holds the app's own control.
 - Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
+- Update exact UIfn pins for the forced-colors pagination fix.
 
 ## 0.0.38
 
