@@ -190,7 +190,8 @@ function invalidResponse(resource: 'catalog' | 'entitlements'): BillFnClientErro
 /**
  * The provider a plan change must stay with: a recurring subscription changes only to a price of its own provider.
  * A one-time purchase is never changed in place, so its holder can buy from any provider. As in BillFn core, the kind
- * recorded on the purchase wins over the catalog's; a purchase of an unknown kind counts as recurring.
+ * recorded on the purchase wins over the catalog's. An older purchase whose price left the catalog has neither: it is
+ * a one-time purchase if it does not renew and has no period end.
  */
 function findChangeProvider(
   plans: BillFnPlanDefinition[],
@@ -204,7 +205,8 @@ function findChangeProvider(
     : plans
       .find((plan) => plan.planKey === subscription.planKey)
       ?.prices.find((price) => price.priceId === subscription.priceId && price.provider === subscription.provider)?.kind;
-  return kind === 'one_time' ? undefined : subscription.provider;
+  const oneTime = kind ? kind === 'one_time' : subscription.autoRenew === false && !subscription.currentPeriodEnd;
+  return oneTime ? undefined : subscription.provider;
 }
 
 function toPlanOption(

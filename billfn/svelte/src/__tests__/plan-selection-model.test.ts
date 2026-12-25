@@ -182,8 +182,20 @@ describe('BillFn plan selection', () => {
       name: 'a subscription recorded before its price became a lifetime one', priceId: 'mobile_lifetime', kind: 'subscription',
       selectable: ['mobile_month']
     },
-    { name: 'a purchase of an unknown kind', priceId: 'retired', selectable: ['mobile_month', 'mobile_lifetime'] }
-  ])('offers the right providers to the holder of $name', async ({ priceId, kind, selectable }) => {
+    { name: 'a purchase of an unknown kind', priceId: 'retired', selectable: ['mobile_month', 'mobile_lifetime'] },
+    {
+      name: 'an older lifetime purchase without a recorded kind whose price left the catalog', priceId: 'retired',
+      renewal: { autoRenew: false }, selectable: ['mobile_month', 'mobile_lifetime', 'web_lifetime']
+    },
+    {
+      name: 'an older renewing subscription whose price left the catalog', priceId: 'retired',
+      renewal: { autoRenew: true }, selectable: ['mobile_month', 'mobile_lifetime']
+    },
+    {
+      name: 'an older canceled subscription whose price left the catalog and whose period has not ended', priceId: 'retired',
+      renewal: { autoRenew: false, currentPeriodEnd: '2026-02-01T00:00:00.000Z' }, selectable: ['mobile_month', 'mobile_lifetime']
+    }
+  ])('offers the right providers to the holder of $name', async ({ priceId, kind, renewal, selectable }) => {
     const lifetime = { kind: 'one_time', interval: 'lifetime' } as const;
     const account = subscribed('mobile', 'active', 'apple');
     const { store, selectablePrices } = setup({
@@ -195,7 +207,7 @@ describe('BillFn plan selection', () => {
       }),
       entitlements: success({
         ...account.data,
-        subscription: { ...account.data.subscription, priceId, metadata: kind && { billfnPriceKind: kind } }
+        subscription: { ...account.data.subscription, ...renewal, priceId, metadata: kind && { billfnPriceKind: kind } }
       })
     });
     await store.refresh();
