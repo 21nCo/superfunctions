@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
+
+Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
 
 ### Added
 
@@ -29,6 +31,14 @@
   semantics, physical-locator quarantine for malformed SQLite grant IDs, lossy
   non-timestamp SQLite integer quarantine, and fail-closed SQLite readback when
   malformed bytes replace a classified text value (DATA-157).
+- With placement disabled, a public-link resolve request follows only the
+  host's `limits.maxPayloadBytes`, also when middleware reads the body first, so
+  a lower default in the HTTP router cannot reject it (DATA-178):
+  - A declared length over the limit returns 413 `LIMIT_EXCEEDED` before the
+    body is parsed, including when there is no body.
+  - When the resolve handler reads a body that was already partly read, it
+    returns 400 `DFQL_INVALID`. If middleware parses such a body first, the
+    response is still 500.
 
 ## 0.10.1
 
