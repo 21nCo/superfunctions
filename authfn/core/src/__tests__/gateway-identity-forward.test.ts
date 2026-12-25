@@ -169,6 +169,7 @@ describe('AuthFn canonical gateway verified caller identity', () => {
     ['expired session', new AuthFnSessionExpiredError(), 401],
     ['revoked session', new AuthFnSessionRevokedError(), 401],
     ['unauthenticated caller', new AuthFnUnauthenticatedError(), 401],
+    ['refusal from another copy of the package', Object.assign(new Error('test'), { code: 'AUTHFN_API_KEY_REVOKED' }), 401],
     ['verifier outage', new Error('test-outage'), 500]
   ])('dispatches nothing when a resource verifier throws for a(n) %s', async (_label, error, status) => {
     const harness = createForwardHarness(() => { throw error; });

@@ -11,7 +11,6 @@ import type {
 } from '../plugin-types.js';
 import type { AuthFnEventInput, AuthFnRuntimeConfig, AuthFnSession } from '../types.js';
 import {
-  AuthFnApiKeyRevokedError,
   AuthFnConfigError,
   AuthFnError,
   AuthFnPlacementDirectoryUnavailableError,
@@ -20,8 +19,6 @@ import {
   AuthFnRegionNotFoundError,
   AuthFnRoutingAssertionInvalidError,
   AuthFnRoutingCellUnavailableError,
-  AuthFnSessionExpiredError,
-  AuthFnSessionRevokedError,
   AuthFnUnauthenticatedError,
   AuthFnValidationError,
   toAuthFnError
@@ -50,6 +47,12 @@ const CALLER_KEY_ID_HEADER = `${CALLER_HEADER_PREFIX}key-id`;
 const CALLER_SCOPES_HEADER = `${CALLER_HEADER_PREFIX}scopes`;
 /** RFC 6749 section 3.3 `scope-token`: it has no space, so a scope can never read as two. */
 const SCOPE_TOKEN_PATTERN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
+const REFUSED_CREDENTIAL_CODES: ReadonlySet<string> = new Set([
+  'AUTHFN_API_KEY_REVOKED',
+  'AUTHFN_SESSION_EXPIRED',
+  'AUTHFN_SESSION_REVOKED',
+  'AUTHFN_UNAUTHENTICATED'
+]);
 const GATEWAY_OWNED_REQUEST_HEADER_PREFIXES = [INTERNAL_HEADER_PREFIX, CALLER_HEADER_PREFIX];
 const PLACEMENT_KEY_PREFIX = 'authfn:placement:';
 /** The gateway buffers routed bodies to sign their digest, so resource limits stay bounded. */
@@ -1634,20 +1637,23 @@ function verifiedCallerHeaders(identity: AuthFnGatewayIdentity, identityKey: str
     headers.push([CALLER_KEY_ID_HEADER, encodedKeyId]);
   }
   if (!Array.isArray(scopes)) return null;
-  // `for...of` also visits the holes of a sparse array, which `every` skips.
+  // `for...of` also visits the holes of a sparse array, which `every` skips. Only the checked
+  // values are sent.
+  const sentScopes: string[] = [];
   for (const scope of scopes) {
     if (typeof scope !== 'string' || !SCOPE_TOKEN_PATTERN.test(scope)) return null;
+    sentScopes.push(scope);
   }
-  if (scopes.length > 0) headers.push([CALLER_SCOPES_HEADER, scopes.join(' ')]);
+  if (sentScopes.length > 0) headers.push([CALLER_SCOPES_HEADER, sentScopes.join(' ')]);
   return headers;
 }
 
-/** Whether AuthFn threw because it refused the credential, not because it could not check it. */
+/**
+ * Whether AuthFn threw because it refused the credential, not because it could not check it.
+ * Matched by code, so a verifier using another installed copy of the package counts too.
+ */
 function isRefusedCredential(error: unknown): boolean {
-  return error instanceof AuthFnApiKeyRevokedError
-    || error instanceof AuthFnSessionExpiredError
-    || error instanceof AuthFnSessionRevokedError
-    || error instanceof AuthFnUnauthenticatedError;
+  return REFUSED_CREDENTIAL_CODES.has(readErrorCode(error));
 }
 
 /** Percent-encodes an ID so any text survives as a header value; null when it is not sendable text. */
