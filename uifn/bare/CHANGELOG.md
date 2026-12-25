@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.40
+
+- Release with `@uifn/core` and `@uifn/registry` at the same version.
+
 ## 0.0.38
 
 - Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.
