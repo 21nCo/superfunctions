@@ -27,8 +27,9 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   - A child inherits the fields and its own value wins; a value of `undefined`
     is left out, also when the child would inherit one. Values are read once, when the logger or child is created,
     into a JSON-safe copy, and each event gets its own copy of that.
-  - The logger's copy of the facts holds at most 8 KB of JSON, measured before
-    any stage or redaction, which can make the sent field larger. Past that it gets `_truncated: true`
+  - The `trusted` record the logger puts into an event holds at most 8 KB of
+    JSON, measured before any stage or redaction, which can make the sent field
+    larger. Past that it gets `_truncated: true`
     and the room is given out in key order: a value that no longer fits becomes
     `"[max-size]"`, and later ones that fit are kept. A name that does not fit
     even with that marker is left out, so put the facts you need most first.
@@ -43,7 +44,8 @@ description: "Create a logger, log at each level, add child loggers and flush pe
     The same happens when a redactor's own rules would change the name `trusted`
     to one it treats as sensitive. Another field that redaction renames to
     `trusted` or `trusted#<n>` is kept under a numbered name such as
-    `trusted#2`, always with its value masked, also when `allowlist` names it.
+    `trusted#2`. If that is not the name it had before, its value is always
+    masked, also when `allowlist` names it.
   - It counts towards the 64 KB event limit, but an oversized event loses its
     `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to

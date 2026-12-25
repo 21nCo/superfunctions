@@ -46,7 +46,8 @@ and other fields, `msg` included, are named by their field name, in one namespac
 `userId` exempts both the `userId` field and `ctx.userId`, but not
 `ctx.user.userId`), `trustedAllowlist` (the same for the checked facts in the
 `trusted` field, such as `trusted.region`; `allowlist` does not apply there, but naming `trusted` in it
-keeps the field from being masked as a whole, while its names and values are still redacted), `patterns`, `replacement`
+keeps the field from being masked as a whole: the names and values of a record are still
+redacted, a text is kept as it is), `patterns`, `replacement`
 (default `"[redacted]"`; it must not be empty or read as a sensitive key name
 such as `SECRET`, which throws; it is inserted
 literally, `$&` or `$1` are not expanded). Cycles become `"[circular]"` and
@@ -60,7 +61,8 @@ sanitization. Distinct keys that redact
 to the same text (two email keys) keep every value: later ones are stored
 under `"<key>#2"`, `"#3"` and so on, in key order (an allowlisted top-level name too). Schema field names (`msg`, `level`,
 `ctx`, `trusted`, `tags`, the ids) are never renamed or taken: an extra field whose name
-redacts to one is kept under `"<name>#2"`, for `trusted` with its value masked.
+redacts to one is kept under `"<name>#2"`, for `trusted` with its value masked unless it had
+that name before.
 
 Every value kind is handled alike by redaction and sanitization: `NaN` and
 `Infinity` become text; `new String`, `new Number` and `new Boolean` (JS only) become

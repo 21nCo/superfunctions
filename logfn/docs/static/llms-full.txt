@@ -94,8 +94,9 @@ Once 0.1.2 is released, install it with `npm install @logfn/core`. The
   - A child inherits the fields and its own value wins; a value of `undefined`
     is left out, also when the child would inherit one. Values are read once, when the logger or child is created,
     into a JSON-safe copy, and each event gets its own copy of that.
-  - The logger's copy of the facts holds at most 8 KB of JSON, measured before
-    any stage or redaction, which can make the sent field larger. Past that it gets `_truncated: true`
+  - The `trusted` record the logger puts into an event holds at most 8 KB of
+    JSON, measured before any stage or redaction, which can make the sent field
+    larger. Past that it gets `_truncated: true`
     and the room is given out in key order: a value that no longer fits becomes
     `"[max-size]"`, and later ones that fit are kept. A name that does not fit
     even with that marker is left out, so put the facts you need most first.
@@ -110,7 +111,8 @@ Once 0.1.2 is released, install it with `npm install @logfn/core`. The
     The same happens when a redactor's own rules would change the name `trusted`
     to one it treats as sensitive. Another field that redaction renames to
     `trusted` or `trusted#<n>` is kept under a numbered name such as
-    `trusted#2`, always with its value masked, also when `allowlist` names it.
+    `trusted#2`. If that is not the name it had before, its value is always
+    masked, also when `allowlist` names it.
   - It counts towards the 64 KB event limit, but an oversized event loses its
     `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to
@@ -252,7 +254,8 @@ and other fields, `msg` included, are named by their field name, in one namespac
 `userId` exempts both the `userId` field and `ctx.userId`, but not
 `ctx.user.userId`), `trustedAllowlist` (the same for the checked facts in the
 `trusted` field, such as `trusted.region`; `allowlist` does not apply there, but naming `trusted` in it
-keeps the field from being masked as a whole, while its names and values are still redacted), `patterns`, `replacement`
+keeps the field from being masked as a whole: the names and values of a record are still
+redacted, a text is kept as it is), `patterns`, `replacement`
 (default `"[redacted]"`; it must not be empty or read as a sensitive key name
 such as `SECRET`, which throws; it is inserted
 literally, `$&` or `$1` are not expanded). Cycles become `"[circular]"` and
@@ -266,7 +269,8 @@ sanitization. Distinct keys that redact
 to the same text (two email keys) keep every value: later ones are stored
 under `"<key>#2"`, `"#3"` and so on, in key order (an allowlisted top-level name too). Schema field names (`msg`, `level`,
 `ctx`, `trusted`, `tags`, the ids) are never renamed or taken: an extra field whose name
-redacts to one is kept under `"<name>#2"`, for `trusted` with its value masked.
+redacts to one is kept under `"<name>#2"`, for `trusted` with its value masked unless it had
+that name before.
 
 Every value kind is handled alike by redaction and sanitization: `NaN` and
 `Infinity` become text; `new String`, `new Number` and `new Boolean` (JS only) become
