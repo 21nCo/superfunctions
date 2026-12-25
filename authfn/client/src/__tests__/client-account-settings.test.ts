@@ -175,6 +175,26 @@ function createClient(config: AuthFnRuntimeConfig, baseUrl: string) {
   };
 }
 
+async function signUpAndEnroll(client: ReturnType<typeof createClient>['client']) {
+  const signUp = await client.signUpWithPassword({
+    email: ACCOUNT_EMAIL,
+    password: ACCOUNT_PASSWORD
+  });
+  if (!signUp.ok) {
+    throw new Error('sign-up should have succeeded');
+  }
+
+  const enrollment = await client.enableTwoFactor();
+  if (!enrollment.ok) {
+    throw new Error('2fa enrollment should have succeeded');
+  }
+
+  const confirm = await client.confirmTwoFactor({
+    code: generateTotp(enrollment.data.secret, TEST_NOW)
+  });
+  return { enrollment, confirm };
+}
+
 describe('@authfn/client account-settings flows', () => {
   it('covers 2fa challenge/disable and the api key lifecycle via typed methods', async () => {
     const clock = createClock();
@@ -183,22 +203,7 @@ describe('@authfn/client account-settings flows', () => {
       'https://account.example.com/auth'
     );
 
-    const signUp = await client.signUpWithPassword({
-      email: ACCOUNT_EMAIL,
-      password: ACCOUNT_PASSWORD
-    });
-    if (!signUp.ok) {
-      throw new Error('sign-up should have succeeded');
-    }
-
-    const enrollment = await client.enableTwoFactor();
-    if (!enrollment.ok) {
-      throw new Error('2fa enrollment should have succeeded');
-    }
-
-    const confirm = await client.confirmTwoFactor({
-      code: generateTotp(enrollment.data.secret, TEST_NOW)
-    });
+    const { enrollment, confirm } = await signUpAndEnroll(client);
     expect(confirm.ok).toBe(true);
 
     const signOut = await client.signOut();
@@ -294,22 +299,7 @@ describe('@authfn/client account-settings flows', () => {
   it('returns canonical failure envelopes for 2fa disable and social disconnect', async () => {
     const { client } = createClient(createAccountSettingsConfig(), 'https://account.example.com/auth');
 
-    const signUp = await client.signUpWithPassword({
-      email: ACCOUNT_EMAIL,
-      password: ACCOUNT_PASSWORD
-    });
-    if (!signUp.ok) {
-      throw new Error('sign-up should have succeeded');
-    }
-
-    const enrollment = await client.enableTwoFactor();
-    if (!enrollment.ok) {
-      throw new Error('2fa enrollment should have succeeded');
-    }
-
-    const confirm = await client.confirmTwoFactor({
-      code: generateTotp(enrollment.data.secret, TEST_NOW)
-    });
+    const { confirm } = await signUpAndEnroll(client);
     expect(confirm.ok).toBe(true);
 
     const disable = await client.disableTwoFactor({
