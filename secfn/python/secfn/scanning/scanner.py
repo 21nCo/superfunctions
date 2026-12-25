@@ -6,7 +6,7 @@ import sys
 import time
 from bisect import bisect_right
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 from ..storage.file_storage import FileStorage
@@ -142,7 +142,9 @@ class SecretScanner:
         endings: Dict[str, Set[int]] = {}
 
         for pattern_def, compiled_pattern in self.compiled_patterns:
-            if pattern_def.pattern == DATABASE_URL_PATTERN:
+            # The definition can be changed after it was compiled, so it does not decide.
+            matches: Iterable[Span]
+            if compiled_pattern.pattern == DATABASE_URL_PATTERN:
                 matches = self._find_database_urls(content, spans, values, endings)
             else:
                 matches = self._find_matches(compiled_pattern, content, spans, values)
@@ -203,11 +205,13 @@ class SecretScanner:
     @staticmethod
     def _find_matches(
         compiled_pattern: "re.Pattern[str]", content: str, spans: List[Span], values: Set[str]
-    ) -> List[Span]:
-        """Return a pattern's matches, adding what to redact to spans and values."""
-        matches: List[Span] = []
+    ) -> Iterator[Span]:
+        """Yield a pattern's matches, adding what to redact to spans and values.
+
+        They are not collected first: a pattern that matches the empty string
+        does so at every offset.
+        """
         for match in compiled_pattern.finditer(content):
-            matches.append(match.span())
             if match.end() > match.start():
                 spans.append(match.span())
                 values.add(match.group(0))
@@ -220,7 +224,7 @@ class SecretScanner:
             secret = match.groupdict().get("secret")
             if secret:
                 values.update((secret, unquote(secret)))
-        return matches
+            yield match.span()
 
     @staticmethod
     def _find_database_urls(

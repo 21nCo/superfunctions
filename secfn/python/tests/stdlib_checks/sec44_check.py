@@ -348,19 +348,29 @@ def check_long_lines(scan: Callable[[str], List[Any]]) -> None:
         assert elapsed < PROBE_SECONDS, f"{name}: no try took under {PROBE_SECONDS}s"
 
 
+def peak_memory(scan: Callable[[str], List[Any]], line: str) -> int:
+    """Return the most bytes a scan holds, also when allocations are already being traced."""
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        before = tracemalloc.get_traced_memory()[0]
+        scan(line)
+        return tracemalloc.get_traced_memory()[1] - before
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+
+
 def check_memory(scan: Callable[[str], List[Any]], size: int = 64 * 1024) -> None:
     """Memory follows the size of the input, not the number of overlapping matches."""
     lines = dense_echo_lines(size)
     lines["separate URLs"] = separate_urls(size)
     lines["heads sharing one password"] = "redis://:" * (size // 9) + "test-pw@h"
     for name, line in lines.items():
-        tracemalloc.start()
-        try:
-            scan(line)
-            peak = tracemalloc.get_traced_memory()[1]
-        finally:
-            tracemalloc.stop()
-        assert peak < 256 * size, f"{name}: {peak // size} bytes per character"
+        peak = peak_memory(scan, line)
+        assert peak < 256 * len(line), f"{name}: {peak // len(line)} bytes per character"
 
 
 def _load_scanning() -> Tuple[Any, Any]:

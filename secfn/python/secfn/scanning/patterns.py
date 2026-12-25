@@ -40,20 +40,20 @@ def iter_database_urls(content: str) -> Iterator[DatabaseUrl]:
     password or a host.
     """
     size = len(content)
-    password_end = host_end = 0
+    userinfo_end = host_end = 0
     for head in _DATABASE_URL_HEAD.finditer(content):
         password_start = head.end("colon")
-        if password_end < password_start:
+        if userinfo_end < password_start:
             stop = _PASSWORD_END.search(content, password_start)
-            password_end = stop.start() if stop else size
-        if password_end == size or content[password_end] != "@" or password_end == password_start:
+            userinfo_end = stop.start() if stop else size
+        if userinfo_end == size or content[userinfo_end] != "@" or userinfo_end == password_start:
             continue
-        if host_end <= password_end:
-            stop = _HOST_END.search(content, password_end + 1)
+        if host_end <= userinfo_end:
+            stop = _HOST_END.search(content, userinfo_end + 1)
             host_end = stop.start() if stop else size
-        if host_end > password_end + 1:
+        if host_end > userinfo_end + 1:
             yield DatabaseUrl(
-                head.start(), password_start, password_end, host_end, head["driver"] is not None
+                head.start(), password_start, userinfo_end, host_end, head["driver"] is not None
             )
 
 
