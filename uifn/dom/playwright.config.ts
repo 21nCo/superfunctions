@@ -1,13 +1,15 @@
 import { defineConfig, devices } from '@playwright/test';
 import path from 'node:path';
 
-const evidenceRoot = process.env.UIFN_PHASE11_BROWSER_OUTPUT
+const outputRoot = process.env.UIFN_PHASE11_BROWSER_OUTPUT
   ?? process.env.UIFN_PHASE10_BROWSER_OUTPUT
   ?? process.env.UIFN_PHASE09_BROWSER_OUTPUT
   ?? process.env.UIFN_PHASE08_BROWSER_OUTPUT
   ?? process.env.UIFN_PHASE07_BROWSER_OUTPUT
   ?? process.env.UIFN_PHASE05_BROWSER_OUTPUT
   ?? path.resolve('../../uifn/.conduct/evidence/phase-05/browser');
+// browser/run.mjs keeps the results of its mobile run apart from the desktop run.
+const evidenceRoot = path.join(outputRoot, process.env.UIFN_BROWSER_OUTPUT_SUBDIR ?? '');
 
 export default defineConfig({
   testDir: './browser',

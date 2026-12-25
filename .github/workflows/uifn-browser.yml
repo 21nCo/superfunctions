@@ -1,8 +1,8 @@
 name: uifn browser tests
 
 # Tailwind compiler compatibility, adapter unit suites and the per-primitive bundle-size check, plus @uifn/dom's Playwright
-# suite (including browser/adapters scenarios) in Chromium, Firefox, and WebKit. The navigation
-# cases also run in the two mobile projects; the other mobile cases are not run here.
+# suite (including browser/adapters scenarios) in Chromium, Firefox, and WebKit. Mobile
+# projects are not run here.
 on:
   pull_request:
     branches:
@@ -188,11 +188,6 @@ jobs:
       fail-fast: false
       matrix:
         engine: [chromium, firefox, webkit]
-        include:
-          - engine: chromium
-            mobile: mobile-chromium
-          - engine: webkit
-            mobile: mobile-webkit
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -227,12 +222,6 @@ jobs:
         env:
           UIFN_PHASE05_BROWSER_OUTPUT: ${{ runner.temp }}/uifn-browser-${{ matrix.engine }}
         run: npm --workspace @uifn/dom run test:browser -- --project=${{ matrix.engine }}
-
-      - name: Run the navigation cases in ${{ matrix.mobile || 'a mobile project' }}
-        if: ${{ !cancelled() && matrix.mobile }}
-        env:
-          UIFN_PHASE05_BROWSER_OUTPUT: ${{ runner.temp }}/uifn-browser-${{ matrix.engine }}/mobile
-        run: npm --workspace @uifn/dom run test:browser -- navigation-primitives --project=${{ matrix.mobile }}
 
       - name: Summarize ${{ matrix.engine }} results
         if: always()
