@@ -119,12 +119,12 @@ describe("attached sinks", () => {
     const mutate: Sink = (batch) => {
       const [event] = batch;
       seen.push(JSON.stringify(event));
-      received.push(event);
       event.msg = "mutated";
       (event.ctx!.user as { roles: string[] }).roles.push("mutated");
       event.tags!.push("mutated");
       event.requestId = "mutated";
       batch.length = 0;
+      received.push(event); // last: only a sink whose changes all succeeded counts
     };
     const wrap = (): Sink => (batch) => mutate(batch);
     const logger = new Logger({ name: "app", sinks: [wrap(), wrap()], correlation: { requestId: "request" } });
@@ -135,6 +135,7 @@ describe("attached sinks", () => {
     expect(seen).toHaveLength(4);
     expect(new Set(seen).size).toBe(1);
     expect(JSON.parse(seen[0])).toMatchObject({ msg: "original", ctx, tags: ["tag"], requestId: "request" });
+    expect(received).toHaveLength(4);
     expect(new Set(received).size).toBe(4);
     expect(ctx).toEqual({ user: { roles: ["reader"] } });
   });
@@ -190,6 +191,18 @@ describe("attached sinks", () => {
     detach();
     logger.info("still configured");
     expect(events.map((event) => event.msg)).toEqual(["once", "still configured"]);
+  });
+
+  it("delivers once to an attached sink that is configured twice", async () => {
+    const { events, sink } = capture();
+    const flush = vi.fn(async () => undefined);
+    const buffered = Object.assign(sink, { flush });
+    const logger = new Logger({ name: "app", sinks: [buffered, quiet, buffered] });
+    logger.addSink(buffered);
+    logger.info("once");
+    await logger.flush();
+    expect(events).toHaveLength(1);
+    expect(flush).toHaveBeenCalledOnce();
   });
 
   it("finishes the current delivery when a sink detaches another", () => {

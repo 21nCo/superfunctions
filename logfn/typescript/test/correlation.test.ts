@@ -57,4 +57,11 @@ describe("correlation", () => {
     expect(events[0]).not.toHaveProperty("other");
     expect(Object.keys(events[1]).sort()).toEqual(["level", "msg", "name", "ts", "version"]);
   });
+
+  it("writes an id that is not a string as text, and never the parent's", () => {
+    const { events, sinks } = capture();
+    const logger = new Logger({ name: "app", sinks, correlation: { userId: "parent", tenantId: "parent" } });
+    logger.child({ correlation: { userId: 42, tenantId: { id: 1 } } as never }).info("child");
+    expect(events[0]).toMatchObject({ userId: "42", tenantId: "[unserializable]" });
+  });
 });

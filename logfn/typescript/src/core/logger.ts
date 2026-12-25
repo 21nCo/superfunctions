@@ -15,7 +15,7 @@ import type {
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
 import { mergeContext, sanitizeEvent } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
-import { isErrorValue, isRecord, setOwn, toError } from "../pipeline/redact.js";
+import { isErrorValue, isRecord, setOwn, tagText, toError } from "../pipeline/redact.js";
 
 // The error handlers whose work is running: those on the stack, plus, while
 // an async sink failure is reported, those that were running when that sink
@@ -51,16 +51,17 @@ const CORRELATION_FIELDS = ["traceId", "spanId", "requestId", "userId", "tenantI
 
 // A copy of the correlation fields only, later layers winning, so no other
 // key of a caller's object can reach the top level of an event. A field set to
-// null or undefined clears the inherited value.
+// null or undefined clears the inherited value. Ids are text: any other value
+// is written the way a tag is, so a sink never gets a number for a string.
 function mergeCorrelation(...layers: Array<ChildLoggerOptions["correlation"]>): LogCorrelation {
   const merged: LogCorrelation = {};
   for (const layer of layers) {
     if (!isRecord(layer)) continue;
     for (const field of CORRELATION_FIELDS) {
       if (!Object.prototype.hasOwnProperty.call(layer, field)) continue;
-      const value = layer[field] as string | null | undefined;
+      const value = layer[field] as unknown;
       if (value === undefined || value === null) delete merged[field];
-      else merged[field] = value;
+      else merged[field] = tagText(value);
     }
   }
   return merged;
@@ -138,19 +139,23 @@ export class Logger {
     if (typeof sink !== "function") throw new TypeError("A sink must be a function");
     const attached = this.attached;
     attached.set(sink, (attached.get(sink) ?? 0) + 1);
-    let detached = false;
+    // Released by the detach, so a kept detach function does not keep the sink.
+    let held: Sink | undefined = sink;
     return () => {
-      if (detached) return;
-      detached = true;
-      const count = attached.get(sink) ?? 0;
-      if (count > 1) attached.set(sink, count - 1);
-      else attached.delete(sink);
+      if (held === undefined) return;
+      const count = attached.get(held) ?? 0;
+      if (count > 1) attached.set(held, count - 1);
+      else attached.delete(held);
+      held = undefined;
     };
   }
 
   // A snapshot, so a sink that attaches or detaches one does not change a delivery in progress.
+  // An attached sink is listed once, however often it is configured.
   private allSinks(): Sink[] {
-    const configured = this.options.sinks;
+    const configured = this.options.sinks.filter(
+      (sink, index, all) => !this.attached.has(sink) || all.indexOf(sink) === index
+    );
     return [...configured, ...[...this.attached.keys()].filter((sink) => !configured.includes(sink))];
   }
 

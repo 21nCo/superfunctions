@@ -1,5 +1,6 @@
 import re
 from typing import Any, cast
+from unittest.mock import Mock
 
 from logfn import LogCorrelation, LogCorrelationOverrides, Logger, create_logger, with_request_ids
 from logfn.types import LogEvent
@@ -72,3 +73,20 @@ def test_other_keys_and_non_dict_values_are_ignored() -> None:
     assert events[0]["level"] == "info" and events[0]["msg"] == "real" and events[0]["requestId"] == "request"
     assert "other" not in events[0]
     assert set(events[1]) == {"ts", "level", "msg", "name", "version"}
+
+
+def test_an_id_that_is_not_a_string_is_written_as_text() -> None:
+    events: list[LogEvent] = []
+    logger = Logger("app", [events.extend], correlation={"userId": "parent", "tenantId": "parent"})
+    ids = cast(Any, {"userId": 42, "tenantId": {"id": 1}, "requestId": Mock(spec=float)})
+    logger.child(correlation=ids).info("child")
+    assert events[0]["userId"] == "42"
+    assert events[0]["tenantId"] == events[0]["requestId"] == "[unserializable]"
+
+
+def test_an_assigned_correlation_cannot_replace_other_event_fields() -> None:
+    events: list[LogEvent] = []
+    logger = Logger("app", [events.extend])
+    logger.correlation = cast(Any, {"level": "fatal", "msg": "spoofed", "requestId": "request"})
+    logger.info("real")
+    assert events[0]["level"] == "info" and events[0]["msg"] == "real" and events[0]["requestId"] == "request"

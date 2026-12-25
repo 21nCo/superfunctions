@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from types import BuiltinMethodType, MethodType, MethodWrapperType
 from typing import Any, cast
 
+from .redact import UNSERIALIZABLE
 from .sinks import _FAILURE, SinkConsole
 from .types import (
     DEFAULT_VERSION,
@@ -26,7 +27,7 @@ from .types import (
     PipelineStage,
     Sink,
 )
-from .validation import sanitize_event
+from .validation import _tag_text, sanitize_event, sanitize_value
 
 # How often flush() checks that another loop it waits on is still running.
 _FOREIGN_POLL_SECONDS = 0.05
@@ -91,13 +92,20 @@ def _normalize_tags(tags: Any) -> list[Any]:
 def _merge_correlation(*layers: LogCorrelation | LogCorrelationOverrides | None) -> LogCorrelation:
     # A copy of the correlation fields only, later layers winning, so no other
     # key of a caller's dict can reach the top level of an event. A field set
-    # to None clears the inherited value.
+    # to None clears the inherited value. Ids are text: any other value is
+    # written the way a tag is, so a sink never gets a number for a string.
     merged: dict[str, Any] = {}
     for layer in layers:
         if isinstance(layer, dict):
             values = cast(dict[str, Any], layer)
             merged.update({field: values[field] for field in _CORRELATION_FIELDS if field in values})
-    return cast(LogCorrelation, {field: value for field, value in merged.items() if value is not None})
+    # The real type decides: a proxy or mock only reports a scalar class.
+    ids = {
+        field: _tag_text(sanitize_value(value)) if issubclass(type(value), (str, int, float)) else UNSERIALIZABLE
+        for field, value in merged.items()
+        if value is not None
+    }
+    return cast(LogCorrelation, ids)
 
 
 def _copy_plain(value: Any) -> Any:
@@ -150,6 +158,7 @@ class _AttachedSinks:
                 entry[1] -= 1
                 if entry[1] == 0:
                     self._entries = [other for other in self._entries if other is not entry]
+                    entry[0] = None  # A kept detach function does not keep the sink.
 
         return detach
 
@@ -207,8 +216,13 @@ class Logger:
 
     def _all_sinks(self) -> list[Sink]:
         # A snapshot, so a sink that attaches or detaches one does not change a delivery in progress.
-        configured = list(self.sinks)
+        # An attached sink is listed once, however often it is configured.
         attached = self._attached.snapshot()
+        configured: list[Sink] = []
+        for sink in list(self.sinks):
+            repeated = any(_same_sink(sink, other) for other in configured)
+            if not (repeated and any(_same_sink(sink, other) for other in attached)):
+                configured.append(sink)
         return [*configured, *(sink for sink in attached if not any(_same_sink(sink, other) for other in configured))]
 
     def _report(self, error: BaseException, context: dict[str, str]) -> None:
@@ -251,7 +265,8 @@ class Logger:
             "name": self.name,
             "version": DEFAULT_VERSION,
         }
-        event.update(cast(LogEvent, self.correlation))
+        # Merged again: the attribute is public, and only the ids may be written.
+        event.update(cast(LogEvent, _merge_correlation(self.correlation)))
         if self.base_context or call_context:
             event["ctx"] = {**self.base_context, **(call_context or {})}
         merged_tags = [*self.base_tags, *_normalize_tags(tags)]

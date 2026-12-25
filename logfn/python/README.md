@@ -97,8 +97,9 @@ detach()
 
 - `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
   `create_logger`, `Logger` or `child()`, is copied. A child's values are merged
-  over its parent's; `None` clears an inherited one. `userId` and `tenantId` are
-  written as given: only the pipeline's and sinks' own redaction applies.
+  over its parent's; `None` clears an inherited one. Ids are strings; any other
+  value is written as text, like a tag. `userId` and `tenantId` are not hidden
+  by default: only the pipeline's and sinks' own redaction applies.
 - `add_sink(sink)` attaches a sink to the whole logger family (parents, existing
   and later children) and returns an idempotent detach. A sink attached twice
   (the same object, or the same method of one object), or also in `sinks`,

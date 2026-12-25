@@ -1,5 +1,7 @@
 import asyncio
 import copy
+import gc
+import weakref
 from datetime import date, datetime
 from types import MethodType
 from typing import Any
@@ -98,11 +100,11 @@ def test_every_sink_is_isolated_from_nested_changes_by_the_others() -> None:
         def sink(batch: list[Any]) -> None:
             event = batch[0]
             seen.append(copy.deepcopy(event))
-            received.append(event)
             event["msg"] = event["requestId"] = "mutated"
             event["ctx"]["user"]["roles"].append("mutated")
             event["tags"].append("mutated")
             batch.clear()
+            received.append(event)  # last: only a sink whose changes all succeeded counts
 
         return sink
 
@@ -116,7 +118,7 @@ def test_every_sink_is_isolated_from_nested_changes_by_the_others() -> None:
     assert seen[0]["msg"] == "original" and seen[0]["requestId"] == "request"
     assert seen[0]["ctx"] == ctx == {"user": {"roles": ["reader"]}}
     assert seen[0]["tags"] == ["tag"]
-    assert len({id(event) for event in received}) == 4
+    assert len(received) == len({id(event) for event in received}) == 4
 
 
 def test_scalar_subclasses_reach_every_sink_as_plain_values() -> None:
@@ -251,6 +253,29 @@ def test_builtin_methods_attach_once_per_object_also_when_configured() -> None:
     detach()
     logger.info("still configured")
     assert len(configured) == len(attached) == 2
+
+
+def test_attached_sink_that_is_configured_twice_delivers_once() -> None:
+    events: list[LogEvent] = []
+    logger = Logger("app", [events.extend, quiet, events.extend])
+    logger.add_sink(events.extend)
+    logger.info("once")
+    assert len(events) == 1
+
+
+def test_a_kept_detach_function_does_not_keep_the_sink() -> None:
+    class Capture:
+        def __call__(self, batch: list[LogEvent]) -> None:
+            return None
+
+    sink = Capture()
+    released = weakref.ref(sink)
+    detach = Logger("app", [quiet]).add_sink(sink)
+    detach()
+    del sink
+    gc.collect()
+    assert released() is None
+    detach()
 
 
 def test_sink_detached_during_delivery_or_flush_finishes_it() -> None:
