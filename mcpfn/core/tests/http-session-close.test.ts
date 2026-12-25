@@ -118,13 +118,13 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
-  async function expectClosedOnce({ send, onClosed }: Context) {
+  async function expectClosedOnce({ send, onClosed }: Context, tornDown = ["session-1"]) {
     fake.dispatched.length = 0;
     expect((await send("POST", "session-1")).status).toBe(404);
     expect((await send("DELETE", "session-1")).status).toBe(404);
     expect(fake.dispatched).toEqual([]);
     await vi.waitFor(() => expect(onClosed).toHaveBeenCalledExactlyOnceWith("session-1"));
-    expect(fake.tornDown).toEqual(["session-1"]);
+    expect(fake.tornDown).toEqual(tornDown);
     const fresh = await send("POST");
     expect(fresh.status).toBe(200);
     expect(fresh.headers.get("mcp-session-id")).toBe("session-2");
@@ -159,6 +159,28 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     gate.resolve();
     await closing;
     await expectClosedOnce(context);
+  });
+
+  it.each([
+    ["always throws", Infinity, []],
+    ["throws once", 1, ["session-1"]],
+  ])("ends the session when its own close rejects because the host's protocol.close() wrapper %s", async (_how, failures, tornDown) => {
+    let left = failures;
+    const context = await setup({
+      configureRequestServer: (child) => {
+        children.push(child);
+        const closeProtocol = child.protocol.close.bind(child.protocol);
+        child.protocol.close = async () => {
+          if (left-- > 0) throw new Error("test wrapper failure");
+          await closeProtocol();
+        };
+      },
+    });
+    const { children } = context;
+    await context.send("POST");
+    await expect(children[0]!.close()).rejects.toThrow("test wrapper failure");
+    // The one slot is free again and the hook ran once.
+    await expectClosedOnce(context, tornDown);
   });
 
   it("cleans up once when server closes overlap a DELETE teardown", async () => {

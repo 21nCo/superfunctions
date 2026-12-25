@@ -99,6 +99,7 @@ export function closeCases(): CloseCase[] {
   return all;
 }
 
+const failure = (at: NonNullable<SessionPlan["throws"]>) => new Error(`test failure: ${at}`);
 const realSetTimeout = globalThis.setTimeout;
 const sleep = (ms: number) => new Promise<void>((resolve) => { realSetTimeout(resolve, ms); });
 
@@ -146,12 +147,21 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
     },
   });
   const server = createServer({ info: { name: "close-cases", version: "1.0.0" }, registry });
+  // Only a close of a session whose plan throws may reject, with that error.
+  const expected = async <T>(name: string, closing: Promise<T>, throws?: SessionPlan["throws"]): Promise<T> => {
+    try {
+      return await closing;
+    } catch (error) {
+      if (!throws || !String(error).includes(failure(throws).message)) problems.add(`${name} rejects: ${String(error)}`);
+      throw error;
+    }
+  };
   let parentClosesStarted = 0;
   let parentClosesRunning = 0;
   const closeParent = async () => {
     parentClosesStarted += 1;
     parentClosesRunning += 1;
-    try { await server.close(); } finally { parentClosesRunning -= 1; }
+    try { await expected("parent", server.close()); } finally { parentClosesRunning -= 1; }
   };
   const dispatched = sessions.map(() => 0);
   let nextId = 0;
@@ -173,9 +183,9 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
       try {
         const next = (index + 1) % sessions.length;
         if (plan.hookParent) await closeParent();
-        if (plan.peer === "own") await children[next]!.close();
-        if (plan.peer === "DELETE") await send("DELETE", `session-${next}`);
-        if (plan.throws === "hook") throw new Error("test hook failure");
+        if (plan.peer === "own") await expected("hook's own", children[next]!.close());
+        if (plan.peer === "DELETE") await expected("hook's DELETE", send("DELETE", `session-${next}`));
+        if (plan.throws === "hook") throw failure("hook");
       } finally {
         hookDone[index] = true;
       }
@@ -187,11 +197,11 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
       const closeProtocol = child.protocol.close.bind(child.protocol);
       child.protocol.close = async () => {
         mark(index, "entry");
-        if (plan.throws === "before") throw new Error("test wrapper failure");
+        if (plan.throws === "before") throw failure("before");
         if (plan.wrap === "before") await closeParent();
         await closeProtocol();
         if (plan.wrap === "after") await closeParent();
-        if (plan.throws === "after") throw new Error("test wrapper failure");
+        if (plan.throws === "after") throw failure("after");
       };
       const closeServer = child.close.bind(child);
       child.close = async () => {
@@ -234,7 +244,7 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
       mark(index, "transport");
       await sleep(1);
       await closeTransport();
-      if (plan.throws === "transport") throw new Error("test transport failure");
+      if (plan.throws === "transport") throw failure("transport");
     };
     const handle = transport.handleRequest.bind(transport);
     transport.handleRequest = (request, options) => {
@@ -247,17 +257,25 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
     }
   }
 
-  // Once a close has returned, the sessions it closes answer nothing any more,
+  // As before 0.4.1: a protocol.close() wrapper that throws first closes
+  // nothing, so the session stays open until something else closes it.
+  const staysOpen = (index: number) => sessions[index]!.trigger === "protocol" && sessions[index]!.throws === "before";
+  // Once a close has settled, the sessions it closes answer nothing any more,
   // also while their hooks still run.
   const closed = async (name: string, closing: Promise<unknown>, indexes: number[]) => {
-    await closing;
+    await expected(name, closing, indexes.length === 1 ? sessions[indexes[0]!]!.throws : undefined).catch(() => undefined);
     await Promise.all(indexes.map(async (index) => {
-      if (!hookDone[index]) early.add(`${name}, session ${index}`);
+      // An expiry has no caller that waits for it.
+      if (!hookDone[index] && name !== "expiry") early.add(`${name}, session ${index}`);
       const before = dispatched[index];
       const started = parentClosesStarted;
       const parentRuns = parentClosesRunning > 0;
       const response = await send("POST", `session-${index}`, { jsonrpc: "2.0", id: 3, method: "ping" });
       const overlapsParent = parentRuns || parentClosesStarted > started;
+      if (staysOpen(index) && parentClosesStarted === 0) {
+        if (response.status !== 200) problems.add(`session ${index} answers ${response.status} though nothing closed it`);
+        return;
+      }
       const refused = response.status === 404
         || (response.status === 503 && overlapsParent && (await response.text()).includes("Server closed"));
       if (!refused || dispatched[index] !== before) problems.add(`session ${index} answers ${response.status} after ${name}`);
@@ -270,14 +288,17 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
     if (action === "own") work.push([`own ${on}`, closed("own", children[on]!.close(), [on])]);
     else if (action === "protocol") work.push([`protocol ${on}`, closed("protocol", children[on]!.protocol.close(), [on])]);
     else if (action === "DELETE") work.push([`DELETE ${on}`, closed("DELETE", send("DELETE", `session-${on}`), [on])]);
-    else if (action === "expiry") expireNow(expiry[on]!);
+    else if (action === "expiry") {
+      expireNow(expiry[on]!);
+      work.push([`expiry ${on}`, closed("expiry", Promise.resolve(), [on])]);
+    }
     else work.push(["parent", closed("parent", closeParent(), everySession)]);
   }));
 
-  // A close may reject, as when a wrapper throws, but it must settle.
   const settle = async ([label, promise]: [string, Promise<unknown>]) => {
     let done = false;
-    await Promise.race([promise.then(() => { done = true; }, () => { done = true; }), sleep(limitMs)]);
+    const failed = (error: unknown) => { problems.add(`${label} fails: ${String(error)}`); };
+    await Promise.race([promise.catch(failed).then(() => { done = true; }), sleep(limitMs)]);
     if (!done) problems.add(`${label} hangs`);
   };
   if (sessions.some((plan) => plan.mode === "initializing")) {
@@ -287,10 +308,29 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
   await Promise.all(work.map(settle));
   release();
   await Promise.all(calls.map(settle));
+
+  // The closes of the case itself must clean up, before the last parent close
+  // could do it for them. A hook that closes the next session adds that one.
+  const cleaned = () => {
+    if (parentClosesStarted > 0) return everySession;
+    const targets = new Set(steps.map(({ on }) => on).filter((on) => !staysOpen(on)));
+    for (const index of targets) if (sessions[index]!.peer) targets.add((index + 1) % sessions.length);
+    return [...targets];
+  };
+  const hooksFinish = async (indexes: () => number[]) => {
+    const deadline = performance.now() + (problems.size > 0 ? 20 : limitMs);
+    while (performance.now() < deadline && !indexes().every((index) => hookDone[index])) await sleep(2);
+    await sleep(3);
+  };
+  await hooksFinish(cleaned);
+  for (const index of cleaned()) {
+    if (hookRuns[index] !== 1 || !hookDone[index]) problems.add(`hook ${index} ran ${hookRuns[index]} times, finished ${hookDone[index]}, before the last parent close`);
+    const { status } = await initialize();
+    if (status !== 200) problems.add(`the place of session ${index} is not free before the last parent close: ${status}`);
+  }
+
   await settle(["last parent close", server.close()]);
-  const deadline = performance.now() + (problems.size > 0 ? 20 : limitMs);
-  while (performance.now() < deadline && !hookDone.every(Boolean)) await sleep(2);
-  await sleep(3);
+  await hooksFinish(() => everySession);
   hookRuns.forEach((runs, index) => { if (runs !== 1) problems.add(`hook ${index} ran ${runs} times`); });
   for (let place = 0; place < sessions.length; place += 1) {
     const { status } = await initialize();

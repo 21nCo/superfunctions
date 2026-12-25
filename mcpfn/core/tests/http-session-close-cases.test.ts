@@ -3,8 +3,9 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { createMcpFnServer } from "../src/index.js";
 import { closeCases, failingCloseCases, recordIdleTimers } from "./http-session-close-cases.js";
 
-// Every close settles, no session answers once a close has returned, each
-// onsessionclosed runs once, and every slot is free for a new session.
+// Every close settles, no session answers once a close has settled, and before
+// the test's own last close each onsessionclosed ran once and each slot is free.
+// Only the "a close that throws" cases may see a close reject, with that error.
 // The full list takes over a minute: MCPFN_CLOSE_CASES=full npm test --workspace @mcpfn/core -- tests/http-session-close-cases.test.ts
 const full = process.env.MCPFN_CLOSE_CASES === "full";
 const alwaysRun = new Set(["hook closes the other", "hooks close in a ring", "other session not idle"]);

@@ -118,15 +118,19 @@ projected schema, which hides the owned fields, and rejects the call with
 ## Upgrading `@mcpfn/core` from 0.4.0 to 0.4.1
 
 0.4.1 changes what happens when a host closes a stateful Streamable HTTP
-session's own server (the one `configureRequestServer` receives) or the parent
-server. No option or type changes.
+session's own server (the one `configureRequestServer` receives). It now ends
+the session as closing the parent server and DELETE already did. No option or
+type changes.
 
 - **The session ends at once.** Its ID stops working as soon as the close
-  starts, as with DELETE: later requests receive HTTP 404 and are not
-  dispatched.
-- **The session is cleaned up once.** `onsessionclosed` runs once, also when
-  closes and DELETE requests overlap. A close can resolve before that hook has
-  finished; the session's slot stays held until it has.
-- **A close during initialization creates no session.** That request receives
-  HTTP 503. Pending lifecycle hooks can still run after the close, and the slot
-  stays held until they finish.
+  starts: later requests receive HTTP 404 and are not dispatched. In 0.4.0 they
+  were dispatched until the transport had closed.
+- **A close that fails still ends the session.** When `close()` rejects, for
+  example because a host's `protocol.close()` wrapper throws, the session is
+  cleaned up anyway. In 0.4.0 it could stay open.
+- **A close during `configureRequestServer` creates no session.** The request
+  that initializes the session receives HTTP 503. In 0.4.0 it still created one.
+
+As before, `onsessionclosed` runs once per session, also when closes and DELETE
+requests overlap. A close can resolve before that hook has finished; the
+session's slot stays held until it has.
