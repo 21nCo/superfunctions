@@ -202,6 +202,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   const viewport = contextMenu && options.submenus === undefined && options.getSubmenuContentElement
     ? createUIFnContextMenuViewport(scope, {
         content: rootContent,
+        getPositioner: positioner,
         getState: controller.getState,
         getItemElement: itemElement,
         getSubmenuContentElement: options.getSubmenuContentElement,

@@ -10,7 +10,7 @@ const ROW = 40;
 const VIEWPORT = { width: 640, height: 350 };
 const CAPPED = VIEWPORT.height - 16;
 const MARKER = 'data-uifn-context-menu-viewport';
-const SHEET = `[${MARKER}] { overflow-y: auto; max-height: 100dvh; padding: 0; } .flyout { position: absolute; right: 100%; }`;
+const SHEET = `[${MARKER}] { overflow-y: auto; max-height: 100dvh; padding: 0; } .flyout { position: absolute; right: 100%; } .relative { width: 100%; max-width: 75%; }`;
 
 type Composition = 'render' | 'asChild';
 interface MenuOptions {
@@ -30,6 +30,8 @@ let menuLeft = 8;
 let menuScale = 1;
 /** The width of the mocked submenu triggers; every other box is 200 wide. */
 let triggerWidth = 200;
+/** How much of the mocked menu's sides its padding takes. */
+let menuPadding = 0;
 
 const content = () => document.querySelector<HTMLElement>('[aria-label="Project actions"]')!;
 const row = (id: string) => content().querySelector<HTMLElement>(`[data-value="${id}"]`)!;
@@ -68,7 +70,8 @@ function mockLayout() {
     const index = rows.findIndex((entry) => entry === this);
     const scale = menu ? menuScale : 1;
     // Rows start at the side the menu's text starts.
-    const inset = menu && getComputedStyle(menu).direction === 'rtl' ? 200 - width(this) : 0;
+    const rtl = menu && getComputedStyle(menu).direction === 'rtl';
+    const inset = !menu || isRoot(this) ? 0 : rtl ? 200 - width(this) - menuPadding : menuPadding;
     return new DOMRect(
       (menu ? menuLeft : 8) + inset,
       index < 0 ? 8 : 8 + (index * ROW - menu!.scrollTop) * scale,
@@ -160,6 +163,7 @@ beforeEach(() => {
   menuLeft = 8;
   menuScale = 1;
   triggerWidth = 200;
+  menuPadding = 0;
   mockLayout();
   const style = document.createElement('style');
   style.textContent = SHEET;
@@ -363,4 +367,51 @@ it('leaves scrolling to an application that gives the list its own height', asyn
   expect(document.activeElement).toBe(row('action-10'));
   expect(content().hasAttribute(MARKER)).toBe(false);
   expect(content().scrollTop).toBe(0);
+});
+
+it.each([
+  ['ltr', 'ArrowRight', 8, 208],
+  ['rtl', 'ArrowLeft', 400, 200],
+] as const)('opens a %s flyout at the side edge of a menu with wide padding', async (dir, key, start, left) => {
+  menuLeft = start;
+  menuPadding = 64;
+  triggerWidth = 80;
+  await renderMenu('render', { dir, contentStyle: { direction: dir, paddingLeft: 64, paddingRight: 64 } });
+  await press('End');
+  await press(key);
+  expect(document.activeElement).toBe(row('nested'));
+  expect(parseFloat(flyout().style.left)).toBe(left);
+});
+
+it.each([[1.25, '1.25'], [0.75, '']] as const)('caps a list drawn at %s of its height by its drawn size', async (scale, variable) => {
+  mockPopover();
+  menuScale = scale;
+  await renderMenu('asChild', { contentStyle: { transform: `scaleY(${scale})` } });
+  expect(content().hasAttribute(MARKER)).toBe(true);
+  expect(content().style.getPropertyValue('--uifn-context-menu-viewport-scale')).toBe(variable);
+});
+
+it('keeps percentage sizes of a flyout relative to the menu while it is fixed', async () => {
+  // jsdom neither inherits sizes nor resolves percentages; the menu's box is 200 wide.
+  const computed = window.getComputedStyle.bind(window);
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
+    const style = computed(element);
+    const inherits = (element as HTMLElement).style.width === 'inherit';
+    const own = inherits ? computed(element.parentElement!) : style;
+    return new Proxy(style, {
+      get(_, property) {
+        const value = Reflect.get(own, property) as unknown;
+        if (typeof value === 'function') return value.bind(own);
+        if (!inherits && property === 'width' && String(value).endsWith('%')) return `${Number.parseFloat(String(value)) * 2}px`;
+        return property === 'display' ? style.display : value;
+      },
+    });
+  });
+  await renderMenu('render', { flyoutClass: 'flyout relative' });
+  await press('End');
+  await press('ArrowRight');
+  expect(flyout().style.position).toBe('fixed');
+  expect([flyout().style.width, flyout().style.maxWidth, flyout().style.minWidth]).toEqual(['200px', '150px', '']);
+  expect(flyout().childElementCount).toBe(1);
+  expect(flyout().nextElementSibling).toBeNull();
 });

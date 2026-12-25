@@ -129,11 +129,11 @@ for (const [composition, rows, style] of [
   });
 }
 
-async function openLongContextMenu(page: Page, composition: 'render' | 'asChild', style: object, triggerStyle?: object) {
+async function openLongContextMenu(page: Page, composition: 'render' | 'asChild', style: object, triggerStyle?: object, flyoutStyle?: object) {
   await page.setViewportSize({ width: 640, height: 350 });
   await page.goto('/browser/index.html');
   await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
-  await page.evaluate(([mode, css, row]) => window.__UIFN_PHASE11_REACT__.setupLongContextMenu(mode, css, row), [composition, style, triggerStyle] as const);
+  await page.evaluate(([mode, css, row, nested]) => window.__UIFN_PHASE11_REACT__.setupLongContextMenu(mode, css, row, nested), [composition, style, triggerStyle, flyoutStyle] as const);
   const menu = page.getByRole('menu', { name: 'Project actions' });
   await expect(menu.getByRole('menuitem', { name: 'action-1', exact: true })).toBeFocused();
   return menu;
@@ -163,6 +163,94 @@ for (const composition of ['render', 'asChild'] as const) {
     }).toBeGreaterThan(0);
     await archive.click();
     await expect(page.locator('body')).toHaveAttribute('data-archived', 'true');
+  });
+}
+
+// The transform origin decides which side of the menu grows out of the viewport.
+for (const style of [
+  { transform: 'scaleY(1.25)', transformOrigin: 'top' },
+  { transform: 'scale(1.25)' },
+  { transform: 'scaleY(2)', transformOrigin: 'bottom' },
+]) {
+  test(`a long React ContextMenu enlarged with ${style.transform} fits the viewport and shows the row a key highlights`, async ({ page }) => {
+    const menu = await openLongContextMenu(page, 'asChild', style);
+    await expect(menu).toHaveCSS('overflow-y', 'auto');
+    const overflow = () => menu.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return Math.max(-box.top, -box.left, box.bottom - innerHeight, box.right - innerWidth);
+    });
+    await expect.poll(overflow).toBeLessThanOrEqual(0);
+    for (const [key, name] of [['End', 'action-12'], ['Home', 'action-1']] as const) {
+      await page.keyboard.press(key);
+      const row = menu.getByRole('menuitem', { name, exact: true });
+      await expect(row).toBeFocused();
+      await expect(row).toBeInViewport({ ratio: 0.99 });
+    }
+    expect(await overflow()).toBeLessThanOrEqual(0);
+    // The cap settles instead of following its own rounding.
+    const heights = await menu.evaluate(async (element) => {
+      const seen = new Set<number>();
+      for (let frame = 0; frame < 20; frame += 1) {
+        await new Promise(requestAnimationFrame);
+        seen.add(element.getBoundingClientRect().height);
+      }
+      return seen.size;
+    });
+    expect(heights).toBe(1);
+  });
+}
+
+test('a React ContextMenu that only its transform makes too tall scrolls', async ({ page }) => {
+  // Fourteen rows of 20 fit the viewport at their own height, but not at one and a half times it.
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+    const sheet = document.createElement('style');
+    sheet.textContent = '[aria-label="Project actions"] > [role="menuitem"] { block-size: 20px; min-block-size: 0; padding-block: 0; }';
+    document.head.append(sheet);
+  }));
+  const menu = await openLongContextMenu(page, 'asChild', { transform: 'scaleY(1.5)' });
+  await expect(menu).toHaveAttribute('data-uifn-context-menu-viewport');
+  await page.keyboard.press('End');
+  const row = menu.getByRole('menuitem', { name: 'action-12', exact: true });
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport({ ratio: 0.99 });
+});
+
+for (const direction of ['ltr', 'rtl'] as const) {
+  test(`a long ${direction} React ContextMenu with wide padding opens a small flyout beside the menu`, async ({ page }) => {
+    const menu = await openLongContextMenu(
+      page, 'render', { inlineSize: 240, paddingInline: 64, direction }, { inlineSize: 80 }, { inlineSize: 40, overflow: 'hidden' },
+    );
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowRight');
+    const flyout = menu.getByRole('menu');
+    await expect(flyout).toBeVisible();
+    await expect.poll(async () => {
+      const [root, nested] = await Promise.all([menu, flyout].map((part) => part.evaluate((element) => {
+        const { left, right } = element.getBoundingClientRect();
+        return { left, right };
+      })));
+      return nested.left >= root.right - 1 || nested.right <= root.left + 1;
+    }).toBe(true);
+  });
+}
+
+for (const composition of ['render', 'asChild'] as const) {
+  test(`a long React ContextMenu with ${composition} content keeps the size of its flyout relative to the menu`, async ({ page }) => {
+    const menu = await openLongContextMenu(
+      page, composition, { position: 'relative', inlineSize: 240 }, undefined,
+      { inlineSize: '100%', maxInlineSize: 'calc(100% - 20px)', paddingInline: '5%', boxSizing: 'border-box' },
+    );
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowRight');
+    const flyout = menu.getByRole('menu');
+    await expect(flyout).toHaveCSS('position', 'fixed');
+    const [size, room] = await Promise.all([
+      flyout.evaluate((element) => ({ width: element.getBoundingClientRect().width, padding: Number.parseFloat(getComputedStyle(element).paddingLeft) })),
+      menu.evaluate((element) => element.clientWidth),
+    ]);
+    expect(Math.abs(size.width - (room - 20))).toBeLessThanOrEqual(1);
+    expect(Math.abs(size.padding - room * 0.05)).toBeLessThanOrEqual(1);
+    await expect(page.getByRole('menuitem', { name: 'Archive' })).toBeInViewport({ ratio: 1 });
   });
 }
 

@@ -127,7 +127,7 @@ function setupCustomContextMenu(composition: 'render' | 'asChild'): void {
 }
 
 // A menu taller than a short viewport, with an absolute flyout the application places itself.
-function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties): void {
+function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties, flyoutStyle?: React.CSSProperties): void {
   warnings.length = 0;
   const fixture = document.createElement('div');
   fixture.id = 'phase11-react-root';
@@ -141,7 +141,7 @@ function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.C
   ];
   const styled = (part: string) => ({ 'data-uifn-component': 'context-menu', 'data-uifn-part': part });
   const flyout = (
-    <ContextMenu.SubmenuContent {...styled('submenuContent')} value="action-12" style={{ position: 'absolute', insetInlineStart: '100%', top: 0 }}>
+    <ContextMenu.SubmenuContent {...styled('submenuContent')} value="action-12" style={{ position: 'absolute', insetInlineStart: '100%', top: 0, ...flyoutStyle }}>
       <ContextMenu.Item {...styled('item')} value="archive" onClick={() => { document.body.dataset.archived = 'true'; }}>Archive</ContextMenu.Item>
     </ContextMenu.SubmenuContent>
   );
@@ -234,7 +234,7 @@ declare global {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
       setupCustomContextMenu(composition: 'render' | 'asChild'): void;
-      setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties): void;
+      setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties, flyoutStyle?: React.CSSProperties): void;
       setupSizedPopup(component: string): void;
       state(): Phase11State;
       finish(): Phase11State;

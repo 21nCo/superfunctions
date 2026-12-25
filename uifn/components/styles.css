@@ -581,7 +581,8 @@
   :where([data-uifn-component="context-menu"][data-uifn-part="content"][data-uifn-context-menu-viewport]) {
     /* A list element's default margins would push the capped menu past the viewport. */
     margin: 0;
-    max-block-size: var(--uifn-position-available-height, 100dvh);
+    /* The cap is a layout size: the scale is how much larger a transform draws the menu. */
+    max-block-size: calc(var(--uifn-position-available-height, 100dvh) / var(--uifn-context-menu-viewport-scale, 1));
     overflow-y: auto;
   }
 
