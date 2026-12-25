@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
+import ts from 'typescript';
 
 import { compileReact } from '../dist/index.mjs';
 import { canvasMetadata, component, text } from './compile-fixtures.mjs';
@@ -210,13 +211,13 @@ test('structured props accept their catalog shapes', () => {
   const rect = { x: 0, y: 0, width: 100, height: 40 };
   compile(withNodes(
     component('combobox', { items: ['a', { value: 'b', label: 'B' }], value: ['a'] }),
-    component('listbox', { items: ['a', 1, { id: 'b' }], value: null }),
-    component('select', { items: ['a'], value: 'a' }),
+    component('listbox', { items: ['a', 1, { id: 'b' }, { value: 2 }, { id: 'c', value: { x: 1 }, serializedValue: 'c' }], value: null }),
+    component('select', { items: ['a', { value: 'b', label: 'B', group: 'G' }], value: 'a' }),
     component('tour', { steps: [step] }),
-    component('tree-view', { items: [{ id: 'a', textValue: 'A' }], selection: ['a'] }),
+    component('tree-view', { items: [{ id: 'a', textValue: 'A', children: [{ id: 'b', status: 'current' }] }], selection: ['a'] }),
     component('image-cropper', { src: 'image.png', crop: rect }),
-    component('signature-pad', { value: [[{ x: 1, y: 2 }]] }),
-    component('toast', { toasts: [], messages: { dismissed: 'Close' } }),
+    component('signature-pad', { value: [[{ x: 1, y: 2, pressure: 0.5, time: 0 }]] }),
+    component('toast', { toasts: [{ id: 'saved', title: 'Saved', duration: null }], messages: { dismissed: 'Close' } }),
     component('date-input', { value: { calendar: 'gregory', year: 2026, month: 7, day: 22 } }),
   ));
 });
@@ -264,15 +265,84 @@ test('slots use a named parent, then the nested composition, in anatomy order', 
   ]);
 });
 
+const option = { value: 'sample', label: 'Sample' };
+const date = { calendar: 'gregory', year: 2028, month: 2, day: 29 };
+/** Values for each catalog type that JSON can hold. */
+function samples(type) {
+  if (type.startsWith('"')) return type.split(' | ').map((literal) => JSON.parse(literal));
+  if (/^readonly \(\w+Item \| string\)\[\]$/.test(type)) return [['sample', { ...option, value: 'other' }]];
+  return {
+    boolean: [true], number: [1], string: ['sample'], object: [{ dismissed: 'Close' }], rect: [{ x: 0, y: 0, width: 1, height: 1 }],
+    'boolean | "indeterminate"': [true, 'indeterminate'], 'string | string[]': ['sample', ['sample']], 'number[]': [[1]],
+    'string[]': [['sample']], 'readonly string[]': [['sample']], 'readonly TItem[]': [['sample', { ...option, value: 'other' }]],
+    UIFnSelectionValue: ['sample', ['sample'], null], 'structured-date': [date], 'stroke[]': [[[{ x: 0, y: 0, pressure: 1, time: 0 }]]],
+    'toast[]': [[{ id: 'sample' }]], 'tour-step[]': [[{ id: 'sample', title: 'Sample', target: '#sample' }]], 'tree-node[]': [[{ id: 'sample' }]],
+  }[type];
+}
+const requiredProps = ({ props }) => Object.fromEntries(props.filter((prop) => prop.required).map(({ name, type }) => [name, samples(type)[0]]));
+
 test('every primitive and every slot without its own required props maps to a published part', async () => {
-  const samples = { number: 1, string: 'sample' };
-  const nodes = canvasMetadata.primitives.flatMap(({ id, props, slots }) => {
-    const required = Object.fromEntries(props.filter((prop) => prop.required).map(({ name, type }) => [name, samples[type] ?? (type.endsWith('[]') ? [] : {})]));
+  const nodes = canvasMetadata.primitives.flatMap((primitive) => {
+    const { id, slots } = primitive;
+    const required = requiredProps(primitive);
     return [component(id, required), ...slots.map(({ name }) => component(id, required, { [name]: [] }))
       .filter((node) => compileReact(withNodes(node), canvasMetadata).ok)];
   });
   assert.ok(nodes.length > canvasMetadata.primitives.length * 3);
   await bundle(compile(withNodes(...nodes)), 'production');
+});
+
+test('every catalog prop compiles to what the published component declares, or is reported', () => {
+  const nodes = [];
+  const unsupported = [];
+  for (const primitive of canvasMetadata.primitives) {
+    const { id, props, slots, variants } = primitive;
+    for (const variant of variants) nodes.push(component(id, { ...requiredProps(primitive), variant }));
+    for (const { name, type } of props) {
+      for (const value of samples(type) ?? ['no JSON value']) {
+        const node = component(id, { ...requiredProps(primitive), [name]: value });
+        const result = compileReact(withNodes(node), canvasMetadata);
+        if (result.ok) nodes.push(node);
+        else {
+          assert.deepEqual(result.diagnostics.map(({ path }) => path), [`/nodes/0/props/${name}`]);
+          unsupported.push([`${id}.${name}`, slots[0].exportName, id, name, value, samples(type) !== undefined]);
+        }
+      }
+    }
+  }
+  assert.deepEqual(unsupported.map(([prop]) => prop).sort(), [
+    'alert-dialog.initialFocus', 'alert-dialog.restoreFocus', 'autocomplete.filter', 'clipboard.timeout', 'clipboard.value',
+    'date-picker.unavailable', 'dialog.initialFocus', 'dialog.restoreFocus', 'file-upload.defaultFiles', 'file-upload.files',
+    'meter.formatValue', 'password-input.visible', 'pin-input.otp', 'progress.formatValue', 'progress.indeterminate',
+    'switch.readOnly', 'tags-input.allowDuplicates', 'tags-input.max', 'toast.onAnnounce', 'toast.onDismiss', 'toast.onRemove',
+  ]);
+
+  // A prop the component gains later makes its @ts-expect-error unused, which is an error too.
+  const absent = unsupported.filter(([, , , , , hasValue]) => hasValue).flatMap(([, exportName, id, name, value], index) => [
+    `import { ${exportName} as Absent${index} } from '@uifn/components-react/${id}';`,
+    '// @ts-expect-error', `export const absent${index} = <Absent${index} ${name}={${JSON.stringify(value)}} />;`,
+  ]);
+  const file = join(designRoot, 'generated-design.tsx');
+  const options = {
+    strict: true, noEmit: true, skipLibCheck: true, types: [], jsx: ts.JsxEmit.ReactJSX,
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+  };
+  const host = ts.createCompilerHost(options);
+  const { fileExists, readFile, getSourceFile } = host;
+  const source = [compile(withNodes(...nodes)), ...absent].join('\n');
+  host.fileExists = (path) => path === file || fileExists(path);
+  host.readFile = (path) => (path === file ? source : readFile(path));
+  host.getSourceFile = (path, ...rest) => (path === file ? ts.createSourceFile(path, source, options.target) : getSourceFile(path, ...rest));
+  const problems = ts.getPreEmitDiagnostics(ts.createProgram([file], options, host));
+  assert.deepEqual(problems.map(({ messageText, start }) => [ts.flattenDiagnosticMessageText(messageText, ' '), source.slice(start, start + 80)]), []);
+});
+
+test('a file upload gets its accepted types as the string its component splits', async (t) => {
+  const code = compile(withNodes(component('file-upload', { accept: ['image/*', '.pdf'] }, { input: [] })));
+  assert.ok(code.includes('<FileUploadRoot accept={"image/*,.pdf"}>'));
+  const { app, errors } = await run(t, code, 'production');
+  assert.equal(app.querySelector('input[type="file"]').accept, 'image/*,.pdf');
+  assert.deepEqual(errors, []);
 });
 
 const button = (props, slots) => component('button', props, slots);
@@ -298,7 +368,32 @@ const failures = [
   ['strings for tree nodes', withNodes(component('tree-view', { items: ['a'] })), '/nodes/0/props/items'],
   ['array for an object type', withNodes(component('toast', { messages: [] })), '/nodes/0/props/messages'],
   ['object for a stroke', withNodes(component('signature-pad', { value: [{ x: 1 }] })), '/nodes/0/props/value'],
-  ['number for a selection value', withNodes(component('select', { items: [1], value: 1 })), '/nodes/0/props/value'],
+  ['number for a selection value', withNodes(component('listbox', { items: [1], value: 1 })), '/nodes/0/props/value'],
+  ...['combobox', 'autocomplete', 'command', 'select'].flatMap((id) => [
+    ['label only', [{ label: 'A' }]], ['no label', [{ value: 'a' }]], ['numeric value', [{ value: 1, label: 'A' }]], ['empty value', [{ value: '', label: 'A' }]],
+    ['mistyped optional field', [{ value: 'a', label: 'A', disabled: 'no' }]], ['repeated value', ['a', { value: 'a', label: 'A' }]],
+  ].map(([problem, items]) => [`${id} item with ${problem}`, withNodes(component(id, { items })), '/nodes/0/props/items'])),
+  ...[
+    ['listbox', 'items', 'an item without a key', [{ label: 'A' }]],
+    ['listbox', 'items', 'an object value without its serialized form', [{ id: 'a', value: {} }]],
+    ['listbox', 'items', 'keys equal as text', [1, '1']],
+    ['accordion', 'items', 'a repeated item', ['a', 'a']],
+    ['tags-input', 'value', 'an empty tag', ['']],
+    ['tour', 'steps', 'no steps', []],
+    ['tour', 'steps', 'a step without a target', [{ id: 'a', title: 'A' }]],
+    ['tour', 'steps', 'a repeated step', [1, 2].map(() => ({ id: 'a', title: 'A', target: '#a' }))],
+    ['tree-view', 'items', 'a nested node without an id', [{ id: 'a', children: [{}] }]],
+    ['tree-view', 'items', 'a repeated nested id', [{ id: 'a', children: [{ id: 'a' }] }]],
+    ['toast', 'toasts', 'a toast without an id', [{ title: 'A' }]],
+    ['toast', 'messages', 'a mistyped message', { dismissed: 5 }],
+    ['date-picker', 'value', 'no fields', {}],
+    ['date-picker', 'min', 'an impossible date', { ...date, year: 2027 }],
+    ['date-input', 'value', 'a fractional year', { ...date, year: 2028.5 }],
+    ['date-input', 'value', 'another calendar', { ...date, calendar: 'hebrew' }],
+    ['signature-pad', 'value', 'a point without pressure', [[{ x: 1, y: 2, time: 0 }]]],
+  ].map(([id, name, problem, value]) => [`${id} ${name} with ${problem}`, withNodes(component(id, { [name]: value })), `/nodes/0/props/${name}`]),
+  ['incomplete crop', withNodes(component('image-cropper', { src: 'a.png', crop: { x: 0, y: 0 } })), '/nodes/0/props/crop'],
+  ['prop the component does not have', withNodes(component('clipboard', { value: 'x' })), '/nodes/0/props/value'],
   ['file prop', withNodes(component('file-upload', { files: [] })), '/nodes/0/props/files'],
   ['problem in a nested alternative', withNodes({
     kind: 'alternatives', slot: 's', default: 'a', alternatives: [{ name: 'a', nodes: [] }, { name: 'b', nodes: [button({}, { label: [button({ nope: 1 })] })] }],

@@ -35,8 +35,11 @@ The code is a JSX module for the automatic JSX runtime, with a default-exported 
 - Slots within one component follow the catalog's anatomy order. Nodes within a slot keep the file's order.
 - A token reference reads the theme value from a `tokens` constant in the module.
 - Text and props are printed as JavaScript literals, never as markup.
-- Unknown props and slots, values that don't match the catalog's prop type, missing required props and nodes inside an `img`, `input` or `textarea` are reported. So are parts that need their own prop, such as a tab trigger's `value`, because format v1 has no place for it.
-- Give a textarea its text with `defaultValue`. A structured prop, such as a tour's `steps`, is checked for its outer shape (an array of objects), not for the fields of each object.
+- Unknown props and slots, values that don't match the component's prop type, missing required props and nodes inside an `img`, `input` or `textarea` are reported. So are parts that need their own prop, such as a tab trigger's `value`, because format v1 has no place for it.
+- Give a textarea its text with `defaultValue`.
+- A structured prop, such as a combobox's `items` or a tour's `steps`, is checked for the fields its component declares. Items, tree nodes and tour steps also need their own non-empty key. Rules between props, such as an accordion `value` that names one of its `items`, are not checked.
+- A file upload's `accept` list becomes the comma-separated string its component takes. A few props are in the catalog but not in the components, such as a clipboard's `value`, and are reported.
+- `@iterbar/react` 0.6.0 declares Node.js 22.13 or later. On Node.js 20 npm installs it with an engine warning, and refuses it when `engine-strict` is on.
 
 ## Format v1
 

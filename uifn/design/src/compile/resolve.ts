@@ -4,6 +4,7 @@ import { failure } from '../migrations';
 import type { DesignComponent, DesignDiagnostic, DesignFailure, DesignNode, DesignProp, DesignText } from '../types';
 import { isTokenReference, pointer, validateDesign } from '../validate';
 import type { DesignCompilerCatalog, DesignCompilerPrimitive, DesignCompilerSlot } from './types';
+import { componentValue, propProblem } from './values';
 
 /** One component part, with its nested parts already in place. */
 export interface ResolvedPart {
@@ -32,29 +33,6 @@ export interface ResolvedDesign {
 
 /** Elements that take no nodes. React refuses most children of a textarea, whose text is its value prop. */
 const CHILDLESS_ELEMENTS = new Set(['img', 'input', 'textarea']);
-const NON_JSON_TYPES = new Set(['date-predicate', 'file[]', 'function', 'value-formatter']);
-/** Shapes of the catalog's named types that are not plain objects. */
-const NAMED_TYPES: Record<string, string> = {
-  TItem: 'string | number | object',
-  UIFnSelectionValue: 'string | string[] | null',
-  stroke: 'object[]',
-};
-
-/** Check a value against a catalog type. A named type is checked for its outer shape, not its fields. */
-function accepts(type: string, value: unknown): boolean {
-  if (NON_JSON_TYPES.has(type)) return false;
-  // Split on the union's own delimiters, not on those inside parentheses.
-  const options = type.split(/ \| (?![^(]*\))/);
-  if (options.length > 1) return options.some((option) => accepts(option, value));
-  const item = /^(?:readonly )?(?:\((.+)\)|(.+))\[\]$/.exec(type);
-  if (item) return Array.isArray(value) && value.every((entry) => accepts(item[1] ?? item[2], entry));
-  if (['boolean', 'number', 'string'].includes(type)) return typeof value === type;
-  if (type === 'null') return value === null;
-  const literal = /^(["'])(.*)\1$/.exec(type);
-  if (literal) return value === literal[2];
-  if (Object.hasOwn(NAMED_TYPES, type)) return accepts(NAMED_TYPES[type], value);
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /** Catalog names become import paths and identifiers, so anything else is unmapped. */
 function isMapped(primitive: DesignCompilerPrimitive): boolean {
@@ -94,13 +72,15 @@ export function resolveDesign(input: unknown, catalog: DesignCompilerCatalog): R
         tokens.set(value.$token, token);
         resolved = token;
       }
-      if (type === undefined) report(pointer(path, name), 'The catalog has no such prop for this primitive.');
-      else if (!accepts(type, resolved)) report(pointer(path, name), `Value does not match the catalog type ${type}.`);
+      const problem = type === undefined
+        ? 'The catalog has no such prop for this primitive.'
+        : propProblem(primitive.id, name, type, resolved);
+      if (problem) report(pointer(path, name), problem);
     }
     for (const { name, required } of primitive.props) {
       if (required && !Object.hasOwn(node.props ?? {}, name)) report(pointer(path, name), 'Required prop is missing.');
     }
-    return props;
+    return props.map(([name, value]) => [name, componentValue(primitive.id, name, value)]);
   }
 
   function resolveComponent(node: DesignComponent, path: string): ResolvedPart[] {
