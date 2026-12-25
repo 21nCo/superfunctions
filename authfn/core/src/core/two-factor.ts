@@ -229,15 +229,31 @@ export async function confirmTwoFactorEnrollment(
   await verifyTwoFactorTotp(config, enrollment, code, pluginConfig, secret);
   await attempt.succeeded();
   const now = resolveNow(pluginConfig);
-  return config.database.update<AuthFnTwoFactorEnrollmentRecord>({
-    model: 'two_factor_enrollments',
-    where: [{ field: 'id', operator: 'eq', value: enrollment.id }],
-    data: {
-      confirmedAt: enrollment.confirmedAt ?? now,
-      updatedAt: now
-    },
-    namespace: namespace(config)
-  });
+  if (!enrollment.confirmedAt) {
+    // Only the first confirmation sets confirmedAt; a concurrent confirm that
+    // started with the same null snapshot must not overwrite it.
+    await updateRowIfMatches(
+      config,
+      'two_factor_enrollments',
+      enrollment.id,
+      [
+        { field: 'confirmedAt', operator: 'eq', value: null },
+        { field: 'secretEncrypted', operator: 'eq', value: enrollment.secretEncrypted }
+      ],
+      {
+        confirmedAt: now,
+        updatedAt: now
+      }
+    );
+  }
+  const current = await reloadSameEnrollment(config, enrollment);
+  if (!current) {
+    throw new AuthFnNotFoundError('Two-factor enrollment not found', { userId });
+  }
+  if (!current.confirmedAt) {
+    throw invalidSecondFactorCode(enrollment.userId);
+  }
+  return current;
 }
 
 export async function createTwoFactorChallenge(

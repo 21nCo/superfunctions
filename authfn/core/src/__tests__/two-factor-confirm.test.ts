@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Adapter } from '@superfunctions/db';
 import { authFnPasswordPlugin } from '@authfn/password';
 import { authFnTwoFactorPlugin } from '@authfn/two-factor';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
@@ -14,9 +15,13 @@ const LOCKOUT_SECONDS = 600;
  * A user with an enrollment that is not confirmed yet and two sessions. Both
  * were issued before the enrollment, so neither lists "two-factor".
  */
-async function enrollingUser(twoFactor: { window?: number } = {}) {
+async function enrollingUser(
+  options: { window?: number; wrapDatabase?: (base: Adapter) => Adapter } = {}
+) {
+  const { wrapDatabase, ...twoFactor } = options;
   let now = new Date('2026-03-22T00:00:00.000Z');
-  const database = memoryAdapter({ debug: false });
+  const baseDatabase = memoryAdapter({ debug: false });
+  const database = wrapDatabase ? wrapDatabase(baseDatabase) : baseDatabase;
   const config: AuthFnRuntimeConfig = {
     database,
     namespace: 'authfn',
@@ -64,7 +69,7 @@ async function enrollingUser(twoFactor: { window?: number } = {}) {
   return {
     confirm: (code: string) => first('/2fa/confirm', { code }),
     confirmFromSecondSession: (code: string) => second('/2fa/confirm', { code }),
-    rightCode: () => generateTotp(secret, now),
+    rightCode: (offsetSeconds = 0) => generateTotp(secret, new Date(now.getTime() + offsetSeconds * 1000)),
     /** Differs from every code the current window accepts. */
     wrongCode: () => {
       const accepted = [-30, 0, 30].map((seconds) => generateTotp(secret, new Date(now.getTime() + seconds * 1000)));
@@ -159,4 +164,70 @@ describe('two-factor confirm on a confirmed enrollment', () => {
     expect(await user.sessions()).toEqual(sessions);
     expect((await user.enrollment()).confirmedAt).toEqual(confirmedAt);
   });
+
+  it.each([true, false])(
+    'keeps the first confirmedAt when two confirmations start before confirmation (returning=%s)',
+    async (returning) => {
+      let seenInitialReads = 0;
+      let firstReadArrived!: () => void;
+      const firstReadDone = new Promise<void>((resolve) => {
+        firstReadArrived = resolve;
+      });
+      let releaseSecond!: () => void;
+      const secondCanContinue = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      let bothReadInitial!: () => void;
+      const initialReadsDone = new Promise<void>((resolve) => {
+        bothReadInitial = resolve;
+      });
+
+      const user = await enrollingUser({
+        wrapDatabase: (base) => ({
+          ...base,
+          capabilities: {
+            ...base.capabilities,
+            operations: { ...base.capabilities.operations, returning }
+          },
+          async findOne(params) {
+            const row = await base.findOne(params);
+            if (
+              params.model === 'two_factor_enrollments'
+              && params.where.some((clause) => clause.field === 'userId')
+              && row
+              && (row as AuthFnTwoFactorEnrollmentRecord).confirmedAt === null
+            ) {
+              seenInitialReads += 1;
+              if (seenInitialReads === 1) {
+                firstReadArrived();
+                await initialReadsDone;
+              } else if (seenInitialReads === 2) {
+                bothReadInitial();
+                await secondCanContinue;
+              }
+            }
+            return row;
+          }
+        })
+      });
+
+      const firstRequest = user.confirm(user.rightCode(-30));
+      await firstReadDone;
+      const secondRequest = user.confirmFromSecondSession(user.rightCode(0));
+
+      const firstResult = await firstRequest;
+      expect(firstResult.status).toBe(200);
+      const firstConfirmedAt = (await user.enrollment()).confirmedAt;
+      expect(firstConfirmedAt).toBeTruthy();
+
+      user.advanceSeconds(5);
+      releaseSecond();
+
+      const secondResult = await secondRequest;
+      expect(secondResult.status).toBe(200);
+      expect((await user.enrollment()).confirmedAt).toEqual(firstConfirmedAt);
+      const sessions = await user.sessions();
+      expect(sessions.every((session) => session.methods.includes('two-factor'))).toBe(true);
+    }
+  );
 });
