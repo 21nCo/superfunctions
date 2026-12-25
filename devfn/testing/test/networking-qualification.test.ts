@@ -116,8 +116,11 @@ describe("networking qualification matrix", () => {
 
 describe("owned status and shipped errors", () => {
   const answer = (code: number, json: Record<string, unknown>) => ({ code, json });
-  it("reads a status only as exit 0 with a lifecycle state and the asked owner's instance ID", () => {
-    expect(ownedStatus(answer(0, { ok: false, state: "degraded", instanceId: "i1" }), "i1")).toMatchObject({ state: "degraded" });
+  it("reads a status only as a lifecycle state with its own exit code and the asked owner's instance ID", () => {
+    for (const [code, state] of [[2, "degraded"], [2, "failed"], [3, "planning"], [3, "starting"], [3, "stopping"]] as const) {
+      expect(ownedStatus(answer(code, { ok: false, state, instanceId: "i1" }), "i1")).toMatchObject({ state });
+      expect(ownedStatus(answer(0, { ok: false, state, instanceId: "i1" }), "i1")).toBeUndefined();
+    }
     expect(ownedStatus(answer(0, { ok: true, state: "stopped", instanceId: "i1" }), "i1")).toMatchObject({ state: "stopped" });
     for (const unreadable of [answer(-1, { ok: false, error: { code: "UNPARSEABLE" } }), answer(1, { ok: false, error: { code: "DEVFN_CONFIG_INVALID" } }),
       answer(0, { ok: true, state: "ready", instanceId: "other" }), answer(0, { ok: true, state: "paused", instanceId: "i1" }), answer(0, { ok: true, instanceId: "i1" }), answer(1, { ok: false, state: "failed", instanceId: "i1" })]) {
@@ -127,7 +130,7 @@ describe("owned status and shipped errors", () => {
 
   it("takes a provoked failure only from DevFn's own report of an allowed code", () => {
     expect(failedWith(answer(1, { ok: false, error: { code: "DEVFN_START_FAILED" } }), SHIPPED_ERRORS.startupFailure)).toBe(true);
-    expect(failedWith(answer(1, { ok: false, error: { code: "DEVFN_ALREADY_RUNNING" } }), SHIPPED_ERRORS.concurrentStart)).toBe(true);
+    expect(failedWith(answer(1, { ok: false, error: { code: "DEVFN_REGISTRY_LOCK_TIMEOUT" } }), SHIPPED_ERRORS.concurrentStart)).toBe(true);
     for (const other of [answer(1, { ok: false, error: { code: "UNPARSEABLE" } }), answer(-1, { ok: false, error: { code: "DEVFN_START_FAILED" } }),
       answer(0, { ok: false, error: { code: "DEVFN_START_FAILED" } }), answer(1, { ok: false, error: { code: "DEVFN_ALREADY_RUNNING" } })]) {
       expect(failedWith(other, SHIPPED_ERRORS.startupFailure)).toBe(false);
@@ -1188,8 +1191,8 @@ describe("live host cleanup handlers", () => {
     const listings: Record<string, string> = { ps: `qualification-echo-1\tdevfn-p-0123456789ab-${owner}\n`, network: `devfn-p-0123456789ab-${owner}_default\tdevfn-p-0123456789ab-${owner}\n` };
     const removed: string[] = [];
     const docker = (args: readonly string[]) => { if (args[0] === "rm" || args[1] === "rm") removed.push(args.join(" ")); return { code: 0, stdout: listings[args[0]] ?? "" }; };
-    // devfn down left cleanup errors: status answers degraded with ok false and exit 0, the leases stay, and a fixture process still runs.
-    const { host, inventory } = await fixtureHost({ devfn: { ...stopped, status: { ok: false, state: "degraded", instanceId: "i1" }, ports: { allocations: [{ instanceId: "i1", port: 4799 }, { instanceId: "i2", port: 4800 }] } },
+    // devfn down left cleanup errors: status answers degraded with ok false and exit 2, the leases stay, and a fixture process still runs.
+    const { host, inventory } = await fixtureHost({ devfn: { ...stopped, status: async () => ({ code: 2, stdout: JSON.stringify({ ok: false, state: "degraded", instanceId: "i1" }), stderr: "" }), ports: { allocations: [{ instanceId: "i1", port: 4799 }, { instanceId: "i2", port: 4800 }] } },
       docker });
     const runtime = path.join(dir, "qabcdef12-compose");
     await mkdir(runtime);
@@ -1630,8 +1633,8 @@ describe("live host cleanup handlers", () => {
     expect(quick.result.json.state).toBe("ready");
     expect(INTERRUPTED.killedBeforeReady(quick)).toBe(false);
     await rm(dir, { recursive: true, force: true });
-    let status: unknown = { ok: true, state: "starting", instanceId: "i1" };
-    const slow = await fixtureHost({ devfn: { status: async () => ({ code: 0, stdout: typeof status === "string" ? status : JSON.stringify(status), stderr: "" }),
+    let status: unknown = { ok: false, state: "starting", instanceId: "i1" };
+    const slow = await fixtureHost({ devfn: { status: async () => ({ code: 3, stdout: typeof status === "string" ? status : JSON.stringify(status), stderr: "" }),
       // The held node recorded itself and does not listen, so the start runs until it is killed.
       up: async (signal, cwd) => {
         held.push(...readdirSync(cwd!).filter((file) => file.startsWith("hold-")));
@@ -1649,7 +1652,7 @@ describe("live host cleanup handlers", () => {
     expect(INTERRUPTED.killedBeforeReady({ ...killed, status: undefined })).toBe(false);
     expect(INTERRUPTED.killedBeforeReady({ ...killed, status: { state: "ready", instanceId: "i1" } })).toBe(false);
     // A status that is unparseable, an error or another owner's answer reads no lifecycle, so it is no crash evidence.
-    for (const unreadable of ["not json", { ok: false, error: { code: "DEVFN_REGISTRY_LOCK_TIMEOUT" } }, { ok: true, state: "starting", instanceId: "other" }]) {
+    for (const unreadable of ["not json", { ok: false, error: { code: "DEVFN_REGISTRY_LOCK_TIMEOUT" } }, { ok: false, state: "starting", instanceId: "other" }]) {
       status = unreadable;
       const again = await interruptStart(context(slow.inventory), slow.host, cwd);
       expect(again).toMatchObject({ killed: true, result: { code: -1 } });
@@ -1700,7 +1703,7 @@ describe("live host cleanup handlers", () => {
         const answer = await answers.up?.(name(cwd), cwd!);
         if (answer) return answer;
         for (const service of ["web", "api"]) await writeFile(path.join(cwd!, `seen-${service}.json`), JSON.stringify({ pid: answers.pid?.(name(cwd), service) ?? process.pid, env: {} }));
-        return devfnOk({ state: "ready", instanceId: "i1" });
+        return devfnOk({ state: "ready", instanceId: "i1", invocationId: "first" });
       },
       restart: { ok: true, state: "ready", instanceId: "i1" }, down: { ok: true, state: "stopped" },
       url: async (_signal?: AbortSignal, cwd?: string) => devfnOk({ urls: { web: `https://${path.basename(cwd!)}.localhost:${fixtureHttpsPort}/`, api: `https://svc-${path.basename(cwd!)}.localhost:${fixtureHttpsPort}/api` } }),
@@ -1743,7 +1746,7 @@ describe("live host cleanup handlers", () => {
       await rm(dir, { recursive: true, force: true });
       return observed["failure-cleaned"];
     };
-    const failedStatus = { code: 0, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" };
+    const failedStatus = { code: 2, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" };
     expect(await run(devfnError("DEVFN_START_FAILED"), failedStatus)).toMatchObject({ ok: true });
     for (const failed of [garbled, killedCommand, devfnError("DEVFN_RUNTIME_INVALID")]) expect((await run(failed, failedStatus)).ok).toBe(false);
     for (const status of [{ code: 0, stdout: "not json", stderr: "" }, killedCommand, devfnOk({ state: "stopped", instanceId: "other" })]) {
@@ -1753,7 +1756,7 @@ describe("live host cleanup handlers", () => {
 
   it("keeps sentinel-preserved only while every service of the unaffected lifecycle keeps its process and answers on every probe round", async () => {
     const { failing, sibling } = failureInjection(hostFixture());
-    const failedStatus = { code: 0, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" };
+    const failedStatus = { code: 2, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" };
     /** Drive the startup failure; transition runs while the failing start runs, with the sentinel checkout. */
     const run = async (options: { api?: number; transition?: (sentinel: string) => Promise<void>; request?: (url: URL) => Answer | undefined } = {}) => {
       const fixture = await scenarioHost({
@@ -1812,7 +1815,7 @@ describe("live host cleanup handlers", () => {
           await writeFile(path.join(cwd, `seen-${sibling}.json`), JSON.stringify({ pid: DEAD, env: {} }));
           return devfnError("DEVFN_START_FAILED");
         },
-        status: (name) => name === "sentinel" ? devfnOk({ state: "ready", instanceId: "s1", processes: [{}, {}] }) : name === "failing" ? { code: 0, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" } : undefined,
+        status: (name) => name === "sentinel" ? devfnOk({ state: "ready", instanceId: "s1", processes: [{}, {}] }) : name === "failing" ? { code: 2, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" } : undefined,
         ...(request ? { request } : {}),
       });
       fixture.host.owner = async (cwd) => path.basename(cwd) === "qabcdef12-sentinel" ? "s1" : "i1";
@@ -1841,7 +1844,7 @@ describe("live host cleanup handlers", () => {
     expect(await run("recovery.proxy-reload", [web, { ...api, stripPrefix: false }])).toMatchObject({ ok: false, detail: expect.stringContaining("routes changed from svc-qabcdef12-sentinel.localhost/api -> 127.0.0.1:4101 ") });
   }, 60_000);
 
-  it("counts a concurrent start as single-owner only when the loser is DevFn's own lock or already-running refusal", async () => {
+  it("counts a concurrent start as single-owner only when the other start returns the same lifecycle or DevFn's own lock timeout", async () => {
     const run = async (loser: Reply, status?: Reply) => {
       let starts = 0;
       const fixture = await scenarioHost({ up: async (name) => name === "concurrent" && ++starts === 2 ? loser : undefined, status: (name) => name === "concurrent" ? status : undefined });
@@ -1849,10 +1852,11 @@ describe("live host cleanup handlers", () => {
       await rm(dir, { recursive: true, force: true });
       return observed["single-owner"].ok;
     };
-    expect(await run(devfnError("DEVFN_ALREADY_RUNNING"))).toBe(true);
+    const joined = (invocationId: string) => devfnOk({ state: "ready", instanceId: "i1", invocationId, alreadyRunning: true });
+    expect(await run(joined("first"))).toBe(true);
     expect(await run(devfnError("DEVFN_REGISTRY_LOCK_TIMEOUT"))).toBe(true);
-    for (const loser of [garbled, killedCommand, devfnError("DEVFN_START_FAILED")]) expect(await run(loser)).toBe(false);
-    expect(await run(devfnError("DEVFN_ALREADY_RUNNING"), devfnOk({ state: "ready", instanceId: "other", processes: [{}, {}] }))).toBe(false);
+    for (const loser of [garbled, killedCommand, devfnError("DEVFN_START_FAILED"), devfnError("DEVFN_ALREADY_RUNNING"), joined("another"), devfnOk({ state: "ready", instanceId: "i1", invocationId: "second" })]) expect(await run(loser)).toBe(false);
+    expect(await run(joined("first"), devfnOk({ state: "ready", instanceId: "other", processes: [{}, {}] }))).toBe(false);
   });
 
   it("detects a crash only from a readable degraded status after signalling the web process it recorded, never a reused PID", async () => {
@@ -1868,7 +1872,7 @@ describe("live host cleanup handlers", () => {
           for (const item of launched) await item.stop();
           return killedCommand;
         },
-        status: (name) => name === "crash" ? status : name === "interrupted" ? { code: 0, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" } : undefined });
+        status: (name) => name === "crash" ? status : name === "interrupted" ? { code: 2, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" } : undefined });
       const recordProcess = fixture.host.recordProcess.bind(fixture.host);
       // A record whose birth identity is not the live process's stands for a PID another process reuses.
       if (forge) fixture.host.recordProcess = async (pid) => { const own = await recordProcess(pid); return own && { ...own, birthSignature: foreignSignature(own.birthSignature) }; };
@@ -1877,13 +1881,13 @@ describe("live host cleanup handlers", () => {
         return { observed, alive: (() => { try { process.kill(target.pid, 0); return true; } catch { return false; } })() };
       } finally { await target.stop().catch(() => undefined); await rm(dir, { recursive: true, force: true }); }
     };
-    const degraded = { code: 0, stdout: JSON.stringify({ ok: false, state: "degraded", instanceId: "i1" }), stderr: "" };
+    const degraded = { code: 2, stdout: JSON.stringify({ ok: false, state: "degraded", instanceId: "i1" }), stderr: "" };
     const passed = await run(degraded);
     expect(passed.alive).toBe(false);
     expect(passed.observed["crash-detected"]).toMatchObject({ ok: true, detail: expect.stringContaining("status after kill: degraded") });
     expect(passed.observed["restart-recovers"]?.ok).toBe(true);
     expect(passed.observed["sentinel-preserved"]).toMatchObject({ ok: true, detail: expect.stringContaining("qabcdef12-sentinel kept processes web") });
-    for (const unreadable of [{ code: 0, stdout: "not json", stderr: "" }, killedCommand, devfnOk({ state: "degraded", instanceId: "other" }), devfnOk({ state: "stopped", instanceId: "i1" })]) {
+    for (const unreadable of [{ code: 0, stdout: "not json", stderr: "" }, killedCommand, { code: 2, stdout: JSON.stringify({ ok: false, state: "degraded", instanceId: "other" }), stderr: "" }, devfnOk({ state: "stopped", instanceId: "i1" })]) {
       expect((await run(unreadable)).observed["crash-detected"].ok).toBe(false);
     }
     const reused = await run(degraded, true);

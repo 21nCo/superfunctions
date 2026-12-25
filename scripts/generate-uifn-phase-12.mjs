@@ -46,9 +46,31 @@ function callbackBindings(primitive) {
 // Field labels the one control rendered inside it; Input and Textarea become that control.
 const SVELTE_FIELD_ROLES = Object.freeze({ Field: 'field', Input: 'control', Textarea: 'control' });
 
+// DOM wiring only the Svelte adapter has; the plan the three adapters share is in uifn-adapter-dom-bindings.mjs.
+const SVELTE_DOM_BINDINGS = Object.freeze({
+  FileUpload: { name: 'svelteFileUploadBinding', module: 'file-upload-binding.js' },
+});
+
 const SVELTE_COMMIT_FOCUS = Object.freeze({
   Menubar: { name: 'svelteMenubarCommitFocus', module: 'menubar-commit-focus.js' },
 });
+
+// The controls that keep what a person did before the scripts loaded, by part, and what reads that edit from the element.
+const SVELTE_EARLY_EDITS = Object.freeze({
+  Input: { root: 'readSvelteTextEdit' },
+  Textarea: { root: 'readSvelteTextEdit' },
+  Checkbox: { hiddenInput: 'readSvelteChoiceEdit' },
+  RadioGroup: { hiddenInput: 'readSvelteChoiceEdit' },
+  Select: { native: 'readSvelteSelectEdit' },
+});
+
+function earlyEditSource(primitive, part) {
+  const reader = SVELTE_EARLY_EDITS[primitive.name]?.[part.id];
+  return {
+    importLine: reader ? `  import { ${reader} } from '../../internal/early-edits.js';\n` : '',
+    prop: reader ? `\n  readEarlyEdit={${reader}}` : '',
+  };
+}
 
 function definitionModule(primitive) {
   const name = primitive.name;
@@ -59,6 +81,9 @@ function definitionModule(primitive) {
     ? `createController: create${name}Controller as never,`
     : `contract: ${name}Contract as never,`;
   const domBindings = adapterDomBindingsSource(primitive);
+  const svelteBinding = SVELTE_DOM_BINDINGS[name];
+  const svelteBindingImport = svelteBinding ? `import { ${svelteBinding.name} } from '../../internal/${svelteBinding.module}';\n` : '';
+  const svelteBindingField = svelteBinding ? `\n  domBindings: [${svelteBinding.name}],` : '';
   // Svelte-only focus work that must wait for the DOM commit, imported only by the primitive that needs it.
   const commitFocus = SVELTE_COMMIT_FOCUS[name];
   const commitFocusImport = commitFocus ? `import { ${commitFocus.name} } from '../../internal/${commitFocus.module}';\n` : '';
@@ -67,7 +92,7 @@ function definitionModule(primitive) {
   const fieldRoleField = fieldRole ? `\n  fieldRole: '${fieldRole}',` : '';
   return `import { ${runtimeImport}, type ${input} } from '@uifn/core/primitives/${primitive.id}';
 import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
-${domBindings.importLine}${commitFocusImport}
+${domBindings.importLine}${svelteBindingImport}${commitFocusImport}
 export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
   name: '${name}',
   family: '${primitive.behaviorFamily}',
@@ -77,12 +102,43 @@ export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
     ...primitive.inputs.map((entry) => entry.name),
     ...(primitive.name === 'Accordion' ? ['type'] : []),
     ...(primitive.name === 'Carousel' ? ['dir'] : []),
+    ...(primitive.name === 'Toolbar' ? ['items'] : []),
     // AngleSlider's root also takes the native form field name its hidden input submits.
     ...(primitive.name === 'AngleSlider' ? ['name'] : []),
+    // A Button with href is a link.
+    ...(primitive.name === 'Button' ? ['href', 'download'] : []),
   ])},
   contextKey: Symbol('uifn.${name}'),
-  ${runtimeField}${domBindings.field}${commitFocusField}${fieldRoleField}
+  ${runtimeField}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}
 };
+`;
+}
+
+// With href the root is an <a>; a disabled one also drops the app's click handler, as a disabled button does.
+function buttonRootComponent() {
+  return `<script lang="ts">
+  import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
+  import type { ButtonRootOwnProps } from '../../internal/button-link.js';
+  import { ButtonDefinition } from './definition.js';
+
+  let { children, render, ref = $bindable(null), ...rest }: ButtonRootOwnProps = $props();
+
+  const link = $derived(typeof rest.href === 'string');
+  // Nothing the app passes makes a disabled link reachable or active.
+  const enabledOnly = /^(?:on:?click|role|tabindex|aria-disabled)$/i;
+  const runtimeProps = $derived(link && (rest.disabled || rest.loading)
+    ? Object.fromEntries(Object.entries(rest).filter(([name]) => !enabledOnly.test(name)))
+    : { ...rest });
+</script>
+
+<PrimitiveRoot
+  definition={ButtonDefinition}
+  element={link ? 'a' : 'button'}
+  props={runtimeProps}
+  {children}
+  {render}
+  bind:ref
+/>
 `;
 }
 
@@ -97,6 +153,7 @@ function rootComponent(primitive) {
   const nativeInput = primitive.implementationKind === 'typed-static-contract'
     && primitive.controlledModel?.changeEvents?.includes('NATIVE_CHANGE')
     && element === 'input';
+  if (name === 'Button') return buttonRootComponent();
   const adapterOnlyBindings = primitive.name === 'FileUpload'
     ? ` & { files?: Parameters<NonNullable<${input}['onFilesChange']>>[0] }`
     : '';
@@ -123,11 +180,12 @@ function rootComponent(primitive) {
     ...bindings.filter(({ callback }) => callback).map(({ value, callback }) => `${callback}: handle${pascal(value)}Change`),
     ...(nativeInput ? ['oninput: handleInput'] : []),
   ];
+  const earlyEdit = earlyEditSource(primitive, root);
   return `<script lang="ts">
   import type { ${input} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
-  import { ${name}Definition } from './definition.js';
+${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<${input}, '${element}'>${adapterOnlyBindings};
   let { ${destructured.join(', ')} }: Props = $props();
@@ -141,7 +199,7 @@ ${handlers}${handlers && nativeHandler ? '\n' : ''}${nativeHandler}
   props={runtimeProps}
   {children}
   {render}
-  bind:ref
+  bind:ref${earlyEdit.prop}
 />
 `;
 }
@@ -156,11 +214,12 @@ function partComponent(primitive, part) {
   // A part rendered as a native <select> syncs its options through a module
   // only that part imports, so other primitives don't bundle it.
   const nativeSelect = element === 'select';
+  const earlyEdit = earlyEditSource(primitive, part);
   return `<script lang="ts">
   import type { ${coreTypeImport} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitivePart from '../../internal/PrimitivePart.svelte';
   import type { SveltePrimitivePartProps } from '../../internal/compound.js';
-${nativeSelect ? "  import { svelteNativeSelectBehavior } from '../../internal/native-select.js';\n" : ''}  import { ${name}Definition } from './definition.js';
+${nativeSelect ? "  import { svelteNativeSelectBehavior } from '../../internal/native-select.js';\n" : ''}${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitivePartProps<${partsType}['${part.id}'], '${element}', ${many}>;
   let {
@@ -185,7 +244,7 @@ ${nativeSelect ? "  import { svelteNativeSelectBehavior } from '../../internal/n
   {container}
   {children}
   {render}
-  bind:ref${nativeSelect ? '\n  behavior={svelteNativeSelectBehavior}' : ''}
+  bind:ref${nativeSelect ? '\n  behavior={svelteNativeSelectBehavior}' : ''}${earlyEdit.prop}
 />
 `;
 }

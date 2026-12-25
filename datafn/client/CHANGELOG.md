@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- A remote query or search the server refuses with a rate limit (HTTP 429) now
+  waits for the server's `Retry-After` and is sent again, up to 3 times and 65
+  seconds in total, instead of failing at once. A signal stays `loading` or
+  `refreshing` meanwhile. Configure it with `sync.readRateLimitRetry`, which takes
+  the same fields as `sync.cloneRateLimitRetry`; `maxRetries: 0` restores the
+  earlier behaviour (DATA-216).
+
+### Changed
+
+- A signal keeps its own copy of the query it was created with. Changing the
+  query's filters or lists afterwards no longer changes what the signal reads
+  next (DATA-216).
+
 ## 0.2.1
 
 Patch release of `@datafn/client` only; `@datafn/server` stays at 0.10.0.
