@@ -3,6 +3,7 @@
 ## 0.0.38
 
 - Add `createUIFnStickyHeaderAdapterBinding`, which publishes a sticky header row's rendered height on the scrolling root.
+- The same binding scrolls keyboard focus clear of the sticky header in Firefox, which leaves a control where it is when part of it is already in view.
 - Update exact UIfn pins for the styled table accessibility fixes.
 
 ## 0.0.37

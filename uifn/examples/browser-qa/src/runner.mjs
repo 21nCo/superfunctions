@@ -1,4 +1,4 @@
-import { chromium } from "playwright";
+import { chromium, firefox } from "playwright";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -1433,6 +1433,10 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
   });
   // Runs after the capture, because it caps and scrolls the table.
   const headerFocus = route.slug === "table" && captureSelector ? await assertTableHeaderFocus(page) : undefined;
+  if (headerFocus) {
+    headerFocus.firefox = await assertFirefoxTableHeaderFocus({ url, framework, selector, viewport: viewports[viewportId] });
+    headerFocus.ok &&= headerFocus.firefox.ok;
+  }
   return { geometry, a11y, surfaceA11y, visual, headerFocus };
 }
 
@@ -1488,6 +1492,75 @@ async function assertFocusClearsTableHeader(page) {
   // Without a backward scroll the header never had a chance to cover the focused control.
   const scrolled = stops.length > 1 && stops.every(Boolean) && stops.at(-1).scrollTop < stops[0].scrollTop;
   return { ok: scrolled && stops.slice(1).every((stop) => stop.ok), scrolled, stops };
+}
+
+/**
+ * Firefox leaves a focused control where it is when any of it is in view, so it runs its own pass: 40px styled row
+ * buttons under a header row that its contents grow to 76px. Each button and its focus outline must stop clear.
+ */
+async function assertFirefoxTableHeaderFocus({ url, framework, selector, viewport }) {
+  const browser = await firefox.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport, reducedMotion: "reduce", locale: "en-US", timezoneId: "UTC" });
+    await navigateToWorkbenchRoute(page, { url, framework, selector });
+    const root = page.locator('[data-uifn-component="table"][data-uifn-part="root"]').first();
+    const buttonCount = await root.evaluate(async (node) => {
+      const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const rows = [...node.querySelectorAll("tbody tr")];
+      // Only the styled buttons take part, so every stop is one row further back.
+      node.querySelectorAll("tbody :is(a[href], button, input)").forEach((control) => { control.tabIndex = -1; });
+      const buttons = rows.map((row, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = `Open ${index + 1}`;
+        button.dataset.uifnComponent = "button";
+        button.dataset.uifnPart = "root";
+        row.lastElementChild.append(button);
+        return button;
+      });
+      const head = node.querySelector("thead th:last-child");
+      const filler = document.createElement("div");
+      head.append(filler);
+      filler.style.blockSize = "76px";
+      filler.style.blockSize = `${76 - (head.offsetHeight - 76)}px`;
+      node.style.setProperty("--uifn-table-max-block-size", "12rem");
+      await frames();
+      node.scrollTop = node.scrollHeight;
+      buttons.at(-1).focus();
+      await frames();
+      return buttons.length;
+    });
+    const measure = () => root.evaluate(async (node) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const focused = node.querySelector("tbody :focus");
+      if (!focused) return null;
+      const box = focused.getBoundingClientRect();
+      const style = getComputedStyle(focused);
+      const outline = style.outlineStyle === "none" ? 0 : parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      const headerClearance = box.top - outline - node.querySelector("thead th").getBoundingClientRect().bottom;
+      const view = node.getBoundingClientRect();
+      return {
+        control: focused.textContent.trim(),
+        scrollTop: node.scrollTop,
+        height: box.height,
+        outline,
+        headerClearance,
+        // Firefox rounds scroll positions to device pixels.
+        ok: outline > 0 && headerClearance > -0.5 && box.bottom <= view.top + node.clientTop + node.clientHeight + 0.5,
+      };
+    });
+    const headerHeight = await root.evaluate((node) => node.querySelector("thead th").offsetHeight);
+    const stops = [await measure()];
+    while (stops.length < buttonCount) {
+      await page.keyboard.press("Shift+Tab");
+      stops.push(await measure());
+    }
+    const scrolled = stops.length > 1 && stops.every(Boolean) && stops.at(-1).scrollTop < stops[0].scrollTop;
+    const sized = headerHeight === 76 && stops.every((stop) => stop?.height === 40);
+    return { ok: scrolled && sized && stops.slice(1).every((stop) => stop.ok), version: browser.version(), headerHeight, scrolled, sized, stops };
+  } finally {
+    await browser.close();
+  }
 }
 
 async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay, popupSlugs }, entries) {

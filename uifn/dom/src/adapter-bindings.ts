@@ -361,6 +361,9 @@ export interface UIFnAdapterStickyHeaderParts {
 /**
  * Publishes the rendered height of a sticky header row on the root, so its scroll padding clears a header that
  * outgrew its nominal size. Without layout (server rendering, a hidden root) the property is absent.
+ *
+ * Firefox does not scroll a focused control that is already partly in view, even when the scroll padding says the
+ * header covers it, so keyboard focus that stops under the header is scrolled clear by the root itself.
  */
 export function createUIFnStickyHeaderAdapterBinding(parts: UIFnAdapterStickyHeaderParts): UIFnAdapterDomBinding {
   return ({ bridge, platform, root, add }) => {
@@ -376,7 +379,23 @@ export function createUIFnStickyHeaderAdapterBinding(parts: UIFnAdapterStickyHea
     };
     sync();
     const row = header.querySelector('tr');
+    const { modality, scope } = platform;
+    const reveal = (target: Element): void => {
+      // Without a sticky header's scroll padding this is NaN (auto) or 0, and nothing is covered.
+      const padding = Number.parseFloat(scope.window.getComputedStyle(root).scrollPaddingTop);
+      const covered = root.getBoundingClientRect().top + root.clientTop + padding - target.getBoundingClientRect().top;
+      if (covered > 0) root.scrollBy({ top: -covered, behavior: 'instant' });
+    };
+    let cancelReveal = (): void => undefined;
     const releases = [
+      scope.on('focusin', (event) => {
+        const target = event.target as Element;
+        // A pointer already reached its target; scrolling would move it from under the press.
+        if (!modality.focusVisible || !root.contains(target) || header.querySelector('tr')?.contains(target)) return;
+        cancelReveal();
+        // The browser's own focus scrolling comes first.
+        cancelReveal = scope.requestAnimationFrame(() => reveal(target));
+      }),
       platform.scope.observeResize(header, sync, true),
       // Rows can trade height without resizing the header around them.
       ...(row ? [platform.scope.observeResize(row, sync, true)] : []),
@@ -385,6 +404,7 @@ export function createUIFnStickyHeaderAdapterBinding(parts: UIFnAdapterStickyHea
     ];
     add({
       destroy() {
+        cancelReveal();
         releases.forEach((release) => release());
         root.style.removeProperty(parts.property);
       },
