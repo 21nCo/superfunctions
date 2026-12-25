@@ -1,8 +1,12 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createMcpFnServer, type McpFnServer } from "@mcpfn/core";
 import { fromOpenAPI, httpExecutor, type FromOpenApiResult, type OpenApiDocumentFields, type OpenApiSkipCode } from "@mcpfn/core/openapi";
 import type { ApifnMcpConfig } from "../config.js";
 import { HEADER_NAME, McpUsageError, parseMcpArgv as parseRawMcpArgv, type McpArgs } from "./mcp-args.js";
@@ -13,9 +17,11 @@ export interface McpCommandOptions {
   cwd?: string;
   /** Receives `--list` output (default: process.stdout). */
   writeStdout?: (text: string) => void;
-  /** Receives errors and everything the config and router modules print while they load. */
+  /** Receives errors, what `--http` reports as it starts, and everything the config and router modules print while they load. */
   writeStderr?: (text: string) => void;
-  /** Stops loading; the command then resolves with 0. */
+  /** Leaves out what `--http` reports as it starts; errors are still written. */
+  quiet?: boolean;
+  /** Stops loading or a running server; the command then resolves with 0. */
   signal?: AbortSignal;
   env?: Readonly<Record<string, string | undefined>>;
 }
@@ -33,6 +39,8 @@ interface McpSettings {
   maxResponseBytes?: number;
 }
 
+const HTTP_HOST = "127.0.0.1";
+const HTTP_PATH = "/mcp";
 /** The largest delay a Node timer accepts; a longer `setTimeout` fires at once. */
 const MAX_TIMEOUT_MS = 2_147_483_647;
 /** How long a stopped loader has to exit after SIGTERM before it gets SIGKILL. */
@@ -81,6 +89,7 @@ function parseInteger(value: string, flag: string, min: number, max: number): nu
 interface FlagNumbers {
   timeoutMs?: number;
   maxResponseBytes?: number;
+  http?: number;
 }
 
 /** The numeric flags, checked before any user code loads. */
@@ -91,6 +100,7 @@ function parseFlagNumbers(args: McpArgs): FlagNumbers {
       args.maxResponseBytes !== undefined
         ? parseInteger(args.maxResponseBytes, "--max-response-bytes", 1, Number.MAX_SAFE_INTEGER)
         : undefined,
+    http: args.http !== undefined ? parseInteger(args.http, "--http", 0, 65_535) : undefined,
   };
 }
 
@@ -404,8 +414,103 @@ function formatTools(result: FromOpenApiResult<undefined>): string {
 }
 
 /**
- * `apifn mcp --list`: prints the MCP tools the router's (or a spec's) operations become, and the
- * operations it skips. Serving them is not available yet.
+ * True when a request's Host header names this server: `127.0.0.1` or `localhost`, with its port
+ * (which only port 80 may leave out). The dotted spelling `localhost.` is refused.
+ */
+export function isOwnHost(host: string | undefined, port: number): boolean {
+  const name = (host ?? "").toLowerCase();
+  return [HTTP_HOST, "localhost"].some((own) => name === `${own}:${port}` || (port === 80 && name === own));
+}
+
+/** Answers one request: 403 for a Host that is not this server's, 404 for a path other than /mcp. */
+export async function forward(
+  handler: (request: Request) => Promise<Response>,
+  req: IncomingMessage,
+  res: ServerResponse,
+  port: number
+): Promise<void> {
+  // A page that rebinds its own DNS name to 127.0.0.1 still sends that name as the Host.
+  if (!isOwnHost(req.headers.host, port)) {
+    res.writeHead(403).end();
+    return;
+  }
+  // The request target as sent, never normalised: an absolute URL or a dot segment is another path.
+  const target = req.url ?? "";
+  if (target.split("?", 1)[0] !== HTTP_PATH) {
+    res.writeHead(404).end();
+    return;
+  }
+  const controller = new AbortController();
+  res.once("close", () => controller.abort());
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) headers.append(name, item);
+  }
+  const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  const response = await handler(
+    new Request(`http://${HTTP_HOST}:${port}${target}`, {
+      method: req.method,
+      headers,
+      body: hasBody ? (Readable.toWeb(req) as ReadableStream<Uint8Array>) : undefined,
+      signal: controller.signal,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
+  );
+  response.headers.forEach((value, name) => res.setHeader(name, value));
+  res.writeHead(response.status);
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  res.flushHeaders();
+  await pipeline(Readable.fromWeb(response.body as import("node:stream/web").ReadableStream), res);
+}
+
+/** Serves `server` at http://127.0.0.1:<port>/mcp until `signal` aborts; throws if it cannot listen. */
+async function serveHttp(
+  server: McpFnServer<undefined>,
+  port: number,
+  signal: AbortSignal | undefined,
+  log: (text: string) => void
+): Promise<void> {
+  let boundPort = port;
+  const handler = await server.createWebStandardHandler();
+  const http = createServer((req, res) => {
+    forward(handler, req, res, boundPort).catch(() => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      http.once("error", reject);
+      http.listen(port, HTTP_HOST, () => {
+        http.off("error", reject);
+        resolve();
+      });
+    });
+    const address = http.address();
+    if (typeof address === "object" && address) boundPort = address.port;
+    log(`MCP server listening on http://${HTTP_HOST}:${boundPort}${HTTP_PATH}\n`);
+    await new Promise<void>((resolve, reject) => {
+      // A listener that fails later (no file descriptors left) ends the run, not the process.
+      http.on("error", reject);
+      if (signal?.aborted) resolve();
+      else signal?.addEventListener("abort", () => resolve(), { once: true });
+    });
+  } finally {
+    // Stop accepting before dropping the open connections, so none arrives in between.
+    const closed = new Promise<void>((resolve) => http.close(() => resolve()));
+    http.closeAllConnections();
+    await closed;
+    await server.close();
+  }
+}
+
+/**
+ * `apifn mcp`: serves the router's (or a spec's) operations as MCP tools that call the API at the
+ * base URL with the operator's headers, over Streamable HTTP on 127.0.0.1 (`--http`), or prints
+ * them and the operations it skips (`--list`).
  */
 export async function runMcpCommand(options: McpCommandOptions): Promise<number> {
   const cwd = path.resolve(options.cwd ?? process.cwd());
@@ -423,12 +528,14 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
     return 2;
   };
   let result: FromOpenApiResult<undefined>;
+  let info: { name: string; version: string };
+  let port: number | undefined;
   try {
     const flags = parseFlagNumbers(args);
     const loaded = await loadInChild(
       {
         cwd, configPath: args.configPath, routerPath: args.routerPath, specPath: args.specPath,
-        list: args.list,
+        modeFlag: args.list || flags.http !== undefined,
       },
       options.writeStderr,
       options.signal
@@ -436,6 +543,9 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
     if (!loaded) return 0;
     const { doc, mcp } = loaded;
     const settings = resolveSettings(args, flags, mcp);
+    // A mode flag beats the config's mode, and list beats http when both come from the same place.
+    const list = args.list || (flags.http === undefined && mcp.list === true);
+    port = list ? undefined : (flags.http ?? mcp.http);
     const executor = httpExecutor({
       baseUrl: resolveBaseUrl(doc, settings.baseUrl),
       headers: resolveHeaders(settings, options.env ?? process.env),
@@ -450,12 +560,29 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
       includeDeprecated: settings.includeDeprecated,
       prefix: settings.prefix,
     });
+    const { title, version } = (doc.info ?? {}) as { title?: unknown; version?: unknown };
+    info = {
+      name: typeof title === "string" && title ? title : "apifn",
+      version: typeof version === "string" && version ? version : "0.0.0",
+    };
   } catch (error) {
     return fail(error);
   }
 
-  const table = formatTools(result) + formatSkipped(result);
-  if (options.writeStdout) options.writeStdout(table);
-  else process.stdout.write(table);
-  return 0;
+  if (port === undefined) {
+    const table = formatTools(result) + formatSkipped(result);
+    if (options.writeStdout) options.writeStdout(table);
+    else process.stdout.write(table);
+    return 0;
+  }
+  const log = (text: string) => {
+    if (!options.quiet) writeStderr(text);
+  };
+  try {
+    log(formatSkipped(result));
+    await serveHttp(createMcpFnServer({ info, registry: result.registry }), port, options.signal, log);
+    return 0;
+  } catch (error) {
+    return fail(error);
+  }
 }
