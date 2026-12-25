@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   ipRangeContains,
   parseIpRange,
@@ -72,7 +73,8 @@ const ID = /^[^\s*\p{C}]+$/u;
  * 4. Anything else is allowed.
  *
  * Policies are read from the store on every call. The store must be durable, never evict an entry and return the
- * latest write to every instance, because a policy it loses no longer denies anyone.
+ * latest write to every instance, because a policy it loses no longer denies anyone. If the store fails, every method
+ * rejects with a `SecFnError` that leaves the store's own error out, since that can quote the policy.
  */
 export class KeyIpPolicyService {
   constructor(private readonly store: KVStoreAdapter) {}
@@ -87,7 +89,7 @@ export class KeyIpPolicyService {
     }
     if (!allow && deny.length === 0) throw invalid("deny", "needs an entry when there is no allow list");
     const policy: KeyIpPolicy = { ...checked, ...(allow && { allow }), deny };
-    await this.store.set({ key: storeKey(checked), value: JSON.stringify(policy) });
+    await storeCall(() => this.store.set({ key: storeKey(checked), value: JSON.stringify(policy) }));
     return policy;
   }
 
@@ -98,16 +100,24 @@ export class KeyIpPolicyService {
 
   /** Removes the policy of one key or API, so that scope no longer restricts any address. */
   async delete(target: KeyIpPolicyTarget): Promise<void> {
-    await this.store.delete(storeKey(readTarget(target)));
+    const key = storeKey(readTarget(target));
+    await storeCall(() => this.store.delete(key));
   }
 
   /** Decides whether the client may use the key on the API. Rejects, and so allows nothing, if a policy is unreadable. */
   async check({ owner, keyId, apiId, client }: KeyIpPolicyCheck): Promise<KeyIpPolicyDecision> {
-    const targets = [readTarget({ owner, scope: "key", id: keyId }), readTarget({ owner, scope: "api", id: apiId })];
+    const key = readTarget({ owner, scope: "key", id: keyId });
+    const api = readTarget({ owner, scope: "api", id: apiId });
     if (!client.ok) return { allowed: false, reason: "client-unknown" };
 
     const { address } = client;
-    const policies = (await Promise.all(targets.map((target) => this.load(target)))).filter((policy) => policy !== undefined);
+    // One after the other, and the key's again at the end: an entry that is moved between the two policies, added to
+    // one before it is removed from the other, is then seen in at least one of them whichever way it moves.
+    const policies: LoadedPolicy[] = [];
+    for (const target of [key, api, key]) {
+      const policy = await this.load(target);
+      if (policy) policies.push(policy);
+    }
     const denying = policies.find(({ deny }) => contains(deny, address));
     if (denying) return { allowed: false, reason: "denied", scope: denying.policy.scope };
     const excluding = policies.find(({ allow }) => allow && !contains(allow, address));
@@ -116,7 +126,7 @@ export class KeyIpPolicyService {
   }
 
   private async load(target: KeyIpPolicyTarget): Promise<LoadedPolicy | undefined> {
-    const value = await this.store.get(storeKey(target));
+    const value = await storeCall(() => this.store.get(storeKey(target)));
     if (value === null) return undefined;
     try {
       return parseStored(value, target);
@@ -135,9 +145,12 @@ interface LoadedPolicy {
 
 function parseStored(value: string, target: KeyIpPolicyTarget): LoadedPolicy {
   const { owner, scope, id, allow, deny } = JSON.parse(value) as KeyIpPolicy;
-  // A store that compares keys loosely, for example ignoring case, can answer with another target's policy.
+  // Never use an entry that was written for another target.
   if (owner !== target.owner || scope !== target.scope || id !== target.id) throw new Error("wrong target");
-  if (!Array.isArray(deny) || (allow !== undefined && !Array.isArray(allow))) throw new Error("wrong lists");
+  // The same rule as in `set`: a policy that lost its entries must not read as one without restrictions.
+  if (!Array.isArray(deny) || !(allow === undefined ? deny.length > 0 : Array.isArray(allow) && allow.length > 0)) {
+    throw new Error("wrong lists");
+  }
   return {
     policy: { ...target, ...(allow && { allow }), deny },
     ...(allow && { allow: allow.map(parseIpRange) }),
@@ -149,9 +162,20 @@ function contains(ranges: readonly IpRange[], address: IpAddress): boolean {
   return ranges.some((range) => ipRangeContains(range, address));
 }
 
-/** JSON keeps the parts apart whatever characters the IDs contain. */
+/**
+ * JSON keeps the parts apart whatever characters the IDs contain. The hash keeps the key short, and different for IDs
+ * that a store ignoring case would take for the same.
+ */
 function storeKey({ owner, scope, id }: KeyIpPolicyTarget): string {
-  return `secfn:key-ip-policy:${JSON.stringify([owner, scope, id])}`;
+  return `secfn:key-ip-policy:${createHash("sha256").update(JSON.stringify([owner, scope, id])).digest("hex")}`;
+}
+
+async function storeCall<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch {
+    throw new SecFnError("Key IP policy store failed", "SECFN_KEY_IP_POLICY_STORE_FAILED");
+  }
 }
 
 function readTarget({ owner, scope, id }: KeyIpPolicyTarget): KeyIpPolicyTarget {

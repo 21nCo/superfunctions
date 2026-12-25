@@ -179,7 +179,8 @@ The policy of the key and the policy of the API apply together, in this order:
 - `set` replaces the whole policy of that key or API, and the last of two writes wins. It refuses an empty `allow` list, so removing the last entry cannot open a key to everyone by accident: leave `allow` out, or `delete` the policy. Each list holds up to 1,000 entries, stored in normalized form.
 - Every call names the `owner`. Take it from the verified caller, never from the request. `get` returns only that owner's policy: another owner's key or API reads as `undefined`, the same as one without a policy.
 - The `reason` and `scope` of a denial are for the service's own logs. They describe a protected policy, so answer the caller with a plain refusal.
-- The store must keep its entries: a policy lost to eviction or expiry no longer denies anyone. Use durable storage that returns the latest write to every instance, such as `createSqlAtomicKVStore` from `@superfunctions/db/adapters`, not a cache. If the store fails or a stored policy cannot be read, `check` rejects; treat that as a refusal.
+- The store must keep its entries: a policy lost to eviction or expiry no longer denies anyone. Use durable storage that returns the latest write to every instance, such as `createSqlAtomicKVStore` from `@superfunctions/db/adapters`, not a cache. If the store fails or a stored policy cannot be read, `check` rejects; treat that as a refusal. The error leaves out the store's own message, which can quote the policy, so log store failures in the store adapter.
+- To move an entry between the policy of a key and the policy of its API, add it to one before you remove it from the other. A check that runs during the move then still applies it.
 
 ## Security defaults
 

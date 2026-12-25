@@ -116,10 +116,13 @@ describe("stored policies", () => {
     ["another scope", { ...KEY, scope: "api" }],
     ["an owner and ID that join to the same text", { ...KEY, owner: 'acme","key', id: "ci" }],
   ])("keeps a policy from %s", async (_name, target) => {
+    vi.spyOn(store, "set");
     await policies.set(KEY, { deny: [ADDRESS] });
     expect(await policies.get(target)).toBeUndefined();
     await policies.delete(target);
     await policies.set(target, { allow: ["192.0.2.1"] });
+    const keys = vi.mocked(store.set).mock.calls.map(([{ key }]) => key.toLowerCase());
+    expect(new Set(keys).size).toBe(2);
     expect(await policies.get(KEY)).toEqual({ ...KEY, deny: [ADDRESS] });
   });
 
@@ -133,6 +136,8 @@ describe("stored policies", () => {
     ["another scope's policy", JSON.stringify({ ...KEY, scope: "api", deny: ["192.0.2.77"] })],
     ["another key's policy", JSON.stringify({ ...KEY, id: "key_other", deny: ["192.0.2.77"] })],
     ["no deny list", JSON.stringify(KEY)],
+    ["no entries", JSON.stringify({ ...KEY, deny: [] })],
+    ["an empty allow list", JSON.stringify({ ...KEY, allow: [], deny: ["192.0.2.77"] })],
     ["an allow list of the wrong type", JSON.stringify({ ...KEY, allow: null, deny: [] })],
     ["a malformed range", JSON.stringify({ ...KEY, deny: ["192.0.2.77/99"] })],
     ["text that is not JSON", "192.0.2.77"],
@@ -143,9 +148,39 @@ describe("stored policies", () => {
     await expect(describeDecision()).rejects.toMatchObject(unreadable);
   });
 
-  it("rejects the check when the store fails", async () => {
-    vi.spyOn(store, "get").mockRejectedValue(new Error("store offline"));
-    await expect(describeDecision()).rejects.toThrow("store offline");
+  it("rejects without the store's own error when the store fails", async () => {
+    const offline = new Error(`store offline: ${KEY.id} ${ADDRESS}`);
+    for (const method of ["get", "set", "delete"] as const) vi.spyOn(store, method).mockRejectedValue(offline);
+    const calls = [() => describeDecision(), () => policies.get(KEY), () => policies.set(KEY, { deny: [ADDRESS] }), () => policies.delete(KEY)];
+    for (const call of calls) {
+      const error = await call().catch((reason: unknown) => reason);
+      expect(error).toMatchObject({ code: "SECFN_KEY_IP_POLICY_STORE_FAILED", message: "Key IP policy store failed", details: undefined });
+      expect(error).not.toHaveProperty("cause");
+    }
+  });
+
+  it.each([
+    ["the API to the key", API, KEY],
+    ["the key to the API", KEY, API],
+  ])("denies throughout while a deny moves from %s", async (_name, from, to) => {
+    const read = store.get.bind(store);
+    // Before each read of the check in turn, and after the last one.
+    for (const [added, removed] of [[0, 0], [0, 1], [1, 1], [0, 2], [1, 2], [2, 2], [2, 3], [3, 3]]) {
+      await policies.delete(to);
+      await policies.set(from, { deny: [ADDRESS] });
+      let reads = 0;
+      const step = async () => {
+        if (reads === added) await policies.set(to, { deny: [ADDRESS] });
+        if (reads === removed) await policies.delete(from);
+        reads += 1;
+      };
+      const spy = vi.spyOn(store, "get").mockImplementation(async (key) => {
+        await step();
+        return read(key);
+      });
+      expect(await describeDecision(), `added before read ${added}, removed before read ${removed}`).toMatch(/^denied by/);
+      spy.mockRestore();
+    }
   });
 });
 
