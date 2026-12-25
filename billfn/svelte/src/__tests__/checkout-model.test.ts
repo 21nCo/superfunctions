@@ -107,7 +107,7 @@ describe('BillFn checkout', () => {
   describe('launch', () => {
     it('launches an Apple purchase that has a client action instead of a page', async () => {
       const reply = success({
-        checkoutSession: { checkoutSessionId: 'chk_example', status: 'requires_action', clientAction: { type: 'apple_purchase' } }
+        checkoutSession: { checkoutSessionId: 'chk_example', status: 'requires_action', clientAction: { type: 'apple-purchase' } }
       });
       context.replies.create = reply;
       await expect(context.store.launch(purchase)).resolves.toEqual(reply);
@@ -138,6 +138,26 @@ describe('BillFn checkout', () => {
       store.reset();
       await expect(store.launch(purchase)).resolves.toMatchObject({ ok: true });
       expect(requests).toHaveLength(2);
+    });
+
+    it('refuses a second launch when a host writes into the snapshots', async () => {
+      const { store, requests } = context;
+      const write = () => Object.assign(get(store), { launchStatus: 'idle', checkout: null });
+      const first = store.launch(purchase);
+      write();
+      await expect(store.launch(purchase)).resolves.toMatchObject(openError);
+      await first;
+      write();
+      await expect(store.launch(purchase)).resolves.toMatchObject(openError);
+      expect(get(store)).toMatchObject({ launchStatus: 'duplicate', checkout: created() });
+      expect(requests).toHaveLength(1);
+    });
+
+    it('keeps a checkout open that the provider still processes', async () => {
+      const { store, replies } = context;
+      replies.create = success({ checkoutSession: { checkoutSessionId: 'chk_example', status: 'pending' } });
+      await expect(store.launch(purchase)).resolves.toEqual(replies.create);
+      await expect(store.launch(purchase)).resolves.toMatchObject(openError);
     });
 
     it.each(['checkout_open', 'subscription_active'])('reports a checkout the server refuses as %s and asks it again', async (reason) => {
@@ -262,10 +282,12 @@ describe('BillFn checkout', () => {
     });
 
     it('keeps an open checkout when another one settles', async () => {
-      const { store } = context;
+      const { store, replies } = context;
       await store.launch(purchase);
+      replies.verify = verified('succeeded', 'active', 'chk_older');
       await store.verifyReturn({ checkoutSessionId: 'chk_older' });
       expect(get(store)).toMatchObject({ returnStatus: 'succeeded', launchStatus: 'ready', checkout: created() });
+      replies.verify = verified('succeeded');
       await store.verifyReturn(returned);
       expect(get(store)).toMatchObject({ returnStatus: 'succeeded', launchStatus: 'idle', checkout: null });
     });
@@ -329,6 +351,14 @@ describe('BillFn checkout', () => {
       await overtaken;
       expect(get(store).returnStatus).toBe('succeeded');
       await expect(store.launch(purchase)).resolves.toMatchObject({ ok: true });
+    });
+
+    it('sends nothing when a subscriber resets during the verification', async () => {
+      const { store, requests } = context;
+      store.subscribe(({ returnStatus }) => { if (returnStatus === 'verifying') store.reset(); });
+      await expect(store.verifyReturn(returned)).resolves.toMatchObject({ ok: false, error: { code: 'BILLFN_CHECKOUT_RESET' } });
+      expect(requests).toEqual([]);
+      expect(get(store)).toMatchObject({ returnStatus: 'idle', verification: null });
     });
 
     it('forgets unsettled returns on a reset, and lets no older reply settle a later one', async () => {
