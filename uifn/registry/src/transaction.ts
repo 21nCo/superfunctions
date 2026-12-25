@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -34,7 +35,10 @@ export interface TransactionOptions {
 export interface TransactionResult {
   ok: boolean;
   committed: string[];
+  /** True only when every path the failed commit touched is back to its previous state. */
   rolledBack: boolean;
+  /** Project-relative paths that rollback skipped or could not restore. Set only when there are any. */
+  notRestored?: string[];
   error?: { code: string; message: string };
 }
 
@@ -59,16 +63,48 @@ export function assertContainedPath(rootDir: string, relativePath: string): stri
   return target;
 }
 
-function removeEmptyParents(rootDir: string, pathname: string): void {
-  const root = path.resolve(rootDir);
-  let cursor = path.dirname(pathname);
-  while (cursor.startsWith(`${root}${path.sep}`) && cursor !== root) {
-    try {
-      if (readdirSync(cursor).length > 0) break;
-      rmdirSync(cursor);
-      cursor = path.dirname(cursor);
-    } catch { break; }
+interface FileSnapshot { contents: Buffer; mode: number }
+interface CreatedParents { path: string; top: string }
+
+/** Removes the directories a commit created for one path, from the deepest up to `top`, while they are empty. */
+function removeEmptyParents(target: string, top: string): void {
+  for (let cursor = path.dirname(target); cursor === top || cursor.startsWith(`${top}${path.sep}`); cursor = path.dirname(cursor)) {
+    if (!existsSync(cursor)) continue;
+    if (readdirSync(cursor).length > 0) break;
+    rmdirSync(cursor);
   }
+}
+
+/** Puts a snapshot back by renaming a staged copy over the target, so nothing is ever written through the target. */
+function restoreSnapshot(rootDir: string, stageRoot: string, relativePath: string, snapshot: FileSnapshot): void {
+  if (!lstatSync(stageRoot).isDirectory()) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
+  const staged = path.join(mkdtempSync(path.join(stageRoot, 'restore-')), 'file');
+  writeFileSync(staged, snapshot.contents, { flag: 'wx' });
+  chmodSync(staged, snapshot.mode);
+  const target = assertContainedPath(rootDir, relativePath);
+  mkdirSync(path.dirname(target), { recursive: true });
+  renameSync(staged, target);
+}
+
+/** Undoes a failed commit path by path and returns the paths it had to leave alone. */
+function rollBack(rootDir: string, stageRoot: string, committed: string[], snapshots: Map<string, FileSnapshot | null>, createdParents: CreatedParents[]): string[] {
+  const notRestored = new Set<string>();
+  const attempt = (relativePath: string, undo: () => void) => {
+    try { undo(); } catch { notRestored.add(relativePath); }
+  };
+  for (const relativePath of [...committed].reverse()) {
+    attempt(relativePath, () => {
+      const target = assertContainedPath(rootDir, relativePath);
+      const snapshot = snapshots.get(relativePath);
+      if (snapshot) restoreSnapshot(rootDir, stageRoot, relativePath, snapshot);
+      else if (existsSync(target)) unlinkSync(target);
+    });
+  }
+  for (const created of [...createdParents].reverse()) {
+    attempt(created.path, () => removeEmptyParents(assertContainedPath(rootDir, created.path), created.top));
+  }
+  attempt(path.basename(stageRoot), () => rmSync(stageRoot, { recursive: true, force: true }));
+  return [...notRestored];
 }
 
 export function commitTransaction(plan: TransactionPlan, options: TransactionOptions = {}): TransactionResult {
@@ -83,8 +119,9 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
   }
 
   const stageRoot = mkdtempSync(path.join(rootDir, '.uifn-stage-'));
-  const snapshots = new Map<string, Buffer | null>();
+  const snapshots = new Map<string, FileSnapshot | null>();
   const committed: string[] = [];
+  const createdParents: CreatedParents[] = [];
   try {
     for (const change of plan.changes) {
       const target = assertContainedPath(rootDir, change.path);
@@ -93,7 +130,7 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
       if ((change.operation === 'update' || change.operation === 'delete') && (!exists || checksumContent(readFileSync(target)) !== change.expectedSha256)) {
         throw error('UIFN_REGISTRY_PRECONDITION_FAILED', `Precondition changed before commit: ${change.path}`);
       }
-      snapshots.set(change.path, existsSync(target) ? readFileSync(target) : null);
+      snapshots.set(change.path, exists ? { contents: readFileSync(target), mode: lstatSync(target).mode & 0o7777 } : null);
       if (change.operation !== 'delete') {
         const staged = path.join(stageRoot, change.path);
         mkdirSync(path.dirname(staged), { recursive: true });
@@ -104,7 +141,8 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
     let count = 0;
     for (const change of plan.changes) {
       const target = assertContainedPath(rootDir, change.path);
-      mkdirSync(path.dirname(target), { recursive: true });
+      const top = mkdirSync(path.dirname(target), { recursive: true });
+      if (top) createdParents.push({ path: change.path, top });
       if (change.operation === 'delete') {
         if (existsSync(target)) unlinkSync(target);
       } else {
@@ -117,19 +155,8 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
     rmSync(stageRoot, { recursive: true, force: true });
     return { ok: true, committed, rolledBack: false };
   } catch (cause) {
-    for (const relativePath of [...committed].reverse()) {
-      const target = path.join(rootDir, relativePath);
-      const snapshot = snapshots.get(relativePath);
-      if (snapshot === null) {
-        if (existsSync(target)) unlinkSync(target);
-        removeEmptyParents(rootDir, target);
-      } else if (snapshot) {
-        mkdirSync(path.dirname(target), { recursive: true });
-        writeFileSync(target, snapshot);
-      }
-    }
-    rmSync(stageRoot, { recursive: true, force: true });
+    const notRestored = rollBack(rootDir, stageRoot, committed, snapshots, createdParents);
     const code = typeof cause === 'object' && cause && 'code' in cause ? String(cause.code) : 'UIFN_REGISTRY_TRANSACTION_FAILED';
-    return { ok: false, committed: [], rolledBack: true, error: { code, message: cause instanceof Error ? cause.message : String(cause) } };
+    return { ok: false, committed: [], rolledBack: notRestored.length === 0, ...(notRestored.length > 0 ? { notRestored } : {}), error: { code, message: cause instanceof Error ? cause.message : String(cause) } };
   }
 }

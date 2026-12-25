@@ -49,7 +49,7 @@ uifn init --preset uifn1_... --dry-run
 uifn apply --preset uifn1_... --only theme,font --dry-run
 ```
 
-Mutating commands plan first. Reapplying an identical preset is a no-op. Consumer-modified managed files return `UIFN_REGISTRY_DIRTY_CONFLICT` with base/local/incoming hashes. Interrupted writes roll back through the existing registry transaction.
+Mutating commands plan first. Reapplying an identical preset is a no-op. Consumer-modified managed files return `UIFN_REGISTRY_DIRTY_CONFLICT` with base/local/incoming hashes. Interrupted writes roll back through the existing registry transaction. When a path cannot be restored safely, for example because it was replaced by a symlink, the result has `rolledBack: false` and lists it in `notRestored`.
 
 ## Compatibility
 

@@ -1,6 +1,6 @@
 {
   "name": "uifn",
-  "version": "0.0.41",
+  "version": "0.0.42",
   "description": "uifn: import \"uifn\" for @uifn/core, npx uifn for the @uifn/registry source installer",
   "type": "module",
   "exports": {
@@ -30,7 +30,7 @@
     "@uifn/core": "0.0.41"
   },
   "devDependencies": {
-    "@uifn/registry": "0.0.41"
+    "@uifn/registry": "0.0.42"
   },
   "license": "MIT",
   "repository": {

@@ -20,6 +20,7 @@ export interface UpdateResult {
   updated: string[];
   plan?: Omit<RegistryInstallPlan<RegistryFramework | 'mixed'>, 'rootDir' | 'changes'>;
   rolledBack?: boolean;
+  notRestored?: string[];
   errors: Array<{ code: string; message: string; path?: string; conflicts?: DiffEntry[] | unknown[] }>;
 }
 
@@ -54,7 +55,7 @@ function runUpdate(options: UpdateOptions): UpdateResult {
   const committed = commitTransaction({ rootDir: planned.plan.rootDir, changes }, { faultAfterWrites: options.faultAfterWrites });
   return committed.ok
     ? { ok: true, dryRun: false, updated: planned.plan.resolved, plan: publicPlan, errors: [] }
-    : { ok: false, dryRun: false, updated: [], rolledBack: committed.rolledBack, errors: [committed.error!] };
+    : { ok: false, dryRun: false, updated: [], rolledBack: committed.rolledBack, notRestored: committed.notRestored, errors: [committed.error!] };
 }
 
 export function updateInstalled(options: UpdateOptions): UpdateResult {
