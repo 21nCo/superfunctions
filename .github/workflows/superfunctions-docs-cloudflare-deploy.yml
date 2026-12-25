@@ -96,6 +96,9 @@ on:
       - package-lock.json
       - turbo.json
       - .github/workflows/superfunctions-docs-cloudflare-deploy.yml
+  # Every dev site once a night: a push deploys only the sites whose docs, shared code or packages changed.
+  schedule:
+    - cron: "23 21 * * *"
   workflow_dispatch:
     inputs:
       product:
@@ -139,6 +142,13 @@ on:
           - dev
           - live
 
+# Dev docs: one deployment runs and at most one waits. Another push takes the waiting one's place. Nothing is lost: a dev push
+# deploys the tip of dev, and every site changed since the last push whose deployment succeeded. Live tags, manual runs and
+# re-runs never wait here: a re-run can keep the sites its first attempt chose, so it must not take a newer push's place.
+concurrency:
+  group: superfunctions-docs-deploy-${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.run_attempt == 1 && 'dev' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   detect:
     if: github.repository == '21nCo/superfunctions'
@@ -150,6 +160,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'refs/heads/dev' || '' }}
 
       - uses: actions/setup-node@v4
         with:
@@ -162,8 +173,7 @@ jobs:
           INPUT_PRODUCT: ${{ github.event.inputs.product }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -184,6 +194,13 @@ jobs:
         product: ${{ fromJson(needs.detect.outputs.products) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'refs/heads/dev' || '' }}
+
+      # A nightly job can start after a newer push deployed this site, so it takes the tip of dev too.
+      - name: Check out the tip of dev for the nightly run
+        if: github.event_name == 'schedule'
+        run: git fetch --depth=1 origin refs/heads/dev && git checkout --detach FETCH_HEAD
 
       - uses: actions/setup-node@v4
         with:

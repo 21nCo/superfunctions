@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -15,7 +15,7 @@ import {
   verifyRegistrySignatureEnvelope,
 } from '../uifn/registry/src/trust-verify-core.mjs';
 import { verifyRegistryCanvasMetadata } from '../uifn/registry/trust/canvas-metadata.mjs';
-import { createCanvasMetadata, readCanonicalPrimitives } from './uifn-delivery-generator.mjs';
+import { createCanvasMetadata, createStyledDelivery, readCanonicalPrimitives } from './uifn-delivery-generator.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const catalogPath = 'uifn/registry/generated/catalog.json';
@@ -166,4 +166,24 @@ test('the existing KMS-signed catalog remains valid without a canvas digest', ()
   if (!Object.hasOwn(JSON.parse(catalog), 'canvasMetadataSha256')) {
     assert.equal(verifyRegistryCanvasMetadata('{}', catalog, signature, trustRoot).reason, 'metadata-not-listed');
   }
+});
+
+test('styled Svelte parts pass bindings through once their package asks for them', (t) => {
+  const directory = temporaryDirectory(t);
+  const manifestPath = 'uifn/components-svelte/package.json';
+  const partPath = 'uifn/components-svelte/src/generated/checkbox/CheckboxRoot.svelte';
+  for (const relative of ['uifn/catalog/generated', 'uifn/components/src/styles.css', 'uifn/svelte/lib/generated', manifestPath]) {
+    cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
+  }
+  const manifest = JSON.parse(read(manifestPath));
+  const part = (bindings) => {
+    writeFileSync(path.join(directory, manifestPath), JSON.stringify({ ...manifest, uifn: { ...manifest.uifn, bindings } }));
+    return createStyledDelivery(directory).outputs[partPath];
+  };
+  assert.equal(part(manifest.uifn.bindings), read(partPath).toString('utf8'));
+  assert.doesNotMatch(part(undefined), /\$bindable|bind:/);
+  const bound = part(true);
+  assert.match(bound, /    checked = \$bindable\(\),\n    ref = \$bindable\(\),\n    class: className/);
+  assert.match(bound, /Record<string, unknown> & Pick<ComponentProps<typeof HeadlessPart>, 'checked' \| 'ref'> & \{/);
+  assert.match(bound, / bind:checked bind:ref=\{\(\) => ref \?\? null, \(next\) => \{ ref = next; \}\} class=/);
 });

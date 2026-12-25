@@ -567,7 +567,7 @@ describe('TV-PRIM-007-P/N structured date, color, and clock models', () => {
 
   it('derives elapsed time from injected now across pause, visibility, drift, completion, and destroy', () => {
     const scheduler = createManualRuntimeScheduler(1000); const complete = vi.fn();
-    const timer = createTimerController({ duration: 10_000, announceInterval: 1000, onComplete: complete }, { scheduler, now: scheduler.now, locale: 'de-DE' });
+    const timer = createTimerController({ duration: 10_000, announceInterval: 1000, onComplete: complete }, { scopeId: 'test-timer', scheduler, now: scheduler.now, locale: 'de-DE' });
     expect(timer.parts.start.getProps().attributes?.type).toBe('button');
     expect(timer.parts.pause.getProps().attributes?.type).toBe('button');
     expect(timer.parts.reset.getProps().attributes?.type).toBe('button');
@@ -579,7 +579,7 @@ describe('TV-PRIM-007-P/N structured date, color, and clock models', () => {
     expect(timer.state.announcementCount).toBeLessThanOrEqual(11);
     timer.destroy(); scheduler.advanceBy(1000); expect(complete).toHaveBeenCalledOnce(); expect(scheduler.pending().timeout).toBe(0);
 
-    const mutableTimer = createTimerController({ duration: 5000 }, { scheduler, now: scheduler.now });
+    const mutableTimer = createTimerController({ duration: 5000 }, { scopeId: 'test-timer', scheduler, now: scheduler.now });
     mutableTimer.update({ duration: 2000, direction: 'up', autoStart: true, announceInterval: 500 });
     expect(mutableTimer.state).toMatchObject({ duration: 2000, direction: 'up', status: 'running' });
     scheduler.advanceBy(250);
@@ -617,7 +617,7 @@ describe('TV-PRIM-008-P/N status, workflow, queue, and lifecycle', () => {
 
   it('enforces toast limit, duplicate policy, deadline pause, swipe, announcement order, callbacks, route cleanup, and destroy', () => {
     const scheduler = createManualRuntimeScheduler(); const callbacks: string[] = [];
-    const toast = createToastController({ limit: 2, duration: 1000, duplicatePolicy: 'ignore', toasts: [{ id: 'a' }, { id: 'b', politeness: 'assertive' }, { id: 'c' }], onDismiss: (id, reason) => callbacks.push(`dismiss:${id}:${reason}`), onRemove: (id) => callbacks.push(`remove:${id}`) }, { scheduler, now: scheduler.now });
+    const toast = createToastController({ limit: 2, duration: 1000, duplicatePolicy: 'ignore', toasts: [{ id: 'a' }, { id: 'b', politeness: 'assertive' }, { id: 'c' }], onDismiss: (id, reason) => callbacks.push(`dismiss:${id}:${reason}`), onRemove: (id) => callbacks.push(`remove:${id}`) }, { scopeId: 'test-toast', scheduler, now: scheduler.now });
     expect(toast.state.visible.map((item) => item.id)).toEqual(['a', 'b']); expect(toast.state.queued.map((item) => item.id)).toEqual(['c']);
     const close = toast.parts.close.getProps('a', { aria: { label: 'Close' } });
     expect(close.aria).toMatchObject({
@@ -637,7 +637,7 @@ describe('TV-PRIM-008-P/N status, workflow, queue, and lifecycle', () => {
 
   it('represents persistent toast deadlines with a serializable null sentinel', () => {
     const scheduler = createManualRuntimeScheduler();
-    const toast = createToastController({ toasts: [{ id: 'persistent', duration: Number.POSITIVE_INFINITY }] }, { scheduler, now: scheduler.now });
+    const toast = createToastController({ toasts: [{ id: 'persistent', duration: Number.POSITIVE_INFINITY }] }, { scopeId: 'test-toast', scheduler, now: scheduler.now });
     expect(toast.state.visible[0]).toMatchObject({ id: 'persistent', duration: null, remaining: null });
     expect(JSON.parse(JSON.stringify(toast.state)).visible[0].remaining).toBeNull();
     expect(scheduler.pending().timeout).toBe(0);
