@@ -2,7 +2,8 @@ import { createUIFnController, type UIFnController } from '../controller';
 import { createUIFnEnvironment, type UIFnEnvironment } from '../environment';
 import { createControlledValue } from '../internal/runtime/controlled';
 import { createStateChannel } from '../internal/runtime/state-channel';
-import { mergePartProps, type UIFnPartProps, type UIFnRequiredPartProps } from '../parts';
+import { createMenuSelection, handleMenuContentKey } from '../internal/menu-select';
+import { mergePartProps, type UIFnPartEvent, type UIFnPartProps, type UIFnRequiredPartProps } from '../parts';
 import type { ChangeMeta } from './shared';
 import {
   EMPTY_UIFN_TYPEAHEAD,
@@ -23,7 +24,24 @@ export interface MenuItem extends UIFnNavigationItem {
   readonly group?: string;
 }
 
-export interface MenuProps {
+/** Reported once each time an enabled item without a submenu is chosen by click, Enter or Space. */
+export interface MenuItemSelectEvent {
+  readonly type: 'select';
+  /** The chosen item's id. */
+  readonly value: string;
+  readonly defaultPrevented: boolean;
+  /** Keeps the menu open, whatever `closeOnSelect` says. */
+  preventDefault(): void;
+}
+
+export interface MenuSelectProps {
+  /** Whether choosing an item closes the menu. Defaults to `true`. */
+  readonly closeOnSelect?: boolean;
+  /** Called when an item is chosen, before the menu closes. */
+  readonly onItemSelect?: (event: MenuItemSelectEvent) => void;
+}
+
+export interface MenuProps extends MenuSelectProps {
   readonly open?: boolean;
   readonly defaultOpen?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
@@ -111,6 +129,8 @@ export function createMenuLikeController(
     defaultValue: props.defaultOpen ?? false,
     onChange: props.onOpenChange,
   });
+  const selection = createMenuSelection(props);
+  let destroyed = false;
   const items = [...(props.items ?? [])];
   createUIFnNavigationCollection(items);
   const initialOpen = openValue.getValue();
@@ -252,7 +272,8 @@ export function createMenuLikeController(
       const item = state.items.find((entry) => entry.id === id);
       if (!item || item.disabled || hasUIFnChildren(state.items, id)) return false;
       store.patchState({ selectedItem: id });
-      actions.close();
+      // The handler may destroy the controller, for example by navigating away.
+      if (selection.choose(id) && !destroyed) actions.close();
       return true;
     },
     openSubmenu(id) {
@@ -297,6 +318,10 @@ export function createMenuLikeController(
       return mergePartProps(generated(store.getState()), userProps, { component, part: name, required });
     },
   });
+
+  const handleContentKeyDown = (event?: UIFnPartEvent) => {
+    handleMenuContentKey(event, store.getState, ids, (key) => actions.handleKeyDown(key));
+  };
 
   const parts: MenuControllerParts = {
     root: staticPart('root', (state) => ({
@@ -343,7 +368,7 @@ export function createMenuLikeController(
       aria: { orientation: state.orientation },
       data: { state: state.open ? 'open' : 'closed', activeItem: state.activeItem },
       hidden: !state.open,
-      on: { keydown: (event) => actions.handleKeyDown(event?.key ?? '') },
+      on: { keydown: handleContentKeyDown },
     }), { role: true, id: true, tabIndex: true, aria: ['orientation'], data: ['state'] }),
     item: valuePart('item', (state, value) => {
       const item = state.items.find((entry) => entry.id === value);
@@ -396,7 +421,7 @@ export function createMenuLikeController(
         aria: { labelledby: ids.id('submenu-trigger', value) },
         data: { state: open ? 'open' : 'closed' },
         hidden: !open,
-        on: { keydown: (event) => actions.handleKeyDown(event?.key ?? '') },
+        on: { keydown: handleContentKeyDown },
       };
     }, { role: true, id: true, tabIndex: true, aria: ['labelledby'], data: ['state'] }),
   };
@@ -406,12 +431,14 @@ export function createMenuLikeController(
     parts,
     getState: store.getState,
     update(inputs) {
+      selection.update(inputs);
       if ('open' in inputs && inputs.open !== undefined) actions.syncOpen(inputs.open);
       if (inputs.items !== undefined) actions.setItems(inputs.items);
     },
     subscribe: store.subscribe,
     now: resolvedEnv.now,
     destroy() {
+      destroyed = true;
       openValue.destroy();
       store.destroy();
     },

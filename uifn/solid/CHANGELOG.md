@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.39
+
+- Menu, ContextMenu and Menubar accept `onItemSelect` and `closeOnSelect`; see `@uifn/core` 0.0.40.
+- Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+- Update the exact UIfn pins.
+
 ## 0.0.37
 
 - Update exact UIfn dependency pins for theme stylesheet validation.

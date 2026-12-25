@@ -6,7 +6,7 @@ export const ButtonDefinition: SveltePrimitiveDefinition<ButtonProps> = {
   family: 'static-foundation',
   kind: 'typed-static-contract',
   rootPart: 'root',
-  inputNames: ["type","disabled","loading","pressed"],
+  inputNames: ["type","disabled","loading","pressed","href","download"],
   contextKey: Symbol('uifn.Button'),
   contract: ButtonContract as never,
 };
