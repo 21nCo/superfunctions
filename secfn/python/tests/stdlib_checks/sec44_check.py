@@ -446,6 +446,8 @@ def main() -> None:
     for check, arguments in checks:
         try:
             check(*arguments)
+        except unittest.SkipTest as reason:
+            print(f"skip {check.__name__}: {reason}")
         except Exception as error:
             failed = True
             print(f"FAIL {check.__name__}: {type(error).__name__}: {error}")
