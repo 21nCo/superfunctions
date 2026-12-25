@@ -194,8 +194,9 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
       expect(timer).toBeDefined();
       await vi.waitFor(() => {
         collect();
-        expect(closedServer!.deref()).toBeUndefined();
-      }, { timeout: 5_000 });
+        // Compare first: a failed expect() would itself hold on to the server.
+        expect(closedServer!.deref() === undefined).toBe(true);
+      }, { timeout: 4_000 });
     } finally {
       clearInterval(timer);
     }
