@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -15,7 +15,7 @@ import {
   verifyRegistrySignatureEnvelope,
 } from '../uifn/registry/src/trust-verify-core.mjs';
 import { verifyRegistryCanvasMetadata } from '../uifn/registry/trust/canvas-metadata.mjs';
-import { createCanvasMetadata, readCanonicalPrimitives } from './uifn-delivery-generator.mjs';
+import { createCanvasMetadata, createStyledDelivery, readCanonicalPrimitives } from './uifn-delivery-generator.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const catalogPath = 'uifn/registry/generated/catalog.json';
@@ -158,6 +158,152 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
   assert.equal(verify(otherMetadata).reason, 'metadata-digest-mismatch');
 });
 
+function registryCheckout(t) {
+  const directory = temporaryDirectory(t);
+  const manifests = ['components', 'recipes', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`);
+  for (const relative of ['scripts', 'uifn/catalog/generated', 'uifn/components/src/styles.css', ...manifests]) {
+    cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
+  }
+  const file = path.join(directory, catalogPath);
+  const manifestPath = (framework) => path.join(directory, `uifn/${framework}/package.json`);
+  const manifest = (framework) => JSON.parse(readFileSync(manifestPath(framework), 'utf8'));
+  return {
+    file,
+    generate: (...args) => run(directory, registryGenerator, ...args),
+    packagePeers: () => Object.fromEntries(['react', 'svelte', 'solid'].map((framework) => [framework, manifest(framework).peerDependencies])),
+    setPackagePeers: (framework, peerDependencies) => writeFileSync(manifestPath(framework), JSON.stringify({ ...manifest(framework), peerDependencies })),
+    assertPeers(expected) {
+      const { artifacts } = JSON.parse(readFileSync(file, 'utf8'));
+      assert.ok(artifacts.length > 0);
+      for (const { slug, frameworks } of artifacts) {
+        const peers = Object.fromEntries(Object.entries(frameworks).map(([framework, { dependencies }]) => [
+          framework,
+          Object.fromEntries(dependencies.filter(({ relationship }) => relationship === 'peer').map(({ name, version }) => [name, version])),
+        ]));
+        assert.deepEqual(peers, expected, slug);
+      }
+    },
+  };
+}
+
+const signedPeers = {
+  react: { react: '>=18.2.0 <20', 'react-dom': '>=18.2.0 <20' },
+  svelte: { svelte: '>=5.0.0 <6' },
+  solid: { 'solid-js': '>=1.8.0 <2' },
+};
+
+test('a plain registry write keeps the signed framework peer ranges', (t) => {
+  const { file, generate, packagePeers, assertPeers } = registryCheckout(t);
+  assert.notDeepEqual(packagePeers(), signedPeers);
+
+  // Without a catalog, then with one that has the signed ranges.
+  generate('--write');
+  assertPeers(signedPeers);
+  const bytes = readFileSync(file);
+  generate('--write');
+  assert.deepEqual(readFileSync(file), bytes);
+  generate('--check');
+
+  // Unreadable or malformed catalogs carry no opt-in and are rebuilt.
+  const withDependencies = (dependencies) => ({ artifacts: [null, { frameworks: { react: { dependencies } } }] });
+  const malformed = [
+    null,
+    { artifacts: {} },
+    withDependencies({}),
+    withDependencies([null, { name: 'react', version: 1, relationship: 'peer' }]),
+  ].map((catalog) => JSON.stringify(catalog));
+  for (const contents of ['{', ...malformed]) {
+    writeFileSync(file, contents);
+    generate('--write');
+    assert.deepEqual(readFileSync(file), bytes);
+  }
+});
+
+test('one opt-in registry write moves every framework to its package peer ranges', (t) => {
+  const { file, generate, packagePeers, setPackagePeers, assertPeers } = registryCheckout(t);
+  generate('--write');
+  generate('--write', '--package-peer-ranges');
+  assertPeers(packagePeers());
+  const bytes = readFileSync(file);
+
+  generate('--check');
+  generate('--write');
+  assert.deepEqual(readFileSync(file), bytes);
+
+  // A later manifest change is drift, and a plain write follows it.
+  setPackagePeers('solid', { 'solid-js': '>=1.9.0 <2' });
+  generate('--write');
+  assertPeers(packagePeers());
+  setPackagePeers('solid', { 'solid-js': '>=1.9.5 <2' });
+  assert.throws(() => generate('--check'), /UIFN_GENERATED_SOURCE_DRIFT/);
+  generate('--write');
+  assertPeers(packagePeers());
+
+  setPackagePeers('solid', {});
+  assert.throws(() => generate('--write'), /Expected peer dependency ranges in uifn\/solid\/package\.json/);
+});
+
+test('package peer ranges accept only SemVer ranges for the known framework peers', (t) => {
+  const { file, generate, setPackagePeers } = registryCheckout(t);
+  generate('--write');
+  const bytes = readFileSync(file);
+  for (const peers of [
+    { 'solid-js': '>=1.9.0 <2', 'example-extra-peer': '>=1.0.0' },
+    { 'example-extra-peer': '>=1.0.0' },
+    ...[
+      'npm:example-package@1.0.0',
+      'git+https://example.invalid/solid.git',
+      'https://example.invalid/solid.tgz',
+      'example-owner/example-repo',
+      'file:../solid',
+      'workspace:*',
+      'latest',
+      '*',
+      '',
+      '>=1.9.0 <2 || npm:example-package@1.0.0',
+      '>=1.9.0\n<2',
+      'x',
+      '1.9.0 -',
+      '1.9.0 - latest',
+      '1.9.0 - 1.9.x - 2',
+      '1.x || file:../solid',
+      '1.9.x/example-repo',
+      '1.9.x ||',
+      '>=99999999999999999999.0.0',
+      '>=0.0.0',
+      '> 1.9.0',
+      '>=1.x',
+      '>=1.9.0 >1.9.5',
+      '>=1.9.0 <2 || >=3.0.0',
+      1,
+    ].map((range) => ({ 'solid-js': range })),
+  ]) {
+    setPackagePeers('solid', peers);
+    assert.throws(() => generate('--write', '--package-peer-ranges'), /Expected peer dependency ranges in uifn\/solid\/package\.json/, JSON.stringify(peers));
+    assert.deepEqual(readFileSync(file), bytes);
+  }
+
+  // Every bounded form npm accepts is copied verbatim.
+  for (const range of [
+    '^1.9.0 || >=2.0.0-beta.1 <3',
+    '1.9.0 - 1.9.13',
+    '1.9.x',
+    '1.x || 2.0.*',
+    '1.9 - 2.x||~3.1',
+    '>= 1.9.0  < 2',
+    '<2',
+    '>=1.9.0 ^1.9.5',
+    '~>1.9.0',
+  ]) {
+    setPackagePeers('solid', { 'solid-js': range });
+    generate('--write', '--package-peer-ranges');
+    const { artifacts } = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(artifacts[0].frameworks.solid.dependencies.filter(({ relationship }) => relationship === 'peer'), [
+      { name: 'solid-js', version: range, relationship: 'peer' },
+    ]);
+  }
+});
+
 test('the existing KMS-signed catalog remains valid without a canvas digest', () => {
   const catalog = read(catalogPath);
   const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
@@ -166,4 +312,24 @@ test('the existing KMS-signed catalog remains valid without a canvas digest', ()
   if (!Object.hasOwn(JSON.parse(catalog), 'canvasMetadataSha256')) {
     assert.equal(verifyRegistryCanvasMetadata('{}', catalog, signature, trustRoot).reason, 'metadata-not-listed');
   }
+});
+
+test('styled Svelte parts pass bindings through once their package asks for them', (t) => {
+  const directory = temporaryDirectory(t);
+  const manifestPath = 'uifn/components-svelte/package.json';
+  const partPath = 'uifn/components-svelte/src/generated/checkbox/CheckboxRoot.svelte';
+  for (const relative of ['uifn/catalog/generated', 'uifn/components/src/styles.css', 'uifn/svelte/lib/generated', manifestPath]) {
+    cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
+  }
+  const manifest = JSON.parse(read(manifestPath));
+  const part = (bindings) => {
+    writeFileSync(path.join(directory, manifestPath), JSON.stringify({ ...manifest, uifn: { ...manifest.uifn, bindings } }));
+    return createStyledDelivery(directory).outputs[partPath];
+  };
+  assert.equal(part(manifest.uifn.bindings), read(partPath).toString('utf8'));
+  assert.doesNotMatch(part(undefined), /\$bindable|bind:/);
+  const bound = part(true);
+  assert.match(bound, /    checked = \$bindable\(\),\n    ref = \$bindable\(\),\n    class: className/);
+  assert.match(bound, /Record<string, unknown> & Pick<ComponentProps<typeof HeadlessPart>, 'checked' \| 'ref'> & \{/);
+  assert.match(bound, / bind:checked bind:ref=\{\(\) => ref \?\? null, \(next\) => \{ ref = next; \}\} class=/);
 });

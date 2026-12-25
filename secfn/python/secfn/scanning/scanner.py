@@ -144,16 +144,12 @@ class SecretScanner:
         # Other occurrences only need redacting where they reach a returned
         # context window, including ones (from a multi-line custom pattern)
         # that cross a window's edge.
-        for start, end in self._context_windows(content, found):
-            for value in values:
-                spans.extend(
-                    occurrence_spans(
-                        content,
-                        value,
-                        max(0, start - len(value) + 1),
-                        min(len(content), end + len(value) - 1),
-                    )
-                )
+        margin = max(map(len, values), default=1) - 1
+        reach = merge_spans(
+            (max(0, start - margin), min(len(content), end + margin))
+            for start, end in self._context_windows(content, found)
+        )
+        spans.extend(occurrence_spans(content, values, reach))
         redacted_content = redact_spans(content, spans + private_key_spans(content))
 
         for pattern_def, match, entropy in found:
