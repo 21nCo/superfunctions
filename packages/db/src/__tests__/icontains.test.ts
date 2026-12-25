@@ -175,6 +175,12 @@ it('matches PostgreSQL varchar, char, enum and text domain columns, but not uuid
       counts[field] = await adapter.count({ model: 'kinds', where: [icontains('A', field)] });
     }
     expect(counts).toEqual({ v: 1, c: 1, e: 1, d: 1, u: 0, j: 0 });
+    // Reading a CHAR(n) value returns its padding, so the search sees it too.
+    expect(await adapter.findMany({ model: 'kinds', where: [icontains('atomic ', 'c')], select: ['c'] }))
+      .toEqual([{ c: 'Atomic'.padEnd(20) }]);
+    expect(await adapter.count({ model: 'kinds', where: [icontains('atomic ', 'v')] })).toBe(0);
+    await client.exec('INSERT INTO kinds DEFAULT VALUES');
+    expect(await adapter.count({ model: 'kinds', where: [icontains('', 'c')] })).toBe(1);
   } finally {
     await db.destroy();
   }
@@ -227,7 +233,7 @@ it('folds ASCII letters in the "C" collation on PostgreSQL, whatever the locale'
   try {
     const adapter = kyselyAdapter({ db, dialect: 'postgres', schema: { books: model } });
     await adapter.findMany({ model, where: [icontains('atomic')] });
-    expect(queries[0]).toContain('lower(lower("title"::text COLLATE "C") COLLATE "default") '
+    expect(queries[0]).toContain('lower(lower(format(\'%s\', "title") COLLATE "C") COLLATE "default") '
       + 'LIKE lower(lower($1::text COLLATE "C") COLLATE "default") ESCAPE');
   } finally {
     await db.destroy();
@@ -455,6 +461,27 @@ describe.each(decodingFixtures)('icontains with %s', (name, open) => {
     }
   });
 });
+
+it.each(fixtures)('uses the filter and data as they were when the call was made, on %s', async (_name, open) => {
+  const { adapter, close } = await open();
+  try {
+    await adapter.createMany({ model, data: [{ id: 'one', title: 'Atomic', pages: 1 }, { id: 'two', title: 'Other', pages: 1 }] });
+    // A caller that empties its array after the call must not widen the statement to the whole table.
+    const run = async <T>(call: (where: WhereClause[]) => Promise<T>, clause = icontains('atomic')): Promise<T> => {
+      const where = [clause];
+      const pending = call(where);
+      where.length = 0;
+      return pending;
+    };
+    expect(await run((where) => adapter.findMany({ model, where }))).toHaveLength(1);
+    expect(await run((where) => adapter.count({ model, where }))).toBe(1);
+    expect(await run((where) => adapter.deleteMany({ model, where }), { field: 'id', operator: 'eq', value: 'none' })).toBe(0);
+    expect(await run((where) => adapter.deleteMany({ model, where }))).toBe(1);
+    expect(await adapter.findMany({ model })).toMatchObject([{ id: 'two' }]);
+  } finally {
+    await close();
+  }
+}, 30_000);
 
 it('works behind Kysely plugins that keep stored values', async () => {
   const db = new Kysely<any>({ dialect: new SqliteDialect({ database: openSqlite() }), plugins: [new CamelCasePlugin()] });

@@ -222,8 +222,13 @@ const books = await adapter.findMany({
 - Cloudflare D1 limits a LIKE pattern to 50 bytes, which leaves 48 for the value;
   each `%`, `_`, `!` and `\` in it takes one more. Drizzle rejects a longer value
   with `SchemaValidationError`; with Kysely, D1 itself fails the query.
+- SQLite itself limits a LIKE pattern to 50,000 bytes by default. A longer value
+  makes the query fail before it reads or changes a row.
 - SQLite's `LIKE` reads stored text only up to a NUL character, so a match after
   one is not found.
+- `icontains` often matches several rows. On the SQL adapters, `update` and `delete`
+  change every matching row, as they do for every operator; memory changes only the
+  first. To change one row, filter on a field that identifies it, such as its ID.
 - On MySQL, `update` reads the row back with the same filter, as it does for every
   operator. If it changes the searched field so that the filter no longer matches,
   the write succeeds but the call can throw `NotFoundError` or return another

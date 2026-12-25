@@ -42,9 +42,10 @@ export function icontainsSql<T>(
       // String and enum type categories, which include citext and domains over text.
       // The list does not reference the column, so PostgreSQL reads it once per query.
       // The "C" pass folds ASCII first: a Turkish locale would lower I to a dotless i.
-      return sql`(pg_typeof(${column})::oid = ANY (ARRAY(
+      // format() keeps the padding of a CHAR(n) value, which a cast to text drops, but turns NULL into ''.
+      return sql`(${column} IS NOT NULL AND pg_typeof(${column})::oid = ANY (ARRAY(
         SELECT oid FROM pg_catalog.pg_type WHERE typcategory IN ('S', 'E')
-      )) AND lower(lower(${column}::text COLLATE "C") COLLATE "default")
+      )) AND lower(lower(format('%s', ${column}) COLLATE "C") COLLATE "default")
         LIKE lower(lower(${pattern}::text COLLATE "C") COLLATE "default") ESCAPE '!')`;
     case 'sqlite':
       return sql`(typeof(${column}) = 'text' AND lower(${column}) LIKE lower(${pattern}) ESCAPE '!')`;
