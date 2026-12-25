@@ -74,3 +74,21 @@ test('the dependencies are built outside Turbo and left alone inside it', t => {
   const inside = run(['--fail'], { TURBO_HASH: 'test-hash' });
   assert.deepEqual([inside.status, inside.stdout], [0, 'Turbo has already built the dependencies.\n']);
 });
+
+test('a package installed on its own, as for a release, needs no Turbo', t => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'build-outside-turbo-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, 'packages/example');
+  mkdirSync(path.join(root, 'scripts'));
+  mkdirSync(cwd, { recursive: true });
+  const script = path.join(root, 'scripts/build-outside-turbo.mjs');
+  copyFileSync(path.join(import.meta.dirname, 'build-outside-turbo.mjs'), script);
+  const { TURBO_HASH: _, ...env } = process.env;
+  const run = () => spawnSync(process.execPath, [script, '--filter=@example/fn...'], { cwd, env, encoding: 'utf8' });
+  assert.notEqual(run().status, 0, 'nothing is installed');
+  mkdirSync(path.join(cwd, 'node_modules'));
+  const alone = run();
+  assert.deepEqual([alone.status, alone.stdout], [0, 'This package is installed on its own, with its dependencies already built.\n']);
+  mkdirSync(path.join(root, 'node_modules'));
+  assert.notEqual(run().status, 0, 'the root is installed, but without Turbo');
+});
