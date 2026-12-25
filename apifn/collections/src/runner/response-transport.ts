@@ -4,6 +4,12 @@ import { types } from "node:util";
 export const MAX_TRANSPORT_BYTES = 10 * 1024 * 1024;
 /** Most bytes one message between the runner and a script worker may carry. */
 export const TRANSPORT_CHUNK_BYTES = 256 * 1024;
+/**
+ * Most Set and Map entries one script transport frame may hold across all its Sets and Maps together.
+ * Known limit for plain objects: a single object with very many keys is listed once before it is
+ * refused, because JavaScript cannot stop listing an object's own keys early.
+ */
+export const MAX_FRAME_ENTRIES = 4_096;
 
 export interface Meter {
   readonly used: number;
