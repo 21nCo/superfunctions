@@ -45,7 +45,8 @@ such as `user.email`, `items[0]`, `userId`; ctx paths start at the ctx root
 and other fields, `msg` included, are named by their field name, in one namespace, so
 `userId` exempts both the `userId` field and `ctx.userId`, but not
 `ctx.user.userId`), `trustedAllowlist` (the same for the checked facts in the
-`trusted` field, such as `trusted.region`; `allowlist` does not apply there), `patterns`, `replacement`
+`trusted` field, such as `trusted.region`; `allowlist` does not apply there, but naming `trusted` in it
+keeps the field from being masked as a whole, while its names and values are still redacted), `patterns`, `replacement`
 (default `"[redacted]"`; it must not be empty or read as a sensitive key name
 such as `SECRET`, which throws; it is inserted
 literally, `$&` or `$1` are not expanded). Cycles become `"[circular]"` and

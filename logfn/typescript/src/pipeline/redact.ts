@@ -573,6 +573,13 @@ function uniqueKey(target: Record<string, unknown>, key: string, used: Map<strin
   return `${key}#${index}`;
 }
 
+// The field `trusted` keeps its name, so it is masked as a whole, whatever its value, also when only the name the
+// rules would give it is sensitive, with or without the number of a taken name. A copy of `used` keeps later numbers.
+function namesOfTrusted(target: Record<string, unknown>, used: Map<string, number>, redactor: CompiledRedactor): string[] {
+  const rewritten = redactText("trusted", redactor);
+  return rewritten === "trusted" ? [rewritten] : ["trusted", rewritten, uniqueKey(target, rewritten, new Map(used), OWN_BUDGET)];
+}
+
 function redactNode(
   value: unknown,
   redactor: CompiledRedactor,
@@ -646,8 +653,7 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
       redacted.msg = redactor.allowlist.has(key) ? String(value) : redactText(String(value), redactor);
     } else if (key === "ctx") {
       redacted.ctx = redactNode(value, redactor, "", new Set(), 0);
-    } else if (key === "trusted" && !redactor.allowlist.has(key) && [key, redactText(key, redactor)].some(redactor.isSensitive)) {
-      // The field keeps its name, so it is masked as a whole, whatever its value, also when only the name the rules would give it is sensitive.
+    } else if (key === "trusted" && !redactor.allowlist.has(key) && namesOfTrusted(redacted, used, redactor).some(redactor.isSensitive)) {
       redacted.trusted = redactor.replacement;
     } else if (key === "trusted" && isRecord(value)) {
       redacted.trusted = redactTrusted(value, redactor);
@@ -657,11 +663,11 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
       // Field names are text too, exactly like nested keys; an allowlisted name is kept, and any collision keeps both values.
       // A schema field keeps its name, and no other field takes a schema name.
       // A value is replaced when the written name is sensitive too, so redacting the output again keeps it, and
-      // always when redaction gives the field a numbered `trusted` name: a rule for `trusted` would not match that.
+      // always, allowlisted or not, when redaction gives the field a numbered `trusted` name: a rule for `trusted` would not match that.
       const allowed = redactor.allowlist.has(key);
       const name = OWN_BUDGET.has(key) ? key : uniqueKey(redacted, allowed ? key : redactText(key, redactor), used, OWN_BUDGET);
-      const sensitive = redactor.isSensitive(key) || redactor.isSensitive(name) || (name !== key && /^trusted(#\d+)+$/.test(name));
-      setOwn(redacted, name, !allowed && sensitive ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0));
+      const sensitive = !allowed && (redactor.isSensitive(key) || redactor.isSensitive(name));
+      setOwn(redacted, name, sensitive || (name !== key && /^trusted(#\d+)+$/.test(name)) ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0));
     }
   }
   return redacted as unknown as LogEvent;

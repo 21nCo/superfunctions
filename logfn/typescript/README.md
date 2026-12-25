@@ -75,7 +75,8 @@ when `url` is given.
   - A child inherits the fields and its own value wins; a value of `undefined`
     is left out, also when the child would inherit one. Values are read once, when the logger or child is created,
     into a JSON-safe copy, and each event gets its own copy of that.
-  - The field holds at most 8 KB of JSON. Past that it gets `_truncated: true`
+  - The logger's copy of the facts holds at most 8 KB of JSON, measured before
+    any stage or redaction, which can make the sent field larger. Past that it gets `_truncated: true`
     and the room is given out in key order: a value that no longer fits becomes
     `"[max-size]"`, and later ones that fit are kept. A name that does not fit
     even with that marker is left out, so put the facts you need most first.
@@ -90,7 +91,7 @@ when `url` is given.
     The same happens when a redactor's own rules would change the name `trusted`
     to one it treats as sensitive. Another field that redaction renames to
     `trusted` or `trusted#<n>` is kept under a numbered name such as
-    `trusted#2`, always with its value masked.
+    `trusted#2`, always with its value masked, also when `allowlist` names it.
   - It counts towards the 64 KB event limit, but an oversized event loses its
     `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to
@@ -123,7 +124,7 @@ when `url` is given.
   oversized event loses its context; if its other fields are still large,
   metadata is cut to the schema fields of at most 256 characters and tags are
   removed; then the message is shortened. `trusted` is kept, unless a stage
-  made it so large that the event still does not fit: then the same marker as
+  or redaction made it so large that the event still does not fit: then the same marker as
   for `ctx` replaces it. A `trusted` over `MAX_TRAVERSAL` gets that marker
   already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
@@ -213,7 +214,8 @@ such as `user.email`, `items[0]`, `userId`; ctx paths start at the ctx root
 and other fields, `msg` included, are named by their field name, in one namespace, so
 `userId` exempts both the `userId` field and `ctx.userId`, but not
 `ctx.user.userId`), `trustedAllowlist` (the same for the checked facts in the
-`trusted` field, such as `trusted.region`; `allowlist` does not apply there), `patterns`, `replacement`
+`trusted` field, such as `trusted.region`; `allowlist` does not apply there, but naming `trusted` in it
+keeps the field from being masked as a whole, while its names and values are still redacted), `patterns`, `replacement`
 (default `"[redacted]"`; it must not be empty or read as a sensitive key name
 such as `SECRET`, which throws; it is inserted
 literally, `$&` or `$1` are not expanded). Cycles become `"[circular]"` and

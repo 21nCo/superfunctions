@@ -380,11 +380,11 @@ describe("trusted field redaction", () => {
     }
   });
 
-  it("masks every field renamed to one sensitive name, also after more than one collision", () => {
-    const fields: PipelineStage = (event) => ({ ...event, olded: "test-private-1", "old#2": 1, "olded#2": "test-private-2" }) as unknown as LogEvent;
-    const { logger, events } = collect({ pipeline: [fields, redactSecFn({ patterns: [/old/], replacement: "trust" }), redactSecFn({ keys: ["trusted"] })] });
+  it("masks every field renamed to a sensitive name, also after more than one collision", () => {
+    const fields: PipelineStage = (event) => ({ ...event, olded: "test-private-1", "old#2": "test-private-3", "olded#2": "test-private-2" }) as unknown as LogEvent;
+    const { logger, events } = collect({ pipeline: [fields, redactSecFn({ patterns: [/old/], replacement: "trust" }), redactSecFn({ keys: ["trusted#2", "trust#2"] })] });
     logger.info("m");
-    expect(events[0]).toMatchObject({ "trusted#2": "trust", "trusted#2#2": "trust", "trust#2": 1 });
+    expect(events[0]).toMatchObject({ "trusted#2": "[redacted]", "trusted#2#2": "trust", "trust#2": "[redacted]" });
     expect(JSON.stringify(events[0])).not.toContain("test-private");
   });
 
@@ -405,6 +405,12 @@ describe("trusted field redaction", () => {
       ["the name the rules would give a text in trusted", { trusted: one }, [own], { trusted: "own" }],
       ["the name the rules would give an Error in trusted", { trusted: new Error(one) }, [own], { trusted: "own" }],
       ["the name the rules would give trusted, allowlisted", { trusted: "eu" }, [{ ...own, allowlist: ["trusted"] }], { trusted: "eu" }],
+      ["a numbered name in the list, the rules give trusted a reserved name", { trusted: { note: one } }, [{ patterns: [/trusted/], replacement: "userId", keys: ["userId#2"] }], { trusted: "userId" }],
+      ["a numbered name in the list, the rules give trusted a name already taken", { own: 1, trusted: one }, [{ patterns: [/trusted/], replacement: "own", keys: ["own#2"] }], { own: 1, trusted: "own" }],
+      ["a numbered name in the list, the rules give trusted a longer name already taken", { owned: 1, trusted: one }, [{ ...own, keys: ["owned#2"] }], { owned: 1, trusted: "own" }],
+      ["a numbered name in the list, the rules give trusted the name of a masked key", { "a@example.com": 1, trusted: one }, [{ patterns: [/trusted/, /a@example\.com/], keys: ["redacted2"] }], { "[redacted]": 1, trusted: "[redacted]" }],
+      ["an allowlisted trusted#2 that a renamed field moves on", { olded: one, "trusted#2": two }, [{ ...rename, allowlist: ["trusted#2"] }], { "trusted#2": "trust", "trusted#2#2": "trust" }],
+      ["an allowlisted trusted#2 that keeps its name", { "trusted#2": "eu-2" }, [{ ...rename, allowlist: ["trusted#2"] }], { "trusted#2": "eu-2" }],
       ["a stage's own numbered name of a listed key", { "batch#1": "b1" }, [{ keys: ["batch"] }], { "batch#1": "b1" }],
       ["a stage's own numbered name of a default key", { "token#2": "t2" }, [{}], { "token#2": "t2" }],
       ["one redactor that renames and lists", { olded: one }, [both], { "trusted#2": "trust" }, "trust"],
@@ -418,7 +424,8 @@ describe("trusted field redaction", () => {
       ["a stage's own trusted#2 and no rule for it", { "trusted#2": "eu-2" }, [{}], { "trusted#2": "eu-2" }],
       ["a stage's own trusted#2 and trusted in the list", { "trusted#2": "eu-2" }, [listed], { "trusted#2": "eu-2" }, "[redacted]"],
     ])("%s", async (_name, fields, redactors, expected, facts = checked) => {
-      const stage: PipelineStage = (event) => ({ ...event, ...fields }) as unknown as LogEvent;
+      // Names are given out in field order, so a `trusted` of the stage stands where the row puts it, not where the logger put its own.
+      const stage: PipelineStage = ({ trusted, ...event }) => ({ ...event, ...(trusted && !("trusted" in fields) && { trusted }), ...fields }) as unknown as LogEvent;
       for (const trustedContext of [undefined, checked]) {
         const fetch = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true, status: 200 }));
         const stages = redactors.map((options) => redactSecFn(options));
