@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { Agent, createServer, IncomingMessage, request as httpRequest, ServerResponse, type IncomingHttpHeaders, type Server } from "node:http";
+import { Agent, createServer, IncomingMessage, request as httpRequest, ServerResponse, type IncomingHttpHeaders, Server } from "node:http";
 import { connect, Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
@@ -434,6 +434,19 @@ describe("apifn mcp --http (built CLI)", () => {
     }
   }, 30_000);
 
+  it("refuses a second Host however many headers come before it", async () => {
+    const { endpoint } = await startHttp(["--base-url", apiUrl]);
+    const socket = connect({ host: "127.0.0.1", port: Number(endpoint.port) });
+    const status = new Promise<string>((resolve, reject) => {
+      socket.once("data", (chunk: Buffer) => resolve(chunk.toString().split("\r\n", 1)[0]));
+      socket.once("error", reject);
+    });
+    // Past Node's default limit of 2,000 headers, within its limit on their total size.
+    socket.write(`GET /mcp HTTP/1.1\r\nHost: ${endpoint.host}\r\n${"a:1\r\n".repeat(2_100)}Host: other.example.test\r\n\r\n`);
+    expect(await status).toBe("HTTP/1.1 403 Forbidden");
+    socket.destroy();
+  }, 30_000);
+
   it("keeps serving after clients that go away in the middle of a request", async () => {
     const { child, endpoint, output } = await startHttp(["--base-url", apiUrl]);
     const headers = `Host: ${endpoint.host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n`;
@@ -568,16 +581,29 @@ describe("apifn mcp --http requests (in process)", () => {
     expect(await canConnect("127.0.0.1", port)).toBe(false);
   }, 30_000);
 
-  it("resolves 0 without opening the port when the caller aborts just before", async () => {
+  it.each(["just before", "while"])("resolves 0 when the caller aborts %s the port is opened", async (when) => {
     const stop = new AbortController();
-    // The API fixture holds this port, so trying to listen would exit 2.
-    const code = await runCli(["mcp", "--base-url", BASE, "--http", new URL(apiUrl).port], {
-      cwd: FIXTURE_DIR, stdout: () => {}, signal: stop.signal,
-      stderr: (text) => {
-        if (text.startsWith("Skipped operations")) stop.abort();
-      },
+    const listen = Server.prototype.listen;
+    const spy = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: unknown[]) {
+      Reflect.apply(listen, this, args);
+      stop.abort();
+      return this;
     });
-    expect({ code, aborted: stop.signal.aborted }).toEqual({ code: 0, aborted: true });
+    let stderr = "";
+    try {
+      // The API fixture holds this port, so a failed listen would otherwise exit 2.
+      const code = await runCli(["mcp", "--base-url", BASE, "--http", new URL(apiUrl).port], {
+        cwd: FIXTURE_DIR, stdout: () => {}, signal: stop.signal,
+        stderr: (text) => {
+          stderr += text;
+          if (when === "just before" && text.startsWith("Skipped operations")) stop.abort();
+        },
+      });
+      expect({ code, listens: spy.mock.calls.length }).toEqual({ code: 0, listens: when === "while" ? 1 : 0 });
+      expect(stderr).not.toMatch(/EADDRINUSE|listening on/);
+    } finally {
+      spy.mockRestore();
+    }
   }, 30_000);
 
   it("reports nothing as it starts with --quiet, but still serves", async () => {

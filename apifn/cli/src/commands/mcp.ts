@@ -487,6 +487,9 @@ async function serveHttp(
       res.end();
     });
   });
+  // No header count limit: Node drops the headers past it, so a second Host could go unseen. Its
+  // limit on their total size still applies.
+  http.maxHeadersCount = 0;
   try {
     await new Promise<void>((resolve, reject) => {
       http.once("error", reject);
@@ -494,7 +497,10 @@ async function serveHttp(
         http.off("error", reject);
         resolve();
       });
+    }).catch((error: unknown) => {
+      if (!signal?.aborted) throw error;
     });
+    if (signal?.aborted) return;
     const address = http.address();
     if (typeof address === "object" && address) boundPort = address.port;
     log(`MCP server listening on http://${HTTP_HOST}:${boundPort}${HTTP_PATH}\n`);
