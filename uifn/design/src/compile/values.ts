@@ -90,7 +90,7 @@ type Rule = [valid: (value: never) => boolean, reason: string];
 const notEmpty: Rule = [(value: string) => value !== '', 'Value must not be empty.'];
 const notNegative: Rule = [(value: number) => value >= 0, 'Value must not be negative.'];
 const positive: Rule = [(value: number) => value > 0, 'Value must be greater than zero.'];
-const NUMBER = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)';
+const NUMBER = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)';
 const COLOR = new RegExp(
   `^(?:#(?:[\\da-f]{3,4}|[\\da-f]{6}|[\\da-f]{8})|rgba?\\(\\s*${NUMBER}(?:\\s+${NUMBER}){2}(?:\\s*/\\s*${NUMBER}%?)?\\s*\\))$`, 'i',
 );
@@ -98,15 +98,17 @@ const color: Rule = [
   (value: string) => COLOR.test(value.trim()),
   'A color picker reads only hex colors and rgb() with spaces, such as "#336699" or "rgb(51 102 153)".',
 ];
-const locale: Rule = [
-  (value: string) => {
-    try {
-      return Intl.getCanonicalLocales(value).length > 0;
-    } catch {
-      return false;
-    }
-  },
-  'Value is not a valid locale, such as "en-US".',
+const validLocale = (value: string): boolean => {
+  try {
+    return Intl.getCanonicalLocales(value).length > 0;
+  } catch {
+    return false;
+  }
+};
+const locale: Rule = [validLocale, 'Value is not a valid locale, such as "en-US".'];
+const dateLocale: Rule = [
+  (value: string) => validLocale(value) && validLocale(`${value}-u-ca-gregory`),
+  'A date locale must be valid without a Unicode extension, such as "en-US".',
 ];
 
 /** Values of the right type that the component still refuses, by throwing when it renders. */
@@ -114,8 +116,8 @@ const RULES: Record<string, Rule> = {
   'angle-slider.step': positive,
   'color-picker.defaultValue': color,
   'color-picker.value': color,
-  'date-input.locale': locale,
-  'date-picker.locale': locale,
+  'date-input.locale': dateLocale,
+  'date-picker.locale': dateLocale,
   'image-cropper.src': notEmpty,
   'number-input.locale': locale,
   'pagination.count': notNegative,
@@ -191,6 +193,10 @@ export function combinationProblem(primitive: string, props: Fields): [name: str
     // A single accordion reads only the first value, and an empty string selects nothing.
     const used = props.type === 'multiple' ? selected : selected.slice(0, 1);
     if (items.length && used.some((value) => value !== '' && !items.includes(value))) return [name, 'Value is not one of the accordion\'s items.'];
+  }
+  if (primitive === 'input' && typeof props.type === 'string' && props.type.toLowerCase() === 'file') {
+    const name = props.value === undefined ? 'defaultValue' : 'value';
+    if (typeof props[name] === 'string' && props[name] !== '') return [name, 'A file input cannot start with a non-empty value.'];
   }
   if (Object.hasOwn(DEFAULT_MAX, primitive)) {
     const { min = 0, max = DEFAULT_MAX[primitive] } = props as { min?: number; max?: number };

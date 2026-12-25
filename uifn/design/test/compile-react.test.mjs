@@ -247,6 +247,22 @@ test('values at the edge of what a component takes compile and mount', async (t)
   assert.deepEqual(errors, []);
 });
 
+test('date locales, extended number locales and empty file inputs compile and mount', async (t) => {
+  const { app, errors } = await run(t, compile(withNodes(
+    component('date-input', { locale: 'ar-EG' }),
+    component('date-picker', { locale: 'en-US' }),
+    component('number-input', { locale: 'en-US-u-nu-latn' }),
+    component('number-input', { locale: 'ar-EG-u-nu-latn' }),
+    component('input', { type: 'file' }),
+    component('input', { type: 'file', defaultValue: '' }),
+    component('input', { type: 'file', value: '' }),
+    component('input', { type: 'file', value: '', defaultValue: 'report.pdf' }),
+    component('input', { type: 'text', defaultValue: 'report.pdf' }),
+  )), 'production');
+  assert.equal(app.children.length, 9);
+  assert.deepEqual(errors, []);
+});
+
 test('a native select and a QR code draw their content in an empty slot', async (t) => {
   const { app, errors } = await run(t, compile(withNodes(
     component('select', { items: ['apple', 'pear'] }, { native: [] }),
@@ -441,6 +457,7 @@ const failures = [
   ]),
   ...['value', 'defaultValue'].flatMap((name) => ['', 'red', 'oklch(50% 0 0)', 'rgb(1, 2, 3)', 'rgb(1.2.3 2 3)', '#12345', { $token: 'text.primary' }]
     .map((value) => [`color-picker ${name} ${JSON.stringify(value)}`, withNodes(component('color-picker', { [name]: value })), `/nodes/0/props/${name}`])),
+  ['color-picker value with a long malformed digit run', withNodes(component('color-picker', { value: `rgb(${'1'.repeat(40_000)}!` })), '/nodes/0/props/value'],
   ...[
     ['image-cropper', { src: '' }, 'src'],
     ['qr-code', { value: '', label: 'Code' }, 'value'],
@@ -454,6 +471,12 @@ const failures = [
       [id, { step: 0 }, 'step'], [id, { max: -1 }, 'max'], [id, { min: 361 }, 'min'], [id, { min: 5, max: 4 }, 'max'],
     ]),
     ...['date-input', 'date-picker', 'number-input'].flatMap((id) => ['', 'not a locale'].map((locale) => [id, { locale }, 'locale'])),
+    ...['date-input', 'date-picker'].flatMap((id) => ['en-US-u-nu-latn', 'ar-EG-u-nu-latn', 'en-US-U-nu-latn', 'en-x'].map((locale) => [id, { locale }, 'locale'])),
+    ['input', { type: 'file', defaultValue: 'report.pdf' }, 'defaultValue'],
+    ['input', { type: 'file', value: 'report.pdf' }, 'value'],
+    ['input', { type: 'file', value: 'report.pdf', defaultValue: '' }, 'value'],
+    ['input', { type: 'FILE', defaultValue: 'report.pdf' }, 'defaultValue'],
+    ['input', { type: 'file', defaultValue: { $token: 'text.primary' } }, 'defaultValue'],
   ].map(([id, props, name]) => [`${id} with ${JSON.stringify(props).slice(0, 60)}`, withNodes(component(id, props)), `/nodes/0/props/${name}`]),
   ['nodes in a native select', withNodes(component('select', { items: ['apple'] }, { native: [text('Choose a fruit')] })), '/nodes/0/slots/native'],
   ['nodes in a QR code image', withNodes(component('qr-code', { value: 'a', label: 'Code' }, { image: [text('x')] })), '/nodes/0/slots/image'],
