@@ -314,6 +314,21 @@ describe("applyTransportOps", () => {
     expect(objects).toEqual([{}]);
   });
 
+  it.each<[string, (objects: object[], op: TransportOp) => unknown]>([
+    ["send", (_objects, op) => [...chunkOps([op])]],
+    ["apply", (objects, op) => applyTransportOps(objects, [op])],
+  ])("does not %s an operation whose name is only inherited", (_label, run) => {
+    // The extra field makes the number of fields match, as if the operation held its own name.
+    const op = Object.assign([undefined, 0, "keep"], { extra: true });
+    delete op[0];
+    Object.setPrototypeOf(op, Object.assign(Object.create(Array.prototype), { 0: "x" }));
+    const objects = [{ keep: "kept" }];
+    expect(() => run(objects, op as unknown as TransportOp)).toThrow(
+      new TypeError("Script transport operation is not valid"),
+    );
+    expect(objects).toEqual([{ keep: "kept" }]);
+  });
+
   it("starts a new text instead of adding to one on the array prototype", () => {
     const inherited = ["b"];
     const texts: string[][] = [];

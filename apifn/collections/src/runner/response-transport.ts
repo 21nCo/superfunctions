@@ -104,7 +104,7 @@ function readPart(kind: string, part: unknown): unknown {
  * parts its kind takes: one left out would read as undefined, and an extra one would be lost unseen.
  */
 function readOp(op: TransportOp): TransportOp {
-  const name = Array.isArray(op) ? op[0] : undefined;
+  const name = Array.isArray(op) && Object.hasOwn(op, 0) ? op[0] : undefined;
   const parts = OP_PARTS.get(name);
   if (parts === undefined || op.length !== parts.length + 1 || Object.keys(op).length !== op.length) throw notValid();
   const copy: unknown[] = [name];
