@@ -1,8 +1,17 @@
 # Changelog
 
-## 0.0.39
+## 0.0.42
 
 - Refresh the catalog for the scroll-area thumb fix in @uifn/core.
+
+## 0.0.41
+
+- Refresh the catalog pins for the styled table accessibility fixes.
+
+## 0.0.40
+
+- Refresh the preset pins and the delivery catalog for the form control, menu selection, overlay offset, forced-colors and selector changes.
+- The catalog takes its framework peer ranges from the UIfn framework packages: React and React DOM `>=18.3.0 <20`, Svelte `>=5.20.0 <6` and Solid `>=1.9.0 <2`. A project whose `package.json` allows a version below these is now refused with `UIFN_REGISTRY_DEPENDENCY_CONFLICT` when the install is planned, before any file is written, and no longer finds out after the install. The version is read from the section npm installs from, so a framework in `devDependencies` or `optionalDependencies` is checked too, and a supported one there is kept without a second entry in `dependencies`.
 
 ## 0.0.38
 

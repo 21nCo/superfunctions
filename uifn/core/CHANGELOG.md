@@ -1,12 +1,31 @@
 # Changelog
 
-## 0.0.39
+## 0.0.42
 
 - The scroll-area thumb reaches both ends of its track: its `transform` now scales the scroll position by the space the thumb leaves free, where it used to stop after one thumb length.
 - In an RTL scroll area the horizontal thumb travels from the right edge to the left, and the negative `scrollLeft` a browser reports is accepted. `state.viewport.scrollLeft` holds the distance from the inline start.
 - The scroll-area root now renders a `dir` attribute when `dir` or the environment's `direction` is set, so the thumb starts at the edge the direction calls for even inside a page of the other direction. With neither set there is no attribute and the content follows the page, as before. ArrowLeft and ArrowRight move an RTL horizontal thumb the way they point.
 - Changing `dir` on a mounted scroll area now changes the thumb, scroll offsets, arrow keys and root attribute together. The scroll position keeps its distance from the inline start. Removing `dir` returns all of them to the environment's direction; without one the attribute goes too and the thumb uses `ltr`, as in an area that never had a `dir`. Inside an RTL page, set `dir` or the environment's `direction`.
 - An environment made with `createUIFnEnvironment` keeps the configured `direction` as an optional property, so a component can tell it from the default that `getDirection()` returns.
+
+## 0.0.41
+
+- Align the Core version with the UIfn front door and Registry for the styled table accessibility fixes.
+
+## 0.0.40
+
+- Checkbox and RadioGroup: a click on the label text or another part of the label changes the control, and each change is reported once. Space and Enter on the box change it once, a read-only control stays as it is, and a form reset reports the value it puts back.
+- FileUpload: `update({ files })` sets the shown files without calling `onFilesChange`. Files over a limit are refused: the earlier files stay and `onReject` is called.
+- FileUpload: a picker that rejects with an `AbortError` counts as cancelled and the earlier state comes back. Every other rejection stays an error.
+- FileUpload: subscribers are told when a native `File` is chosen or refused, and when files are replaced by others of the same count and size. The late result of a picker another one took over from is ignored.
+- FileUpload: in Svelte and Solid, a trigger or delete button inside the dropzone no longer opens the picker through the dropzone as well.
+- RadioGroup: the hidden input of a disabled item is disabled, so its label cannot change the choice.
+- Button: `href` (with `target`, `rel` and `download`) gives the parts of a link; `ButtonLinkProps` is its type.
+- Menu, ContextMenu and Menubar call `onItemSelect` once with the item's value when an enabled item is activated by click, Enter or Space. Disabled items and submenu triggers do not report a selection.
+- `closeOnSelect` on Menu, ContextMenu and Menubar (default `true`) decides whether the menu closes after a selection. Calling `preventDefault()` on the `onItemSelect` event keeps it open for that selection.
+- Enter and Space on an enabled highlighted menu item are cancelled, so one press inside a submenu activates one item. Items rendered as native buttons, button-type inputs or links still get their click, and Enter with Ctrl, Cmd, Shift or Alt on a link item keeps its browser meaning.
+- Enter or Space on another control inside a menu, such as a filter input or a button, is left to that control and chooses nothing. During text composition neither key chooses an item.
+- Declare `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs in the generated catalog.
 
 ## 0.0.38
 

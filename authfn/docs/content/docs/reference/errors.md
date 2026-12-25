@@ -18,6 +18,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_INSUFFICIENT_SCOPE` | 403 | no | `requireScopes` found a needed scope the session does not grant. `details.requiredScopes`, `details.missingScopes`. |
 | `AUTHFN_2FA_REQUIRED` | 401 | yes | Sign-in succeeded credentials-wise; user must complete `/2fa/challenge`. `details.challengeId`. |
 | `AUTHFN_2FA_INVALID_CODE` | 401 | yes | Wrong TOTP / recovery code. |
+| `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` | 403 | no | The app's `authorizeEnrollment` callback did not allow this user to enroll or confirm an authenticator. |
 | `AUTHFN_OTP_INVALID` | 401 | yes | OTP code didn't match. |
 | `AUTHFN_OTP_EXPIRED` | 401 | yes | OTP has aged past TTL. |
 | `AUTHFN_OTP_REPLAYED` | 401 | no | OTP was already consumed. |

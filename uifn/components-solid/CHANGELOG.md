@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.0.38
+## 0.0.41
 
 - Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
+## 0.0.40
+
+- Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.39
+
+- Update the exact UIfn pins.
 
 ## 0.0.37
 

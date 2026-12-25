@@ -116,6 +116,28 @@ describe('theme-tailwind integration', () => {
     }
   });
 
+  it('registers a utility for every safelisted class', () => {
+    const { safelist, plugins } = createTailwindPreset();
+    expect(Object.keys(plugins[0]!.utilities)).toEqual(expect.arrayContaining(safelist.map((name) => `.${name}`)));
+  });
+
+  it.each([
+    ['markup', '@tailwind utilities;', ['uifn-button--outline'], '.uifn-button--outline'],
+    ['@apply', '.save { @apply uifn-button--outline; }', [], '.save'],
+  ])('compiles the outline button border and surface from %s', async (_source, input, candidates, selector) => {
+    const output = await compile(input, candidates);
+    const values: Record<string, string> = {};
+    output.walkRules(selector, (rule) => {
+      rule.each((node) => {
+        if (node.type === 'decl') values[node.prop] = node.value.trim();
+      });
+    });
+    expect(values).toEqual({
+      '--uifn-button-surface': 'transparent',
+      border: 'var(--uifn-border-width-default, 1px) solid var(--uifn-color-border-strong)',
+    });
+  });
+
   it('keeps compound @apply selectors on the authored host and exposes the size values', async () => {
     const host = '.toolbar :is(.group-a, .group-b) > button';
     const output = await compile(`${host} { @apply uifn-button--lg; }`, []);

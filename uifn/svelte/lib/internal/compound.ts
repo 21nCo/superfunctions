@@ -136,7 +136,7 @@ interface SvelteDomBinding {
   destroy(): void;
 }
 
-const ROOT_DOM_PROP = /^(?:aria-|data-)|^(?:id|class|className|style|title|role|tabindex|tabIndex|hidden|dir|lang|slot|inert|draggable|spellcheck|spellCheck|translate|name|type|value|checked|required|readonly|readOnly|multiple|placeholder|autocomplete|autofocus|min|max|step|accept|rows|cols|for|href|target|rel|src|alt|width|height|viewBox|action|method|enctype|encType)$/;
+const ROOT_DOM_PROP = /^(?:aria-|data-)|^(?:id|class|className|style|title|role|tabindex|tabIndex|hidden|dir|lang|slot|inert|draggable|spellcheck|spellCheck|translate|name|type|value|checked|required|readonly|readOnly|multiple|placeholder|autocomplete|autofocus|min|max|step|accept|rows|cols|for|href|hreflang|target|rel|src|alt|width|height|viewBox|action|method|enctype|encType)$/;
 const ROOT_EVENT_PROP = /^on(?::)?[a-z]/;
 /** Generated ARIA attributes whose value is a list of ids of other parts. */
 const GENERATED_ID_REFERENCES = ['labelledby', 'describedby', 'errormessage', 'controls'] as const;
@@ -477,6 +477,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     });
   }
   getController(): AnyController | null { return this.current; }
+  getInputs(): Readonly<TInputs> { return this.latestInputs.current; }
   getDomResources(): Readonly<UIFnDomResourceSnapshot> { return this.lastDomResources; }
   getActions(): AnyRecord { return this.current?.actions ?? {}; }
   getStatus(): string { return this.current?.status ?? this.staticProjection?.snapshot.status ?? 'idle'; }
@@ -860,7 +861,9 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     const controller = this.current;
     try {
       const reset = controller?.actions.reset;
-      if (typeof reset === 'function') {
+      // A file input can belong to another form than the one around the root; its own binding follows that form.
+      const fileInput = this.definition.name === 'FileUpload' && this.getElement('input');
+      if (typeof reset === 'function' && !fileInput) {
         bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, root, () => reset()));
       }
       for (const [key, record] of this.elements) {
