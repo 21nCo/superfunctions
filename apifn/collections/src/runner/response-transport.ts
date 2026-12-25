@@ -68,7 +68,8 @@ const OP_PARTS = new Map<unknown, string>(Object.entries({
   M: "ivv", J: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
 }));
 
-const isId = (part: unknown): part is number => Number.isSafeInteger(part) && (part as number) >= 0;
+/** Whether a part can number a slot, so that it is an array index and never the name of another property. */
+const isId = (part: unknown): part is number => typeof part === "number" && part >>> 0 === part && part < 2 ** 32 - 1;
 
 /** Whether an object keeps contents that its own properties do not show, whatever its prototype says. */
 const hasHiddenContents = (value: object) =>
@@ -172,11 +173,17 @@ function createNode(kind: NodeKind): object {
 
 const notValid = () => new TypeError("Script transport operation is not valid");
 
-/** The value an operation refers to. Throws when its object or text never arrived. */
+/** What arrived for a number. Throws for an empty slot, which would otherwise read from the array's prototype. */
+function readSlot<T>(slots: T[], id: number): T {
+  return (Object.hasOwn(slots, id) ? slots[id] : undefined) ?? fail();
+}
+
+/** The value an operation refers to. Throws when the reference is malformed or its object or text never arrived. */
 export function resolveTransportValue(objects: object[], value: TransportValue, texts: string[][] = []): unknown {
-  if (typeof value !== "object" || value === null) return value;
-  if ("r" in value) return objects[value.r] ?? fail();
-  const parts = texts[value.s] ?? fail();
+  const checked = readValue(value);
+  if (typeof checked !== "object" || checked === null) return checked;
+  if (Object.hasOwn(checked, "r")) return readSlot(objects, (checked as { r: number }).r);
+  const parts = readSlot(texts, (checked as { s: number }).s);
   // Joined once, however often the text is used.
   if (parts.length > 1) parts.splice(0, parts.length, parts.join(""));
   return parts[0];
@@ -270,10 +277,11 @@ export function applyTransportOps(
       continue;
     }
     if (op[0] === "t") {
-      (texts[op[1]] ??= []).push(op[2]);
+      const pieces = Object.hasOwn(texts, op[1]) ? texts[op[1]] : (texts[op[1]] = []);
+      pieces.push(op[2]);
       continue;
     }
-    const target = objects[op[1]] ?? fail();
+    const target = readSlot(objects, op[1]);
     let applied = true;
     if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]));
     else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);

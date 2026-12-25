@@ -7,6 +7,7 @@ import {
   resolveTransportValue,
   TRANSPORT_CHUNK_BYTES,
   type TransportOp,
+  type TransportValue,
 } from "../src/runner/response-transport.js";
 
 const postedBytes = (ops: TransportOp[]) => serialize({ kind: "ops", ops }).byteLength;
@@ -264,6 +265,77 @@ describe("applyTransportOps", () => {
       new TypeError("Script transport operation is not valid"),
     );
     expect(objects).toEqual(build());
+  });
+
+  it.each<[string, unknown[]]>([
+    ["an object number", ["n", 2 ** 32 - 1, "object"]],
+    ["a text number", ["t", 2 ** 32, "a"]],
+    ["a reference", ["p", 0, "a", { r: 2 ** 32 - 1 }]],
+    ["a text reference", ["p", 0, "a", { s: 2 ** 32 }]],
+  ])("refuses %s past the last array index when sending and applying", (_label, op) => {
+    const objects = [{}];
+    const texts: string[][] = [];
+    const error = new TypeError("Script transport operation is not valid");
+    expect(() => [...chunkOps([op as TransportOp])]).toThrow(error);
+    expect(() => applyTransportOps(objects, [op as TransportOp], texts)).toThrow(error);
+    expect(Reflect.ownKeys(objects)).toEqual(["0", "length"]);
+    expect(objects).toEqual([{}]);
+    expect(Reflect.ownKeys(texts)).toEqual(["length"]);
+  });
+
+  it("keeps an object at the last array index", () => {
+    const last = 2 ** 32 - 2;
+    const { objects } = replay([["n", last, "object"], ["p", last, "self", { r: last }]]);
+    expect(objects).toHaveLength(last + 1);
+    expect((objects[last] as { self: unknown }).self).toBe(objects[last]);
+  });
+
+  /** Runs with something that every array without its own item 3 appears to hold there. */
+  function withInheritedItem<T>(value: unknown, run: () => T): T {
+    Object.defineProperty(Array.prototype, 3, { value, writable: true, configurable: true });
+    try {
+      return run();
+    } finally {
+      delete (Array.prototype as unknown[])[3];
+    }
+  }
+
+  it.each<[string, unknown[]]>([
+    ["a target", ["p", 3, "keep", "overwritten"]],
+    ["a deletion", ["x", 3, "keep"]],
+    ["a reference", ["p", 0, "a", { r: 3 }]],
+    ["a text reference", ["p", 0, "a", { s: 3 }]],
+  ])("does not take %s for an empty slot from the array prototype", (_label, op) => {
+    const inherited = Object.assign(["b", "c"], { keep: "kept" });
+    const objects = [{}];
+    const attempt = () => withInheritedItem(inherited, () => applyTransportOps(objects, [op as TransportOp]));
+    expect(attempt).toThrow(new TypeError("Script transport operation is not valid"));
+    expect(inherited).toEqual(Object.assign(["b", "c"], { keep: "kept" }));
+    expect(objects).toEqual([{}]);
+  });
+
+  it("starts a new text instead of adding to one on the array prototype", () => {
+    const inherited = ["b"];
+    const texts: string[][] = [];
+    withInheritedItem(inherited, () => applyTransportOps([], [["t", 3, "a"], ["t", 3, "c"]], texts));
+    expect(inherited).toEqual(["b"]);
+    expect(Object.keys(texts)).toEqual(["3"]);
+    expect(texts[3]).toEqual(["a", "c"]);
+  });
+
+  it.each<[string, unknown]>([
+    ["a property name", { r: "length" }],
+    ["a text number that names a method", { s: "constructor" }],
+    ["a negative number", { r: -1 }],
+    ["a fraction", { s: 0.5 }],
+    ["a number past the last array index", { r: 2 ** 32 - 1 }],
+    ["no number", {}],
+    ["an empty object slot", { r: 1 }],
+    ["an empty text slot", { s: 1 }],
+  ])("refuses to resolve a reference with %s", (_label, value) => {
+    expect(() => resolveTransportValue([{}], value as TransportValue, [["a"]])).toThrow(
+      new TypeError("Script transport operation is not valid"),
+    );
   });
 
   it.each<[string, unknown[]]>([
