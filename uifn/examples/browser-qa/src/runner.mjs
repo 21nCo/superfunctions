@@ -1506,7 +1506,11 @@ async function assertFirefoxTableHeaderFocus({ url, framework, selector, viewpor
     const root = page.locator('[data-uifn-component="table"][data-uifn-part="root"]').first();
     const buttonCount = await root.evaluate(async (node) => {
       const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const rows = [...node.querySelectorAll("tbody tr")];
+      // Enough rows that some stops meet a button already partly in view under the header.
+      const body = node.querySelector("tbody");
+      const exampleRows = [...body.rows];
+      while (body.rows.length < 12) body.append(exampleRows[body.rows.length % exampleRows.length].cloneNode(true));
+      const rows = [...body.rows];
       // Only the styled buttons take part, so every stop is one row further back.
       node.querySelectorAll("tbody :is(a[href], button, input)").forEach((control) => { control.tabIndex = -1; });
       const buttons = rows.map((row, index) => {
