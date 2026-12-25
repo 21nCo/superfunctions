@@ -415,6 +415,10 @@ const adapter = memoryAdapter({
 });
 ```
 
+A record id is unique per table. When rows are written through
+`wrapWithRowLevelNamespace`, it is unique per namespace, so two namespaces can
+hold the same id.
+
 ### Drizzle Adapter
 
 For Drizzle ORM (PostgreSQL, MySQL, SQLite):

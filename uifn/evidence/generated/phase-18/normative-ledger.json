@@ -3,7 +3,7 @@
   "revision": "uifn-a11y-ledger-v1",
   "generatorVersion": "18.0.0",
   "catalogVersion": "1.0.0",
-  "definitionSha256": "1cdebf8a91e8fbf42b4befc87dbe7ee734809729709d93af2b492a1430e31eb9",
+  "definitionSha256": "0eb99f8a0b4ad208dda8164cfe56b53e91d99b923c47d5bd7d4bacc9f8564c05",
   "normativeStandard": "WCAG 2.2 Level A and AA",
   "review": {
     "owner": "uifn-maintainer",
@@ -37,7 +37,7 @@
   "traceHashes": [
     {
       "path": "uifn/evidence/generated/phase-14/phase-14-semantic-traces.json",
-      "sha256": "25d33870240f1c568e72342dbb45b335330e86d333609ab219dd329de719fad2"
+      "sha256": "162a2d08f87f36cf724c4f69e2463ca49933bf853c70fd47ef47ef0b481fb2d2"
     }
   ],
   "primitives": [
@@ -54815,9 +54815,7 @@
             "roles": [
               "button"
             ],
-            "aria": [
-              "disabled"
-            ],
+            "aria": [],
             "data": [
               "state",
               "value"

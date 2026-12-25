@@ -7,11 +7,7 @@ export const permissionsRule: ScanRule = {
     const permissions = readStringArray(input.manifest.permissions);
     const findings = [];
 
-    if (
-      hostPermissions.some(
-        (entry) => entry === '<all_urls>' || entry === '*://*/*'
-      )
-    ) {
+    if (hostPermissions.some(isBroadHostPermission)) {
       findings.push(
         createScanFinding({
           ruleId: 'SCAN-PERM-001',
@@ -51,6 +47,12 @@ export const permissionsRule: ScanRule = {
     return findings;
   },
 };
+
+// Browsers ignore the path of a host permission, so only scheme, host and port count.
+// Chromium reads port `*` like no port; without a slash the pattern is malformed.
+function isBroadHostPermission(entry: string): boolean {
+  return entry === '<all_urls>' || /^(?:\*|https?):\/\/\*(?::\*)?\//.test(entry);
+}
 
 function readStringArray(value: unknown): string[] {
   return Array.isArray(value)

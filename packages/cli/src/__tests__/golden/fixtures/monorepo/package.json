@@ -1,0 +1,5 @@
+{
+  "name": "golden-monorepo",
+  "private": true,
+  "workspaces": ["apps/*"]
+}
