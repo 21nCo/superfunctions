@@ -2,10 +2,13 @@ import { SecFnConfigError } from "../errors.js";
 
 import { ipRangeContains, parseIpAddress, parseIpRange, type IpAddress } from "./ip-address.js";
 
+const LINK_LOCAL = parseIpRange("fe80::/10");
+
 export interface ClientAddressConfig {
   /**
    * Addresses and CIDR ranges of the proxies in front of the service. Without any, the client is always the transport
-   * peer and forwarded headers are never read.
+   * peer and forwarded headers are never read. Clients must not have an address in these ranges: one that does cannot
+   * be told apart from a proxy and is not resolved.
    */
   trustedProxies?: readonly string[];
   /**
@@ -30,6 +33,7 @@ export interface ClientAddressRequest {
   headers: ClientAddressHeaders;
 }
 
+/** `forwarded-missing`: a trusted proxy sent the request without naming a client that is not itself a trusted proxy. */
 export type ClientAddressFailure = "peer-invalid" | "forwarded-missing" | "forwarded-invalid";
 
 /** A failure means the client is unknown, so an address policy must deny the request instead of skipping its check. */
@@ -45,12 +49,16 @@ export type ClientAddressResolver = (request: ClientAddressRequest) => ClientAdd
  *
  * A peer that is not a trusted proxy is the client, whatever headers it sends. For a trusted peer, the forwarded hops
  * are read from the nearest back and the first one that is not a trusted proxy is the client, so hops a client puts in
- * front of the real ones are never reached. If every hop is trusted, the furthest one is the client.
+ * front of the real ones are never reached.
  */
 export function createClientAddressResolver(config: ClientAddressConfig = {}): ClientAddressResolver {
   const trustedProxies = (config.trustedProxies ?? []).map(parseIpRange);
   if (trustedProxies.some((range) => range.prefixLength === 0)) {
     throw new SecFnConfigError("trustedProxies cannot trust every address: any client could then choose its own");
+  }
+  // The same link-local address can belong to another host on each interface, so it cannot identify a proxy.
+  if (trustedProxies.some((range) => ipRangeContains(range, LINK_LOCAL.address) || ipRangeContains(LINK_LOCAL, range.address))) {
+    throw new SecFnConfigError("trustedProxies cannot include link-local addresses (fe80::/10)");
   }
   const header = parseHeaderName(config.forwardedHeader ?? "x-forwarded-for");
   const isTrusted = (address: IpAddress) => trustedProxies.some((range) => ipRangeContains(range, address));
@@ -61,25 +69,22 @@ export function createClientAddressResolver(config: ClientAddressConfig = {}): C
     if (!isTrusted(peer)) return { ok: true, address: peer, source: "peer" };
 
     const forwarded = readHeader(headers, header);
-    // Falling back to the proxy's own address would let a client that gets the header dropped pass as the proxy.
-    if (forwarded === undefined) return { ok: false, reason: "forwarded-missing" };
-
-    let client = peer;
-    for (const hop of forwarded.split(",").reverse()) {
+    for (const hop of forwarded?.split(",").reverse() ?? []) {
       const address = parseHop(hop);
       if (!address) return { ok: false, reason: "forwarded-invalid" };
-      client = address;
-      if (!isTrusted(address)) break;
+      if (!isTrusted(address)) return { ok: true, address, source: "forwarded" };
     }
-    return { ok: true, address: client, source: "forwarded" };
+    // Falling back to a proxy's address would let a client that gets the header dropped on the way pass as that proxy.
+    return { ok: false, reason: "forwarded-missing" };
   };
 }
 
 function parseHeaderName(value: string): string {
-  const name = String(value).toLowerCase();
-  if (!/^[a-z0-9-]+$/.test(name)) {
+  // The RFC 9110 field-name grammar, checked before lower-casing maps any other character into it.
+  if (typeof value !== "string" || !/^[\w!#$%&'*+.^`|~-]+$/.test(value)) {
     throw new SecFnConfigError("Invalid forwardedHeader name", { value });
   }
+  const name = value.toLowerCase();
   if (name === "forwarded") {
     throw new SecFnConfigError("The RFC 7239 Forwarded header is not supported; use a header that lists addresses");
   }
@@ -95,6 +100,7 @@ function readHeader(headers: ClientAddressHeaders, name: string): string | undef
 /** Some proxies add the client's port: `192.0.2.1:4711` or `[2001:db8::1]:4711`. */
 function parseHop(value: string): IpAddress | undefined {
   const hop = value.trim();
-  const match = /^\[([^\]]*:[^\]]*)\](?::\d{1,5})?$/.exec(hop) ?? /^([\d.]+):\d{1,5}$/.exec(hop);
+  const match = /^\[([^\]]*:[^\]]*)\](?::(\d{1,5}))?$/.exec(hop) ?? /^([\d.]+):(\d{1,5})$/.exec(hop);
+  if (Number(match?.[2] ?? 0) > 65_535) return undefined;
   return parseIpAddress(match?.[1] ?? hop);
 }

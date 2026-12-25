@@ -104,12 +104,12 @@ describe("client address", () => {
     ["a spoofed hop before the client", `198.51.100.1, ${CLIENT}`, CLIENT],
     ["a spoofed trusted hop before the client", `10.0.0.9, ${CLIENT}, 10.0.0.2`, CLIENT],
     ["a malformed value before the client", `", unknown,, ${CLIENT}`, CLIENT],
-    ["only trusted hops", "10.0.0.3, 10.0.0.2", "10.0.0.3"],
+    ["a hop with the highest port", `${CLIENT}:65535`, CLIENT],
   ])("behind a trusted proxy, reads %s", (_name, forwarded, expected) => {
     expect(behindProxy(forwarded)).toBe(`forwarded ${expected}`);
   });
 
-  it.each(["", "unknown", `${CLIENT},`, `${CLIENT}, unknown, 10.0.0.2`, "192.0.2.1:port", "[192.0.2.1]", "2001:db8::7]:80", "for=192.0.2.1"])(
+  it.each(["", "unknown", `${CLIENT},`, `${CLIENT}, unknown, 10.0.0.2`, "192.0.2.1:port", "192.0.2.1:65536", "[2001:db8::7]:65536", "[192.0.2.1]", "2001:db8::7]:80", "for=192.0.2.1"])(
     "has no client behind a trusted proxy for the hops %j",
     (forwarded) => {
       expect(behindProxy(forwarded)).toBe("forwarded-invalid");
@@ -120,13 +120,17 @@ describe("client address", () => {
     expect(resolve({ trustedProxies: [PROXY] }, PROXY, { "x-real-ip": CLIENT })).toBe("forwarded-missing");
   });
 
+  it("does not take a proxy for the client when every hop is trusted", () => {
+    expect(behindProxy("10.0.0.3, 10.0.0.2")).toBe("forwarded-missing");
+  });
+
   it("trusts a proxy that connects over an IPv6 socket", () => {
     expect(resolve({ trustedProxies: [PROXY] }, `::ffff:${PROXY}`, { "x-forwarded-for": CLIENT })).toBe(`forwarded ${CLIENT}`);
   });
 
-  it("reads only the configured header", () => {
-    const config = { trustedProxies: [PROXY], forwardedHeader: "X-Real-IP" };
-    expect(resolve(config, PROXY, { "x-real-ip": CLIENT, "x-forwarded-for": "198.51.100.1" })).toBe(`forwarded ${CLIENT}`);
+  it.each(["X-Real-IP", "X.Client_IP"])("reads only the configured header %s", (forwardedHeader) => {
+    const config = { trustedProxies: [PROXY], forwardedHeader };
+    expect(resolve(config, PROXY, { [forwardedHeader]: CLIENT, "x-forwarded-for": "198.51.100.1" })).toBe(`forwarded ${CLIENT}`);
   });
 
   it.each([
@@ -150,7 +154,11 @@ describe("client address", () => {
     { trustedProxies: ["0.0.0.0/0"] },
     { trustedProxies: ["::/0"] },
     { trustedProxies: ["::ffff:0:0/96"] },
+    { trustedProxies: ["fe80::1"] },
+    { trustedProxies: ["fe80::/64"] },
+    { trustedProxies: ["8000::/1"] },
     { forwardedHeader: "" },
+    { forwardedHeader: "x-\u212Aey" },
     { forwardedHeader: "x-forwarded-for, x-real-ip" },
     { forwardedHeader: "Forwarded" },
   ])("refuses the configuration %j", (config) => {
