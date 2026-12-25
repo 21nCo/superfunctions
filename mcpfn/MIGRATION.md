@@ -123,15 +123,10 @@ server. No option or type changes.
 
 - **The session ends at once.** Its ID stops working as soon as the close
   starts, as with DELETE: later requests receive HTTP 404 and are not
-  dispatched. Overlapping closes and DELETE requests share one cleanup, and
-  `onsessionclosed` runs once.
-- **`close()` waits for the cleanup.** Closing an initialized session's own
-  server resolves only after `onsessionclosed` has finished and the session
-  slot is free. The hook may close that server itself, but it must not wait
-  for a close that other code started, because the two would wait for each
-  other.
+  dispatched.
+- **The session is cleaned up once.** `onsessionclosed` runs once, also when
+  closes and DELETE requests overlap. A close can resolve before that hook has
+  finished; the session's slot stays held until it has.
 - **A close during initialization creates no session.** That request receives
-  HTTP 503. The close does not wait for pending lifecycle hooks, which can
-  still run after it resolves and hold the slot until they finish.
-- **`node:async_hooks` is imported.** On Cloudflare Workers it comes from the
-  `nodejs_compat` flag that the package already requires.
+  HTTP 503. Pending lifecycle hooks can still run after the close, and the slot
+  stays held until they finish.

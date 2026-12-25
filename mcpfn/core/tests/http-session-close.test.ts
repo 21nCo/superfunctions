@@ -62,11 +62,28 @@ function signal() {
   return { promise, resolve };
 }
 
+// Fails a hang in the test instead of at the runner's time limit.
+function settled(work: Promise<unknown>) {
+  return Promise.race([
+    work.then(() => "settled"),
+    new Promise((resolve) => setTimeout(resolve, 1_000, "hung")),
+  ]);
+}
+
+// A host's protocol.close() wrapper that waits for the parent server's close.
+function waitForParentClose(child: McpFnServer<undefined>, order: string, closeParent: () => Promise<void>) {
+  const closeProtocol = child.protocol.close.bind(child.protocol);
+  child.protocol.close = async () => {
+    if (order === "after") await closeProtocol();
+    await closeParent();
+    if (order === "before") await closeProtocol();
+  };
+}
+
 async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
   const server = createMcpFnServer({ info: { name: "session-close", version: "1.0.0" }, registry: new McpFnRegistry() });
   const children: McpFnServer<undefined>[] = [];
   const childClosed = vi.fn();
-  const protocolClosed = vi.fn();
   const onClosed = vi.fn();
   let next = 0;
   const handler = await server.createWebStandardHandler({
@@ -76,11 +93,6 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
     // A host can wrap close() to release what it holds for the session.
     configureRequestServer: (child) => {
       const index = children.push(child);
-      const closeProtocol = child.protocol.close.bind(child.protocol);
-      child.protocol.close = async () => {
-        protocolClosed(index);
-        await closeProtocol();
-      };
       const close = child.close.bind(child);
       child.close = async () => {
         childClosed(index);
@@ -93,7 +105,7 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
     method,
     headers: sessionId ? { "mcp-session-id": sessionId } : {},
   }));
-  return { server, children, childClosed, protocolClosed, onClosed, send };
+  return { server, children, childClosed, onClosed, send };
 }
 type Context = Awaited<ReturnType<typeof setup>>;
 
@@ -120,17 +132,18 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     expect(onClosed).toHaveBeenCalledTimes(1);
   }
 
-  it.each<[string, (context: Context) => Promise<unknown>]>([
-    ["the parent server", ({ server }) => server.close()],
-    ["the request server", ({ children }) => children[0]!.close()],
-    ["the request server's protocol", ({ children }) => children[0]!.protocol.close()],
-    ["DELETE", ({ send }) => send("DELETE", "session-1")],
-  ])("closes the request server once when closed by %s", async (_path, close) => {
+  it.each<[string, number, (context: Context) => Promise<unknown>]>([
+    ["the parent server", 1, ({ server }) => server.close()],
+    ["the request server", 2, ({ children }) => children[0]!.close()],
+    ["the request server's protocol", 1, ({ children }) => children[0]!.protocol.close()],
+    ["DELETE", 1, ({ send }) => send("DELETE", "session-1")],
+  ])("cleans the session up once when closed by %s", async (_path, childCloses, close) => {
     const context = await setup();
     expect((await context.send("POST")).status).toBe(200);
     await close(context);
     await expectClosedOnce(context);
-    expect(context.childClosed.mock.calls).toEqual([[1]]);
+    // The cleanup closes the session's server too, after a direct close again.
+    expect(context.childClosed).toHaveBeenCalledTimes(childCloses);
   });
 
   it("drops the route before the transport reports the closure", async () => {
@@ -162,9 +175,6 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     gate.resolve();
     expect((await removing).status).toBe(200);
     await closing;
-    // DELETE's close and the direct one above share a single server teardown.
-    expect(context.childClosed.mock.calls).toEqual([[1], [1]]);
-    expect(context.protocolClosed.mock.calls).toEqual([[1]]);
     await expectClosedOnce(context);
   });
 
@@ -172,9 +182,9 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     const { children, send } = await setup();
     await send("POST");
     const [child] = children;
-    expect(child).toHaveProperty("closeSession", expect.any(Function));
+    expect(child).toHaveProperty("stopRouting", expect.any(Function));
     await child!.close();
-    await vi.waitFor(() => expect(child).toHaveProperty("closeSession", undefined));
+    await vi.waitFor(() => expect(child).toHaveProperty("stopRouting", undefined));
     await child!.close();
     expect(fake.tornDown).toEqual(["session-1"]);
   });
@@ -202,26 +212,6 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     }
   });
 
-  it("frees the session's slot before a request server's close resolves", async () => {
-    const cleanup = signal();
-    const cleanupStarted = signal();
-    const onsessionclosed = vi.fn(async () => {
-      cleanupStarted.resolve();
-      await cleanup.promise;
-      throw new Error("test cleanup failure");
-    });
-    const { children, send } = await setup({ onsessionclosed });
-    await send("POST");
-    const closing = children[0]!.close();
-    await cleanupStarted.promise;
-    expect((await send("POST")).status).toBe(503);
-    cleanup.resolve();
-    // A failing hook does not fail the close, as when the parent closes.
-    await closing;
-    expect((await send("POST")).status).toBe(200);
-    expect(onsessionclosed).toHaveBeenCalledTimes(1);
-  });
-
   it("settles a DELETE when the host's close() wrapper closes the server twice", async () => {
     const context = await setup({
       configureRequestServer: (child) => {
@@ -237,7 +227,7 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     await expectClosedOnce(context);
   });
 
-  it("makes parent and direct closes wait for the cleanup of a session that is closing", async () => {
+  it("makes a parent close wait for the cleanup of a session whose own close it overlaps", async () => {
     const cleanup = signal();
     const cleanupStarted = signal();
     const onsessionclosed = vi.fn(async () => {
@@ -246,51 +236,15 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     });
     const { server, children, send } = await setup({ onsessionclosed });
     await send("POST");
-    let childClosed = false;
-    const childClosing = children[0]!.close().then(() => { childClosed = true; });
+    const childClosing = children[0]!.close();
     let parentClosed = false;
     const parentClosing = server.close().then(() => { parentClosed = true; });
     await cleanupStarted.promise;
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(childClosed).toBe(false);
     expect(parentClosed).toBe(false);
     cleanup.resolve();
     await Promise.all([childClosing, parentClosing]);
     expect(onsessionclosed).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["server teardown", "cleanup hook"])("makes a direct close during a DELETE's %s wait for the slot", async (stage) => {
-    const teardown = signal();
-    const teardownStarted = signal();
-    const cleanup = signal();
-    const cleanupStarted = signal();
-    const { children, send, protocolClosed } = await setup({
-      onsessionclosed: async () => {
-        cleanupStarted.resolve();
-        await cleanup.promise;
-      },
-    });
-    await send("POST");
-    fake.closeGate = teardown.promise;
-    fake.closeStarted = teardownStarted.resolve;
-    const removing = send("DELETE", "session-1");
-    await teardownStarted.promise;
-    if (stage === "cleanup hook") {
-      teardown.resolve();
-      await cleanupStarted.promise;
-    }
-    let childClosed = false;
-    const childClosing = children[0]!.close().then(() => { childClosed = true; });
-    teardown.resolve();
-    await cleanupStarted.promise;
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(childClosed).toBe(false);
-    expect((await send("POST")).status).toBe(503);
-    cleanup.resolve();
-    await childClosing;
-    expect((await send("POST")).status).toBe(200);
-    expect((await removing).status).toBe(200);
-    expect(protocolClosed.mock.calls).toEqual([[1]]);
   });
 
   it.each(["DELETE", "a direct close"])("lets the cleanup hook close its own session server after %s", async (path) => {
@@ -302,8 +256,8 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     await send("POST");
     if (path === "DELETE") expect((await send("DELETE", "session-1")).status).toBe(200);
     else await children[0]!.close();
+    await vi.waitFor(async () => expect((await send("POST")).status).toBe(200));
     expect(onsessionclosed).toHaveBeenCalledTimes(1);
-    expect((await send("POST")).status).toBe(200);
   });
 
   it("lets the cleanup hook close the parent while a parent close waits for it", async () => {
@@ -313,4 +267,71 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     await Promise.all([children[0]!.close(), server.close()]);
     expect(onsessionclosed).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ["before", "no other caller"],
+    ["after", "no other caller"],
+    ["before", "another caller first"],
+  ])("lets a host's protocol.close() wrapper wait for the parent's close %s the transport closes, with %s closing the parent", async (order, other) => {
+    const transport = signal();
+    const transportClosing = signal();
+    const cleanup = signal();
+    const cleanupStarted = signal();
+    fake.closeGate = transport.promise;
+    fake.closeStarted = transportClosing.resolve;
+    const onsessionclosed = vi.fn(async () => {
+      cleanupStarted.resolve();
+      await cleanup.promise;
+    });
+    const transportsClosed: number[] = [];
+    const { server, children, send } = await setup({
+      onsessionclosed,
+      configureRequestServer: (child) => {
+        children.push(child);
+        waitForParentClose(child, order, async () => {
+          transportsClosed.push(fake.tornDown.length);
+          await server.close();
+        });
+      },
+    });
+    await send("POST");
+    const closing = [children[0]!.close()];
+    let otherClosed = false;
+    if (other === "another caller first") closing.push(server.close().then(() => { otherClosed = true; }));
+    expect(await settled(transportClosing.promise)).toBe("settled");
+    transport.resolve();
+    expect(await settled(cleanupStarted.promise)).toBe("settled");
+    // The wrapper waited for the parent at the moment this case names.
+    expect(transportsClosed[0]).toBe(order === "after" ? 1 : 0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(otherClosed).toBe(false);
+    expect((await send("POST")).status).toBe(503);
+    cleanup.resolve();
+    expect(await settled(Promise.all(closing))).toBe("settled");
+    expect(onsessionclosed).toHaveBeenCalledExactlyOnceWith("session-1");
+    await vi.waitFor(async () => expect((await send("POST")).status).toBe(200));
+  }, 5_000);
+
+  it.each(["before", "after"].flatMap((order) => [
+    [order, "both by their own server", ["own", "own"]],
+    [order, "one by its own server, then one by DELETE", ["own", "DELETE"]],
+    [order, "one by DELETE, then one by its own server", ["DELETE", "own"]],
+  ] as const))("closes two sessions at once whose wrappers wait for the parent's close %s the transport closes, %s", async (order, _how, closes) => {
+    const { server, children, onClosed, send } = await setup({
+      maxSessions: 2,
+      configureRequestServer: (child) => {
+        children.push(child);
+        waitForParentClose(child, order, () => server.close());
+      },
+    });
+    await send("POST");
+    await send("POST");
+    const closing = closes.map((how, i) => how === "own" ? children[i]!.close() : send("DELETE", `session-${i + 1}`));
+    expect(await settled(Promise.all(closing))).toBe("settled");
+    await vi.waitFor(() => expect(onClosed.mock.calls.flat().sort()).toEqual(["session-1", "session-2"]));
+    // Both places are free again.
+    await vi.waitFor(async () => expect((await send("POST")).status).toBe(200));
+    await vi.waitFor(async () => expect((await send("POST")).status).toBe(200));
+    expect(onClosed).toHaveBeenCalledTimes(2);
+  }, 5_000);
 });
