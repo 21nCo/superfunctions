@@ -327,7 +327,9 @@ describe('@authfn/svelte sessions and devices store', () => {
 
   it.each([
     ['no list', {}],
-    ['a list of something else', { sessions: [{}] }]
+    ['a list of something else', { sessions: [{}] }],
+    ['a current session that is a number', { sessions: [session('sess_other')], currentSessionId: 42 }],
+    ['a current session that is null', { sessions: [session('sess_other')], currentSessionId: null }]
   ])('keeps the last sessions and recovers after a success with %s', async (_name, data) => {
     const { store, listRequest } = await loadedHarness(['sess_here'], 'sess_here');
     const invalid = store.refresh();

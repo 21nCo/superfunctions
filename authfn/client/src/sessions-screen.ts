@@ -264,7 +264,9 @@ function checkList(
     return result;
   }
   const sessions: unknown = result.data?.sessions;
+  const currentSessionId: unknown = result.data?.currentSessionId;
   if (
+    (currentSessionId === undefined || typeof currentSessionId === 'string') &&
     Array.isArray(sessions) &&
     sessions.every((session) => typeof session?.id === 'string' && Array.isArray(session.methods))
   ) {
