@@ -106,9 +106,15 @@ function keepWaitsInProxy<S extends DatafnSchema>(client: DatafnClient<S>): Data
     client.switchContext(
       override.sync ? { ...override, sync: { ...override.sync, ...PROXY_WAITS } } : override,
     );
-  // The callback gets this client, not the one that would drop the setting.
-  const subscribeClient = (callback: (client: DatafnClient<S>) => void) =>
-    client.subscribeClient(() => callback(kept));
+  // A callback gets this client, not the one that would drop the setting. It
+  // keeps one wrapper, since the client registers the same callback only once.
+  type ClientCallback = (client: DatafnClient<S>) => void;
+  const wrappers = new WeakMap<ClientCallback, ClientCallback>();
+  const subscribeClient = (callback: ClientCallback) => {
+    const wrapper = wrappers.get(callback) ?? (() => callback(kept));
+    wrappers.set(callback, wrapper);
+    return client.subscribeClient(wrapper);
+  };
   const kept: DatafnClient<S> = new Proxy(client, {
     get(target, prop) {
       if (prop === "switchContext") return switchContext;

@@ -1185,6 +1185,11 @@ function createQuerySignal<T>(
       return (inFlight && isRefresh) || recordsRefreshing;
     },
 
+    /** Whether every record is being read, not only changed ones; see LiveSignal. */
+    get fullReadRunning(): boolean {
+      return inFlight;
+    },
+
     get nextCursor(): string | null {
       return currentCursor;
     },

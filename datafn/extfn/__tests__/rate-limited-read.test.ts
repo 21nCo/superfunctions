@@ -98,6 +98,23 @@ describe("rate-limited reads through the extension", () => {
     expect(signal.get()).toEqual([{ id: "clip:1", title: "First clip" }]);
   });
 
+  it("registers a callback given to the background client's subscribeClient once", async () => {
+    const { authority } = setup();
+    const switchContext = () =>
+      authority.client.switchContext({ sync: { ...authority.options.sync } as any });
+    const callback = vi.fn();
+    const unsubscribe = authority.client.subscribeClient(callback);
+    authority.client.subscribeClient(callback);
+    callback.mockClear();
+
+    await switchContext();
+    expect(callback).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    await switchContext();
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
+
   it("sends nothing more once the proxy signal is disposed during the wait", async () => {
     const { proxy, query } = setup();
     const signal = proxy.table("clip").signal({});
