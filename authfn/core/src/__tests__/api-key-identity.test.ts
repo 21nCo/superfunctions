@@ -1,6 +1,5 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import type { TableSchema } from '@superfunctions/db';
@@ -20,6 +19,7 @@ import { createAuthFnPlacementContextIssuer } from '../core/placement-context.js
 import { hashSecret } from '../core/sessions.js';
 import { createUser } from '../core/users.js';
 import { AUTHFN_SCHEMA_VERSION, getSchema, type AuthFnRuntimeConfig } from '../index.js';
+import { authFnSqliteSchema } from './sqlite/fixture.js';
 import { createTestServer } from './test-server.js';
 
 const NOW = new Date('2026-12-01T00:00:00.000Z');
@@ -95,7 +95,7 @@ describe('api key schema v5 migration', () => {
       })]);
 
       const config = createConfig(drizzleAdapter({
-        db: drizzle(sqlite, { schema: drizzleTables(current.schemas) }),
+        db: drizzle(sqlite, { schema: authFnSqliteSchema }),
         dialect: 'sqlite'
       }));
       await expect(authenticateApiKey(config, LEGACY_SECRET)).resolves.toMatchObject({
@@ -145,7 +145,22 @@ describe('api key external identity', () => {
     }
   });
 
-  it.each([[''], ['  '], ['x'.repeat(256)], [null], [7]])('rejects %j and stores nothing', async (value) => {
+  it('matches exactly when the database compares without case', async () => {
+    const { config, ada, issue } = await setup();
+    const key = await issue(ada.id, 'org_a');
+    await issue(ada.id, 'org_A');
+    // MySQL's default collation returns both rows for either identity.
+    const database: AuthFnRuntimeConfig['database'] = {
+      ...config.database,
+      findMany: (params) => config.database.findMany({
+        ...params, where: params.where?.filter(({ field }) => field !== 'externalIdentity')
+      })
+    };
+    const listed = await listApiKeysForUser({ ...config, database }, ada.id, { externalIdentity: 'org_a' });
+    expect(listed.map(({ id }) => id)).toEqual([key.keyId]);
+  });
+
+  it.each([[''], ['  '], ['org\0test'], ['x'.repeat(256)], [null], [7]])('rejects %j and stores nothing', async (value) => {
     const { config, ada, issue } = await setup();
     const refused = { code: 'AUTHFN_VALIDATION_ERROR' };
     await expect(issue(ada.id, value as string)).rejects.toMatchObject(refused);
@@ -212,17 +227,3 @@ describe('api key enabled flag', () => {
     expect(statuses).toEqual(['live']);
   });
 });
-
-/** Drizzle tables for the abstract schema, as `generate-schema --dialect sqlite` declares them. */
-function drizzleTables(tables: TableSchema[]) {
-  return Object.fromEntries(tables.map((table) => [table.modelName, sqliteTable(
-    `authfn_${table.modelName}`,
-    Object.fromEntries(Object.entries(table.fields).map(([name, field]) => {
-      const column = field.fieldName ?? name;
-      if (field.type === 'date') return [name, integer(column, { mode: 'timestamp_ms' })];
-      if (field.type === 'boolean') return [name, integer(column, { mode: 'boolean' })];
-      if (field.type === 'json') return [name, text(column, { mode: 'json' })];
-      return [name, name === 'id' ? text(column).primaryKey() : text(column)];
-    }))
-  )]));
-}

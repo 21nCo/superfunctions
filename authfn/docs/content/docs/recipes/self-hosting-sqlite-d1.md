@@ -167,8 +167,9 @@ export default {
 ## API keys on SQLite
 
 `POST /auth/api-keys` returns the secret once, with `secretReturnedOnce: true`.
-Only its SHA-256 hex digest is stored, in `authfn_api_keys.secret_hash`, and
-`GET /auth/api-keys` never returns either. Every successful validation writes
+Its SHA-256 hex digest is stored in `authfn_api_keys.secret_hash`, and a short
+prefix that cannot authenticate in `display_prefix`. `GET /auth/api-keys`
+returns the prefix, never the secret or the digest. Every successful validation writes
 `last_used_at`, so each API-key request costs one D1 write.
 
 ## Concurrency

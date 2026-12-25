@@ -179,7 +179,10 @@ export async function listApiKeysForUser(
     namespace: namespace(config)
   });
 
-  return records.map((record) => sanitizeApiKeyRecord(record));
+  return records
+    // MySQL's default collation also matches another case, accent or trailing space.
+    .filter((record) => externalIdentity === undefined || record.externalIdentity === externalIdentity)
+    .map((record) => sanitizeApiKeyRecord(record));
 }
 
 export async function findApiKeyById(
@@ -477,8 +480,9 @@ function assertValidExternalIdentity(externalIdentity: string | undefined): void
   if (externalIdentity === undefined) {
     return;
   }
-  if (typeof externalIdentity !== 'string' || externalIdentity.trim().length === 0) {
-    throw new AuthFnValidationError('API key external identity must be a non-empty string', {
+  // PostgreSQL cannot store NUL in text.
+  if (typeof externalIdentity !== 'string' || externalIdentity.trim().length === 0 || externalIdentity.includes('\0')) {
+    throw new AuthFnValidationError('API key external identity must be a non-empty string without NUL characters', {
       field: 'externalIdentity'
     });
   }
