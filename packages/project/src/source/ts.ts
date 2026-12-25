@@ -1,0 +1,182 @@
+/**
+ * Helpers over the TypeScript parser. This module needs the optional `typescript` peer, so the package root
+ * never imports it statically.
+ */
+
+import * as ts from 'typescript';
+
+/** Finds the initializer of an identifier, or null when it cannot be resolved. */
+export type ResolveInitializer = (identifier: ts.Identifier) => ts.Node | null;
+
+export interface FoundImport {
+  specifier: string;
+  node: ts.Node;
+}
+
+export function parseSourceFile(fileName: string, content: string): ts.SourceFile {
+  return ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, true);
+}
+
+/** Calls in source order, optionally only those whose callee text matches. */
+export function findCalls(
+  sourceFile: ts.SourceFile,
+  matches: (callee: string) => boolean = () => true,
+): ts.CallExpression[] {
+  const calls: ts.CallExpression[] = [];
+  function visit(node: ts.Node): void {
+    if (ts.isCallExpression(node) && matches(node.expression.getText(sourceFile))) calls.push(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  return calls;
+}
+
+/** Modules named by `import`, `export ... from`, `import x = require()`, `import()` and `require()`. */
+export function findImports(sourceFile: ts.SourceFile): FoundImport[] {
+  const imports: FoundImport[] = [];
+  function add(node: ts.Node, specifier: ts.Node | undefined): void {
+    if (specifier && ts.isStringLiteralLike(specifier)) imports.push({ specifier: specifier.text, node });
+  }
+  function visit(node: ts.Node): void {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) add(node, node.moduleSpecifier);
+    else if (ts.isExternalModuleReference(node)) add(node, node.expression);
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) add(node, node.arguments[0]);
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  return imports;
+}
+
+export function isExpressionWrapper(node: ts.Node) {
+  return ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) ||
+    ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node);
+}
+
+export function unwrapExpression(node: ts.Node): ts.Node {
+  while (isExpressionWrapper(node)) {
+    node = node.expression;
+  }
+  return node;
+}
+
+function parseObjectLiteral(node: ts.ObjectLiteralExpression, resolve: ResolveInitializer): any {
+  const obj = Object.create(null);
+  
+  for (const prop of node.properties) {
+    if (ts.isPropertyAssignment(prop)) {
+      const key = getPropertyName(prop.name);
+      if (key) {
+        obj[key] = evaluateLiteral(prop.initializer, resolve);
+      }
+    } else if (ts.isShorthandPropertyAssignment(prop)) {
+      obj[prop.name.text] = evaluateLiteral(prop.name, resolve);
+    } else if (ts.isSpreadAssignment(prop)) {
+      // Handle spread in object literal
+      const spreadValue = evaluateLiteral(prop.expression, resolve);
+      if (typeof spreadValue === 'object' && spreadValue !== null) {
+        Object.assign(obj, spreadValue);
+      }
+    }
+  }
+  
+  return { ...obj };
+}
+
+export function getPropertyName(name: ts.PropertyName): string | null {
+  if (ts.isComputedPropertyName(name)) {
+    const value = unwrapExpression(name.expression);
+    return ts.isStringLiteralLike(value) || ts.isNumericLiteral(value) ? value.text : null;
+  }
+  if (ts.isIdentifier(name)) {
+    return name.text;
+  }
+  if (ts.isStringLiteral(name)) {
+    return name.text;
+  }
+  if (ts.isNumericLiteral(name)) {
+    return name.text;
+  }
+  return null;
+}
+
+/**
+ * Evaluate an expression without running it. Calls and functions become `__functionCall` and `__function`
+ * placeholders, and anything only known at runtime is `undefined`.
+ */
+export function evaluateLiteral(node: ts.Node, resolve: ResolveInitializer = () => null): any {
+  node = unwrapExpression(node);
+  // Primitives
+  if (ts.isStringLiteralLike(node)) {
+    return node.text;
+  }
+  if (ts.isNumericLiteral(node)) {
+    return Number(node.text);
+  }
+  if (node.kind === ts.SyntaxKind.TrueKeyword) {
+    return true;
+  }
+  if (node.kind === ts.SyntaxKind.FalseKeyword) {
+    return false;
+  }
+  if (node.kind === ts.SyntaxKind.NullKeyword) {
+    return null;
+  }
+  if (node.kind === ts.SyntaxKind.UndefinedKeyword) {
+    return undefined;
+  }
+  
+  // Object literals
+  if (ts.isObjectLiteralExpression(node)) {
+    return parseObjectLiteral(node, resolve);
+  }
+  
+  // Arrays
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.flatMap((element) => {
+      if (!ts.isSpreadElement(element)) return [evaluateLiteral(element, resolve)];
+      const spread = evaluateLiteral(element.expression, resolve);
+      return Array.isArray(spread) ? spread : [undefined];
+    });
+  }
+  
+  // Identifiers (variable references)
+  if (ts.isIdentifier(node)) {
+    const resolved = resolve(node);
+    if (resolved) {
+      return evaluateLiteral(resolved, resolve);
+    }
+    // Cannot resolve - return placeholder
+    return undefined;
+  }
+  
+  // Property access (e.g., process.env.DATABASE_URL)
+  if (ts.isPropertyAccessExpression(node)) {
+    // For now, mark as undefined - runtime values
+    return undefined;
+  }
+  
+  // Template literals
+  if (ts.isTemplateExpression(node)) {
+    // Cannot evaluate template literals statically
+    return undefined;
+  }
+  
+  // Function calls (e.g., plugin() calls)
+  if (ts.isCallExpression(node)) {
+    // Return placeholder object indicating it's a function call
+    const fnName = node.expression.getText();
+    return {
+      __functionCall: fnName,
+      __args: node.arguments.map((arg) => evaluateLiteral(arg, resolve))
+    };
+  }
+  
+  // Arrow functions
+  if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+    return { __function: true };
+  }
+  
+  // For everything else, return undefined
+  return undefined;
+}

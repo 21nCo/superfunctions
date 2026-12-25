@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseLibraryInitializations } from '../utils/parse-library-init.js';
+import { parseLibraryInitializations } from '../source/init-calls.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

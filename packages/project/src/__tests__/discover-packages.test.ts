@@ -4,7 +4,7 @@ import path from "node:path";
 import {
   discoverSuperfunctionsPackages,
   findNearestNodeModulesPath
-} from "../utils/discover-packages.js";
+} from "../packages/discover.js";
 
 const TEST_DIR = path.join(__dirname, "discover-test-env");
 

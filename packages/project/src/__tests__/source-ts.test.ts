@@ -1,0 +1,38 @@
+import * as ts from 'typescript';
+import { describe, expect, it } from 'vitest';
+
+import { evaluateLiteral, findCalls, findImports, parseSourceFile } from '../source/ts.js';
+
+describe('source helpers', () => {
+  it('finds calls in source order, by callee when asked', () => {
+    const source = parseSourceFile('example.ts', 'outer(inner()); api.create();');
+    const callees = (calls: ts.CallExpression[]) => calls.map((call) => call.expression.getText());
+    expect(callees(findCalls(source))).toEqual(['outer', 'inner', 'api.create']);
+    expect(callees(findCalls(source, (name) => name === 'inner'))).toEqual(['inner']);
+  });
+
+  it('finds every form of module reference', () => {
+    const source = parseSourceFile('example.ts', `
+      import a from 'default';
+      import 'side-effect';
+      import type { B } from 'type';
+      export { c } from 're-export';
+      export const local = 1;
+      import d = require('import-equals');
+      const e = require('require');
+      const f = import('dynamic');
+      const g = import(name);
+    `);
+    expect(findImports(source).map(({ specifier }) => specifier)).toEqual([
+      'default', 'side-effect', 'type', 're-export', 'import-equals', 'require', 'dynamic',
+    ]);
+  });
+
+  it('evaluates literals, and identifiers only through a resolver', () => {
+    const source = parseSourceFile('example.ts', "run({ a: [1, 'two', null], b: other, c: make(3), d: () => 1 } as const);");
+    const [argument] = findCalls(source, (name) => name === 'run')[0].arguments;
+    const rest = { a: [1, 'two', null], c: { __functionCall: 'make', __args: [3] }, d: { __function: true } };
+    expect(evaluateLiteral(argument)).toEqual({ ...rest, b: undefined });
+    expect(evaluateLiteral(argument, () => ts.factory.createStringLiteral('found'))).toEqual({ ...rest, b: 'found' });
+  });
+});
