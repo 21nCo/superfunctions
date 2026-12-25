@@ -254,9 +254,10 @@ async function findScopedNamespace(server: SecFnServer, scope: SecFnDomainScope,
 // caller's reads resolve to. Without a namespace binding the vault would prefer
 // the default namespace's own environment of that name, which such a caller
 // cannot read, so a missing one is created as the inherited environment first.
+// Not on storage without transactions, where the vault refuses the create.
 async function creationScope(server: SecFnServer, scope: SecFnDomainScope, createdBy: string): Promise<ScopeRecord> {
   const { tenantId, environment: name } = scope;
-  if (namespaceBound(scope) || !environmentMissing(scope) || !name) return scopeInput(scope);
+  if (namespaceBound(scope) || !environmentMissing(scope) || !name || !server.vault.supportsTransactions) return scopeInput(scope);
   const environment = await server.vault.provisionInheritedEnvironment({ tenantId, name, createdBy });
   return scopeInput({ ...scope, environmentId: environment.id, environment: environment.name });
 }

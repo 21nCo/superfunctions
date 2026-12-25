@@ -430,4 +430,13 @@ describe("secrets and secret sets", () => {
     await expect(bound.run("secfn.secret-sets.create", { name: "  " })).rejects.toMatchObject({ code: "invalid_argument" });
     expect(await db.findMany({ model: "secfn_environments", where: [] })).toEqual([]);
   });
+
+  it("creates no environment for a secret or secret set that storage without transactions refuses", async () => {
+    await namespace("default");
+    db.capabilities.transactions = { ...db.capabilities.transactions, supported: false };
+    const bound = caller({ environment: "production" });
+    await expect(bound.run("secfn.secrets.create", { key: "EXAMPLE", value: "test-value" })).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(bound.run("secfn.secret-sets.create", { name: "example" })).rejects.toMatchObject({ code: "invalid_argument" });
+    expect(await db.findMany({ model: "secfn_environments", where: [] })).toEqual([]);
+  });
 });
