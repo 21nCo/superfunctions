@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.26
+## 0.0.27
 
 - Button: a link with the button look (`<a>`) has no underline, except in the `link` variant.
 - Document `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip props in the generated catalog.

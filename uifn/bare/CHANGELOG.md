@@ -1,12 +1,8 @@
 # Changelog
 
-## 0.0.39
+## 0.0.40
 
-- Keep the UIfn front door, Core and Registry aligned for the form control fixes.
-- Keep the UIfn front door, Core and Registry aligned for menu item selection and `closeOnSelect`.
-- Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
-- Keep the UIfn front door, Core and Registry aligned for the forced-colors pagination fix.
-- Align the front-door package with @uifn/core and @uifn/registry 0.0.39.
+- Release with `@uifn/core` and `@uifn/registry` at the same version.
 
 ## 0.0.38
 

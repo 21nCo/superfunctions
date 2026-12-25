@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0-experimental.19
+## 0.1.0-experimental.20
 
-- Update exact UIfn pins for the link button style in `@uifn/components`.
+- Update the exact UIfn pins.
 
 ## 0.1.0-experimental.18
 

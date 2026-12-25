@@ -9,7 +9,7 @@ const meta = {
   title: "Stable/Textarea",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"textarea","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"dc1e75790d2503ba5048b59ac39abd99be8b3ccec6626900d6e829ffa3e510e6","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"textarea","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"589f19bd555985b86fcdf79896556a43b78d2290baca3f93cf24c2b47f4e7840","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

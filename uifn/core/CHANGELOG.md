@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.39
+## 0.0.40
 
 - Checkbox and RadioGroup: a click on the label text or another part of the label changes the control, and each change is reported once. Space and Enter on the box change it once, a read-only control stays as it is, and a form reset reports the value it puts back.
 - FileUpload: `update({ files })` sets the shown files without calling `onFilesChange`. Files over a limit are refused: the earlier files stay and `onReject` is called.
@@ -14,8 +14,6 @@
 - Enter and Space on an enabled highlighted menu item are cancelled, so one press inside a submenu activates one item. Items rendered as native buttons, button-type inputs or links still get their click, and Enter with Ctrl, Cmd, Shift or Alt on a link item keeps its browser meaning.
 - Enter or Space on another control inside a menu, such as a filter input or a button, is left to that control and chooses nothing. During text composition neither key chooses an item.
 - Declare `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs in the generated catalog.
-- Align the Core version with the UIfn front door and Registry for the forced-colors pagination fix.
-- Release alongside @uifn/registry and the uifn front door for the @uifn/dom selector safety fixes.
 
 ## 0.0.38
 

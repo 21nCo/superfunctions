@@ -1,12 +1,8 @@
 # Changelog
 
-## 0.0.39
+## 0.0.40
 
-- Refresh preset pins and the delivery catalog for the form control fixes.
-- Refresh preset pins and the delivery catalog for menu item selection and `closeOnSelect`.
-- Regenerate the registry catalog with the Popover, HoverCard and Tooltip offset inputs.
-- Refresh the catalog pins for the forced-colors pagination fix.
-- Update dependency pins for the @uifn/dom selector safety fixes.
+- Refresh the preset pins and the delivery catalog for the form control, menu selection, overlay offset, forced-colors and selector changes.
 
 ## 0.0.38
 

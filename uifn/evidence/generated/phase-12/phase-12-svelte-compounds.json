@@ -3,8 +3,8 @@
   "phase": "PHASE_12",
   "generatedBy": "generate-uifn-phase-12.mjs",
   "implementationEvidence": true,
-  "catalogSha256": "1964e07eb0f9fc077eaf26bf31c4e06b43a57a258398dca6b0d7bac1a0b7c960",
-  "outputSha256": "05b29a7b80043866b43de6c93c424a8c0e789f6b10a7e946a1a55759ff9c0a2f",
+  "catalogSha256": "82f7ed741c77409f79fd97fe36c31473f96e7147597695e8b19d319b0e76c5cd",
+  "outputSha256": "74c47ae2936e2a8d02a550a26fc5d3b30f90613ad009564a7295ed4d0c02fcc5",
   "primitiveCount": 69,
   "anatomyCount": 466,
   "primitives": [
