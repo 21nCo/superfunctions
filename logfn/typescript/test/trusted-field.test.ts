@@ -62,12 +62,12 @@ describe("trusted field", () => {
     expect(events[0].ctx).toEqual({ region: "caller", trusted: { region: "enriched" } });
   });
 
-  it("inherits and overrides in a child, and leaves undefined, inherited and hidden keys out", () => {
+  it("inherits and overrides in a child, also with undefined, and leaves undefined, inherited and hidden keys out", () => {
     const { logger, events } = collect({ trustedContext: { region: "eu", actor: "a1", none: undefined } });
     const own = Object.defineProperty(Object.assign(Object.create({ proto: 1 }), { region: "us", actor: undefined, requestId: "r1" }), "hidden", { value: 1 });
     logger.child({ trustedContext: own }).child({ name: "grandchild" }).info("m");
     logger.info("m");
-    expect(events.map((event) => event.trusted)).toEqual([{ region: "us", actor: "a1", requestId: "r1" }, { region: "eu", actor: "a1" }]);
+    expect(events.map((event) => event.trusted)).toEqual([{ region: "us", requestId: "r1" }, { region: "eu", actor: "a1" }]);
   });
 
   it("has no field without a fact", () => {
@@ -125,6 +125,12 @@ describe("trusted field size", () => {
     for (const event of events) expect(bytes(event.trusted)).toBeLessThanOrEqual(MAX_TRUSTED_SIZE);
   });
 
+  it("follows the key order of the merged field in a child", () => {
+    const { logger, events } = collect({ trustedContext: { note: "n".repeat(5_000) } });
+    logger.child({ trustedContext: { 0: "f".repeat(5_000) } }).info("m");
+    expect(events[0].trusted).toEqual({ 0: "f".repeat(5_000), note: "[max-size]", _truncated: true });
+  });
+
   it("stays within the limit when the names alone are over it", () => {
     const { logger, events } = collect({ trustedContext: Object.fromEntries(Array.from({ length: 2_000 }, (_, index) => [`key-${index}`, "value"])) });
     logger.info("m");
@@ -149,7 +155,7 @@ describe("trusted field size", () => {
   });
 
   it("keeps a field that a stage made larger while the event can hold it, then marks it", () => {
-    for (const [size, kept] of [[60_000, true], [70_000, false], [300_000, false]] as const) {
+    for (const [size, kept] of [[60_000, true], [70_000, false], [200_000, false]] as const) {
       const grow: PipelineStage = (event) => ({ ...event, trusted: { ...event.trusted, a: "x".repeat(size / 2), b: "x".repeat(size / 2) } });
       const { logger, events } = collect({ trustedContext: { region: "eu" }, pipeline: [grow] });
       logger.info("m".repeat(10_000), { a: 1 });
@@ -160,6 +166,36 @@ describe("trusted field size", () => {
       expect(event.msg).toMatch(kept ? /^m+\.\.\.\[truncated\]$/ : /^m{10000}$/);
       expect(bytes(event)).toBeLessThanOrEqual(MAX_EVENT_SIZE);
     }
+  });
+});
+
+describe("trusted field that a stage made too large", () => {
+  it.each<[string, Fields]>([
+    ["value", { blob: "x".repeat(300_000) }],
+    ["key", { ["k".repeat(300_000)]: 1 }],
+    ["nested list", { list: Array.from({ length: 300_000 }, () => 1) }],
+  ])("is marked when a %s before the facts uses up the walk", (_name, large) => {
+    for (const pipeline of [[], [redactSecFn()]]) {
+      const { logger, events } = collect({ trustedContext: { region: "eu" }, pipeline: [(event) => ({ ...event, trusted: { ...large, ...event.trusted } }), ...pipeline] });
+      logger.info("m", { a: 1 });
+      const { event } = validateAndSerialize(events[0]);
+      expect(event.trusted).toEqual({ _truncated: true, _reason: "size_limit" });
+      expect(event.ctx).toEqual({ a: 1 });
+    }
+  });
+
+  it("is kept while the event fits with a shorter or empty message", () => {
+    const { logger, events } = collect({ trustedContext: { region: "eu" } });
+    logger.info("m".repeat(100), { a: 1 });
+    const grown = (size: number) => validateAndSerialize({ ...events[0], trusted: { region: "eu", fact: "f".repeat(size) } }).event;
+    const spare = MAX_EVENT_SIZE - bytes({ ...grown(60_000), msg: "", ctx: { _truncated: true, _reason: "size_limit", _originalSize: MAX_EVENT_SIZE } });
+    for (const [room, msg] of [[20, "mmmmmm...[truncated]"], [14, "...[truncated]"], [6, "...[tr"], [0, ""]] as const) {
+      const event = grown(60_000 + spare - room);
+      expect(event.trusted).toEqual({ region: "eu", fact: "f".repeat(60_000 + spare - room) });
+      expect(event.msg).toBe(msg);
+      expect(bytes(event)).toBe(MAX_EVENT_SIZE);
+    }
+    expect(grown(60_000 + spare + 1)).toMatchObject({ msg: "m".repeat(100), trusted: { _reason: "size_limit" } });
   });
 });
 

@@ -25,7 +25,7 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   program itself can change it. Read it from the structured event or the JSON
   output, not from the pretty console text, which a message can imitate.
   - A child inherits the fields and its own value wins; a value of `undefined`
-    is left out. Values are read once, when the logger or child is created,
+    is left out, also when the child would inherit one. Values are read once, when the logger or child is created,
     into a JSON-safe copy, and each event gets its own copy of that.
   - The field holds at most 8 KB of JSON. Past that, values are kept in key
     order while they fit beside the names of the others; one that does not fit
@@ -68,5 +68,6 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   metadata is cut to the schema fields of at most 256 characters and tags are
   removed; then the message is shortened. `trusted` is kept, unless a stage
   made it so large that the event still does not fit: then the same marker as
-  for `ctx` replaces it. A custom sink receives the
+  for `ctx` replaces it. A `trusted` over `MAX_TRAVERSAL` gets that marker
+  already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
