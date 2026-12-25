@@ -25,6 +25,7 @@ import {
   type CloneResult,
   type PullResult,
 } from "./apply.js";
+import { computeBackoffDelay, retryRateLimitedClone } from "../remote/rate-limit-retry.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
 import { CLEAR_EPOCH_CURSOR, REPAIR_EPOCH_CURSOR } from "../storage.js";
 import { dependsOnRepair, mutationFootprint, overlaps } from "./outboxOrdering.js";
@@ -81,19 +82,6 @@ function isNativeBackedSearchProvider(
  */
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Largest delay setTimeout accepts; longer ones fire immediately. */
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
-/** Sleep that also honours delays longer than one timer allows. */
-async function sleepLong(ms: number): Promise<void> {
-  let remaining = ms;
-  do {
-    const chunk = Math.min(remaining, MAX_TIMER_DELAY_MS);
-    await sleep(chunk);
-    remaining -= chunk;
-  } while (remaining > 0);
-}
-
 /** A copy of a keyed map without the given keys (undefined stays undefined). */
 function omitKeys<T>(map: Record<string, T>, keys: Set<string>): Record<string, T>;
 function omitKeys<T>(map: Record<string, T> | undefined, keys: Set<string>): Record<string, T> | undefined;
@@ -119,18 +107,6 @@ function omitPullResultKeys(result: any, keys: Set<string>): any {
     joins: omitKeys(result.joins, keys),
     cursors: omitKeys(result.cursors, keys),
   };
-}
-
-/**
- * Helper: Compute exponential backoff delay with jitter (PHASE_08)
- */
-function computeBackoffDelay(
-  attempt: number,
-  config: { baseDelayMs: number; multiplier: number; maxDelayMs: number; jitterMs: number }
-): number {
-  const exponentialDelay = config.baseDelayMs * Math.pow(config.multiplier, attempt);
-  const jitter = Math.random() * config.jitterMs;
-  return Math.min(exponentialDelay + jitter, config.maxDelayMs);
 }
 
 type RecordMutationOperation = "insert" | "merge" | "replace";
@@ -1259,41 +1235,8 @@ export class SyncEngine {
    * the HTTP transport as `error.details.retryAfterMs`) in full, otherwise
    * backs off exponentially. Returns the last response once retries are exhausted.
    */
-  private async cloneWithRateLimitRetry(payload: unknown): Promise<any> {
-    const policy = this.config?.cloneRateLimitRetry;
-    const configuredRetries = policy?.maxRetries;
-    const maxRetries =
-      typeof configuredRetries === "number" && Number.isFinite(configuredRetries)
-        ? Math.max(0, Math.floor(configuredRetries))
-        : 6;
-    // A missing, negative or non-finite setting takes its default, so the
-    // computed delay is always finite (an infinite one would never fire).
-    const setting = (value: unknown, fallback: number): number =>
-      typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
-    const backoff = {
-      baseDelayMs: setting(policy?.baseDelayMs, 1000),
-      multiplier: setting(policy?.multiplier, 2),
-      maxDelayMs: setting(policy?.maxDelayMs, 60000),
-      jitterMs: setting(policy?.jitterMs, 500),
-    };
-    for (let attempt = 0; ; attempt++) {
-      const response: any = await this.remote.clone(payload);
-      const code = response?.error?.code ?? response?.result?.error?.code;
-      const rateLimited = code === "RATE_LIMITED" || code === "DATAFN_ROUTE_RATE_LIMITED";
-      if (!rateLimited || attempt >= maxRetries) {
-        return response;
-      }
-      const retryAfterMs = Number(
-        response?.error?.details?.retryAfterMs ?? response?.result?.error?.details?.retryAfterMs,
-      );
-      // The server's Retry-After is honoured in full; maxDelayMs caps only
-      // the computed backoff.
-      const delayMs =
-        Number.isFinite(retryAfterMs) && retryAfterMs >= 0
-          ? retryAfterMs
-          : computeBackoffDelay(attempt, backoff);
-      await sleepLong(delayMs);
-    }
+  private cloneWithRateLimitRetry(payload: unknown): Promise<any> {
+    return retryRateLimitedClone(() => this.remote.clone(payload), this.config?.cloneRateLimitRetry);
   }
 
   /**
