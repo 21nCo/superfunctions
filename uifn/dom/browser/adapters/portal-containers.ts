@@ -95,6 +95,16 @@ export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptio
     shadow.append(sibling);
     return { environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: shadow } } };
   },
+  // An app whose themed overlay root sits inside its own root, next to its content.
+  'portal-nested-environment-default': () => {
+    const app = document.createElement('div');
+    const main = document.createElement('button');
+    main.textContent = 'App background';
+    const container = appPortalRoot();
+    app.append(main, container);
+    document.body.append(app);
+    return { environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: container } } };
+  },
   'portal-stylesheet-missing': styledShadowScenario(() => undefined),
   'portal-stylesheet-missing-default': () => ({ environment: reportingEnvironment('development', styledShadowRoot()), marker }),
   'portal-stylesheet-missing-headless': () => ({ container: styledShadowRoot(), environment: reportingEnvironment('development') }),
@@ -110,7 +120,7 @@ export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptio
   }),
   'portal-stylesheet-missing-override': styledShadowScenario((shadow) => {
     shadow.append(Object.assign(document.createElement('style'), {
-      textContent: '[data-uifn-component] { --uifn-component-fg: navy; }',
+      textContent: '[data-uifn-component] { --uifn-component-bg: white; --uifn-component-fg: navy; --uifn-component-border: navy; }',
     }));
   }),
   'portal-stylesheet-inherit': styledShadowScenario((shadow) => {
@@ -123,5 +133,6 @@ export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptio
   'portal-stylesheet-import': styledShadowScenario((shadow) => afterLoad(() => {
     shadow.append(Object.assign(document.createElement('style'), { textContent: `@import "${stylesheetUrl}?late";` }));
   })),
+  'portal-stylesheet-other-origin': styledShadowScenario((shadow) => afterLoad(() => appendLink(shadow, 'http://other-origin.test/other.css'))),
   'portal-stylesheet-other-link': styledShadowScenario((shadow) => afterLoad(() => appendLink(shadow, '/other.css?late'))),
 };

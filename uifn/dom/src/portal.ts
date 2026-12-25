@@ -183,31 +183,32 @@ function warnPortalTarget({ source, warn }: PortalDefaults, message: string, det
   warn({ code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND', component: 'Portal', message, details });
 }
 
-/** `@uifn/components/styles.css` sets these on every styled part. Two of them have to apply, because an app may set one itself or let one inherit. */
-const STYLESHEET_VARIABLES = ['--uifn-component-bg', '--uifn-component-fg', '--uifn-component-border'];
+/** `@uifn/components/styles.css` sets this on every styled part that is open. It is internal, unlike the `--uifn-component-*` variables, which an app may set without the stylesheet. */
+const STYLESHEET_VARIABLE = '--uifn-part-accent';
 /** Shadow roots that wait for their stylesheet check or were reported. */
 const checkedShadowRoots = new WeakSet<ShadowRoot>();
 
-/** Reads the variables below a parent that overrides them, because a shadow root inherits the page's values. */
+/** Reads the variable below a parent that overrides it, because a shadow root inherits the page's value. */
 function hasUIfnStylesheet(root: ShadowRoot, view: Window): boolean {
   const parent = root.ownerDocument.createElement('div');
   const part = parent.appendChild(root.ownerDocument.createElement('div'));
-  for (const name of STYLESHEET_VARIABLES) parent.style.setProperty(name, 'uifn-missing');
+  parent.style.setProperty(STYLESHEET_VARIABLE, 'uifn-missing');
   part.setAttribute('data-uifn-component', '');
+  part.setAttribute('data-state', 'open');
   root.append(parent);
-  const style = view.getComputedStyle(part);
-  const applied = STYLESHEET_VARIABLES.filter((name) => style.getPropertyValue(name).trim() !== 'uifn-missing');
+  const applies = view.getComputedStyle(part).getPropertyValue(STYLESHEET_VARIABLE).trim() !== 'uifn-missing';
   parent.remove();
-  return applied.length > 1;
+  return applies;
 }
 
-/** Whether a stylesheet, or one it imports, is empty, still loading or closed to scripts. */
+/** Whether a stylesheet, or one it imports, is empty or still loading. */
 function isUnsettled(sheet: CSSStyleSheet | null): boolean {
   try {
     const rules = Array.from(sheet?.cssRules ?? []);
     return !rules.length || rules.some((rule) => 'styleSheet' in rule && isUnsettled((rule as CSSImportRule).styleSheet));
-  } catch {
-    return true;
+  } catch (error) {
+    // A loaded stylesheet of another origin throws a SecurityError; Firefox throws another error while one loads.
+    return (error as Error).name !== 'SecurityError';
   }
 }
 

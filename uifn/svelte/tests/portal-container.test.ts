@@ -30,6 +30,17 @@ describe('Svelte portal containers', () => {
     await waitFor(() => expect(fallback.getAttribute('aria-hidden')).toBeNull());
   });
 
+  it('isolates the app around the nested container of a modal Dialog', async () => {
+    const main = given.appendChild(document.createElement('main'));
+    const container = given.appendChild(document.createElement('div'));
+    const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: container } };
+    render(PortalContainerHarness, { props: { primitive: 'Dialog', environment } });
+    await waitFor(() => expect(main.getAttribute('aria-hidden')).toBe('true'));
+    expect([given, container].map((element) => element.getAttribute('aria-hidden'))).toEqual([null, null]);
+    container.querySelector<HTMLElement>('[role="dialog"] button')!.click();
+    await waitFor(() => expect(main.getAttribute('aria-hidden')).toBeNull());
+  });
+
   it.each(['Menu', 'Popover', 'Select'])('%s keeps its ARIA references while its container is detached', async (primitive) => {
     const container = document.createElement('div');
     const view = render(PortalContainerHarness, { props: { primitive, container } });

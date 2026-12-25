@@ -324,7 +324,7 @@ describe('portal container that is a shadow root', () => {
   it.each<[string, () => object]>([
     ['is empty', () => ({ cssRules: [] })],
     ['still loads an import', () => ({ cssRules: [{ styleSheet: null }] })],
-    ['cannot be read', () => ({ get cssRules() { throw new Error('SecurityError'); } })],
+    ['still loads in Firefox', () => ({ get cssRules() { throw new DOMException('Loading', 'InvalidAccessError'); } })],
   ])('waits while a stylesheet in it %s, then reports the result', (_state, pending) => {
     adopt(pending());
     mount(scopeWith(shadow));
@@ -332,6 +332,24 @@ describe('portal container that is a shadow root', () => {
     expect(warnings).toEqual([]);
 
     adopt({ cssRules: [{}] });
+    settle();
+    expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
+  });
+
+  it('reports the shadow root when another stylesheet in it has loaded but cannot be read', () => {
+    adopt({ get cssRules() { throw new DOMException('Another origin', 'SecurityError'); } });
+    mount(scopeWith(shadow));
+    vi.advanceTimersByTime(500);
+    expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
+    settle();
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('still warns when the app sets every documented variable without the stylesheet', () => {
+    vi.mocked(window.getComputedStyle).mockImplementation(() => ({
+      getPropertyValue: (name: string) => (name.startsWith('--uifn-component-') ? 'Canvas' : 'uifn-missing'),
+    }) as unknown as CSSStyleDeclaration);
+    mount(scopeWith(shadow));
     settle();
     expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
   });

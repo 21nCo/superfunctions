@@ -4,6 +4,8 @@ import type { UIFnDomRoot, UIFnDomScope } from './scope';
 export interface UIFnModalOptions {
   readonly id?: string;
   readonly content: HTMLElement | (() => HTMLElement | null);
+  /** The element that portals the content, with the modal's own parts such as a backdrop. Its siblings are background. */
+  readonly portalNode?: Element | null;
   readonly branches?: readonly Element[];
   readonly isolate?: boolean;
   readonly disableOutsidePointerEvents?: boolean;
@@ -89,16 +91,26 @@ function composedContains(ancestor: Node, node: Node): boolean {
 }
 
 /**
- * The containers whose children are background: the scope's own, and every shadow root between it and the modal
- * content, because a portal can mount the content in a shadow tree below the scope root.
+ * The containers whose children are background: the scope's own, and those between it and the modal, because an app can
+ * mount portals anywhere below the scope root. A modal that is not portaled may have parts of its own next to its
+ * content or an ancestor, so there only the shadow roots on the way count.
  */
-function isolationContainers(root: UIFnDomRoot, document: Document, content: Element | null): ParentNode[] {
-  const containers: ParentNode[] = [root.nodeType === 9 ? document.body ?? document.documentElement : root];
-  for (
-    let shadow = content && enclosingShadowRoot(content);
-    shadow && shadow !== root && composedContains(root, shadow.host);
-    shadow = enclosingShadowRoot(shadow.host)
-  ) containers.push(shadow);
+function isolationContainers(
+  root: UIFnDomRoot,
+  document: Document,
+  content: Element | null,
+  portalNode?: Element | null,
+): ParentNode[] {
+  const top: ParentNode = root.nodeType === 9 ? document.body ?? document.documentElement : root;
+  const containers = [top];
+  const start = portalNode ?? content;
+  if (!start || !composedContains(top, start)) return containers;
+  let parent = start.parentNode;
+  while (parent && parent !== top) {
+    const isShadowRoot = parent.nodeType === 11;
+    if (portalNode || isShadowRoot) containers.push(parent);
+    parent = isShadowRoot ? (parent as ShadowRoot).host.parentNode : parent.parentNode;
+  }
   return containers;
 }
 
@@ -182,7 +194,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     restoreIsolation();
     if (record.options.isolate === false) return;
     const protectedElements = activeProtected(record);
-    const containers = isolationContainers(scope.root, scope.document, resolveContent(record));
+    const containers = isolationContainers(scope.root, scope.document, resolveContent(record), record.options.portalNode);
     for (const child of containers.flatMap((container) => Array.from(container.children))) {
       if (isProtected(child, protectedElements)) continue;
       const html = child as HTMLElement;

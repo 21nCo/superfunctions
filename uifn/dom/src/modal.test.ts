@@ -16,10 +16,10 @@ function append(parent: ParentNode, id: string): HTMLElement {
   return element;
 }
 
-function openModal(content: HTMLElement, root: UIFnDomRoot = document) {
+function openModal(content: HTMLElement, root: UIFnDomRoot = document, portalNode?: HTMLElement) {
   const scope = createUIFnDomScope({ root });
   scopes.push(scope);
-  return createUIFnModalManager(scope).acquire({ content, lockScroll: false });
+  return createUIFnModalManager(scope).acquire({ content, portalNode, lockScroll: false });
 }
 
 const isolated = (...elements: HTMLElement[]) =>
@@ -86,5 +86,51 @@ describe('modal isolation across shadow roots', () => {
     openModal(append(scopeRoot, 'content'), scopeRoot);
     expect(isolated(inside)).toEqual([true]);
     expect(isolated(outside, background, app)).toEqual([false, false, false]);
+  });
+});
+
+describe('modal isolation around a nested portal container', () => {
+  it('isolates the siblings at every level up to the body and keeps the parts of the portal usable', () => {
+    const main = append(app, 'main');
+    const overlays = append(app, 'overlays');
+    const otherPopup = append(overlays, 'other-popup');
+    const portal = append(overlays, 'portal');
+    const backdrop = append(portal, 'backdrop');
+    const content = append(portal, 'content');
+    const modal = openModal(content, document, portal);
+    expect(isolated(background, host, main, otherPopup)).toEqual([true, true, true, true]);
+    expect(main.style.pointerEvents).toBe('none');
+    expect(isolated(app, overlays, portal, backdrop, content)).toEqual([false, false, false, false, false]);
+
+    modal.destroy();
+    expect(isolated(background, host, main, otherPopup)).toEqual([false, false, false, false]);
+    expect(main.style.pointerEvents).toBe('');
+  });
+
+  it('isolates the siblings on both sides of a shadow root', () => {
+    const main = append(app, 'main');
+    const shadowMain = append(shadow, 'shadow-main');
+    const wrapper = append(shadow, 'wrapper');
+    const sibling = append(wrapper, 'sibling');
+    const portal = append(wrapper, 'portal');
+    openModal(append(portal, 'content'), document, portal);
+    expect(isolated(background, main, shadowMain, sibling)).toEqual([true, true, true, true]);
+    expect(isolated(app, host, wrapper, portal)).toEqual([false, false, false, false]);
+  });
+
+  it('stays below the scope root', () => {
+    const main = append(app, 'main');
+    const nested = append(app, 'nested');
+    const inside = append(nested, 'inside');
+    const portal = append(append(nested, 'overlays'), 'portal');
+    openModal(append(portal, 'content'), nested, portal);
+    expect(isolated(inside)).toEqual([true]);
+    expect(isolated(main, background)).toEqual([false, false]);
+  });
+
+  it('leaves the parts next to a modal that is not portaled alone', () => {
+    const backdrop = append(app, 'backdrop');
+    openModal(append(app, 'content'));
+    expect(isolated(background, backdrop)).toEqual([true, false]);
   });
 });

@@ -73,6 +73,18 @@ describe('Solid portal containers', () => {
     expect(background.getAttribute('aria-hidden')).toBeNull();
   });
 
+  it('isolates the app around the nested container of a modal Dialog', async () => {
+    const app = document.body.appendChild(document.createElement('div'));
+    const [main, container, host] = ['main', 'div', 'div'].map((name) => app.appendChild(document.createElement(name)));
+    const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: container } };
+    dispose = render(() => trees.Dialog({ environment }), host);
+    await settle();
+    expect([app, container, main].map((element) => element.getAttribute('aria-hidden'))).toEqual([null, null, 'true']);
+    container.querySelector<HTMLElement>('[role="dialog"] button')!.click();
+    await settle();
+    expect(main.getAttribute('aria-hidden')).toBeNull();
+  });
+
   it.each(Object.keys(trees))('%s mounts in its container, else in the environment default', async (name) => {
     const given = document.createElement('div');
     given.id = 'given-container';

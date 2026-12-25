@@ -20,7 +20,8 @@ const STYLESHEET_SCENARIOS = [
   { scenario: 'portal-stylesheet-missing', expected: MISSING, when: 'for a shadow root without the UIfn stylesheet' },
   { scenario: 'portal-stylesheet-missing-default', expected: MISSING, when: 'for such a shadow root as the environment default' },
   { scenario: 'portal-stylesheet-other-link', expected: MISSING, when: 'once another stylesheet in the shadow root has loaded' },
-  { scenario: 'portal-stylesheet-missing-override', expected: MISSING, when: 'for such a shadow root where the app sets one of the variables' },
+  { scenario: 'portal-stylesheet-other-origin', expected: MISSING, when: 'when a stylesheet of another origin in the shadow root has loaded' },
+  { scenario: 'portal-stylesheet-missing-override', expected: MISSING, when: 'for such a shadow root where the app sets the theme variables' },
   { scenario: 'portal-stylesheet-missing-headless', expected: [], when: 'for headless parts' },
   { scenario: 'portal-stylesheet-missing-production', expected: [], when: 'in production' },
   { scenario: 'portal-stylesheet-element', expected: [], when: 'for a normal element' },
@@ -87,6 +88,24 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await unmountAdapterScenario(page);
   });
 
+  test(`${framework} portal-nested-environment-default: a modal dialog isolates the app around its container`, async ({ page }) => {
+    await mountAdapterScenario(page, framework, 'portal-nested-environment-default');
+    const dialog = page.getByRole('dialog', { name: 'Dialog', exact: true });
+    const background = page.getByText('App background', { exact: true });
+    const isInert = () => background.evaluate((node) => (node as HTMLElement).inert);
+
+    await page.getByText('Open dialog', { exact: true }).click();
+    await expect(dialog).toBeVisible();
+    await expect(background).toHaveAttribute('aria-hidden', 'true');
+    await expect(background).toHaveCSS('pointer-events', 'none');
+    expect(await isInert()).toBe(true);
+    await dialog.getByRole('button', { name: 'Close dialog' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(background).not.toHaveAttribute('aria-hidden', 'true');
+    expect(await isInert()).toBe(false);
+    await unmountAdapterScenario(page);
+  });
+
   for (const { scenario, expected, when } of STYLESHEET_SCENARIOS) {
     test(`${framework} ${scenario}: ${expected.length ? 'warns once' : 'does not warn'} ${when}`, async ({ page }) => {
       const loadsLate = /-(?:link|import)$/.test(scenario);
@@ -97,6 +116,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
         if (route.request().url().includes('/other.css')) await route.fulfill({ contentType: 'text/css', body: 'p { margin: 0 }' });
         else await route.fulfill({ contentType: 'text/css', path: STYLESHEET_PATH });
       });
+      await page.route('http://other-origin.test/other.css', (route) => route.fulfill({ contentType: 'text/css', body: 'p { margin: 0 }' }));
       const warnings = () => page.evaluate(() => window.__UIFN_PORTAL_WARNINGS__);
       await mountAdapterScenario(page, framework, scenario);
       for (const name of ['popover', 'dialog']) {
