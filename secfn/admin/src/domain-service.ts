@@ -217,13 +217,16 @@ function mapDomainError(error: unknown): never {
 }
 
 // Whether a namespace is the one the (canonical) scope is bound to. A
-// tenant-wide scope covers every namespace in the tenant. canonicalScope has
+// tenant-wide scope covers every namespace in the tenant, and one bound only to
+// an environment covers none. Some databases compare tenant IDs without case, so
+// the tenant is checked again. canonicalScope has
 // already resolved a slug or label binding to the namespace's ID when that
 // namespace exists; an unresolved binding still matches only its own slug.
-function inBoundNamespace(value: { id: string; slug: string }, scope: SecFnDomainScope): boolean {
+function inBoundNamespace(value: { id: string; tenantId?: string; slug: string }, scope: SecFnDomainScope): boolean {
+  if (value.tenantId !== scope.tenantId) return false;
   if (scope.namespaceId) return value.id === scope.namespaceId;
   if (scope.namespace) return value.slug === scope.namespace;
-  return true;
+  return !environmentBound(scope);
 }
 
 // A slug the vault stores unchanged (its normalizeSlug leaves it as is).
@@ -357,14 +360,14 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
             // different label: a label is also a binding, so it could capture
             // another caller's scope. The scope is not resolved for this
             // check, since listing an empty tenant provisions its default
-            // namespace.
-            if (namespaceBound(scope) && (
+            // namespace. A caller bound only to an environment creates none.
+            if ((namespaceBound(scope) || environmentBound(scope)) && (
               scope.namespaceId
               || slug !== scope.namespace
               || !CANONICAL_SLUG.test(slug)
               || (label !== undefined && label !== slug)
             )) {
-              throw new AdminError("forbidden", "A namespace-scoped caller can only create its own namespace, labelled with its slug.");
+              throw new AdminError("forbidden", "A scoped caller can only create the namespace it is bound to, labelled with its slug.");
             }
             return accepted(await server.vault.createNamespace({
               tenantId: scope.tenantId,
@@ -401,16 +404,24 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
             if (search) values = values.filter((value) => value.name.toLowerCase().includes(search) || (value.description ?? "").toLowerCase().includes(search));
             return paginatedList(values, input, request.context, "environments");
           }
-          case "secfn.environments.create":
+          case "secfn.environments.create": {
+            const name = text(input.name, "name");
+            // An environment-bound caller may only create the missing one its
+            // name binding then resolves to. When that name already resolves,
+            // possibly to an inherited environment, a new one would shadow it.
+            if (environmentBound(scope) && !(environmentMissing(scope) && name === scope.environment)) {
+              throw new AdminError("forbidden", "An environment-scoped caller can only create the missing environment it is bound to by name.");
+            }
             return accepted(await server.vault.createEnvironment({
               tenantId: scope.tenantId,
               namespaceId: scope.namespaceId,
               namespace: scope.namespace,
-              name: text(input.name, "name"),
+              name,
               description: optionalText(input.description, "description"),
               createdBy: actorId,
               metadata: input.metadata === undefined ? undefined : json(input.metadata, "metadata"),
             }));
+          }
           case "secfn.environments.update": {
             const id = text(input.id, "id");
             const current = await findScopedEnvironment(server, scope, id);

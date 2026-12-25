@@ -36,7 +36,7 @@ function caller(scope: Omit<SecFnDomainScope, "tenantId"> = {}) {
     (await adapter.execute(operation, input, context)).data as { items: Item[]; item: Item };
   return {
     run,
-    ids: async (operation: "secfn.environments.list" | "secfn.secrets.list" | "secfn.secret-sets.list") =>
+    ids: async (operation: "secfn.namespaces.list" | "secfn.environments.list" | "secfn.secrets.list" | "secfn.secret-sets.list") =>
       (await run(operation, {})).items.map((value) => value.id).sort(),
     actions: async (limit = 50) =>
       (await run("secfn.audit-events.list", { limit })).items.map((value) => value.action),
@@ -202,6 +202,31 @@ describe("audit events", () => {
   });
 });
 
+describe("namespaces", () => {
+  it("does not list or change a namespace of a tenant whose ID differs only in case", async () => {
+    const own = await namespace("team-a");
+    const foreign = { ...await namespace("team-b"), tenantId: tenantId.toUpperCase() };
+    vi.spyOn(server.vault, "listNamespaces").mockResolvedValue([own, foreign]);
+    const update = vi.spyOn(server.vault, "updateNamespace");
+    expect(await caller().ids("secfn.namespaces.list")).toEqual([own.id]);
+    await expect(caller().run("secfn.namespaces.update", { id: foreign.id, description: "changed" })).rejects.toMatchObject({ code: "not_found" });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("keeps a caller bound only to an environment out of every namespace", async () => {
+    const own = await namespace("team-a");
+    const production = await environment("production", own.id);
+    await environment("shared");
+    for (const scope of [{ environmentId: production.id }, { environment: "shared" }, { environment: "missing" }]) {
+      const bound = caller(scope);
+      expect(await bound.ids("secfn.namespaces.list")).toEqual([]);
+      await expect(bound.run("secfn.namespaces.update", { id: own.id, label: "renamed" })).rejects.toMatchObject({ code: "not_found" });
+      await expect(bound.run("secfn.namespaces.create", { slug: "team-b" })).rejects.toMatchObject({ code: "forbidden" });
+    }
+    expect(await server.vault.listNamespaces({ tenantId })).toEqual([own]);
+  });
+});
+
 describe("environments", () => {
   it("limits an environment-bound caller to its own environment", async () => {
     const own = await namespace("team-a");
@@ -255,6 +280,31 @@ describe("environments", () => {
     await expect(bound.run("secfn.environments.update", { ...input, id: production.id })).resolves.toMatchObject({ item: { id: production.id } });
     await expect(caller().run("secfn.environments.update", input)).resolves.toMatchObject({ item: { description: "changed" } });
     await expect(caller({ environment: "shared" }).run("secfn.environments.update", input)).resolves.toMatchObject({ item: { id: inherited.id } });
+  });
+
+  it("lets an environment-bound caller create only the missing environment it is bound to by name", async () => {
+    const own = await namespace("team-a");
+    const production = await environment("production", own.id);
+    const inherited = await environment("shared");
+    for (const [scope, names] of [
+      [{ namespaceId: own.id, environmentId: production.id }, ["staging", "production"]],
+      [{ namespace: "team-a", environment: "production" }, ["staging"]],
+      // An own environment of that name would shadow the inherited one.
+      [{ namespace: "team-a", environment: "shared" }, ["staging", "shared"]],
+      [{ environmentId: "missing" }, ["staging", "missing"]],
+      [{ environment: "shared" }, ["staging"]],
+      [{ environment: "missing" }, ["staging"]],
+    ] as const) {
+      for (const name of names) {
+        await expect(caller(scope).run("secfn.environments.create", { name })).rejects.toMatchObject({ code: "forbidden" });
+      }
+    }
+    expect((await db.findMany<Item>({ model: "secfn_environments", where: [] })).map(({ id }) => id).sort()).toEqual([production.id, inherited.id].sort());
+
+    for (const scope of [{ namespace: "team-a", environment: "own-missing" }, { environment: "missing" }]) {
+      const { item } = await caller(scope).run("secfn.environments.create", { name: scope.environment });
+      expect(await caller(scope).ids("secfn.environments.list")).toEqual([item.id]);
+    }
   });
 
   it("does not let an environment-bound caller rename its way into another environment", async () => {
