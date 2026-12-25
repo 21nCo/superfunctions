@@ -12,7 +12,7 @@ import type {
   Sink,
 } from "../types.js";
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
-import { mergeContext, sanitizeEvent, sanitizeValue, trustedFields } from "../validation.js";
+import { mergeContext, sanitizeEvent, sanitizeValue, trustedFacts, trustedField, type TrustedFacts } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
 import { isErrorValue, isRecord, toError } from "../pipeline/redact.js";
 
@@ -53,7 +53,6 @@ interface ResolvedOptions {
   sinks: Sink[];
   now: () => Date;
   baseContext?: Record<string, unknown>;
-  trustedContext?: Record<string, unknown>;
   baseTags?: string[];
   onError: ErrorHandler;
 }
@@ -67,6 +66,9 @@ export class Logger {
   // Unsettled async sink calls, shared with child loggers so flush() on any
   // of them waits for every call made through the shared sinks.
   private pending = new Set<Promise<void>>();
+  // Kept uncut for child loggers, which apply the size limit to their own merged facts; never put into an event.
+  private facts: TrustedFacts;
+  private trusted?: Record<string, unknown>;
 
   constructor(options: LoggerOptions) {
     // An own-key check: `in` would accept inherited names such as "toString".
@@ -88,10 +90,11 @@ export class Logger {
       sinks: options.sinks ?? [sinkConsole()],
       now: options.now ?? (() => new Date()),
       baseContext: normalizeContext(options.baseContext),
-      trustedContext: trustedFields(normalizeContext(options.trustedContext)),
       baseTags: normalizeTags(options.baseTags),
       onError: options.onError ?? defaultErrorHandler,
     };
+    this.facts = trustedFacts({}, normalizeContext(options.trustedContext));
+    this.trusted = trustedField(this.facts);
   }
 
   /**
@@ -165,8 +168,8 @@ export class Logger {
     }
 
     // A copy per event, so a stage that changes one event changes no later one.
-    if (this.options.trustedContext) {
-      event.trusted = sanitizeValue(this.options.trustedContext) as Record<string, unknown>;
+    if (this.trusted) {
+      event.trusted = sanitizeValue(this.trusted) as Record<string, unknown>;
     }
 
     // Like the Python logger, an event without tags has no tags field.
@@ -274,11 +277,12 @@ export class Logger {
       sinks: this.options.sinks,
       now: this.options.now,
       baseContext: overrides.ctx == null ? this.options.baseContext : { ...this.options.baseContext, ...normalizeContext(overrides.ctx) },
-      trustedContext: trustedFields(this.options.trustedContext, normalizeContext(overrides.trustedContext)),
       baseTags: [...(this.options.baseTags ?? []), ...normalizeTags(overrides.tags)],
       onError: this.options.onError,
     });
     child.pending = this.pending;
+    child.facts = trustedFacts(this.facts, normalizeContext(overrides.trustedContext));
+    child.trusted = trustedField(child.facts);
     return child;
   }
 

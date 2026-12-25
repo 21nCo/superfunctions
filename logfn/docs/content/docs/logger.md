@@ -31,12 +31,14 @@ description: "Create a logger, log at each level, add child loggers and flush pe
     and the room is given out in key order: a value that no longer fits becomes
     `"[max-size]"`, and later ones that fit are kept. A name that does not fit
     even with that marker is left out, so put the facts you need most first.
+    A child applies the limit to its own merged facts: one the parent had to
+    cut is whole again when the child makes room for it.
   - It is redacted like `ctx`, but `allowlist` does not apply to it: exempt a
     fact with `trustedAllowlist: ["trusted.region"]`, which in turn does not
     exempt a `region` in `ctx.trusted`. Redaction never renames the field
     or hides its size marks. An app that lists `trusted` as a sensitive key
     (`keys: ["trusted"]`) hides the checked facts too: the whole field becomes
-    `"[redacted]"`, unless `allowlist` names `trusted`.
+    `"[redacted]"`, a text instead of a record, unless `allowlist` names `trusted`.
   - It counts towards the 64 KB event limit, but an oversized event loses its
     `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to

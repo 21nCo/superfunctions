@@ -46,8 +46,11 @@ export interface LogEvent {
   /** Arbitrary context (JSON-serializable after validation) */
   ctx?: Record<string, unknown>;
 
-  /** Facts the program checked itself: filled from trustedContext only, never from ctx */
-  trusted?: Record<string, unknown>;
+  /**
+   * Facts the program checked itself: filled from trustedContext only, never from ctx. The redaction
+   * replacement text when the app lists `trusted` as a sensitive key.
+   */
+  trusted?: Record<string, unknown> | string;
 
   /** Tags for categorization (<= 20 entries) */
   tags?: string[];

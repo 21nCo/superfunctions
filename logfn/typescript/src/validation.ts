@@ -147,37 +147,46 @@ function byteLength(value: object): number {
   return encoder.encode(JSON.stringify(value)).length;
 }
 
+/** JSON-safe facts before the cut to MAX_TRUSTED_SIZE, each with the bytes of its `"key":value` and comma */
+export type TrustedFacts = Record<string, { value: unknown; size: number }>;
+
+const factSize = (key: string, value: unknown) => byteLength({ [key]: value }) - 1;
+
 /**
- * The `trusted` field for these layers of trustedContext (later ones win, also with undefined, which leaves the key out): a JSON-safe
- * copy of at most MAX_TRUSTED_SIZE bytes, or undefined without any field. Past the limit `_truncated` is set and the
- * room is given out in key order: a value that no longer fits becomes MAX_SIZE, a name that does not fit even so is left out.
+ * A copy of the inherited facts with those of trustedContext laid over them; undefined leaves a key out. A value cut by
+ * its own budget, or too large for the field on its own, never fits: its copy is dropped at once and MAX_SIZE stands for it.
  */
-export function trustedFields(...layers: Array<Record<string, unknown> | undefined>): Record<string, unknown> | undefined {
-  // Bytes of one `"key":value` with its comma.
-  const sizeOf = (key: string, value: unknown) => byteLength({ [key]: value }) - 1;
-  // A record, not a Map: its key order is that of the merged field, with integer keys first.
-  const fields: Record<string, { value: unknown; size: number }> = {};
-  for (const layer of layers) for (const key of layer ? Object.keys(layer) : []) {
-    // Each value has its own budget, and the depth it has in the event. One cut by that budget, or too large
-    // for the field on its own, never fits: its copy is dropped at once.
+export function trustedFacts(inherited: TrustedFacts, context: Record<string, unknown> | undefined): TrustedFacts {
+  // A record, not a Map: its key order is that of the field, with integer keys first.
+  const facts = { ...inherited };
+  for (const key of context ? Object.keys(context) : []) {
+    // Each value has its own budget, and the depth it has in the event.
     bounded(() => {
-      const value = sanitizeNode(layer![key], new Set([layer!]), 1);
-      const size = value === undefined || budget < 0 ? Infinity : sizeOf(key, value);
-      if (value === undefined) delete fields[key];
-      else setOwn(fields, key, size < MAX_TRUSTED_SIZE ? { value, size } : { value: MAX_SIZE, size: Infinity });
+      const value = sanitizeNode(context![key], new Set([context!]), 1);
+      const size = value === undefined || budget < 0 ? Infinity : factSize(key, value);
+      if (value === undefined) delete facts[key];
+      else setOwn(facts, key, size < MAX_TRUSTED_SIZE ? { value, size } : { value: MAX_SIZE, size: Infinity });
     });
   }
-  if (Object.keys(fields).length === 0) return undefined;
+  return facts;
+}
+
+/**
+ * The `trusted` field for these facts: at most MAX_TRUSTED_SIZE bytes, or undefined without any fact. Past the limit
+ * `_truncated` is set and the room is given out in key order: a value that no longer fits becomes MAX_SIZE, a name that
+ * does not fit even so is left out.
+ */
+export function trustedField(facts: TrustedFacts): Record<string, unknown> | undefined {
+  const entries = Object.entries(facts);
+  if (entries.length === 0) return undefined;
 
   const trusted: Record<string, unknown> = {};
   let room = MAX_TRUSTED_SIZE - 1;
-  const cut = Object.values(fields).reduce((total, { size }) => total + size, 0) > room;
-  if (cut) {
-    delete fields._truncated;
-    room -= sizeOf("_truncated", true);
-  }
-  for (const [key, { value, size }] of Object.entries(fields)) {
-    const kept = size <= room ? { value, size } : { value: MAX_SIZE, size: sizeOf(key, MAX_SIZE) };
+  const cut = entries.reduce((total, [, { size }]) => total + size, 0) > room;
+  if (cut) room -= factSize("_truncated", true);
+  for (const [key, { value, size }] of entries) {
+    if (cut && key === "_truncated") continue;
+    const kept = size <= room ? { value, size } : { value: MAX_SIZE, size: factSize(key, MAX_SIZE) };
     if (kept.size > room) continue;
     room -= kept.size;
     setOwn(trusted, key, kept.value);
@@ -297,7 +306,8 @@ const OPTIONAL_STRING_FIELDS = ["traceId", "spanId", "requestId", "userId", "ten
 /**
  * Validates a log event schema: non-empty ts, name and version strings, a
  * known level, a string msg (possibly empty), and, when present, string ids,
- * a record ctx and trusted (see isRecord) and an array of string tags without holes.
+ * a record ctx (see isRecord), a record trusted or the text that masks it as a whole,
+ * and an array of string tags without holes.
  */
 export function isValidLogEvent(event: unknown): event is LogEvent {
   if (!event || typeof event !== "object") {
@@ -321,7 +331,7 @@ export function isValidLogEvent(event: unknown): event is LogEvent {
     if (e[field] !== undefined && typeof e[field] !== "string") return false;
   }
   if (e.ctx !== undefined && !isRecord(e.ctx)) return false;
-  if (e.trusted !== undefined && !isRecord(e.trusted)) return false;
+  if (e.trusted !== undefined && typeof e.trusted !== "string" && !isRecord(e.trusted)) return false;
   if (e.tags !== undefined) {
     if (!Array.isArray(e.tags)) return false;
     for (let i = 0; i < e.tags.length; i++) if (typeof e.tags[i] !== "string") return false;

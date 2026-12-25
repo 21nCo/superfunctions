@@ -1,11 +1,14 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  createKeyDecisionEvent,
   createLogger,
   enrichContext,
+  fromKeyDecisionLogEvent,
   isValidLogEvent,
   MAX_EVENT_SIZE,
   redactSecFn,
+  toKeyDecisionLogEvent,
   sinkConsole,
   sinkHttp,
   validateAndSerialize,
@@ -19,6 +22,7 @@ import { MAX_TRAVERSAL } from "../src/validation.js";
 type Fields = Record<string, unknown>;
 
 const now = () => new Date("2026-01-14T12:00:00.000Z");
+const factsOf = (event: LogEvent) => event.trusted as Fields;
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
 function collect(options: Partial<LoggerOptions> = {}) {
@@ -93,11 +97,12 @@ describe("trusted field", () => {
     }
   });
 
-  it("accepts an event with a record in trusted only", () => {
+  it("accepts an event with a record or a masking text in trusted only", () => {
     const { logger, events } = collect({ trustedContext: { region: "eu" } });
     logger.info("m");
     expect(isValidLogEvent(events[0])).toBe(true);
-    expect(isValidLogEvent({ ...events[0], trusted: "eu" })).toBe(false);
+    expect(isValidLogEvent({ ...events[0], trusted: "eu" })).toBe(true);
+    for (const trusted of [null, 1, true, ["eu"]]) expect(isValidLogEvent({ ...events[0], trusted })).toBe(false);
   });
 });
 
@@ -147,6 +152,36 @@ describe("trusted field size", () => {
     expect(events[0].trusted).toEqual({ 0: "f".repeat(5_000), note: "[max-size]", _truncated: true });
   });
 
+  it("applies the limit to a child's own facts, not to what the parent had to cut", () => {
+    const actor = "a".repeat(100);
+    const note = "n".repeat(8_100);
+    const { logger, events } = collect({ trustedContext: { note, actor, huge: undefined } });
+    const child = (parent: typeof logger, trustedContext?: Fields) => {
+      const created = parent.child({ trustedContext });
+      created.info("m");
+      return created;
+    };
+    logger.info("m");
+    child(logger, { note: "short" });
+    child(logger, { note: undefined });
+    const still = child(logger, { requestId: "r1" });
+    child(child(still), { note: "short" });
+    child(child(still, { huge: "x".repeat(300_000) }), { note: undefined });
+    logger.info("m");
+    const cut = { note, actor: "[max-size]", _truncated: true };
+    expect(events.map((event) => event.trusted)).toEqual([
+      cut,
+      { note: "short", actor },
+      { actor },
+      { ...cut, requestId: "r1" },
+      { ...cut, requestId: "r1" },
+      { note: "short", actor, requestId: "r1" },
+      { ...cut, requestId: "r1", huge: "[max-size]" },
+      { actor, requestId: "r1", huge: "[max-size]", _truncated: true },
+      cut,
+    ]);
+  });
+
   it("stays within the limit when the names alone are over it", () => {
     const { logger, events } = collect({ trustedContext: Object.fromEntries(Array.from({ length: 2_000 }, (_, index) => [`key-${index}`, "value"])) });
     logger.info("m");
@@ -172,7 +207,7 @@ describe("trusted field size", () => {
 
   it("keeps a field that a stage made larger while the event can hold it, then marks it", () => {
     for (const [size, kept] of [[60_000, true], [70_000, false], [200_000, false]] as const) {
-      const grow: PipelineStage = (event) => ({ ...event, trusted: { ...event.trusted, a: "x".repeat(size / 2), b: "x".repeat(size / 2) } });
+      const grow: PipelineStage = (event) => ({ ...event, trusted: { ...factsOf(event), a: "x".repeat(size / 2), b: "x".repeat(size / 2) } });
       const { logger, events } = collect({ trustedContext: { region: "eu" }, pipeline: [grow] });
       logger.info("m".repeat(10_000), { a: 1 });
       const { event } = validateAndSerialize(events[0]);
@@ -192,7 +227,7 @@ describe("trusted field that a stage made too large", () => {
     ["nested list", { list: Array.from({ length: 300_000 }, () => 1) }],
   ])("is marked when a %s before the facts uses up the walk", (_name, large) => {
     for (const pipeline of [[], [redactSecFn()]]) {
-      const { logger, events } = collect({ trustedContext: { region: "eu" }, pipeline: [(event) => ({ ...event, trusted: { ...large, ...event.trusted } }), ...pipeline] });
+      const { logger, events } = collect({ trustedContext: { region: "eu" }, pipeline: [(event) => ({ ...event, trusted: { ...large, ...factsOf(event) } }), ...pipeline] });
       logger.info("m", { a: 1 });
       const { event } = validateAndSerialize(events[0]);
       expect(event.trusted).toEqual({ _truncated: true, _reason: "size_limit" });
@@ -290,7 +325,7 @@ describe("trusted field redaction", () => {
     const set = (value: unknown): PipelineStage => (event) => ({ ...event, trusted: value }) as unknown as LogEvent;
     const error = set(new Error("test-private-diagnostic"));
     const copy: PipelineStage = (event) => JSON.parse(JSON.stringify(event)) as LogEvent;
-    const spread: PipelineStage = (event) => ({ ...event, trusted: { ...event.trusted } });
+    const spread: PipelineStage = (event) => ({ ...event, trusted: { ...factsOf(event) } });
     const cases: Array<[string, PipelineStage[], typeof sinkHttp]> = [
       ["text", [set("test-private-diagnostic")], sinkHttp],
       ["Error", [error], sinkHttp],
@@ -313,12 +348,22 @@ describe("trusted field redaction", () => {
     for (const [name, pipeline, sink] of cases.slice(-2)) expect(await send(pipeline, sink), name).toEqual({ region: "eu" });
   });
 
+  it.each(["[redacted]", "test-mask"])("gives a valid event when the whole field is masked with %j", (replacement) => {
+    const decision = createKeyDecisionEvent({ stage: "verify", decision: "allow", category: "allowed", timestamp: now(), correlation: { requestId: "req-001" } });
+    const mask = redactSecFn({ keys: ["trusted"], replacement });
+    const { logger, events } = collect({ trustedContext: { region: "eu" }, pipeline: [(event) => ({ ...toKeyDecisionLogEvent(decision), trusted: event.trusted }), mask] });
+    logger.info("m");
+    expect(events[0].trusted).toBe(replacement);
+    expect(isValidLogEvent(events[0])).toBe(true);
+    expect(fromKeyDecisionLogEvent(events[0])).toEqual({ valid: true, event: decision, issues: [] });
+  });
+
   it("keeps the size marks readable, whatever the rules match", async () => {
     const redact = { keys: ["_truncated"], patterns: [/_truncated|_reason|size_limit/] };
     const fetch = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true, status: 200 }));
     const { logger } = collect({
       trustedContext: { big: "x".repeat(9_000), region: "eu" },
-      pipeline: [(event) => (event.msg === "grown" ? { ...event, trusted: { blob: "x".repeat(300_000), ...event.trusted } } : event), redactSecFn(redact)],
+      pipeline: [(event) => (event.msg === "grown" ? { ...event, trusted: { blob: "x".repeat(300_000), ...factsOf(event) } } : event), redactSecFn(redact)],
       sinks: [sinkHttp({ url: "https://logs.example.com/ingest", fetch, redact })],
     });
     logger.info("cut");
@@ -409,7 +454,7 @@ describe("ctx is the same as without trustedContext", () => {
     const facts = { actor: { id: "a1", email: "ops@example.com" } };
     let calls = 0;
     const strip: PipelineStage = (event) => {
-      if (calls++ === 0) delete (event.trusted?.actor as Fields).email;
+      if (calls++ === 0) delete (factsOf(event).actor as Fields).email;
       return event;
     };
     const { logger, events } = collect({ trustedContext: facts, pipeline: [strip] });
