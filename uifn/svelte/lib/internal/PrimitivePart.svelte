@@ -12,9 +12,11 @@
   } from './compound.js';
   import {
     createSveltePartAction,
+    toSvelteElementProps,
     toSvelteSpreadProps,
     toSvelteUserPartProps,
   } from './props.js';
+  import type { SvelteEarlyEditReader } from './early-edits.js';
 
   interface Props {
     definition: SveltePrimitiveDefinition<any>;
@@ -29,6 +31,7 @@
     render?: import('svelte').Snippet<[SveltePrimitiveRenderPayload]>;
     ref?: HTMLElement | SVGElement | null;
     behavior?: SveltePartBehavior;
+    readEarlyEdit?: SvelteEarlyEditReader;
   }
 
   let {
@@ -44,6 +47,7 @@
     render,
     ref = $bindable(null),
     behavior,
+    readEarlyEdit,
   }: Props = $props();
 
   const initialDefinition = untrack(() => definition);
@@ -74,7 +78,8 @@
     delete forced.hidden;
     return forced;
   });
-  const spreadProps = $derived(toSvelteSpreadProps(partProps));
+  const earlyEditReader = untrack(() => readEarlyEdit);
+  const spreadProps = $derived((earlyEditReader ? toSvelteElementProps : toSvelteSpreadProps)(partProps));
   const fallbackContent = $derived.by(() => {
     epoch;
     return children === undefined
@@ -105,7 +110,10 @@
     registeredContainer = initialPart === 'portal' ? container : undefined;
     bridge.registerElement(initialPart, registeredValue, mountedNode, registeredContainer);
     if (partBehavior && mountedNode) detachBehavior = partBehavior.attach(mountedNode, bridge);
-  }, () => bridge.notifyDomCommit());
+  }, () => bridge.notifyDomCommit(), earlyEditReader && ((node) => (
+    // A read-only control can still be ticked until the scripts load; that is not an edit.
+    bridge.getSnapshot().state.readOnly ? undefined : earlyEditReader(node)
+  )));
   $effect(() => {
     const nextValue = many ? value : undefined;
     const nextContainer = initialPart === 'portal' ? container : undefined;

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.38
+## 0.0.40
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
+## 0.0.39
+
+- Update the exact UIfn pins.
 
 ## 0.0.37
 

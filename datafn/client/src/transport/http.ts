@@ -1,5 +1,6 @@
 import { DATAFN_ROUTE_TICKET_HEADER, type DatafnRouteProvider } from "@datafn/core";
 import { DatafnRegionalRouteCache, DatafnRegionalTransportError } from "./regional-route.js";
+import { isRateLimitCode } from "../remote/rate-limit-retry.js";
 import type { DatafnRemoteAdapter } from "../client.js";
 import type {
   HttpTransportAuthProvider,
@@ -47,15 +48,12 @@ function attachRetryAfter(result: unknown, header: string | null): void {
   target.details = { ...details, retryAfterMs };
 }
 
-/** Error codes a DataFn server or route sends with a 429 rate-limit response. */
-const RATE_LIMIT_CODES = new Set(["RATE_LIMITED", "DATAFN_ROUTE_RATE_LIMITED"]);
-
 /** True when the body is a DataFn error carrying a rate-limit code. */
 function isRateLimitErrorBody(result: unknown): boolean {
   if (!result || typeof result !== "object") return false;
   const error = (result as { error?: unknown }).error;
   if (!error || typeof error !== "object") return false;
-  return RATE_LIMIT_CODES.has(String((error as { code?: unknown }).code));
+  return isRateLimitCode((error as { code?: unknown }).code);
 }
 
 /**

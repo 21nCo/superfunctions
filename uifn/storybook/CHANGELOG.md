@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.40
+## 0.0.42
 
 - Update the theme and registry pins and regenerated stories for the switched-off elevation shadow fix.
+
+## 0.0.41
+
+- Use the registry catalog with the form control, menu selection, overlay offset, forced-colors and selector changes.
 
 ## 0.0.39
 
