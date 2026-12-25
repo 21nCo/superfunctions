@@ -8,7 +8,7 @@ import type {
   UIFnSelectionController,
   UIFnTextInputController,
 } from '@uifn/core/primitives';
-import { createUIFnFormBridge, type UIFnFormBridge } from './form';
+import { createUIFnFormBridge, createUIFnNativeFormResetBinding, type UIFnFormBridge } from './form';
 import type { UIFnDomPlatform } from './platform';
 
 export interface UIFnInputDomBinding {
@@ -195,13 +195,15 @@ export function createUIFnClipboardCapability(platform: UIFnDomPlatform): UIFnCl
   });
 }
 
+/** `signal` ends a pick that is still open: it rejects with the signal's reason and leaves the input alone. */
 export function createUIFnNativeFilePickerCapability(
   platform: UIFnDomPlatform,
   input: HTMLInputElement,
-): UIFnFilePickerCapability {
+) {
   return Object.freeze({
-    pick(options: { readonly accept?: string; readonly multiple: boolean }) {
+    pick(options: { readonly accept?: string; readonly multiple: boolean; readonly signal?: AbortSignal }) {
       platform.scope.assertAlive('open native file picker');
+      if (options.signal?.aborted) return Promise.reject(options.signal.reason);
       input.accept = options.accept ?? '';
       input.multiple = options.multiple;
       return new Promise<readonly UIFnFileDescriptor[]>((resolve, reject) => {
@@ -217,19 +219,22 @@ export function createUIFnNativeFilePickerCapability(
           }))));
         };
         const onCancel = () => { cleanup(); reject(createUIFnError({ code: 'UIFN_FILE_REJECTED', package: '@uifn/dom', component: 'FileUpload', message: 'The native file picker was cancelled.', recoverable: true })); };
+        const onAbort = () => { cleanup(); reject(options.signal?.reason); };
         const cleanup = () => {
           input.removeEventListener('change', onChange);
           input.removeEventListener('cancel', onCancel);
+          options.signal?.removeEventListener('abort', onAbort);
           releaseResource();
         };
         input.addEventListener('change', onChange, { once: true });
         input.addEventListener('cancel', onCancel, { once: true });
+        options.signal?.addEventListener('abort', onAbort, { once: true });
         releaseResource = platform.scope.track('listener', cleanup, 'native-file-picker');
         try { input.click(); }
         catch (cause) { cleanup(); reject(isUIFnError(cause) ? cause : createUIFnError({ code: 'UIFN_INPUT_CAPABILITY_UNAVAILABLE', package: '@uifn/dom', component: 'FileUpload', cause })); }
       });
     },
-  });
+  }) satisfies UIFnFilePickerCapability;
 }
 
 export function createUIFnFileInputBinding(
@@ -255,7 +260,8 @@ export function createUIFnFileInputBinding(
     update();
   });
   const form = input.form ?? owner.closest('form');
-  const releaseReset = form ? scope.on('reset', (event) => { if (event.target === form) controller.actions.reset(); }) : () => undefined;
+  // On the form itself: a reset event does not leave a shadow root, and the app can stop it.
+  const formReset = form ? createUIFnNativeFormResetBinding(scope, form, () => controller.actions.reset()) : null;
   const releaseResource = scope.track('formBridge', () => undefined, `${controller.state.ids.root ?? owner.id}-file-binding`);
   return {
     formBridge: null,
@@ -263,7 +269,7 @@ export function createUIFnFileInputBinding(
       if (destroyed) return;
       destroyed = true;
       controller.actions.setFieldsetDisabled(false);
-      releaseReset();
+      formReset?.destroy();
       releaseFieldset();
       releaseListener();
       unsubscribe();

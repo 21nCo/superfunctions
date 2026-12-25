@@ -36,6 +36,7 @@ function primitiveMetadata() {
 
 /** Helpers a primitive's own entry exports beside its runtime, for adapters that import only that entry. */
 const PRIMITIVE_ENTRY_EXTRAS = Object.freeze({
+  button: { runtime: [], types: ['ButtonLinkProps'] },
   field: { runtime: ['getFieldControlBinding', 'resolveFieldControlInputs'], types: ['FieldControlBinding', 'FieldControlInputs', 'ResolvedFieldControlInputs'] },
 });
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.38
+
+- Update exact UIfn pins for the Svelte form control fixes and the Checkbox, RadioGroup, FileUpload and Button changes in `@uifn/core`.
+- `createUIFnNativeFilePickerCapability`: `pick` takes an optional `signal` that ends an open pick and removes its listeners.
+
 ## 0.0.37
 
 - Update exact UIfn dependency pins for theme stylesheet validation.

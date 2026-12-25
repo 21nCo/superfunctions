@@ -13,7 +13,7 @@ export {
   type AlertDialogController,
 } from './alert-dialog';
 export { AvatarContract, type AvatarProps, type AvatarStatus, type AvatarState, type AvatarContractParts } from './avatar';
-export { ButtonContract, type ButtonProps, type ButtonState, type ButtonContractParts } from './button';
+export { ButtonContract, type ButtonProps, type ButtonLinkProps, type ButtonState, type ButtonContractParts } from './button';
 export {
   BadgeContract,
   BreadcrumbContract,

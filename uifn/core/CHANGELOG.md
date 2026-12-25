@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.39
+
+- Checkbox and RadioGroup: a click on the label text or another part of the label changes the control, and each change is reported once. Space and Enter on the box change it once, a read-only control stays as it is, and a form reset reports the value it puts back.
+- FileUpload: `update({ files })` sets the shown files without calling `onFilesChange`. Files over a limit are refused: the earlier files stay and `onReject` is called.
+- FileUpload: a picker that rejects with an `AbortError` counts as cancelled and the earlier state comes back. Every other rejection stays an error.
+- FileUpload: subscribers are told when a native `File` is chosen or refused, and when files are replaced by others of the same count and size. The late result of a picker another one took over from is ignored.
+- FileUpload: in Svelte and Solid, a trigger or delete button inside the dropzone no longer opens the picker through the dropzone as well.
+- RadioGroup: the hidden input of a disabled item is disabled, so its label cannot change the choice.
+- Button: `href` (with `target`, `rel` and `download`) gives the parts of a link; `ButtonLinkProps` is its type.
+
 ## 0.0.38
 
 - Keep the UIfn front door, Core and Registry aligned for the theme stylesheet validation update.

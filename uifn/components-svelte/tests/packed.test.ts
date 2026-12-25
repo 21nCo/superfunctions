@@ -81,8 +81,10 @@ describe('packed @uifn/components-svelte', () => {
 <Input.Root style={{ width: '20%' }} aria-label="Name" />
 `);
     const config = 'tsconfig.string-style.json';
+    // A workspace install can hold two copies of svelte's types, which conflict with each other. The declarations
+    // themselves are checked by the test that type-checks a consumer below.
     writeFileSync(path.join(consumer, config), JSON.stringify({
-      compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', strict: true, noEmit: true, types: [] },
+      compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', strict: true, skipLibCheck: true, noEmit: true, types: [] },
       files: [fixture],
     }));
     run('npm', ['exec', '--offline', '--', 'svelte-check', '--tsconfig', config], consumer);

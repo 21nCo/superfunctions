@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.19
+
+- Update exact UIfn pins for the link button style in `@uifn/components`.
+
 ## 0.1.0-experimental.18
 
 - Align exact UIfn dependencies with the popup fixes.

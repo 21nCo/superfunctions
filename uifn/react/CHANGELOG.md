@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.40
+
+- Update exact UIfn pins for the Svelte form control fixes and the Checkbox, RadioGroup, FileUpload and Button changes in `@uifn/core`.
+
 ## 0.0.39
 
 - Update exact UIfn dependency pins for theme stylesheet validation.

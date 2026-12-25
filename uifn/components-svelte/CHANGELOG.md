@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.39
+
+- Every styled part passes the bindings of its headless part through: `bind:value`, `bind:checked`, `bind:files`, `bind:open`, `bind:ref` and the others now reach the app, and their types are the headless part's. As before, a Textarea does not report typed text through `bind:value`; use `value` with `oninput`.
+- Button: `href` renders a link with the button look.
+- Through `@uifn/svelte`: typing in an Input keeps the caret, early edits stay, label clicks change Checkbox and RadioGroup, and the FileUpload trigger opens the file picker.
+
 ## 0.0.38
 
 - Update exact UIfn dependency pins for theme stylesheet validation.

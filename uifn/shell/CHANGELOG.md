@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.10
+
+- Update exact UIfn pins for the Svelte form control fixes and the Checkbox, RadioGroup, FileUpload and Button changes in `@uifn/core`.
+
 ## 0.1.0-experimental.9
 
 - Align exact UIfn dependencies with the `@uifn/core` release that requires an ID source; no code changes.
