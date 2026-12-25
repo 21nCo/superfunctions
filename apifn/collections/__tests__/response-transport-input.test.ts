@@ -459,6 +459,26 @@ describe("encodeGraph", () => {
         }
       });
 
+      it.each<[string, (query: object) => void]>([
+        ["a note", (query) => Object.assign(query, { note: "sample" })],
+        ["a symbol", (query) => Object.assign(query, { [Symbol("note")]: 1 })],
+        ["an accessor that the engine does not read", own("note")],
+        ["an own valueOf", own("valueOf")],
+      ])("arrives when its parameters have %s, also as a key", async (_label, change) => {
+        for (const [address, edit, expected] of [
+          ["https://example.test/?q=a%20b#", () => {}, "https://example.test/?q=a%20b#"],
+          ["https://example.test/path", append, "https://example.test/path?b=2+3"],
+          ["https://example.test/?a=1", append, "https://example.test/?a=1&b=2+3"],
+        ] as const) {
+          const url = new URL(address);
+          edit(url.searchParams);
+          change(url.searchParams);
+          const { received } = await transfer([url, new Map([[url, "kept"]])]);
+          expect(received[0].href).toBe(expected);
+          expect(received[1].get(received[0])).toBe("kept");
+        }
+      });
+
       it("is read before the caller gets a turn to change the parameters", async () => {
         const url = new URL("https://example.test/path");
         append(url.searchParams);

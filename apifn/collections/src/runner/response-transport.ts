@@ -202,10 +202,14 @@ export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> 
   if (chunk.length) yield chunk;
 }
 
+/** What the engine reads of a URL's search parameters to bring its address up to date. */
+const QUERY_READS = ["size", Symbol.toPrimitive, "toString"];
+
 /**
  * Whether reading a URL's address runs no code of the caller's. After an edit of the search parameters the engine
  * brings the address up to date only when it is read, through properties of the parameters that the caller can
- * replace. A URL whose parameters have any property of their own, or another prototype, is therefore not carried.
+ * replace. A URL whose parameters have one of those of their own, or another prototype, is therefore not carried,
+ * edited or not, because the engine does not tell whether an edit is waiting. Other properties do not matter.
  *
  * Known limit: the engine offers no other way to reach the parameters, and none to learn the length of the query
  * first, so a query not used before is parsed here in one go, before the budget can refuse the address and without
@@ -213,7 +217,7 @@ export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> 
  */
 function canReadAddress(url: object): boolean {
   const query = readUrl(url, "searchParams");
-  return Object.getPrototypeOf(query) === URLSearchParams.prototype && Reflect.ownKeys(query).length === 0;
+  return Object.getPrototypeOf(query) === URLSearchParams.prototype && !QUERY_READS.some((key) => Object.hasOwn(query, key));
 }
 
 /** Longest property name, and longest piece of a text, in one operation. */
@@ -497,12 +501,13 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
  * may be after earlier messages were sent.
  *
  * Carried are primitives, arrays, Maps, Sets, dates, URLs, and the enumerable properties of other objects,
- * whose class is lost. Anything else arrives as undefined: functions, symbols, accessors, proxies,
- * binary data, regular expressions, errors, promises, URLs whose search parameters were given properties or
- * another prototype, and objects without properties of the engine's own kinds, such as Intl formats, or of the
- * platform classes listed above, such as Headers. The few other classes that Node.js writes in JavaScript, such as
- * net.BlockList, cannot be told from a caller's class and arrive as an object with the properties they show. An
- * object is listed in one go, because the engine cannot list only some of its properties, and at most twice.
+ * whose class is lost. Anything else arrives as undefined: functions, symbols, accessors, proxies, binary data,
+ * regular expressions, errors, promises, URLs whose search parameters were given another prototype or a size or
+ * text conversion of their own, and objects without properties of the engine's own kinds, such as Intl formats, or
+ * of the platform classes listed above, such as Headers. The few other classes that Node.js writes in JavaScript,
+ * such as net.BlockList, cannot be told from a caller's class and arrive as an object with the properties they
+ * show. An object is listed in one go, because the engine cannot list only some of its properties, and at most
+ * twice.
  */
 export async function encodeGraph(
   roots: unknown[], send: (ops: TransportOp[]) => void, turn: () => Promise<void>,
