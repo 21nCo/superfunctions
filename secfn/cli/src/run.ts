@@ -172,6 +172,12 @@ async function runEnvRun(parsed: ParsedArgs): Promise<void> {
   const env = await runtime.toEnv(setName);
   const [command, ...args] = parsed.rest;
   if (!command) throw new Error("secfn env run requires a command after --");
+  // Checked here so that the message names only the secret.
+  for (const [name, value] of Object.entries(env)) {
+    if (`${name}${value}`.includes("\0")) {
+      throw new Error(`The secret ${JSON.stringify(name)} contains a NUL character and cannot be passed to a command`);
+    }
+  }
 
   // The CLI's own key can read every set it is allowed to, so the child does not
   // inherit it. A secret of that name in the resolved set is still passed.
@@ -263,7 +269,7 @@ const LOOPBACK_DEADLINE_MS = 5 * 60 * 1000;
 /**
  * Sends a plain HTTP request straight to this machine, without the global
  * `fetch`, a proxy set in the environment or the system resolver.
- * Redirects are not followed: the runtime client rejects any non-2xx response.
+ * A redirect is refused as soon as its headers arrive, as `fetch` does with `redirect: "error"`.
  */
 const fetchFromLoopback: typeof fetch = async (input, init) => {
   const deadline = AbortSignal.timeout(LOOPBACK_DEADLINE_MS);
@@ -286,8 +292,13 @@ const fetchFromLoopback: typeof fetch = async (input, init) => {
       request.on("close", noResponse);
       request.end(init?.body);
     });
+    const status = response.statusCode ?? 0;
+    if (status >= 300 && status < 400) {
+      response.destroy();
+      throw new Error(`The SecFn server answered with a redirect (${status}), which is not followed`);
+    }
     const body = await buffer(response);
-    return new Response(body.length > 0 ? body : null, { status: response.statusCode });
+    return new Response(body.length > 0 ? body : null, { status });
   } catch (error) {
     if (deadline.aborted) throw new Error("The SecFn server did not finish its response within 5 minutes");
     throw error;

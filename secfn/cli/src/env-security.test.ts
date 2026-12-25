@@ -359,6 +359,25 @@ describe("output of the CLI process", () => {
     ["run", ["--", process.execPath, "-e", "console.log('child started')"]],
   ];
 
+  it.each([
+    ["value", { SERVICE_PASSWORD: "test-password\0tail" }, "SERVICE_PASSWORD"],
+    ["name", { "SERVICE\0PASSWORD": "test-password" }, "SERVICE\\u0000PASSWORD"],
+  ])("names only the secret when its %s contains a NUL character and starts no command", async (_part, secrets, shown) => {
+    await withServer((_request, response) => {
+      response.end(JSON.stringify({ ok: true, data: { name: "prod", secrets } }));
+    }, async (port) => {
+      const result = await runProcess(["run", "--set", "prod", "--", process.execPath, "-e", "console.log('child started')"], {
+        SECFN_ENDPOINT: `http://127.0.0.1:${port}/secfn`,
+      });
+
+      expect(result).toEqual({
+        code: 1,
+        stdout: "",
+        stderr: `The secret "${shown}" contains a NUL character and cannot be passed to a command\n`,
+      });
+    });
+  });
+
   /** Runs `env <command>` with NODE_DEBUG set to `value`, or unset, against a server that counts its requests. */
   async function runWithNodeDebug(value: string | undefined, command: string, rest: string[], nodeOptions?: string[]) {
     let requests = 0;
@@ -416,7 +435,9 @@ describe("redirects", () => {
     await withServer((request, response) => {
       requested.push(request.url ?? "");
       if (request.url?.startsWith("/secfn/")) {
-        response.writeHead(status, { location: "/elsewhere" }).end();
+        // The body never ends: the redirect is refused on its headers.
+        response.writeHead(status, { location: "/elsewhere" });
+        response.write(JSON.stringify({ ok: false, error: { code: "test", message: "example-body-text" } }));
       } else {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(SECRETS_BODY);
@@ -424,8 +445,9 @@ describe("redirects", () => {
     }, async (port) => {
       vi.stubEnv("SECFN_ENDPOINT", `http://127.0.0.1:${port}/secfn`);
 
-      await expect(pull()).rejects.toThrow();
-      await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])).rejects.toThrow();
+      const refusal = new Error(`The SecFn server answered with a redirect (${status}), which is not followed`);
+      await expect(pull()).rejects.toThrow(refusal);
+      await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])).rejects.toThrow(refusal);
 
       expect(requested).toEqual(Array(2).fill(RESOLVE_PATH));
       expect(console.log).not.toHaveBeenCalled();
