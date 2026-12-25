@@ -41,6 +41,7 @@ import { welcomeEmailTemplate, passwordResetTemplate, notificationTemplate } fro
 import {
   createRouter,
   PayloadTooLargeError as RouterPayloadTooLargeError,
+  type Middleware,
   type RouteContext,
 } from '@superfunctions/http';
 import { wrapWithSchema, type Adapter } from '@superfunctions/db';
@@ -71,10 +72,8 @@ const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 const SUPPORTED_PUSH_PLATFORMS = ['ios', 'android', 'web'] as const;
 
-async function parseJsonBody<T = unknown>(req: Request, ctx: Pick<RouteContext, 'json'>): Promise<T> {
+async function parseJsonBody<T = unknown>(ctx: Pick<RouteContext, 'json'>): Promise<T> {
   try {
-    // A body that the host has read from is incomplete, even when the rest parses.
-    if (req.bodyUsed) throw new TypeError('Request body was already read');
     return await ctx.json<T>();
   } catch (error) {
     throwIfTooLarge(error);
@@ -84,14 +83,34 @@ async function parseJsonBody<T = unknown>(req: Request, ctx: Pick<RouteContext, 
   }
 }
 
-/** Applies the size limit on a route that ignores its body. A body that cannot be read stays ignored. */
+/** Applies the size limit on a route that takes no body. A body of unknown size is refused. */
 async function enforceBodyLimit(ctx: Pick<RouteContext, 'text'>): Promise<void> {
   try {
     await ctx.text();
   } catch (error) {
     throwIfTooLarge(error);
+    throw new ValidationError('Request body could not be read', {
+      details: { reason: 'Request body could not be read' }, cause: error,
+    });
   }
 }
+
+/**
+ * Refuses a body that was read from outside the route context: it is incomplete, even when the rest parses.
+ * A body read through the context is cached there, so middleware and the handler can share it.
+ */
+const guardBodyReads: Middleware = (req, ctx, next) => {
+  let readByContext = false;
+  const guard = <T>(read: () => Promise<T>) => async (): Promise<T> => {
+    if (!readByContext && req.bodyUsed) throw new TypeError('Request body was already read');
+    readByContext = true;
+    return read();
+  };
+  ctx.json = guard(ctx.json) as RouteContext['json'];
+  ctx.text = guard(ctx.text);
+  ctx.formData = guard(ctx.formData);
+  return next();
+};
 
 function throwIfTooLarge(error: unknown): void {
   if (error instanceof RouterPayloadTooLargeError) {
@@ -434,6 +453,8 @@ export class Sendfn implements SendfnClient {
 
       this.router = createRouter({
           maxBodyBytes: this.maxBodyBytes,
+          // First, so that it also covers middleware that the host adds with router.use().
+          middleware: [guardBodyReads],
           routes: [
               // POST /email
               {
@@ -443,7 +464,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.email(await parseJsonBody(req, ctx) as SendEmailParams),
+                      async () => this.email(await parseJsonBody(ctx) as SendEmailParams),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -455,7 +476,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.sms(validateSmsParams(await parseJsonBody(req, ctx))),
+                      async () => this.sms(validateSmsParams(await parseJsonBody(ctx))),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -467,7 +488,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.whatsapp(await parseJsonBody(req, ctx) as SendWhatsAppParams),
+                      async () => this.whatsapp(await parseJsonBody(ctx) as SendWhatsAppParams),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -479,7 +500,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.push(await parseJsonBody(req, ctx) as SendPushParams),
+                      async () => this.push(await parseJsonBody(ctx) as SendPushParams),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -491,7 +512,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.registerDevice(await parseJsonBody(req, ctx) as RegisterDeviceParams),
+                      async () => this.registerDevice(await parseJsonBody(ctx) as RegisterDeviceParams),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -502,6 +523,7 @@ export class Sendfn implements SendfnClient {
                   middleware: adminRouteMiddleware,
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(req, async () => {
+                      await enforceBodyLimit(ctx);
                       const userId = ctx.query.get('userId');
                       const platform = ctx.query.get('platform');
 
@@ -527,7 +549,7 @@ export class Sendfn implements SendfnClient {
                     withEnvelope(
                       req,
                       async () => {
-                        const body = await parseJsonBody(req, ctx);
+                        const body = await parseJsonBody(ctx);
 
                         if (!body || typeof body !== 'object' || Array.isArray(body)) {
                           throw new ValidationError('Request body must be a JSON object');
@@ -569,6 +591,7 @@ export class Sendfn implements SendfnClient {
                   middleware: adminRouteMiddleware,
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(req, async () => {
+                      await enforceBodyLimit(ctx);
                       const params = {
                           referenceId: ctx.query.get('referenceId') || undefined,
                           referenceType: ctx.query.get('referenceType') as any || undefined,
@@ -592,7 +615,7 @@ export class Sendfn implements SendfnClient {
                     return withEnvelope(
                       req,
                       async () =>
-                        this.awsSesWebhookHandler.handleSnsNotification(await parseJsonBody<SnsMessage>(req, ctx), {
+                        this.awsSesWebhookHandler.handleSnsNotification(await parseJsonBody<SnsMessage>(ctx), {
                           requestId,
                         }),
                       { requestId }

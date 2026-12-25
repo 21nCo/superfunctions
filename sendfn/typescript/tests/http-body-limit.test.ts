@@ -184,6 +184,80 @@ describe('HTTP request body limit', () => {
     expect(deactivate).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['json', 'text'] as const)('sends an email whose body middleware read with ctx.%s()', async (method) => {
+    const { create, sendEmail } = setup();
+    const { router } = create();
+    router.use(async (_req: Request, ctx: any, next: () => Promise<Response>) => {
+      await ctx[method]();
+      return next();
+    });
+
+    expect((await post(router, emailBody(4096).body)).status).toBe(201);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers 400 for a body that router middleware has partly read outside the context', async () => {
+    const { create, sendEmail } = setup();
+    const { router } = create();
+    router.use(async (req: Request, _ctx: any, next: () => Promise<Response>) => {
+      const reader = req.body!.getReader();
+      await reader.read();
+      reader.releaseLock();
+      return next();
+    });
+
+    const response = await post(router, ' '.repeat(64 * 1024) + emailBody(4096).body, 'stream');
+
+    expect(response.status).toBe(400);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['/devices?userId=user-1', 'getDevices'],
+    ['/events', 'queryEvents'],
+  ] as const)('answers 413 for GET %s with a declared body over the limit', async (path, query) => {
+    const client = setup(4096).create();
+    const run = vi.spyOn(client, query).mockResolvedValue([]);
+    const get = (size: number): Promise<Response> => client.router.handle(new Request(`http://localhost${path}`, {
+      headers: {
+        authorization: 'Bearer test-admin-key',
+        'content-length': String(size),
+        'x-request-id': 'req_body_limit',
+      },
+    }));
+
+    const tooLarge = await get(4097);
+
+    expect(tooLarge.status).toBe(413);
+    await expect(tooLarge.json()).resolves.toMatchObject({
+      error: { code: 'SENDFN_PAYLOAD_TOO_LARGE', retryable: false },
+      meta: { requestId: 'req_body_limit' },
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect((await get(4096)).status).toBe(200);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['locked', 'partly read'])('keeps the device when the body of the delete is %s', async (state) => {
+    const client = setup(4096).create();
+    const deactivate = vi.spyOn(client, 'deactivateDevice').mockResolvedValue(undefined);
+    const remove = request('x'.repeat(4097), 'stream', 'DELETE', '/devices?token=test-device-token');
+    const reader = remove.body!.getReader();
+    if (state === 'partly read') {
+      await reader.read();
+      reader.releaseLock();
+    }
+
+    const response = await client.router.handle(remove);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'SENDFN_VALIDATION_ERROR', details: { reason: 'Request body could not be read' } },
+      meta: { requestId: 'req_body_limit' },
+    });
+    expect(deactivate).not.toHaveBeenCalled();
+  });
+
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])('refuses a limit of %s at creation', (limit) => {
     const { create, initialize } = setup(limit);
 
