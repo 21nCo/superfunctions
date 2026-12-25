@@ -189,6 +189,17 @@ export function trustedFields(...layers: Array<Record<string, unknown> | undefin
 // The schema fields. Walked on their own budget, so no other field can turn ctx, trusted, level or an id into MAX_SIZE.
 export const OWN_BUDGET = new Set<string>(["msg", "tags", "ctx", "trusted", ...METADATA_FIELDS]);
 
+// Sanitized copies of a non-record `trusted` field (such as an Error) that became a record only during sanitization.
+const nonRecordTrusted = new WeakSet<object>();
+
+export function isNonRecordTrusted(value: unknown): boolean {
+  return typeof value === "object" && value !== null && nonRecordTrusted.has(value);
+}
+
+export function markNonRecordTrusted(value: object): void {
+  nonRecordTrusted.add(value);
+}
+
 /**
  * Returns a JSON-safe copy of every field of an event: msg becomes a string,
  * tags (at most MAX_TAGS) strings, and every other field is sanitized like
@@ -207,8 +218,17 @@ export function sanitizeEvent(event: LogEvent): LogEvent {
       } else if (key === "tags" && Array.isArray(value)) {
         sanitized.tags = bounded(() => Array.from({ length: Math.min(value.length, MAX_TAGS) }, (_, index) => sanitizeNode(tagText(value[index]), new Set(), 0)));
       } else {
-        // Over its own budget trusted would lose fields without a mark, so the marker replaces it (unmeasured, so no _originalSize).
-        const clean = () => { const copied = sanitizeNode(value, new Set(), 0); return key === "trusted" && budget < 0 ? { _truncated: true, _reason: "size_limit" } : copied; };
+        // Over its own budget a trusted record would lose fields without a mark, so the marker replaces it (unmeasured, so no _originalSize).
+        // A non-record trusted value (such as an Error) that becomes a record during sanitization is tracked so whole-field redaction still masks it.
+        const clean = () => {
+          const record = key === "trusted" && isRecord(value) && !nonRecordTrusted.has(value);
+          const copied = sanitizeNode(value, new Set(), 0);
+          if (key === "trusted") {
+            if (record && budget < 0) return { _truncated: true, _reason: "size_limit" };
+            if (!record && isRecord(copied)) nonRecordTrusted.add(copied);
+          }
+          return copied;
+        };
         setOwn(sanitized, key, own ? bounded(clean) : clean());
       }
     };

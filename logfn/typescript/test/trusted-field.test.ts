@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createLogger,
@@ -249,6 +250,37 @@ describe("trusted field redaction", () => {
       logger.info("m");
       expect(events[0].trusted).toBe("[redacted]");
     }
+  });
+
+  it("masks a stage's Error or oversized non-record in trusted as a whole, also through the HTTP sink", async () => {
+    const cases: unknown[] = [
+      new Error("test-private-diagnostic"),
+      new DOMException("test-private-diagnostic", "AbortError"),
+      runInNewContext("new Error('test-private-diagnostic')"),
+      new Error("x".repeat(300_000)),
+      "x".repeat(300_000),
+      Array.from({ length: 300_000 }, () => "x"),
+    ];
+    for (const value of cases) {
+      let reads = 0;
+      const attach: PipelineStage = (event) => Object.defineProperty({ ...event }, "trusted", {
+        enumerable: true,
+        get() { reads += 1; return value; },
+      }) as LogEvent;
+      const { logger, events } = collect({ pipeline: [attach, redactSecFn({ keys: ["trusted"] })] });
+      logger.info("m");
+      expect(reads).toBe(1);
+      expect(events[0].trusted).toBe("[redacted]");
+    }
+    const fetch = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true, status: 200 }));
+    const errStage: PipelineStage = (event) => ({ ...event, trusted: new Error("test-private-diagnostic") }) as unknown as LogEvent;
+    for (const pipeline of [[errStage], [errStage, redactSecFn()]]) {
+      const { logger } = collect({ pipeline, sinks: [sinkHttp({ url: "https://logs.example.com/ingest", fetch, redact: { keys: ["trusted"] } })] });
+      logger.info("m");
+      await logger.flush();
+    }
+    const sent = fetch.mock.calls.flatMap(([, init]) => (JSON.parse(init.body) as { events: LogEvent[] }).events);
+    expect(sent.map((event) => event.trusted)).toEqual(["[redacted]", "[redacted]"]);
   });
 
   it("keeps the size marks readable, whatever the rules match", async () => {

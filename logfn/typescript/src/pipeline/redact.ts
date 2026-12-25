@@ -6,7 +6,7 @@
  */
 
 import type { LogEvent, PipelineStage } from "../types.js";
-import { OWN_BUDGET, sanitizeEvent } from "../validation.js";
+import { OWN_BUDGET, isNonRecordTrusted, markNonRecordTrusted, sanitizeEvent } from "../validation.js";
 
 /** Replacement written in place of a redacted value */
 export const REDACTED = "[redacted]";
@@ -646,7 +646,7 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
       redacted.msg = redactor.allowlist.has(key) ? String(value) : redactText(String(value), redactor);
     } else if (key === "ctx") {
       redacted.ctx = redactNode(value, redactor, "", new Set(), 0);
-    } else if (key === "trusted" && isRecord(value)) {
+    } else if (key === "trusted" && isRecord(value) && !isNonRecordTrusted(value)) {
       // Any other value, from a stage, is no checked fact: below, its name can make it sensitive as a whole.
       redacted.trusted = redactTrusted(value, redactor);
     } else if (key === "tags" && Array.isArray(value)) {
@@ -657,7 +657,9 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
       // A value is replaced when the written name is sensitive too, so redacting the output again keeps it.
       const allowed = redactor.allowlist.has(key);
       const name = OWN_BUDGET.has(key) ? key : uniqueKey(redacted, allowed ? key : redactText(key, redactor), used, OWN_BUDGET);
-      setOwn(redacted, name, !allowed && (redactor.isSensitive(key) || redactor.isSensitive(name)) ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0));
+      const masked = !allowed && (redactor.isSensitive(key) || redactor.isSensitive(name)) ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0);
+      if (key === "trusted" && isNonRecordTrusted(value) && isRecord(masked)) markNonRecordTrusted(masked);
+      setOwn(redacted, name, masked);
     }
   }
   return redacted as unknown as LogEvent;
