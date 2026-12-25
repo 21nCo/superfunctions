@@ -89,6 +89,14 @@ def _normalize_tags(tags: Any) -> list[Any]:
     return list(tags) if isinstance(tags, (list, tuple)) else []
 
 
+def _id_text(value: Any) -> str:
+    # The real type decides: a proxy or mock only reports a scalar class.
+    if issubclass(type(value), str):
+        # In full, so a pipeline stage can shorten it: the size limits apply after the pipeline.
+        return str.__str__(value)
+    return _tag_text(sanitize_value(value)) if issubclass(type(value), (int, float)) else UNSERIALIZABLE
+
+
 def _merge_correlation(*layers: LogCorrelation | LogCorrelationOverrides | None) -> LogCorrelation:
     # A copy of the correlation fields only, later layers winning, so no other
     # key of a caller's dict can reach the top level of an event. A field set
@@ -99,13 +107,7 @@ def _merge_correlation(*layers: LogCorrelation | LogCorrelationOverrides | None)
         if isinstance(layer, dict):
             values = cast(dict[str, Any], layer)
             merged.update({field: values[field] for field in _CORRELATION_FIELDS if field in values})
-    # The real type decides: a proxy or mock only reports a scalar class.
-    ids = {
-        field: _tag_text(sanitize_value(value)) if issubclass(type(value), (str, int, float)) else UNSERIALIZABLE
-        for field, value in merged.items()
-        if value is not None
-    }
-    return cast(LogCorrelation, ids)
+    return cast(LogCorrelation, {field: _id_text(value) for field, value in merged.items() if value is not None})
 
 
 def _copy_plain(value: Any) -> Any:
@@ -139,6 +141,17 @@ class _AttachedSinks:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._entries: list[list[Any]] = []
+
+    # A lock cannot be pickled or deep-copied, but a logger with serializable
+    # sinks can, for example as a spawned worker's argument: a copy gets its own.
+    # The state is never empty: pickle protocols 0 and 1 skip an empty one.
+    def __getstate__(self) -> dict[str, Any]:
+        with self._lock:
+            return {"entries": [list(entry) for entry in self._entries]}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self._lock = threading.RLock()
+        self._entries = state["entries"]
 
     def attach(self, sink: Sink) -> Callable[[], None]:
         with self._lock:

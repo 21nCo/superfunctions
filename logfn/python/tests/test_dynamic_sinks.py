@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import gc
+import pickle
 import weakref
 from datetime import date, datetime
 from types import MethodType
@@ -391,3 +392,38 @@ def test_builtin_slot_method_attached_twice_delivers_once() -> None:
 def test_a_sink_must_be_callable() -> None:
     with pytest.raises(TypeError):
         Logger("app", [quiet]).add_sink(object())  # type: ignore[arg-type]
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def __call__(self, batch: list[LogEvent]) -> None:
+        self.messages.extend(event["msg"] for event in batch)
+
+
+@pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
+def test_a_default_logger_can_be_pickled(protocol: int) -> None:
+    restored = pickle.loads(pickle.dumps(Logger("app"), protocol))
+    events: list[LogEvent] = []
+    detach = restored.add_sink(events.extend)
+    restored.info("one")
+    detach()
+    restored.info("two")
+    assert [event["msg"] for event in events] == ["one"]
+
+
+@pytest.mark.parametrize("duplicate", [copy.deepcopy, lambda value: pickle.loads(pickle.dumps(value))])
+def test_a_copied_family_keeps_its_attached_sinks_apart_from_the_original(duplicate: Any) -> None:
+    sink = Recorder()
+    logger = Logger("app", [quiet])
+    detach = logger.add_sink(sink)
+    parent, child, copied = duplicate((logger, logger.child(), sink))
+    detach()
+    child.info("copy")
+    logger.info("original")
+    assert (sink.messages, copied.messages) == ([], ["copy"])
+    later = Recorder()
+    parent.add_sink(later)  # the copies are still one family
+    child.info("later")
+    assert later.messages == ["later"]

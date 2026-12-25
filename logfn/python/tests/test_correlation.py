@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 from logfn import LogCorrelation, LogCorrelationOverrides, Logger, create_logger, with_request_ids
 from logfn.types import LogEvent
+from logfn.validation import MAX_TRAVERSAL
 
 
 def test_top_level_correlation_inheritance_and_input_isolation() -> None:
@@ -90,3 +91,17 @@ def test_an_assigned_correlation_cannot_replace_other_event_fields() -> None:
     logger.correlation = cast(Any, {"level": "fatal", "msg": "spoofed", "requestId": "request"})
     logger.info("real")
     assert events[0]["level"] == "info" and events[0]["msg"] == "real" and events[0]["requestId"] == "request"
+
+
+def test_a_long_id_reaches_the_pipeline_in_full_and_is_bounded_after_it() -> None:
+    events: list[LogEvent] = []
+    long_id = "x" * MAX_TRAVERSAL + "request-suffix"
+
+    def shorten(event: LogEvent) -> LogEvent:
+        return {**event, "requestId": event["requestId"][-14:]}
+
+    logger = Logger("app", [events.extend], correlation={"requestId": long_id}, pipeline=[shorten])
+    logger.info("parent")
+    logger.child(correlation={"requestId": long_id}).info("child")
+    Logger("app", [events.extend], correlation={"requestId": long_id}).info("not shortened")
+    assert [event["requestId"] for event in events] == ["request-suffix", "request-suffix", "[max-size]"]
