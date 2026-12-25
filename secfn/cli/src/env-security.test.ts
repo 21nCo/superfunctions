@@ -237,6 +237,37 @@ describe("plain HTTP to this machine", () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it("asks for a response that is not compressed", async () => {
+    let acceptEncoding: unknown;
+    await withServer((request, response) => {
+      acceptEncoding = request.headers["accept-encoding"];
+      response.end(SECRETS_BODY);
+    }, (port) => pull("--endpoint", `http://127.0.0.1:${port}`));
+
+    expect(acceptEncoding).toBe("identity");
+  });
+
+  const stalls: Array<[string, RequestListener]> = [
+    ["never answers", () => {}],
+    ["stops in the middle of its response", (_request, response) => { response.write(SECRETS_BODY.slice(0, 10)); }],
+  ];
+
+  it.each(stalls)("stops both commands at the deadline when the server %s", async (_name, listener) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(200));
+    await withServer(listener, async (port) => {
+      vi.stubEnv("SECFN_ENDPOINT", `http://127.0.0.1:${port}`);
+
+      await expect(pull()).rejects.toThrow(/did not finish its response/);
+      await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""]))
+        .rejects.toThrow(/did not finish its response/);
+    });
+
+    expect(deadline.mock.calls).toEqual([[5 * 60 * 1000], [5 * 60 * 1000]]);
+    expect(console.log).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
+  });
+
   it("fails when nothing listens", async () => {
     let closedPort = 0;
     await withServer(() => {}, async (port) => { closedPort = port; });
@@ -297,7 +328,7 @@ describe("output of the CLI process", () => {
 
   afterAll(() => rm(folder, { recursive: true, force: true }));
 
-  async function runProcess(args: string[], env: Record<string, string>, nodeOptions: string[] = []) {
+  async function runProcess(args: string[], env: NodeJS.ProcessEnv, nodeOptions: string[] = []) {
     const child = spawn(process.execPath, [...nodeOptions, join(folder, "cli.mjs"), "env", ...args], {
       env: { ...process.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -328,8 +359,8 @@ describe("output of the CLI process", () => {
     ["run", ["--", process.execPath, "-e", "console.log('child started')"]],
   ];
 
-  /** Runs `env <command>` with NODE_DEBUG set to `value` against a server that counts its requests. */
-  async function runWithNodeDebug(value: string, command: string, rest: string[], nodeOptions?: string[]) {
+  /** Runs `env <command>` with NODE_DEBUG set to `value`, or unset, against a server that counts its requests. */
+  async function runWithNodeDebug(value: string | undefined, command: string, rest: string[], nodeOptions?: string[]) {
     let requests = 0;
     let result: Awaited<ReturnType<typeof runProcess>> | undefined;
     await withServer((_request, response) => {
@@ -344,9 +375,9 @@ describe("output of the CLI process", () => {
     return { ...result!, requests };
   }
 
-  it.each(["net", "http", "child_process", "*", "unknown-name"].flatMap((value) =>
+  it.each(["net", "http", "child_process", "*", "unknown-name", ""].flatMap((value) =>
     commands.map(([command, rest]) => ({ value, command, rest }))))(
-    "refuses to start env $command with NODE_DEBUG=$value",
+    "refuses to start env $command with NODE_DEBUG set to '$value'",
     async ({ value, command, rest }) => {
       const { code, stdout, stderr, requests } = await runWithNodeDebug(value, command, rest);
 
@@ -370,8 +401,8 @@ describe("output of the CLI process", () => {
     },
   );
 
-  it.each(commands)("runs env %s with an empty NODE_DEBUG, which Node ignores", async (command, rest) => {
-    const { code, stdout, stderr, requests } = await runWithNodeDebug("", command, rest);
+  it.each(commands)("runs env %s when NODE_DEBUG is not set", async (command, rest) => {
+    const { code, stdout, stderr, requests } = await runWithNodeDebug(undefined, command, rest);
 
     expect({ code, stderr, requests }).toEqual({ code: 0, stderr: "", requests: 1 });
     expect(stdout.trim()).toBe(command === "pull" ? "SERVICE_PASSWORD=test-password" : "child started");

@@ -212,11 +212,14 @@ function runtimeFromArgs(parsed: ParsedArgs) {
   });
 }
 
-/** The `env` commands run only without Node's debug output. Node reads NODE_DEBUG when it starts and ignores an empty value. */
+/**
+ * The `env` commands run only without Node's debug output, so any NODE_DEBUG value stops them, also an empty one.
+ * Node reads the variable when it starts, so its debug categories are checked as well.
+ */
 function assertNoNodeDebug(): void {
   const categories = ["child_process", "fetch", "http", "https", "net", "stream", "tls", "undici"];
-  if (process.env.NODE_DEBUG || categories.some((category) => debuglog(category).enabled)) {
-    throw new Error("secfn env does not run with Node's debug output on. Clear NODE_DEBUG and start again");
+  if (process.env.NODE_DEBUG !== undefined || categories.some((category) => debuglog(category).enabled)) {
+    throw new Error("secfn env does not run while NODE_DEBUG is set, even to an empty value. Clear NODE_DEBUG: remove it from the environment and start again");
   }
 }
 
@@ -254,29 +257,41 @@ const loopbackLookup: LookupFunction = (_hostname, options, callback) => {
   else callback(null, addresses[0].address, addresses[0].family);
 };
 
+/** How long a server on this machine may take for its whole response. `fetch` waits as long for the headers. */
+const LOOPBACK_DEADLINE_MS = 5 * 60 * 1000;
+
 /**
  * Sends a plain HTTP request straight to this machine, without the global
  * `fetch`, a proxy set in the environment or the system resolver.
  * Redirects are not followed: the runtime client rejects any non-2xx response.
  */
 const fetchFromLoopback: typeof fetch = async (input, init) => {
+  const deadline = AbortSignal.timeout(LOOPBACK_DEADLINE_MS);
   const request = httpRequest(String(input), {
     method: init?.method,
+    signal: deadline,
     // An agent of our own, because the global one can be set up to use a proxy.
     agent: new Agent({ autoSelectFamily: true, lookup: loopbackLookup }),
   });
   // Set on the request, not passed in the options above.
   new Headers(init?.headers).forEach((value, name) => { request.setHeader(name, value); });
-  const response = await new Promise<IncomingMessage>((resolveResponse, reject) => {
-    const noResponse = () => reject(new Error("The SecFn server closed or upgraded the connection without sending a response"));
-    request.on("response", resolveResponse);
-    request.on("error", (error: NodeJS.ErrnoException) => error.code === "ECONNRESET" ? noResponse() : reject(error));
-    // Node ends an unexpected upgrade without an error event.
-    request.on("close", noResponse);
-    request.end(init?.body);
-  });
-  const body = await buffer(response);
-  return new Response(body.length > 0 ? body : null, { status: response.statusCode });
+  // Unlike `fetch`, node:http does not decode a compressed response.
+  request.setHeader("accept-encoding", "identity");
+  try {
+    const response = await new Promise<IncomingMessage>((resolveResponse, reject) => {
+      const noResponse = () => reject(new Error("The SecFn server closed or upgraded the connection without sending a response"));
+      request.on("response", resolveResponse);
+      request.on("error", (error: NodeJS.ErrnoException) => error.code === "ECONNRESET" ? noResponse() : reject(error));
+      // Node ends an unexpected upgrade without an error event.
+      request.on("close", noResponse);
+      request.end(init?.body);
+    });
+    const body = await buffer(response);
+    return new Response(body.length > 0 ? body : null, { status: response.statusCode });
+  } catch (error) {
+    if (deadline.aborted) throw new Error("The SecFn server did not finish its response within 5 minutes");
+    throw error;
+  }
 };
 
 function parseArgs(argv: string[]): ParsedArgs {

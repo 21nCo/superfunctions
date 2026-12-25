@@ -26,5 +26,6 @@ The `env` commands read the endpoint from `SECFN_ENDPOINT` and the API key from 
 
 - The endpoint must use `https://`. Plain `http://` is accepted only for `localhost`, `127.0.0.0/8` and `[::1]`, and never with port 0. Those requests go straight to this machine, never through a proxy. Redirects are not followed.
 - `http://localhost` tries `[::1]` first, then `127.0.0.1`. When two services share a port, use the literal address of the SecFn server.
-- Both commands refuse to start while `NODE_DEBUG` is set. Clear it first.
+- Both commands refuse to start while `NODE_DEBUG` is set to any value, also an empty one. Remove it from the environment first.
+- A server reached over plain `http://` has five minutes to finish its response.
 - `env run` does not pass its own `SECFN_API_KEY` to the command. A secret of that name in the set is still passed.
