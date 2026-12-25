@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.41
+
+- Refresh the catalog pins for the styled table accessibility fixes.
+
 ## 0.0.40
 
 - Refresh the preset pins and the delivery catalog for the form control, menu selection, overlay offset, forced-colors and selector changes.

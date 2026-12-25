@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.41
+
+- Align the Core version with the UIfn front door and Registry for the styled table accessibility fixes.
+
 ## 0.0.40
 
 - Checkbox and RadioGroup: a click on the label text or another part of the label changes the control, and each change is reported once. Space and Enter on the box change it once, a read-only control stays as it is, and a form reset reports the value it puts back.
