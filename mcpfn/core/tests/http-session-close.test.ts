@@ -233,6 +233,53 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     expect(onsessionclosed).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["server teardown", "cleanup hook"])("makes a direct close during a DELETE's %s wait for the slot", async (stage) => {
+    const teardown = signal();
+    const teardownStarted = signal();
+    const cleanup = signal();
+    const cleanupStarted = signal();
+    const { children, send, protocolClosed } = await setup({
+      onsessionclosed: async () => {
+        cleanupStarted.resolve();
+        await cleanup.promise;
+      },
+    });
+    await send("POST");
+    fake.closeGate = teardown.promise;
+    fake.closeStarted = teardownStarted.resolve;
+    const removing = send("DELETE", "session-1");
+    await teardownStarted.promise;
+    if (stage === "cleanup hook") {
+      teardown.resolve();
+      await cleanupStarted.promise;
+    }
+    let childClosed = false;
+    const childClosing = children[0]!.close().then(() => { childClosed = true; });
+    teardown.resolve();
+    await cleanupStarted.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(childClosed).toBe(false);
+    expect((await send("POST")).status).toBe(503);
+    cleanup.resolve();
+    await childClosing;
+    expect((await send("POST")).status).toBe(200);
+    expect((await removing).status).toBe(200);
+    expect(protocolClosed.mock.calls).toEqual([[1]]);
+  });
+
+  it.each(["DELETE", "a direct close"])("lets the cleanup hook close its own session server after %s", async (path) => {
+    const onsessionclosed = vi.fn(async () => {
+      await Promise.resolve();
+      await children[0]!.close();
+    });
+    const { children, send } = await setup({ onsessionclosed });
+    await send("POST");
+    if (path === "DELETE") expect((await send("DELETE", "session-1")).status).toBe(200);
+    else await children[0]!.close();
+    expect(onsessionclosed).toHaveBeenCalledTimes(1);
+    expect((await send("POST")).status).toBe(200);
+  });
+
   it("lets the cleanup hook close the parent while a parent close waits for it", async () => {
     const onsessionclosed = vi.fn(async () => { await server.close(); });
     const { server, children, send } = await setup({ onsessionclosed });

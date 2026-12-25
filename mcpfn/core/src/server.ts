@@ -9,6 +9,7 @@ import type {
   TaskMessageQueue,
   TaskStore,
 } from "@modelcontextprotocol/sdk/experimental/tasks/interfaces.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
@@ -69,6 +70,10 @@ import type {
   McpFnTaskRequestExtra,
   McpFnListedTool,
 } from "./types.js";
+
+// The HTTP sessions whose cleanup is running the current code. A close made from
+// there cannot wait for that cleanup, while an independent close must.
+const sessionCleanups = new AsyncLocalStorage<ReadonlySet<object>>();
 
 /** The MCP request a tool visibility hook is evaluated for. */
 export type McpFnToolVisibilityRequestKind = "tools/list" | "tools/call";
@@ -559,7 +564,7 @@ export class McpFnServer<TContext = undefined> {
   // Increases on every close(), so a request that started before a close
   // cannot create a session after it.
   private closeGeneration = 0;
-  // Set on an HTTP session's own server until its teardown ends: drops the
+  // Set on an HTTP session's own server until its cleanup ends: drops the
   // session's route as soon as that server starts to close, before its
   // transport reports the closure, and shares one teardown between closes.
   private closeSession?: () => Promise<void>;
@@ -1510,8 +1515,6 @@ export class McpFnServer<TContext = undefined> {
       let closing: Promise<void> | undefined;
       // The one teardown of the session's own server, once a close started it.
       let serverTeardown: Promise<void> | undefined;
-      // Whether the cleanup itself is inside requestServer.close().
-      let cleanupClosesServer = false;
       let lastActivity = performance.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const notifyClosed = async () => {
@@ -1534,27 +1537,27 @@ export class McpFnServer<TContext = undefined> {
         if (acceptedId !== undefined) sessions.delete(acceptedId);
         // Until it detaches, a parent close waits for this cleanup. Detach
         // before calling host code so that code can safely close the parent.
-        closing = Promise.resolve().then(async () => {
+        const cleanups = new Set(sessionCleanups.getStore()).add(session);
+        closing = Promise.resolve().then(() => sessionCleanups.run(cleanups, async () => {
           try {
             try {
               if (!serverTeardown) {
                 detach();
-                cleanupClosesServer = true;
                 await requestServer.close();
               } else {
                 await serverTeardown;
               }
             } finally {
               detach();
-              // A closed server that the host keeps must not retain this handler.
-              requestServer.closeSession = undefined;
               await notifyClosed();
             }
           } finally {
+            // A closed server that the host keeps must not retain this handler.
+            requestServer.closeSession = undefined;
             disposed = true;
             releaseSlot();
           }
-        });
+        }));
         stopBody.abort();
         // Before acceptance, let the ongoing setup or host callback unwind.
         if (acceptedId !== undefined) for (const stop of stopResponses) stop();
@@ -1635,7 +1638,8 @@ export class McpFnServer<TContext = undefined> {
         const cleanup = stopSession().catch(() => undefined);
         // Like DELETE, wait for the hook and the slot, unless the cleanup is
         // what waits for this close.
-        return cleanupClosesServer ? teardown : cleanup.then(() => teardown);
+        if (sessionCleanups.getStore()?.has(session)) return teardown;
+        return Promise.allSettled([teardown, cleanup]).then(() => teardown);
       };
       this.requestServers.add(requestServer);
       this.httpTransportClosers.set(requestServer, () => stopSession().catch(() => undefined));

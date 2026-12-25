@@ -680,7 +680,7 @@ Each stateful handler defaults to 1,000 sessions (`maxSessions`) and 100 session
 
 An idle session expires after 30 minutes without a matching HTTP request that passes the configured Host and Origin checks (`sessionIdleTimeoutMs`), even if a response stream is open or a previous request is still pending. Initialization has the same time limit from admission until the HTTP response is ready. A stalled initialization receives HTTP 408. Expiry closes the isolated server and transport and calls `onsessionclosed`, when supplied. Subsequent requests receive HTTP 404 and must initialize a new session. Set any of the three options to a positive safe integer to adjust the defaults.
 
-Closing the parent server or a session's own server (the one `configureRequestServer` receives) ends the session as DELETE does: later requests with its ID receive HTTP 404, and `onsessionclosed` runs once. Closing a session's own server also waits for that hook, so do not await that close from code the hook waits for. A session server closed during initialization creates no session, and that request receives HTTP 503.
+Closing the parent server or a session's own server (the one `configureRequestServer` receives) ends the session as DELETE does: later requests with its ID receive HTTP 404, and `onsessionclosed` runs once. Closing a session's own server also waits for that hook, even when a `DELETE` or the parent already started the cleanup. The hook itself may close that server, but must not wait for a close that other code started. A session server closed during initialization creates no session, and that request receives HTTP 503.
 
 Use `onsessionclosed` to release host-managed session resources such as subscription registrations. Pending lifecycle hooks and event-store writes started during setup hold capacity until they finish and cleanup completes. Give hooks and event stores that rely on external services their own timeouts.
 
@@ -703,8 +703,9 @@ pinned Zod runtime are inlined into `dist`. Bundle it into a Cloudflare Worker
 next to your application's own root `zod` dependency without adding a bundler
 alias for `zod`/`zod/v4`, an import condition override, or any other
 application-local shim. Enable Cloudflare's `nodejs_compat` compatibility flag,
-which provides Node built-ins such as `node:crypto` used by the official MCP
-SDK, and serve MCP through `createWebStandardHandler()`. Schema validation uses
+which provides Node built-ins such as `node:crypto` and `node:async_hooks` used
+by the official MCP SDK and this package, and serve MCP through
+`createWebStandardHandler()`. Schema validation uses
 Ajv draft-07 on Node and `@cfworker/json-schema` with the same dialect on
 Cloudflare Workers and other runtimes that forbid runtime code generation. See
 [ADR-0001](https://github.com/21nCo/superfunctions/blob/main/mcpfn/ADR-0001-COMPATIBILITY.md)
