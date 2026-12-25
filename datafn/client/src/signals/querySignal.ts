@@ -227,11 +227,16 @@ function patchRecord(record: any, event: any): any {
   const patched = { ...record, ...event.record };
   if (
     event.resource === KV_RESOURCE_NAME &&
-    !String(event.mutationId).startsWith(KV_SET_MUTATION_ID_PREFIX) &&
-    isMergeableValue(record.value) &&
-    isMergeableValue(event.record.value)
+    !String(event.mutationId).startsWith(KV_SET_MUTATION_ID_PREFIX)
   ) {
-    patched.value = { ...record.value, ...event.record.value };
+    try {
+      if (isMergeableValue(record.value) && isMergeableValue(event.record.value)) {
+        patched.value = { ...record.value, ...event.record.value };
+      }
+    } catch {
+      // A value that cannot be inspected, such as a throwing proxy, is replaced
+      // whole. Throwing here would skip the re-read that follows the patch.
+    }
   }
   return patched;
 }

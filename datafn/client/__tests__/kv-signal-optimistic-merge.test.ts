@@ -156,6 +156,25 @@ describe("live KV signal while a write is saved (no storage)", () => {
     expect(settings.current()).toEqual(value);
   });
 
+  it("still re-reads when the patch's prototype cannot be read", async () => {
+    const settings = await openSettings({ a: 1, b: 2 });
+    const patch = new Proxy(
+      { b: 5 },
+      {
+        getPrototypeOf() {
+          throw new Error("test-prototype-trap");
+        },
+      },
+    );
+
+    expect(await settings.client.kv.merge("settings", patch)).toMatchObject({ ok: true });
+
+    expect(settings.current().b).toBe(5);
+    await expect.poll(settings.heldReads).toBeGreaterThan(0);
+    settings.releaseReads({ a: 1, b: 5 });
+    await expect.poll(settings.current).toEqual({ a: 1, b: 5 });
+  });
+
   it("still replaces an object field of another resource", async () => {
     const docs = await openSignal("docs", "docs:1", { a: 1, b: 2 });
 
