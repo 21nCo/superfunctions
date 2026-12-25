@@ -11,23 +11,38 @@ const packagePaths = new Map([
   ['@uifn/sf', 'sf'],
   ['@uifn/shell', 'shell'],
   ['@uifn/shell-svelte', 'shell-svelte'],
+  ['@uifn/design', 'design'],
 ]);
 
-function lanePolicyCheck() {
-  const lanes = JSON.parse(readFileSync(path.join(repoRoot, 'uifn', 'release-lanes.json'), 'utf8'));
+export function lanePolicyCheck(options = {}) {
+  const lanes = options.lanes ?? JSON.parse(readFileSync(path.join(repoRoot, 'uifn', 'release-lanes.json'), 'utf8'));
+  const rootPackage = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const failures = [];
+  const seen = new Set();
   for (const entry of lanes.experimental ?? []) {
+    seen.add(entry.package);
     const packagePath = packagePaths.get(entry.package);
     if (!packagePath) {
       failures.push({ code: 'UIFN_EXPERIMENTAL_LANE_PACKAGE_UNKNOWN', package: entry.package });
       continue;
     }
     const manifest = JSON.parse(readFileSync(path.join(repoRoot, 'uifn', packagePath, 'package.json'), 'utf8'));
-    if (manifest.version !== entry.version || manifest.publishConfig?.tag !== entry.distTag || entry.stableBlocking !== false) {
+    if (
+      manifest.version !== entry.version
+      || manifest.publishConfig?.tag !== entry.distTag
+      || entry.stableBlocking !== false
+      || entry.gate !== `verify:uifn-${packagePath}`
+      || !Object.hasOwn(rootPackage.scripts ?? {}, entry.gate)
+    ) {
       failures.push({ code: 'UIFN_EXPERIMENTAL_LANE_POLICY_INVALID', package: entry.package });
     }
     if (!existsSync(path.join(repoRoot, 'uifn', packagePath, 'CHANGELOG.md'))) {
       failures.push({ code: 'UIFN_EXPERIMENTAL_CHANGELOG_MISSING', package: entry.package });
+    }
+  }
+  for (const pkg of packagePaths.keys()) {
+    if (!seen.has(pkg)) {
+      failures.push({ code: 'UIFN_EXPERIMENTAL_LANE_PACKAGE_MISSING', package: pkg });
     }
   }
   return {
@@ -59,6 +74,7 @@ export function runExperimentalVerification(options = {}) {
     run(process.execPath, ['scripts/verify-uifn-sf.mjs']),
     run('npm', ['run', 'verify:uifn-shell']),
     run('npm', ['run', 'verify:uifn-shell-svelte']),
+    run('npm', ['run', 'verify:uifn-design']),
   ];
   if (fixture) checks.push({ command: `experimental-fixture:${fixture}`, ok: false, status: 1, stdout: '', stderr: 'Synthetic experimental lane failure.' });
   return {

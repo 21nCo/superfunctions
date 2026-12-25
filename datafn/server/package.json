@@ -60,14 +60,14 @@
   "sideEffects": false,
   "dependencies": {
     "@datafn/core": "0.3.0",
-    "@superfunctions/db": "0.4.4",
+    "@superfunctions/db": "0.4.5",
     "@superfunctions/http": "0.3.1",
     "@superfunctions/observability": "0.0.4"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.10.4",
     "@datafn/cli": "0.1.6",
-    "@datafn/client": "0.2.1",
+    "@datafn/client": "0.3.0",
     "@electric-sql/pglite": "^0.3.0",
     "@superfunctions/http-hono": "0.2.3",
     "@types/better-sqlite3": "^7.6.13",
