@@ -219,9 +219,9 @@ function checkShadowRoot(root: ShadowRoot, warn: UIFnEnvironment['warn'], delay 
     if (styled && hasUIfnStylesheet(root, view)) return;
     checkedShadowRoots.delete(root);
     if (!styled) return;
-    // DOMs without layout, such as jsdom, have neither list on a shadow root.
-    const links = Array.from(root.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet" i]'), ({ sheet }) => sheet);
-    if ([...links, ...Array.from(root.styleSheets ?? []), ...(root.adoptedStyleSheets ?? [])].some(isUnsettled)) {
+    // Read from the elements, because WebKit lists a sheet in `root.styleSheets` only once its imports have loaded.
+    const elements = root.querySelectorAll<HTMLStyleElement | HTMLLinkElement>('style, link[rel~="stylesheet" i]');
+    if ([...Array.from(elements, ({ sheet }) => sheet), ...(root.adoptedStyleSheets ?? [])].some(isUnsettled)) {
       checkShadowRoot(root, warn, delay * 2);
       return;
     }
