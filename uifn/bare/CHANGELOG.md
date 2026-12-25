@@ -3,6 +3,7 @@
 ## 0.0.39
 
 - Keep the UIfn front door, Core and Registry aligned for the form control fixes.
+- Keep the UIfn front door, Core and Registry aligned for menu item selection and `closeOnSelect`.
 
 ## 0.0.38
 

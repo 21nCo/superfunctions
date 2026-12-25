@@ -1,13 +1,24 @@
 import { mount, unmount, type Component } from 'svelte';
 import type { AdapterScenarioModule } from '../scenario';
+import ComposedMenuScenario from './ComposedMenuScenario.svelte';
 import FormControlsScenario from './FormControlsScenario.svelte';
 import LongPopupsScenario from './LongPopupsScenario.svelte';
+import MenuFilterScenario from './MenuFilterScenario.svelte';
+import MenubarControlScenario from './MenubarControlScenario.svelte';
 import TabsScenario from './TabsScenario.svelte';
 import TypeaheadScenario from './TypeaheadScenario.svelte';
 import ToolbarScenario from './ToolbarScenario.svelte';
 import { TOOLBAR_SCENARIOS } from '../toolbar';
 
-const scenarios: Record<string, Component> = { 'form-controls': FormControlsScenario, 'long-popups': LongPopupsScenario, tabs: TabsScenario, typeahead: TypeaheadScenario };
+const scenarios: Record<string, Component> = {
+  'composed-menu': ComposedMenuScenario,
+  'form-controls': FormControlsScenario,
+  'long-popups': LongPopupsScenario,
+  'menu-filter': MenuFilterScenario,
+  'menubar-control': MenubarControlScenario,
+  tabs: TabsScenario,
+  typeahead: TypeaheadScenario,
+};
 
 export const mountScenario: AdapterScenarioModule['mountScenario'] = (scenario, target) => {
   const toolbarOptions = TOOLBAR_SCENARIOS[scenario];

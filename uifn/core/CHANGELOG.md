@@ -9,6 +9,10 @@
 - FileUpload: in Svelte and Solid, a trigger or delete button inside the dropzone no longer opens the picker through the dropzone as well.
 - RadioGroup: the hidden input of a disabled item is disabled, so its label cannot change the choice.
 - Button: `href` (with `target`, `rel` and `download`) gives the parts of a link; `ButtonLinkProps` is its type.
+- Menu, ContextMenu and Menubar call `onItemSelect` once with the item's value when an enabled item is activated by click, Enter or Space. Disabled items and submenu triggers do not report a selection.
+- `closeOnSelect` on Menu, ContextMenu and Menubar (default `true`) decides whether the menu closes after a selection. Calling `preventDefault()` on the `onItemSelect` event keeps it open for that selection.
+- Enter and Space on an enabled highlighted menu item are cancelled, so one press inside a submenu activates one item. Items rendered as native buttons, button-type inputs or links still get their click, and Enter with Ctrl, Cmd, Shift or Alt on a link item keeps its browser meaning.
+- Enter or Space on another control inside a menu, such as a filter input or a button, is left to that control and chooses nothing. During text composition neither key chooses an item.
 
 ## 0.0.38
 

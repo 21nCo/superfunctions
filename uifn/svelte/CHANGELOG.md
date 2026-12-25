@@ -10,6 +10,9 @@
 - Input: when the app gives a value later, that value becomes what a reset goes back to. A `defaultValue` that is taken away leaves an empty default instead of the text `null`, in an Input and in a Textarea.
 - An Input that is a checkbox or radio and has no value sends `on`, also after its `defaultValue` is taken away or when it was a text field somebody typed in.
 - Known limit: in an Input without a `value`, a form reset keeps text typed after the scripts loaded instead of going back to the `defaultValue`. The screen and the form agree.
+- Menu, ContextMenu and Menubar accept `onItemSelect` and `closeOnSelect`; see `@uifn/core` 0.0.39.
+- In an open Menu or ContextMenu, focus stays on a control inside the menu while the highlight stays the same.
+- In an open Menubar, Enter or Space on a control inside the menu no longer moves focus back to the highlighted item, so a button there gets its click.
 
 ## 0.0.39
 

@@ -4,6 +4,7 @@
 
 - Update exact UIfn pins for the Svelte form control fixes and the Checkbox, RadioGroup, FileUpload and Button changes in `@uifn/core`.
 - `createUIFnNativeFilePickerCapability`: `pick` takes an optional `signal` that ends an open pick and removes its listeners.
+- A Menu or ContextMenu no longer moves focus back to the highlighted item while the highlight stays the same and focus is on another control inside the menu. In Svelte, any key press on such a control moved focus away, so a button lost its Space press. A letter that matches an item still moves the highlight and focus.
 
 ## 0.0.37
 

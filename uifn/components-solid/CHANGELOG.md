@@ -3,6 +3,7 @@
 ## 0.0.38
 
 - Update exact UIfn pins for the Svelte form control fixes and the Checkbox, RadioGroup, FileUpload and Button changes in `@uifn/core`.
+- Update exact UIfn pins for menu item selection and `closeOnSelect` in `@uifn/core`.
 
 ## 0.0.37
 

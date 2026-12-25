@@ -3,6 +3,7 @@
 ## 0.0.39
 
 - Refresh preset pins and the delivery catalog for the form control fixes.
+- Refresh preset pins and the delivery catalog for menu item selection and `closeOnSelect`.
 
 ## 0.0.38
 

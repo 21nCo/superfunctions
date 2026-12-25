@@ -88,6 +88,7 @@ export { createClipboardController, type UIFnClipboardCapability, type Clipboard
 export {
   createContextMenuController,
   type ContextMenuItem,
+  type ContextMenuItemSelectEvent,
   type ContextMenuProps,
   type ContextMenuState,
   type ContextMenuActions,
@@ -121,6 +122,8 @@ export {
 export {
   createMenuController,
   type MenuItem,
+  type MenuItemSelectEvent,
+  type MenuSelectProps,
   type MenuProps,
   type MenuState,
   type MenuActions,

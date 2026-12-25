@@ -155,6 +155,15 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     ?? content()?.querySelector<HTMLElement>(`[data-value="${escaped(id)}"]`)
     ?? scope.document.getElementById(id);
   const submenuFor = (id: string) => submenus.find((submenu) => submenu.id === id);
+  // The highlighted item that has already received focus. An adapter can sync again without a change.
+  let focusedItem: string | null = null;
+  const focusIsOnMenuControl = () => {
+    const active = scope.getActiveElement();
+    // A click can focus a disabled item, which the highlight skips.
+    if (active?.getAttribute('role')?.startsWith('menuitem')) return false;
+    return [content(), ...submenus.map((submenu) => resolve(submenu.content))]
+      .some((menu) => menu !== null && menu !== active && menu.contains(active));
+  };
 
   const layer: UIFnDismissableLayerHandle = platform.layers.register({
     id: `${bindingId}-root-layer`,
@@ -295,6 +304,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     open = state.open;
     submenus.forEach((submenu) => syncSubmenu(submenu, state.open && state.submenuPath.includes(submenu.id)));
     const activeItem = state.activeItem;
+    if (!state.open || !activeItem) focusedItem = null;
     if (state.open && activeItem) {
       const keyDown = contextMenuKeyDown?.eventPhase ? contextMenuKeyDown : null;
       const revealOnOpen = opening && managesContextViewport;
@@ -303,7 +313,9 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
         if (destroyed || !current.open || current.activeItem !== activeItem) return;
         const target = itemElement(activeItem);
         if (!target) return;
-        if (scope.getActiveElement() !== target) target.focus({ preventScroll: true });
+        const keepFocus = focusedItem === activeItem && focusIsOnMenuControl();
+        focusedItem = activeItem;
+        if (!keepFocus && scope.getActiveElement() !== target) target.focus({ preventScroll: true });
 
         if (!revealOnOpen && (!keyDown || keyDown !== contextMenuKeyDown)) return;
         const scrollport = content();
