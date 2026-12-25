@@ -105,8 +105,9 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
   resolveCell(regionId: string): Promise<AuthFnGatewayCell<TTarget> | null> | AuthFnGatewayCell<TTarget> | null;
   /**
    * Sends the request to a cell. Every `x-authfn-routing-*` and `x-authfn-caller-*` header the
-   * client sent has been removed, so a header with either prefix is one the gateway set. Any
-   * other header, including a host's own identity header, is forwarded as the client sent it.
+   * client sent has been removed, so a header with either prefix is one the gateway set. No
+   * other client header is removed, including a host's own identity header, so a backend must
+   * not trust one. `x-request-id` is replaced when it is missing or invalid.
    */
   dispatch(target: TTarget, request: Request): Promise<Response>;
   /**
