@@ -9,7 +9,7 @@ const meta = {
   title: "Stable/Breadcrumb",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"breadcrumb","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"da298ab11d29e9ba8ac055473f68ce0173addb59bfc46dafc4c2f36fac97d3fa","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"breadcrumb","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"985f070bd2b70aca3b2ff96869419823a9b6b57e4bce5b35bdd4bc0d38215acc","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.41
+## 0.0.42
 
 - Align the front door with the controlled Toast list in @uifn/core.
+
+## 0.0.41
+
+- Keep the UIfn front door, Core and Registry aligned for the styled table accessibility fixes.
 
 ## 0.0.40
 

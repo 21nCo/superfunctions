@@ -2,6 +2,7 @@ import {
   createUIFnPopupAdapterBinding,
   createUIFnRangeGestureAdapterBinding,
   createUIFnRovingFocusAdapterBinding,
+  createUIFnStickyHeaderAdapterBinding,
   uifnEditableRovingTarget,
   uifnMenuAdapterBinding,
   uifnMenubarRovingTarget,
@@ -22,6 +23,7 @@ import {
   type UIFnAdapterPopupParts,
   type UIFnAdapterRovingParts,
   type UIFnAdapterRovingTarget,
+  type UIFnAdapterStickyHeaderParts,
   type UIFnRangeGestureDriver,
 } from '@uifn/dom';
 import type { SvelteDomBindingInstaller } from './internal/compound.js';
@@ -29,6 +31,7 @@ import {
   POPUP,
   RANGE_GESTURE,
   ROVING_FOCUS,
+  STICKY_HEADER,
   svelteDomBindingSpecs,
   type SvelteDomBindingKind,
 } from './internal/dom-binding-plan.js';
@@ -98,6 +101,11 @@ export const rangeGestureDomBinding: SvelteDomBindingInstaller = (context) => {
   if (surfaces && driver) createUIFnRangeGestureAdapterBinding(driver, surfaces as UIFnAdapterGestureParts)(context);
 };
 
+export const stickyHeaderDomBinding: SvelteDomBindingInstaller = (context) => {
+  const parts = STICKY_HEADER[context.bridge.definition.name];
+  if (parts) createUIFnStickyHeaderAdapterBinding(parts as unknown as UIFnAdapterStickyHeaderParts)(context);
+};
+
 const INSTALLERS: Readonly<Record<SvelteDomBindingKind, SvelteDomBindingInstaller>> = {
   overlayDomBinding,
   menuDomBinding,
@@ -105,6 +113,7 @@ const INSTALLERS: Readonly<Record<SvelteDomBindingKind, SvelteDomBindingInstalle
   navigationMenuDomBinding,
   rovingFocusDomBinding,
   rangeGestureDomBinding,
+  stickyHeaderDomBinding,
 };
 
 /**

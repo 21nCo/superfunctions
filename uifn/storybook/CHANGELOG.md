@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.42
+## 0.0.43
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
+
+## 0.0.42
+
+- Update exact UIfn pins for the styled table accessibility fixes.
 
 ## 0.0.41
 

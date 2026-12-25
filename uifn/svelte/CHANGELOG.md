@@ -1,9 +1,14 @@
 # Changelog
 
-## 0.0.42
+## 0.0.43
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
 - `Toast.Viewport` follows a `$state` `toasts` array that is changed in place, for example with `push`. An entry keeps a `duration` it inherits, such as one from a class getter.
+
+## 0.0.42
+
+- Table roots carry the rendered header height as `--uifn-table-header-rendered-size`, so styled scroll padding clears a tall sticky header. `@uifn/svelte/dom-bindings` exports the matching `stickyHeaderDomBinding`.
+- Update exact UIfn pins for the styled table accessibility fixes.
 
 ## 0.0.41
 

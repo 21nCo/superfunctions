@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.41
+## 0.0.42
 
 - Refresh the catalog for the controlled Toast list in @uifn/core.
+
+## 0.0.41
+
+- Refresh the catalog pins for the styled table accessibility fixes.
 
 ## 0.0.40
 

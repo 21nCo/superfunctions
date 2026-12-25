@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.0.40
+## 0.0.41
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
+
+## 0.0.40
+
+- Add `createUIFnStickyHeaderAdapterBinding`, which publishes a sticky header row's rendered height on the scrolling root.
+- The same binding scrolls keyboard focus clear of the sticky header in Firefox, which leaves a control where it is when part of it is already in view. The README shows how a plain HTML table installs it.
+- Update exact UIfn pins for the styled table accessibility fixes.
 
 ## 0.0.39
 
