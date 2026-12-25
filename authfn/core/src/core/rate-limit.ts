@@ -20,8 +20,13 @@ interface RateLimitCheck {
   dimension: string;
 }
 
-/** The one store operation the shared limiter's epoch-aligned `check` uses. */
-type RateLimitCounters = Pick<AtomicKVStoreAdapter, 'incr'>;
+/** Adds one to a window's counter and returns the new count. */
+type IncrementCounter = (input: {
+  key: string;
+  ttlSeconds: number;
+  /** Epoch milliseconds at which the counter's fixed window ends. */
+  windowEndsAt: number;
+}) => Promise<{ value: number }>;
 
 type AuthFnRateLimitScope = keyof NonNullable<AuthFnRateLimitConfig['policies']>;
 
@@ -110,7 +115,7 @@ export function createAuthFnRateLimitMiddleware(
     throw new Error('AUTHFN_ATOMIC_STORE_REQUIRED: rateLimit strict mode requires stores.atomicKv');
   }
   assertValidWindows(config);
-  const countersForWindow = createCounters(mode, config);
+  const incrementCounter = createCounters(mode, config);
 
   return async (request, _context, next) => {
     const path = new URL(request.url).pathname;
@@ -125,6 +130,12 @@ export function createAuthFnRateLimitMiddleware(
     const ip = (await rateLimit.resolveClientIp?.(request))?.trim() || 'unknown';
     const identifierHash = identifier && policy.identifierLimit ? await hashIdentifier(identifier) : null;
     const windowMs = policy.windowSeconds * 1000;
+    // One clock reading per request, taken after every asynchronous step above,
+    // so every check counts in the same window even when a store call crosses
+    // a window's end.
+    const requestTime = Date.now();
+    const windowEndsAt = (Math.floor(requestTime / windowMs) + 1) * windowMs;
+    let counted = false;
     // One limiter per request: it queues checks of one key behind each other,
     // and a request must not wait on another request's store call (on Workers
     // a cancelled request would never release the queue). The counters, not
@@ -134,14 +145,28 @@ export function createAuthFnRateLimitMiddleware(
       maxRequests: 0,
       keyPrefix: '',
       fixedWindowAlignment: 'epoch',
-      atomicStore: countersForWindow(windowMs) as AtomicKVStoreAdapter
+      // Once a check has counted, the limiter reads the clock again to refuse
+      // an increment so late that its counter may have expired: that needs
+      // the real time.
+      now: () => counted ? Date.now() : requestTime,
+      atomicStore: {
+        async incr({ key, ttlSeconds }) {
+          const result = await incrementCounter({
+            key: persistedCounterKey(key),
+            ttlSeconds: Math.min(ttlSeconds ?? policy.windowSeconds, MAX_WINDOW_SECONDS),
+            windowEndsAt
+          });
+          counted = true;
+          return result;
+        }
+      } as Pick<AtomicKVStoreAdapter, 'incr'> as AtomicKVStoreAdapter
     });
 
     // `check` in order rather than `checkMany`, which charges nothing when any
     // key is already exhausted: refused requests must keep counting, and one
-    // refused by identifier must still use up its IP's budget. Each check
-    // reads the clock when it counts, after every asynchronous step above.
+    // refused by identifier must still use up its IP's budget.
     for (const check of buildChecks(config, scope, policy, ip, identifierHash)) {
+      counted = false;
       const result = await limiter.check({ key: check.key, limit: limiterLimit(check.limit) });
       if (!result.allowed) {
         throw new AuthFnRateLimitedError(undefined, {
@@ -160,28 +185,38 @@ export function createAuthFnRateLimitMiddleware(
 }
 
 /** Selects the counters a mode uses; the shared limiter does the window counting. */
-function createCounters(
-  mode: AuthFnRateLimitMode,
-  config: AuthFnRuntimeConfig
-): (windowMs: number) => RateLimitCounters {
+function createCounters(mode: AuthFnRateLimitMode, config: AuthFnRuntimeConfig): IncrementCounter {
   if (mode === 'strict') {
     const store = config.stores!.atomicKv!;
-    return () => store;
+    return ({ key, ttlSeconds }) => store.incr({ key, by: 1, ttlSeconds });
   }
   if (mode === 'best-effort' && config.stores?.kv) {
-    const counters = createBestEffortCounters(config.stores.kv);
-    return () => counters;
+    return createBestEffortCounters(config.stores.kv);
   }
   return createLocalCounters();
 }
 
 /**
+ * The limiter ends its keys with `:epoch:<window ms>:<window index>`. Stored
+ * keys keep AuthFn's original ending, `:<window index>`, so instances of
+ * versions before and after the shared limiter charge the same counters and an
+ * upgrade never hands out a fresh budget.
+ */
+function persistedCounterKey(limiterKey: string): string {
+  return limiterKey.replace(/:epoch:\d+:(\d+)$/, ':$1');
+}
+
+/** The count reported for a key that cannot be tracked: over every finite limit. */
+const UNTRACKED_COUNT = Number.MAX_SAFE_INTEGER;
+
+/**
  * The shared limiter takes finite limits of at least 0. Policies may also use
- * a fraction (2.5 admits 2), `Infinity` (no limit) or a negative (none admitted).
+ * a fraction (2.5 admits 2), `Infinity` (no limit) or a negative (none
+ * admitted). Finite limits stay below `UNTRACKED_COUNT` so that it refuses them.
  */
 function limiterLimit(limit: number): number {
   if (limit < 0) return 0;
-  return limit < Number.MAX_SAFE_INTEGER ? Math.floor(limit) : Number.MAX_SAFE_INTEGER;
+  return Number.isFinite(limit) ? Math.min(Math.floor(limit), UNTRACKED_COUNT - 1) : UNTRACKED_COUNT;
 }
 
 function resolveMode(
@@ -211,11 +246,11 @@ function policyForScope(
  */
 const MIN_WINDOW_SECONDS = 1;
 /**
- * Longest window: just under half the range of a JavaScript `Date`
- * (8.64e15 ms), so the end of the current window, and the expiry of its
- * counter (kept for up to one more window), are always valid dates.
+ * Longest window: half the range of a JavaScript `Date` (8.64e15 ms), so the
+ * end of the current window is always a valid date. Store TTLs are capped at
+ * the same length, so a counter's expiry is one too.
  */
-const MAX_WINDOW_SECONDS = 4_319_999_999_999;
+const MAX_WINDOW_SECONDS = 4_320_000_000_000;
 
 /**
  * Rejects, when the middleware is created, any route policy whose window
@@ -267,9 +302,9 @@ function scopeForPath(rawPath: string): AuthFnRateLimitScope {
 
 /**
  * Builds one check per counted dimension. Every counter key carries the route
- * scope, so each route category is counted separately. The shared limiter
- * appends the window length and the index of the epoch-aligned window, so a
- * later write (or its TTL) can never extend a window: the next window always
+ * scope, so each route category is counted separately. The index of the
+ * epoch-aligned window is added when it is counted (`persistedCounterKey`), so
+ * a later write (or its TTL) can never extend a window: the next window always
  * starts from a new key. All modes use this key shape.
  */
 function buildChecks(
@@ -301,20 +336,16 @@ function buildChecks(
  * Best-effort mode: the store has no atomic increment, so concurrent requests
  * can read the same count and admit more than the limit.
  */
-function createBestEffortCounters(store: KVStoreAdapter): RateLimitCounters {
-  return {
-    async incr({ key, by = 1, ttlSeconds }) {
-      const value = Number(await store.get(key) ?? '0') + by;
-      await store.set({ key, value: String(value), ttlSeconds });
-      return { value };
-    }
+function createBestEffortCounters(store: KVStoreAdapter): IncrementCounter {
+  return async ({ key, ttlSeconds }) => {
+    const value = Number(await store.get(key) ?? '0') + 1;
+    await store.set({ key, value: String(value), ttlSeconds });
+    return { value };
   };
 }
 
 const MAX_LOCAL_RATE_LIMIT_WINDOWS = 10_000;
 const LOCAL_SWEEP_INTERVAL = 128;
-/** Keeps an ended window until every check that read the clock inside it has counted. */
-const LOCAL_WINDOW_GRACE_MS = 1_000;
 
 /**
  * Local mode: the shared in-memory store, bounded to
@@ -322,43 +353,46 @@ const LOCAL_WINDOW_GRACE_MS = 1_000;
  * because the store's TTL keeps them for up to another window, which would
  * hold capacity that new clients need.
  */
-function createLocalCounters(): (windowMs: number) => RateLimitCounters {
+function createLocalCounters(): IncrementCounter {
   const store = createMemoryAtomicKVStore();
-  const expiresAtByKey = new Map<string, number>();
+  const windowEndsByKey = new Map<string, number>();
   let incrementCount = 0;
+  let lastSweepAt = 0;
 
   const sweep = (now: number): void => {
-    for (const [key, expiresAt] of expiresAtByKey) {
-      if (expiresAt <= now) {
-        expiresAtByKey.delete(key);
+    lastSweepAt = now;
+    for (const [key, endsAt] of windowEndsByKey) {
+      if (endsAt <= now) {
+        windowEndsByKey.delete(key);
         void store.delete(key);
       }
     }
   };
 
-  return (windowMs) => ({
-    async incr(input) {
-      const now = Date.now();
-      incrementCount += 1;
-      if (incrementCount % LOCAL_SWEEP_INTERVAL === 0) {
+  return async ({ key, ttlSeconds, windowEndsAt }) => {
+    const now = Date.now();
+    incrementCount += 1;
+    if (incrementCount % LOCAL_SWEEP_INTERVAL === 0) {
+      sweep(now);
+    }
+    if (!windowEndsByKey.has(key)) {
+      if (windowEndsByKey.size >= MAX_LOCAL_RATE_LIMIT_WINDOWS) {
         sweep(now);
       }
-      if (!expiresAtByKey.has(input.key)) {
-        if (expiresAtByKey.size >= MAX_LOCAL_RATE_LIMIT_WINDOWS) {
-          sweep(now);
-        }
-        if (expiresAtByKey.size >= MAX_LOCAL_RATE_LIMIT_WINDOWS) {
-          // Preserve every active counter. Admitting an untracked key here would
-          // let key churn reset a victim's limit, so local mode fails closed
-          // until an existing window expires.
-          return { value: Number.MAX_SAFE_INTEGER };
-        }
-        const windowEndsAt = (Math.floor(now / windowMs) + 1) * windowMs;
-        expiresAtByKey.set(input.key, windowEndsAt + LOCAL_WINDOW_GRACE_MS);
+      // A request that read the clock just before its window ended can arrive
+      // after a sweep dropped that window's counter; starting the counter
+      // again would forget what was already charged.
+      const mayHaveBeenDropped = windowEndsAt <= now && windowEndsAt <= lastSweepAt;
+      if (mayHaveBeenDropped || windowEndsByKey.size >= MAX_LOCAL_RATE_LIMIT_WINDOWS) {
+        // Preserve every active counter. Admitting an untracked key here would
+        // let key churn reset a victim's limit, so local mode fails closed
+        // until an existing window expires.
+        return { value: UNTRACKED_COUNT };
       }
-      return store.incr(input);
+      windowEndsByKey.set(key, windowEndsAt);
     }
-  });
+    return store.incr({ key, by: 1, ttlSeconds });
+  };
 }
 
 function hashKeyPart(value: string): string {

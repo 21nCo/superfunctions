@@ -475,7 +475,7 @@ describe('rate limit counting on the shared limiter', () => {
     expect(results.filter((result) => result === 200)).toHaveLength(admitted);
   });
 
-  it('gives local capacity back soon after a window ends', async () => {
+  it('gives local capacity back as soon as a window ends', async () => {
     freezeClock(WINDOW_START + 1_000);
     const { config } = createModeConfig('local', 'rate-limit-capacity-release', {
       account: { ipLimit: 1, windowSeconds: 60 }
@@ -489,9 +489,109 @@ describe('rate limit counting on the shared limiter', () => {
     }
     await expect(outcomes([send(10_000)])).resolves.toEqual(['ip']);
 
-    vi.setSystemTime(WINDOW_START + 61_000);
+    vi.setSystemTime(WINDOW_START + 60_000);
     await expect(outcomes([send(10_000)])).resolves.toEqual([200]);
   }, 30_000);
+
+  it.each(['strict', 'best-effort'] as const)('%s mode shares counters with versions before the shared limiter', async (mode) => {
+    freezeClock(WINDOW_START + 5_000);
+    const namespace = `rate-limit-upgrade-${mode}`;
+    const { config } = createModeConfig(mode, namespace, { 'otp-send': { ipLimit: 3, windowSeconds: 60 } });
+    const store = (config.stores!.atomicKv ?? config.stores!.kv)!;
+    // The key earlier versions write: the window index follows the value directly.
+    const key = `authfn:${namespace}:ratelimit:otp-send:ip:203.0.113.35:${WINDOW_START / 60_000}`;
+    await store.set({ key, value: '2', ttlSeconds: 60 });
+    const send = () => outcomes([postRateLimitedRoute(config, path, { ip: '203.0.113.35', email: 'upgrade@example.com' })]);
+
+    await expect(send()).resolves.toEqual([200]);
+    await expect(store.get(key)).resolves.toBe('3');
+    await expect(send()).resolves.toEqual(['ip']);
+  });
+
+  /** A strict config whose store call for the IP counter moves the clock to `at()`. */
+  function createSlowIpConfig(
+    namespace: string,
+    policy: { ipLimit: number; identifierLimit?: number },
+    at: () => number | undefined
+  ): AuthFnRuntimeConfig {
+    const { config } = createModeConfig('strict', namespace, { 'otp-send': { ...policy, windowSeconds: 60 } });
+    const store = config.stores!.atomicKv!;
+    config.stores = {
+      atomicKv: {
+        ...store,
+        async incr(input) {
+          const result = await store.incr(input);
+          const time = at();
+          if (time !== undefined && input.key.includes(':ip:')) vi.setSystemTime(time);
+          return result;
+        }
+      }
+    };
+    return config;
+  }
+
+  it('counts both dimensions in one window when a store call crosses the window end', async () => {
+    freezeClock(WINDOW_START + 59_000);
+    let moveTo: number | undefined;
+    const config = createSlowIpConfig('rate-limit-window-split', { ipLimit: 10, identifierLimit: 1 }, () => moveTo);
+    const client = { ip: '203.0.113.36', email: 'split@example.com' };
+    await expect(outcomes([postRateLimitedRoute(config, path, client)])).resolves.toEqual([200]);
+
+    moveTo = WINDOW_START + 60_000;
+    await expect(postRateLimitedRoute(config, path, client)).rejects.toMatchObject({
+      details: { dimension: 'identifier', resetAt: new Date(WINDOW_START + 60_000).toISOString() }
+    });
+  });
+
+  it('refuses a request whose count arrives after its counter may have expired', async () => {
+    freezeClock(WINDOW_START + 59_000);
+    const config = createSlowIpConfig('rate-limit-late-count', { ipLimit: 10 }, () => WINDOW_START + 120_000);
+    await expect(outcomes([
+      postRateLimitedRoute(config, path, { ip: '203.0.113.37', email: 'late@example.com' })
+    ])).resolves.toEqual(['ip']);
+  });
+
+  it.each([
+    { ipLimit: Number.MAX_SAFE_INTEGER, outcome: 'ip' },
+    { ipLimit: Number.MAX_VALUE, outcome: 'ip' },
+    { ipLimit: Number.POSITIVE_INFINITY, outcome: 200 }
+  ])('answers $outcome to an untracked client at local capacity with ipLimit $ipLimit', async ({ ipLimit, outcome }) => {
+    freezeClock(WINDOW_START + 1_000);
+    const { config } = createModeConfig('local', `rate-limit-capacity-${ipLimit}`, {
+      account: { ipLimit, windowSeconds: 60 }
+    });
+    const send = (client: number) => postRateLimitedRoute(config, '/auth/account', {
+      ip: `client-${client}`,
+      email: 'capacity@example.com'
+    });
+    for (let i = 0; i < 10_000; i += 1) {
+      await send(i);
+    }
+    await expect(outcomes([send(10_000)])).resolves.toEqual([outcome]);
+  }, 30_000);
+
+  it.each(modes)('%s mode enforces the longest allowed window with valid dates', async (mode) => {
+    const windowSeconds = 4_320_000_000_000;
+    freezeClock(WINDOW_START);
+    const { config } = createModeConfig(mode, `rate-limit-${mode}-longest`, {
+      'otp-send': { ipLimit: 1, windowSeconds }
+    });
+    const ttls: number[] = [];
+    const store = config.stores?.atomicKv;
+    if (store) {
+      config.stores = {
+        atomicKv: { ...store, async incr(input) { ttls.push(input.ttlSeconds!); return store.incr(input); } }
+      };
+    }
+    const client = { ip: '203.0.113.38', email: 'longest@example.com' };
+    await expect(outcomes([postRateLimitedRoute(config, path, client)])).resolves.toEqual([200]);
+    await expect(postRateLimitedRoute(config, path, client)).rejects.toMatchObject({
+      details: { dimension: 'ip', resetAt: new Date(windowSeconds * 1000).toISOString() }
+    });
+    for (const ttl of ttls) {
+      expect(Number.isNaN(new Date(WINDOW_START + ttl * 1000).getTime())).toBe(false);
+    }
+  });
 });
 
 describe('rate limit startup warnings (AF-12)', () => {
