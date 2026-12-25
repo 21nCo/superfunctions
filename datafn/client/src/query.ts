@@ -1549,14 +1549,15 @@ export async function executeQuery<T = unknown>(
     : typeof transformedQuery === "object" && transformedQuery !== null
       ? normalizeQueryMetadata(transformedQuery as Record<string, unknown>)
       : transformedQuery;
-  const normalizedQuery = metadataNormalizedQuery;
+  // The one copy that is sent, sent again and used on the result: the caller
+  // may change its own query while a refused read waits.
+  const normalizedQuery = snapshotReadPayload(metadataNormalizedQuery);
   // Lets a caller see the query the plugins produced without running them again.
   observeQuery?.(normalizedQuery);
   const runRemoteQuery = async (): Promise<unknown> => {
     assertRemoteQueryAllowedForE2ee(e2ee, normalizedQuery);
-    if (!sendRead) return remote.query(normalizedQuery);
-    const payload = snapshotReadPayload(normalizedQuery);
-    return sendRead(() => remote.query(payload), [callerSignals, signalsOf(normalizedQuery)]);
+    const send = () => remote.query(normalizedQuery);
+    return sendRead ? sendRead(send, [callerSignals, signalsOf(normalizedQuery)]) : send();
   };
 
   const emptyResult = resolveEmptyQueryResult(normalizedQuery);

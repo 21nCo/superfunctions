@@ -121,6 +121,9 @@ export function createDatafnExtfnAuthority<S extends DatafnSchema>(
         ? "sync"
         : "local-only"),
     ...options.sync,
+    // Only the proxy waits out a rate limit: waiting here too would outlast its
+    // request timeout, so a refusal is reported at once with its wait time.
+    readRateLimitRetry: { maxRetries: 0 },
   } satisfies NonNullable<DatafnClientConfig<S>["sync"]>;
   const client = clientFactory({
     ...options,

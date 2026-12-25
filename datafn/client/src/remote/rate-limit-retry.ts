@@ -5,6 +5,8 @@
  * number of retries and in how they wait.
  */
 
+import { createClientError } from "../errors.js";
+
 /** Retry policy for requests refused as rate limited (HTTP 429). */
 export interface DatafnRateLimitRetryConfig {
   maxRetries?: number;
@@ -130,14 +132,17 @@ function isAbortSignal(value: unknown): value is AbortSignal {
 }
 
 /**
- * Copies a read's payload, so what is sent again is what was refused even if
- * the caller changes its filters or lists meanwhile. An abort signal, which
- * must stay live, and other class instances are kept as they are.
+ * Copies a read, so what is sent again and used on its result is what was
+ * refused even if the caller changes its filters or lists meanwhile. An abort
+ * signal, which must stay live, and other class instances are kept as they are.
  */
 export function snapshotReadPayload<T>(value: T): T {
   if (typeof value !== "object" || value === null || isAbortSignal(value)) return value;
   if (Array.isArray(value)) return value.map(snapshotReadPayload) as T;
-  if (value instanceof Date) return new Date(value.getTime()) as T;
+  // Not `instanceof`: a date made in another realm (an iframe) counts too.
+  if (Object.prototype.toString.call(value) === "[object Date]") {
+    return new Date((value as unknown as Date).getTime()) as T;
+  }
   const prototype = Object.getPrototypeOf(value);
   // The last prototype in the chain, so a plain object of another realm counts.
   if (prototype !== null && Object.getPrototypeOf(prototype) !== null) return value;
@@ -164,15 +169,13 @@ export type RemoteReadSender = (
  * and each adds its own jitter so they do not all return at once. A read never
  * waits past its own limit for the others, and one that is cancelled no longer
  * counts, so the others may return sooner. A read whose
- * wait would take it past MAX_READ_WAIT_MS in total reports the refusal.
+ * wait would take it past MAX_READ_WAIT_MS in total reports the refusal, and
+ * one whose wait is cancelled rejects with DFQL_ABORTED.
  *
  * A custom remote adapter may reject with the refusal instead of returning it;
  * that waits too, and the last rejection is thrown as it came.
  */
-export function createReadRetry(
-  config: DatafnRateLimitRetryConfig | undefined,
-  abortedMessage: string,
-): RemoteReadSender {
+export function createReadRetry(config: DatafnRateLimitRetryConfig | undefined): RemoteReadSender {
   const waiting = new Set<{ wake: number }>();
   let recheck = new AbortController();
   return async (send, candidates, onWait) => {
@@ -181,7 +184,6 @@ export function createReadRetry(
       .filter((group): group is AbortSignal[] => group.length > 0 && group.every(isAbortSignal));
     const signals = groups.flat();
     const isAborted = () => groups.some((group) => group.every((signal) => signal.aborted));
-    let cancelled = false;
     let waitedMs = 0;
     let rejected: { error: unknown } | undefined;
     const response = await retryRateLimited(
@@ -220,21 +222,14 @@ export function createReadRetry(
         }
         waiting.delete(own);
         waitedMs += performance.now() - startedAt;
-        cancelled = isAborted();
-        if (cancelled) {
+        if (isAborted()) {
           recheck.abort();
           recheck = new AbortController();
+          createClientError("DFQL_ABORTED", "Read aborted", { path: "signal" });
         }
-        return !cancelled;
+        return true;
       },
     );
-    if (cancelled) {
-      // The same answer the HTTP transport gives for a request aborted in flight.
-      return {
-        ok: false,
-        error: { code: "DFQL_ABORTED", message: abortedMessage, details: { path: "signal" } },
-      };
-    }
     if (rejected) throw (rejected as { error: unknown }).error;
     return response;
   };

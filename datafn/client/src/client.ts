@@ -1474,8 +1474,8 @@ function _buildRawClient<S extends DatafnSchema>(
   let destroying = false;
   // Aborted by destroy(), so reads waiting out a rate limit are not sent again.
   const lifetime = new AbortController();
-  const retryQuery = createReadRetry(config.sync?.readRateLimitRetry, "Query aborted");
-  const retrySearch = createReadRetry(config.sync?.readRateLimitRetry, "Search request aborted");
+  const retryQuery = createReadRetry(config.sync?.readRateLimitRetry);
+  const retrySearch = createReadRetry(config.sync?.readRateLimitRetry);
 
   /**
    * Guard method to ensure client is not destroyed

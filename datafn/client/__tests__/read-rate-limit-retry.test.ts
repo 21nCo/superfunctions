@@ -1,6 +1,7 @@
 /**
  * DATA-216: remote reads refused with a rate limit wait and are sent again.
  */
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DatafnSchema } from "@datafn/core";
 import {
@@ -11,7 +12,11 @@ import {
   type DatafnSyncConfig,
 } from "../src/index.js";
 import { EventBus } from "../src/events/bus.js";
-import { createReadRetry, retryRateLimitedClone } from "../src/remote/rate-limit-retry.js";
+import {
+  createReadRetry,
+  retryRateLimitedClone,
+  snapshotReadPayload,
+} from "../src/remote/rate-limit-retry.js";
 import { SignalRegistry } from "../src/signals/querySignal.js";
 
 const schema: DatafnSchema = {
@@ -233,28 +238,33 @@ describe("rate-limited reads", () => {
     expect(signal.error).toBeNull();
   });
 
-  it("cancels the wait when the client is destroyed", async () => {
-    const { client, query } = setup([refusal(1_000)]);
-    const read = expect(client.query(notes)).rejects.toMatchObject({ code: "DFQL_ABORTED" });
-    await advance(500);
-    await client.destroy();
-    await read;
-    await advance(65_000);
-    expect(query).toHaveBeenCalledTimes(1);
-  });
+  it.each(["query", "search"] as const)(
+    "cancels a waiting %s when the client is destroyed",
+    async (kind) => {
+      const { client, ...remote } = setup([refusal(1_000)]);
+      const read = expect(
+        kind === "query" ? client.query(notes) : client.search({ query: "first", source: "remote" }),
+      ).rejects.toMatchObject({ code: "DFQL_ABORTED" });
+      await advance(500);
+      await client.destroy();
+      await read;
+      await advance(65_000);
+      expect(remote[kind]).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each(["query", "search"] as const)("cancels a waiting %s when its caller aborts", async (kind) => {
     const { client, ...remote } = setup([refusal(1_000)]);
     const controller = new AbortController();
     const { signal } = controller;
-    const read = (
+    const read = expect(
       kind === "query"
         ? client.query({ ...notes, signal })
-        : client.search({ query: "first", source: "remote", signal })
-    ).catch((error: unknown) => ({ error }));
+        : client.search({ query: "first", source: "remote", signal }),
+    ).rejects.toMatchObject({ code: "DFQL_ABORTED" });
     await advance(500);
     controller.abort();
-    expect(await read).toMatchObject({ error: { code: "DFQL_ABORTED" } });
+    await read;
     await advance(65_000);
     expect(remote[kind]).toHaveBeenCalledTimes(1);
   });
@@ -495,7 +505,7 @@ describe("rate-limited reads", () => {
     answer, title, code,
   }) => {
     const bus = new EventBus();
-    const retry = createReadRetry(undefined, "aborted");
+    const retry = createReadRetry(undefined);
     const answers: any[] = [page(), refusal(60_000), answer];
     const send = vi.fn(async () => answers.shift() ?? page("late"));
     const runQuery = async (
@@ -680,6 +690,36 @@ describe("rate-limited reads", () => {
     expect(query).toHaveBeenCalledTimes(2);
   });
 
+  it("finishes a read with the query it sent when the caller changes it during the wait", async () => {
+    const storage = new MemoryStorageAdapter(["notes"]);
+    await storage.setHydrationState("notes", "hydrating");
+    for (const title of ["first", "second"]) {
+      await storage.upsertRecord("notes", { id: `local-${title}`, title });
+    }
+    const afterQuery = vi.fn((_context: unknown, _query: unknown, result: unknown) => result);
+    const { client } = setup([refusal(1_000)], {}, {
+      storage,
+      plugins: [{ name: "observer", runsOn: ["client"], afterQuery }] as any,
+    });
+    const filters = { title: { $in: ["first"] } };
+    const read = client.query({ ...notes, filters });
+    await advance(500);
+    filters.title.$in = ["second"];
+    await advance(500);
+
+    const ids = ((await read) as { data: { id: string }[] }).data.map(({ id }) => id);
+    expect(ids).toEqual(["n1", "local-first"]);
+    expect(afterQuery.mock.calls[0][1]).toMatchObject({ filters: { title: { $in: ["first"] } } });
+  });
+
+  it("copies a date from another realm", () => {
+    const foreign: Date = runInNewContext("new Date(1000)");
+    expect(foreign).not.toBeInstanceOf(Date);
+    const copy = snapshotReadPayload({ filters: { at: foreign } });
+    foreign.setTime(2_000);
+    expect(copy.filters.at.getTime()).toBe(1_000);
+  });
+
   describe("retry policy", () => {
     /** A read that is refused once and then records when it was sent again. */
     function read(retry: ReturnType<typeof createReadRetry>, answer: unknown, signal?: unknown) {
@@ -694,12 +734,14 @@ describe("rate-limited reads", () => {
     }
 
     it("drops a cancelled read's wake-up time for reads already waiting", async () => {
-      const retry = createReadRetry(undefined, "aborted");
+      const retry = createReadRetry(undefined);
       const controller = new AbortController();
       const cancelled = read(retry, refusal(60_000), controller.signal);
+      const rejected = expect(cancelled.done).rejects.toMatchObject({ code: "DFQL_ABORTED" });
       const waiting = read(retry, refusal(1_000));
       await advance(500);
       controller.abort();
+      await rejected;
       await advance(500);
       expect(waiting.sentAt).toEqual([0, 1_000]);
       expect(cancelled.sentAt).toEqual([0]);
@@ -708,7 +750,7 @@ describe("rate-limited reads", () => {
 
     it("keeps a computed backoff within maxDelayMs, jitter included", async () => {
       vi.mocked(Math.random).mockReturnValue(0.9);
-      const retry = createReadRetry({ baseDelayMs: 1_000, maxDelayMs: 1_000 }, "aborted");
+      const retry = createReadRetry({ baseDelayMs: 1_000, maxDelayMs: 1_000 });
       const { sentAt } = read(retry, refusal());
       await advance(1_000);
       expect(sentAt).toEqual([0, 1_000]);
@@ -718,7 +760,7 @@ describe("rate-limited reads", () => {
       ["another computed backoff", undefined],
       ["a longer Retry-After", 60_000],
     ])("keeps a computed backoff within its own maxDelayMs next to %s", async (_name, wait) => {
-      const retry = createReadRetry({ baseDelayMs: 1_000, maxDelayMs: 1_000, jitterMs: 0 }, "aborted");
+      const retry = createReadRetry({ baseDelayMs: 1_000, maxDelayMs: 1_000, jitterMs: 0 });
       const first = read(retry, refusal());
       await advance(100);
       const second = read(retry, refusal(wait));
@@ -733,11 +775,12 @@ describe("rate-limited reads", () => {
     it("cancels the wait for an abort signal from another realm", async () => {
       // Works like an AbortSignal but is not an instance of this realm's class.
       const foreign = Object.assign(new EventTarget(), { aborted: false });
-      const { sentAt, done } = read(createReadRetry(undefined, "aborted"), refusal(1_000), foreign);
+      const { sentAt, done } = read(createReadRetry(undefined), refusal(1_000), foreign);
+      const cancelled = expect(done).rejects.toMatchObject({ code: "DFQL_ABORTED" });
       await advance(500);
       foreign.aborted = true;
       foreign.dispatchEvent(new Event("abort"));
-      await expect(done).resolves.toMatchObject({ error: { code: "DFQL_ABORTED" } });
+      await cancelled;
       await advance(65_000);
       expect(sentAt).toEqual([0]);
     });
