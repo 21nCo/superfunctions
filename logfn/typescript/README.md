@@ -120,9 +120,12 @@ header values in header maps, pairs, lists and lines. They throw
 the issues instead. It refuses unknown versions (`UNSUPPORTED_VERSION`) and
 unknown fields, and it checks the shape only: redact an event that did not come
 from these functions before you log it. Put a credential of any other format
-under a credential-named key, as for all text rules.
+under a credential-named key, as for all text rules, or match it with
+`patterns`. An id with the exact shape of an AuthFn secret (`<prefix>_` and 32
+mixed-case base64url characters) is redacted too.
 
-Scopes such as `secrets:read` are names and are kept. LogFn's general redaction,
+Scopes such as `secrets:read` are names and are kept, so never pass a secret as
+part of one: only the credential formats above are found in them. LogFn's general redaction,
 which `sinkHttp` always runs, reads them as `name: value` text and writes
 `secrets:[redacted]`; exempt their paths with its `allowlist` option (for example
 `keyDecision.identity.scopes[0]`) if the destination needs them.

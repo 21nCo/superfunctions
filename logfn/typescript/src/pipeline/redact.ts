@@ -119,7 +119,7 @@ const HEADER_LINE_KEYS = new Set([
 
 // Whitespace is spelled out as ASCII so both runtimes agree on Unicode spaces.
 // Userinfo runs to the last `@` of the authority, as URL parsers read it, so
-// an unencoded `@` in a password (`postgres://u:p@ss@db`) is redacted too.
+// an unencoded `@` in a password (such as `p@ss`) is redacted too.
 const URL_USERINFO = /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^ \t\n\r\f\v/?#]+@/g;
 // A query or fragment parameter: `?name=`, `&name=` or `#name=`.
 const QUERY_PARAM = /[?&#]([^=&#? \t\n\r\f\v"'<>]+)=/g;
@@ -325,7 +325,7 @@ function bracketedValueEnd(input: string, start: number): number {
 // `replacement` together with anything appended to it, a bracketed value, or
 // an optional auth scheme followed by a complete quoted string (escaped quotes
 // included) or an unquoted token. Null when nothing is left to redact.
-function scanValue(input: string, start: number, replacement: string): ScannedValue | null {
+export function scanValue(input: string, start: number, replacement: string): ScannedValue | null {
   if (replacement !== "" && input.startsWith(replacement, start)) {
     const end = unquotedValueEnd(input, start + replacement.length);
     return end > start + replacement.length ? { end, quote: "", tail: start + replacement.length } : null;
@@ -352,7 +352,7 @@ function scanValue(input: string, start: number, replacement: string): ScannedVa
   return null;
 }
 
-function lineEnd(input: string, start: number): number {
+export function lineEnd(input: string, start: number): number {
   LINE_REST.lastIndex = start;
   LINE_REST.exec(input);
   return LINE_REST.lastIndex;

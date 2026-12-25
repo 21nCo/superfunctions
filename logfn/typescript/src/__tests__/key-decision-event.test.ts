@@ -31,6 +31,10 @@ function base64Url(text: string): string {
     .replace(/=+$/g, "");
 }
 
+/** A URL with userinfo and a token parameter, assembled here so no literal looks like a credential */
+const urlWith = (userinfo: string, token: string): string =>
+  ["https://", userinfo, "@", "api.example.test/v1?", "token=", token, "&ok=1"].join("");
+
 const KEY_DECISION_FAMILY_FIXTURES: Record<KeyDecisionStage, KeyDecisionEvent> = {
   verify: createKeyDecisionEvent({
     stage: "verify",
@@ -267,7 +271,7 @@ describe("key-decision event redaction", () => {
         noteTokenText: `jwt ${fakeJwt}`,
         noteHeaderLine: `Authorization: Bearer ${fakeBearer}`,
         noteCustomLine: `X-Custom-Auth: ${fakeCustomAuth}`,
-        noteUrl: `https://svc:${fakeUrlPass}@api.example.test/v1?token=${fakeQueryToken}&ok=1`,
+        noteUrl: urlWith(`svc:${fakeUrlPass}`, fakeQueryToken),
         noteEmail: `contact ${fakeEmail}`,
         failure: new Error(`verify failed token=${fakeErrorSecret}`),
         rawBytes: Buffer.from(`apiKey=${fakeBufferSecret}`, "utf8"),
@@ -350,7 +354,7 @@ describe("key-decision event redaction", () => {
     expect(meta.noteTokenText).toBe(`jwt ${REDACTED}`);
     expect(meta.noteHeaderLine).toBe(`Authorization: ${REDACTED}`);
     expect(meta.noteCustomLine).toBe(REDACTED);
-    expect(meta.noteUrl).toBe(`https://${REDACTED}@api.example.test/v1?token=${REDACTED}&ok=1`);
+    expect(meta.noteUrl).toBe(urlWith(REDACTED, REDACTED));
     expect(meta.noteEmail).toBe(`contact ${REDACTED}`);
     expect(meta.rawBytes).toBe("[unserializable]");
     expect(meta.safeText).toBe("basic plan check");
@@ -440,6 +444,9 @@ describe("key-decision event redaction", () => {
         assignment: `${name}=${opaque}`,
         json: JSON.stringify({ [name]: `${opaque}" ${opaque}`, ok: 1 }),
         jsonList: JSON.stringify({ [name]: [opaque, `] ${opaque}`], ok: 1 }),
+        quotedLine: `${name}: "${opaque}" ${opaque}`,
+        cutJsonList: `{"${name}":["${opaque}`,
+        inspected: `{ '${name}': [ 'a]b ${opaque}', [ '${opaque}' ], '${opaque}' ] }`,
         nestedJson: JSON.stringify(JSON.stringify({ [name]: `${opaque}" ${opaque}` })),
       },
     });
@@ -453,7 +460,7 @@ describe("key-decision event redaction", () => {
     expect(redactKeyDecisionEvent(redacted)).toEqual(redacted);
   });
 
-  it.each(["a:b", "test-user:test-pass", "test-user:test-pass1", "test-user:test-pass12"])(
+  it.each(["a:b", "AB:CD", "test-user:test-pass", "test-user:test-pass1", "test-user:test-pass12"])(
     "redacts the whole Basic credential for %s, padded or not",
     (pair) => {
       const encoded = Buffer.from(pair, "utf8").toString("base64");
@@ -466,7 +473,7 @@ describe("key-decision event redaction", () => {
   );
 
   it("keeps diagnostic prose and scope names, but not credentials used as scopes", () => {
-    const metadata = { basic: "Basic Authentication required", scheme: "api-key missing from request" };
+    const metadata = { methods: ["api_key", "oauth"], factors: ["password", "totp"], basic: "Basic Authentication required", scheme: "api-key missing from request" };
     const scopes = ["secret:DATABASE_URL", "secrets:read", "api_keys:write", "token:manage", "x-auth:read", "session:*"];
     const rawKey = ["ak", "test", "placeholder", "raw", "key"].join("_");
     const event = createKeyDecisionEvent({
@@ -479,6 +486,37 @@ describe("key-decision event redaction", () => {
     expect(event.identity.scopes).toEqual([...scopes, `keys:${REDACTED}`, `password=${REDACTED}`]);
     expect(redactKeyDecisionEvent(event)).toEqual(event);
     expect(fromKeyDecisionLogEvent(toKeyDecisionLogEvent(event))).toEqual({ valid: true, event, issues: [] });
+  });
+
+  it("finds auth headers before caller patterns and the shared text rules change them", () => {
+    const opaque = "test-opaque-header-val";
+    const event = createKeyDecisionEvent(
+      {
+        ...KEY_DECISION_FAMILY_FIXTURES.verify,
+        correlation: { requestId: `Authorization=ApiKey ${opaque}` },
+        metadata: {
+          headers: { "X-Custom-Auth": opaque },
+          pair: ["X-Custom-Auth", opaque],
+          note: `Authorization=ApiKey ${opaque}`,
+          cookie: `Cookie=Token ${opaque}`,
+          [`X-Custom-Token: Token ${opaque}`]: 1,
+          [`X-Custom-Key: Token ${opaque}`]: 2,
+          parts: `X-Custom-Auth: Digest token=${opaque}, response=${opaque}`,
+        },
+      },
+      { patterns: [/X-Custom-Auth/] }
+    );
+    expect(JSON.stringify(event)).not.toContain(opaque);
+    expect(event.metadata).toMatchObject({ [REDACTED]: 1, [`${REDACTED}#2`]: 2 });
+  });
+
+  it("redacts signed tokens with pretty-printed claims or only two parts", () => {
+    const header = base64Url('{"alg":"HS256"}');
+    const claims = base64Url(JSON.stringify({ sub: "test-subject" }, null, 2));
+    const signature = base64Url("test-signature");
+    const note = `got ${header}.${claims}.${signature} and ${claims}.${signature}.`;
+    const event = createKeyDecisionEvent({ ...KEY_DECISION_FAMILY_FIXTURES.verify, metadata: { note } });
+    expect(event.metadata).toEqual({ note: `got ${REDACTED} and ${REDACTED}.` });
   });
 
   it("redacts long header-like text in linear time", () => {
@@ -676,6 +714,17 @@ describe("key-decision event validator", () => {
     const inherited = { ...validEvent, correlation: Object.create({ requestId: "req-inherited" }) };
     expect(validateKeyDecisionEvent(inherited).valid).toBe(false);
     expect(() => redactKeyDecisionEvent(inherited)).toThrow(KeyDecisionEventError);
+  });
+
+  it("returns the values it checked when a field is an accessor", () => {
+    let reads = 0;
+    const correlation = {
+      get requestId() {
+        return reads++ === 0 ? "req-accessor" : 123;
+      },
+    };
+    const result = validateKeyDecisionEvent({ ...validEvent, correlation });
+    expect(result.valid && result.event.correlation).toEqual({ requestId: "req-accessor" });
   });
 
   it("always wraps an event in a LogEvent that fromKeyDecisionLogEvent accepts", () => {

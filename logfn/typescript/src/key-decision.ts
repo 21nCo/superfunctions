@@ -15,10 +15,12 @@ import {
   isDateValue,
   isRecord,
   isSensitiveKey,
+  lineEnd,
   redactEvent,
+  scanValue,
   setOwn,
 } from "./pipeline/redact.js";
-import { isValidLogEvent } from "./validation.js";
+import { isValidLogEvent, sanitizeValue } from "./validation.js";
 
 export const KEY_DECISION_EVENT_TYPE = "logfn.key_decision" as const;
 export const KEY_DECISION_EVENT_VERSION = "1" as const;
@@ -161,10 +163,11 @@ export const KEY_DECISION_REDACTION_KEYS: readonly string[] = [
 // Scheme names match in any letter case. A credential must hold a capital after its first character, a digit
 // or a symbol, so prose such as "Basic Authentication required" or "api-key missing" is kept.
 const BASIC_AUTH_CREDENTIAL =
-  /(?<![A-Za-z0-9_-])[Bb][Aa][Ss][Ii][Cc][ \t]+(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]+[A-Z0-9=])[A-Za-z0-9+/_-]{4,}={0,2}/g;
+  /(?<![A-Za-z0-9_-])[Bb][Aa][Ss][Ii][Cc][ \t]+(?=[A-Za-z0-9+/_-]*[a-z0-9=])(?=[A-Za-z0-9+/_-]+[A-Z0-9=])[A-Za-z0-9+/_-]{4,}={0,2}/g;
 const API_KEY_SCHEME =
   /(?<![A-Za-z0-9_-])[Aa][Pp][Ii]-?[Kk][Ee][Yy][ \t]+(?=[A-Za-z0-9\-._~+/=]+[A-Z0-9\-_~+/=])[A-Za-z0-9\-._~+/=]{6,}/g;
-const JWT_TOKEN = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/g;
+// Dot-separated base64url led by a JSON object, compact or pretty-printed: JWTs and AuthFn's two-part assertions.
+const JWT_TOKEN = /(?<![A-Za-z0-9_-])(?:ey[JA]|ew[ok0])[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]{4,})+(?![A-Za-z0-9_-])/g;
 const RAW_KEY_MATERIAL = /(?<![A-Za-z0-9_-])(?:ak|rk|sk)_[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g;
 // AuthFn secrets are `<prefix>_` plus 24 random bytes in base64url (32 characters), and the prefix is
 // configurable. Mixed case is required, so prefixed ids (hex, UUID) and snake_case names are kept.
@@ -172,11 +175,15 @@ const PREFIXED_SECRET =
   /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*_(?=[A-Za-z0-9_-]{0,31}[A-Z])(?=[A-Za-z0-9_-]{0,31}[a-z])[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/g;
 // Custom auth header names, shared by header text and structured headers. The bounds keep matching linear.
 const X_AUTH_HEADER = String.raw`x[-_](?:[a-z0-9_-]{0,64}[-_])?(?:auth(?:[-_][a-z0-9_-]{0,64})?|(?:token|secret|key|cred|credentials?|session(?:[-_]?id)?|sig|signature|assertion|verifier|csrf|xsrf))`;
-// The header with its value: a quoted string or a list (JSON text), or else the rest of the line.
-const RAW_AUTH_HEADER_LINE = new RegExp(
-  String.raw`(?<![A-Za-z0-9_-])["']?(?:(?:www|proxy)-authenticate|${X_AUTH_HEADER})(?:\\{0,7}["'])?[ \t]*[:=][ \t]*(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\[(?:"(?:\\.|[^"\\])*"|[^\]"])*\]?|[^ \t\r\n][^\r\n]*)`,
+const AUTH_HEADER = `(?:proxy-)?authorization|(?:set-)?cookie|(?:www|proxy)-authenticate|${X_AUTH_HEADER}`;
+const AUTH_HEADER_NAME = new RegExp(`^(?:${AUTH_HEADER})$`, "i");
+// An auth header's name and separator in text; group 1 is the closing quote of a quoted name (JSON text). The shared
+// rules already take the value of `Authorization:` and `Cookie:`, but only the first word after `=`.
+const AUTH_HEADER_TEXT = new RegExp(
+  String.raw`(?<![A-Za-z0-9_-])["']?(?:(?:(?:proxy-)?authorization|(?:set-)?cookie)(?=[ \t]*=)|(?:www|proxy)-authenticate|${X_AUTH_HEADER})(?:(\\{0,7}["'])\s*[:=]\s*|[ \t]*[:=][ \t]*)`,
   "gi"
 );
+const RAW_AUTH_HEADER_LINE = new RegExp(String.raw`${AUTH_HEADER_TEXT.source}[^\r\n]+`, "gi");
 
 /** Extra string patterns layered on top of LogFn's default credential rules */
 export const KEY_DECISION_REDACTION_PATTERNS: readonly RegExp[] = [
@@ -189,7 +196,6 @@ export const KEY_DECISION_REDACTION_PATTERNS: readonly RegExp[] = [
   RAW_AUTH_HEADER_LINE,
 ];
 
-const AUTH_HEADER_NAME = new RegExp(`^${X_AUTH_HEADER}$`, "i");
 const HEADER_CONTAINER_KEYS = new Set([
   "header", "headers", "requestheaders", "responseheaders", "httpheaders", "incomingheaders", "outgoingheaders",
 ]);
@@ -221,7 +227,7 @@ const hasOtherKeys = (value: Record<string, unknown>, allowed: ReadonlySet<strin
 const normalizeHeaderKey = (key: string): string => key.toLowerCase().replace(/[^a-z0-9]/g, "");
 const isAuthHeaderKey = (key: string, extraKeys: readonly string[]): boolean =>
   AUTH_HEADER_NAME.test(key) || isSensitiveKey(key, extraKeys);
-/** Whether a value is an auth header's name, not a whole `name: value` line */
+/** Whether a value under a header key is an auth header's name, not a whole `name: value` line */
 const isAuthHeaderName = (value: unknown, extraKeys: readonly string[]): boolean =>
   typeof value === "string" && !/[\s:]/.test(value) && isAuthHeaderKey(value, extraKeys);
 
@@ -236,24 +242,47 @@ function isValidRfc3339Timestamp(value: unknown): value is string {
   return !Number.isNaN(Date.parse(value));
 }
 
+/** Replaces auth headers in text, name included: to the end of the line, or of the JSON value after a quoted name */
+function scrubHeaderText(text: string, replacement: string): string {
+  const header = new RegExp(AUTH_HEADER_TEXT);
+  let output = "";
+  let from = 0;
+  for (let match = header.exec(text); match !== null; match = header.exec(text)) {
+    const start = header.lastIndex;
+    const scanned = scanValue(text, start, replacement)?.end ?? start;
+    const end = match[1] !== undefined && /["'[{\\]/.test(text.charAt(start)) ? scanned : Math.max(scanned, lineEnd(text, start));
+    if (end === start) continue;
+    output += text.slice(from, match.index) + replacement;
+    from = header.lastIndex = end;
+  }
+  return output + text.slice(from);
+}
+
+/** Replaces auth header values in a JSON-safe value: maps, pairs, flat lists, `{ name, value }` records and text */
 function scrubHeaderValue(value: unknown, replacement: string, extraKeys: readonly string[], insideHeaderMap: boolean): unknown {
+  if (typeof value === "string") return scrubHeaderText(value, replacement);
   if (Array.isArray(value)) {
-    // `[name, value]` anywhere, and flat `[name, value, name, value, ...]` lists under a header key
-    const paired = insideHeaderMap || value.length === 2;
+    // Under a header key every odd entry is a value; elsewhere only `[<auth header name>, value]` is a pair.
+    const pair = value.length === 2 && typeof value[0] === "string" && AUTH_HEADER_NAME.test(value[0]);
     return value.map((entry, i) =>
-      paired && i % 2 === 1 && isAuthHeaderName(value[i - 1], extraKeys)
+      i % 2 === 1 && (pair || (insideHeaderMap && isAuthHeaderName(value[i - 1], extraKeys)))
         ? replacement
-        : scrubHeaderValue(entry, replacement, extraKeys, false)
+        : scrubHeaderValue(entry, replacement, extraKeys, insideHeaderMap && Array.isArray(entry))
     );
   }
   if (!isRecord(value)) return value;
   // `{ name: "Authorization", value: "..." }` header records
   const namesAuthHeader = isAuthHeaderName(value.name, extraKeys) || isAuthHeaderName(value.key, extraKeys);
   const out: Record<string, unknown> = {};
+  let renamed = 1;
   for (const [key, entry] of Object.entries(value)) {
+    // Keys are text too; keys that become equal are numbered, as in LogFn's own redaction.
+    const text = scrubHeaderText(key, replacement);
+    let name = text;
+    while (Object.prototype.hasOwnProperty.call(out, name)) name = `${text}#${++renamed}`;
     setOwn(
       out,
-      key,
+      name,
       isAuthHeaderKey(key, extraKeys) || (namesAuthHeader && (key === "value" || key === "values"))
         ? replacement
         : scrubHeaderValue(entry, replacement, extraKeys, HEADER_CONTAINER_KEYS.has(normalizeHeaderKey(key)))
@@ -265,7 +294,8 @@ function scrubHeaderValue(value: unknown, replacement: string, extraKeys: readon
 /**
  * Validates an unknown value against the versioned KeyDecisionEvent contract;
  * unknown versions fail with UNSUPPORTED_VERSION. Issues never repeat input
- * values or unexpected field names, since either may hold a credential.
+ * values or unexpected field names, since either may hold a credential. The
+ * returned event is the checked copy, so an accessor cannot change it later.
  */
 export function validateKeyDecisionEvent(event: unknown): KeyDecisionValidationResult {
   if (!isRecord(event)) {
@@ -274,7 +304,11 @@ export function validateKeyDecisionEvent(event: unknown): KeyDecisionValidationR
   // Own enumerable fields only: these are what a serialized event keeps.
   const value: Record<string, unknown> = { ...event };
   if (isRecord(value.correlation)) value.correlation = { ...value.correlation };
-  if (isRecord(value.identity)) value.identity = { ...value.identity };
+  if (isRecord(value.identity)) {
+    const identity: Record<string, unknown> = { ...value.identity };
+    if (Array.isArray(identity.scopes)) identity.scopes = Array.from(identity.scopes);
+    value.identity = identity;
+  }
   const issues: KeyDecisionValidationIssue[] = [];
   const push = (code: KeyDecisionValidationErrorCode, path: string, message: string) => void issues.push({ code, path, message });
 
@@ -335,7 +369,7 @@ export function validateKeyDecisionEvent(event: unknown): KeyDecisionValidationR
         push("INVALID_IDENTITY", "identity.scopes", "identity.scopes must be an array of strings");
       } else {
         for (let i = 0; i < value.identity.scopes.length; i++) {
-          if (!Object.prototype.hasOwnProperty.call(value.identity.scopes, i) || !isNonEmptyString(value.identity.scopes[i])) {
+          if (!isNonEmptyString(value.identity.scopes[i])) {
             push("INVALID_IDENTITY", `identity.scopes[${i}]`, "identity.scopes entries must be non-empty strings");
             break;
           }
@@ -350,7 +384,7 @@ export function validateKeyDecisionEvent(event: unknown): KeyDecisionValidationR
 
   return issues.length > 0
     ? { valid: false, issues }
-    : { valid: true, event: event as unknown as KeyDecisionEvent, issues: [] };
+    : { valid: true, event: value as unknown as KeyDecisionEvent, issues: [] };
 }
 
 export const isValidKeyDecisionEvent = (value: unknown): value is KeyDecisionEvent => validateKeyDecisionEvent(value).valid;
@@ -361,11 +395,15 @@ export function assertValidKeyDecisionEvent(value: unknown): KeyDecisionEvent {
   return result.event;
 }
 
-function pickOwn(source: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+function pickOwn(
+  source: Record<string, unknown>,
+  keys: readonly string[],
+  map: (value: unknown) => unknown = (value) => value
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of keys) {
     const value = Object.prototype.propertyIsEnumerable.call(source, key) ? source[key] : undefined;
-    if (value !== undefined) out[key] = value;
+    if (value !== undefined) out[key] = map(value);
   }
   return out;
 }
@@ -386,19 +424,26 @@ export function redactKeyDecisionEvent(
   if (!isRecord(event)) return assertValidKeyDecisionEvent(event);
   // Schema fields only, metadata last: the walk is bounded, so oversized metadata must not use up the other fields' budget.
   const projected = pickOwn(event, ROOT_KEYS);
-  if (isRecord(projected.correlation)) projected.correlation = pickOwn(projected.correlation, CORRELATION_KEYS);
+  const scrubText = (value: unknown) => (typeof value === "string" ? scrubHeaderText(value, replacement) : value);
+  if (isRecord(projected.correlation)) {
+    projected.correlation = pickOwn(projected.correlation, CORRELATION_KEYS, scrubText);
+  }
   // A scope such as `secrets:read` is a name, not a `key: value` pair, so its segments are redacted one by one.
   const splitScopes = new Set<number>();
   if (isRecord(projected.identity)) {
-    const identity = pickOwn(projected.identity, SAFE_IDENTITY_KEYS);
+    const identity = pickOwn(projected.identity, SAFE_IDENTITY_KEYS, scrubText);
     if (Array.isArray(identity.scopes)) {
       identity.scopes = identity.scopes.map((scope: unknown, index) => {
-        if (typeof scope !== "string" || !SCOPE_NAME.test(scope)) return scope;
+        if (typeof scope !== "string" || !SCOPE_NAME.test(scope)) return scrubText(scope);
         splitScopes.add(index);
         return scope.split(":");
       });
     }
     projected.identity = identity;
+  }
+  // Auth headers first, on a bounded JSON-safe copy: the text rules below may replace a header's name or part of its value.
+  if (isRecord(projected.metadata)) {
+    projected.metadata = scrubHeaderValue(sanitizeValue(projected.metadata), replacement, keys, false);
   }
 
   const envelope = redactEvent(
@@ -411,7 +456,6 @@ export function redactKeyDecisionEvent(
       splitScopes.has(index) && Array.isArray(scope) ? scope.join(":") : scope
     );
   }
-  if (isRecord(redacted.metadata)) redacted.metadata = scrubHeaderValue(redacted.metadata, replacement, keys, false);
   return assertValidKeyDecisionEvent(redacted);
 }
 
