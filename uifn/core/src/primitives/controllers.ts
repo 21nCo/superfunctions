@@ -403,9 +403,10 @@ export function createScrollAreaController(
   env: UIFnEnvironment = {}
 ): ScrollAreaController {
   const resolvedEnv = createUIFnEnvironment(env);
-  const machine = createScrollAreaRuntime(props, resolvedEnv.getDirection);
-  // Until a direction is given, the root has no dir attribute and its content follows the page.
-  let directionGiven = props.dir !== undefined || env.direction !== undefined;
+  let dir = props.dir;
+  const machine = createScrollAreaRuntime(props, () => dir ?? resolvedEnv.getDirection());
+  // With neither a dir input nor an environment direction, the root has no dir attribute and follows the page.
+  const rootDir = () => (dir ?? resolvedEnv.direction) === undefined ? undefined : machine.getState().dir;
   const { ids } = createControllerIds('ScrollArea', 'scroll-area', ['root', 'viewport', 'content', 'corner'] as const, env);
   const axisState = (axis: Axis) => (axis === 'vertical' ? machine.getState().vertical : machine.getState().horizontal);
   const parts: ScrollAreaControllerParts = {
@@ -417,7 +418,7 @@ export function createScrollAreaController(
         id: ids.root,
         // The value comes from the state, so the browser anchors the thumb and signs scrollLeft the way the thumb
         // travels, also while a live prop is ahead of update().
-        attributes: directionGiven ? { dir: machine.getState().dir } : {},
+        attributes: rootDir() === undefined ? {} : { dir: rootDir() },
         data: {
           type: machine.getState().type,
           corner: machine.getState().cornerVisible,
@@ -525,11 +526,11 @@ export function createScrollAreaController(
     ),
   };
 
-  // A late dir that equals the default changes the root part but not the state, so it needs its own version.
-  const model = { ...machine, getPartVersion: () => String(directionGiven) };
+  // Setting or removing a dir that equals the default changes the root part but not the state.
+  const model = { ...machine, getPartVersion: () => String(rootDir()) };
   return createControllerFromRuntime(model, parts, (inputs) => {
-    if ('dir' in inputs) directionGiven = true;
-    machine.update(inputs as Partial<ScrollAreaProps>);
+    if ('dir' in inputs) dir = inputs.dir as ScrollAreaProps['dir'];
+    machine.syncDir();
   });
 }
 

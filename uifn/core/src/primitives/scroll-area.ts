@@ -62,8 +62,8 @@ export interface ScrollAreaRuntime {
   subscribe: (
     callback: (state: ScrollAreaState, meta?: ChangeMeta<number>) => void
   ) => () => void;
-  /** Applies a changed or removed `dir` input; the scroll position keeps its distance from the inline start. */
-  update: (inputs: Partial<ScrollAreaProps>) => void;
+  /** Resolves the direction again; the scroll position keeps its distance from the inline start. */
+  syncDir: () => void;
   destroy: () => void;
 }
 
@@ -144,7 +144,7 @@ function clampViewport(viewport: ScrollMetrics, dir: ScrollAreaState['dir']): Sc
 
 export function createScrollAreaRuntime(
   props: ScrollAreaProps,
-  getDefaultDir: () => ScrollAreaState['dir'] = () => 'ltr'
+  resolveDir: () => ScrollAreaState['dir'] = () => props.dir ?? 'ltr'
 ): ScrollAreaRuntime {
   const viewport = createDefaultViewport();
   const computed = resolveStateFromViewport(viewport);
@@ -152,7 +152,7 @@ export function createScrollAreaRuntime(
     status: 'idle',
     type: props.type ?? 'hover',
     orientation: props.orientation ?? 'both',
-    dir: props.dir ?? getDefaultDir(),
+    dir: resolveDir(),
     scrollHideDelay: props.scrollHideDelay ?? 600,
     viewport,
     vertical: computed.vertical,
@@ -364,9 +364,8 @@ export function createScrollAreaRuntime(
     actions,
     getState: store.getState,
     subscribe: store.subscribe,
-    update(inputs) {
-      if (!('dir' in inputs)) return;
-      store.patchState({ dir: inputs.dir ?? getDefaultDir() });
+    syncDir() {
+      store.patchState({ dir: resolveDir() });
     },
     destroy: store.destroy,
   };

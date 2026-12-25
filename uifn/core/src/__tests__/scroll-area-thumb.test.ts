@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createScrollAreaController } from '../index';
+import { createScrollAreaController, createUIFnEnvironment } from '../index';
 
 type Axis = 'vertical' | 'horizontal';
 type Dir = 'ltr' | 'rtl';
@@ -136,10 +136,12 @@ describe('scroll-area thumb travel', () => {
   });
 
   it.each([
-    { dir: 'rtl', direction: 'ltr', env: {} },
-    { dir: 'rtl', direction: 'ltr', env: { direction: 'ltr' } },
-    { dir: 'ltr', direction: 'rtl', env: { direction: 'rtl' } },
-  ] as const)('returns from $dir to $direction in environment $env when dir is removed', ({ dir, direction, env }) => {
+    // Without an environment direction the attribute goes too, so inside an RTL page the area follows the page again.
+    { dir: 'rtl', direction: 'ltr', env: {}, attribute: undefined },
+    { dir: 'ltr', direction: 'ltr', env: {}, attribute: undefined },
+    { dir: 'rtl', direction: 'ltr', env: { direction: 'ltr' }, attribute: 'ltr' },
+    { dir: 'ltr', direction: 'rtl', env: { direction: 'rtl' }, attribute: 'rtl' },
+  ] as const)('returns from $dir to $direction in environment $env when dir is removed', ({ dir, direction, env, attribute }) => {
     const controller = createScrollAreaController({ dir }, { generateId: () => 'scroll-removed-dir', ...env });
     controller.actions.setViewportMetrics({ scrollWidth: 400, clientWidth: CLIENT });
     const seen: unknown[] = [];
@@ -147,11 +149,39 @@ describe('scroll-area thumb travel', () => {
     controller.update({ ariaLabel: 'Files' });
     expect(controller.state.dir).toBe(dir);
     controller.update({ dir: undefined });
-    expect(seen).toEqual([direction]);
+    expect(seen).toEqual([attribute]);
+    expect(controller.parts.root.getProps().attributes?.dir).toBe(attribute);
     expect(controller.state.dir).toBe(direction);
     controller.actions.onViewportScroll({ left: direction === 'rtl' ? -300 : 300 });
     expect(controller.state.viewport.scrollLeft).toBe(300);
     expect(thumbEdges(controller, 'horizontal', direction).start).toBeCloseTo(direction === 'rtl' ? 0 : 75);
+    controller.destroy();
+  });
+
+  it.each([
+    { direction: 'rtl', expected: 'rtl', attribute: 'rtl' },
+    { direction: () => 'rtl', expected: 'rtl', attribute: 'rtl' },
+    { direction: 'ltr', expected: 'ltr', attribute: 'ltr' },
+    { direction: undefined, expected: 'ltr', attribute: undefined },
+  ] as const)('renders $attribute for a resolved environment with direction $direction', ({ direction, expected, attribute }) => {
+    const env = createUIFnEnvironment({ scopeId: 'scroll-resolved', direction });
+    for (const resolved of [env, env.child('nested')]) {
+      const controller = createScrollAreaController({}, resolved);
+      controller.actions.setViewportMetrics({ scrollWidth: 400, clientWidth: CLIENT });
+      controller.actions.scrollTo({ left: 300 });
+      expect(controller.parts.root.getProps().attributes?.dir).toBe(attribute);
+      expect(controller.state.dir).toBe(expected);
+      expect(thumbEdges(controller, 'horizontal', expected).start).toBeCloseTo(expected === 'rtl' ? 0 : 75);
+      controller.destroy();
+    }
+  });
+
+  it('adds no dir when an update passes undefined for a dir that was never set', () => {
+    const controller = createScrollAreaController({}, { generateId: () => 'scroll-undefined-dir' });
+    const initial = controller.getSnapshot();
+    controller.update({ dir: undefined });
+    expect(controller.getSnapshot()).toBe(initial);
+    expect(controller.parts.root.getProps().attributes?.dir).toBeUndefined();
     controller.destroy();
   });
 

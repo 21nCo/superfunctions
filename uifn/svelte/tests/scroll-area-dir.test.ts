@@ -6,7 +6,7 @@ it('puts a ScrollArea dir that is set, changed or removed after mount on the roo
   const view = render(ScrollAreaDirHarness, {});
   const rootDir = () => view.getByTestId('root').getAttribute('dir');
   expect(rootDir()).toBeNull();
-  for (const [dir, expected] of [['ltr', 'ltr'], ['rtl', 'rtl'], [undefined, 'ltr']] as const) {
+  for (const [dir, expected] of [['ltr', 'ltr'], ['rtl', 'rtl'], [undefined, null], ['ltr', 'ltr'], [undefined, null]] as const) {
     await view.rerender({ dir });
     expect(rootDir()).toBe(expected);
   }
