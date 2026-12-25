@@ -39,7 +39,8 @@
     { "id": "@uifn/patterns", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "@uifn/sf", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "@uifn/shell", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
-    { "id": "@uifn/shell-svelte", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 }
+    { "id": "@uifn/shell-svelte", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
+    { "id": "@uifn/design", "lifecycle": "current-and-target-experimental", "owner": "uifn-maintainer", "reviewCadenceDays": 30 }
   ],
   "domServices": [
     { "id": "root-scope-modality-tabbability", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },
@@ -97,6 +98,7 @@
     { "id": "verify:uifn-catalog-performance", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },
     { "id": "verify:uifn-catalog-snippets", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },
     { "id": "verify:uifn-catalog-sites", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
+    { "id": "verify:uifn-design", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "verify:uifn-docs", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "verify:uifn-examples", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "verify:uifn-hooks", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },

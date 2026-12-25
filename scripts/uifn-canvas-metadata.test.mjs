@@ -122,7 +122,8 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
   const first = createCanvasMetadata(primitives, catalog);
   assert.equal(catalog.canvasMetadataSha256, sha256(first));
   writeFileSync(materializedCatalog, '{');
-  generate('--write', '--canvas-metadata');
+  // An unreadable catalog no longer tells the generator that it uses the packages' peer ranges, so say it here.
+  generate('--write', '--canvas-metadata', '--package-peer-ranges');
   assert.deepEqual(readFileSync(materializedCatalog), bytes);
 
   // Simulate preserving this exact payload while landing a generator revision ahead of the next signing run.
