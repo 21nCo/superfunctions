@@ -186,13 +186,17 @@ const TYPE_WORD = String.raw`(?:string|number|boolean|bigint|unknown|any|object|
 const TYPE_ANNOTATION = new RegExp(String.raw`${TYPE_WORD}(?:[ \t]*\|[ \t]*${TYPE_WORD}){0,8}(?![A-Za-z0-9_$.-])[ \t]*(?:(=(?!=)[ \t]*)|(?=[;,](?:[ \t\r\n]|$)|[)}\]](?:[\s;,)}\]>=:{]|$)|[\r\n]|\/\/|$))`, "y");
 // What follows a type on the next, indented line of source code, so that line is no credential folded after a header
 // whose value only reads as a type (`Authorization: string\n  <credential>`): the rest of the type (`| CustomAuth`),
-// a statement or a member with a modifier (`private readonly url`, `return x`), a member, a method or an index
-// signature (`cookie?: string`, `send(): void`, `[key: string]: string`), a closing bracket or a comment.
+// a statement or a member with a modifier (`private readonly url`, `return x`), a member, a method, an
+// index signature, an initializer or a decorator (`cookie?: string`, `send(): void`, `[key: string]: string`,
+// `retries = 3`, `@IsString()`), a closing bracket or a comment.
 const DECLARATION_LINE = new RegExp([
-  String.raw`[|&][ \t]*(?:["'{([]|[A-Za-z_$][\w$.]{0,63}(?:\[\])?[ \t]*(?:[<|&;,=)}\r\n]|\/[/*]|$))`,
+  String.raw`[|&][ \t]*(?:["'\x60{([]|(?:(?:readonly|keyof|typeof|unique)[ \t]+)?[A-Za-z_$][\w$.]{0,63}(?:\[\])?[ \t]*(?:[<|&;,=)}\r\n]|\/[/*]|$))`,
   String.raw`(?:export|import|function|return|throw|await|const|let|var)[ \t]+(?:["'{([]|[\w$.]{1,64}(?:[\s;,:(<)[]|$))`,
   String.raw`(?:(?:public|private|protected|static|abstract|readonly|declare|override|accessor|async|get|set|type|class|interface|enum)[ \t]+){1,6}(?:\[|[\w$#]{1,64}(?:[?!]?:[ \t\r\n]|[(<;]|[ \t]+[={]))`,
   String.raw`(?:if|for|while|switch)[ \t]*\(`,
+  String.raw`[\w$#]{1,64}[ \t]+=[ \t]`,
+  String.raw`@[A-Za-z_$][\w$.]{0,63}\(`,
+  String.raw`\*(?:[ \t\r\n/]|$)`,
   String.raw`["']?[\w$#-]{1,64}["']?[?!]?:(?:[ \t\r\n]|$)`,
   String.raw`(?:[A-Za-z_$#][\w$]{0,63}\??)?(?:<[^<>\r\n]{0,64}>)?\((?:[ \t]*(?:\)[ \t]*[:{;]|\.{3}|[\r\n])|(?:[a-z]+[ \t]+){0,3}[\w$]{1,64}\??:[ \t])`,
   String.raw`\[[ \t]*[\w$]{1,64}[ \t]*(?::|in[ \t])`,
@@ -554,6 +558,8 @@ function cookieValues(input: string, from: number, to: number, first: boolean, w
   // a value that only starts on the next line (`sid=\n  …`) runs on, and so does a name whose `=` starts the next
   // line (`sid\n  =…`).
   let content = false;
+  // Where the fold read last ends (the next line's content), so the breaks inside it do not read it again.
+  let foldTo = from;
   // The cookie in input[part, index), its value after `equals` (or the whole part, a cookie written without a name).
   const emit = (part: number, equalsAt: number, index: number, folded = false) => {
     let valueFrom = equalsAt < 0 ? part : equalsAt + 1;
@@ -568,15 +574,23 @@ function cookieValues(input: string, from: number, to: number, first: boolean, w
     const lineBreak = index < to && breakAt(index);
     let ends = lineBreak && content;
     if (ends && equals < 0) {
-      // One line break (CRLF too), then the next line's blanks: each run of blanks follows one break, so it is read
-      // here once.
-      let next = index + (input[index] === "\r" && input[index + 1] === "\n" ? 2 : 1);
-      while (next < to && (input[next] === " " || input[next] === "\t" || (input[next] === ESCAPED_SPACE && !breakAt(next)))) next += 1;
-      work.step(next - index);
-      if (next > index + 1 && input[next] === "=") {
-        // Read either way: the line so far may be a cookie written without a name (its own value), or the name.
+      if (index < foldTo) {
         ends = false;
-        emit(start, -1, index, true);
+      } else {
+        // The line break (CRLF too, written or escaped), blank lines after it, then the next line's blanks.
+        let line = index;
+        let next = index;
+        while (next < to && (headerBlank(input[next]) || breakAt(next))) {
+          if (breakAt(next)) line = next + 1;
+          next += 1;
+        }
+        work.step(next - index);
+        if (next > line && next < to && input[next] === "=") {
+          // Read either way: the line so far may be a cookie written without a name (its own value), or the name.
+          ends = false;
+          foldTo = next;
+          emit(start, -1, index, true);
+        }
       }
     }
     if (index < to && char !== ";" && !ends) {
@@ -655,38 +669,75 @@ interface Value {
   cut?: number;
 }
 
+/**
+ * Longest value read on past an apostrophe that is remembered whole: each apostrophe and `&` in it multiplies its
+ * spellings, so remembering tens of thousands of characters is slow. A longer one is hidden, and remembered up to `cut`.
+ */
+const MAX_WHOLE_APOSTROPHE = 4_096;
+/** Whether a strong credential's value is short enough to be remembered whole. */
+const rememberedWhole = (value: Value): boolean =>
+  value.end - value.start <= (value.bracketed ? MAX_WHOLE_BRACKET : value.cut === undefined ? Infinity : MAX_WHOLE_APOSTROPHE);
+
 const isSpace = (char: string): boolean => char === " " || char === "\t";
 /** A command-line option (`-l`, `--label`). */
 const OPTION = /--?[A-Za-z]/y;
+// What follows a quote that closes a shell argument or a parameter's value; any other character makes a quote after a
+// blank the opening one of the next argument (`'/tmp/x'`).
+const AFTER_ARGUMENT = /[\s\\"')\]}>,;:&#?|\u0000]/;
+// What stands before the opening quote of a later value (`&password='…'`).
+const BEFORE_OPENING_QUOTE = /[\s=:>([{,]/;
+/** The most single quotes a value inside another one's added text runs on over, so reading and remembering it stay linear. */
+const MAX_INNER_QUOTES = 8;
 
 /**
  * The end of a single-quoted value whose first closing quote is before `closed`: a quote a word character follows
  * (`'it's&more'`) may be an apostrophe, so the value runs on to the next single quote on its line; with none there, the
- * first one closes it. A next quote that opens another string (`'value'suffix --label 'other'`) ends the value too. Text
- * added to an earlier value is not read again (linear).
+ * first one closes it. A next quote that opens another string (`'value'suffix --label 'other'`) ends the value too. A
+ * value closing in the text added to an earlier one is read by `innerApostropheEnd` (linear).
  */
 function apostropheEnd(input: string, closed: number, work: Work, run: Run): number {
-  if (closed > run.added[0] && closed <= run.added[1]) return closed;
+  if (closed > run.added[0] && closed <= run.added[1]) return innerApostropheEnd(input, closed, run.added[1], work);
   let end = closed;
   while (wordCharAt(input, end)) {
     let next = end;
-    // Whether a blank, and an option after one (`--label`), is between the two quotes.
+    // Whether a blank, and an option after one (`--label`), is between the two quotes, and an open double quote.
     let blank = false;
     let option = false;
+    let double = false;
     while (next < input.length && input[next] !== "'" && input[next] !== "\n" && input[next] !== "\r" && input[next] !== ESCAPED_SPACE) {
       if (isSpace(input[next])) {
         blank = true;
         OPTION.lastIndex = next + 1;
         option ||= OPTION.test(input);
-      }
+      } else if (input[next] === '"') double = !double;
       next += 1;
     }
     work.step(next - end + 1);
-    const opens = blank && (option || ((isSpace(input[next - 1]) || input[next - 1] === "=") && wordCharAt(input, next + 1)));
+    // A quote after a blank or `=` opens a string, unless what follows shows it closes one. After an option, one in a
+    // double-quoted string (`--label "it's"`) is not the value's either, but a word of the value may start with a
+    // hyphen too (`'it's a -word'`), so any other quote may still close it.
+    const opens = blank && (((isSpace(input[next - 1]) || input[next - 1] === "=") && (option || !(next + 1 >= input.length || input[next + 1] === "'" || AFTER_ARGUMENT.test(input[next + 1])))) || (option && double));
     if (input[next] !== "'" || opens) break;
     end = next + 1;
   }
   if (end > closed) run.added = [closed, end];
+  return end;
+}
+
+/**
+ * The end of a value that closes, at `closed`, in the text an apostrophe added to an earlier value, which ends at `to`
+ * (`token='a'b&password='it's&more'`): that text is hidden already, and this value is remembered on its own, up to the
+ * last single quote before the next value's opening one.
+ */
+function innerApostropheEnd(input: string, closed: number, to: number, work: Work): number {
+  let end = closed;
+  for (let quotes = 0; quotes < MAX_INNER_QUOTES && end < to; quotes += 1) {
+    let next = end;
+    while (next < to && input[next] !== "'") next += 1;
+    work.step(next - end + 1);
+    if (next + 1 < to && BEFORE_OPENING_QUOTE.test(input[next - 1])) break;
+    end = next + 1;
+  }
   return end;
 }
 
@@ -921,10 +972,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
    * The credential at the start of the line folded after the line break at `at` (`Authorization: Bearer\n  <cred>`),
    * remembered up to where a credential ends and, so a quote or comma inside it cannot cut it, up to the next blank
    * as well. A header name there (`Host:`, the next line of an indented header block) is not a credential. Returns
-   * where the credential ends (`at` when there is none).
+   * where the credential ends (`at` when there is none). `content` is where the credential starts, when that is known.
    */
-  const learnContinuation = (at: number, header: Quotes | null): number => {
-    const content = continuation(at);
+  const learnContinuation = (at: number, header: Quotes | null, content = continuation(at)): number => {
     if (content < 0) return at;
     // A quoted credential (`"…"`, `\"…\"` in a JSON string) is read from inside its quote. Its words up to the closing
     // quote (spelled with the same escaping, on its line) are one credential; since that quote mark may as well be part
@@ -1006,6 +1056,41 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     if (marker === "" || index + marker.length > to || !written.startsWith(marker, index)) return false;
     return view.source.slice(...toInput(view, index, index + marker.length)) === marker;
   };
+  /** Whether input[from, to) is a type and nothing else. */
+  const typeAlone = (from: number, to: number): boolean => {
+    work.step(to - from + 1);
+    TYPE_ANNOTATION.lastIndex = 0;
+    const text = input.slice(from, to);
+    return TYPE_ANNOTATION.exec(text)?.[0].length === text.length;
+  };
+  /** Whether the line starting at `content`, up to its line break (written or escaped), is source code (see `DECLARATION_LINE`). */
+  const declares = (content: number): boolean => {
+    let to = content;
+    while (to < input.length && !isBreak(to)) to += 1;
+    work.step(to - content + 1);
+    DECLARATION_LINE.lastIndex = 0;
+    return DECLARATION_LINE.test(`${input.slice(content, to)}\n`);
+  };
+  /** Remembers the credential on the line starting at `content`, folded after the break at `at` and a value that reads as a type. */
+  const learnTypedFold = (at: number, content: number, quotes: Quotes): void => {
+    let to = content;
+    while (to < input.length && !isBreak(to)) to += 1;
+    AUTH_SCHEME.lastIndex = content;
+    const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : content;
+    // The credential after a scheme (`Bearer "…"`), also one the engine does not know, may be quoted.
+    let word = from;
+    if (from === content && !opensQuote(input, content, work)) {
+      while (word < to && !headerBlank(input[word])) word += 1;
+      // A parameter's quoted value (`realm= "…"`) is no credential.
+      const parameter = input[word - 1] === "=";
+      while (word < to && isBlank(word)) word += 1;
+      if (parameter) word = content;
+    }
+    work.step(to - content + word - content + 1);
+    if (wordAlone(content, to)) learnContinuation(isSchemeName(written.slice(content, to).trim()) ? to : at, quotes);
+    else if (opensQuote(input, word, work)) learnContinuation(at, quotes, word);
+    else learnCredential(content, from, to, quotes);
+  };
   const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, foldTo: number, quotes: Quotes, singleQuoted: boolean) => {
     // The header is hidden in place to the end of its line, but what it holds ends earlier: at an escaped line break
     // (a header in a JSON string, `"Authorization: x\nHost: y"`), and for an authorization header at a double quote,
@@ -1039,6 +1124,11 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       return;
     }
     learnCredential(valueStart, from, to, quotes);
+    // In a JSON string a type (`"Authorization: string\n Bearer …"`) runs up to the escaped line break.
+    if (to < lineTo && isBreak(to) && typeAlone(valueStart, to)) {
+      const content = continuation(to);
+      if (content >= 0 && !declares(content)) learnTypedFold(to, content, quotes);
+    }
     // A word alone on the header's line may be its scheme (`Bearer`, or one the engine does not know), labelling the
     // credential folded onto the next line (written or escaped): that is remembered too.
     if (wordAlone(valueStart, to) && (to < lineTo ? isBreak(to) : foldTo > lineTo)) learnContinuation(to, quotes);
@@ -1150,21 +1240,14 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   const typedFold = (key: string, index: number, at: number) => {
     const content = continuation(at);
     if (content < 0) return;
-    DECLARATION_LINE.lastIndex = content;
-    if (DECLARATION_LINE.test(input)) return;
+    if (declares(content)) return;
     const folded = foldedEnd(input, at, work, fold);
     add(content, folded, false);
     if (key.endsWith("cookie")) {
       learnHeaderValue(key, at, at, at, folded, { double: [], single: null }, false);
       return;
     }
-    const quotes = quotesBefore(index);
-    const to = lineEnd(input, content, work);
-    AUTH_SCHEME.lastIndex = content;
-    const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : content;
-    if (wordAlone(content, to)) learnContinuation(isSchemeName(written.slice(content, to).trim()) ? to : at, quotes);
-    else if (opensQuote(input, content, work)) learnContinuation(at, quotes);
-    else learnCredential(content, from, to, quotes);
+    learnTypedFold(at, content, quotesBefore(index));
   };
   // The last unquoted value hidden: a key inside it whose unquoted value ends with it adds nothing, so reading the
   // keys inside a hidden run stays linear.
@@ -1254,7 +1337,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       if (unquoted && value.start >= hidden.start && value.end <= hidden.end) continue;
       // A short word's value of one to three characters (`state=ok`) is plain data.
       if (kind === "word" && value.end - value.start < 4) continue;
-      const strongWhole = kind === "strong" && (!value.bracketed || value.end - value.start <= MAX_WHOLE_BRACKET);
+      const strongWhole = kind === "strong" && rememberedWhole(value);
       add(value.start, value.end, strongWhole || (!value.bracketed && learned(match[2], input.slice(value.start, value.end), unquoted)), unquoted);
       if (kind === "strong") learnParts(normalizeKey(match[2]), value);
       if (unquoted) [hidden.start, hidden.end] = [value.start, value.end];
@@ -1289,7 +1372,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // As for `name=value`, only a short word's value under four characters is plain data (`--code ok`).
     if (!value || value.end <= value.start || (kind === "word" && value.end - value.start < 4)) continue;
     const unquoted = !learning && !value.quoted && !value.bracketed;
-    const strongWhole = kind === "strong" && (!value.bracketed || value.end - value.start <= MAX_WHOLE_BRACKET);
+    const strongWhole = kind === "strong" && rememberedWhole(value);
     add(value.start, value.end, strongWhole || (!value.bracketed && learned(match[1], input.slice(value.start, value.end), unquoted)), unquoted);
     if (kind === "strong") learnParts(normalizeKey(match[1]), value);
     // A flag inside a quoted or bracketed value (or, when learning, any value) is part of it: reading on after it
