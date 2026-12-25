@@ -960,18 +960,36 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       inPlaceAndEcho(`password='${value}' next`, `password='${M}' next`, `echo ${value}`, `echo ${M}`);
       inPlaceAndEcho(`--token '${value}'`, `--token '${M}'`, `echo ${value}`, `echo ${M}`);
     }
+    // A value may end in `=` or a blank after such a word, and an apostrophe may end one of its words.
+    for (const value of ["test-it's a -word \"phrase=", "test-it's a \"pass -phrase=", "test-it's a -word \"don't say\" x=", "test-it's a -word ", "test-users' secret words", "test-users' secret words=",
+      "test-users' bob's 'quoted' words", "test-users' -word \"phrase", `test-users'${" it's".repeat(300)} words`]) {
+      inPlaceAndEcho(`password='${value}' next`, `password='${M}' next`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(`--token '${value}' --label 'x y'`, `--token '${M}' --label 'x y'`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(`password='${value}' next`, `password='${M}' next`, "echo test-users", `echo ${value.startsWith("test-users") ? M : "test-users"}`);
+    }
+    inPlaceAndEcho(JSON.stringify({ m: "password='test-users' secret words'" }), `{"m":"password='${M}'"}`, "echo test-users' secret words", `echo ${M}`);
+    // A closing quote before a blank still ends the value where only whole strings and words with apostrophes follow.
+    for (const next of ["user='bob' isn't here", "user='' x", "user=' ' x", "--label 'x y' --other \"it's ready\"", "name='it''s' x", "f('x', 'y')", "user:'bob'"]) {
+      expect(redactText(`password='test-closed' ${next}`)).toBe(`password='${M}' ${next}`);
+    }
     // A very long one is hidden and remembered whole too, also written in JSON.
     for (const more of [" long words".repeat(400), " long words".repeat(5_900), "&also'more".repeat(1_000), "&also'more".repeat(6_000)]) {
       const value = `test-it's${more}`;
       expect(value.length).toBeGreaterThan(4_096);
       inPlaceAndEcho(`token='${value}' next`, `token='${M}' next`, `echo ${value}`, `echo ${M}`);
       inPlaceAndEcho(`token='${value}' next`, `token='${M}' next`, JSON.stringify({ m: value }), `{"m":"${M}"}`);
+      const json = JSON.stringify(value);
+      const encoded = encodeURIComponent(value);
+      for (const echo of [json.replace(/&/g, "\\u0026"), json.replace(/&/g, "\\u0026").replace(/'/g, "\\u0027"), `"${encoded}"`, `"${encoded.replace(/%20/g, "+").replace(/'/g, "%27")}"`]) {
+        inPlaceAndEcho(`token='${value}' next`, `token='${M}' next`, `{"m":${echo}}`, `{"m":"${M}"}`);
+      }
     }
     // A value inside the text an apostrophe added to an earlier one is remembered up to its own closing quote.
-    for (const value of ["test-it's&also-secret", "test-it's&bob's&more", `test-it's${"&bob's".repeat(12)}`, `test-it's${"&bob's".repeat(300)}`]) {
+    for (const value of ["test-it's&also-secret", "test-it's&bob's&more", `test-it's${"&bob's".repeat(12)}`, `test-it's${"&bob's".repeat(300)}`, "test-it's and more:'tail", "test-it's&x,'y", "test-it's (a:'b="]) {
       inPlaceAndEcho(`?token='test-a'b&password='${value}'&q=1`, `?token='${M}'&q=1`, `echo ${value}`, `echo ${M}`);
       inPlaceAndEcho(`?token='test-a'b&password='${value}'x&api_key='test-c'&q=1`, `?token='${M}'&q=1`, "echo test-c", `echo ${M}`);
     }
+    inPlaceAndEcho("?token='test-a'b&password='test-users' secret words'&q=1", `?token='${M}'&q=1`, "echo test-users' secret words", `echo ${M}`);
     // So is the part up to the apostrophe, also where the key is itself in another value.
     inPlaceAndEcho("token=token='test-it's more' next", `${M}=${M}' next`, "echo test-it's", `echo ${M}`);
     // A shell argument may go on after its closing quote: the arguments after it are not part of the value.
@@ -1051,7 +1069,8 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       "'Authorization: Bearer\\n ", '"Cookie":"', "Cookie: [", "Authorization: x=' ", "cooki%65: a ", "token=bearer\n ''a'' ", "token=bearer\n ''''", "Cookie: a\n =\n",
       "token='a'b --c 'd ", "token='a'b 'c ", "authorization: string\n | a", "authorization: string\n a(", "Cookie: a; Authorization: string;", "Cookie: a; Authorization: string\n b ",
       "token='a'b&password='it's&", "token='a'b&x==", "Cookie: a\\r\\n =b", "Cookie: a\n\n\n", "\n", "Authorization: string\n Custom 'a' ", "Authorization: string\\n Custom 'a' ", "Authorization: string\\n",
-      "token='a'b --c \"d'e ", "token='a'b --c \"d'e\" ", "token='a'b -c \"d'e\" f'g ", "token='a'b&password='i's's's's's's's's's's&", "token=bearer\n ''a'b c'' ", "token=bearer\n ''a'b ", "token=bearer\n \\'\\'a\\\\"]) {
+      "token='a'b --c \"d'e ", "token='a'b --c \"d'e\" ", "token='a'b -c \"d'e\" f'g ", "token='a'b&password='i's's's's's's's's's's&", "token=bearer\n ''a'b c'' ", "token=bearer\n ''a'b ", "token=bearer\n \\'\\'a\\\\",
+      "token='a' b' ", "token='a' 'b ", "token='a' b=' ", "token='a' 'b' ", "token='a' it's ", "token='a'b --c=' ", "token='a'b&password='it's a:'b&", "token='a'b&password='c' d' ", "token='a'b&password='", "--token 'a' b'c "]) {
       const text = unit.repeat(Math.ceil(250_000 / unit.length));
       const context = createRedactionContext();
       const started = performance.now();

@@ -4,7 +4,7 @@
  * `createCredentialRegistry` (`apifn/core/src/redact.ts`). The registry never returns a value it holds.
  */
 
-import { buildAutomaton, spansOf, type Automaton } from "./matcher.js";
+import { buildAutomaton, occurrencesOf, spansOf, type Automaton } from "./matcher.js";
 import type { Span } from "./render.js";
 import type { Work } from "./work.js";
 
@@ -118,18 +118,8 @@ export function unescapedForms(written: string): string[] {
   return forms;
 }
 
-/** Most characters of spellings recorded for a long value read on past an apostrophe: four of the longest value. */
+/** Most characters of a long apostrophe value's spellings built into an automaton: four of the longest value. */
 const MAX_LONG_SPELLINGS = 4 * MAX_VALUE_LENGTH;
-
-/** The value as written, always, and those of its other spellings (in the order of `spellingsOf`) that fit the limit. */
-function spellingsWithin(text: string, limit: number): string[] {
-  let left = limit;
-  return spellingsOf(text).filter((form, index) => {
-    if (index > 0 && form.length > left) return false;
-    left -= form.length;
-    return true;
-  });
-}
 
 interface Level {
   values: Map<string, boolean>;
@@ -148,6 +138,8 @@ export class Registry {
   private readonly values = new Map<string, boolean>();
   private fresh = new Map<string, boolean>();
   private levels: Level[] = [];
+  /** Spellings of long values, each looked for on its own: building them into an automaton would take too long. */
+  private readonly apart = new Set<string>();
   private chars = 0;
 
   get size(): number {
@@ -157,20 +149,28 @@ export class Registry {
   /**
    * Records a value and its spellings. A value the caller supplies (`exact`) is matched anywhere at any length; a value
    * learned from text is recorded only at four or more characters, and a short or digit-only one matches whole words
-   * only. A `long` one is recorded under fewer spellings (see `spellingsWithin`). Returns whether the value was recorded.
+   * only. Of a `long` one, the spellings past `MAX_LONG_SPELLINGS` are kept apart from the automatons. Returns whether the value was recorded.
    */
   add(value: string, work: Work, exact = false, long = false): boolean {
     if (value.length === 0 || value.length > MAX_VALUE_LENGTH || (!exact && value.length < MIN_VALUE_LENGTH)) return false;
-    const forms = long ? spellingsWithin(value, MAX_LONG_SPELLINGS) : spellingsOf(value);
+    const forms = spellingsOf(value);
+    let left = long ? MAX_LONG_SPELLINGS : Infinity;
+    const apart = new Set<string>();
     let added = 0;
     for (const form of forms) {
       work.step(form.length);
-      if (!this.values.has(form)) added += form.length;
+      if (form.length > left) apart.add(form);
+      else left -= form.length;
+      if (!this.values.has(form) && !(apart.has(form) && this.apart.has(form))) added += form.length;
     }
     // Checked before anything is recorded, so a rejected value leaves the registry as it was.
     if (this.chars + added > MAX_REGISTRY_CHARS) throw new RegistryFullError();
     this.chars += added;
     for (const form of forms) {
+      if (apart.has(form)) {
+        if (!this.values.has(form)) this.apart.add(form);
+        continue;
+      }
       const bounded = !exact && (form.length < WHOLE_WORD_BELOW || /^\d+$/.test(form));
       // A spelling first seen whole-word-only and later as one that matches anywhere is upgraded.
       if (!this.values.has(form) || (this.values.get(form) && !bounded)) {
@@ -187,6 +187,7 @@ export class Registry {
     const spans: Span[] = [];
     // Appended one by one: a text can hold more spans than a call takes arguments.
     for (const level of this.levels) for (const span of spansOf(text, level.automaton, work)) spans.push(span);
+    for (const form of this.apart) for (const span of occurrencesOf(text, form, work)) spans.push(span);
     return spans;
   }
 
@@ -209,6 +210,7 @@ export class Registry {
   clear(): void {
     this.values.clear();
     this.fresh.clear();
+    this.apart.clear();
     this.levels = [];
     this.chars = 0;
   }
