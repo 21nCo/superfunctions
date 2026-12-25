@@ -142,6 +142,45 @@ A bound `@secfn/admin` caller reads audit events and environments by ID. This ne
 - **Older audit events.** An event stored without a namespace or environment ID is returned to tenant-wide callers only. Earlier secret-set events have no environment ID: on PostgreSQL, `migrations/0005_audit_event_environment.sql` fills it in from sets that still exist and can be run again safely. It takes the schema from `secfn.migration_schema` like migration 4, and the schema version stays 4. Other databases can apply the same update. Events of deleted sets, and earlier token and denial events that name only a slug, stay tenant-wide because their owner is not certain.
 - **Callers bound only by an environment name.** The name means the tenant's inherited environment. If such a caller created records in the `default` namespace's own environment of that name, bind the namespace as well (`namespace: "default"`) to keep reaching them.
 
+## IP policies for keys and APIs
+
+`KeyIpPolicyService` holds an allow and a deny list for a key, for an API, or for both, and checks a request against them.
+
+```ts
+import { createClientAddressResolver } from "@secfn/core";
+import { KeyIpPolicyService } from "@secfn/server";
+import type { KVStoreAdapter } from "@superfunctions/db";
+
+declare const store: KVStoreAdapter; // durable and shared by every instance
+
+const ipPolicies = new KeyIpPolicyService(store);
+const clientAddress = createClientAddressResolver({ trustedProxies: ["10.0.0.0/8"] });
+
+await ipPolicies.set({ owner: "acme", scope: "api", id: "api_orders" }, { allow: ["203.0.113.0/24"] });
+await ipPolicies.set({ owner: "acme", scope: "key", id: "key_ci" }, { deny: ["203.0.113.9"] });
+
+export async function mayCall(
+  caller: { owner: string; keyId: string }, // from the verified key
+  request: { peerAddress: string | undefined; headers: Headers },
+): Promise<boolean> {
+  const decision = await ipPolicies.check({ ...caller, apiId: "api_orders", client: clientAddress(request) });
+  return decision.allowed;
+}
+```
+
+The policy of the key and the policy of the API apply together, in this order:
+
+1. **An unknown client is denied** (`client-unknown`). Pass the resolver's result on as it is, also when it is a failure. This holds even when neither the key nor the API has a policy.
+2. **A deny always wins** (`denied`). An address in the deny list of the key or of the API is refused, whatever either allow list says. A narrower allow does not reopen a broader deny: allowing `203.0.113.9` on a key has no effect while its API denies `203.0.113.0/24`.
+3. **Every allow list that is set must contain the address** (`not-allowed`). With one on the key and one on the API, only addresses in both may call; neither list widens the other.
+4. **Anything else is allowed**, including when there is no policy or there are only deny lists.
+
+- An IPv4 range never matches an IPv6 client, or the reverse. An allow list with only IPv4 ranges refuses every IPv6 client, and a deny list needs the ranges of both families to block a network that uses both. An IPv4-mapped IPv6 address counts as IPv4.
+- `set` replaces the whole policy of that key or API, and the last of two writes wins. It refuses an empty `allow` list, so removing the last entry cannot open a key to everyone by accident: leave `allow` out, or `delete` the policy. Each list holds up to 1,000 entries, stored in normalized form.
+- Every call names the `owner`. Take it from the verified caller, never from the request. `get` returns only that owner's policy: another owner's key or API reads as `undefined`, the same as one without a policy.
+- The `reason` and `scope` of a denial are for the service's own logs. They describe a protected policy, so answer the caller with a plain refusal.
+- The store must keep its entries: a policy lost to eviction or expiry no longer denies anyone. Use durable storage that returns the latest write to every instance, such as `createSqlAtomicKVStore` from `@superfunctions/db/adapters`, not a cache. If the store fails or a stored policy cannot be read, `check` rejects; treat that as a refusal.
+
 ## Security defaults
 
 - **Admin routes fail closed.** Every `/admin/*` route requires the `authorize`
