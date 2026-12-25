@@ -80,7 +80,7 @@ const SLOTS: ReadonlyArray<readonly [string, (value: unknown) => unknown]> = [
 const OPAQUE = "test-opaque-header-val";
 const RAW_KEY = ["sk", "test", "placeholder"].join("_");
 const SIGNED = [base64Url('{"alg":"HS256"}'), base64Url('{"sub":"test-subject"}'), base64Url("test-signature")].join(".");
-const HEADERS = ["Authorization", "Cookie", "WWW-Authenticate", "X-Api-Key", "X-Auth-Data", "x-authfn-routing-assertion"];
+const HEADERS = ["Authorization", "Cookie", "WWW-Authenticate", "X-Api-Key", "Api-Key", "X-Auth-Data", "x-authfn-routing-assertion"];
 const LEAKS: ReadonlyArray<readonly [string, string]> = [
   ...HEADERS.flatMap((name): Array<readonly [string, string]> => [
     [`${name} line`, `${name}: ${OPAQUE}`],
@@ -109,7 +109,10 @@ const LEAKS: ReadonlyArray<readonly [string, string]> = [
     (prefix) => [`AuthFn secret with prefix "${prefix}"`, `${prefix}_${base64Url("test-custom-prefix-key-1")}`] as const
   ),
   ["JWT", SIGNED],
+  ["JWT after a prefix", `session-${SIGNED}`],
   ["JWT with pretty-printed claims", [base64Url('{\n "alg":"HS256"}'), base64Url('{\n "sub":"test-subject"}'), "sig0"].join(".")],
+  ["JWT with leading whitespace", [base64Url(' {"alg":"HS256"}'), base64Url(' {"sub":"test-subject"}'), "sig0"].join(".")],
+  ["JWT header with leading line breaks", `${base64Url('\r\n\t {"alg":"HS256"}')}.a.b`],
   ["two-part assertion", SIGNED.split(".").slice(1).join(".")],
   ["encrypted JWT", [base64Url('{"alg":"dir"}'), "", "test-iv", "test-ciphertext", "test-tag"].join(".")],
   ["opaque base64", base64Url("test opaque session value 1")],
@@ -205,6 +208,8 @@ describe("credential material", () => {
       "monthly_request_quota_for_the_whole_organization_plan",
       "task_manager_production",
       "eu-west-1.example.test",
+      "eyebrow-studio-downtown.eu",
+      "ewok-fan-club-forum.example.test",
     ]) {
       expect(issuesOf({ ...VALID, identity: { tenantId: id } }), id).toEqual([]);
     }
@@ -238,7 +243,10 @@ describe("key-decision event validator", () => {
     ["an impossible month", { ...VALID, timestamp: "2026-13-01T12:00:00.000Z" }, "timestamp"],
     ["no correlation", { ...VALID, correlation: undefined }, "correlation"],
     ["no request id", { ...VALID, correlation: {} }, "correlation.requestId"],
-    ["an inherited request id", { ...VALID, correlation: Object.create({ requestId: "req-1" }) }, "correlation.requestId"],
+    ["an inherited request id", { ...VALID, correlation: Object.create({ requestId: "req-1" }) }, "correlation"],
+    ["a map as identity", { ...VALID, identity: new Map([["headers", OPAQUE]]) }, "identity"],
+    ["a set as correlation", { ...VALID, correlation: new Set([OPAQUE]) }, "correlation"],
+    ["a class instance", new (class { stage = "verify"; })(), ""],
     ["an unknown key role", { ...VALID, identity: { keyRole: "admin_key" } }, "identity.keyRole"],
     ["scopes that are not a list", { ...VALID, identity: { scopes: "keys:read" } }, "identity.scopes"],
     ["too many scopes", { ...VALID, identity: { scopes: Array(101).fill("read") } }, "identity.scopes"],
@@ -257,6 +265,21 @@ describe("key-decision event validator", () => {
     };
     const result = validateKeyDecisionEvent({ ...VALID, correlation });
     expect(result.valid && result.event.correlation).toEqual({ requestId: "req-accessor" });
+  });
+
+  it.each(["metadata", "category", "timestamp"])("never lets an error from a throwing %s accessor escape", (field) => {
+    const candidate = Object.defineProperty({ ...VALID }, field, {
+      enumerable: true,
+      get() {
+        throw new Error(OPAQUE);
+      },
+    });
+    const code = field === "metadata" ? "UNEXPECTED_FIELD" : "INVALID_EVENT";
+    expect(issuesOf(candidate)).toEqual([{ code, path: "" }]);
+    for (const run of [createKeyDecisionEvent, toKeyDecisionLogEvent]) {
+      expect(() => run(candidate)).toThrow(KeyDecisionEventError);
+      expect(() => run(candidate)).not.toThrow(OPAQUE);
+    }
   });
 
   it("checks scopes by index, not through the array's own iterator", () => {

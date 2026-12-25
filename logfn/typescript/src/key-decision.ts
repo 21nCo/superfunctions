@@ -101,7 +101,9 @@ const SCOPE_NAME = "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}";
 // `*`, `name`, `owner:action` or `owner:*`. LogFn's general redaction, which sinkHttp always runs, turns
 // `secrets:read` into `secrets:[redacted]`; that form is accepted, so the event stays readable after a sink.
 const SCOPE = new RegExp(String.raw`^(?:\*|${SCOPE_NAME}(?::(?:\*|${SCOPE_NAME}|\[redacted\]))?)$`);
-const HEADER_SCOPE = /^(?:(?:proxy-)?authorization|(?:set-)?cookie|(?:www|proxy)-authenticate|x-[^:]*):/i;
+// `name:value` header text without a space: standard auth headers, `X-*` and names such as `Api-Key`
+const HEADER_SCOPE =
+  /^(?:(?:proxy-)?authorization|(?:set-)?cookie|apikey|x-[^:]*|[^:]*-(?:authenticate|auth|key|token|secret|session|signature|assertion|credentials?)):/i;
 const MAX_SCOPES = 100;
 const UTC_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z$/;
 
@@ -111,19 +113,33 @@ const CREDENTIAL_SHAPES: readonly RegExp[] = [
   /(?<![A-Za-z0-9])(?:ak|rk|sk)_[A-Za-z0-9_-]{8}/,
   // AuthFn secrets with any prefix: `<prefix>_` and 24 random bytes in base64url. Ids are hex or UUIDs, never mixed case.
   /_(?=[A-Za-z0-9_-]{0,31}[A-Z])(?=[A-Za-z0-9_-]{0,31}[a-z])[A-Za-z0-9_-]{32}$/,
-  // JWTs and other dot-separated tokens led by a base64url JSON object
-  /(?:^|[^A-Za-z0-9])(?:ey[JA]|ew[ok0])[A-Za-z0-9_-]{12,}\./,
+  // Compact JWTs after a prefix; holdsEncodedJson finds the other forms
+  /[-_]eyJ[A-Za-z0-9_-]{12,}\./,
   // Long opaque base64url (32 characters or more, with capitals, lowercase letters and digits) and hex (40 or more)
   /(?<![A-Za-z0-9_-])(?=[a-z0-9_-]*[A-Z])(?=[A-Z0-9_-]*[a-z])(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{32}/,
   /[0-9a-fA-F]{40}/,
 ];
+
+/** Whether a part of the value is a base64url JSON object, such as a JWT header, also with leading whitespace */
+const holdsEncodedJson = (value: string): boolean =>
+  value.split(/[.:]/).some((part) => {
+    const whole = part.slice(0, part.length - (part.length % 4));
+    return /^[\w-]+$/.test(whole) && /^\s*\{\s*"/.test(atob(whole.replace(/-/g, "+").replace(/_/g, "/")));
+  });
+
+/** A plain object: not a Map, class instance or object with inherited fields, whose content would be dropped unseen */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
 
 const oneOf = (allowed: readonly string[]) => (value: unknown) =>
   typeof value === "string" && allowed.includes(value) ? undefined : `must be one of: ${allowed.join(", ")}`;
 
 const matching = (pattern: RegExp, description: string) => (value: unknown) => {
   if (typeof value !== "string" || !pattern.test(value)) return `must be ${description}`;
-  return CREDENTIAL_SHAPES.some((shape) => shape.test(value)) ? "has the shape of a credential" : undefined;
+  return CREDENTIAL_SHAPES.some((shape) => shape.test(value)) || holdsEncodedJson(value) ? "has the shape of a credential" : undefined;
 };
 
 const checkId = matching(ID, "1 to 255 letters, digits, `_`, `.` or `-`");
@@ -138,18 +154,16 @@ function checkTimestamp(value: unknown): string | undefined {
   return real ? undefined : "must be a UTC time such as 2026-01-01T00:00:00.000Z";
 }
 
-/**
- * Validates an unknown value against the contract and returns a checked copy
- * that holds only contract fields. Issues name contract fields and never repeat
- * input, since a refused value or field name may hold a credential.
- */
-export function validateKeyDecisionEvent(value: unknown): KeyDecisionValidationResult {
+const EVENT_FIELDS = ["version", "eventType", "stage", "decision", "category", "timestamp", "correlation", "identity"] as const;
+
+/** Checks a value; with `fill`, first adds the fields a producer may leave out. */
+function inspect(value: unknown, fill: boolean): KeyDecisionValidationResult {
   const issues: KeyDecisionIssue[] = [];
   const refuse = (path: string, message: string, code: KeyDecisionIssueCode = "INVALID_FIELD") => void issues.push({ code, path, message });
 
   // Copies the own enumerable fields once, so an accessor cannot change a value after its check.
   const read = (source: unknown, path: string, fields: readonly string[]): Record<string, unknown> | undefined => {
-    if (!isRecord(source)) return void refuse(path, "must be a plain object", path ? "INVALID_FIELD" : "INVALID_EVENT");
+    if (!isPlainRecord(source)) return void refuse(path, "must be a plain object", path ? "INVALID_FIELD" : "INVALID_EVENT");
     if (Object.keys(source).some((key) => !fields.includes(key))) {
       refuse(path, `accepts only these fields: ${fields.join(", ")}`, "UNEXPECTED_FIELD");
     }
@@ -165,8 +179,12 @@ export function validateKeyDecisionEvent(value: unknown): KeyDecisionValidationR
     if (message !== undefined) refuse(path, message);
   };
 
-  const event = read(value, "", ["version", "eventType", "stage", "decision", "category", "timestamp", "correlation", "identity"]);
-  if (event === undefined) return { valid: false, issues };
+  const given = read(value, "", EVENT_FIELDS);
+  if (given === undefined) return { valid: false, issues };
+  const event: Record<string, unknown> = fill
+    ? { version: KEY_DECISION_EVENT_VERSION, eventType: KEY_DECISION_EVENT_TYPE, timestamp: new Date(), identity: {}, ...given }
+    : given;
+  if (fill && isDateValue(event.timestamp)) event.timestamp = dateText(event.timestamp);
   if (event.version !== KEY_DECISION_EVENT_VERSION) refuse("version", `must be "${KEY_DECISION_EVENT_VERSION}"`, "UNSUPPORTED_VERSION");
   check("eventType", event.eventType, oneOf([KEY_DECISION_EVENT_TYPE]));
   check("stage", event.stage, oneOf(KEY_DECISION_STAGES));
@@ -202,23 +220,33 @@ export function validateKeyDecisionEvent(value: unknown): KeyDecisionValidationR
   return { valid: true, event: { ...event, correlation, identity } as unknown as KeyDecisionEvent, issues: [] };
 }
 
-function assertValid(value: unknown): KeyDecisionEvent {
-  const result = validateKeyDecisionEvent(value);
+/** An accessor or proxy may throw, with anything in its message, so such a value is refused without it. */
+function inspectSafely(value: unknown, fill: boolean): KeyDecisionValidationResult {
+  try {
+    return inspect(value, fill);
+  } catch {
+    return { valid: false, issues: [{ code: "INVALID_EVENT", path: "", message: "could not be read" }] };
+  }
+}
+
+/**
+ * Validates an unknown value against the contract and returns a checked copy
+ * that holds only contract fields. Issues name contract fields and never repeat
+ * input, since a refused value or field name may hold a credential.
+ */
+export function validateKeyDecisionEvent(value: unknown): KeyDecisionValidationResult {
+  return inspectSafely(value, false);
+}
+
+function assertValid(value: unknown, fill: boolean): KeyDecisionEvent {
+  const result = inspectSafely(value, fill);
   if (!result.valid) throw new KeyDecisionEventError(result.issues);
   return result.event;
 }
 
 /** Builds a key-decision event. Throws KeyDecisionEventError when a field breaks the contract. */
 export function createKeyDecisionEvent(input: KeyDecisionEventInput): KeyDecisionEvent {
-  if (!isRecord(input)) return assertValid(input);
-  const { version = KEY_DECISION_EVENT_VERSION, eventType = KEY_DECISION_EVENT_TYPE, timestamp = new Date(), identity = {}, ...rest } = input;
-  return assertValid({
-    ...rest,
-    version,
-    eventType,
-    identity,
-    timestamp: isDateValue(timestamp) ? dateText(timestamp) : timestamp,
-  });
+  return assertValid(input, true);
 }
 
 /**
@@ -227,7 +255,7 @@ export function createKeyDecisionEvent(input: KeyDecisionEventInput): KeyDecisio
  * option. Checked scopes are exempt here: they are names, not `key: value` text.
  */
 export function toKeyDecisionLogEvent(event: KeyDecisionEvent, options: { name?: string; level?: LogLevel } = {}): LogEvent {
-  const checked = assertValid(event);
+  const checked = assertValid(event, false);
   const { name = KEY_DECISION_EVENT_TYPE, level = checked.decision === "deny" ? "warn" : "info" } = options;
   const nameIssue = checkId(name);
   if (nameIssue !== undefined) throw new KeyDecisionEventError([{ code: "INVALID_FIELD", path: "name", message: nameIssue }]);
