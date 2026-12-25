@@ -15,6 +15,7 @@ import { LineCounter, parseDocument, type YAMLError } from "yaml";
 import { loadConfig, snapshotMcpConfig, type ApifnMcpConfig } from "../config.js";
 import { isDeepStrictEqual, types } from "node:util";
 import { introspectRouter } from "@apifn/core";
+import { assertExpansionWithinBudget, ContractExpansionError } from "./check-parse.js";
 import { buildSpecFromRouter } from "./generate.js";
 import type { Router } from "@superfunctions/http";
 import { assertPlainData, assertSecurityRequirements } from "./mcp-plain-data.js";
@@ -123,8 +124,12 @@ function parseSpec(text: string, specPath: string): unknown {
   if (document.errors.length > 0) throw new Error(`${specPath} is not valid YAML or JSON: ${place(document.errors[0])}`);
   for (const warning of document.warnings) console.error(`${specPath}: YAML warning ${place(warning)}`);
   try {
-    return document.toJS() as unknown;
-  } catch {
+    // The whole document's expansion is bounded, as check bounds it, instead of the uses of each
+    // anchor: a spec apifn generate writes can name one shared schema any number of times.
+    assertExpansionWithinBudget(document);
+    return document.toJS({ maxAliasCount: -1 }) as unknown;
+  } catch (error) {
+    if (error instanceof ContractExpansionError) throw new Error(`${specPath} is too large: ${error.message}`);
     throw new Error(`${specPath} is not valid YAML or JSON: an alias cannot be resolved`);
   }
 }

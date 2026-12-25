@@ -385,6 +385,40 @@ describe("apifn mcp options and config (in process)", () => {
     expect(result.stderr).not.toContain("test-spec-credential");
   }, 60_000);
 
+  it("names no reference or dialect URL in a skip reason: it may carry a credential", async () => {
+    const dir = await tempDir("apifn-mcp-reference-text-");
+    const reference = "https://files.example.test/api.json?test-reference-text";
+    const operation = (schema: object) => ({ get: { responses: { 200: { description: "OK" } }, parameters: [{ name: "q", in: "query", schema }] } });
+    await writeFile(path.join(dir, "openapi.json"), JSON.stringify({
+      openapi: "3.1.0",
+      info: { title: "Spec API", version: "0.9.0" },
+      servers: [{ url: BASE }],
+      paths: {
+        "/item": { $ref: reference },
+        "/fragment": { $ref: `#${reference}` },
+        "/external": operation({ $ref: reference }),
+        "/local": operation({ $ref: `#${reference}` }),
+        "/dialect": operation({ $schema: reference, type: "string" }),
+      },
+    }));
+    const result = await runCaptured(["mcp", "--spec", "openapi.json", "--list"], { cwd: dir });
+    expectToolTable(result, 0);
+    expect(result.stdout.match(/\[[a-z-]+\]/g)).toEqual(["[external-ref]", "[unsupported-ref]", "[external-ref]", "[unsupported-ref]", "[unsupported-dialect]"]);
+    expect(result.stdout + result.stderr).not.toMatch(/test-reference-text|files\.example\.test/);
+  }, 60_000);
+
+  it("reads a YAML spec that names one anchor many times, within a limit on the whole document", async () => {
+    const dir = await tempDir("apifn-mcp-anchors-");
+    const head = `openapi: 3.1.0\ninfo: { title: Spec API, version: 1.0.0 }\nservers: [{ url: "${BASE}" }]\n`;
+    const paths = Array.from({ length: 150 }, (_, index) => `  /r${index}: { get: { operationId: op${index}, responses: *ok } }\n`).join("");
+    await writeFile(path.join(dir, "shared.yml"), `${head}x-ok: &ok { "200": { description: OK } }\npaths:\n${paths}`);
+    expectToolTable(await runCaptured(["mcp", "--spec", "shared.yml", "--list"], { cwd: dir }), 150);
+    // Each level names the one before ten times: a small file that expands without bound.
+    const levels = Array.from({ length: 9 }, (_, index) => `x-l${index + 1}: &l${index + 1} [${Array(10).fill(`*l${index}`).join(", ")}]\n`).join("");
+    await writeFile(path.join(dir, "bomb.yml"), `${head}x-l0: &l0 [a]\n${levels}paths: {}\n`);
+    expectUsageFailure(await runCaptured(["mcp", "--spec", "bomb.yml", "--list"], { cwd: dir }), "bomb.yml is too large: the YAML aliases expand to more than");
+  }, 60_000);
+
   it("uses the spec's single servers entry, with its variable defaults, as the base URL", async () => {
     const dir = await tempDir("apifn-mcp-spec-");
     const list = async (variable: object) => {

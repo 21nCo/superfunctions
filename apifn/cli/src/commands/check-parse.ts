@@ -38,6 +38,8 @@ export const MAX_EXPANDED_SPEC_NODES = 5_000_000;
 export const MAX_EXPANDED_SPEC_BYTES = 64 * 1024 * 1024;
 
 export class ContractParseError extends Error {}
+/** The document's aliases expand past a budget. Its message quotes no document text. */
+export class ContractExpansionError extends ContractParseError {}
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -71,7 +73,7 @@ export function parseContract(raw: string): JsonObject {
     throw new ContractParseError("the document is not a mapping");
   }
   const anchors = resolveAliases(doc);
-  measure(doc.contents, anchors);
+  measure(doc.contents, anchors, true);
   return new Converter(anchors).value(doc.contents, "$") as JsonObject;
 }
 
@@ -96,16 +98,31 @@ interface Size {
   bytes: number;
 }
 
-/** Measures the expanded document (aliases counted every time they appear) against the budgets. */
-function measure(root: YamlNode, anchors: Map<Alias, YamlNode>): void {
-  new Measurer(anchors).size(root);
+/**
+ * Measures the expanded document (aliases counted every time they appear) against the budgets;
+ * `plainOnly` also rejects any collection JSON cannot represent.
+ */
+function measure(root: YamlNode | null, anchors: Map<Alias, YamlNode>, plainOnly: boolean): void {
+  new Measurer(anchors, plainOnly).size(root);
+}
+
+/**
+ * The budgets alone, for a caller that converts `doc` itself (with the yaml package's own
+ * per-anchor alias limit off). Throws ContractExpansionError past a budget, and
+ * ContractParseError for an alias with no anchor or a cycle.
+ */
+export function assertExpansionWithinBudget(doc: Document): void {
+  measure(doc.contents, resolveAliases(doc), false);
 }
 
 class Measurer {
   private readonly sizes = new Map<unknown, Size>();
   private readonly open = new Set<unknown>();
 
-  constructor(private readonly anchors: Map<Alias, YamlNode>) {}
+  constructor(
+    private readonly anchors: Map<Alias, YamlNode>,
+    private readonly plainOnly: boolean
+  ) {}
 
   size(node: unknown): Size {
     if (node === null || node === undefined) return { nodes: 0, bytes: 0 };
@@ -123,7 +140,7 @@ class Measurer {
     if (isAlias(node)) return this.add({ nodes: 0, bytes: 0 }, this.size(this.anchors.get(node)));
     if (isPair(node)) return this.add(this.add({ nodes: 0, bytes: 0 }, this.size(node.key)), this.size(node.value));
     if (isMap(node) || isSeq(node)) {
-      assertPlainCollection(node);
+      if (this.plainOnly) assertPlainCollection(node);
       const total = { nodes: 1, bytes: 0 };
       for (const item of node.items) this.add(total, this.size(item));
       return total;
@@ -138,10 +155,10 @@ class Measurer {
     total.nodes += part.nodes;
     total.bytes += part.bytes;
     if (total.nodes > MAX_EXPANDED_SPEC_NODES) {
-      throw new ContractParseError(`the YAML aliases expand to more than ${MAX_EXPANDED_SPEC_NODES} nodes`);
+      throw new ContractExpansionError(`the YAML aliases expand to more than ${MAX_EXPANDED_SPEC_NODES} nodes`);
     }
     if (total.bytes > MAX_EXPANDED_SPEC_BYTES) {
-      throw new ContractParseError(
+      throw new ContractExpansionError(
         `the YAML aliases expand to more than ${MAX_EXPANDED_SPEC_BYTES} characters of text`
       );
     }

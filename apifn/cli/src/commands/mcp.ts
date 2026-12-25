@@ -369,11 +369,21 @@ const FLAG_HINTS: Partial<Record<OpenApiSkipCode, string>> = {
   excluded: "--exclude",
 };
 
+/**
+ * What to print for a skip whose own reason quotes a `$ref` or a dialect: either can be a signed
+ * URL, so the reference itself is never shown.
+ */
+const FIXED_REASONS: Partial<Record<OpenApiSkipCode, string>> = {
+  "external-ref": "a reference to another document is not supported",
+  "unsupported-ref": "a reference in the operation or its path item is not a supported #/components reference",
+  "unsupported-dialect": "a JSON Schema dialect the document names is not supported",
+};
+
 function formatSkipped(result: FromOpenApiResult<undefined>): string {
   if (result.skipped.length === 0) return "";
   const lines = result.skipped.map((entry) => {
     const hint = FLAG_HINTS[entry.code] ? ` (${FLAG_HINTS[entry.code]})` : "";
-    return `  ${describeOperation(entry.operation)}: [${entry.code}] ${printable(entry.reason)}${hint}`;
+    return `  ${describeOperation(entry.operation)}: [${entry.code}] ${FIXED_REASONS[entry.code] ?? printable(entry.reason)}${hint}`;
   });
   return `Skipped operations (${result.skipped.length}):\n${lines.join("\n")}\n`;
 }
