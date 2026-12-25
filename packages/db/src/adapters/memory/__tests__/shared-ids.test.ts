@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConstraintViolationError } from '../../../adapter/errors.js';
 import { wrapWithRowLevelNamespace } from '../../../adapter/row-level-namespace.js';
 import { wrapWithSchema } from '../../../adapter/schema-codecs.js';
@@ -69,6 +69,55 @@ describe('memoryAdapter record ids', () => {
     await db.delete({ model: 'task', where });
     await create(db, 'Alice', 'user:alice');
     await expect(create(db, 'Bob', 'user:bob')).resolves.toMatchObject({ title: 'Bob' });
+  });
+
+  it.each([
+    ['named like an inherited property', 'constructor', {}],
+    ['stored empty', 'tenantId', { tenantId: '' }],
+  ])('stay taken for every namespace by a row whose namespace column is %s', async (_name, columnName, stored) => {
+    const db = wrapWithRowLevelNamespace(base, { enabled: true, columnName });
+    await base.create({ model: 'task', data: { id: 'shared', title: 'unscoped', ...stored } });
+    await expect(create(db, 'Alice', 'user:alice')).rejects.toMatchObject(duplicate);
+  });
+
+  it.each([
+    ['delete', (db: Adapter) => db.delete({ model: 'task', where, namespace: 'user:alice' })],
+    ['deleteMany', (db: Adapter) => db.deleteMany({ model: 'task', where, namespace: 'user:alice' })],
+    ['update', (db: Adapter) => db.update({ model: 'task', where, data: { id: 'renamed' }, namespace: 'user:alice' })],
+    ['updateMany', (db: Adapter) => db.updateMany({ model: 'task', where, data: { id: 'renamed' }, namespace: 'user:alice' })],
+  ])('stay with the other namespaces, in order, after %s takes one row away', async (_name, takeAway) => {
+    const db = wrapWithRowLevelNamespace(base, { enabled: true });
+    await create(db, 'Alice', 'user:alice');
+    await create(db, 'Bob', 'user:bob');
+    await db.create({ model: 'task', data: { id: 'last', title: 'Bob 2' }, namespace: 'user:bob' });
+    await takeAway(db);
+
+    expect(await db.findMany({ model: 'task', where: [], namespace: 'user:bob' }))
+      .toEqual([{ id: 'shared', title: 'Bob' }, { id: 'last', title: 'Bob 2' }]);
+    await expect(create(db, 'again', 'user:bob')).rejects.toMatchObject(duplicate);
+    await expect(create(base, 'unscoped')).rejects.toMatchObject(duplicate);
+    await expect(create(db, 'Alice again', 'user:alice')).resolves.toMatchObject({ title: 'Alice again' });
+  });
+
+  it('follow a row whose id changes', async () => {
+    await base.create({ model: 'task', data: { id: 'old', title: 'renamed' } });
+    await base.update({ model: 'task', where: [{ field: 'id', operator: 'eq', value: 'old' }], data: { id: 'shared' } });
+    await expect(create(base, 'second')).rejects.toMatchObject(duplicate);
+    await expect(base.create({ model: 'task', data: { id: 'old', title: 'new' } })).resolves.toMatchObject({ title: 'new' });
+  });
+
+  it('are checked against the stored rows only when the id is in use', async () => {
+    const values = vi.spyOn(Map.prototype, 'values');
+    const tableReads = () => values.mock.contexts.filter((map) => (map as Map<unknown, unknown>).has('shared')).length;
+    try {
+      await create(base, 'first');
+      await base.create({ model: 'task', data: { id: 'fresh' } });
+      expect(tableReads()).toBe(0);
+      await expect(create(base, 'second')).rejects.toMatchObject(duplicate);
+      expect(tableReads()).toBe(1);
+    } finally {
+      values.mockRestore();
+    }
   });
 
   it('never collide with the key of a row that shares its id', async () => {

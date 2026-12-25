@@ -360,7 +360,8 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
 
           const record = { ...params.data, id } as Record<string, any>;
 
-          if (isIdTaken(table, record, getRowNamespaceColumn(params))) {
+          // A key no row uses means no row has the id, see restoreIdKeys
+          if (table.has(id) && isIdTaken(table, record, getRowNamespaceColumn(params))) {
             throw new ConstraintViolationError(
               `UNIQUE constraint failed: record with id "${id}" already exists in ${tableName}`,
               `${tableName}_pkey`,
@@ -368,8 +369,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           }
 
           pages.change(tableName, undefined, record);
-          // A row that shares its id with another namespace gets a key that equals no id
-          table.set(table.has(id) ? Symbol('shared id') : id, record);
+          addRow(table, record);
 
           if (params.select) {
             const selected: Record<string, any> = {};
@@ -461,6 +461,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
               const updated = { ...record, ...params.data };
               pages.change(tableName, record, updated);
               table.set(id, updated);
+              if (updated.id !== record.id) restoreIdKeys(table);
 
               if (params.select) {
                 const selected: any = {};
@@ -492,6 +493,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
             if (matchesWhere(record, params.where)) {
               pages.change(tableName, record);
               table.delete(id);
+              if (id === record.id) restoreIdKeys(table);
               return;
             }
           }
@@ -515,6 +517,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           }
 
           let count = 0;
+          let idsChanged = false;
           const applied = pages.indexed(tableName) ? [] as { id: unknown; previous: any; next: any }[] : undefined;
           try {
             for (const [id, record] of table.entries()) {
@@ -523,6 +526,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
                 pages.change(tableName, record, updated);
                 table.set(id, updated);
                 applied?.push({ id, previous: record, next: updated });
+                idsChanged ||= updated.id !== record.id;
                 count++;
               }
             }
@@ -532,6 +536,8 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
               table.set(id, previous);
             }
             throw error;
+          } finally {
+            if (idsChanged) restoreIdKeys(table);
           }
 
           return count;
@@ -546,12 +552,16 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           }
 
           let count = 0;
-          for (const [id, record] of table.entries()) {
-            if (matchesWhere(record, params.where)) {
-              pages.change(tableName, record);
-              table.delete(id);
-              count++;
+          try {
+            for (const [id, record] of table.entries()) {
+              if (matchesWhere(record, params.where)) {
+                pages.change(tableName, record);
+                table.delete(id);
+                count++;
+              }
             }
+          } finally {
+            if (count > 0) restoreIdKeys(table);
           }
 
           return count;
@@ -699,14 +709,39 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
 }
 
 /**
+ * Store a row under its id, or under a key that equals no id when another row
+ * already uses that key.
+ */
+function addRow(table: Map<unknown, any>, row: Record<string, any>): void {
+  table.set(table.has(row.id) ? Symbol('shared id') : row.id, row);
+}
+
+/**
+ * Keep the id of every row in use as a key after rows were removed or their ids
+ * changed, so that create reads the table only for an id that is in use. Rows
+ * keep their order.
+ */
+function restoreIdKeys(table: Map<unknown, any>): void {
+  for (const [key, row] of table) {
+    if (key === row.id || table.has(row.id)) continue;
+    const rows = [...table.values()];
+    table.clear();
+    for (const each of rows) addRow(table, each);
+    return;
+  }
+}
+
+/**
  * Whether a stored row already holds the new record's id. Only rows that both
  * have a namespace, and not the same one, can share an id.
  */
 function isIdTaken(table: Map<unknown, any>, record: Record<string, any>, namespaceColumn: string | undefined): boolean {
   for (const row of table.values()) {
     if (row.id !== record.id) continue;
-    if (namespaceColumn === undefined || isNullish(row[namespaceColumn])) return true;
-    if (row[namespaceColumn] === record[namespaceColumn]) return true;
+    if (namespaceColumn === undefined) return true;
+    const namespace = Object.hasOwn(row, namespaceColumn) ? row[namespaceColumn] : undefined;
+    // Like the wrapper, read an empty namespace as none
+    if (typeof namespace !== 'string' || namespace === '' || namespace === record[namespaceColumn]) return true;
   }
   return false;
 }
