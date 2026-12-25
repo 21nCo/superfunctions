@@ -6789,6 +6789,24 @@ const STYLED_COMPONENT_SEEDS = [
         "required": false,
         "type": "string",
         "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "sideOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "alignOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "collisionPadding",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
       }
     ],
     "callbacks": [
@@ -10633,6 +10651,24 @@ const STYLED_COMPONENT_SEEDS = [
         "name": "placement",
         "required": false,
         "type": "string",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "sideOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "alignOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "collisionPadding",
+        "required": false,
+        "type": "number",
         "defaultValue": "undefined (no public prop override)"
       },
       {
@@ -16735,6 +16771,24 @@ const STYLED_COMPONENT_SEEDS = [
         "name": "placement",
         "required": false,
         "type": "string",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "sideOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "alignOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "collisionPadding",
+        "required": false,
+        "type": "number",
         "defaultValue": "undefined (no public prop override)"
       },
       {
