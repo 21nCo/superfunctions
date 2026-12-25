@@ -75,13 +75,15 @@ when `url` is given.
   - A child inherits the fields and its own value wins; a value of `undefined`
     is left out, also when the child would inherit one. Values are read once, when the logger or child is created,
     into a JSON-safe copy, and each event gets its own copy of that.
-  - The field holds at most 8 KB of JSON. Past that, values are kept in key
-    order while they fit beside the names of the others; one that does not fit
-    becomes `"[max-size]"` and the field gets `_truncated: true`. Names that do
-    not fit even with that marker are left out.
-  - It is redacted like `ctx`, with paths such as `trusted.region`, which also
-    name a `region` inside `ctx.trusted`. The field itself is never renamed or
-    replaced by redaction.
+  - The field holds at most 8 KB of JSON. Past that it gets `_truncated: true`
+    and the room is given out in key order: a value that no longer fits becomes
+    `"[max-size]"`, and later ones that fit are kept. A name that does not fit
+    even with that marker is left out, so put the facts you need most first.
+  - It is redacted like `ctx`, but `allowlist` does not apply to it: exempt a
+    fact with `trustedAllowlist: ["trusted.region"]`, which in turn does not
+    exempt a `region` in `ctx.trusted`. Redaction never renames the field,
+    replaces it as a whole or hides its size marks. A `trusted` that a stage set
+    to anything but a record is treated like any other extra field.
   - It counts towards the 64 KB event limit, but an oversized event loses its
     `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to
@@ -162,7 +164,8 @@ Options: `keys` (extra sensitive key names), `allowlist` (exact exempt paths
 such as `user.email`, `items[0]`, `userId`; ctx paths start at the ctx root
 and other fields, `msg` included, are named by their field name, in one namespace, so
 `userId` exempts both the `userId` field and `ctx.userId`, but not
-`ctx.user.userId`), `patterns`, `replacement`
+`ctx.user.userId`), `trustedAllowlist` (the same for the checked facts in the
+`trusted` field, such as `trusted.region`; `allowlist` does not apply there), `patterns`, `replacement`
 (default `"[redacted]"`; it must not be empty or read as a sensitive key name
 such as `SECRET`, which throws; it is inserted
 literally, `$&` or `$1` are not expanded). Cycles become `"[circular]"` and

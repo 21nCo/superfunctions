@@ -149,8 +149,8 @@ function byteLength(value: object): number {
 
 /**
  * The `trusted` field for these layers of trustedContext (later ones win, also with undefined, which leaves the key out): a JSON-safe
- * copy of at most MAX_TRUSTED_SIZE bytes, or undefined without any field. Past the limit values are kept in key order
- * while they fit beside the names of the others; one that does not fit becomes MAX_SIZE and `_truncated` is set.
+ * copy of at most MAX_TRUSTED_SIZE bytes, or undefined without any field. Past the limit `_truncated` is set and the
+ * room is given out in key order: a value that no longer fits becomes MAX_SIZE, a name that does not fit even so is left out.
  */
 export function trustedFields(...layers: Array<Record<string, unknown> | undefined>): Record<string, unknown> | undefined {
   // Bytes of one `"key":value` with its comma.
@@ -158,38 +158,31 @@ export function trustedFields(...layers: Array<Record<string, unknown> | undefin
   // A record, not a Map: its key order is that of the merged field, with integer keys first.
   const fields: Record<string, { value: unknown; size: number }> = {};
   for (const layer of layers) for (const key of layer ? Object.keys(layer) : []) {
-    // Each value has its own budget, and the depth it has in the event. A value cut by that budget never counts as fitting.
+    // Each value has its own budget, and the depth it has in the event. One cut by that budget, or too large
+    // for the field on its own, never fits: its copy is dropped at once.
     bounded(() => {
       const value = sanitizeNode(layer![key], new Set([layer!]), 1);
+      const size = value === undefined || budget < 0 ? Infinity : sizeOf(key, value);
       if (value === undefined) delete fields[key];
-      else setOwn(fields, key, { value, size: budget < 0 ? Infinity : sizeOf(key, value) });
+      else setOwn(fields, key, size < MAX_TRUSTED_SIZE ? { value, size } : { value: MAX_SIZE, size: Infinity });
     });
   }
   if (Object.keys(fields).length === 0) return undefined;
 
   const trusted: Record<string, unknown> = {};
   let room = MAX_TRUSTED_SIZE - 1;
-  if (Object.values(fields).reduce((total, { size }) => total + size, 0) <= room) {
-    for (const [key, { value }] of Object.entries(fields)) setOwn(trusted, key, value);
-    return trusted;
+  const cut = Object.values(fields).reduce((total, { size }) => total + size, 0) > room;
+  if (cut) {
+    delete fields._truncated;
+    room -= sizeOf("_truncated", true);
   }
-  delete fields._truncated;
-  room -= sizeOf("_truncated", true);
-  // Every name first, with the marker or a shorter value, so a large value cannot cost another field its name.
-  const least = new Map<string, number>();
-  for (const [key, { size }] of Object.entries(fields)) {
-    const needed = Math.min(size, sizeOf(key, MAX_SIZE));
-    if (needed > room) continue;
-    least.set(key, needed);
-    room -= needed;
+  for (const [key, { value, size }] of Object.entries(fields)) {
+    const kept = size <= room ? { value, size } : { value: MAX_SIZE, size: sizeOf(key, MAX_SIZE) };
+    if (kept.size > room) continue;
+    room -= kept.size;
+    setOwn(trusted, key, kept.value);
   }
-  for (const [key, needed] of least) {
-    const { value, size } = fields[key];
-    const fits = size - needed <= room;
-    if (fits) room -= size - needed;
-    setOwn(trusted, key, fits ? value : MAX_SIZE);
-  }
-  trusted._truncated = true;
+  if (cut) trusted._truncated = true;
   return trusted;
 }
 

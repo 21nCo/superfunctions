@@ -125,6 +125,21 @@ describe("trusted field size", () => {
     for (const event of events) expect(bytes(event.trusted)).toBeLessThanOrEqual(MAX_TRUSTED_SIZE);
   });
 
+  it("never gives up an earlier value that fits for a later name", () => {
+    const first = "x".repeat(8_130);
+    const { logger, events } = collect({ trustedContext: { first, second: "y".repeat(9_000), after: "eu" } });
+    logger.info("m");
+    expect(events[0].trusted).toEqual({ first, second: "[max-size]", _truncated: true });
+    expect(bytes(events[0].trusted)).toBeLessThanOrEqual(MAX_TRUSTED_SIZE);
+  });
+
+  it("keeps a small fact after many that share one large list", () => {
+    const shared = Array.from({ length: 100_000 }, () => 1);
+    const { logger, events } = collect({ trustedContext: { ...Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`k${index}`, shared])), region: "eu" } });
+    logger.info("m");
+    expect(events[0].trusted).toMatchObject({ k0: "[max-size]", k19: "[max-size]", region: "eu", _truncated: true });
+  });
+
   it("follows the key order of the merged field in a child", () => {
     const { logger, events } = collect({ trustedContext: { note: "n".repeat(5_000) } });
     logger.child({ trustedContext: { 0: "f".repeat(5_000) } }).info("m");
@@ -212,10 +227,43 @@ describe("trusted field redaction", () => {
     }
   });
 
-  it("uses paths under trusted and never replaces the field itself", () => {
-    const { logger, events } = collect({ trustedContext: { owner: "ops@example.com", other: "ops@example.com" }, pipeline: [redactSecFn({ keys: ["trusted"], patterns: [/trusted/, /ops@example\.com/], allowlist: ["trusted.owner"] })] });
-    logger.info("m");
-    expect(events[0].trusted).toEqual({ owner: "ops@example.com", other: "[redacted]" });
+  it("exempts paths under trusted apart from ctx and never replaces the field itself", () => {
+    const facts = { owner: "ops@example.com", other: "ops@example.com" };
+    const [exempt, none] = [{ owner: "ops@example.com", other: "[redacted]" }, { owner: "[redacted]", other: "[redacted]" }];
+    const rules = { keys: ["trusted"], patterns: [/trusted/, /ops@example\.com/] };
+    // `trusted` is allowlisted for ctx only so that the caller's record of that name is not masked as a whole.
+    for (const [allowlist, trustedAllowlist, inTrusted, inCtx] of [
+      [["trusted"], ["trusted.owner"], exempt, none],
+      [["trusted", "trusted.owner"], undefined, none, exempt],
+    ] as const) {
+      const { logger, events } = collect({ trustedContext: facts, pipeline: [redactSecFn({ ...rules, allowlist: [...allowlist], trustedAllowlist: trustedAllowlist && [...trustedAllowlist] })] });
+      logger.info("m", { trusted: facts });
+      expect(events[0].trusted).toEqual(inTrusted);
+      expect(events[0].ctx).toEqual({ trusted: inCtx });
+    }
+  });
+
+  it("masks a stage's own field of that name as a whole when it is no record", () => {
+    for (const value of ["test-private-value", ["test-private-value"]]) {
+      const { logger, events } = collect({ pipeline: [(event) => ({ ...event, trusted: value }) as unknown as LogEvent, redactSecFn({ keys: ["trusted"] })] });
+      logger.info("m");
+      expect(events[0].trusted).toBe("[redacted]");
+    }
+  });
+
+  it("keeps the size marks readable, whatever the rules match", async () => {
+    const redact = { keys: ["_truncated"], patterns: [/_truncated|_reason|size_limit/] };
+    const fetch = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true, status: 200 }));
+    const { logger } = collect({
+      trustedContext: { big: "x".repeat(9_000), region: "eu" },
+      pipeline: [(event) => (event.msg === "grown" ? { ...event, trusted: { blob: "x".repeat(300_000), ...event.trusted } } : event), redactSecFn(redact)],
+      sinks: [sinkHttp({ url: "https://logs.example.com/ingest", fetch, redact })],
+    });
+    logger.info("cut");
+    logger.info("grown");
+    await logger.flush();
+    const sent = fetch.mock.calls.flatMap(([, init]) => (JSON.parse(init.body) as { events: LogEvent[] }).events);
+    expect(sent.map((event) => event.trusted)).toEqual([{ big: "[max-size]", region: "eu", _truncated: true }, { _truncated: true, _reason: "size_limit" }]);
   });
 
   it("is masked in the console sink, as JSON and as text", () => {

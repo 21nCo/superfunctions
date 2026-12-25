@@ -27,13 +27,15 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   - A child inherits the fields and its own value wins; a value of `undefined`
     is left out, also when the child would inherit one. Values are read once, when the logger or child is created,
     into a JSON-safe copy, and each event gets its own copy of that.
-  - The field holds at most 8 KB of JSON. Past that, values are kept in key
-    order while they fit beside the names of the others; one that does not fit
-    becomes `"[max-size]"` and the field gets `_truncated: true`. Names that do
-    not fit even with that marker are left out.
-  - It is redacted like `ctx`, with paths such as `trusted.region`, which also
-    name a `region` inside `ctx.trusted`. The field itself is never renamed or
-    replaced by redaction.
+  - The field holds at most 8 KB of JSON. Past that it gets `_truncated: true`
+    and the room is given out in key order: a value that no longer fits becomes
+    `"[max-size]"`, and later ones that fit are kept. A name that does not fit
+    even with that marker is left out, so put the facts you need most first.
+  - It is redacted like `ctx`, but `allowlist` does not apply to it: exempt a
+    fact with `trustedAllowlist: ["trusted.region"]`, which in turn does not
+    exempt a `region` in `ctx.trusted`. Redaction never renames the field,
+    replaces it as a whole or hides its size marks. A `trusted` that a stage set
+    to anything but a record is treated like any other extra field.
   - It counts towards the 64 KB event limit, but an oversized event loses its
     `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to

@@ -64,11 +64,19 @@ export interface RedactionOptions {
 
   /**
    * Paths that skip redaction: ctx paths such as `user.email` or `items[0]`,
-   * and other event fields by name, such as `userId` or `trusted.region`. Only the
+   * and other event fields by name, such as `userId`. Only the
    * exact path is exempt. Both kinds share one namespace: `userId` exempts the
-   * `userId` field and `ctx.userId`, but not `ctx.user.userId`.
+   * `userId` field and `ctx.userId`, but not `ctx.user.userId`. The checked
+   * facts in `trusted` are not among them: see trustedAllowlist.
    */
   allowlist?: string[];
+
+  /**
+   * Paths in the `trusted` field that skip redaction, such as `trusted.region`.
+   * Apart from allowlist, so an exemption for a checked fact never covers what
+   * a caller put into `ctx.trusted`, nor the other way round.
+   */
+  trustedAllowlist?: string[];
 
   /** Extra key names to treat as sensitive (compared after normalization) */
   keys?: string[];
@@ -193,6 +201,7 @@ interface CompiledRedactor {
   replacement: string;
   patterns: RegExp[];
   allowlist: Set<string>;
+  trustedAllowlist: Set<string>;
   isSensitive(key: string): boolean;
   /** Whether the rules keep the replacement itself */
   settled?: boolean;
@@ -211,6 +220,7 @@ function compile(options: RedactionOptions): CompiledRedactor {
       pattern.global ? pattern : new RegExp(pattern.source, `${pattern.flags}g`)
     ),
     allowlist: new Set(options.allowlist ?? []),
+    trustedAllowlist: new Set(options.trustedAllowlist ?? []),
     isSensitive: (key) => isSensitiveKey(key) || extraKeys.has(normalizeKey(key)),
   };
   // A marker such as `SECRET` would read as a credential name, so `SECRET: word` loses the word on the next call.
@@ -615,9 +625,18 @@ function redactNode(
   }
 }
 
+// Like ctx, a record in trusted is redacted inside only, by its own allowlist. The size marks LogFn sets keep
+// their names, whatever the rules match: their values are fixed, so they carry no caller text.
+function redactTrusted(value: Record<string, unknown>, redactor: CompiledRedactor): unknown {
+  const allowlist = new Set(redactor.trustedAllowlist);
+  if (value._truncated === true) allowlist.add("trusted._truncated");
+  if (value._reason === "size_limit") allowlist.add("trusted._reason");
+  return redactNode(value, { ...redactor, allowlist }, "trusted", new Set(), 0);
+}
+
 // Every top-level field is redacted, including fields outside the LogEvent
 // schema that a caller-added stage may have set. Paths for fields other than
-// ctx are their names (`userId`, `tags[0]`, `trusted.region`); ctx paths start at the ctx root.
+// ctx are their names (`userId`, `tags[0]`); ctx paths start at the ctx root.
 // It redacts the JSON-safe copy (one bounded walk), where an error is a record whose fields obey the key rules.
 function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
   const redacted: Record<string, unknown> = {};
@@ -627,9 +646,9 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
       redacted.msg = redactor.allowlist.has(key) ? String(value) : redactText(String(value), redactor);
     } else if (key === "ctx") {
       redacted.ctx = redactNode(value, redactor, "", new Set(), 0);
-    } else if (key === "trusted") {
-      // Like ctx, its name is never sensitive: only the names and values in it are redacted.
-      redacted.trusted = redactNode(value, redactor, key, new Set(), 0);
+    } else if (key === "trusted" && isRecord(value)) {
+      // Any other value, from a stage, is no checked fact: below, its name can make it sensitive as a whole.
+      redacted.trusted = redactTrusted(value, redactor);
     } else if (key === "tags" && Array.isArray(value)) {
       redacted.tags = redactNode(Array.from({ length: value.length }, (_, index) => tagText(value[index])), redactor, key, new Set(), 0);
     } else {
