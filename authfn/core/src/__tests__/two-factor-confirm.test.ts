@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { authFnPasswordPlugin } from '@authfn/password';
 import { authFnTwoFactorPlugin } from '@authfn/two-factor';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
-import type { AuthFnRuntimeConfig, AuthFnSession, AuthFnTwoFactorEnrollmentRecord } from '../index.js';
+import type { AuthFnRuntimeConfig, AuthFnSessionRecord, AuthFnTwoFactorEnrollmentRecord } from '../index.js';
 import { generateTotp } from './helpers.js';
 import { createTestServer } from './test-server.js';
 
@@ -14,7 +14,7 @@ const LOCKOUT_SECONDS = 600;
  * A user with an enrollment that is not confirmed yet and two sessions. Both
  * were issued before the enrollment, so neither lists "two-factor".
  */
-async function enrollingUser() {
+async function enrollingUser(twoFactor: { window?: number } = {}) {
   let now = new Date('2026-03-22T00:00:00.000Z');
   const database = memoryAdapter({ debug: false });
   const config: AuthFnRuntimeConfig = {
@@ -26,7 +26,8 @@ async function enrollingUser() {
         now: () => new Date(now),
         encryptionKeyResolver: () => Buffer.alloc(32, 7),
         maxFailedAttempts: MAX_FAILED_ATTEMPTS,
-        lockoutSeconds: LOCKOUT_SECONDS
+        lockoutSeconds: LOCKOUT_SECONDS,
+        ...twoFactor
       }
     }
   };
@@ -80,7 +81,7 @@ async function enrollingUser() {
     },
     /** Without the activity times, which every signed-in request moves on. */
     sessions: async () => {
-      const rows = await database.findMany<AuthFnSession & { updatedAt: Date }>({
+      const rows = await database.findMany<AuthFnSessionRecord>({
         model: 'sessions', namespace: 'authfn', where: []
       });
       return structuredClone(rows).map(({ lastAuthenticatedAt: _seen, updatedAt: _touched, ...session }) => session);
@@ -137,7 +138,9 @@ describe('two-factor confirm on a confirmed enrollment', () => {
   });
 
   it('answers a right code as before, keeps confirmedAt and accepts the code once', async () => {
-    const user = await enrollingUser();
+    // Only the current step is accepted, so the repeated code cannot match a
+    // neighbouring step that happens to have the same digits.
+    const user = await enrollingUser({ window: 0 });
     const confirmed = await user.confirm(user.rightCode());
     expect(confirmed.status).toBe(200);
     const { confirmedAt } = await user.enrollment();
