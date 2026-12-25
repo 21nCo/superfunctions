@@ -5602,7 +5602,8 @@ export function getFilefnClient(
           principal.kind === "user" ? headersFor(principal.principalId, principal.tenantId) : null,
       },
     });
-    client.createOfflineSync().start();
+    // Without OPFS or Web Locks there is no queue to replay; online uploads still work.
+    if (client.getOfflineQueue().capabilities().durable) client.createOfflineSync().start();
     current = { key, client };
   }
   return current.client;
@@ -5612,16 +5613,20 @@ export async function loadPreviewSource(
   url: string,
   session: { userId: string; tenantId?: string },
   signal: AbortSignal,
+  signedHeaders: Record<string, string> = {},
 ): Promise<string | Blob> {
-  if (!url.startsWith("/proxy/files/")) return url; // local blob URL or signed storage URL
+  if (!url.startsWith("/proxy/files/")) {
+    // A local blob URL or signed storage URL. An <img> cannot send headers the signature needs.
+    if (Object.keys(signedHeaders).length === 0) return url;
+    return fetchPreview(url, signedHeaders, signal); // never the FileFn bearer token
+  }
   const target = new URL(`${mount}${url}`, location.origin);
   if (!target.pathname.startsWith(`${mount}/proxy/files/`)) throw new Error("Invalid FileFn preview URL");
-  const response = await fetch(target.pathname + target.search, {
-    credentials: "omit",
-    headers: requireHeadersFor(session.userId, session.tenantId),
-    redirect: "error",
-    signal,
-  });
+  return fetchPreview(target.pathname + target.search, requireHeadersFor(session.userId, session.tenantId), signal);
+}
+
+async function fetchPreview(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<Blob> {
+  const response = await fetch(url, { credentials: "omit", headers, redirect: "error", signal });
   if (!response.ok) throw new Error(`Preview download failed (${response.status})`);
   return response.blob();
 }
@@ -5702,7 +5707,10 @@ Signing out or switching accounts disposes the client, so a staged upload's `don
   }
 </script>
 
-<input type="file" accept="image/*" onchange={handleSelect} />
+{#key account}
+  <!-- A new input per account, so the previous account's file is not left selected. -->
+  <input type="file" accept="image/*" onchange={handleSelect} />
+{/key}
 {#if progress > 0 && progress < 100}<progress value={progress} max="100"></progress>{/if}
 {#if result}Uploaded: {result.fileId}{/if}
 {#if message}<p>{message}</p>{/if}
@@ -5710,7 +5718,7 @@ Signing out or switching accounts disposes the client, so a staged upload's `don
 
 ## Renderable previews
 
-This component previews files from the image uploader above. It fetches FileFn proxy paths under the mount with the same account-bound bearer headers, then uses a temporary blob URL. A local blob URL or an absolute signed storage URL goes straight to the image.
+This component previews files from the image uploader above. It fetches FileFn proxy paths under the mount with the same account-bound bearer headers, then uses a temporary blob URL. A local blob URL or an absolute signed storage URL goes straight to the image. If the storage adapter returns headers with a signed URL, the component fetches the image with those headers instead, which needs a storage CORS rule that allows them.
 
 ```svelte
 <script lang="ts">
@@ -5739,7 +5747,8 @@ This component previews files from the image uploader above. It fetches FileFn p
         const { state, source } = await client.resolveRenderable({ fileId: id, intent: "preview", preferLocal: true });
         if (signal.aborted) return;
         if ((state === "ready" || state === "pending-local") && source.mode !== "placeholder") {
-          const preview = await loadPreviewSource(source.url, account, signal);
+          const signedHeaders = "headers" in source ? source.headers : undefined;
+          const preview = await loadPreviewSource(source.url, account, signal, signedHeaders);
           if (signal.aborted) return;
           src = typeof preview === "string" ? preview : (objectUrl = URL.createObjectURL(preview));
         } else {
@@ -7609,6 +7618,8 @@ Goal: a flaky-network-friendly upload that persists across tab reloads and resum
 
 ## Enable
 
+Upgrade the server first: built-in replay needs the [schema version 2 upgrade](../reference/schema) and `@filefn/server` 0.8.1 or later. See the [client 0.5 migration](../reference/changelog).
+
 Start one client and its sync when your app initializes a signed-in session, including after a reload. `readSession` reads your current local session without a network request, including any account changes from other tabs.
 
 ```ts
@@ -7647,14 +7658,15 @@ export function startOfflineUploads(session: Session, readSession: () => Session
         : null,
     },
   });
-  client.createOfflineSync().start();
+  // Without OPFS or Web Locks there is no queue to replay; online uploads still work.
+  if (client.getOfflineQueue().capabilities().durable) client.createOfflineSync().start();
   return client;
 }
 ```
 
 Keep the returned client for that user and tenant. Call `client.dispose()` on sign-out, before creating a client for a different account, and when your app tears down the session. Disposal stops the sync and keeps its queued uploads for the next time that account signs in. See the [SvelteKit root layout](../frameworks/sveltekit#client-wiring) for a framework example.
 
-Every `uploadFile(...)` call made offline:
+Where `capabilities().durable` is false, an upload started offline is refused with `FILEFN_QUEUE_REFUSED`. Otherwise, every `uploadFile(...)` call made offline:
 
 1. Stages the bytes as a new generation in the user's partition of the durable queue.
 2. Returns an `UploadHandle` whose `done()` waits for publication.

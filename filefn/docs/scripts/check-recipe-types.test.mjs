@@ -434,9 +434,11 @@ test("the SvelteKit framework starts one account sync and authorizes only mounte
   };
   const globals = {
     sessions,
+    durable: true,
     location: { origin: "https://app.example" },
     makeClient: (options) => ({
       options,
+      getOfflineQueue: () => ({ capabilities: () => ({ durable: globalThis.durable }) }),
       createOfflineSync: () => ({ start: () => calls.push("started") }),
       dispose: () => calls.push("disposed"),
     }),
@@ -469,6 +471,14 @@ test("the SvelteKit framework starts one account sync and authorizes only mounte
       `/filefn${proxyUrl}`,
       { credentials: "omit", headers: { Authorization: "Bearer test-token-a" }, redirect: "error", signal },
     ]);
+    // A signed URL that needs headers is fetched with them, never with the bearer token.
+    const signedHeaders = { "x-test-signed": "test-value" };
+    const signed = await loadPreviewSource("https://storage.example/signed", sessions.current, signal, signedHeaders);
+    assert.equal(await signed.text(), "image");
+    assert.deepEqual(calls.pop(), [
+      "https://storage.example/signed",
+      { credentials: "omit", headers: signedHeaders, redirect: "error", signal },
+    ]);
 
     const previous = sessions.current;
     sessions.current = { ...previous, tenantId: "tenant-2", accessToken: "test-token-b" };
@@ -481,5 +491,12 @@ test("the SvelteKit framework starts one account sync and authorizes only mounte
     assert.equal(getFilefnClient(sessions.current), null);
     disposeFilefnClient();
     assert.deepEqual(calls, ["started", "disposed", "started", "disposed"]);
+
+    // Without durable storage the client is still returned for online uploads, and no sync starts.
+    globalThis.durable = false;
+    sessions.current = previous;
+    assert.ok(getFilefnClient(sessions.current));
+    disposeFilefnClient();
+    assert.deepEqual(calls, ["started", "disposed", "started", "disposed", "disposed"]);
   });
 });

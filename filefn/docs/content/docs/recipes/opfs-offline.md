@@ -9,6 +9,8 @@ Goal: a flaky-network-friendly upload that persists across tab reloads and resum
 
 ## Enable
 
+Upgrade the server first: built-in replay needs the [schema version 2 upgrade](../reference/schema) and `@filefn/server` 0.8.1 or later. See the [client 0.5 migration](../reference/changelog).
+
 Start one client and its sync when your app initializes a signed-in session, including after a reload. `readSession` reads your current local session without a network request, including any account changes from other tabs.
 
 ```ts
@@ -47,14 +49,15 @@ export function startOfflineUploads(session: Session, readSession: () => Session
         : null,
     },
   });
-  client.createOfflineSync().start();
+  // Without OPFS or Web Locks there is no queue to replay; online uploads still work.
+  if (client.getOfflineQueue().capabilities().durable) client.createOfflineSync().start();
   return client;
 }
 ```
 
 Keep the returned client for that user and tenant. Call `client.dispose()` on sign-out, before creating a client for a different account, and when your app tears down the session. Disposal stops the sync and keeps its queued uploads for the next time that account signs in. See the [SvelteKit root layout](../frameworks/sveltekit#client-wiring) for a framework example.
 
-Every `uploadFile(...)` call made offline:
+Where `capabilities().durable` is false, an upload started offline is refused with `FILEFN_QUEUE_REFUSED`. Otherwise, every `uploadFile(...)` call made offline:
 
 1. Stages the bytes as a new generation in the user's partition of the durable queue.
 2. Returns an `UploadHandle` whose `done()` waits for publication.
