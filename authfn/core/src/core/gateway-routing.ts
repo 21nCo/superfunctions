@@ -1571,7 +1571,7 @@ function strippedGatewayHeaders(input: Headers): Headers {
   headers.forEach((_value, key) => keys.push(key));
   for (const key of keys) {
     // CGI and WSGI backends read `_` and `-` in a header name as the same character.
-    const name = key.toLowerCase().replaceAll('_', '-');
+    const name = key.toLowerCase().replace(/_/g, '-');
     if (GATEWAY_OWNED_REQUEST_HEADER_PREFIXES.some((prefix) => name.startsWith(prefix))) headers.delete(key);
   }
   return headers;
