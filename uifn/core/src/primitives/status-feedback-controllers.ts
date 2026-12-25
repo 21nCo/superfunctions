@@ -187,10 +187,8 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
     if (find(toastId)) replaceRecord(toastId, (toast) => { const next = patchToastInput(toast, patch, duration); return Object.freeze({ ...toast, ...next, id: toast.id, remaining: patch.duration !== undefined ? next.duration ?? null : toast.remaining }); });
     else store.patchState({ queued: Object.freeze(latest().queued.map((toast) => toast.id === toastId ? patchToastInput(toast, patch, duration) : toast)) });
   };
-  const findDuplicate = (input: UIFnToastInput) => [...latest().visible, ...latest().queued].find((toast) => (input.dedupeKey ?? input.id) === (toast.dedupeKey ?? toast.id));
-  const ignoresDuplicates = (props.duplicatePolicy ?? 'ignore') === 'ignore';
   const actions: ToastActions = {
-    add(input) { const normalized = normalizeToastInput(input, duration); const state = latest(); const duplicate = findDuplicate(normalized); if (duplicate && ignoresDuplicates) return; if (duplicate && props.duplicatePolicy === 'replace') { actions.update(duplicate.id, normalized); return; } if (state.visible.length < limit) { const toast = toRecord(normalized); store.patchState({ visible: Object.freeze([...state.visible, toast]) }); present(toast.id); } else store.patchState({ queued: Object.freeze([...state.queued, normalized]) }); },
+    add(input) { const normalized = normalizeToastInput(input, duration); const state = latest(); const duplicate = [...state.visible, ...state.queued].find((toast) => (normalized.dedupeKey ?? normalized.id) === (toast.dedupeKey ?? toast.id)); if (duplicate && (props.duplicatePolicy ?? 'ignore') === 'ignore') return; if (duplicate && props.duplicatePolicy === 'replace') { actions.update(duplicate.id, normalized); return; } if (state.visible.length < limit) { const toast = toRecord(normalized); store.patchState({ visible: Object.freeze([...state.visible, toast]) }); present(toast.id); } else store.patchState({ queued: Object.freeze([...state.queued, normalized]) }); },
     update(toastId, patch) { patchToast(toastId, patch); const toast = find(toastId); if (toast) schedule(toast); },
     dismiss(toastId, reason = 'programmatic') { if (!latest().visible.some((toast) => toast.id === toastId)) { store.patchState({ queued: Object.freeze(latest().queued.filter((toast) => toast.id !== toastId)) }); return; } clearTimer(toastId); replaceRecord(toastId, (toast) => Object.freeze({ ...toast, status: 'exiting' })); const state = latest(); store.patchState({ callbackOrder: Object.freeze([...state.callbackOrder, `dismiss:${toastId}:${reason}`]) }); props.onDismiss?.(toastId, reason); actions.remove(toastId); },
     remove(toastId) {
@@ -234,7 +232,8 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
     }), { id: true, aria: ['controls', 'label'] }),
   };
   // Copies of the last `toasts` list. Diffing against it, not against what is on screen, keeps a toast the user
-  // dismissed from coming back while the app still lists it, and leaves toasts added through actions alone.
+  // dismissed from coming back while the app still lists it, and leaves toasts added through actions alone unless the
+  // list names their id.
   const copyList = (toasts: readonly UIFnToastInput[]) => new Map(toasts.map((toast) => [toast.id, pickToastInput(toast)]));
   let listed = copyList(props.toasts ?? []);
   // The entry each listed toast was last added or patched with. It trails `listed` while an update is running, so a
@@ -243,14 +242,12 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
   // Shared by nested updates: listed ids still to be added, and ids taken out of the queue but not yet reported.
   const unadded = new Set<string>();
   const unreported = new Set<string>();
-  // Listed ids refused as duplicates: a toast with such an id was added through actions, so the list never removes it.
-  const refused = new Set<string>();
   const syncToasts = (toasts: readonly UIFnToastInput[]) => {
     const previous = listed;
     const next = listed = copyList(toasts);
     const removed = [...previous.keys()].filter((toastId) => !next.has(toastId));
     for (const toastId of next.keys()) if (!previous.has(toastId)) unadded.add(toastId);
-    const dropped = new Set(removed.filter((toastId) => !refused.has(toastId)));
+    const dropped = new Set(removed);
     for (const toastId of removed) unadded.delete(toastId);
     for (const toast of latest().queued) if (dropped.has(toast.id)) unreported.add(toast.id);
     // A removed toast that is still shown keeps its entry until it is dismissed: listed again before that, it is patched.
@@ -288,7 +285,6 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
       const wasQueued = unreported.delete(toastId);
       if (listed.has(toastId)) continue;
       applied.delete(toastId);
-      if (refused.has(toastId)) continue;
       if (toast) { if (toast.status !== 'exiting') actions.dismiss(toastId, 'controlled'); }
       else if (wasQueued) {
         store.patchState({ callbackOrder: Object.freeze([...latest().callbackOrder, `dismiss:${toastId}:controlled`]) });
@@ -296,13 +292,7 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
       }
     }
     // The newest list, in its order: a nested update also adds what the update around it had not added yet.
-    for (const [toastId, toast] of listed) {
-      if (!unadded.delete(toastId)) continue;
-      applied.set(toastId, toast);
-      if (ignoresDuplicates && findDuplicate(toast)) refused.add(toastId);
-      else refused.delete(toastId);
-      actions.add(toast);
-    }
+    for (const [toastId, toast] of listed) if (unadded.delete(toastId)) { applied.set(toastId, toast); actions.add(toast); }
   };
   store.getState().visible.forEach((toast) => { announceToast(toast); schedule(toast); });
   return createUIFnPhase10Controller({ store, actions, parts, env, update(inputs: Partial<ToastProps>) { if (inputs.toasts) syncToasts(inputs.toasts); }, destroy() { timers.forEach((timer) => resolved.scheduler.clearTimeout(timer.handle)); timers.clear(); store.patchState({ destroyed: true }); } });

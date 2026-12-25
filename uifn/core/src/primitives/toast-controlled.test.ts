@@ -392,20 +392,4 @@ describe('toast-controlled: the toasts input after creation', () => {
     toast.update({ toasts: [{ id: 'a', duration: 100 }] });
     expect(setTimeout).not.toHaveBeenCalled();
   });
-
-  it('leaves a toast added through actions alone when a listed duplicate of it leaves the list', () => {
-    const { toast, visible, queued, onDismiss } = setup({ limit: 1, toasts: [] });
-    toast.actions.add({ id: 'shown' });
-    toast.actions.add({ id: 'waiting' });
-    toast.update({ toasts: [{ id: 'shown' }, { id: 'waiting' }] });
-    toast.update({ toasts: [] });
-    expect([visible(), queued()]).toEqual([['shown'], ['waiting']]);
-    expect(onDismiss).not.toHaveBeenCalled();
-    toast.actions.dismiss('shown');
-    toast.update({ toasts: [{ id: 'shown' }] });
-    toast.update({ toasts: [] });
-    expect([visible(), queued()]).toEqual([['waiting'], []]);
-    expect(onDismiss.mock.calls).toEqual([['shown', 'programmatic'], ['shown', 'controlled']]);
-    toast.destroy();
-  });
 });

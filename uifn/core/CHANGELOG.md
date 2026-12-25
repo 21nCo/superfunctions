@@ -2,10 +2,10 @@
 
 ## 0.0.42
 
-- Toast's `toasts` input stays in sync after the controller is created. A toast added to the list is shown or queued like one in the initial list, with its politeness, announcement and timer; a changed one is patched in place; a removed one is dismissed with the reason `controlled`, which `onDismiss` receives. A toast already dismissed does not return while the list still holds it, and toasts added through `actions.add` are left alone. A removed toast that was still queued is dismissed the same way, without being shown.
+- Toast's `toasts` input stays in sync after the controller is created. A toast added to the list is shown or queued like one in the initial list, with its politeness, announcement and timer; a changed one is patched in place; a removed one is dismissed with the reason `controlled`, which `onDismiss` receives. A toast already dismissed does not return while the list still holds it, and a toast added through `actions.add` is left alone when its id was never in the list. A removed toast that was still queued is dismissed the same way, without being shown.
 - Toast keeps every toast that is added from a store subscriber, and a slot freed by a removed toast goes to the queue before a toast added from `onRemove`. Content or a duration changed from a subscriber or `onAnnounce` is kept.
 - Toast ignores the fields an app keeps on a `toasts` entry for itself, such as an undo callback, when the list changes after creation. A queued toast is announced with the politeness of the newest list, also when a store subscriber frees its slot during the update, and a toast added again after its id leaves the list is announced once for the new record.
-- A `toasts` change that leaves a toast's duration as it is keeps its running timer, so new text does not keep the toast open longer. A toast added through `actions.add` stays when a listed entry refused as its duplicate leaves the list. No timer starts when `onAnnounce` destroys the controller.
+- A `toasts` change that leaves a toast's duration as it is keeps its running timer, so new text does not keep the toast open longer. No timer starts when `onAnnounce` destroys the controller.
 
 ## 0.0.41
 
