@@ -32,6 +32,19 @@ function visitExportTargets(value, targets = []) {
   return targets;
 }
 
+// The one DOM binding only the Svelte adapter has: it opens the device's file picker inside the click.
+const FILE_UPLOAD_IMPORT = "import { svelteFileUploadBinding } from '../../internal/file-upload-binding.js';\n";
+const FILE_UPLOAD_FIELD = '\n  domBindings: [svelteFileUploadBinding],';
+
+/** The shared wiring check, which for FileUpload also expects exactly `svelteFileUploadBinding`. */
+export function svelteDomBindingWiringIssues(primitive, definition) {
+  if (primitive.name !== 'FileUpload') return adapterDomBindingWiringIssues(primitive, definition);
+  const issues = [];
+  if (!definition.includes(FILE_UPLOAD_FIELD)) issues.push('FileUpload domBindings must be [svelteFileUploadBinding]');
+  if (!definition.includes(FILE_UPLOAD_IMPORT)) issues.push(`FileUpload must import ${FILE_UPLOAD_IMPORT.trim()}`);
+  return [...issues, ...adapterDomBindingWiringIssues(primitive, definition.replace(FILE_UPLOAD_FIELD, ''))];
+}
+
 export function verifyPhase12Contract(options = {}) {
   const issues = [];
   const add = (code, detail) => issues.push({ code, detail });
@@ -53,7 +66,7 @@ export function verifyPhase12Contract(options = {}) {
     }
     const index = readFileSync(indexPath, 'utf8');
     const definition = readFileSync(definitionPath, 'utf8');
-    for (const problem of adapterDomBindingWiringIssues(primitive, definition)) add('UIFN_SVELTE_DOM_OWNERSHIP_MISSING', problem);
+    for (const problem of svelteDomBindingWiringIssues(primitive, definition)) add('UIFN_SVELTE_DOM_OWNERSHIP_MISSING', problem);
     if (!index.includes(`export const ${primitive.name}`) || !index.includes(`Provider: ${primitive.name}Provider`)) {
       add('UIFN_SVELTE_COMPOUND_NAMESPACE_MISSING', primitive.name);
     }
