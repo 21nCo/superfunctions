@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -240,6 +240,79 @@ test("only ci.yml and non-standalone scripts force a full JavaScript run", () =>
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });
 
+// A change to nothing but package documents that no test or build reads selects no package.
+test("a change to package Markdown alone runs only the packages that read it", () => {
+  const { root, plan } = devfnFixture({
+    // Attributes that mark a file as binary do not hide it from the search.
+    ".gitattributes": "*.test.ts -diff\n",
+    "filefn/core/README.md": "# FileFn\n",
+    "filefn/core/CHANGELOG.md": "# Changelog\n",
+    "filefn/core/docs/guide.md": "# Guide\n",
+    "filefn/core/MIGRATION.md": "# Migration\n",
+    "filefn/core/src/prompt.md": "Bundled\n",
+    "filefn/docs/package.json": JSON.stringify({ name: "@filefn/docs", scripts: { build: "next build" } }),
+    "filefn/docs/content/index.md": "# Docs\n",
+    "clifn/core/README.md": "# CliFn\n",
+    "clifn/core/turbo.json": JSON.stringify({ extends: ["//"], tasks: { test: { inputs: ["$TURBO_ROOT$/devfn/config/**/*.{ts,js}", "$TURBO_ROOT$/devfn/*/package.json", "$TURBO_ROOT$/filefn/server/**"] } } }),
+    "filefn/server/package.json": JSON.stringify({ name: "@filefn/server" }),
+    "filefn/server/README.md": "# Server\n",
+    "clifn/core/tests/readme.test.ts": 'readFileSync(path.join(root, "README.md"));\n',
+    "devfn/config/README.md": "# Config\n",
+    "devfn/proxy/README.md": "# Proxy\n",
+    "devfn/proxy/template/package.json": JSON.stringify({ name: "template" }),
+    "devfn/proxy/template/README.md": "# Template\n",
+    "otherfn/cli/README.md": "# Other\n",
+    "otherfn/cli/src/docs.ts": 'files.filter((file) => file.endsWith(".md"));\nread("../../devfn/proxy/README.md");\nread("elsewhere/core/README.md");\nread("./README.md");\n',
+    "example/python/pyproject.toml": '[project]\nname = "example-python"\nreadme = "README.md"\n',
+    "example/python/README.md": "# Python\n",
+    "mcpfn/core/package.json": JSON.stringify({ name: "@mcpfn/core", files: ["dist", "README.md"], scripts: { test: "vitest run" } }),
+    "mcpfn/core/README.md": "# McpFn\n",
+  });
+  const append = (...files) => ({ put, read }) => files.forEach((file) => put(file, `${read(file)}\n`));
+  try {
+    for (const files of [
+      ["filefn/core/README.md"],
+      ["filefn/core/MIGRATION.md"],
+      ["devfn/config/README.md"],
+      ["example/python/README.md"],
+      ["mcpfn/core/README.md"],
+      ["filefn/core/README.md", "example/python/README.md", "mcpfn/core/README.md"],
+    ]) {
+      const outputs = plan(append(...files));
+      for (const name of ["run_js", "has_js_test", "run_devfn", "run_python", "run_mcpfn", "mcpfn_only"]) assert.equal(outputs[name], "false", `${files}: ${name}`);
+      assert.equal(outputs.python_matrix, "[]", String(files));
+    }
+    assert.equal(plan(({ put }) => put("otherfn/cli/NEW.md", "# New\n")).run_js, "true", "its package reads every .md file");
+    assert.equal(plan(({ put }) => put("filefn/core/LICENSE.md", "MIT\n")).run_js, "true", "an added document can change the published files");
+
+    for (const [files, dir] of [
+      [["filefn/core/CHANGELOG.md"], "filefn/core"],
+      [["filefn/core/docs/guide.md"], "filefn/core"],
+      [["filefn/core/src/prompt.md"], "filefn/core"],
+      [["filefn/docs/content/index.md"], "filefn/docs"],
+      [["clifn/core/README.md"], "clifn/core"],
+      [["devfn/proxy/README.md"], "devfn/proxy"],
+      [["devfn/proxy/template/README.md"], "devfn/proxy/template"],
+      [["otherfn/cli/README.md"], "otherfn/cli"],
+      // Any other change in the same pull request keeps the usual selection.
+      [["filefn/core/README.md", "devfn/proxy/src/index.ts"], "filefn/core"],
+    ]) {
+      const outputs = plan(append(...files));
+      assert.equal(outputs.run_js, "true", String(files));
+      assert.ok(outputs.js_build_filters.split(" ").includes(`--filter=..../${dir}`), `${files}: ${outputs.js_build_filters}`);
+    }
+    assert.match(plan("filefn/server/README.md").js_build_filters, /--filter=\.\/clifn\/core/, "a Turbo input that covers Markdown");
+    const invalid = plan(({ put }) => put("example/python/README.md", Buffer.from([0x63, 0x61, 0x66, 0xe9])));
+    assert.equal(invalid.run_python, "true", "a README that is not UTF-8 fails the Python build");
+    assert.equal(plan(() => symlinkSync("README.md", path.join(root, "filefn/core/LINK.md"))).run_js, "true", "a symlink");
+    // A docs site runs alone when the other changed documents are not read.
+    assert.equal(plan(append("filefn/core/README.md", "filefn/docs/content/index.md")).js_build_filters, "--filter=..../filefn/docs");
+    // A full plan skips nothing.
+    const full = plan("filefn/core/README.md", { CI_PLAN_MODE: "full" });
+    for (const name of ["full_js", "run_devfn", "full_python", "run_mcpfn"]) assert.equal(full[name], "true", name);
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
 // Pull request plans diff against the live merge base: GitHub never refreshes base.sha after the base moves.
 function pullRequestFixture(prefix) {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
@@ -265,12 +338,12 @@ function pullRequestFixture(prefix) {
   const oldBase = gitIn(origin, "rev-parse", "HEAD");
   gitIn(dir, "clone", "--quiet", origin, work);
   gitIn(work, "checkout", "--quiet", "-b", "feature");
-  const plan = (pullRequest) => {
+  const plan = (pullRequest, { event = "pull_request", mode = "affected", payload = { pull_request: pullRequest } } = {}) => {
     const eventFile = path.join(dir, "event.json");
     const outputFile = path.join(dir, "outputs");
-    writeFileSync(eventFile, JSON.stringify({ pull_request: pullRequest, repository: { default_branch: "dev" } }));
+    writeFileSync(eventFile, JSON.stringify({ ...payload, repository: { default_branch: "dev" } }));
     writeFileSync(outputFile, "");
-    execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: work, env: { ...env, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile }, stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: work, env: { ...env, CI_PLAN_MODE: mode, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile }, stdio: ["ignore", "pipe", "pipe"] });
     const outputs = readFileSync(outputFile, "utf8");
     return Object.fromEntries([...outputs.matchAll(/^(\w+)<<__CI_EOF__\n([\s\S]*?)\n__CI_EOF__$/gm)].map(([, name, value]) => [name, value]));
   };
@@ -298,6 +371,41 @@ for (const shallowRefresh of [false, true]) {
       assert.equal(outputs.full_python, "false");
       assert.equal(outputs.run_python, "false");
       assert.equal(outputs.python_matrix, "[]");
+    } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+  });
+}
+
+test("a merge queue group plans exactly its own pull request, also when the event names no usable base", () => {
+  const { dir, work, oldBase, commitIn, plan } = pullRequestFixture("ci-plan-merge-group-");
+  try {
+    // The queue puts one squash commit per pull request on top of dev; the last one is the group being tested.
+    const ahead = commitIn(work, "example/python/pyproject.toml", "# the pull request ahead");
+    const head = commitIn(work, "README.md", "# the queued pull request");
+    const group = (base_sha) => plan(undefined, { event: "merge_group", payload: { merge_group: { head_sha: head, base_sha, base_ref: "refs/heads/dev" } } });
+    for (const base of [ahead, undefined, "0".repeat(40), "1".repeat(40)]) {
+      const own = group(base);
+      assert.equal(own.base_ref, ahead, String(base));
+      assert.equal(own.changed_files_count, "1");
+      assert.equal(own.run_python, "false");
+    }
+    // First in the queue: the base is dev itself.
+    assert.equal(group(oldBase).base_ref, oldBase);
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+for (const event of ["schedule", "workflow_dispatch"]) {
+  test(`a ${event} run of dev plans after dev moved on and a shallow refresh cut its history`, () => {
+    const { dir, origin, work, oldBase, gitIn, commitIn, plan } = pullRequestFixture("ci-plan-moved-dev-");
+    try {
+      // CI checks out the commit the run started on, then "Refresh common target branches" fetches a newer dev.
+      commitIn(origin, "README.md", "# later change");
+      commitIn(origin, "README.md", "# still later change");
+      gitIn(work, "fetch", "--quiet", "--no-tags", "--depth=1", "origin", "dev");
+      assert.throws(() => gitIn(work, "merge-base", "HEAD", "refs/remotes/origin/dev"));
+      const outputs = plan(undefined, { event, mode: "full" });
+      assert.equal(outputs.base_ref, oldBase);
+      assert.equal(outputs.plan_mode, "full");
+      assert.equal(outputs.full_python, "true");
     } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
   });
 }
@@ -487,10 +595,10 @@ test("a changed package without a task still runs that task in its dependents", 
 
 test("a package directory Turbo cannot take as a filter fails the plan when a filter would name it", () => {
   for (const [dir, file] of [
-    ["filefn/reference assets", "filefn/reference assets/notes.md"],
+    ["filefn/reference assets", "filefn/reference assets/notes.txt"],
     ["devfn/reference assets", "README.md"],
-    ["filefn/reference...", "filefn/reference.../notes.md"],
-    ["filefn/{x}", "filefn/{x}/notes.md"],
+    ["filefn/reference...", "filefn/reference.../notes.txt"],
+    ["filefn/{x}", "filefn/{x}/notes.txt"],
   ]) {
     const { root, plan } = devfnFixture({ [`${dir}/package.json`]: JSON.stringify({ name: "@fixture/odd" }), "README.md": "# Fixture\n" });
     try {
@@ -728,5 +836,18 @@ test("CI_PLAN_MODE=full plans every job whatever changed", () => {
     const affected = plan("filefn/core/src/index.ts", { CI_PLAN_MODE: "something-else" });
     assert.equal(affected.plan_mode, "affected");
     assert.equal(affected.full_js, "false");
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("a change to the SecFn redaction corpus selects logfn/python in the Python CI matrix", () => {
+  const { root, plan } = devfnFixture({
+    "logfn/python/pyproject.toml": '[project]\nname = "logfn"\n',
+    "secfn/core/test/redaction-corpus/floor/logfn-python.json": "{}\n",
+  });
+  try {
+    const outputs = plan("secfn/core/test/redaction-corpus/floor/logfn-python.json");
+    assert.equal(outputs.run_python, "true");
+    assert.equal(outputs.full_python, "false");
+    assert.equal(outputs.python_matrix, JSON.stringify([{ name: "logfn", path: "logfn/python" }]));
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });

@@ -13,6 +13,11 @@ import type { Work } from "../work.js";
 
 export interface View {
   text: string;
+  /**
+   * The same text with each look-alike letter kept as its own character instead of the ASCII key letter it folds to
+   * (offsets are equal); absent when nothing was folded. Names are read on `text`, values are remembered from this.
+   */
+  unfolded?: string;
   /** The input the view was decoded from. */
   source: string;
   /** Input offset of each view offset, plus the input length at the view's end; absent when nothing was decoded. */
@@ -29,12 +34,15 @@ export const ESCAPED_SPACE = "\u0000";
 export function decodedView(text: string, work: Work): View {
   if (!/[\\\u017F\u212A]/.test(text)) return { text, source: text };
   const out: string[] = [];
+  // The look-alike letters folded in `out`, by offset.
+  const folded: [at: number, written: string][] = [];
   const origin: number[] = [];
   let i = 0;
   while (i < text.length) {
     work.step();
     const char = text[i];
     if (char !== "\\") {
+      if (FOLDS[char]) folded.push([out.length, char]);
       out.push(FOLDS[char] ?? char);
       origin.push(i);
       i += 1;
@@ -49,6 +57,7 @@ export function decodedView(text: string, work: Work): View {
     ESCAPE.lastIndex = i + run;
     const match = ESCAPE.exec(text);
     let decoded: string | undefined;
+    let lookAlike: string | undefined;
     if (match?.[3]) decoded = ESCAPED_SPACE;
     // A JSON-escaped slash (`\/`, PHP's default) is read as `/` behind an odd backslash run, so a token holding one is
     // found whole; behind an even run the backslashes are literal.
@@ -58,8 +67,10 @@ export function decodedView(text: string, work: Work): View {
       const written = String.fromCharCode(Number.parseInt(match[1] ?? match[2], 16));
       const letter = FOLDS[written] ?? written;
       if (KEY_CHAR.test(letter) || (run === 1 && (letter === '"' || letter === "'"))) decoded = letter;
+      if (letter !== written) lookAlike = written;
     }
     if (match && decoded !== undefined) {
+      if (lookAlike !== undefined) folded.push([out.length, lookAlike]);
       out.push(decoded);
       origin.push(i);
       i += run + match[0].length;
@@ -72,7 +83,17 @@ export function decodedView(text: string, work: Work): View {
     }
   }
   origin.push(text.length);
-  return { text: out.join(""), source: text, origin: Int32Array.from(origin) };
+  const view: View = { text: out.join(""), source: text, origin: Int32Array.from(origin) };
+  if (folded.length > 0) {
+    for (const [at, written] of folded) out[at] = written;
+    view.unfolded = out.join("");
+  }
+  return view;
+}
+
+/** The decoded value of a view span, its look-alike letters as written. */
+export function decodedValue(view: View, start: number, end: number): string {
+  return (view.unfolded ?? view.text).slice(start, end);
 }
 
 /** Whether the view character at `index` was decoded from an escape (`\u0022`), not written as itself. */

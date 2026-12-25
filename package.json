@@ -127,6 +127,7 @@
     "verify:uifn-sf": "node scripts/verify-uifn-sf.mjs",
     "verify:uifn-shell": "turbo run typecheck test --filter=@uifn/shell --concurrency=1",
     "verify:uifn-shell-svelte": "turbo run typecheck test --filter=@uifn/shell-svelte --concurrency=1",
+    "verify:uifn-design": "turbo run typecheck test --filter=@uifn/design --concurrency=1",
     "verify:uifn-docs": "node scripts/verify-uifn-phase-17-docs.mjs",
     "verify:uifn-provenance": "node scripts/verify-uifn-provenance.mjs",
     "verify:uifn-secrets": "node scripts/verify-uifn-secrets.mjs",
@@ -196,7 +197,8 @@
     "ws@8": "8.23.4",
     "seroval": "1.9.4",
     "seroval-plugins": "1.9.1",
-    "undici@6.21.3": "6.29.2"
+    "undici@6.21.3": "6.29.2",
+    "ioredis": "6.0.0"
   },
   "engines": {
     "node": ">=18.17.0"
