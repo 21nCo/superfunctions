@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.42
+
+- Refresh the catalog pins for the styled card state fixes.
+
 ## 0.0.41
 
 - Refresh the catalog pins for the styled table accessibility fixes.

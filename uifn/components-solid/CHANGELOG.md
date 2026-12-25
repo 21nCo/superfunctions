@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.41
+
+- Update exact UIfn pins for the styled card state fixes.
+
 ## 0.0.40
 
 - Update exact UIfn pins for the styled table accessibility fixes.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.29
+
+- A pressed card button keeps its selection marker and still lifts on hover and flattens on press.
+- A card root with `data-uifn-unstyled="true"` no longer squares the corners of a styled footer.
+
 ## 0.0.28
 
 - Styled tables keep keyboard focus clear of the sticky column header: the scrolling root pads by the header's rendered height, which the React, Solid and Svelte tables publish. Plain markup sets `--uifn-table-header-block-size` when its header is taller than a row.
