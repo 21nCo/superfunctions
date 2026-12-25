@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.5
+
+The memory adapter lets two namespaces hold the same record id when rows are
+written through `wrapWithRowLevelNamespace`. Without a namespace, an id stays
+unique per table. `runRowLevelNamespaceContractTests` covers this for adapters
+that report no schema constraints.
+
 ## 0.4.4
 
 Add the `json_array_contains_any` where-operator for reads, counts, updates and
