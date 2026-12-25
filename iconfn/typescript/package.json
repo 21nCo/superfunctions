@@ -32,6 +32,7 @@
     "build": "tsup",
     "test": "vitest run --maxWorkers=2 && node scripts/packed-consumer.mjs --sdk-only",
     "test:browser": "playwright test --config test/browser/playwright.config.mjs",
+    "test:browser:precedence": "node --import tsx scripts/stroke-precedence-browser.mjs",
     "typecheck": "tsc --noEmit",
     "verify:packed": "node scripts/packed-consumer.mjs"
   },

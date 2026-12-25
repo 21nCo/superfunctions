@@ -231,6 +231,38 @@ describe("apifn check: version rule (D7)", () => {
 });
 
 describe("apifn check: fixtures against a base spec", () => {
+  it("reports a published route made internal as breaking and its later deletion as unchanged", async () => {
+    const dir = await fixtures();
+    const service = path.join(dir, "base");
+    const routerFile = path.join(service, "router.ts");
+    const writeRouter = async (admin: "published" | "internal" | "deleted") => {
+      const routes = [{ method: "GET", path: "/users", meta: { internal: false } }];
+      if (admin !== "deleted") {
+        routes.push({ method: "GET", path: "/admin/stats", meta: { internal: admin === "internal" } });
+      }
+      await writeFile(routerFile, `export default { getRoutes: () => ${JSON.stringify(routes)} };`);
+      await commitSpec(service);
+    };
+
+    await writeRouter("published");
+    await cp(path.join(service, SPEC), path.join(service, "published.yml"));
+    await writeRouter("internal");
+    const hidden = await runJson(["check", "--base-spec", "published.yml"], service);
+
+    expect(hidden.code).toBe(1);
+    expect(hidden.report.breaking).toEqual([
+      expect.objectContaining({ path: "paths./admin/stats.get", type: "removed" }),
+    ]);
+
+    await cp(path.join(service, SPEC), path.join(service, "internal.yml"));
+    await writeRouter("deleted");
+    const deleted = await runJson(["check", "--base-spec", "internal.yml"], service);
+
+    expect(deleted.code).toBe(0);
+    expect(deleted.report.verdict).toBe("pass");
+    expect(deleted.report.breaking).toEqual([]);
+  });
+
   it.each([
     ["base", "base", 0, "pass"],
     ["compatible", "base", 0, "warn"],

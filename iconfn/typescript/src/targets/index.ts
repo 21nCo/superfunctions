@@ -1,3 +1,4 @@
+import type { RootWidth } from "../component-tokens.js";
 import type { IconFnConfig } from "../config.js";
 import type { LicenseManifestEntry } from "../license.js";
 import type { ResolvedIcon } from "../resolve.js";
@@ -19,6 +20,7 @@ export interface PreparedArtwork {
   scopedStroke?: boolean;
   revealedParts?: readonly string[];
   visibleScopedStroke?: boolean;
+  rootWidth?: RootWidth;
   timedIds?: boolean;
   license: LicenseManifestEntry;
 }
@@ -31,7 +33,10 @@ export interface PreparedIcon extends PreparedArtwork {
   };
 }
 
-export type Emitter = (icons: readonly PreparedIcon[], options: Pick<IconFnConfig, "spriteUrl">) => GeneratedFile[];
+export type Emitter = (icons: readonly PreparedIcon[], options: {
+  spriteUrl?: string;
+  extensionlessImports?: boolean;
+}) => GeneratedFile[];
 
 type Framework = IconFnConfig["targets"][number]["framework"];
 export const emitters: Partial<Record<Framework, Emitter>> = { react: emitReact, svg: emitSvg, svelte: emitSvelte, sprite: emitSprite };

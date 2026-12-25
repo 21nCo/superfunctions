@@ -28,6 +28,19 @@ Keep environment-specific base URLs and credentials out of reusable request defi
 
 Pre-request and test scripts do not run by default: the runner rejects selected requests that contain scripts before it sends any request. Pass `--allow-scripts` (or `allowScripts: true` in code) only for a collection you trust as fully as local code. Scripts run in a Node `vm` context, which exposes host objects and is not an isolation boundary.
 
+### Pre-request worker compatibility
+
+On Node, ApiFn runs each trusted pre-request script in a fresh worker. The worker ships inside the runner so bundling the runner does not require copying a separate entry file. The runner starts the 10-second deadline before launch and terminates a worker that reaches it, including during code that runs after an `await`. A timeout or worker heap-limit failure is reported as a pre-request script error. The failed request is skipped and the collection continues unless `bail` is enabled. Runtimes without worker threads use the existing VM timers.
+
+ApiFn configures a 128 MiB V8 old-generation heap limit for each worker. A process-wide `--max-old-space-size` set on Node's command line or through `NODE_OPTIONS` takes precedence. Custom cookie methods run synchronously on the host. If a method blocks the host event loop, the runner can enforce the deadline and continue only after the method returns. A result the host receives before the deadline is kept even when the worker is still delivering console output: the runner applies it at the deadline and terminates the worker, which can cut off output not yet delivered. A result still queued when the host handles an expired deadline is discarded. [Node.js worker resource limits](https://nodejs.org/api/worker_threads.html#new-workerfilename-options)
+
+| Script behavior | How ApiFn carries it across the worker boundary |
+| --- | --- |
+| Edit the method, URL, headers, body, or environment variables. Assign a `URL` object to `req.url` and keep using its properties in later scripts. | The runner sends request and environment data to the worker and applies edits when the worker returns, including after a script throws normally. URL objects in `req.url` travel as their `href` with a separate type marker and are reconstructed on receipt. Sequential requests share environment changes. Parallel requests keep their own environment. If the worker terminates before returning, the runner has no request or environment edits to apply. |
+| Use the default cookie jar or a caller-supplied `CookieJar`. Read writes immediately and share the same jar with parallel requests, the HTTP client created by the runner, and response scripts. | The worker forwards each synchronous cookie call to the runner and waits for its result. The runner invokes the method on the original jar with its receiver intact and reconstructs `URL` arguments for custom jars. When a method returns the original jar, the worker returns its local proxy so scripts can chain jar calls. Cookie writes take effect when the call runs and remain visible if the script later fails. |
+| Write to `console.debug`, `error`, `info`, `log`, and `warn`. | The VM uses Node’s console methods. Node forwards the worker’s standard output and standard error to the host process. Capture those streams to collect pre-request script output. |
+| Read responses in `tests` and `post-response` scripts, use `res.json()`, and report assertions. | These scripts run on the host VM with the existing response values and assertion handling. HTTP responses stay on the host. The standalone script helpers also use the host VM. |
+
 Read the [collections reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/collections.md) for the request model and runner options, and the [CLI reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/cli.md) for `test` and `import` flags.
 
 ---
@@ -194,7 +207,11 @@ const doc = fromRouter(router, {
 });
 ```
 
-Use `introspectRouter` when you need route descriptions before generation; `generateOpenAPI` accepts those descriptions. `include` and `exclude` use raw prefix matching on the final path (including `basePath`): `/v1` also matches `/v10`, so end a prefix with `/`. `exclude` applies to every path that passes the optional `include` filter, so an exclusion broader than an include can remove paths that include selected. A prefix ending in `/` keeps the parent path itself: `/v1/internal` stays in the contract, so add `"/v1/internal"` to `exclude` as well when that endpoint is internal (it also matches `/v1/internals`). Restrict included paths deliberately so internal routes do not enter a public contract. See the [core reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
+Routes are published by default. Mark admin and other internal routes with `meta: { internal: true }` to omit them and their route-only schemas from the generated document. If the route already has metadata, add `internal: true` alongside its existing fields. `hidden: true` is an alias. `fromRouter`, `apifn generate` and `apifn check` fail if a published route has a `$ref` into an internal route, so define shared schemas on a published route. These flags only affect documentation. Protect the route with your usual authorization checks.
+
+Use `introspectRouter` when you need route descriptions before generation. `generateOpenAPI` accepts those descriptions. `introspectRouter` leaves internal routes out, so generating from its output cannot report a `$ref` into one. Use `fromRouter` for that check. `include` and `exclude` use raw prefix matching on the final path, including `basePath`. A prefix of `/v1` also matches `/v10`. A prefix of `/v1/internal/` matches descendants and leaves the parent path eligible. A route is omitted if its metadata marks it internal or its path matches `exclude`, even when it matches `include`.
+
+When compared against a base contract, `apifn check` reports a previously published route marked internal as a breaking removal. Deleting a route that was already internal leaves the published contract unchanged. See the [core reference](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/reference/core.md) for schema conversion, parsing, validation, and integration hooks.
 
 ---
 
@@ -204,14 +221,16 @@ Use `introspectRouter` when you need route descriptions before generation; `gene
 > The Python helpers for OpenAPI generation, diffing, collections, FastAPI and Flask. Not published yet.
 
 
-**Not published yet.** There is no `apifn` package on PyPI from this project, so `pip install apifn` won't find it. The source is in [`apifn/python`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python), at version 0.0.1. To try it, install it from a checkout:
+**Not published yet.** The source is in [`apifn/python`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python). To try it, install it from a checkout:
 
 ```sh
 git clone https://github.com/21nCo/superfunctions.git
 pip install ./superfunctions/apifn/python
 ```
 
-It needs Python 3.10 or newer. Its modules cover OpenAPI generation (`apifn.openapi`), spec diffing (`apifn.diff`), collections (`apifn.collections`), configuration (`apifn.config`), and FastAPI and Flask integrations (`apifn.fastapi`, `apifn.flask`).
+The base package and Flask extra need Python 3.10 or newer. The FastAPI extra needs Python 3.11 or newer. See the [package README](https://github.com/21nCo/superfunctions/blob/dev/apifn/python/README.md) for extra installation commands.
+
+The modules cover OpenAPI generation (`apifn.openapi`), spec diffing (`apifn.diff`), collections (`apifn.collections`), configuration (`apifn.config`), and FastAPI and Flask integrations (`apifn.fastapi`, `apifn.flask`).
 
 The Python package has its own versions, separate from the npm packages. Both read the same OpenAPI contract, but don't assume their release numbers match.
 
@@ -1047,7 +1066,7 @@ const routes = introspectRouter(router, { include: ["/v1"] });
 
 ### generateOpenAPI
 
-Build the document from already-introspected routes. `fromRouter` is `introspectRouter` + `generateOpenAPI`.
+Build the document from already-introspected routes. `fromRouter` does both steps and also fails if a published route has a `$ref` into an internal route.
 
 ```typescript
 import { introspectRouter, generateOpenAPI } from "@apifn/core";
@@ -1650,7 +1669,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 
 ## Python SDK
 
-[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. It requires Python 3.10 or newer and is versioned separately from the npm packages. It is not on PyPI yet; see [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) to install it from source.
+[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. The Python package is versioned separately from the npm packages. See [Python package](https://github.com/21nCo/superfunctions/blob/dev/apifn/docs/content/docs/python.md) to install it from source.
 
 ## Quick Start
 

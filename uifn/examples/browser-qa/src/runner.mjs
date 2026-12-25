@@ -1,6 +1,7 @@
-import { chromium } from "playwright";
+import { chromium, firefox } from "playwright";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 import { parseFilters, routeMatches } from "./filters.mjs";
 import { ensureWorkbenchServer } from "./server.mjs";
@@ -1431,7 +1432,141 @@ async function assertVisualVariant(page, baseUrl, framework, route, theme, viewp
     allowBaselineUpdate: surface ? geometry.ok && a11y.ok && surfaceA11y?.ok !== false : undefined,
     requireBaseline: true,
   });
-  return { geometry, a11y, surfaceA11y, visual };
+  // Runs after the capture, because it caps and scrolls the table.
+  const headerFocus = route.slug === "table" && captureSelector ? await assertTableHeaderFocus(page) : undefined;
+  if (headerFocus) {
+    headerFocus.firefox = await assertFirefoxTableHeaderFocus({ url, framework, selector, viewport: viewports[viewportId] });
+    headerFocus.ok &&= headerFocus.firefox.ok;
+  }
+  return { geometry, a11y, surfaceA11y, visual, headerFocus };
+}
+
+/** The example's own header first, then one that a regular button makes taller than a row. */
+async function assertTableHeaderFocus(page) {
+  const nominal = await assertFocusClearsTableHeader(page);
+  const growth = await page.locator('[data-uifn-component="table"][data-uifn-part="root"]').first().evaluate(async (node) => {
+    const head = node.querySelector("thead th:last-child");
+    const before = head.offsetHeight;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Sort";
+    button.dataset.uifnComponent = "button";
+    button.dataset.uifnPart = "root";
+    head.append(button);
+    // The rendered height is published by a resize observer, which runs before the next frame ends.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return head.offsetHeight - before;
+  });
+  const tall = { growth, ...await assertFocusClearsTableHeader(page) };
+  return { ok: nominal.ok && growth > 0 && tall.ok, nominal, tall };
+}
+
+/** Caps the table's height, then tabs backward from its last body control: each focused control must stop clear of the sticky header. */
+async function assertFocusClearsTableHeader(page) {
+  const root = page.locator('[data-uifn-component="table"][data-uifn-part="root"]').first();
+  const controlCount = await root.evaluate((node) => {
+    node.style.setProperty("--uifn-table-max-block-size", "12rem");
+    const controls = node.querySelectorAll("tbody :is(a[href], button, input):not(:disabled)");
+    node.scrollTop = node.scrollHeight;
+    controls[controls.length - 1]?.focus();
+    return controls.length;
+  });
+  const measure = () => root.evaluate((node) => {
+    const focused = node.querySelector("tbody :focus");
+    if (!focused) return null;
+    const box = focused.getBoundingClientRect();
+    const view = node.getBoundingClientRect();
+    const headerBottom = node.querySelector("thead th").getBoundingClientRect().bottom;
+    return {
+      control: focused.getAttribute("aria-label") ?? focused.textContent.trim(),
+      scrollTop: node.scrollTop,
+      headerClearance: box.top - headerBottom,
+      ok: box.top >= headerBottom && box.bottom <= view.top + node.clientTop + node.clientHeight
+        && box.left >= view.left && box.right <= view.right,
+    };
+  });
+  const stops = [await measure()];
+  while (stops.length < controlCount) {
+    await page.keyboard.press("Shift+Tab");
+    stops.push(await measure());
+  }
+  // Without a backward scroll the header never had a chance to cover the focused control.
+  const scrolled = stops.length > 1 && stops.every(Boolean) && stops.at(-1).scrollTop < stops[0].scrollTop;
+  return { ok: scrolled && stops.slice(1).every((stop) => stop.ok), scrolled, stops };
+}
+
+/**
+ * Firefox leaves a focused control where it is when any of it is in view, so it runs its own pass: 40px styled row
+ * buttons under a header row that its contents grow to 76px. Each button and its focus outline must stop clear.
+ */
+async function assertFirefoxTableHeaderFocus({ url, framework, selector, viewport }) {
+  // Firefox refuses to start as root when HOME belongs to another user, as it does in a GitHub container job.
+  const browser = await firefox.launch({ headless: true, env: { ...process.env, HOME: userInfo().homedir } });
+  try {
+    const page = await browser.newPage({ viewport, reducedMotion: "reduce", locale: "en-US", timezoneId: "UTC" });
+    await navigateToWorkbenchRoute(page, { url, framework, selector });
+    const root = page.locator('[data-uifn-component="table"][data-uifn-part="root"]').first();
+    const buttonCount = await root.evaluate(async (node) => {
+      const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      // Enough rows that some stops meet a button already partly in view under the header.
+      const body = node.querySelector("tbody");
+      const exampleRows = [...body.rows];
+      while (body.rows.length < 12) body.append(exampleRows[body.rows.length % exampleRows.length].cloneNode(true));
+      const rows = [...body.rows];
+      // Only the styled buttons take part, so every stop is one row further back.
+      node.querySelectorAll("tbody :is(a[href], button, input)").forEach((control) => { control.tabIndex = -1; });
+      const buttons = rows.map((row, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = `Open ${index + 1}`;
+        button.dataset.uifnComponent = "button";
+        button.dataset.uifnPart = "root";
+        row.lastElementChild.append(button);
+        return button;
+      });
+      const head = node.querySelector("thead th:last-child");
+      const filler = document.createElement("div");
+      head.append(filler);
+      filler.style.blockSize = "76px";
+      filler.style.blockSize = `${76 - (head.offsetHeight - 76)}px`;
+      node.style.setProperty("--uifn-table-max-block-size", "12rem");
+      await frames();
+      node.scrollTop = node.scrollHeight;
+      buttons.at(-1).focus();
+      await frames();
+      return buttons.length;
+    });
+    const measure = () => root.evaluate(async (node) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const focused = node.querySelector("tbody :focus");
+      if (!focused) return null;
+      const box = focused.getBoundingClientRect();
+      const style = getComputedStyle(focused);
+      const outline = style.outlineStyle === "none" ? 0 : parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      const headerClearance = box.top - outline - node.querySelector("thead th").getBoundingClientRect().bottom;
+      const view = node.getBoundingClientRect();
+      return {
+        control: focused.textContent.trim(),
+        scrollTop: node.scrollTop,
+        height: box.height,
+        outline,
+        headerClearance,
+        // Firefox rounds scroll positions to device pixels.
+        ok: outline > 0 && headerClearance > -0.5 && box.bottom <= view.top + node.clientTop + node.clientHeight + 0.5,
+      };
+    });
+    const headerHeight = await root.evaluate((node) => node.querySelector("thead th").offsetHeight);
+    const stops = [await measure()];
+    while (stops.length < buttonCount) {
+      await page.keyboard.press("Shift+Tab");
+      stops.push(await measure());
+    }
+    const scrolled = stops.length > 1 && stops.every(Boolean) && stops.at(-1).scrollTop < stops[0].scrollTop;
+    const sized = headerHeight === 76 && stops.every((stop) => stop?.height === 40);
+    return { ok: scrolled && sized && stops.slice(1).every((stop) => stop.ok), version: browser.version(), headerHeight, scrolled, sized, stops };
+  } finally {
+    await browser.close();
+  }
 }
 
 async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewportIds, shapes, captureSelector, openOverlay, popupSlugs }, entries) {
@@ -1474,6 +1609,8 @@ async function runVisualMatrix(page, baseUrl, framework, route, { themes, viewpo
             ...(evidence.geometry.ok ? {} : { geometryDetails: evidence.geometry }),
             ...(evidence.visual.clipping?.ok === false ? { clippingDetails: evidence.visual.clipping.failures } : {}),
             ...(evidence.visual.textOverlap?.ok === false ? { textOverlapDetails: evidence.visual.textOverlap.failures } : {}),
+            ...(evidence.headerFocus ? { headerFocusOk: evidence.headerFocus.ok } : {}),
+            ...(evidence.headerFocus?.ok === false ? { headerFocusDetails: evidence.headerFocus } : {}),
           });
         }
       }
@@ -1671,9 +1808,9 @@ export async function runBrowserQa({ command, argv }) {
             if (evidence.a11y?.ok === false) {
               fail(failures, "UIFN_BROWSER_A11Y", "Axe reported accessibility violations.", route, framework, evidence.a11y, "a11y");
               checks.push({ id, family: route.family, slug: route.slug, framework, route: route.path, status: "failed", evidence: sanitizeEvidence(evidence) });
-            } else if (evidence.visualMatrix?.some((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false)) {
+            } else if (evidence.visualMatrix?.some((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false)) {
               fail(failures, "UIFN_VISUAL_MATRIX_FAILED", "Visual matrix has blank, clipped, or inaccessible entries.", route, framework, {
-                failedEntries: evidence.visualMatrix.filter((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false),
+                failedEntries: evidence.visualMatrix.filter((entry) => !entry.nonblank || !entry.geometryOk || !entry.a11yOk || entry.a11yViolations > 0 || !entry.clippingOk || !entry.textOverlapOk || !entry.themeTokensOk || entry.baselineOk === false || entry.headerFocusOk === false),
               }, "visual");
               checks.push({ id, family: route.family, slug: route.slug, framework, route: route.path, status: "failed", evidence: sanitizeEvidence(evidence) });
             } else if (filters.scope === "visual") {
