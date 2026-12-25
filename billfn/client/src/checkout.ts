@@ -1,0 +1,238 @@
+import type { BillFnCreateCheckoutResponseData, BillFnVerifyCheckoutResponseData } from '@billfn/core';
+import { err, type Envelope } from '@superfunctions/envelope';
+import { createModelState, invalidResponse } from './state.js';
+import type { BillFnClient, BillFnClientErrorEnvelope } from './types.js';
+
+const ADDRESS_FIELDS = ['country', 'state', 'city', 'street', 'zipcode'] as const;
+const CONTACT_FIELDS = ['email', 'name', ...ADDRESS_FIELDS] as const;
+
+export type BillFnBillingContactField = (typeof CONTACT_FIELDS)[number];
+export type BillFnBillingContact = Partial<Record<BillFnBillingContactField, string>>;
+export type BillFnBillingContactErrors = Partial<Record<BillFnBillingContactField, 'missing' | 'invalid'>>;
+
+/**
+ * - `contact_required`: `contactErrors` names the fields to correct; nothing was sent.
+ * - `launching`: the checkout is being created.
+ * - `ready`: the checkout exists; the host opens its `checkoutUrl` or runs its `clientAction`.
+ * - `duplicate`: refused, because another checkout or a running subscription is in the way.
+ * - `failed`: the checkout was not created; `checkout` holds the error envelope.
+ */
+export type BillFnCheckoutLaunchStatus = 'idle' | 'contact_required' | 'launching' | 'ready' | 'duplicate' | 'failed';
+
+/**
+ * - `succeeded`: paid.
+ * - `pending`: not paid or not confirmed yet; verify again later.
+ * - `stale`: the checkout expired, is unknown, or was paid but the account has no access now.
+ * - `failed`: the payment failed.
+ * - `unverified`: the check itself failed, so the payment's outcome is unknown; `verification` holds the error envelope.
+ */
+export type BillFnCheckoutReturnStatus =
+  | 'idle' | 'verifying' | 'succeeded' | 'pending' | 'stale' | 'failed' | 'unverified';
+
+export interface BillFnCheckoutState {
+  contact: BillFnBillingContact;
+  /** Set by a launch with an incomplete contact, and kept current by `setContact` until it is complete. */
+  contactErrors: BillFnBillingContactErrors;
+  launchStatus: BillFnCheckoutLaunchStatus;
+  /** The open checkout, or the envelope of the launch that was refused or failed. */
+  checkout: Envelope<BillFnCreateCheckoutResponseData> | null;
+  returnStatus: BillFnCheckoutReturnStatus;
+  /** The last `verifyCheckout` response. */
+  verification: Envelope<BillFnVerifyCheckoutResponseData> | null;
+}
+
+export interface BillFnCheckoutOptions {
+  /** The contact fields to ask for before a launch. By default none: the server or the provider supplies the contact. */
+  requiredContact?: readonly BillFnBillingContactField[];
+}
+
+export type BillFnCheckoutLaunchInput = Omit<Parameters<BillFnClient['createCheckout']>[0], 'customer'>;
+export type BillFnCheckoutReturnInput = Parameters<BillFnClient['verifyCheckout']>[0];
+
+export interface BillFnCheckout {
+  getState(): BillFnCheckoutState;
+  /** Calls the listener on every state change; returns the unsubscribe function. */
+  subscribe(listener: (state: BillFnCheckoutState) => void): () => void;
+  /** Merges fields into the contact, which stays in memory until a launch sends it. */
+  setContact(change: BillFnBillingContact): void;
+  /**
+   * Creates a checkout with the entered contact. The host navigates: open the checkout only when the result is ok.
+   *
+   * It sends nothing and returns `BILLFN_CHECKOUT_NOT_AVAILABLE` while a checkout is being created, is open, or has a
+   * return that is not settled, so a second click cannot open a second payment. `reset()` gives up the open checkout.
+   */
+  launch(input: BillFnCheckoutLaunchInput): Promise<Envelope<BillFnCreateCheckoutResponseData>>;
+  /**
+   * Verifies a checkout the customer returned from, also on a page that did not launch it. When calls overlap, only
+   * the latest one changes the state.
+   */
+  verifyReturn(input: BillFnCheckoutReturnInput): Promise<Envelope<BillFnVerifyCheckoutResponseData>>;
+  /** Forgets the contact, the checkout and the return, for example when the account changes. Late replies are ignored. */
+  reset(): void;
+}
+
+const INITIAL_STATE: BillFnCheckoutState = {
+  contact: {}, contactErrors: {}, launchStatus: 'idle', checkout: null, returnStatus: 'idle', verification: null
+};
+
+/** Billing-contact, checkout-launch and checkout-return state and actions over a client, for any UI framework. */
+export function createBillFnCheckout(
+  client: Pick<BillFnClient, 'createCheckout' | 'verifyCheckout'>,
+  options: BillFnCheckoutOptions = {}
+): BillFnCheckout {
+  const { getState, subscribe, update } = createModelState(INITIAL_STATE);
+  const requiredContact = options.requiredContact ?? [];
+  let resets = 0;
+  let latestReturn = 0;
+
+  return {
+    getState,
+    subscribe,
+    setContact(change) {
+      const contact = { ...getState().contact, ...change };
+      if (getState().launchStatus !== 'contact_required') return update({ contact });
+      const contactErrors = findContactErrors(contact, requiredContact);
+      update({ contact, contactErrors, launchStatus: hasErrors(contactErrors) ? 'contact_required' : 'idle' });
+    },
+    async launch(input) {
+      const { contact, launchStatus, checkout: held, returnStatus } = getState();
+      if (launchStatus === 'launching') return checkoutOpen();
+      if (held?.ok || ['verifying', 'pending', 'unverified'].includes(returnStatus)) {
+        const refusal = checkoutOpen();
+        update({ launchStatus: 'duplicate', checkout: held?.ok ? held : refusal });
+        return refusal;
+      }
+      const contactErrors = findContactErrors(contact, requiredContact);
+      if (hasErrors(contactErrors)) {
+        update({ contactErrors, launchStatus: 'contact_required', checkout: null });
+        return err({
+          code: 'BILLFN_CONTACT_REQUIRED',
+          message: 'The billing contact is incomplete',
+          status: 400,
+          retryable: false,
+          details: { fields: contactErrors }
+        });
+      }
+      const startedAt = resets;
+      update({ contactErrors, launchStatus: 'launching', checkout: null, returnStatus: 'idle', verification: null });
+      const reply = await settle(() => client.createCheckout({ ...input, customer: toCustomer(contact) }));
+      // A reset may mean another account: its host must not open this checkout.
+      if (startedAt !== resets) {
+        return err({ code: 'BILLFN_CHECKOUT_RESET', message: 'The checkout was reset', status: 409, retryable: false });
+      }
+      const checkout = toUsableCheckout(reply);
+      const refused = !checkout.ok && checkout.error.code === 'BILLFN_CHECKOUT_NOT_AVAILABLE';
+      update({ checkout, launchStatus: checkout.ok ? 'ready' : refused ? 'duplicate' : 'failed' });
+      return checkout;
+    },
+    async verifyReturn(input) {
+      const returnId = ++latestReturn;
+      update({ returnStatus: 'verifying' });
+      const reply = await settle(() => client.verifyCheckout(input));
+      const verification = reply.ok && !reply.data?.checkoutSession?.status ? invalidResponse('verification') : reply;
+      if (returnId !== latestReturn) return verification;
+      const returnStatus = toReturnStatus(verification);
+      const { checkout, launchStatus } = getState();
+      const settled = returnStatus !== 'pending' && returnStatus !== 'unverified';
+      const otherIsOpen = checkout?.ok && checkout.data.checkoutSession.checkoutSessionId !== input.checkoutSessionId;
+      // A settled return frees the launch it was blocking.
+      const freed = settled && !otherIsOpen && (launchStatus === 'ready' || launchStatus === 'duplicate');
+      update({ returnStatus, verification, ...(freed ? { launchStatus: 'idle', checkout: null } : {}) });
+      return verification;
+    },
+    reset() {
+      resets += 1;
+      latestReturn += 1;
+      update(INITIAL_STATE);
+    }
+  };
+}
+
+function findContactErrors(
+  contact: BillFnBillingContact,
+  required: readonly BillFnBillingContactField[]
+): BillFnBillingContactErrors {
+  const errors: BillFnBillingContactErrors = {};
+  // Providers drop an address without its country.
+  const hasAddress = ADDRESS_FIELDS.some((field) => contact[field]?.trim());
+  for (const field of CONTACT_FIELDS) {
+    const value = contact[field]?.trim();
+    if (!value && (required.includes(field) || (field === 'country' && hasAddress))) errors[field] = 'missing';
+    if (value && field === 'email' && !/^[^\s@]+@[^\s@]+$/.test(value)) errors.email = 'invalid';
+  }
+  return errors;
+}
+
+function hasErrors(errors: BillFnBillingContactErrors): boolean {
+  return Object.keys(errors).length > 0;
+}
+
+/** Undefined without any value: even an empty `customer` would replace the contact the server resolves. */
+function toCustomer(contact: BillFnBillingContact): Parameters<BillFnClient['createCheckout']>[0]['customer'] {
+  const pick = (fields: readonly BillFnBillingContactField[]) =>
+    Object.fromEntries(fields.flatMap((field) => {
+      const value = contact[field]?.trim();
+      return value ? [[field, value]] : [];
+    }));
+  const billing = pick(ADDRESS_FIELDS);
+  const customer = { ...pick(['email', 'name']), ...(Object.keys(billing).length > 0 ? { billing } : {}) };
+  return Object.keys(customer).length > 0 ? customer : undefined;
+}
+
+/** A client that throws must not leave a launch or a return unsettled. */
+async function settle<T>(request: () => Promise<Envelope<T>>): Promise<Envelope<T>> {
+  try {
+    return await request();
+  } catch (error) {
+    return err({
+      code: 'BILLFN_NETWORK_ERROR',
+      message: error instanceof Error ? error.message : 'BillFn request failed before a response was received',
+      status: 503,
+      retryable: true
+    });
+  }
+}
+
+function toUsableCheckout(reply: Envelope<BillFnCreateCheckoutResponseData>): Envelope<BillFnCreateCheckoutResponseData> {
+  if (!reply.ok) return reply;
+  const session = reply.data?.checkoutSession;
+  if (!session?.checkoutSessionId) return invalidResponse('checkout');
+  if (session.status !== 'failed' && session.status !== 'expired') return reply;
+  return err({
+    code: 'BILLFN_PROVIDER_ERROR',
+    message: 'The provider did not open the checkout',
+    status: 502,
+    retryable: true,
+    details: { checkoutStatus: session.status }
+  });
+}
+
+function toReturnStatus(verification: Envelope<BillFnVerifyCheckoutResponseData>): BillFnCheckoutReturnStatus {
+  if (!verification.ok) {
+    // Providers report a checkout without a finished payment as a conflict with this detail.
+    if (verification.error.details?.checkoutStatus === 'pending') return 'pending';
+    return verification.error.code === 'BILLFN_NOT_FOUND' ? 'stale' : 'unverified';
+  }
+  const { checkoutSession, entitlements } = verification.data;
+  switch (checkoutSession.status) {
+    case 'succeeded':
+      // An old return link: the purchase was paid once, but has ended or was refunded.
+      return entitlements?.status === 'inactive' ? 'stale' : 'succeeded';
+    case 'failed':
+      return 'failed';
+    case 'expired':
+      return 'stale';
+    default:
+      return 'pending';
+  }
+}
+
+function checkoutOpen(): BillFnClientErrorEnvelope {
+  return err({
+    code: 'BILLFN_CHECKOUT_NOT_AVAILABLE',
+    message: 'Another checkout is still open',
+    status: 409,
+    retryable: false,
+    details: { reason: 'checkout_open' }
+  });
+}
