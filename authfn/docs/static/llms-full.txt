@@ -11132,6 +11132,7 @@ interface AuthFnClientOptions {
   cookieAccessor?: () => string | undefined;
   cookiePrefix?: string;
   credentials?: RequestCredentials;
+  sessionReuse?: { maxAgeMs: number };
   onRequestMetric?(metric: AuthFnClientRequestMetric): void;
 }
 ```
@@ -11144,6 +11145,7 @@ interface AuthFnClientOptions {
 | `cookieAccessor` | DOM `document.cookie` | For non-browser cookie environments. |
 | `cookiePrefix` | `'authfn'` | Match the kernel's `cookie.prefix`. |
 | `credentials` | `'include'` | Browser fetch credentials policy. |
+| `sessionReuse` | unset | Share and reuse `getSession` answers. See [Reusing a recent session check](#reusing-a-recent-session-check). |
 | `onRequestMetric` | unset | Per-request observability hook. |
 
 ## Returned client
@@ -11151,7 +11153,7 @@ interface AuthFnClientOptions {
 ```ts
 interface AuthFnClient {
   // Sessions
-  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  getSession(input?: { signal?: AbortSignal; fresh?: boolean }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   listSessions(): Promise<AuthFnListSessionsEnvelope | AuthFnErrorEnvelope>;
   revokeSession(input: { sessionId: string }): Promise<…>;
   signOut(input?: { allSessions?: boolean }): Promise<…>;
@@ -11192,6 +11194,12 @@ interface AuthFnClient {
   // Multi-region
   lookupRegion(input: { identifier }): Promise<…>;
   getEnvironment(): Promise<…>;
+}
+
+// Both create functions return this too. It is not part of AuthFnClient, so
+// your own implementations and test doubles do not need it.
+interface AuthFnSessionReuseClient {
+  invalidateSession(): void;
 }
 ```
 
@@ -11234,6 +11242,35 @@ const result = await client.signInWithPassword({
 if (result.ok && result.data.token) {
   credentialStore.setToken(result.data.token);
 }
+```
+
+## Reusing a recent session check
+
+By default every `getSession` call sends a request. An app that checks the session in several places can turn on reuse:
+
+```ts
+const client = createAuthFnClient({
+  baseUrl: 'https://api.example.com/auth',
+  sessionReuse: { maxAgeMs: 60_000 },
+});
+
+await client.getSession();                // may use a recent answer
+await client.getSession({ fresh: true }); // always sends a request
+client.invalidateSession();               // the next call sends a request
+```
+
+- **Sharing.** Calls made while a check is in flight wait for that check. Each caller gets its own copy of the answer. A caller whose `signal` aborts settles at once; the shared request goes on, and reports one metric.
+- **Reuse.** A signed-in answer is used again until `maxAgeMs` after its request started, or until the session's `expiresAt` if that is sooner. "Signed out" answers and errors are never kept. `maxAgeMs` must be a finite number of 0 or more, or creating the client throws a `TypeError`; with `0`, only checks in flight are shared. The answer stays in the memory of this client: it is not stored or sent to other tabs.
+- **Account changes.** Every POST or DELETE sent through the client (sign-in, sign-out, code checks and so on, but not a region lookup) drops the answer, whether it succeeds or fails. An answer is also used only with the URL, bearer token and readable CSRF cookie it was asked with, so a `bearerToken` function runs on every `getSession` call and once more when an answer is kept. Pass credentials that change through `bearerToken`; if your own `fetch` changes them, call `invalidateSession()` each time they change, because the client cannot see it. A regional client takes the option in `clientOptions`; an operation in one region drops the answer of any other.
+- **A wrapped `fetch`.** Reuse works the same when a monitoring tool wraps the global `fetch`, and with your own `fetch` when `baseUrl` is a full URL. With a relative `baseUrl` (the default `/auth` is one) and your own `fetch`, nothing is shared or kept: only your `fetch` knows where the address leads, so every call sends its own request with the address unchanged. The same goes for a relative `baseUrl` with no page to resolve it against, as on a server.
+- **A cookie that changes during a check.** If the readable CSRF cookie differs when the request is handed to `fetch` or when the answer arrives, a signed-in answer goes only to the call that started the check. Calls that joined it ask again, which can send another request. After an operation through the client, `invalidateSession()` or a `fresh` call, the calls already waiting still get the answer.
+- **A cookie that changes and changes back.** The CSRF cookie is compared when a caller asks, when the request is handed to `fetch` and when the answer arrives. A `fetch` wrapper or a service worker can hold the request in between. If the cookies become another account's while it is held, and the exact earlier values are back before the answer arrives, the client cannot tell, and it can use the other account's answer for up to `maxAgeMs`. This is very rare. In a tab that starts signed in, every new session gets a random CSRF value, so an ordinary sign-out and sign-in is noticed. A tab that starts signed out has no CSRF cookie, so there it is enough that another tab signs in and signs out again while the request is held. The server still authorizes every request by the cookies it carries. If your app restores saved cookies to switch accounts, or learns of a sign-in or sign-out in another tab, call `invalidateSession()` after each change.
+- **Changes the client cannot see.** The session cookie is HttpOnly. If the CSRF cookie cannot be read either (for example, because the auth server is on another domain), a change of account in another tab or through another client instance is noticed only after `maxAgeMs`. Call `invalidateSession()` when your own API answers 401 and when the tab gets focus.
+
+With [`createRestorableSession`](#restorable-session), ask for a fresh check so that it always hears from the server:
+
+```ts
+fetchSession: ({ signal }) => client.getSession({ signal, fresh: true }),
 ```
 
 ## Browser social handoff

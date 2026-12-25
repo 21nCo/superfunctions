@@ -192,9 +192,11 @@ export interface AuthFnClient {
   /**
    * `signal` aborts the request; an aborted request, while its bearer token
    * resolves or before or after the response headers arrived, settles as a
-   * retryable `AUTHFN_NETWORK_ERROR` without waiting further.
+   * retryable `AUTHFN_NETWORK_ERROR` without waiting further. With
+   * `sessionReuse`, a check other callers share goes on without this one, and
+   * `fresh` sends a new request instead of using an earlier answer or check.
    */
-  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  getSession(input?: { signal?: AbortSignal; fresh?: boolean }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   getAccountDetails(): Promise<AuthFnAccountDetailsEnvelope | AuthFnErrorEnvelope>;
   deleteAccount(): Promise<AuthFnDeleteAccountEnvelope | AuthFnErrorEnvelope>;
   signUpWithPassword(input: {
@@ -367,6 +369,15 @@ export interface AuthFnSocialHandoffClient {
   exchangeSocialHandoff: NonNullable<AuthFnClient['exchangeSocialHandoff']>;
 }
 
+/**
+ * The built-in clients always provide `invalidateSession`. With `sessionReuse`
+ * it drops the kept answer and detaches the check in flight, so later
+ * `getSession` calls ask the server again. Without the option it does nothing.
+ */
+export interface AuthFnSessionReuseClient {
+  invalidateSession(): void;
+}
+
 export interface AuthFnRegionalClient extends AuthFnClient {
   prepareEmailAuth(input: {
     email: string;
@@ -402,6 +413,15 @@ export interface AuthFnClientRequestMetric {
   };
 }
 
+export interface AuthFnSessionReuseOptions {
+  /**
+   * How long, in milliseconds from the start of its request, a signed-in
+   * `getSession` answer is used again. A finite number of 0 or more; with 0
+   * only checks in flight are shared.
+   */
+  maxAgeMs: number;
+}
+
 export interface AuthFnClientOptions {
   baseUrl?: string;
   fetch?: typeof fetch;
@@ -409,6 +429,11 @@ export interface AuthFnClientOptions {
   cookieAccessor?: () => string | undefined;
   cookiePrefix?: string;
   credentials?: RequestCredentials;
+  /**
+   * Lets `getSession` calls share one request and use a recent signed-in
+   * answer again. Off by default.
+   */
+  sessionReuse?: AuthFnSessionReuseOptions;
   onRequestMetric?(metric: AuthFnClientRequestMetric): void;
 }
 
