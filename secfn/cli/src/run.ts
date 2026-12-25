@@ -232,15 +232,19 @@ function assertNoNodeDebug(): void {
 /** The API key and secrets cross the network in the clear over plain HTTP. */
 function assertPrivateEndpoint(endpoint: string): URL {
   const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
-  if (url?.protocol === "https:") return url;
   // URL parsing normalises IPv4 forms, so a 127.x.x.x hostname is an address.
   const loopback = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
-  if (url?.protocol === "http:" && loopback.test(url.hostname)) {
-    // node:http treats port 0 as unset, not as a port.
-    if (url.port === "0") throw new Error("The endpoint must not use port 0: give the port the SecFn server listens on");
-    return url;
+  if (!url || (url.protocol !== "https:" && !(url.protocol === "http:" && loopback.test(url.hostname)))) {
+    throw new Error("The endpoint must use https:// (http:// is allowed only for localhost, 127.0.0.0/8 and [::1])");
   }
-  throw new Error("The endpoint must use https:// (http:// is allowed only for localhost, 127.0.0.0/8 and [::1])");
+  if (url.username || url.password) {
+    throw new Error("The endpoint must not contain a user name or a password. SecFn uses only the API key");
+  }
+  // node:http treats port 0 as unset, not as a port.
+  if (url.protocol === "http:" && url.port === "0") {
+    throw new Error("The endpoint must not use port 0: give the port the SecFn server listens on");
+  }
+  return url;
 }
 
 /** Checks the API key once, before any request, so that both transports report an invalid one in the same way. */

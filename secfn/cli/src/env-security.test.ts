@@ -37,6 +37,11 @@ async function withServer(listener: RequestListener, action: (port: number) => P
   }
 }
 
+/** `address` with a user name, a password or both added, assembled here so that no such address is written in the file. */
+function withLogin(address: string, username: string, password: string): string {
+  return Object.assign(new URL(address), { username, password }).href;
+}
+
 const pull = (...args: string[]) => runSecFnCli(["env", "pull", "--set", "prod", ...args]);
 
 /** Runs `action` while `process.platform` reads as `value`. */
@@ -117,6 +122,23 @@ describe("endpoint check", () => {
 
     await expect(pull()).rejects.toThrow(/port 0/);
     await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])).rejects.toThrow(/port 0/);
+
+    expect(createConnection).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["https://app.test/secfn", "http://127.0.0.1:3000/secfn"].flatMap((address) => [
+    { address, part: "a user name", username: "test-user", password: "" },
+    { address, part: "a password", username: "", password: "test-password" },
+    { address, part: "a user name and a password", username: "test-user", password: "test-password" },
+  ]))("refuses $address with $part for both commands before any request", async ({ address, username, password }) => {
+    const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
+      .mockImplementation(() => { throw new Error("a connection was attempted"); });
+    vi.stubEnv("SECFN_ENDPOINT", withLogin(address, username, password));
+
+    await expect(pull()).rejects.toThrow(/must not contain a user name or a password/);
+    await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""]))
+      .rejects.toThrow(/must not contain a user name or a password/);
 
     expect(createConnection).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -358,6 +380,25 @@ describe("output of the CLI process", () => {
     ["pull", []],
     ["run", ["--", process.execPath, "-e", "console.log('child started')"]],
   ];
+
+  it.each(["https", "http"].flatMap((scheme) => commands.map(([command, rest]) => ({ scheme, command, rest }))))(
+    "does not repeat an $scheme:// endpoint with a user name and a password in env $command",
+    async ({ scheme, command, rest }) => {
+      let requests = 0;
+      await withServer((_request, response) => {
+        requests += 1;
+        response.end(SECRETS_BODY);
+      }, async (port) => {
+        const { code, stdout, stderr } = await runProcess([command, "--set", "prod", ...rest], {
+          SECFN_ENDPOINT: withLogin(`${scheme}://127.0.0.1:${port}/secfn`, "test-user", "test-password"),
+        });
+
+        expect({ code, stdout, requests }).toEqual({ code: 1, stdout: "", requests: 0 });
+        expect(stderr).toContain("must not contain a user name or a password");
+        expect(stderr).not.toMatch(/test-user|test-password|127\.0\.0\.1/);
+      });
+    },
+  );
 
   it.each([
     ["value", { SERVICE_PASSWORD: "test-password\0tail" }, "SERVICE_PASSWORD"],
