@@ -38,7 +38,11 @@ import { SuppressionManager } from './suppression/manager';
 import { AwsSesWebhookHandler } from './events/webhook-handler';
 import type { SnsMessage } from './events/aws-sns-verifier';
 import { welcomeEmailTemplate, passwordResetTemplate, notificationTemplate } from './templates/defaults';
-import { createRouter, PayloadTooLargeError as RouterPayloadTooLargeError } from '@superfunctions/http';
+import {
+  createRouter,
+  PayloadTooLargeError as RouterPayloadTooLargeError,
+  type RouteContext,
+} from '@superfunctions/http';
 import { wrapWithSchema, type Adapter } from '@superfunctions/db';
 import { randomUUID } from 'node:crypto';
 import { getSchema } from './schema';
@@ -67,16 +71,31 @@ const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 const SUPPORTED_PUSH_PLATFORMS = ['ios', 'android', 'web'] as const;
 
-async function parseJsonBody<T = unknown>(ctx: { json(): Promise<unknown> }): Promise<T> {
+async function parseJsonBody<T = unknown>(req: Request, ctx: Pick<RouteContext, 'json'>): Promise<T> {
   try {
-    return await ctx.json() as T;
+    // A body that the host has read from is incomplete, even when the rest parses.
+    if (req.bodyUsed) throw new TypeError('Request body was already read');
+    return await ctx.json<T>();
   } catch (error) {
-    if (error instanceof RouterPayloadTooLargeError) {
-      throw new PayloadTooLargeError(error.message, { cause: error });
-    }
+    throwIfTooLarge(error);
     throw new ValidationError('Request body must be valid JSON', {
       code: 'SENDFN_VALIDATION_ERROR', retryable: false, cause: error,
     });
+  }
+}
+
+/** Applies the size limit on a route that ignores its body. A body that cannot be read stays ignored. */
+async function enforceBodyLimit(ctx: Pick<RouteContext, 'text'>): Promise<void> {
+  try {
+    await ctx.text();
+  } catch (error) {
+    throwIfTooLarge(error);
+  }
+}
+
+function throwIfTooLarge(error: unknown): void {
+  if (error instanceof RouterPayloadTooLargeError) {
+    throw new PayloadTooLargeError(error.message, { cause: error });
   }
 }
 
@@ -424,7 +443,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.email(await parseJsonBody(ctx) as SendEmailParams),
+                      async () => this.email(await parseJsonBody(req, ctx) as SendEmailParams),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -436,7 +455,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.sms(validateSmsParams(await parseJsonBody(ctx))),
+                      async () => this.sms(validateSmsParams(await parseJsonBody(req, ctx))),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -448,7 +467,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.whatsapp(await parseJsonBody(ctx) as SendWhatsAppParams),
+                      async () => this.whatsapp(await parseJsonBody(req, ctx) as SendWhatsAppParams),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -460,7 +479,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.push(await parseJsonBody(ctx) as SendPushParams),
+                      async () => this.push(await parseJsonBody(req, ctx) as SendPushParams),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -472,7 +491,7 @@ export class Sendfn implements SendfnClient {
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(
                       req,
-                      async () => this.registerDevice(await parseJsonBody(ctx) as RegisterDeviceParams),
+                      async () => this.registerDevice(await parseJsonBody(req, ctx) as RegisterDeviceParams),
                       { successStatus: 201, validationMessage: 'Request body failed validation' }
                     )
               },
@@ -508,7 +527,7 @@ export class Sendfn implements SendfnClient {
                     withEnvelope(
                       req,
                       async () => {
-                        const body = await parseJsonBody(ctx);
+                        const body = await parseJsonBody(req, ctx);
 
                         if (!body || typeof body !== 'object' || Array.isArray(body)) {
                           throw new ValidationError('Request body must be a JSON object');
@@ -532,6 +551,7 @@ export class Sendfn implements SendfnClient {
                   middleware: adminRouteMiddleware,
                   handler: async (req: Request, ctx: any) =>
                     withEnvelope(req, async () => {
+                      await enforceBodyLimit(ctx);
                       const token = ctx.query.get('token');
 
                       if (!token) {
@@ -572,7 +592,7 @@ export class Sendfn implements SendfnClient {
                     return withEnvelope(
                       req,
                       async () =>
-                        this.awsSesWebhookHandler.handleSnsNotification(await parseJsonBody<SnsMessage>(ctx), {
+                        this.awsSesWebhookHandler.handleSnsNotification(await parseJsonBody<SnsMessage>(req, ctx), {
                           requestId,
                         }),
                       { requestId }

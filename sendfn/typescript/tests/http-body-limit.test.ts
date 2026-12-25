@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EmailProvider } from '../src/email/provider';
-import { sendfn, type SendfnConfig } from '../src/sendfn';
+import { sendfn } from '../src/sendfn';
+import type { SendfnConfig } from '../src/types';
 import { StrongMockAdapter } from './mock-adapter';
 
 const MIB = 1024 * 1024;
@@ -58,7 +59,12 @@ function emailBody(size: number) {
   return { body: build(content, 'x'.repeat(free - content.length)), content };
 }
 
-function post(router: any, body: string, transfer: 'declared' | 'stream' = 'declared'): Promise<Response> {
+function request(
+  body: string,
+  transfer: 'declared' | 'stream' = 'declared',
+  method = 'POST',
+  path = '/email',
+): Request {
   const bytes = new TextEncoder().encode(body);
   const headers: Record<string, string> = {
     authorization: 'Bearer test-admin-key',
@@ -73,12 +79,16 @@ function post(router: any, body: string, transfer: 'declared' | 'stream' = 'decl
       controller.enqueue(bytes.slice(offset, offset += 64 * 1024));
     },
   });
-  return router.handle(new Request('http://localhost/email', {
-    method: 'POST',
+  return new Request(`http://localhost${path}`, {
+    method,
     headers,
     body: transfer === 'declared' ? bytes : stream,
     duplex: 'half',
-  } as RequestInit));
+  } as RequestInit);
+}
+
+function post(router: any, body: string, transfer?: 'declared' | 'stream'): Promise<Response> {
+  return router.handle(request(body, transfer));
 }
 
 afterEach(async () => {
@@ -139,6 +149,39 @@ describe('HTTP request body limit', () => {
       meta: { requestId: 'req_body_limit', version: 'v0' },
     });
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('answers 400 for a body that the host has read from, even when the rest is valid JSON', async () => {
+    const { create, sendEmail } = setup();
+    // The stream hands out 64 KiB at a time, so the rest is the whole email.
+    const partlyRead = request(' '.repeat(64 * 1024) + emailBody(4096).body, 'stream');
+    const reader = partlyRead.body!.getReader();
+    await reader.read();
+    reader.releaseLock();
+
+    const response = await create().router.handle(partlyRead);
+
+    expect(response.status).toBe(400);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it.each(['declared', 'stream'] as const)('limits the body of a device delete (%s)', async (transfer) => {
+    const client = setup(4096).create();
+    const deactivate = vi.spyOn(client, 'deactivateDevice').mockResolvedValue(undefined);
+    const remove = (size: number): Promise<Response> =>
+      client.router.handle(request('x'.repeat(size), transfer, 'DELETE', '/devices?token=test-device-token'));
+
+    const tooLarge = await remove(4097);
+
+    expect(tooLarge.status).toBe(413);
+    await expect(tooLarge.json()).resolves.toMatchObject({
+      error: { code: 'SENDFN_PAYLOAD_TOO_LARGE', retryable: false },
+      meta: { requestId: 'req_body_limit' },
+    });
+    expect(deactivate).not.toHaveBeenCalled();
+
+    expect((await remove(4096)).status).toBe(200);
+    expect(deactivate).toHaveBeenCalledTimes(1);
   });
 
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])('refuses a limit of %s at creation', (limit) => {
