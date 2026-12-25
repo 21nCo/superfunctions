@@ -283,10 +283,15 @@ const PLATFORM_CLASSES = [
 ];
 
 /**
- * How the getters begin with which Node.js loads some of those classes on first use. No other getter is run here.
+ * The whole source, but for its spacing, of the getters with which Node.js loads some of those classes on first use.
+ * No other getter is run here.
  * Node.js itself looks up URLSearchParams, Event and EventTarget when it loads its fetch classes that way.
  */
-const NODE_LAZY_GETTER = /^(function get\(\) \{\s*mod \?\?= require\(id\);|get\(\) \{\s*return lazyUndici\(\)\[name\];|\(\) => \{\s*const DOMException = lazyDOMExceptionClass\(\);)/;
+const NODE_LAZY_GETTERS = new Set([
+  "function get() { mod ??= require(id); if (lazyLoadedValue === undefined) { lazyLoadedValue = mod[key]; set(lazyLoadedValue); } return lazyLoadedValue; }",
+  "get() { return lazyUndici()[name]; }",
+  "() => { const DOMException = lazyDOMExceptionClass(); exposeInterface(globalThis, 'DOMException', DOMException); return DOMException; }",
+]);
 
 /** What the prototype of Navigator has in Node.js 22 and later; Node.js 20 has none. It carries no tag. */
 const NAVIGATOR_GETTERS = ["hardwareConcurrency", "language", "languages", "userAgent", "platform"];
@@ -302,7 +307,7 @@ const isMarkedAs = (name: string, prototype: object) => name === "Navigator"
 /** The prototype of the platform's global class, or undefined when there is none or the host put something else there. */
 function globalPrototype(name: string): unknown {
   const found = Reflect.getOwnPropertyDescriptor(globalThis, name);
-  const isLazy = found?.get !== undefined && NODE_LAZY_GETTER.test(Function.prototype.toString.call(found.get));
+  const isLazy = found?.get !== undefined && NODE_LAZY_GETTERS.has(Function.prototype.toString.call(found.get).replace(/\s+/g, " "));
   const value: unknown = isLazy ? found.get!.call(globalThis) : found?.value;
   if (typeof value !== "function" || types.isProxy(value)) return undefined;
   const prototype: unknown = Reflect.getOwnPropertyDescriptor(value, "prototype")?.value;
@@ -543,7 +548,10 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
   }
 
   // The roots travel together in one message of the caller's, so their texts are always sent ahead.
-  const encoded = roots.map((root) => (typeof root === "string" ? encodeText(root, 0) : encode(root)));
+  const encoded = Array.from({ length: roots.length }, (_, index) => {
+    const root = readOwn(roots, index)?.value;
+    return typeof root === "string" ? encodeText(root, 0) : encode(root);
+  });
   if (MESSAGE_OVERHEAD_BYTES + partsBytes(encoded) > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
   yield* pending.splice(0);
   for (let id = 0; id < live.length; id++) {

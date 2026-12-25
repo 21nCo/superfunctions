@@ -365,6 +365,11 @@ describe("encodeGraph", () => {
       expect(received[2]).toStrictEqual({ own: 1 });
     });
 
+    it("delivers a root that is an accessor as undefined, and the others", async () => {
+      const roots = Object.defineProperty([{ a: 1 }, 0, "text", 4], 1, { get: failingGetter, enumerable: true });
+      expect((await transfer(roots)).received).toEqual([{ a: 1 }, undefined, "text", 4]);
+    });
+
     it("carries the data of a caller's class, whatever it is called or extends", async () => {
       class SampleModel { id = 1; }
       class Tagged { id = 2; }
@@ -406,6 +411,26 @@ describe("encodeGraph", () => {
           Reflect.deleteProperty(globalThis, name);
           if (descriptor) Object.defineProperty(globalThis, name, descriptor);
         }
+        vi.resetModules();
+      }
+    });
+
+    it("loads without running a getter that only begins like one of Node.js", async () => {
+      const ran = vi.fn();
+      // Each declares after its return what it needs to run.
+      const imitations = {
+        Blob: function get() { mod ??= require(id); return mod; var mod: unknown, id: unknown; function require(_: unknown) { ran(); } },
+        Request: { get() { return lazyUndici()[name]; var name: any; function lazyUndici(): any { ran(); return {}; } } }.get,
+        DOMException: () => { const DOMException = lazyDOMExceptionClass(); return DOMException; function lazyDOMExceptionClass() { ran(); } },
+      };
+      const before = Object.keys(imitations).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)!] as const);
+      vi.resetModules();
+      try {
+        for (const [name, get] of Object.entries(imitations)) Object.defineProperty(globalThis, name, { get, configurable: true });
+        await import("../src/runner/response-transport.js");
+        expect(ran).not.toHaveBeenCalled();
+      } finally {
+        for (const [name, descriptor] of before) Object.defineProperty(globalThis, name, descriptor);
         vi.resetModules();
       }
     });
