@@ -52,12 +52,15 @@ const CREDENTIAL_ERROR_NAMES: ReadonlySet<unknown> = new Set([
   'invalid_permission',
 ]);
 
+/** The only 5xx error names that say the message was not sent. */
+const OUTAGE_ERROR_NAMES: ReadonlySet<unknown> = new Set(['service_unavailable', 'dns_lookup_failed']);
+
 function responseFailureClass(status: number, name: unknown): EmailFailureClass {
   // Another request with the same key is still in progress and may send the message.
   if (name === 'concurrent_idempotent_requests') return 'uncertain';
-  // A gateway (504) or Cloudflare (524) stopped waiting after passing the request on, so it may have been sent.
-  if (status === 504 || status === 524) return 'uncertain';
-  if (CREDENTIAL_ERROR_NAMES.has(name) || status === 401 || status === 429 || status >= 500) return 'failover';
+  // Any other server or gateway error can follow a message that Resend already accepted.
+  if (status >= 500) return OUTAGE_ERROR_NAMES.has(name) ? 'failover' : 'uncertain';
+  if (CREDENTIAL_ERROR_NAMES.has(name) || status === 401 || status === 429) return 'failover';
   return 'never';
 }
 
@@ -158,15 +161,15 @@ export class ResendAdapter implements EmailProvider {
       const payload = (await response.json().catch(() => ({}))) as ResendEmailResponse;
 
       if (!response.ok) {
-        const { name, message } = payload ?? {};
+        failureClass = responseFailureClass(response.status, payload?.name);
         return {
           success: false,
           timestamp,
           error: {
-            code: name ?? `RESEND_${response.status}`,
-            message: message ?? 'Resend email request failed',
+            code: payload.name ?? `RESEND_${response.status}`,
+            message: payload.message ?? 'Resend email request failed',
             retryable: response.status === 429 || response.status >= 500,
-            failureClass: responseFailureClass(response.status, name),
+            failureClass,
           },
         };
       }

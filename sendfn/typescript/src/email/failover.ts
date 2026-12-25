@@ -136,7 +136,8 @@ export function createEmailFailoverRunner(
 
     throw new EmailProviderError(failure?.message ?? DEFAULT_FAILURE_MESSAGE, {
       ...(failure?.code ? { code: failure.code } : {}),
-      retryable: failure?.retryable ?? false,
+      // Repeating an uncertain send could deliver the message twice.
+      retryable: failure?.failureClass !== 'uncertain' && failure?.retryable === true,
       cause: failure?.cause,
       attempts,
     });
@@ -173,6 +174,10 @@ function copyRequest(request: SendEmailRequest): SendEmailRequest {
     bcc: request.bcc && [...request.bcc],
     attachments: request.attachments?.map((attachment) => ({
       ...attachment,
+      // By name, because the spread leaves out accessors a class defines.
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      encoding: attachment.encoding,
       // Not `slice()`, which shares the memory of a Node Buffer.
       content: ArrayBuffer.isView(attachment.content) ? new Uint8Array(attachment.content) : attachment.content,
     })),

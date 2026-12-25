@@ -89,12 +89,13 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
       if (params.templateId !== undefined || params.templateData !== undefined) {
         throw new Error('The SendFn edge client does not render templates; provide subject and inline content.');
       }
-      if (params.idempotencyKey && (emailProviders ?? [emailProvider]).some(
-        (provider) => provider.capabilities.supportsIdempotency !== true
-      )) {
-        throw new Error(emailProviders
-          ? 'Every listed edge email provider must support idempotency keys.'
-          : 'The configured edge email provider does not support idempotency keys.');
+      if (params.idempotencyKey && emailProviders && emailProviders.length > 1) {
+        throw new Error(
+          'An idempotency key cannot be used with more than one provider: each keeps its own keys, so a repeat could be sent twice.'
+        );
+      }
+      if (params.idempotencyKey && emailProvider.capabilities.supportsIdempotency !== true) {
+        throw new Error('The configured edge email provider does not support idempotency keys.');
       }
       const now = new Date();
       const recipients = toArray(params.to) ?? [];
@@ -122,7 +123,7 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         throw new Error('Invalid subject. Email header values cannot contain line breaks.');
       }
       assertCustomEmailHeaders(params.headers);
-      const request: SendEmailRequest = {
+      const buildRequest = (): SendEmailRequest => ({
         idempotencyKey: params.idempotencyKey,
         from: sender.header,
         to: recipients,
@@ -138,17 +139,23 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         tags: params.tags
           ? Object.fromEntries(params.tags.map((tag) => [tag, tag]))
           : undefined,
-      };
+      });
 
       let sentBy = emailProvider;
-      let sentRequest = request;
+      let sentTo = recipients;
+      let details: Pick<SendEmailParams, 'userId' | 'subject' | 'templateId' | 'templateData' | 'metadata'> = params;
       let response;
       let attempts: EmailSendAttempt[] | undefined;
       if (failover) {
-        ({ provider: sentBy, response, request: sentRequest, attempts } = await failover.send(request));
+        // Read before the send, so later changes to `params` do not reach the result.
+        const { userId, templateId, templateData } = params;
+        const sent = await failover.send(buildRequest());
+        ({ provider: sentBy, response, attempts } = sent);
+        sentTo = sent.request.to;
+        details = { ...sent.request, userId, templateId, templateData };
       } else {
         await ensureEmailInitialized();
-        response = await emailProvider.sendEmail(request);
+        response = await emailProvider.sendEmail(buildRequest());
         if (!response.success) {
           throw new Error(response.error?.message ?? 'SendFn email delivery failed');
         }
@@ -156,12 +163,12 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
 
       return {
         id: crypto.randomUUID(),
-        userId: params.userId,
-        to: sentRequest.to.length === 1 ? sentRequest.to[0]! : sentRequest.to,
+        userId: details.userId,
+        to: sentTo.length === 1 ? sentTo[0]! : sentTo,
         from: sender.email,
-        subject: sentRequest.subject,
-        templateId: params.templateId ?? null,
-        templateData: params.templateData ?? null,
+        subject: details.subject ?? '',
+        templateId: details.templateId ?? null,
+        templateData: details.templateData ?? null,
         status: 'sent',
         provider: sentBy.name,
         ...(attempts ? { attempts } : {}),
@@ -169,7 +176,7 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         deliveredAt: null,
         bouncedAt: null,
         complainedAt: null,
-        metadata: sentRequest.metadata ?? {},
+        metadata: details.metadata ?? {},
         createdAt: now,
         updatedAt: now,
         sentAt: response.timestamp

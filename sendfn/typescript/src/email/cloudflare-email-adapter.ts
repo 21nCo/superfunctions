@@ -119,16 +119,6 @@ function failure(
   return { success: false, timestamp, error: { code, message, retryable, failureClass } };
 }
 
-/** Reads the message id once; one that cannot be read counts as missing. */
-function readMessageId(result: unknown): string | undefined {
-  try {
-    const messageId = (result as { messageId?: unknown } | null | undefined)?.messageId;
-    return typeof messageId === 'string' && messageId ? messageId : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export class CloudflareEmailAdapter implements EmailProvider {
   readonly name = 'cloudflare-email';
   readonly capabilities: EmailProviderCapabilities = {
@@ -192,38 +182,33 @@ export class CloudflareEmailAdapter implements EmailProvider {
     if (params.replyTo) message.replyTo = toCloudflareAddress(params.replyTo);
     if (params.headers && Object.keys(params.headers).length) message.headers = { ...params.headers };
 
-    let result: unknown;
+    let accepted = false;
     try {
-      result = await binding.send(message);
+      const result = await binding.send(message);
+      accepted = true;
+      const messageId: unknown = result?.messageId;
+      if (typeof messageId !== 'string' || !messageId) {
+        // Acceptance is not acknowledged; do not mark retryable, to avoid a duplicate send.
+        return failure(
+          timestamp,
+          'CLOUDFLARE_EMAIL_NO_MESSAGE_ID',
+          'Cloudflare Email Service did not return a message id',
+          false,
+          'uncertain',
+        );
+      }
+      return { success: true, messageId, providerMessageId: messageId, timestamp };
     } catch (error) {
       const code = readErrorField(error, 'code');
       const rawMessage = typeof error === 'string' ? error : readErrorField(error, 'message');
       const message = typeof rawMessage === 'string' && rawMessage ? rawMessage : 'Cloudflare email send failed';
       if (typeof code === 'string' && Object.prototype.hasOwnProperty.call(CLOUDFLARE_EMAIL_ERROR_CODES, code)) {
-        return failure(
-          timestamp,
-          code,
-          message,
-          CLOUDFLARE_EMAIL_ERROR_CODES[code]!,
-          FAILOVER_ERROR_CODES.has(code) ? 'failover' : 'never',
-        );
+        const refusal = FAILOVER_ERROR_CODES.has(code) ? 'failover' : 'never';
+        // Once the send went through, no error code means the message was refused.
+        return failure(timestamp, code, message, CLOUDFLARE_EMAIL_ERROR_CODES[code]!, accepted ? 'uncertain' : refusal);
       }
       return failure(timestamp, 'CLOUDFLARE_EMAIL_ERROR', message, false, 'uncertain');
     }
-
-    // Outside the catch above: the send went through, so no error from here on means it was refused.
-    const messageId = readMessageId(result);
-    if (!messageId) {
-      // Acceptance is not acknowledged; do not mark retryable, to avoid a duplicate send.
-      return failure(
-        timestamp,
-        'CLOUDFLARE_EMAIL_NO_MESSAGE_ID',
-        'Cloudflare Email Service did not return a message id',
-        false,
-        'uncertain',
-      );
-    }
-    return { success: true, messageId, providerMessageId: messageId, timestamp };
   }
 
   async sendBulkEmail(params: SendEmailRequest[]): Promise<SendEmailResponse[]> {

@@ -12,6 +12,7 @@ import {
 } from '../src/edge';
 import { isBareEmail } from '../src/email/address';
 import { CLOUDFLARE_EMAIL_ERROR_CODES } from '../src/email/cloudflare-email-adapter';
+import { createEmailFailoverRunner, resolveEmailProviderList } from '../src/email/failover';
 import type { SendEmailResponse } from '../src/email/provider';
 import { EmailProviderError } from '../src/errors';
 
@@ -90,7 +91,7 @@ describe('ordered email provider list sending', () => {
 
   it('fails over with the same message and records the attempts', async () => {
     const [first, second] = [fakeProvider('first', () => failed('failover')), fakeProvider('second')];
-    const result = await client([first, second]).email({ ...message, idempotencyKey: 'test-key' });
+    const result = await client([first, second]).email(message);
     expect(result).toMatchObject({ provider: 'second', providerMessageId: 'second-message' });
     expect(result.attempts).toEqual([
       { provider: 'first', outcome: 'failover', errorCode: 'TEST_FAILURE' },
@@ -98,7 +99,7 @@ describe('ordered email provider list sending', () => {
     ]);
     expect(second.sendEmail.mock.calls).toEqual(first.sendEmail.mock.calls);
     expect(second.sendEmail.mock.calls[0]![0]).not.toBe(first.sendEmail.mock.calls[0]![0]);
-    expect(second.sendEmail.mock.calls[0]![0]).toMatchObject({ idempotencyKey: 'test-key', to: ['ada@example.com'] });
+    expect(second.sendEmail.mock.calls[0]![0]).toMatchObject({ to: ['ada@example.com'] });
   });
 
   it('gives the next provider the original message when a provider or the caller changes it', async () => {
@@ -136,6 +137,28 @@ describe('ordered email provider list sending', () => {
     });
     expect(seen[1]).toEqual(seen[0]);
     expect(result).toMatchObject(delivered);
+  });
+
+  it('describes the send in the result as it was when it began', async () => {
+    const params: Record<string, any> = { ...message };
+    const sending = client([fakeProvider('first')]).email(params as typeof message);
+    Object.assign(params, { userId: 'other-user', templateId: 'other-template', templateData: { other: true } });
+    await expect(sending).resolves.toMatchObject({ userId: 'test-user', templateId: null, templateData: null });
+  });
+
+  it('copies the attachment fields a class instance reads through accessors', async () => {
+    class File {
+      get filename() { return 'original.txt'; }
+      get content() { return 'b3JpZ2luYWw='; }
+      get contentType() { return 'text/plain'; }
+      get encoding() { return 'base64'; }
+    }
+    const fields = { filename: 'original.txt', content: 'b3JpZ2luYWw=', contentType: 'text/plain', encoding: 'base64' };
+    const [first, second] = [fakeProvider('first', () => failed('failover')), fakeProvider('second')];
+    await client([first, second]).email({ ...message, attachments: [new File()] });
+    for (const { sendEmail } of [first, second]) {
+      expect(sendEmail.mock.calls[0]![0]).toMatchObject({ attachments: [fields] });
+    }
   });
 
   it('gives every provider and the result the nested metadata present when the send began', async () => {
@@ -259,11 +282,29 @@ describe('ordered email provider list sending', () => {
     expect(first.sendEmail).not.toHaveBeenCalled();
   });
 
-  it('refuses an idempotency key unless every provider supports it', async () => {
-    const first = fakeProvider('first');
-    const sendfn = client([first, fakeProvider('second', undefined, false)]);
-    await expect(sendfn.email({ ...message, idempotencyKey: 'test-key' })).rejects.toThrow(/must support idempotency/);
+  it('refuses an idempotency key with more than one provider, even when all support keys', async () => {
+    const [first, second] = [fakeProvider('first'), fakeProvider('second')];
+    await expect(client([first, second]).email({ ...message, idempotencyKey: 'test-key' }))
+      .rejects.toThrow(/more than one provider: each keeps its own keys/);
     expect(first.sendEmail).not.toHaveBeenCalled();
+    expect(second.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('accepts an idempotency key with one listed provider that supports keys', async () => {
+    const keyed = { ...message, idempotencyKey: 'test-key' };
+    const provider = fakeProvider('only');
+    await client([provider]).email(keyed);
+    expect(provider.sendEmail.mock.calls[0]![0]).toMatchObject({ idempotencyKey: 'test-key' });
+    await expect(client([fakeProvider('only', undefined, false)]).email(keyed)).rejects.toThrow(/does not support idempotency/);
+  });
+
+  it('keeps the idempotency key for every provider in the shared list check and runner', async () => {
+    const [first, second] = [fakeProvider('first', () => failed('failover')), fakeProvider('second')];
+    const runner = createEmailFailoverRunner(resolveEmailProviderList({ emailProviders: [first, second] })!);
+    await expect(runner.send({ ...request, idempotencyKey: 'test-key' })).resolves.toMatchObject({ provider: second });
+    for (const { sendEmail } of [first, second]) {
+      expect(sendEmail.mock.calls[0]![0]).toMatchObject({ idempotencyKey: 'test-key' });
+    }
   });
 
   it('closes every provider even when one fails to close', async () => {
@@ -306,6 +347,52 @@ describe('ordered email provider list sending', () => {
   });
 });
 
+describe('a single emailProvider', () => {
+  const single = (emailProvider: EmailProvider) => createSendFn({ emailProvider, email: { from: 'hello@example.com' } });
+
+  it('reads the message after initialize', async () => {
+    const params = { ...message };
+    const provider = fakeProvider('only');
+    provider.initialize.mockImplementation(async () => { params.subject = 'Edited'; });
+    await expect(single(provider).email(params)).resolves.toMatchObject({ subject: 'Edited' });
+    expect(provider.sendEmail.mock.calls[0]![0]).toMatchObject({ subject: 'Edited' });
+  });
+
+  it('describes the caller\'s message, not the request a provider edited', async () => {
+    const provider = fakeProvider('only');
+    provider.sendEmail.mockImplementation(async (received: any) => {
+      Object.assign(received, { to: ['eve@example.com'], subject: 'Edited', metadata: { edited: true } });
+      return sent('only');
+    });
+    const params = { ...message, metadata: { id: 'original' } };
+    const result = await single(provider).email(params);
+    expect(result).toMatchObject({ to: 'ada@example.com', subject: 'Your code' });
+    expect(result.metadata).toBe(params.metadata);
+    expect(result).not.toHaveProperty('attempts');
+  });
+
+  it('passes the caller\'s own lists and attachments to the provider', async () => {
+    const params = {
+      ...message, to: ['ada@example.com'], cc: ['cy@example.com'], bcc: ['di@example.com'], headers: { 'X-Test': 'a' },
+      attachments: [{ filename: 'a.txt', content: 'a' }],
+    };
+    const provider = fakeProvider('only');
+    await single(provider).email(params);
+    const received = provider.sendEmail.mock.calls[0]![0] as Record<string, unknown>;
+    for (const field of ['to', 'cc', 'bcc', 'headers', 'attachments'] as const) expect(received[field]).toBe(params[field]);
+  });
+
+  it('reports why a Cloudflare message id could not be read', async () => {
+    const send = async () => Object.defineProperty({}, 'messageId', { get: unreadable });
+    await expect(single(cloudflareEmailAdapter({ binding: { send } })).email(message)).rejects.toThrow('unreadable');
+  });
+
+  it('reports a Resend error answer with a null body', async () => {
+    vi.stubGlobal('fetch', async () => new Response('null', { status: 502 }));
+    await expect(single(resendAdapter({ apiKey: 'test-api-key' })).email(message)).rejects.toThrow(/reading 'name'/);
+  });
+});
+
 describe('Cloudflare failure classes', () => {
   const failover = [
     'E_RATE_LIMIT_EXCEEDED', 'E_DAILY_LIMIT_EXCEEDED', 'E_INTERNAL_SERVER_ERROR',
@@ -340,8 +427,9 @@ describe('Cloudflare acknowledgment', () => {
     const second = fakeProvider('second');
     const error = await rejection(client([cloudflareEmailAdapter({ binding: { send } }), second]).email(message));
     expect(error.attempts).toEqual([
-      { provider: 'cloudflare-email', outcome: 'uncertain', errorCode: 'CLOUDFLARE_EMAIL_NO_MESSAGE_ID' },
+      { provider: 'cloudflare-email', outcome: 'uncertain', errorCode: 'E_RATE_LIMIT_EXCEEDED' },
     ]);
+    expect(error).toMatchObject({ message: 'late', retryable: false });
     expect(send).toHaveBeenCalledOnce();
     expect(readMessageId).toHaveBeenCalledOnce();
     expect(second.sendEmail).not.toHaveBeenCalled();
@@ -365,9 +453,15 @@ describe('Resend failure classes', () => {
     [403, 'invalid_permission', 'failover'],
     [401, 'validation_error', 'failover'],
     [429, 'daily_quota_exceeded', 'failover'],
-    [500, 'application_error', 'failover'],
-    [503, undefined, 'failover'],
+    [503, 'service_unavailable', 'failover'],
+    [500, 'dns_lookup_failed', 'failover'],
+    [500, 'application_error', 'uncertain'],
+    [500, 'missing_api_key', 'uncertain'],
+    [500, undefined, 'uncertain'],
+    [502, undefined, 'uncertain'],
+    [503, undefined, 'uncertain'],
     [504, undefined, 'uncertain'],
+    [520, undefined, 'uncertain'],
     [524, undefined, 'uncertain'],
     [409, 'concurrent_idempotent_requests', 'uncertain'],
     [409, 'invalid_idempotent_request', 'never'],
@@ -381,9 +475,29 @@ describe('Resend failure classes', () => {
     expect(error).toMatchObject({ failureClass, retryable: status === 429 || status >= 500 });
   });
 
-  it.each([[502, 'failover'], [400, 'never']])('classes HTTP %s with a null body', async (status, failureClass) => {
+  it.each([[502, 'uncertain'], [400, 'never']])('classes HTTP %s with a null body', async (status, failureClass) => {
     vi.stubGlobal('fetch', async () => new Response('null', { status }));
-    expect((await adapter.sendEmail(request)).error).toMatchObject({ code: `RESEND_${status}`, failureClass });
+    expect((await adapter.sendEmail(request)).error).toMatchObject({ code: 'RESEND_REQUEST_FAILED', failureClass });
+  });
+
+  it.each([
+    [502, '<html>', false, 'uncertain'],
+    [500, '{"name":"application_error"}', false, 'uncertain'],
+    [502, '<html>', true, 'sent'],
+    [503, '{"name":"service_unavailable"}', false, 'sent'],
+  ])('HTTP %s %s with failoverOnUncertain %s', async (status, body, failoverOnUncertain, outcome) => {
+    vi.stubGlobal('fetch', async () => new Response(body, { status }));
+    const second = fakeProvider('second');
+    const sending = client([adapter, second], { failoverOnUncertain }).email(message);
+    if (outcome === 'sent') {
+      await expect(sending).resolves.toMatchObject({ provider: 'second' });
+    } else {
+      // The adapter calls a 5xx retryable, but a repeat of an uncertain send could deliver it twice.
+      const error = await rejection(sending);
+      expect(error.attempts).toEqual([expect.objectContaining({ provider: 'resend', outcome })]);
+      expect(error.retryable).toBe(false);
+      expect(second.sendEmail).not.toHaveBeenCalled();
+    }
   });
 
   const refused = { code: 'ECONNREFUSED', syscall: 'connect' };
