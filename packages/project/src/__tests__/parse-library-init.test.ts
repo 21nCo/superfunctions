@@ -42,6 +42,17 @@ describe('parseLibraryInitializations', () => {
     },
   );
 
+  it('skips a call without a config, with the calls inside it, and still reads the calls after it', () => {
+    const filePath = path.join(testDir, 'nested.ts');
+    fs.writeFileSync(filePath, `
+      wrap(createExample({ name: 'inside-skipped' })).init();
+      createExample({ name: 'after', nested: createExample({ name: 'inside-read' }) });
+    `);
+    const registry = { createExample: 'example', "wrap(createExample({ name: 'inside-skipped' })).init": 'wrapper' };
+    const names = parseLibraryInitializations(filePath, registry).map(({ config }) => config.name);
+    expect(names).toEqual(['after', 'inside-read']);
+  });
+
   it('preserves function-call descriptors and evaluated arguments for authfn plugins', () => {
     const filePath = path.join(testDir, 'auth.ts');
     fs.writeFileSync(

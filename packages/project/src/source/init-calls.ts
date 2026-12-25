@@ -56,7 +56,10 @@ export function parseLibraryInitializations(
     return checker;
   }
   
+  let skippedEnd = 0;
   for (const node of findCalls(sourceFile, (name) => name in registry)) {
+    // Calls come in source order, so one that starts before this end is inside the skipped call.
+    if (node.pos < skippedEnd) continue;
     const functionName = node.expression.getText(sourceFile);
     const configArg = node.arguments[0];
     const registryEntry = registry[functionName];
@@ -64,7 +67,10 @@ export function parseLibraryInitializations(
     const libraryName = typeof registryEntry === 'string' ? packageName.split('/').pop()! : registryEntry.libraryName;
     const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart());
     const init = { libraryName, packageName, functionName, location: { line: line + 1, column: character + 1 } };
-    if (!configArg && !(includeUnresolvedAuthFn && libraryName === 'authfn')) continue;
+    if (!configArg && !(includeUnresolvedAuthFn && libraryName === 'authfn')) {
+      skippedEnd = node.end;
+      continue;
+    }
     try {
       if (!configArg) throw new Error('Missing config argument');
       const authFnChecker = libraryName === 'authfn' ? getChecker() : undefined;

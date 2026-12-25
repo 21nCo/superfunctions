@@ -22,9 +22,13 @@ describe('source helpers', () => {
       const e = require('require');
       const f = import('dynamic');
       const g = import(name);
+      type H = import('import-type').H;
+      type I = typeof import('typeof-import-type');
+      type J = Array<import('nested-import-type').J<import('type-argument').K>>;
     `);
     expect(findImports(source).map(({ specifier }) => specifier)).toEqual([
       'default', 'side-effect', 'type', 're-export', 'import-equals', 'require', 'dynamic',
+      'import-type', 'typeof-import-type', 'nested-import-type', 'type-argument',
     ]);
   });
 

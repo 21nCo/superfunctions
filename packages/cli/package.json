@@ -20,9 +20,12 @@
   ],
   "scripts": {
     "build": "tsc",
+    "build:deps": "node ../../scripts/build-outside-turbo.mjs --filter=@superfunctions/cli^... --filter=authfn",
+    "pretest": "npm run build:deps",
     "test": "vitest",
     "test:watch": "vitest --watch",
     "lint": "echo 'lint not configured'",
+    "pretypecheck": "npm run build:deps",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
   },

@@ -31,7 +31,7 @@ export function findCalls(
   return calls;
 }
 
-/** Modules named by `import`, `export ... from`, `import x = require()`, `import()` and `require()`. */
+/** Modules named by `import`, `export ... from`, `import x = require()`, `import()` (also as a type) and `require()`. */
 export function findImports(sourceFile: ts.SourceFile): FoundImport[] {
   const imports: FoundImport[] = [];
   function add(node: ts.Node, specifier: ts.Node | undefined): void {
@@ -40,6 +40,7 @@ export function findImports(sourceFile: ts.SourceFile): FoundImport[] {
   function visit(node: ts.Node): void {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) add(node, node.moduleSpecifier);
     else if (ts.isExternalModuleReference(node)) add(node, node.expression);
+    else if (ts.isImportTypeNode(node)) add(node, ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined);
     else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) add(node, node.arguments[0]);
     ts.forEachChild(node, visit);
