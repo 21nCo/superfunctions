@@ -9,6 +9,8 @@ import path from "node:path";
 import { getDefaultHighWaterMark } from "node:stream";
 import { build } from "tsup";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { Alias, parseDocument } from "yaml";
+import { bindAliasesWithinBudget } from "../src/commands/check-parse.js";
 import { LOADER_KILL_GRACE_MS, parseMcpArgv, runMcpCommand } from "../src/commands/mcp.js";
 import { SERVING_UNAVAILABLE } from "../src/commands/mcp-args.js";
 import { assertPlainData } from "../src/commands/mcp-plain-data.js";
@@ -376,6 +378,7 @@ describe("apifn mcp options and config (in process)", () => {
     ["a relative server URL", `{ "openapi": "3.1.0", "servers": [{ "url": "/api?token=test-spec-credential" }], "paths": {} }`, "server URL is not an absolute http(s) URL"],
     ["a syntax error", `openapi: 3.1.0\nx-key: "test-spec-credential" test-spec-credential\n`, /openapi\.yml is not valid YAML or JSON: [A-Z_]+ at line 2, column \d+/],
     ["an unresolved alias", "openapi: 3.1.0\nx-key: *test-spec-credential\n", "openapi.yml is not valid YAML or JSON: an alias cannot be resolved"],
+    ["a collection as a mapping key", "openapi: 3.1.0\nservers: []\nx-key: { { test-spec-credential: 1 }: 2 }\n", "lists no servers"],
     ["an unknown tag", "openapi: 3.1.0\nservers: []\nx-key: !test-spec-credential value\n", /openapi\.yml: YAML warning TAG_RESOLVE_FAILED at line 3, column \d+\n[^]*lists no servers/],
   ] as const)("refuses a spec with %s without printing its text", async (_name, source, message) => {
     const dir = await tempDir("apifn-mcp-spec-text-");
@@ -406,6 +409,18 @@ describe("apifn mcp options and config (in process)", () => {
     expect(result.stdout.match(/\[[a-z-]+\]/g)).toEqual(["[external-ref]", "[unsupported-ref]", "[external-ref]", "[unsupported-ref]", "[unsupported-dialect]"]);
     expect(result.stdout + result.stderr).not.toMatch(/test-reference-text|files\.example\.test/);
   }, 60_000);
+
+  it("converts aliases without searching the document for each one", () => {
+    const resolve = vi.spyOn(Alias.prototype, "resolve");
+    try {
+      const document = parseDocument(`a: &a { x: 1 }\nb: [*a, *a]\nc: &a { x: 2 }\nd: *a\n`);
+      bindAliasesWithinBudget(document);
+      expect(document.toJS({ maxAliasCount: -1 })).toEqual({ a: { x: 1 }, b: [{ x: 1 }, { x: 1 }], c: { x: 2 }, d: { x: 2 } });
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+  });
 
   it("reads a YAML spec that names one anchor many times, within a limit on the whole document", async () => {
     const dir = await tempDir("apifn-mcp-anchors-");

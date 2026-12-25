@@ -107,12 +107,15 @@ function measure(root: YamlNode | null, anchors: Map<Alias, YamlNode>, plainOnly
 }
 
 /**
- * The budgets alone, for a caller that converts `doc` itself (with the yaml package's own
- * per-anchor alias limit off). Throws ContractExpansionError past a budget, and
+ * Prepares `doc` for the yaml package's own conversion, with its per-anchor alias limit off:
+ * checks the budgets alone, then binds each alias to the node it names, because the package would
+ * search the document again for every alias. Throws ContractExpansionError past a budget, and
  * ContractParseError for an alias with no anchor or a cycle.
  */
-export function assertExpansionWithinBudget(doc: Document): void {
-  measure(doc.contents, resolveAliases(doc), false);
+export function bindAliasesWithinBudget(doc: Document): void {
+  const anchors = resolveAliases(doc);
+  measure(doc.contents, anchors, false);
+  for (const [alias, target] of anchors) alias.resolve = () => target as ReturnType<Alias["resolve"]>;
 }
 
 class Measurer {
