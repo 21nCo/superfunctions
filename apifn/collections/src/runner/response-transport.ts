@@ -203,21 +203,23 @@ const MAX_INLINE_CHARS = 32 * 1024;
 const MAX_IDLE_STEPS = 16 * 1024;
 
 /**
- * Whether a class that comes with the platform made an object. Such objects, for example Headers, keep
- * their contents where nothing else can see them. Stops at a proxy, whose traps must not run.
+ * Whether an object's class is marked the way the platform marks its own: a read-only tag on the prototype,
+ * as Headers, Intl formats and iterators have in every realm. Their contents show nowhere else. Looks up
+ * nothing by the class's name, and stops at a proxy, whose traps must not run.
  */
-function isPlatformInstance(value: object): boolean {
+function hasPlatformTag(value: object): boolean {
   let prototype = Object.getPrototypeOf(value);
   while (prototype !== null && prototype !== Object.prototype && !types.isProxy(prototype)) {
-    const type = Reflect.getOwnPropertyDescriptor(prototype, "constructor")?.value;
-    if (typeof type === "function" && !types.isProxy(type)) {
-      const name = Reflect.getOwnPropertyDescriptor(type, "name")?.value;
-      if (typeof name === "string" && (globalThis as Record<string, unknown>)[name] === type) return true;
-    }
+    const tag = Reflect.getOwnPropertyDescriptor(prototype, Symbol.toStringTag);
+    if (typeof tag?.value === "string" && !tag.writable && !tag.enumerable) return true;
     prototype = Object.getPrototypeOf(prototype);
   }
   return false;
 }
+
+/** Whether an object has a property to carry, so that a caller's class never loses data for how it is marked. */
+const hasOwnData = (value: object) =>
+  Object.keys(value).some((name) => Object.hasOwn(Reflect.getOwnPropertyDescriptor(value, name) ?? {}, "value"));
 
 /** How to rebuild an object, or undefined when it cannot be carried. Runs no code of the object's own. */
 function kindOf(value: object): NodeKind | undefined {
@@ -230,21 +232,40 @@ function kindOf(value: object): NodeKind | undefined {
     hasHiddenContents(value) || types.isPromise(value) || types.isWeakMap(value) || types.isWeakSet(value)
     || types.isGeneratorObject(value) || types.isMapIterator(value) || types.isSetIterator(value)
   ) return undefined;
-  if (isPlatformInstance(value)) return isUrl(value) ? "url" : undefined;
+  if (hasPlatformTag(value)) {
+    if (isUrl(value)) return "url";
+    if (!hasOwnData(value)) return undefined;
+  }
   return Object.getPrototypeOf(value) === null ? "bare" : "object";
 }
 
 const canCarry = (value: unknown) =>
   typeof value === "object" && value !== null ? kindOf(value) !== undefined : typeof value !== "function" && typeof value !== "symbol";
 
-/** The names of an object's enumerable properties, without the items of an array, which the engine lists first. */
-function propertyNames(node: object): string[] {
-  const names = Object.keys(node);
-  if (!Array.isArray(node)) return names;
-  const isItem = (name: string) => isId(Number(name)) && String(Number(name)) === name;
-  let first = names.length;
-  while (first > 0 && !isItem(names[first - 1])) first--;
-  return names.slice(first);
+/** How many of an array's listed names are items. The engine lists those first, so a few looks find the end. */
+function countItems(names: string[]): number {
+  let [low, high] = [0, names.length];
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const index = Number(names[middle]);
+    if (isId(index) && String(index) === names[middle]) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/** Shortest text worth copying to save a byte per character: below it, the envelope outweighs the text. */
+const MIN_COMPACTED_CHARS = 32;
+
+/**
+ * A text as it is posted, and the bytes it is charged: its UTF-8 size, or what the engine posts if that is
+ * more. One character outside Latin-1 makes the engine post two bytes for every character. So does being
+ * cut from such a text, which a copy undoes.
+ */
+function measureText(text: string): [text: string, bytes: number] {
+  const bytes = Buffer.byteLength(text);
+  if (bytes !== text.length && /[^\x00-\xff]/.test(text)) return [text, Math.max(bytes, text.length * 2)];
+  return [text.length < MIN_COMPACTED_CHARS ? text : Buffer.from(text, "latin1").toString("latin1"), bytes];
 }
 
 /** The value of an own property, undefined for an accessor, which is never run. */
@@ -275,13 +296,14 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
   const encodeText = (text: string, maxInline = MAX_INLINE_CHARS): TransportValue => {
     // The length comes first, so that only a text within the budget is read.
     meter.reserve(text.length);
-    meter.spend(Buffer.byteLength(text) + 3);
-    if (text.length <= maxInline) return text;
-    for (let at = 0; at < text.length; at += MAX_PIECE_CHARS) pending.push(["t", texts, text.slice(at, at + MAX_PIECE_CHARS)]);
+    const [posted, bytes] = measureText(text);
+    meter.spend(bytes + 3);
+    if (text.length <= maxInline) return posted;
+    for (let at = 0; at < text.length; at += MAX_PIECE_CHARS) pending.push(["t", texts, posted.slice(at, at + MAX_PIECE_CHARS)]);
     return { s: texts++ };
   };
 
-  /** Charges about the size of the value in compact JSON, so that the budget follows the size of a response. */
+  /** Charges about the size of the value in compact JSON, or more for wide text, so that the budget follows the size of a response. */
   const encode = (value: unknown): TransportValue => {
     if (typeof value === "string") return encodeText(value);
     if (typeof value === "bigint") {
@@ -339,16 +361,20 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
         yield item && ["p", id, index, encode(item.value)];
       }
     }
-    const names = propertyNames(node);
+    const names = Object.keys(node);
+    const first = Array.isArray(node) ? countItems(names) : 0;
     // The shortest property takes four bytes: its name with quotes and a colon, and a value.
-    meter.reserve(names.length * 4);
-    for (const name of names) {
-      const property = readOwn(node, name);
-      if (property) {
-        if (name.length > MAX_PIECE_CHARS) throw new RangeError(`A property name exceeds ${MAX_PIECE_CHARS} characters`);
-        meter.spend(Buffer.byteLength(name) + 3);
+    meter.reserve((names.length - first) * 4);
+    for (let at = first; at < names.length; at++) {
+      const property = readOwn(node, names[at]);
+      if (!property) {
+        yield undefined;
+        continue;
       }
-      yield property && ["p", id, name, encode(property.value)];
+      if (names[at].length > MAX_PIECE_CHARS) throw new RangeError(`A property name exceeds ${MAX_PIECE_CHARS} characters`);
+      const [name, bytes] = measureText(names[at]);
+      meter.spend(bytes + 3);
+      yield ["p", id, name, encode(property.value)];
     }
   }
 
@@ -376,8 +402,9 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
  *
  * Carried are primitives, arrays, Maps, Sets, dates, URLs, and the enumerable properties of other objects,
  * whose class is lost. Anything else arrives as undefined: functions, symbols, accessors, proxies,
- * binary data, regular expressions, errors, and objects such as promises and Headers. An object that can
- * be carried is listed in one go, because the engine cannot list only some of its properties.
+ * binary data, regular expressions, errors, promises, and objects of platform classes such as Headers and
+ * Intl formats that have no properties of their own. An object that can be carried is listed in one go,
+ * because the engine cannot list only some of its properties.
  */
 export async function encodeGraph(
   roots: unknown[], send: (ops: TransportOp[]) => void, turn: () => Promise<void>,

@@ -1,3 +1,4 @@
+import { createSecretKey } from "node:crypto";
 import { serialize } from "node:v8";
 import { runInNewContext } from "node:vm";
 import {
@@ -140,6 +141,43 @@ describe("encodeGraph", () => {
       expect(received[0].text === text).toBe(true);
     });
 
+    it("charges mostly narrow text what the engine posts for it", async () => {
+      // One wide character makes the engine post two bytes for each of the others too.
+      const text = (length: number) => `\u0100${"a".repeat(length)}`;
+      await expect(transfer([{ text: text(6 * 1024 * 1024) }])).rejects.toThrow(budgetError);
+      await expect(transfer([{ [text(60_000)]: 1 }, ...many(90, () => text(60_000))])).rejects.toThrow(budgetError);
+      const { received, sizes } = await transfer([{ text: text(4 * 1024 * 1024) }]);
+      expect(received[0].text === text(4 * 1024 * 1024)).toBe(true);
+      expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(10 * 1024 * 1024);
+    });
+
+    it("posts narrow text and names cut from a wide text at one byte per character", async () => {
+      const wide = `\u0100${"a".repeat(8 * 1024 * 1024)}`;
+      const long = wide.slice(1);
+      const short = many(1_000, (index) => wide.slice(index + 1, index + 1_001));
+      const name = wide.slice(1, 60_001);
+      const { received, sizes } = await transfer([{ long, short, [name]: 1 }]);
+      expect(received[0].long === long && received[0][name] === 1).toBe(true);
+      expect(received[0].short).toEqual(short);
+      expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(10 * 1024 * 1024);
+    });
+
+    it("refuses too many named properties of an array before it looks at any", async () => {
+      const list: unknown[] = [1, 2];
+      for (let index = 0; index < 100; index++) Object.assign(list, { [`name${index}`]: index });
+      const names = Object.keys(list).concat(new Array(3 * 1024 * 1024).fill("name0"));
+      const listNames = Object.keys;
+      const keys = vi.spyOn(Object, "keys").mockImplementation((target: object) => (target === list ? names : listNames(target)));
+      const read = vi.spyOn(Reflect, "getOwnPropertyDescriptor");
+      try {
+        await expect(encodeGraph([list], () => {}, async () => {})).rejects.toThrow(budgetError);
+        expect(read.mock.calls.some(([target, key]) => target === list && typeof key === "string")).toBe(false);
+      } finally {
+        keys.mockRestore();
+        read.mockRestore();
+      }
+    });
+
     it("counts request, response and environment together", async () => {
       const text = () => ({ text: "a".repeat(4 * 1024 * 1024) });
       await expect(transfer([text(), text()])).resolves.toBeDefined();
@@ -225,6 +263,13 @@ describe("encodeGraph", () => {
       ["an iterator", new Map().entries()],
       ["Headers", new Headers({ accept: "text/plain" })],
       ["URLSearchParams", new URLSearchParams("a=1")],
+      ["an Intl format", new Intl.NumberFormat("en")],
+      ["an Intl format of another realm", runInNewContext("new Intl.DateTimeFormat('en')")],
+      ["an array iterator", [1].values()],
+      ["a text iterator", "a"[Symbol.iterator]()],
+      ["a key object", createSecretKey(Buffer.from("test-key"))],
+      ["a WebAssembly memory", new WebAssembly.Memory({ initial: 1 })],
+      ["an event, whose only property is an accessor", new Event("sample")],
       ["a subclass of URLSearchParams", new (class Query extends URLSearchParams {})("a=1")],
     ])("delivers %s as undefined, wherever it is", async (_label, value) => {
       const map = new Map<unknown, unknown>([[undefined, "kept"], [value, "left out"], ["value", value]]);
@@ -247,14 +292,32 @@ describe("encodeGraph", () => {
       expect(received[2]).toStrictEqual({ own: 1 });
     });
 
+    it("carries the data of a caller's class, whatever it is called or extends", async () => {
+      class SampleModel { id = 1; }
+      class Tagged { id = 2; }
+      Object.defineProperty(Tagged.prototype, Symbol.toStringTag, { value: "Tagged" });
+      class Query extends URLSearchParams { id = 3; }
+      class Lazy { id = 4; }
+      vi.stubGlobal("SampleModel", SampleModel);
+      Object.defineProperty(globalThis, "Lazy", { get: failingGetter, configurable: true });
+      try {
+        const { received } = await transfer([new SampleModel(), new Tagged(), new Query("a=1"), new Lazy()]);
+        expect(received).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]);
+      } finally {
+        vi.unstubAllGlobals();
+        Reflect.deleteProperty(globalThis, "Lazy");
+      }
+    });
+
     it("never runs a trap or accessor behind an object's prototype", async () => {
       // Assigning a property would run the trap here, in the test itself.
       const withOwn = (from: object) => Object.create(from, { a: { value: 1, enumerable: true } });
       const prototype = Object.defineProperty({}, "constructor", { get: failingGetter });
       const oddClass = { constructor: guarded(class {}) };
       const oddName = { constructor: class { static get name() { return failingGetter(); } } };
-      const { received } = await transfer([guarded({}), prototype, oddClass, oddName].map(withOwn));
-      expect(received).toEqual([{ a: 1 }, { a: 1 }, { a: 1 }, { a: 1 }]);
+      const oddTag = Object.defineProperty({}, Symbol.toStringTag, { get: failingGetter });
+      const { received } = await transfer([guarded({}), prototype, oddClass, oddName, oddTag].map(withOwn));
+      expect(received).toEqual([{ a: 1 }, { a: 1 }, { a: 1 }, { a: 1 }, { a: 1 }]);
     });
   });
 });
