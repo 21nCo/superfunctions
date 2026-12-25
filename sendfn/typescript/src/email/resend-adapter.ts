@@ -162,7 +162,13 @@ export class ResendAdapter implements EmailProvider {
       // Resend has answered, so an answer that cannot be read may belong to a sent message.
       failureClass = 'uncertain';
 
-      const payload = (await response.json().catch(() => ({}))) as ResendEmailResponse;
+      let payload: ResendEmailResponse = {};
+      if (PROVIDER_LIST_REQUEST in params && !response.ok && response.status < 400) {
+        // The status of an unfollowed redirect says enough, and its body may never end.
+        void response.body?.cancel().catch(() => {});
+      } else {
+        payload = (await response.json().catch(() => ({}))) as ResendEmailResponse;
+      }
 
       if (!response.ok) {
         failureClass = responseFailureClass(response.status, payload?.name);

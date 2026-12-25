@@ -17,6 +17,9 @@ export interface EmailProviderSelection {
    * With a list, metadata is copied as JSON when the send starts, so providers and
    * the result see a `Date` as text. Metadata that cannot be written as JSON is
    * passed on as it is.
+   *
+   * With a list, a Resend redirect is not followed and is `uncertain`: the send ends there
+   * and is not repeated, unless `failoverOnUncertain` lets the next provider try.
    */
   emailProviders?: readonly EmailProvider[];
 }

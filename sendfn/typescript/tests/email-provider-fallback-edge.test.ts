@@ -590,6 +590,54 @@ describe('a Resend endpoint that redirects after taking the message', () => {
     });
   });
 
+  it('is uncertain at once with a list when its body stays open, and the connection is closed', async () => {
+    let closed: Promise<unknown> | undefined;
+    const server = createServer((_incoming, answer) => {
+      closed = new Promise((resolve) => answer.once('close', resolve));
+      answer.writeHead(303, { location: '/status' }).write('{');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const endpoint = `http://127.0.0.1:${(server.address() as { port: number }).port}/emails`;
+      const adapter = resendAdapter({ apiKey: 'test-api-key', endpoint });
+      const second = fakeProvider('second');
+      const pending = new Promise((resolve) => setTimeout(resolve, 1000, 'still pending'));
+      const attempt = { provider: 'resend', outcome: 'uncertain', errorCode: 'RESEND_303' };
+      const stopped = client([adapter, second]).email(message).catch(({ attempts, retryable }) => ({ attempts, retryable }));
+      expect(await Promise.race([stopped, pending])).toEqual({ attempts: [attempt], retryable: false });
+      expect(second.sendEmail).not.toHaveBeenCalled();
+      expect(await Promise.race([closed!.then(() => 'closed'), pending])).toBe('closed');
+      const optedIn = client([adapter, second], { failoverOnUncertain: true }).email(message);
+      expect(await Promise.race([optedIn, pending])).toMatchObject({
+        provider: 'second', attempts: [attempt, { provider: 'second', outcome: 'sent' }],
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it.each([
+    ['never settles', () => new Promise(() => {})],
+    ['rejects', () => Promise.reject(new Error('cancel failed'))],
+  ])('is uncertain with a list when giving up its body %s', async (_label, cancel) => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const body = { cancel: vi.fn(cancel) };
+      const json = vi.fn(async () => ({}));
+      vi.stubGlobal('fetch', async () => ({ ok: false, status: 303, body, json }));
+      const error = await rejection(client([resendAdapter({ apiKey: 'test-api-key' })]).email(message));
+      expect(error.attempts).toEqual([{ provider: 'resend', outcome: 'uncertain', errorCode: 'RESEND_303' }]);
+      expect(body.cancel).toHaveBeenCalledOnce();
+      expect(json).not.toHaveBeenCalled();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
   it('is followed with a single emailProvider', async () => {
     await redirecting(200, async (endpoint, followed) => {
       const emailProvider = resendAdapter({ apiKey: 'test-api-key', endpoint });
