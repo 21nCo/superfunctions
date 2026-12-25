@@ -1,10 +1,25 @@
 # Changelog
 
-## 0.0.39
+## 0.0.41
 
 - Toast's `toasts` input stays in sync after the controller is created. A toast added to the list is shown or queued like one in the initial list, with its politeness, announcement and timer; a changed one is patched in place; a removed one is dismissed with the reason `controlled`, which `onDismiss` receives. A toast already dismissed does not return while the list still holds it, and toasts added through `actions.add` are left alone. A removed toast that was still queued is dismissed the same way, without being shown.
 - Toast keeps every toast that is added from a store subscriber, and a slot freed by a removed toast goes to the queue before a toast added from `onRemove`. Content or a duration changed from a subscriber or `onAnnounce` is kept.
 - Toast ignores the fields an app keeps on a `toasts` entry for itself, such as an undo callback, when the list changes after creation. A queued toast is announced with the politeness of the newest list, also when a store subscriber frees its slot during the update.
+
+## 0.0.40
+
+- Checkbox and RadioGroup: a click on the label text or another part of the label changes the control, and each change is reported once. Space and Enter on the box change it once, a read-only control stays as it is, and a form reset reports the value it puts back.
+- FileUpload: `update({ files })` sets the shown files without calling `onFilesChange`. Files over a limit are refused: the earlier files stay and `onReject` is called.
+- FileUpload: a picker that rejects with an `AbortError` counts as cancelled and the earlier state comes back. Every other rejection stays an error.
+- FileUpload: subscribers are told when a native `File` is chosen or refused, and when files are replaced by others of the same count and size. The late result of a picker another one took over from is ignored.
+- FileUpload: in Svelte and Solid, a trigger or delete button inside the dropzone no longer opens the picker through the dropzone as well.
+- RadioGroup: the hidden input of a disabled item is disabled, so its label cannot change the choice.
+- Button: `href` (with `target`, `rel` and `download`) gives the parts of a link; `ButtonLinkProps` is its type.
+- Menu, ContextMenu and Menubar call `onItemSelect` once with the item's value when an enabled item is activated by click, Enter or Space. Disabled items and submenu triggers do not report a selection.
+- `closeOnSelect` on Menu, ContextMenu and Menubar (default `true`) decides whether the menu closes after a selection. Calling `preventDefault()` on the `onItemSelect` event keeps it open for that selection.
+- Enter and Space on an enabled highlighted menu item are cancelled, so one press inside a submenu activates one item. Items rendered as native buttons, button-type inputs or links still get their click, and Enter with Ctrl, Cmd, Shift or Alt on a link item keeps its browser meaning.
+- Enter or Space on another control inside a menu, such as a filter input or a button, is left to that control and chooses nothing. During text composition neither key chooses an item.
+- Declare `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs in the generated catalog.
 
 ## 0.0.38
 

@@ -30,6 +30,8 @@ controller.destroy()
 lease.release()
 ```
 
+For Popover, HoverCard and Tooltip, set `sideOffset`, `alignOffset` and `collisionPadding` on the controller; the binding reads them from its state (5, 0 and 8 by default). The binding options of the same name apply only to controllers without these fields, such as dialogs.
+
 Pass `parent` when an overlay is portaled from another overlay. The binding registers document and Shadow DOM branches with the parent layer, focus scope, and modal isolation manager. Touch outside dismissal completes on pointer-up; interrupted presence, removed triggers, abrupt unmount, and nested modal locks all retain deterministic cleanup.
 
 ## Platform lifecycle

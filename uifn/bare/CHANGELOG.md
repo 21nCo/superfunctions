@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.39
+## 0.0.41
 
 - Align the front door with the controlled Toast list in @uifn/core.
+
+## 0.0.40
+
+- Release with `@uifn/core` and `@uifn/registry` at the same version.
 
 ## 0.0.38
 

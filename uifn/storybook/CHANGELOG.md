@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.40
+## 0.0.42
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
+
+## 0.0.41
+
+- Use the registry catalog with the form control, menu selection, overlay offset, forced-colors and selector changes.
 
 ## 0.0.39
 

@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/FloatingPanel",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"floating-panel","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"947f09016dd94b5e52a32c6b6c47dfcda86f687c6a6b94aadd56dafc7b8c1f22","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"floating-panel","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"da298ab11d29e9ba8ac055473f68ce0173addb59bfc46dafc4c2f36fac97d3fa","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

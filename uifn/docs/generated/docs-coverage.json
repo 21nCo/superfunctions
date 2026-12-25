@@ -5,9 +5,9 @@
   "registryVersion": "0.0.1",
   "primitiveCount": 69,
   "requiredSectionCount": 897,
-  "mappedFieldCount": 12379,
+  "mappedFieldCount": 12415,
   "sampleCount": 414,
-  "definitionSha256": "6a363d5120fe6c5e73ae722981c22cadd8ea4b957615f1dcedc03859860705cd",
+  "definitionSha256": "25cb695ff88d1c020f59e2225faabe8b8c9483241fcc05b5695c9cdb5ff401c5",
   "generatorSha256": "90335f194aec7c30c6550ee026564b0d3dc70f7771c407b14c662155887f754e",
   "pages": [
     {
@@ -19346,6 +19346,54 @@
           "section": "state-actions-parts"
         },
         {
+          "field": "inputs[5].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[5].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[5].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[5].type",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].type",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].type",
+          "section": "state-actions-parts"
+        },
+        {
           "field": "name",
           "section": "overview"
         },
@@ -19510,7 +19558,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 174,
+      "fieldCount": 186,
       "sampleIds": [
         "hover-card-react-package",
         "hover-card-react-source",
@@ -19519,8 +19567,8 @@
         "hover-card-solid-package",
         "hover-card-solid-source"
       ],
-      "markdownSha256": "6e9024cdde50e5ecc81a8047345f134a283bd38104975a08a426ea80104a90f8",
-      "htmlSha256": "989e6f4df63e95d4238defbb9d4e17d5cf9cb6729761c6484dcf0353e1487ac6"
+      "markdownSha256": "fc1e9ef5542fc10c1540d676a5cd57d8fc8ed89b9399fe32036f8f9aaa5b71f7",
+      "htmlSha256": "f33d52efba4800b1b3bafe60aef0286f720890869fa71dd3f3537a3ebd03d95a"
     },
     {
       "primitive": "image-cropper",
@@ -29662,6 +29710,54 @@
           "section": "state-actions-parts"
         },
         {
+          "field": "inputs[6].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].type",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].type",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[8].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[8].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[8].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[8].type",
+          "section": "state-actions-parts"
+        },
+        {
           "field": "name",
           "section": "overview"
         },
@@ -29826,7 +29922,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 186,
+      "fieldCount": 198,
       "sampleIds": [
         "popover-react-package",
         "popover-react-source",
@@ -29835,8 +29931,8 @@
         "popover-solid-package",
         "popover-solid-source"
       ],
-      "markdownSha256": "41960ec28c92a40a50fbd2ac7d0cd4c14aac55ec119b44f76901d65e9311b3d9",
-      "htmlSha256": "9853819d6a90b392458ab081de852c8676bbcf559b0b4c74d833d33fa478a191"
+      "markdownSha256": "ffc66036002615693da4932c2a10568237deb48350fec33cc454b0ca6af222da",
+      "htmlSha256": "2dc967ef0fe4f040a75511bbba749b8aac9fc681c52bb59e535ea844b2d21f32"
     },
     {
       "primitive": "progress",
@@ -45670,6 +45766,54 @@
           "section": "state-actions-parts"
         },
         {
+          "field": "inputs[6].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[6].type",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[7].type",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[8].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[8].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[8].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[8].type",
+          "section": "state-actions-parts"
+        },
+        {
           "field": "name",
           "section": "overview"
         },
@@ -45834,7 +45978,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 179,
+      "fieldCount": 191,
       "sampleIds": [
         "tooltip-react-package",
         "tooltip-react-source",
@@ -45843,8 +45987,8 @@
         "tooltip-solid-package",
         "tooltip-solid-source"
       ],
-      "markdownSha256": "1fa543a39f26f60b0be1c08cca424f13afbee61adf687c8d43cf02e249252975",
-      "htmlSha256": "30b970a2a82d06643468bffbf3b040733e5f09e37512eacfb72b9cb7d0139d0d"
+      "markdownSha256": "ea7a2bb1a545491df39f46b0812d0696e8e3fbe1dee4328322f622abd3dd1aed",
+      "htmlSha256": "198004da767b38804b2b5ab93380d33c1e904e832fb00286c5253212dc1fbb17"
     },
     {
       "primitive": "tour",
