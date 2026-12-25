@@ -344,6 +344,34 @@ describe("encodeGraph", () => {
       }
     });
 
+    it("loads without running a getter that the host put on a global, and without the fetch classes", async () => {
+      const replaced = ["Navigator", "EventSource", "CustomEvent", "Blob", "DOMException"];
+      const names = [...replaced, "Headers", "FormData", "Request", "Response"];
+      const url = new URL("https://example.test/path");
+      const iterator = new Headers().entries();
+      const before = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+      const ran: string[] = [];
+      vi.resetModules();
+      try {
+        for (const name of names) Reflect.deleteProperty(globalThis, name);
+        for (const name of replaced) {
+          Object.defineProperty(globalThis, name, { get: () => { ran.push(name); }, configurable: true });
+        }
+        const fresh = await import("../src/runner/response-transport.js");
+        const send = vi.fn();
+        const { roots } = await fresh.encodeGraph([url, iterator, new Event("sample")], send, async () => {});
+        expect(roots).toEqual([{ r: 0 }, undefined, undefined]);
+        expect(send.mock.calls).toEqual([[[["n", 0, "url"], ["u", 0, "https://example.test/path"]]]]);
+        expect(ran).toEqual([]);
+      } finally {
+        for (const [name, descriptor] of before) {
+          Reflect.deleteProperty(globalThis, name);
+          if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        }
+        vi.resetModules();
+      }
+    });
+
     /** An object of a class that is marked just as the platform marks its own. */
     const tagged = (properties: PropertyDescriptorMap) =>
       Object.create(Object.defineProperty({}, Symbol.toStringTag, { value: "Tagged", configurable: true }), properties);

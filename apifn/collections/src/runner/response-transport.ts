@@ -1,4 +1,5 @@
 import { KeyObject } from "node:crypto";
+import { URL, URLSearchParams } from "node:url";
 import { MIMEParams, MIMEType, types } from "node:util";
 import { Serializer } from "node:v8";
 
@@ -201,8 +202,6 @@ export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> 
   if (chunk.length) yield chunk;
 }
 
-const QUERY_PROTOTYPE = Object.getPrototypeOf(new URL("about:blank").searchParams);
-
 /**
  * Whether reading a URL's address runs no code of the caller's. After an edit of the search parameters the engine
  * brings the address up to date only when it is read, through properties of the parameters that the caller can
@@ -214,7 +213,7 @@ const QUERY_PROTOTYPE = Object.getPrototypeOf(new URL("about:blank").searchParam
  */
 function canReadAddress(url: object): boolean {
   const query = readUrl(url, "searchParams");
-  return Object.getPrototypeOf(query) === QUERY_PROTOTYPE && Reflect.ownKeys(query).length === 0;
+  return Object.getPrototypeOf(query) === URLSearchParams.prototype && Reflect.ownKeys(query).length === 0;
 }
 
 /** Longest property name, and longest piece of a text, in one operation. */
@@ -233,21 +232,45 @@ const PLATFORM_CLASSES = [
   "PerformanceObserverEntryList", "QuotaExceededError", "ReadableByteStreamController", "ReadableStream",
   "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest", "ReadableStreamDefaultController",
   "ReadableStreamDefaultReader", "Request", "Response", "SubtleCrypto", "TextDecoder", "TextDecoderStream",
-  "TextEncoder", "TextEncoderStream", "TransformStream", "TransformStreamDefaultController", "URL", "URLPattern",
-  "URLSearchParams", "WebSocket", "WritableStream", "WritableStreamDefaultController", "WritableStreamDefaultWriter",
+  "TextEncoder", "TextEncoderStream", "TransformStream", "TransformStreamDefaultController", "URLPattern",
+  "WebSocket", "WritableStream", "WritableStreamDefaultController", "WritableStreamDefaultWriter",
 ];
+
+/**
+ * How the getters begin with which Node.js loads some of those classes on first use. No other getter is run here.
+ * Node.js itself looks up URLSearchParams, Event and EventTarget when it loads its fetch classes that way.
+ */
+const NODE_LAZY_GETTER = /^(function get\(\) \{\s*mod \?\?= require\(id\);|\(\) => \{\s*const DOMException = lazyDOMExceptionClass\(\);)/;
+
+/** The prototype of a global class, or undefined when there is none or the host put a getter of its own there. */
+function globalPrototype(name: string): unknown {
+  const found = Reflect.getOwnPropertyDescriptor(globalThis, name);
+  const isLazy = found?.get !== undefined && NODE_LAZY_GETTER.test(Function.prototype.toString.call(found.get));
+  const value: unknown = isLazy ? found.get!.call(globalThis) : found?.value;
+  if (typeof value !== "function" || types.isProxy(value)) return undefined;
+  return Reflect.getOwnPropertyDescriptor(value, "prototype")?.value;
+}
 
 /** The prototypes of those classes, and of a few that are not global. Read once, so that no global is looked up later. */
 const PLATFORM_PROTOTYPES = new Set<unknown>([
-  ...PLATFORM_CLASSES.map((name) => (Reflect.get(globalThis, name) as { prototype: object } | undefined)?.prototype),
-  ...[new Headers(), new FormData(), new URLSearchParams()].map((list) => Object.getPrototypeOf(list.entries())),
-  KeyObject.prototype, MIMEType.prototype, MIMEParams.prototype,
+  ...PLATFORM_CLASSES.map(globalPrototype),
+  URL.prototype, URLSearchParams.prototype, KeyObject.prototype, MIMEType.prototype, MIMEParams.prototype,
 ]);
+
+const ITERATOR_PROTOTYPE = Object.getPrototypeOf(Object.getPrototypeOf([].values()));
+const LIST_ITERATOR_TAGS = new Set<unknown>(["Headers Iterator", "FormData Iterator", "URLSearchParams Iterator"]);
+
+/**
+ * Whether a prototype is that of the iterators of Headers, FormData or URLSearchParams. No class leads to it, and
+ * making such an iterator would need the first two, which Node.js can run without and a host can replace.
+ */
+const isListIteratorPrototype = (prototype: object) => Object.getPrototypeOf(prototype) === ITERATOR_PROTOTYPE
+  && LIST_ITERATOR_TAGS.has(Reflect.getOwnPropertyDescriptor(prototype, Symbol.toStringTag)?.value);
 
 /** Whether a prototype is or extends one of the platform's. Stops at a proxy, whose traps must not run. */
 function isPlatformPrototype(prototype: object | null): boolean {
   for (let at = prototype; at !== null && !types.isProxy(at); at = Object.getPrototypeOf(at)) {
-    if (PLATFORM_PROTOTYPES.has(at)) return true;
+    if (PLATFORM_PROTOTYPES.has(at) || isListIteratorPrototype(at)) return true;
   }
   return false;
 }
