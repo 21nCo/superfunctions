@@ -12,6 +12,11 @@
 // svelte-package infers from it, then replaces the part declarations with ones typed by the source's props and the
 // primitive index declarations with ones that refer to those parts. Anything else fails the build and writes nothing,
 // so a generator or svelte-package change cannot publish a declaration this script has not been updated for.
+//
+// An index whose emitted types already honour the type argument is kept, unless it names a package this one does not
+// declare: TypeScript inlines the headless props there, with imports of the packages @uifn/svelte builds on, which a
+// strict install does not resolve from here. Such an index is written to refer to the parts as well, and its parts
+// are written with it.
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -124,11 +129,13 @@ export default ${name};
 }
 
 /** The part declaration typed by the part's source props. */
+// The headless bindable props are optional. Partial keeps them so for a consumer whose module resolution (NodeNext) does
+// not resolve the headless part: picked from an unresolved type alone, each would be a required any.
 export function typedPartDeclaration(name, bindable, primitive) {
   return `import type { ComponentProps } from 'svelte';
 import type { ${name} as HeadlessPart } from '@uifn/svelte/${primitive}';
 import type { ComponentRecipeClasses as StyledClasses, ComponentRecipeDensity as StyledDensity, ComponentRecipeStyle as StyledInlineStyle, ComponentRecipeSize as StyledSize, ComponentRecipeStyles as StyledStyles, ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';
-type Props = Record<string, unknown> & Pick<${HEADLESS_PROPS}, ${union(bindable, "'")}> & {
+type Props = Record<string, unknown> & Partial<Pick<${HEADLESS_PROPS}, ${union(bindable, "'")}>> & {
     class?: string;
     style?: StyledInlineStyle;
     variant?: StyledVariant;
@@ -188,7 +195,7 @@ ${members.map(([key, part]) => `    ${key}: ${inferredProps(1, bindable[part])};
 `;
 }
 
-/** The index declaration an svelte2tsx that honours the type argument emits; already typed, so it is kept. */
+/** The index declaration an svelte2tsx that honours the type argument emits; already typed, so it is kept if it names only declared packages. */
 export function emittedTypedIndexDeclaration({ parts, primitive, members }, bindable) {
   return `${parts.map((part) => `export declare const ${part}: ${emittedTypedProps(0, bindable[part])};`).join('\n')}
 export declare const ${primitive}: ${emittedTypedProps(0, bindable[parts[0]])} & {
@@ -207,6 +214,12 @@ export declare const ${primitive}: typeof ${parts[0]}Component & {
 ${members.map(([key, part]) => `    ${key}: typeof ${part}Component;`).join('\n')}
 };
 `;
+}
+
+/** The packages a declaration imports from, by name. */
+export function importedPackages(declaration) {
+  const specifiers = [...declaration.matchAll(/(?:\bimport\(|\bfrom\s+|^import\s+)(["\x27])([^."\x27][^"\x27]*)\1/gm)].map((match) => match[2]);
+  return [...new Set(specifiers.map((name) => name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/')))];
 }
 
 const isDirectory = (file) => statSync(file).isDirectory();
@@ -231,20 +244,24 @@ function declarationFiles(dir) {
  * Rewrites every generated part and primitive index declaration under `distDir`. Returns the counts; throws listing
  * every source or declaration that is not the expected shape, and writes nothing in that case.
  */
-export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = path.resolve('dist') } = {}) {
+export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = path.resolve('dist'), manifestFile = path.resolve('package.json') } = {}) {
+  const { dependencies, peerDependencies } = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  const declared = new Set(Object.keys({ ...dependencies, ...peerDependencies }));
   const sourceRoot = path.join(srcDir, 'generated');
   const declarationRoot = path.join(distDir, 'generated');
   const failures = [];
   const rewrites = new Map();
   const expected = new Set();
   let parts = 0;
-  // Settles one emitted declaration: already typed (by this script or by the emitter), or the inferred shape to replace.
-  const settle = (file, inferred, typed, emittedTyped) => {
+  // Settles one emitted declaration: already typed (by this script or by the emitter), or a shape to replace.
+  const settle = (file, inferred, typed, emittedTyped, keepEmitted) => {
     expected.add(file);
     if (!existsSync(file)) return failures.push(`${shown(file)} is missing`);
     const declaration = readFileSync(file, 'utf8');
-    if (declaration === typed || canonical(declaration) === canonical(emittedTyped)) return;
-    if (canonical(declaration) !== canonical(inferred)) return failures.push(`${shown(file)} is not the declaration svelte-package was expected to emit`);
+    if (declaration === typed) return;
+    const alreadyTyped = canonical(declaration) === canonical(emittedTyped);
+    if (alreadyTyped && keepEmitted) return;
+    if (!alreadyTyped && canonical(declaration) !== canonical(inferred)) return failures.push(`${shown(file)} is not the declaration svelte-package was expected to emit`);
     rewrites.set(file, typed);
   };
   const primitives = existsSync(sourceRoot) ? readdirSync(sourceRoot).filter((entry) => isDirectory(path.join(sourceRoot, entry))).sort() : [];
@@ -253,6 +270,8 @@ export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = 
     const files = readdirSync(sourceDir).sort();
     const partNames = files.filter((file) => file.endsWith('.svelte')).map((file) => file.slice(0, -'.svelte'.length));
     const bindable = {};
+    const indexDeclaration = path.join(declarationRoot, primitive, 'index.d.ts');
+    const keepEmitted = !existsSync(indexDeclaration) || importedPackages(readFileSync(indexDeclaration, 'utf8')).every((name) => declared.has(name));
     for (const name of partNames) {
       parts += 1;
       const source = readSource(path.join(sourceDir, `${name}.svelte`));
@@ -262,14 +281,14 @@ export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = 
         continue;
       }
       bindable[name] = names;
-      settle(path.join(declarationRoot, primitive, `${name}.svelte.d.ts`), inferredPartDeclaration(name, names), typedPartDeclaration(name, names, primitive), emittedTypedPartDeclaration(name, names, primitive));
+      settle(path.join(declarationRoot, primitive, `${name}.svelte.d.ts`), inferredPartDeclaration(name, names), typedPartDeclaration(name, names, primitive), emittedTypedPartDeclaration(name, names, primitive), keepEmitted);
     }
     const indexFile = path.join(sourceDir, 'index.ts');
     const index = existsSync(indexFile) ? parseIndexSource(readSource(indexFile)) : null;
     if (!index || [...index.parts].sort().join() !== [...partNames].sort().join()) {
       failures.push(`${shown(indexFile)} is not the generated index of the parts beside it`);
     } else if (partNames.every((name) => bindable[name])) {
-      settle(path.join(declarationRoot, primitive, 'index.d.ts'), inferredIndexDeclaration(index, bindable), typedIndexDeclaration(index), emittedTypedIndexDeclaration(index, bindable));
+      settle(indexDeclaration, inferredIndexDeclaration(index, bindable), typedIndexDeclaration(index), emittedTypedIndexDeclaration(index, bindable), keepEmitted);
     }
     const others = files.filter((file) => !file.endsWith('.svelte') && file !== 'index.ts');
     if (others.length > 0) failures.push(`${shown(sourceDir)} holds files this script does not type: ${others.join(', ')}`);

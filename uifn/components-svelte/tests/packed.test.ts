@@ -3,6 +3,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+// @ts-expect-error The build script is plain JavaScript without declarations.
+import { importedPackages } from '../scripts/declare-generated-props.mjs';
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
 // Inside the package so the packed copy resolves its dependencies from the workspace.
@@ -55,6 +57,15 @@ describe('packed @uifn/components-svelte', () => {
     const types = readFileSync(path.join(installed, 'dist', 'composed', 'index.d.ts'), 'utf8');
     expect(types).toContain('ComposedSelectProps');
     expect(types).toContain('ComposedItem');
+  });
+
+  // The packed copy resolves from the workspace, so a missing dependency would not fail the type checks below.
+  it('declares every package its declarations import from', () => {
+    const { dependencies, peerDependencies } = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+    const files = readdirSync(path.join(installed, 'dist'), { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.d.ts'));
+    const imported = new Set(files.flatMap((file) => importedPackages(readFileSync(path.join(installed, 'dist', file), 'utf8')) as string[]));
+    expect([...imported].sort()).toEqual(['@uifn/recipes', '@uifn/svelte', 'svelte']);
+    expect(Object.keys({ ...dependencies, ...peerDependencies })).toEqual(expect.arrayContaining([...imported]));
   });
 
   it('imports and server-renders a composed component from the packed files', async () => {

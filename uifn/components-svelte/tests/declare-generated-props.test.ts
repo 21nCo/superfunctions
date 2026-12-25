@@ -56,14 +56,14 @@ describe('declareGeneratedProps', () => {
     expect(read('generated/input/index.d.ts')).toContain('variant?: import("@uifn/recipes/component").ComponentRecipeVariant;');
   });
 
-  it('accepts the headless props an index inlines and either order of the bindable names', () => {
+  it('refers to the parts instead of the headless props an index inlines from a package this one does not declare', () => {
     const index = { parts: ['InputRoot'], primitive: 'Input', members: [['Root', 'InputRoot']] };
     const inlined = emittedTypedIndexDeclaration(index, BINDABLE)
       .replaceAll('Pick<ComponentProps<typeof HeadlessPart>, "value" | "ref">', 'Pick<import("@uifn/core").InputProps & {\n    readonly type?: string;\n}, "ref" | "value">');
     expect(inlined).toContain('import("@uifn/core").InputProps');
     writeFileSync(path.join(distDir, 'generated', 'input', 'index.d.ts'), inlined);
-    expect(declareGeneratedProps({ srcDir, distDir })).toEqual({ parts: 1, primitives: 1, rewritten: 1 });
-    expect(read('generated/input/index.d.ts')).toBe(inlined);
+    expect(declareGeneratedProps({ srcDir, distDir })).toEqual({ parts: 1, primitives: 1, rewritten: 2 });
+    expect(read('generated/input/index.d.ts')).toBe(typedIndexDeclaration(index));
   });
 
   it('fails and writes nothing when an emitted declaration is not the expected shape', () => {

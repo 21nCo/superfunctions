@@ -53,7 +53,8 @@
   // The menu reports each click, Enter or Space that activates an enabled item once.
   function handleItemSelect({ value }: { readonly value: string }): void {
     const entry = items.find((candidate) => candidate.value === value);
-    if (entry) onSelect?.(entry.value, entry);
+    // An app's handler of the same click can have disabled the item; the menu learns that only on the next update.
+    if (entry && !entry.disabled) onSelect?.(entry.value, entry);
   }
 
   // Without a caller's handler on the part, the menu still acts on a click or key that the app has cancelled.
