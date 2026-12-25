@@ -411,7 +411,10 @@ export class DbIdempotencyStore implements IdempotencyStore {
         created_at: new Date().toISOString(),
       });
     } catch (error: any) {
-      if (this.readiness.verifiedTransaction) throw error;
+      // A successful write must not commit without its receipt. A failed one
+      // rolls back and keeps its own error: PostgreSQL refuses this write too
+      // once the failed statement has aborted the transaction.
+      if (this.readiness.verifiedTransaction && result.ok) throw error;
       // Duplicate key errors are expected on replay — stay silent
       const code = error?.code;
       const msg = (error?.message || "").toLowerCase();

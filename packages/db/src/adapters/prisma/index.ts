@@ -27,7 +27,7 @@ import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.
 import { JSON_ARRAY_CONTAINS_ANY } from '../../adapter/json-array-membership.js';
 import { assertNoWhereGroups } from '../../adapter/where-groups.js';
 import { unsupportedRelatedPage } from '../../adapter/related-page.js';
-import { createPrismaInternalCrud, createPrismaRawSql, resolvePrismaProvider } from './internal.js';
+import { createPrismaInternalCrud } from './internal.js';
 import type { PrismaProvider } from './internal.js';
 import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 
@@ -124,7 +124,6 @@ function buildPrismaSelect(select?: string[]): any {
 export function prismaAdapter(config: PrismaAdapterConfig): Adapter {
   if (!config?.prisma) throw new Error('prismaAdapter: config.prisma is required');
   if (!config?.modelMap) throw new Error('prismaAdapter: config.modelMap is required');
-  const provider = resolvePrismaProvider(config.prisma, config.provider);
 
   const createImpl = (_ctx: any): AdapterImplementation => {
     const { prisma, modelMap, schemaVersionsTable } = config;
@@ -257,7 +256,7 @@ export function prismaAdapter(config: PrismaAdapterConfig): Adapter {
 
       async transaction<R>(fn: (trx: any) => Promise<R>): Promise<R> {
         return await prisma.$transaction(async (tx: any) => {
-          const child = prismaAdapter({ ...config, prisma: tx, provider });
+          const child = prismaAdapter({ ...config, prisma: tx });
           return await fn(child);
         });
       },
@@ -339,7 +338,6 @@ export function prismaAdapter(config: PrismaAdapterConfig): Adapter {
   const adapter = factory({
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
-  const internalCrud = createPrismaInternalCrud(config.prisma, provider);
-  const rawSql = createPrismaRawSql(config.prisma, provider);
-  return Object.assign(adapter, { internal: internalCrud, rawSql });
+  const internalCrud = createPrismaInternalCrud(config.prisma, config.provider);
+  return Object.assign(adapter, { internal: internalCrud });
 }

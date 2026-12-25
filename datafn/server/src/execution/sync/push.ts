@@ -60,7 +60,6 @@ import type { DatafnLogger } from "../../logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
-  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   commitEventsUnavailable,
   ensureCommitEventTables,
   commitEventsLogDiagnostics,
@@ -71,7 +70,7 @@ import {
   withCommitEvents,
   type DatafnCommitEventsConfig,
 } from "../commit-events.js";
-import { NamespaceEraseFenceError, prepareNamespaceWriteFence, requiresNamespaceEraseFence } from "../../namespace-erase-state.js";
+import { NamespaceEraseFenceError, prepareNamespaceWriteFence, probeNamespaceEraseFence, requiresNamespaceEraseFence } from "../../namespace-erase-state.js";
 import { validateShareableOperationAccess } from "../../validation/authz.js";
 import type { DatafnPushRevision } from "@datafn/core";
 import {
@@ -378,6 +377,7 @@ export async function executePush(
     // reject async callbacks. Probe once and downgrade to non-atomic mode when needed.
     // A write outside a transaction would skip the namespace erase fence, so an
     // adapter that has one fails the push here, before any write or receipt.
+    await probeNamespaceEraseFence(db);
     try {
       await (db as any).transaction(() => Promise.resolve(undefined));
     } catch (error) {
@@ -414,6 +414,8 @@ export async function executePush(
     initialBatchAllocated: false,
     pool: [],
   };
+  /** The erase generation the reserved pool belongs to (see the drop below). */
+  let sequencePoolGeneration: number | undefined;
   async function takeNextServerSeq(
     allocation: SequenceAllocationState,
     targetChangeTracking = changeTracking,
@@ -1391,6 +1393,13 @@ export async function executePush(
         await recordMutationFailure(mut, error.code, error.message, "$", { remember: false, retryable: error.retryable });
         continue;
       }
+      // An erase that ran since the pool was reserved wrote its tombstones
+      // above it: a replica past those would miss a change that took a
+      // reserved sequence, so later changes take fresh ones.
+      if (eraseFence && eraseFence.generation !== sequencePoolGeneration) {
+        sequencePoolGeneration = eraseFence.generation;
+        sequenceAllocation.pool = [];
+      }
     }
 
     const shareableAuthz = await validateShareableOperationAccess({
@@ -1480,19 +1489,19 @@ export async function executePush(
           try {
             await txIdempotency?.ensureReady?.();
           } catch (error) {
-            throw commitEventsUnavailable(error);
+            throw commitEventsUnavailable(error, useCommitEventFence);
           }
         }
         const fenceNamespace = useCommitEventFence ? namespace : undefined;
         await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
           const txStore = txIdempotency?.withDb!(txAdapter);
           if (txStore) {
-            await txStore.verifyWriteTransaction?.();
+            if (eraseFence) await txStore.verifyWriteTransaction?.();
             let stored: MutationResult | null;
             try {
               stored = await txStore.get(mut.clientId, mut.mutationId, mut);
             } catch (error) {
-              throw commitEventsUnavailable(error);
+              throw commitEventsUnavailable(error, useCommitEventFence);
             }
             // A concurrent push may have recorded this receipt key for another record.
             txReceiptConflict = !!stored && kvReadIds !== undefined && !receiptMatchesTarget(stored, mut);
@@ -1554,7 +1563,7 @@ export async function executePush(
                 throw new Error("The mutation result could not be stored with the write");
               }
             } catch (error) {
-              throw commitEventsUnavailable(error);
+              throw commitEventsUnavailable(error, useCommitEventFence);
             }
             storedWithWrite = true;
           }
@@ -1586,10 +1595,10 @@ export async function executePush(
           } else if (err?.__opFailed) {
             await recordMutationFailure(mut, err.code, err.message, err.path);
           } else if (isCommitEventsUnavailable(err)) {
-            // DATA-54: the commit-event fence could not be taken, so nothing
-            // was written; retryable and not stored for idempotency.
-            logger?.error("Push commit-event fence unavailable", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
-            await recordMutationFailure(mut, "MUTATION_FAILED", COMMIT_EVENTS_UNAVAILABLE_MESSAGE, `mutations[${mut.mutationId}]`, {
+            // DATA-54: the commit-event fence could not be taken, or the
+            // result not be stored with the write, so nothing was written; retryable and not stored for idempotency.
+            logger?.error(useCommitEventFence ? "Push commit-event fence unavailable" : "Push receipt unavailable", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
+            await recordMutationFailure(mut, "MUTATION_FAILED", err.message, `mutations[${mut.mutationId}]`, {
               remember: false,
             });
           } else if (isCommitEventsInvalid(err)) {

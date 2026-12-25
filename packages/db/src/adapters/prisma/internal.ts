@@ -2,7 +2,6 @@ import type {
   InternalCrud,
   InternalColumnDef,
   InternalWhereClause,
-  RawSqlExecutor,
 } from '../../adapter/types.js';
 import {
   assertInternalColumnDefs,
@@ -15,7 +14,6 @@ import {
   normalizeInternalResultCount,
   parseInternalOrderBy,
   quoteInternalIdentifier,
-  splitRawSqlPlaceholders,
   type InternalSqlDialect,
 } from '../internal-utils.js';
 
@@ -25,7 +23,7 @@ function providerToDialect(provider: PrismaProvider): InternalSqlDialect {
   return provider === 'mysql' ? 'mysql' : provider === 'sqlite' ? 'sqlite' : 'postgres';
 }
 
-export function resolvePrismaProvider(prisma: any, provider?: PrismaProvider): PrismaProvider {
+function resolvePrismaProvider(prisma: any, provider?: PrismaProvider): PrismaProvider {
   const resolved =
     provider ??
     prisma?._engineConfig?.activeProvider ??
@@ -48,21 +46,6 @@ export function resolvePrismaProvider(prisma: any, provider?: PrismaProvider): P
 
 function placeholderFor(provider: PrismaProvider, index: number): string {
   return provider === 'postgresql' || provider === 'cockroachdb' ? `$${index}` : '?';
-}
-
-export function createPrismaRawSql(prisma: any, provider: PrismaProvider): RawSqlExecutor {
-  const dialect = providerToDialect(provider);
-  const statement = (sql: string, params: readonly unknown[]) =>
-    splitRawSqlPlaceholders(sql, params, dialect)
-      .map((chunk, index) => index === 0 ? chunk : placeholderFor(provider, index) + chunk)
-      .join('');
-  return {
-    dialect,
-    query: (sql, params = []) => prisma.$queryRawUnsafe(statement(sql, params), ...params),
-    async execute(sql, params = []) {
-      await prisma.$executeRawUnsafe(statement(sql, params), ...params);
-    },
-  };
 }
 
 function buildWhereSQL(

@@ -50,7 +50,6 @@ import {
 import { getDatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
-  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   commitEventsUnavailable,
   DatafnCommitEventsError,
   ensureCommitEventTables,
@@ -1462,12 +1461,12 @@ export async function executeMutation(
   /** Returns true when a stored result settles this write inside the transaction. */
   const replayInsideTransaction = async (txStore: IdempotencyStore | undefined): Promise<boolean> => {
     if (!txStore) return false;
-    await txStore.verifyWriteTransaction?.();
+    if (eraseFence) await txStore.verifyWriteTransaction?.();
     let stored: MutationResult | null;
     try {
       stored = await txStore.get(mutation.clientId!, mutation.mutationId!, mutation);
     } catch (error) {
-      throw commitEventsUnavailable(error);
+      throw commitEventsUnavailable(error, useCommitEventFence);
     }
     if (!stored) return false;
     // A concurrent request may have recorded the same receipt key for another record.
@@ -1488,7 +1487,7 @@ export async function executeMutation(
       const stored = await txStore.get(mutation.clientId!, mutation.mutationId!);
       if (!stored?.ok) throw new Error("The mutation result could not be stored with the write");
     } catch (error) {
-      throw commitEventsUnavailable(error);
+      throw commitEventsUnavailable(error, useCommitEventFence);
     }
     txIdempotencyStored = true;
   };
@@ -1660,7 +1659,7 @@ export async function executeMutation(
       mutationId: effectiveMutationId,
       affectedIds: [],
       errors: [unavailable
-        ? { code: "INTERNAL", message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, path: "$", retryable: true }
+        ? { code: "INTERNAL", message: (err as Error).message, path: "$", retryable: true }
         : invalid
           ? { code: "INTERNAL", message: err.message, path: "$", retryable: false }
           : { code: "INTERNAL", message: "Transaction failed", path: "$", retryable: false }],

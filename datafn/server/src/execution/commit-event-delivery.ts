@@ -377,8 +377,7 @@ async function drainOnce(db: Adapter, options: DrainCommitEventsOptions, setting
   const { keys, scopeKey, limit, leaseMs, baseMs, maxMs, clock } = settings;
   const at = (offsetMs = 0) => new Date(clock() + offsetMs).toISOString();
   const backoff = (attempts: number) => Math.min(baseMs * 2 ** Math.min(Math.max(attempts - 1, 0), 30), maxMs);
-  const transactionOptions = db.rawSql?.dialect === "postgres" && db.capabilities?.transactions?.configurableIsolation
-    ? { isolationLevel: "read_committed" as const } : undefined;
+  const transactionOptions = db.rawSql?.dialect === "postgres" ? { isolationLevel: "read_committed" as const } : undefined;
   const result: DrainCommitEventsResult = {
     claimed: 0, delivered: 0, skipped: 0, deferred: 0, retried: 0, lost: 0, stalled: 0, rejected: 0,
   };

@@ -136,6 +136,22 @@ export class DatabaseSequenceStore implements SequenceStore {
   }
 
   /**
+   * The namespace's sequence row. In a MySQL transaction it is read again with
+   * a lock: a plain read repeats the transaction's snapshot, so an update that
+   * compares with it can never match once another write has moved the row.
+   */
+  private async readRow(namespace: string): Promise<Record<string, unknown> | null> {
+    const row = await this.db.internal.findOne("__datafn_meta", [
+      { field: "namespace", op: "eq", value: namespace },
+    ]);
+    const raw = this.db.rawSql;
+    if (!this.inTransaction || raw?.dialect !== "mysql" || typeof row?.id !== "string") return row;
+    // By primary key: `namespace` has no index, so a lock by it would take every row.
+    const [current] = await raw.query("SELECT id, namespace, next_server_seq FROM `__datafn_meta` WHERE id = ? FOR UPDATE", [row.id]);
+    return current ?? null;
+  }
+
+  /**
    * DI-003: Ensure next_server_seq in meta is at least (minSeq + 1).
    * Called by ChainedSequenceStore during primary→database failover to prevent duplicate sequences.
    */
@@ -144,9 +160,7 @@ export class DatabaseSequenceStore implements SequenceStore {
     const needed = minSeq + 1;
     try {
       await withAdapterNamespaceLock(this.db, namespace, async () => {
-        const meta = await this.db.internal.findOne("__datafn_meta", [
-          { field: "namespace", op: "eq", value: namespace },
-        ]);
+        const meta = await this.readRow(namespace);
         if (!meta) {
           try {
             await this.db.internal.create("__datafn_meta", {
@@ -204,9 +218,7 @@ export class DatabaseSequenceStore implements SequenceStore {
 
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
         try {
-          const meta = await this.db.internal.findOne("__datafn_meta", [
-            { field: "namespace", op: "eq", value: namespace },
-          ]);
+          const meta = await this.readRow(namespace);
 
           if (!meta) {
             try {

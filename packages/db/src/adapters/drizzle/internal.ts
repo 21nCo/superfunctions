@@ -69,12 +69,6 @@ function buildWhereClause(
   return { fragment: combined, empty: false };
 }
 
-function drizzleResultRows(result: any, dialect: DrizzleDialect): any[] {
-  if (!Array.isArray(result)) return result?.rows ?? [];
-  // mysql2 returns a tuple of row and field arrays.
-  return dialect === 'mysql' && Array.isArray(result[0]) ? result[0] : result;
-}
-
 export function createDrizzleInternalCrud(
   db: any,
   dialect: DrizzleDialect,
@@ -296,4 +290,10 @@ export function createDrizzleRawSql(
       }
     },
   };
+}
+
+function drizzleResultRows(result: any, dialect: DrizzleDialect): any[] {
+  if (!Array.isArray(result)) return result?.rows ?? [];
+  // mysql2 returns a tuple of row and field arrays.
+  return dialect === 'mysql' && Array.isArray(result[0]) ? result[0] : result;
 }

@@ -44,8 +44,35 @@ const scrubId = (namespace: string, scope: string) => `erase-scrub:${scope}:${na
 /** Serializes this process's state transitions (the memory adapter's create replaces a row). */
 const lockKey = (namespace: string) => `\u0000namespace-erase:${namespace}`;
 
+/** Whether a transaction started on an adapter that reports transactions: its driver may refuse every one. */
+const transactionsStart = new WeakMap<object, boolean>();
+
+/** The Prisma adapter has no `rawSql` to verify the fence with, so it takes none. */
 export function supportsNamespaceEraseFence(db: FenceDb): boolean {
-  return db.id !== "memory" && db.capabilities?.transactions?.supported === true;
+  return db.id !== "memory" && db.id !== "prisma" && db.capabilities?.transactions?.supported === true &&
+    transactionsStart.get(db) !== false;
+}
+
+/**
+ * Starts one transaction per adapter, before any write. Only a driver's own
+ * refusal to start it (kysely-d1's or Drizzle neon-http's, say) turns the fence
+ * off: a failure with a database or network error code anywhere in its causes,
+ * or without that text, proves nothing.
+ */
+export async function probeNamespaceEraseFence(db: Adapter): Promise<void> {
+  if (!supportsNamespaceEraseFence(db) || transactionsStart.has(db)) return;
+  let started = false;
+  try {
+    await db.transaction(async () => { started = true; });
+    transactionsStart.set(db, true);
+  } catch (error) {
+    let refused = !started && /not (supported|implemented)|^no transactions support in /i.test(String((error as Error)?.message));
+    let cause = error as { code?: unknown; cause?: unknown } | undefined;
+    for (let depth = 0; refused && cause; depth++, cause = cause.cause as typeof cause) {
+      refused = cause.code === undefined && depth < 10;
+    }
+    if (refused) transactionsStart.set(db, false);
+  }
 }
 
 /**
@@ -66,7 +93,7 @@ export function enableNamespaceEraseFence(db: Adapter): void {
 
 /** Whether every write through `db` must hold the erase fence, so none may run outside a transaction. */
 export function requiresNamespaceEraseFence(db: Adapter): boolean {
-  return fencedAdapters.has(db);
+  return fencedAdapters.has(db) && supportsNamespaceEraseFence(db);
 }
 
 export interface NamespaceWriteFence {
@@ -125,8 +152,7 @@ async function assertTransactionalTable(
   table: "__datafn_meta" | "__datafn_idempotency",
 ): Promise<void> {
   const [row] = await raw.query(`SHOW CREATE TABLE \`${table}\``);
-  // Prisma's MySQL connector may label SHOW columns by position.
-  const ddl = row?.["Create Table"] ?? row?.f1;
+  const ddl = row?.["Create Table"];
   // SHOW CREATE describes the actual table this session resolves, including
   // temporary shadow tables, which cannot coordinate separate connections.
   if (typeof ddl !== "string" || !ddl.startsWith("CREATE TABLE ") || !/\n\) ENGINE=InnoDB(?:\s|$)/i.test(ddl)) {
@@ -195,6 +221,7 @@ async function takeNamespaceEraseFence(tx: TransactionAdapter, namespace: string
 
 /** Observe one generation outside every transaction attempt. */
 export async function prepareNamespaceWriteFence(db: Adapter, namespace: string): Promise<NamespaceWriteFence | undefined> {
+  await probeNamespaceEraseFence(db);
   if (!requiresNamespaceEraseFence(db)) return undefined;
   await prepareNamespaceEraseFence(db, namespace);
   let generation: number;
@@ -208,6 +235,14 @@ export async function prepareNamespaceWriteFence(db: Adapter, namespace: string)
 }
 
 type TransactionOptions = Parameters<Adapter["transaction"]>[1];
+
+/** Runs `work` on `db`, or in a transaction of it that holds the erase fence for one generation. */
+export type NamespaceEraseOwnedWrite = <T>(
+  db: Adapter,
+  work: (tx: Adapter) => Promise<T>,
+  options?: TransactionOptions,
+  replayable?: boolean,
+) => Promise<T>;
 
 /**
  * Retries serialization failures only before entering the caller's callback,
@@ -302,13 +337,17 @@ async function readGeneration(db: FenceDb, namespace: string, current = false): 
   return { stored, generation: Math.max(stored ?? 0, legacy ?? 0) };
 }
 
-async function writeValue(db: Adapter, id: string, value: number): Promise<void> {
-  if (await db.internal.update(META_TABLE, [{ field: "id", op: "eq", value: id }], { next_server_seq: value }) > 0) return;
+async function writeValue(db: Adapter, id: string, value: number, owned: NamespaceEraseOwnedWrite): Promise<void> {
+  // A transaction each: a failed insert aborts a PostgreSQL one, and an update
+  // of an absent row keeps an InnoDB gap lock that the insert could deadlock on.
+  const update = () => owned(db, (tx) =>
+    tx.internal.update(META_TABLE, [{ field: "id", op: "eq", value: id }], { next_server_seq: value }));
+  if (await update() > 0) return;
   try {
-    await db.internal.create(META_TABLE, { id, namespace: null, next_server_seq: value });
+    await owned(db, (tx) => tx.internal.create(META_TABLE, { id, namespace: null, next_server_seq: value }));
   } catch (error) {
     // Another call created it first.
-    if (await db.internal.update(META_TABLE, [{ field: "id", op: "eq", value: id }], { next_server_seq: value }) === 0) throw error;
+    if (await update() === 0) throw error;
   }
 }
 
@@ -385,8 +424,14 @@ export async function namespaceEraseScrubCursor(db: Adapter, namespace: string, 
   return (await readStateValue(db, scrubId(namespace, scope))) ?? -1;
 }
 
-export async function saveNamespaceEraseScrubCursor(db: Adapter, namespace: string, scope: string, serverSeq: number): Promise<void> {
-  await writeValue(db, namespaceEraseStorageId(db, scrubId(namespace, scope)), serverSeq);
+export async function saveNamespaceEraseScrubCursor(
+  db: Adapter,
+  namespace: string,
+  scope: string,
+  serverSeq: number,
+  owned: NamespaceEraseOwnedWrite = (target, work) => work(target),
+): Promise<void> {
+  await writeValue(db, namespaceEraseStorageId(db, scrubId(namespace, scope)), serverSeq, owned);
 }
 
 /**

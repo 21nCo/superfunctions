@@ -147,11 +147,12 @@ export function commitEventsLogDiagnostics(error: unknown): { diagnostics?: Read
 export const COMMIT_EVENTS_UNAVAILABLE_MESSAGE =
   "The write could not complete its commit-event capture; retry it";
 
-export function commitEventsUnavailable(error: unknown): DatafnCommitEventsError {
+/** `capturing` is false for a write without commit events that could not read or store its result. */
+export function commitEventsUnavailable(error: unknown, capturing = true): DatafnCommitEventsError {
   if (error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_UNAVAILABLE") return error;
   return new DatafnCommitEventsError(
     "DATAFN_COMMIT_EVENTS_UNAVAILABLE",
-    COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+    capturing ? COMMIT_EVENTS_UNAVAILABLE_MESSAGE : "The write could not store its result; retry it",
     { cause: error },
   );
 }
@@ -369,8 +370,7 @@ export function canProtectCommitEventDeletes(db: Adapter): boolean {
   // MySQL and other SQL dialects cannot return the removed rows.
   const transactions = db.capabilities?.transactions;
   return (db.id === "memory" && !dialect) ||
-    (dialect === "postgres" && db.id !== "prisma" &&
-      transactions?.supported !== false && typeof db.transaction === "function");
+    (dialect === "postgres" && transactions?.supported !== false && typeof db.transaction === "function");
 }
 
 export function assertCommitEventDeleteSupport(db: Adapter): void {
@@ -448,8 +448,8 @@ export async function ensureCommitEventTables(db: Adapter, namespace?: string): 
  * tables use InnoDB. On a nontransactional engine (MyISAM, say) an event or
  * decision does not roll back with its write, and updating the fence row
  * locks nothing, so a later cleanup decision could rest on a stale read.
- * Other dialects are always transactional. When the adapter exposes no raw
- * SQL, verifying the engine stays the host's precondition.
+ * Other dialects are always transactional; an adapter without `rawSql`
+ * (Prisma) cannot be checked, which stays the host's precondition.
  */
 async function assertTransactionalEngine(db: Adapter): Promise<void> {
   const rawSql = db.rawSql;
