@@ -1,6 +1,6 @@
 import { createSecretKey } from "node:crypto";
 import { MIMEType } from "node:util";
-import { serialize } from "node:v8";
+import { Serializer, serialize } from "node:v8";
 import { runInNewContext } from "node:vm";
 import {
   applyTransportOps,
@@ -300,6 +300,10 @@ describe("encodeGraph", () => {
       ["a MIME type", new MIMEType("text/plain;a=b")],
       ["MIME parameters", new MIMEType("text/plain;a=b").params],
       ["the segments of a text", new Intl.Segmenter("en").segment("a b")],
+      ["the segments of a text of another realm", runInNewContext("new Intl.Segmenter('en').segment('a b')")],
+      ["an array iterator of another realm", runInNewContext("[1].values()")],
+      ["a WebAssembly module", new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))],
+      ["an iterator of Headers", new Headers().entries()],
       ["a text encoder stream", new TextEncoderStream()],
       ["a subclass of URLSearchParams", new (class Query extends URLSearchParams {})("a=1")],
     ])("delivers %s as undefined, wherever it is", async (_label, value) => {
@@ -352,63 +356,93 @@ describe("encodeGraph", () => {
       expect(received[2].has(received[0])).toBe(true);
     });
 
-    it("carries an empty object whose class has a tag that the platform would not use", async () => {
-      const empty = Object.create(Object.defineProperty({}, Symbol.toStringTag, { value: "Tagged" }));
-      const { received } = await transfer([new Map([[empty, "kept"]])]);
-      expect([...received[0]]).toEqual([[{}, "kept"]]);
+    it.each<[string, () => object]>([
+      ["marked as the platform marks its own", () => tagged({})],
+      ["marked with a fixed tag", () => Object.create(Object.defineProperty({}, Symbol.toStringTag, { value: "Tagged" }))],
+      ["marked in another realm", () => runInNewContext(
+        "Object.create(Object.defineProperty({}, Symbol.toStringTag, { value: 'Tagged', configurable: true }))",
+      )],
+      ["not marked", () => new (class Empty {})()],
+      ["with a hidden accessor", () => tagged({ computed: { get: failingGetter } })],
+    ])("carries an empty object of a caller's class %s, also as a key or member", async (_label, create) => {
+      const empty = create();
+      const { received } = await transfer([empty, new Map([[empty, "kept"]]), new Set([empty])]);
+      expect(received[0]).toStrictEqual({});
+      expect(received[1].get(received[0])).toBe("kept");
+      expect(received[2].has(received[0])).toBe(true);
     });
 
-    it("lists an object at most twice, wherever it is", async () => {
+    it("lists an object at most twice, wherever and however often it is found", async () => {
       const create = () => tagged({ a: { value: 1, enumerable: true } });
-      const [key, member, item] = [create(), create(), create()];
+      // The last two have no properties: the first of them is carried, the other is not.
+      const objects = [create(), create(), create(), tagged({}), new Headers()];
       const keys = vi.spyOn(Object, "keys");
+      const write = vi.spyOn(Serializer.prototype, "writeValue");
       try {
-        await encodeGraph([new Map([[key, 1]]), new Set([member]), [item]], () => {}, async () => {});
-        for (const object of [key, member, item]) {
-          expect(keys.mock.calls.filter(([target]) => target === object).length).toBeLessThanOrEqual(2);
+        const roots = [new Map(objects.map((object) => [object, object])), new Map(objects.map((object) => [object, 1])), new Set(objects), objects];
+        await encodeGraph(roots, () => {}, async () => {});
+        const looks = [...keys.mock.calls, ...write.mock.calls] as unknown[][];
+        for (const object of objects) {
+          const count = looks.filter(([target]) => target === object).length;
+          expect(count).toBeGreaterThan(0);
+          expect(count).toBeLessThanOrEqual(2);
         }
       } finally {
         keys.mockRestore();
+        write.mockRestore();
       }
     });
 
-    describe("a URL whose search parameters have properties of their own", () => {
-      const edited = (address: string, edit: (query: URLSearchParams) => void, name: PropertyKey) => {
-        const url = new URL(address);
-        edit(url.searchParams);
-        // Added after the edit, because an edit may read it, in the caller's own code.
-        Object.defineProperty(url.searchParams, name, { get: failingGetter });
-        return url;
-      };
+    describe("the address of a URL", () => {
       const append = (query: URLSearchParams) => query.append("b", "2 3");
-      it.each<[string, (query: URLSearchParams) => void, string]>([
-        ["https://example.test/path", append, "https://example.test/path?b=2+3"],
-        ["https://example.test:8443/?a=1#part", append, "https://example.test:8443/?a=1&b=2+3#part"],
-        ["https://example-user@example.test/#part", append, "https://example-user@example.test/?b=2+3#part"],
-        ["https://example.test/#part", (query) => query.delete("a"), "https://example.test/#part"],
-        ["file:///sample.txt", append, "file:///sample.txt?b=2+3"],
-        ["mailto:sample", append, "mailto:sample?b=2+3"],
-      ])("reads %s after an edit without running them", async (address, edit, expected) => {
-        for (const name of ["size", "toString", Symbol.toPrimitive]) {
-          const url = edited(address, edit, name);
-          const { received } = await transfer([url, new Map([[url, "kept"]])]);
-          expect(received[0]).toBeInstanceOf(URL);
-          expect(received[0].href).toBe(expected);
-          expect(received[1].get(received[0])).toBe("kept");
+
+      it.each([
+        "https://example.test/?q=a%20b", "https://example.test/?flag", "https://example.test/#", "https://example.test/?",
+        "foo:///path", "foo:/.//path", "mailto:sample", "file:///sample.txt",
+      ])("arrives as %s, just as the platform holds it", async (address) => {
+        const { received } = await transfer([new URL(address)]);
+        expect(received[0].href).toBe(address);
+      });
+
+      it.each([
+        ["https://example.test/path", "https://example.test/path?b=2+3"],
+        ["https://example.test/?a=1#part", "https://example.test/?a=1&b=2+3#part"],
+      ])("arrives with an edit of the parameters of %s", async (address, expected) => {
+        const url = new URL(address);
+        append(url.searchParams);
+        const { received } = await transfer([url]);
+        expect(received[0].href).toBe(expected);
+      });
+
+      const own = (name: PropertyKey) => (query: object) => Object.defineProperty(query, name, { get: failingGetter, configurable: true });
+      it.each<[string, (query: object) => void]>([
+        ["an own size", own("size")],
+        ["an own toString", own("toString")],
+        ["an own Symbol.toPrimitive", own(Symbol.toPrimitive)],
+        ["another prototype", (query) => Object.setPrototypeOf(query, guarded({}))],
+      ])("is undefined when its parameters have %s, which is not run", async (_label, change) => {
+        for (const edit of [append, () => {}]) {
+          const url = new URL("https://example.test/path");
+          edit(url.searchParams);
+          // Changed after the edit, because an edit may read it, in the caller's own code.
+          change(url.searchParams);
+          const { received } = await transfer([url, { url }, new Map([[url, "left out"]])]);
+          expect(received).toEqual([undefined, { url: undefined }, new Map()]);
         }
       });
 
-      it("reads a login, and a changed prototype of the parameters", async () => {
-        const url = new URL("https://example.test/");
-        Object.assign(url, { username: "example-user", password: "test-password" });
+      it("is read before the caller gets a turn to change the parameters", async () => {
+        const url = new URL("https://example.test/path");
         append(url.searchParams);
-        const expected = new URL(url).href;
-        const again = new URL("https://example.test/");
-        Object.assign(again, { username: "example-user", password: "test-password" });
-        append(again.searchParams);
-        Object.setPrototypeOf(again.searchParams, guarded({}));
-        const { received } = await transfer([again]);
-        expect(received[0].href).toBe(expected);
+        const { received } = await transfer([["a".repeat(1024 * 1024)], url], async () => {
+          own("size")(url.searchParams);
+        });
+        expect(received[1].href).toBe("https://example.test/path?b=2+3");
+      });
+
+      it("is refused above the budget when its query is what is long", async () => {
+        const url = new URL(`https://example.test/?q=${"a".repeat(10 * 1024 * 1024)}`);
+        await expect(transfer([url])).rejects.toThrow(budgetError);
       });
     });
 
