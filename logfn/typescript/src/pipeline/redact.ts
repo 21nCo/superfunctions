@@ -560,6 +560,17 @@ function childPath(path: string, key: string): string {
   return path ? `${path}.${key}` : key;
 }
 
+// A name without the "#<n>" endings that uniqueKey adds, one per redaction. Scanned from the end, so it stays
+// linear for a name of any length.
+function withoutSuffix(name: string): string {
+  for (let end = name.length; ; ) {
+    let at = end;
+    while (at > 0 && name[at - 1] >= "0" && name[at - 1] <= "9") at -= 1;
+    if (at === end || name[at - 1] !== "#") return name.slice(0, end);
+    end = at - 1;
+  }
+}
+
 // Distinct keys can redact to the same text (two email keys both become the
 // marker). Each later one is kept under the first free "<key>#<n>" (n from 2)
 // instead of overwriting the earlier value. `used` holds the next n per key;
@@ -654,10 +665,13 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
     } else {
       // Field names are text too, exactly like nested keys; an allowlisted name is kept, and any collision keeps both values.
       // A schema field keeps its name, and no other field takes a schema name.
-      // A value is replaced when the written name is sensitive too, so redacting the output again keeps it.
+      // A value is replaced when its name is sensitive as given, as redacted or as written, with or without the
+      // "#<n>" of a collision (also one an earlier redaction added), so a reserved name never hides a sensitive one.
       const allowed = redactor.allowlist.has(key);
-      const name = OWN_BUDGET.has(key) ? key : uniqueKey(redacted, allowed ? key : redactText(key, redactor), used, OWN_BUDGET);
-      setOwn(redacted, name, !allowed && (redactor.isSensitive(key) || redactor.isSensitive(name)) ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0));
+      const renamed = OWN_BUDGET.has(key) || allowed ? key : redactText(key, redactor);
+      const name = OWN_BUDGET.has(key) ? key : uniqueKey(redacted, renamed, used, OWN_BUDGET);
+      const sensitive = !allowed && [key, renamed, name].some((text) => redactor.isSensitive(text) || redactor.isSensitive(withoutSuffix(text)));
+      setOwn(redacted, name, sensitive ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0));
     }
   }
   return redacted as unknown as LogEvent;

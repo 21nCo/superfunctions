@@ -15,6 +15,7 @@ import {
   type LogEvent,
   type LoggerOptions,
   type PipelineStage,
+  type RedactionOptions,
 } from "../src/index.js";
 import { MAX_TRUSTED_SIZE } from "../src/types.js";
 import { MAX_TRAVERSAL } from "../src/validation.js";
@@ -346,6 +347,45 @@ describe("trusted field redaction", () => {
     };
     for (const [name, pipeline, sink] of cases) expect(await send(pipeline, sink, { keys: ["trusted"] }), name).toBe("[redacted]");
     for (const [name, pipeline, sink] of cases.slice(-2)) expect(await send(pipeline, sink), name).toEqual({ region: "eu" });
+  });
+
+  it("masks another field that the rules rename to `trusted` when the app lists that name, and only then", async () => {
+    const rename = { patterns: [/old/], replacement: "trust" };
+    const keys = ["trusted"];
+    const stage: PipelineStage = (event) => ({ ...event, olded: "test-private-diagnostic" }) as unknown as LogEvent;
+    const renamed = async (pipeline: PipelineStage[], redact: RedactionOptions, trustedContext?: Fields) => {
+      const fetch = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true, status: 200 }));
+      const events: LogEvent[] = [];
+      const sinks = [sinkHttp({ url: "https://logs.example.com/ingest", fetch, redact }), (batch: LogEvent[]) => void events.push(...batch)];
+      const { logger, errors } = collect({ trustedContext, pipeline: [stage, ...pipeline], sinks });
+      logger.info("m");
+      await logger.flush();
+      expect(errors).toEqual([]);
+      const sent = (JSON.parse(fetch.mock.calls[0][1].body) as { events: Fields[] }).events[0];
+      return { emitted: events[0] as unknown as Fields, sent };
+    };
+    const both = redactSecFn({ ...rename, keys });
+    for (const context of [undefined, { region: "eu" }]) {
+      const once = await renamed([both], {}, context);
+      expect(once.emitted["trusted#2"]).toBe("trust");
+      expect(once.sent["trusted#2"]).toBe("trust");
+      expect((await renamed([both, both], { ...rename, keys }, context)).sent["trusted#2"]).toBe("trust");
+      expect((await renamed([], { ...rename, keys }, context)).sent["trusted#2"]).toBe("trust");
+      // One redactor renames the field, another one only lists the name, also when its rules change the written name again.
+      expect((await renamed([redactSecFn(rename)], { keys }, context)).sent["trusted#2"]).toBe("[redacted]");
+      expect((await renamed([redactSecFn(rename)], { keys, patterns: [/trusted/] }, context)).sent["[redacted]#2"]).toBe("[redacted]");
+      const open = await renamed([redactSecFn(rename)], {}, context);
+      expect(open.sent["trusted#2"]).toBe("test-private-diagnostic");
+      expect(open.sent.trusted).toEqual(context);
+    }
+  });
+
+  it("masks every field renamed to one sensitive name, also after more than one collision", () => {
+    const fields: PipelineStage = (event) => ({ ...event, olded: "test-private-1", "old#2": 1, "olded#2": "test-private-2" }) as unknown as LogEvent;
+    const { logger, events } = collect({ pipeline: [fields, redactSecFn({ patterns: [/old/], replacement: "trust" }), redactSecFn({ keys: ["trusted"] })] });
+    logger.info("m");
+    expect(events[0]).toMatchObject({ "trusted#2": "[redacted]", "trusted#2#2": "[redacted]", "trust#2": 1 });
+    expect(JSON.stringify(events[0])).not.toContain("test-private");
   });
 
   it.each(["[redacted]", "test-mask"])("gives a valid event when the whole field is masked with %j", (replacement) => {
