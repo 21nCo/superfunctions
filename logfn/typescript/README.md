@@ -53,10 +53,37 @@ when `url` is given.
 
 - Levels: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. The default is
   `info` when `NODE_ENV` is `production`, otherwise `debug`.
-- `child({ name, level, ctx, tags })` inherits sinks, pipeline and context.
+- `child({ name, level, ctx, trustedContext, tags })` inherits sinks, pipeline and context.
 - An `Error` context is logged as `ctx.error`; any other non-record context
   (string, array, `Date`, `String` wrapper, bytes) as `ctx.value`, never
   spread. Non-array tags (also `baseTags` and child `tags`) are ignored; a child without `ctx` adds none.
+- `trustedContext` (logger and `child` option) holds facts the program has
+  checked itself, such as who acted and where. Every event carries them in its
+  own top-level field `trusted`, beside `ctx`:
+
+  ```ts
+  const logger = createLogger({ name: "api", trustedContext: { region: "eu" } });
+  logger.child({ trustedContext: { requestId } }).info("saved", { region: "us" });
+  // { ..., ctx: { region: "us" }, trusted: { region: "eu", requestId } }
+  ```
+
+  A reader that needs to know who did something, or where, must use `trusted`
+  only, never `ctx`: base, child and call context and `enrichContext` can write
+  any name into `ctx`, but nothing into `trusted`. Only a pipeline stage of the
+  program itself can change it. Read it from the structured event or the JSON
+  output, not from the pretty console text, which a message can imitate.
+  - A child inherits the fields and its own value wins; a value of `undefined`
+    is left out. Values are read once, when the logger or child is created,
+    into a JSON-safe copy, and each event gets its own copy of that.
+  - The field holds at most 8 KB of JSON. Past that, values are kept in key
+    order while they fit beside the names of the others; one that does not fit
+    becomes `"[max-size]"` and the field gets `_truncated: true`. Names that do
+    not fit even with that marker are left out.
+  - It is redacted like `ctx`, with paths such as `trusted.region`, which also
+    name a `region` inside `ctx.trusted`. The field itself is never renamed or
+    replaced by redaction.
+  - It counts towards the 64 KB event limit, but an oversized event loses its
+    `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to
   `onError` (default `console.error`). `flush()` first waits for pending
   async sink calls (also those made through child loggers, and for up to 16 rounds those an `onError` starts meanwhile), then flushes
@@ -77,7 +104,7 @@ when `url` is given.
   cannot let an unredacted event through.
 - Events are sanitized after the pipeline: errors become `{ name, message,
   stack, cause }`, cycles become `"[circular]"` and unserializable values
-  become `"[unserializable]"`. One walk copies at most `MAX_TRAVERSAL` (256K) values and string or key characters; past it values become `"[max-size]"` and object entries stop unread (no later getter runs), so objects shared many times cannot expand exponentially. `ctx` and each schema field (`ts`, `level`, ids) have their own budget; other fields share one. Listing an object's own keys stays linear in their number (JavaScript has no lazy key enumeration); value reads, copies and output are bounded by `MAX_TRAVERSAL`. A date is written as its built-in ISO text (no caller `toISOString` override runs) and is charged like a string, as is each tag on the tags budget. Binary data (`Buffer`, typed arrays,
+  become `"[unserializable]"`. One walk copies at most `MAX_TRAVERSAL` (256K) values and string or key characters; past it values become `"[max-size]"` and object entries stop unread (no later getter runs), so objects shared many times cannot expand exponentially. `ctx`, `trusted` and each schema field (`ts`, `level`, ids) have their own budget; other fields share one. Listing an object's own keys stays linear in their number (JavaScript has no lazy key enumeration); value reads, copies and output are bounded by `MAX_TRAVERSAL`. A date is written as its built-in ISO text (no caller `toISOString` override runs) and is charged like a string, as is each tag on the tags budget. Binary data (`Buffer`, typed arrays,
   `DataView`, `ArrayBuffer`, `SharedArrayBuffer`) becomes `"[unserializable]"`
   too, also in the redaction stage: no text rule could find a secret in its
   bytes.
@@ -86,7 +113,9 @@ when `url` is given.
   (`validateAndSerialize`) keep every event within 64 KB of UTF-8 JSON: an
   oversized event loses its context; if its other fields are still large,
   metadata is cut to the schema fields of at most 256 characters and tags are
-  removed; then the message is shortened. A custom sink receives the
+  removed; then the message is shortened. `trusted` is kept, unless a stage
+  made it so large that the event still does not fit: then the same marker as
+  for `ctx` replaces it. A custom sink receives the
   sanitized event without a size bound.
 
 ## Redaction
@@ -145,7 +174,7 @@ become `"[unserializable]"`, so serializing it runs no caller code. Own `__proto
 sanitization. Distinct keys that redact
 to the same text (two email keys) keep every value: later ones are stored
 under `"<key>#2"`, `"#3"` and so on, in key order (an allowlisted top-level name too). Schema field names (`msg`, `level`,
-`ctx`, `tags`, the ids) are never renamed or taken: an extra field whose name
+`ctx`, `trusted`, `tags`, the ids) are never renamed or taken: an extra field whose name
 redacts to one is kept under `"<name>#2"`.
 
 Every value kind is handled alike by redaction and sanitization: `NaN` and

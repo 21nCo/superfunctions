@@ -1,0 +1,312 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createLogger,
+  enrichContext,
+  isValidLogEvent,
+  MAX_EVENT_SIZE,
+  redactSecFn,
+  sinkConsole,
+  sinkHttp,
+  validateAndSerialize,
+  type LogEvent,
+  type LoggerOptions,
+  type PipelineStage,
+} from "../src/index.js";
+import { MAX_TRUSTED_SIZE } from "../src/types.js";
+import { MAX_TRAVERSAL } from "../src/validation.js";
+
+type Fields = Record<string, unknown>;
+
+const now = () => new Date("2026-01-14T12:00:00.000Z");
+const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+function collect(options: Partial<LoggerOptions> = {}) {
+  const events: LogEvent[] = [];
+  const errors: Error[] = [];
+  const logger = createLogger({ name: "svc", level: "info", now, sinks: [(batch) => void events.push(...batch)], onError: (error) => void errors.push(error), ...options });
+  return { logger, events, errors };
+}
+
+/** Logs the same call with and without trustedContext: one event each, equal but for the field `trusted`. */
+function compare(trustedContext: Fields, call: () => Fields, options: () => Partial<LoggerOptions>) {
+  const [plain, trusted] = [undefined, trustedContext].map((context) => {
+    const { logger, events, errors } = collect({ ...options(), trustedContext: context });
+    logger.info("m", call());
+    expect(errors).toEqual([]);
+    expect(events).toHaveLength(1);
+    return events[0];
+  });
+  expect(plain).not.toHaveProperty("trusted");
+  const { trusted: field, ...rest } = trusted;
+  expect(rest).toEqual(plain);
+  return { ctx: trusted.ctx!, trusted: field };
+}
+
+const addField = (key: string, value: unknown): PipelineStage => (event) => ({ ...event, ctx: { ...event.ctx, [key]: value } });
+const rebuild = (event: LogEvent): LogEvent => ({ ...event, ctx: Object.fromEntries(Object.entries(event.ctx!)) });
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("trusted field", () => {
+  it("keeps the logger's facts apart from what base, child and call context claim", () => {
+    const { logger, events } = collect({ baseContext: { region: "base" }, trustedContext: { region: "eu" }, pipeline: [enrichContext({ trusted: { region: "enriched" } })] });
+    logger.info("call", { region: "caller" });
+    logger.child({ ctx: { region: "child" } }).info("child");
+    expect(events.map(({ ctx, trusted }) => ({ region: ctx!.region, trusted }))).toEqual([
+      { region: "caller", trusted: { region: "eu" } },
+      { region: "child", trusted: { region: "eu" } },
+    ]);
+    expect(events[0].ctx).toEqual({ region: "caller", trusted: { region: "enriched" } });
+  });
+
+  it("inherits and overrides in a child, and leaves undefined, inherited and hidden keys out", () => {
+    const { logger, events } = collect({ trustedContext: { region: "eu", actor: "a1", none: undefined } });
+    const own = Object.defineProperty(Object.assign(Object.create({ proto: 1 }), { region: "us", actor: undefined, requestId: "r1" }), "hidden", { value: 1 });
+    logger.child({ trustedContext: own }).child({ name: "grandchild" }).info("m");
+    logger.info("m");
+    expect(events.map((event) => event.trusted)).toEqual([{ region: "us", actor: "a1", requestId: "r1" }, { region: "eu", actor: "a1" }]);
+  });
+
+  it("has no field without a fact", () => {
+    for (const trustedContext of [undefined, {}, { region: undefined }]) {
+      const { logger, events } = collect({ trustedContext });
+      logger.info("m", { a: 1 }, ["t"]);
+      expect(events).toEqual([{ ts: "2026-01-14T12:00:00.000Z", level: "info", msg: "m", name: "svc", version: "0", ctx: { a: 1 }, tags: ["t"] }]);
+    }
+  });
+
+  it("reads the values once, at construction, into a JSON-safe copy", () => {
+    let reads = 0;
+    const context: Fields = { get region() { reads += 1; return "eu"; }, big: 1n, at: now(), actor: { id: "a1" } };
+    context.self = context;
+    const { logger, events } = collect({ trustedContext: context });
+    (context.actor as Fields).id = "changed";
+    logger.info("one");
+    logger.child({ name: "child" }).info("two");
+    expect(reads).toBe(1);
+    for (const event of events) {
+      expect(event.trusted).toEqual({ region: "eu", big: "[unserializable]", at: "2026-01-14T12:00:00.000Z", actor: { id: "a1" }, self: "[circular]" });
+    }
+  });
+
+  it("accepts an event with a record in trusted only", () => {
+    const { logger, events } = collect({ trustedContext: { region: "eu" } });
+    logger.info("m");
+    expect(isValidLogEvent(events[0])).toBe(true);
+    expect(isValidLogEvent({ ...events[0], trusted: "eu" })).toBe(false);
+  });
+});
+
+describe("trusted field size", () => {
+  it("replaces only the value that does not fit", () => {
+    const { logger, events } = collect({ trustedContext: { first: "x".repeat(300_000), nested: { big: "x".repeat(300_000) }, region: "eu" } });
+    logger.info("m");
+    expect(events[0].trusted).toEqual({ first: "[max-size]", nested: "[max-size]", region: "eu", _truncated: true });
+  });
+
+  it("holds exactly 8 KB, counted in UTF-8 bytes", () => {
+    const room = MAX_TRUSTED_SIZE - bytes({ a: "", region: "eu" });
+    for (const [text, kept] of [["x".repeat(room), true], ["x".repeat(room + 1), false], ["€".repeat(room / 2), false]] as const) {
+      const { logger, events } = collect({ trustedContext: { a: text, region: "eu" } });
+      logger.info("m");
+      expect(events[0].trusted).toEqual(kept ? { a: text, region: "eu" } : { a: "[max-size]", region: "eu", _truncated: true });
+    }
+  });
+
+  it("keeps values in key order and the name of each field", () => {
+    const { logger, events } = collect({ trustedContext: { a: "x".repeat(8_100), b: "y".repeat(500), c: "z".repeat(20) } });
+    logger.info("m");
+    logger.child({ trustedContext: { requestId: "r1" } }).info("m");
+    expect(events[0].trusted).toEqual({ a: "x".repeat(8_100), b: "[max-size]", c: "z".repeat(20), _truncated: true });
+    expect(events[1].trusted).toMatchObject({ b: "[max-size]", requestId: "r1", _truncated: true });
+    for (const event of events) expect(bytes(event.trusted)).toBeLessThanOrEqual(MAX_TRUSTED_SIZE);
+  });
+
+  it("stays within the limit when the names alone are over it", () => {
+    const { logger, events } = collect({ trustedContext: Object.fromEntries(Array.from({ length: 2_000 }, (_, index) => [`key-${index}`, "value"])) });
+    logger.info("m");
+    expect(events[0].trusted).toMatchObject({ "key-0": "value", _truncated: true });
+    expect(bytes(events[0].trusted)).toBeLessThanOrEqual(MAX_TRUSTED_SIZE);
+  });
+
+  it("survives an event over 64 KB, also with long metadata, tags and message", () => {
+    const facts = { region: "eu", note: "x".repeat(8_000) };
+    const long = "\u0001".repeat(20_000);
+    const { logger, events } = collect({ name: long, trustedContext: facts, pipeline: [(event) => ({ ...event, traceId: long, spanId: long, requestId: long, userId: long, tenantId: long })] });
+    logger.info("€".repeat(60_000), { blob: "x".repeat(70_000) }, Array.from({ length: 20 }, () => long));
+    collect({ trustedContext: facts, sinks: [(batch) => void events.push(...batch)] }).logger.info("short", { blob: "x".repeat(70_000) });
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      const { event: bounded, truncated } = validateAndSerialize(event);
+      expect(truncated).toBe(true);
+      expect(bounded.trusted).toEqual(facts);
+      expect(bounded.ctx).toEqual({ _truncated: true, _reason: "size_limit", _originalSize: expect.any(Number) });
+      expect(bytes(bounded)).toBeLessThanOrEqual(MAX_EVENT_SIZE);
+    }
+  });
+
+  it("keeps a field that a stage made larger while the event can hold it, then marks it", () => {
+    for (const [size, kept] of [[60_000, true], [70_000, false], [300_000, false]] as const) {
+      const grow: PipelineStage = (event) => ({ ...event, trusted: { ...event.trusted, a: "x".repeat(size / 2), b: "x".repeat(size / 2) } });
+      const { logger, events } = collect({ trustedContext: { region: "eu" }, pipeline: [grow] });
+      logger.info("m".repeat(10_000), { a: 1 });
+      const { event } = validateAndSerialize(events[0]);
+      const marker = { _truncated: true, _reason: "size_limit", _originalSize: bytes(events[0]) };
+      expect(event.ctx).toEqual(marker);
+      expect(event.trusted).toEqual(kept ? events[0].trusted : marker);
+      expect(event.msg).toMatch(kept ? /^m+\.\.\.\[truncated\]$/ : /^m{10000}$/);
+      expect(bytes(event)).toBeLessThanOrEqual(MAX_EVENT_SIZE);
+    }
+  });
+});
+
+describe("trusted field redaction", () => {
+  const facts = { apiKey: "example-api-key", note: "password=test-password", "ops@example.com": "ops@example.com", region: "eu" };
+  const masked = { apiKey: "[redacted]", note: "password=[redacted]", "[redacted]": "[redacted]", region: "eu" };
+
+  it("masks names and values as in ctx, also twice", () => {
+    for (const pipeline of [[redactSecFn()], [redactSecFn(), redactSecFn()]]) {
+      const { logger, events } = collect({ trustedContext: facts, pipeline });
+      logger.info("m", facts);
+      expect(events[0].trusted).toEqual(masked);
+      expect(events[0].ctx).toEqual(masked);
+    }
+  });
+
+  it("uses paths under trusted and never replaces the field itself", () => {
+    const { logger, events } = collect({ trustedContext: { owner: "ops@example.com", other: "ops@example.com" }, pipeline: [redactSecFn({ keys: ["trusted"], patterns: [/trusted/, /ops@example\.com/], allowlist: ["trusted.owner"] })] });
+    logger.info("m");
+    expect(events[0].trusted).toEqual({ owner: "ops@example.com", other: "[redacted]" });
+  });
+
+  it("is masked in the console sink, as JSON and as text", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    collect({ trustedContext: facts, pipeline: [redactSecFn()], sinks: [sinkConsole({ json: true }), sinkConsole({ json: false, color: false })] }).logger.info("m", { a: 1 });
+    expect(JSON.parse(log.mock.calls[0][0] as string).trusted).toEqual(masked);
+    expect(log.mock.calls[1][0]).toContain(`{"a":1} trusted=${JSON.stringify(masked)}`);
+  });
+
+  it("is masked in the HTTP sink without a redaction stage", async () => {
+    const fetch = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true, status: 200 }));
+    const { logger } = collect({ trustedContext: facts, sinks: [sinkHttp({ url: "https://logs.example.com/ingest", fetch })] });
+    logger.info("m");
+    await logger.flush();
+    expect(JSON.parse(fetch.mock.calls[0][1].body).events[0].trusted).toEqual(masked);
+  });
+});
+
+// Each of these changed ctx, or lost a trusted field, while trusted fields were laid over ctx.
+describe("ctx is the same as without trustedContext", () => {
+  const email = (name: string) => `${name}@example.com/contact`;
+
+  it("when a stage adds a field after redaction beside a large base value", () => {
+    const { ctx, trusted } = compare({ region: "eu" }, () => ({ payload: "p".repeat(180_000) }), () => ({
+      baseContext: { region: "r".repeat(120_000) },
+      pipeline: [redactSecFn(), addField("tail", "t".repeat(100_000))],
+    }));
+    expect(ctx.tail).toBe("t".repeat(100_000));
+    expect(trusted).toEqual({ region: "eu" });
+  });
+
+  it.each([["without", []], ["with", [redactSecFn()]]])("when an undefined key stands at the end of the budget, %s redaction", (_name, pipeline) => {
+    const { ctx, trusted } = compare({ namespace: undefined, region: "eu" }, () => ({ payload: "p".repeat(MAX_TRAVERSAL - 18), namespace: undefined }), () => ({ pipeline }));
+    expect(Object.keys(ctx)).toContain("payload");
+    expect(trusted).toEqual({ region: "eu" });
+  });
+
+  it.each<[string, PipelineStage]>([
+    ["the old event", (event) => { const redacted = redactSecFn()(event)!; event.ctx = rebuild(redacted).ctx; event.trusted = redacted.trusted; return event; }],
+    ["a spread of it", (event) => rebuild(redactSecFn()(event)!)],
+  ])("when a stage redacts and rebuilds ctx on %s", (_name, stage) => {
+    const { trusted } = compare({ [email("a")]: "eu" }, () => ({ payload: "p".repeat(MAX_TRAVERSAL - 10) }), () => ({ pipeline: [stage] }));
+    expect(trusted).toEqual({ "[redacted]/contact": "eu" });
+  });
+
+  it("when another copy of the package redacts a frozen, rebuilt event", async () => {
+    vi.resetModules();
+    const other = await import("../src/index.js");
+    expect(other.redactSecFn).not.toBe(redactSecFn);
+    const { trusted } = compare({ region: "eu" }, () => ({ payload: "p".repeat(MAX_TRAVERSAL - 10) }), () => ({ pipeline: [(event) => Object.freeze(rebuild(event)), other.redactSecFn()] }));
+    expect(trusted).toEqual({ region: "eu" });
+  });
+
+  it("when a renamed trusted name and a caller's name redact to the same sensitive name", () => {
+    const first = redactSecFn({ patterns: [/x/], replacement: "1" });
+    const { ctx, trusted } = compare({ x2: "fact" }, () => ({ a2: "test-private-value" }), () => ({
+      pipeline: [(event) => rebuild(first(event)!), redactSecFn({ patterns: [/[1a]/], replacement: "n", keys: ["n2"] })],
+    }));
+    expect(ctx).toEqual({ n2: "n" });
+    expect(trusted).toEqual({ n2: "n" });
+  });
+
+  it("when a numbered name is sensitive and a stage copies the event through JSON", () => {
+    const { ctx, trusted } = compare({ [email("a")]: undefined, region: "eu" }, () => ({ [email("b")]: "test-private-value" }), () => ({
+      baseContext: { [email("a")]: "base" },
+      pipeline: [(event) => JSON.parse(JSON.stringify(event)) as LogEvent, redactSecFn({ keys: ["redactedcontact2"] })],
+    }));
+    expect(ctx).toEqual({ "[redacted]/contact": "base", "[redacted]/contact#2": "[redacted]" });
+    expect(trusted).toEqual({ region: "eu" });
+  });
+
+  it("when a stage discards a redacted copy and adds a field named like the marker", () => {
+    const { ctx, trusted } = compare({ "a@example.com": "f".repeat(250_000), region: "eu" }, () => ({}), () => ({
+      pipeline: [(event) => { redactSecFn()(event); return addField("[redacted]", "t".repeat(60_000))(event); }],
+    }));
+    expect(ctx).toEqual({ "[redacted]": "t".repeat(60_000) });
+    expect(trusted).toEqual({ "a@example.com": "[max-size]", region: "eu", _truncated: true });
+  });
+
+  it("when a stage deletes a nested value: the next event and the caller's object keep it", () => {
+    const facts = { actor: { id: "a1", email: "ops@example.com" } };
+    let calls = 0;
+    const strip: PipelineStage = (event) => {
+      if (calls++ === 0) delete (event.trusted?.actor as Fields).email;
+      return event;
+    };
+    const { logger, events } = collect({ trustedContext: facts, pipeline: [strip] });
+    logger.info("one", { a: 1 });
+    logger.info("two", { a: 1 });
+    expect(events.map(({ ctx, trusted }) => ({ ctx, trusted }))).toEqual([
+      { ctx: { a: 1 }, trusted: { actor: { id: "a1" } } },
+      { ctx: { a: 1 }, trusted: { actor: { id: "a1", email: "ops@example.com" } } },
+    ]);
+    expect(facts).toEqual({ actor: { id: "a1", email: "ops@example.com" } });
+  });
+
+  it("when a stage freezes everything it can reach", () => {
+    const deepFreeze = (value: unknown): void => {
+      if (value === null || typeof value !== "object" || Object.isFrozen(value)) return;
+      Object.freeze(value);
+      for (const key of Reflect.ownKeys(value)) deepFreeze((value as Record<PropertyKey, unknown>)[key]);
+    };
+    const facts = { actor: { id: "a1" } };
+    const freeze: PipelineStage = (event) => { deepFreeze(event); return event; };
+    expect(compare(facts, () => ({ user: { id: "u1" } }), () => ({ pipeline: [freeze] })).trusted).toEqual(facts);
+    const { logger, events, errors } = collect({ trustedContext: facts, pipeline: [freeze, redactSecFn()] });
+    logger.info("one");
+    logger.child({ trustedContext: { requestId: "r1" } }).info("two");
+    expect(errors).toEqual([]);
+    expect(events.map((event) => event.trusted)).toEqual([facts, { ...facts, requestId: "r1" }]);
+    expect(Object.isFrozen(facts) || Object.isFrozen(facts.actor)).toBe(false);
+  });
+
+  it("when a large base value cuts the caller's tail and a stage adds a late field", () => {
+    const { ctx, trusted } = compare({ region: "eu" }, () => ({ tail: "t".repeat(240_000) }), () => ({
+      baseContext: { region: "r".repeat(200_000) },
+      pipeline: [redactSecFn(), addField("late", "l".repeat(30_000))],
+    }));
+    expect(ctx.late).toBe("l".repeat(30_000));
+    expect(trusted).toEqual({ region: "eu" });
+  });
+
+  it("when enrichContext supplies the same key as a trusted field", () => {
+    const { ctx, trusted } = compare({ [email("a")]: "fact" }, () => ({ [email("b")]: "test-private-value" }), () => ({
+      pipeline: [enrichContext({ [email("a")]: "enriched" }), redactSecFn({ keys: ["redactedcontact2"] })],
+    }));
+    expect(ctx).toEqual({ "[redacted]/contact": "enriched", "[redacted]/contact#2": "[redacted]" });
+    expect(trusted).toEqual({ "[redacted]/contact": "fact" });
+  });
+});

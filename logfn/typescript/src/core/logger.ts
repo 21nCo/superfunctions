@@ -12,7 +12,7 @@ import type {
   Sink,
 } from "../types.js";
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
-import { mergeContext, sanitizeEvent } from "../validation.js";
+import { mergeContext, sanitizeEvent, sanitizeValue, trustedFields } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
 import { isErrorValue, isRecord, toError } from "../pipeline/redact.js";
 
@@ -53,6 +53,7 @@ interface ResolvedOptions {
   sinks: Sink[];
   now: () => Date;
   baseContext?: Record<string, unknown>;
+  trustedContext?: Record<string, unknown>;
   baseTags?: string[];
   onError: ErrorHandler;
 }
@@ -87,6 +88,7 @@ export class Logger {
       sinks: options.sinks ?? [sinkConsole()],
       now: options.now ?? (() => new Date()),
       baseContext: normalizeContext(options.baseContext),
+      trustedContext: trustedFields(normalizeContext(options.trustedContext)),
       baseTags: normalizeTags(options.baseTags),
       onError: options.onError ?? defaultErrorHandler,
     };
@@ -160,6 +162,11 @@ export class Logger {
     const callContext = normalizeContext(ctx);
     if (this.options.baseContext || callContext) {
       event.ctx = mergeContext(this.options.baseContext, callContext);
+    }
+
+    // A copy per event, so a stage that changes one event changes no later one.
+    if (this.options.trustedContext) {
+      event.trusted = sanitizeValue(this.options.trustedContext) as Record<string, unknown>;
     }
 
     // Like the Python logger, an event without tags has no tags field.
@@ -267,6 +274,7 @@ export class Logger {
       sinks: this.options.sinks,
       now: this.options.now,
       baseContext: overrides.ctx == null ? this.options.baseContext : { ...this.options.baseContext, ...normalizeContext(overrides.ctx) },
+      trustedContext: trustedFields(this.options.trustedContext, normalizeContext(overrides.trustedContext)),
       baseTags: [...(this.options.baseTags ?? []), ...normalizeTags(overrides.tags)],
       onError: this.options.onError,
     });

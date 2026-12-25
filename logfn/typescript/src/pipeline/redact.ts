@@ -64,7 +64,7 @@ export interface RedactionOptions {
 
   /**
    * Paths that skip redaction: ctx paths such as `user.email` or `items[0]`,
-   * and other event fields by name, such as `userId` or `tenantId`. Only the
+   * and other event fields by name, such as `userId` or `trusted.region`. Only the
    * exact path is exempt. Both kinds share one namespace: `userId` exempts the
    * `userId` field and `ctx.userId`, but not `ctx.user.userId`.
    */
@@ -617,7 +617,7 @@ function redactNode(
 
 // Every top-level field is redacted, including fields outside the LogEvent
 // schema that a caller-added stage may have set. Paths for fields other than
-// ctx are their names (`userId`, `tags[0]`); ctx paths start at the ctx root.
+// ctx are their names (`userId`, `tags[0]`, `trusted.region`); ctx paths start at the ctx root.
 // It redacts the JSON-safe copy (one bounded walk), where an error is a record whose fields obey the key rules.
 function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
   const redacted: Record<string, unknown> = {};
@@ -627,6 +627,9 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
       redacted.msg = redactor.allowlist.has(key) ? String(value) : redactText(String(value), redactor);
     } else if (key === "ctx") {
       redacted.ctx = redactNode(value, redactor, "", new Set(), 0);
+    } else if (key === "trusted") {
+      // Like ctx, its name is never sensitive: only the names and values in it are redacted.
+      redacted.trusted = redactNode(value, redactor, key, new Set(), 0);
     } else if (key === "tags" && Array.isArray(value)) {
       redacted.tags = redactNode(Array.from({ length: value.length }, (_, index) => tagText(value[index])), redactor, key, new Set(), 0);
     } else {
