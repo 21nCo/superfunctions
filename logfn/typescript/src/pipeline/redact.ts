@@ -325,7 +325,7 @@ function bracketedValueEnd(input: string, start: number): number {
 // `replacement` together with anything appended to it, a bracketed value, or
 // an optional auth scheme followed by a complete quoted string (escaped quotes
 // included) or an unquoted token. Null when nothing is left to redact.
-export function scanValue(input: string, start: number, replacement: string): ScannedValue | null {
+function scanValue(input: string, start: number, replacement: string): ScannedValue | null {
   if (replacement !== "" && input.startsWith(replacement, start)) {
     const end = unquotedValueEnd(input, start + replacement.length);
     return end > start + replacement.length ? { end, quote: "", tail: start + replacement.length } : null;
@@ -352,7 +352,7 @@ export function scanValue(input: string, start: number, replacement: string): Sc
   return null;
 }
 
-export function lineEnd(input: string, start: number): number {
+function lineEnd(input: string, start: number): number {
   LINE_REST.lastIndex = start;
   LINE_REST.exec(input);
   return LINE_REST.lastIndex;

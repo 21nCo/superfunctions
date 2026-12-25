@@ -91,11 +91,10 @@ when `url` is given.
 
 ## Key-decision events
 
-One versioned event (`version: "1"`, `eventType: "logfn.key_decision"`) for
-every decision about an API key: `stage` (`verify`, `request_limit`, `quota`,
-`permission` or `ip`), `decision` (`allow` or `deny`), `category`,
-`timestamp` (RFC 3339 with capital `T` and `Z` and at most nine fraction digits), `correlation` (`requestId`, optional `eventId`,
-`traceId`, `spanId`) and `identity` (safe ids, `keyRole` and `scopes` only).
+One closed, versioned event for every decision about an API key: `stage`
+(`verify`, `request_limit`, `quota`, `permission` or `ip`), `decision` (`allow`
+or `deny`), `category`, UTC `timestamp`, `correlation` (`requestId`, optional
+`eventId`, `traceId`, `spanId`) and `identity` (safe ids, `keyRole`, `scopes`).
 
 ```ts
 import { createKeyDecisionEvent, fromKeyDecisionLogEvent, toKeyDecisionLogEvent } from "@logfn/core";
@@ -105,30 +104,26 @@ const event = createKeyDecisionEvent({
   decision: "deny",
   category: "quota_exceeded",
   correlation: { requestId: "req-1" },
-  identity: { tenantId: "tenant-1", keyId: "key-1" },
-  metadata: { limit: 1000, remaining: 0 },
+  identity: { tenantId: "tenant-1", keyId: "key-1", scopes: ["billing:read"] },
 });
 const logEvent = toKeyDecisionLogEvent(event); // for any sink; the event is in ctx.keyDecision
 const parsed = fromKeyDecisionLogEvent(logEvent); // { valid: true, event, issues: [] }
 ```
 
-`createKeyDecisionEvent`, `redactKeyDecisionEvent` and `toKeyDecisionLogEvent`
-always redact: the rules below plus raw keys (`ak_`, `rk_`, `sk_` and AuthFn
-secrets with any prefix), JWTs, `Basic` and `ApiKey` credentials, and auth
-header values in header maps, pairs, lists and lines. They throw
-`KeyDecisionEventError` on an invalid event. `validateKeyDecisionEvent` returns
-the issues instead. It refuses unknown versions (`UNSUPPORTED_VERSION`) and
-unknown fields, and it checks the shape only: redact an event that did not come
-from these functions before you log it. Put a credential of any other format
-under a credential-named key, as for all text rules, or match it with
-`patterns` (a short all-lowercase word after `api-key` is read as prose). An id with the exact shape of an AuthFn secret (`<prefix>_` and 32
-mixed-case base64url characters) is redacted too.
+There is no free text. Ids are 1 to 255 letters, digits, `_`, `.` or `-`;
+`category` is a lowercase code of at most 64 characters; a scope is `*`, a name,
+`owner:action` or `owner:*`. Anything else (unknown fields and versions, spaces,
+quotes, header text, URLs, emails) is refused, and so is a value shaped like a
+credential: `ak_`, `rk_` and `sk_` keys, AuthFn secrets with any prefix, JWTs,
+and long opaque base64 (32 characters or more) or hex (40 or more).
+`createKeyDecisionEvent` and `toKeyDecisionLogEvent` then throw
+`KeyDecisionEventError`, so catch it where an event must not affect a decision;
+`validateKeyDecisionEvent` returns the issues. Neither repeats the refused input.
 
-Scopes such as `secrets:read` are names and are kept, so never pass a secret as
-part of one: only the credential formats above are found in them. LogFn's general redaction,
-which `sinkHttp` always runs, reads them as `name: value` text and writes
-`secrets:[redacted]`; exempt their paths with its `allowlist` option (for example
-`keyDecision.identity.scopes[0]`) if the destination needs them.
+Limits: a short secret that looks like a plain id or scope name cannot be
+recognized, so never pass one. Use your own request id, not a caller's header.
+`sinkHttp` always runs the general redaction below, which writes a scope such as
+`secrets:read` as `secrets:[redacted]`; that form is still valid.
 
 ## Redaction
 
