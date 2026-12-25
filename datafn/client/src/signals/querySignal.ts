@@ -227,7 +227,10 @@ function patchRecord(record: any, event: any): any {
   const patched = { ...record, ...event.record };
   if (
     event.resource === KV_RESOURCE_NAME &&
-    !String(event.mutationId).startsWith(KV_SET_MUTATION_ID_PREFIX)
+    !(
+      typeof event.mutationId === "string" &&
+      event.mutationId.startsWith(KV_SET_MUTATION_ID_PREFIX)
+    )
   ) {
     try {
       if (isMergeableValue(record.value) && isMergeableValue(event.record.value)) {

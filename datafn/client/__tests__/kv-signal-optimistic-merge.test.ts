@@ -175,6 +175,19 @@ describe("live KV signal while a write is saved (no storage)", () => {
     await expect.poll(settings.current).toEqual({ a: 1, b: 5 });
   });
 
+  it("still merges and re-reads when the mutation id is not a string", async () => {
+    const settings = await openSettings({ a: 1, b: 2 });
+    // Has no `toString`, so turning it into a string throws.
+    const mutationId = Object.create(null);
+
+    await settings.client
+      .table("kv")
+      .mutate({ operation: "merge", id: "kv:settings", mutationId, record: { value: { b: 5 } } } as any);
+
+    expect(settings.current()).toEqual({ a: 1, b: 5 });
+    await expect.poll(settings.heldReads).toBeGreaterThan(0);
+  });
+
   it("still replaces an object field of another resource", async () => {
     const docs = await openSignal("docs", "docs:1", { a: 1, b: 2 });
 
