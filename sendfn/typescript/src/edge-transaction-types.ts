@@ -1,3 +1,5 @@
+import type { EmailSendAttempt } from './email/provider';
+
 // Edge declarations describe the records without requiring the server schema library.
 export type EdgeEmailTransaction = {
   id: string;
@@ -8,6 +10,8 @@ export type EdgeEmailTransaction = {
   templateId: string | null;
   templateData: Record<string, any> | null;
   provider: string;
+  /** Providers tried, in order, when the client has an ordered provider list. */
+  attempts?: EmailSendAttempt[];
   providerMessageId: string | null;
   status: 'pending' | 'sent' | 'delivered' | 'bounced' | 'complained' | 'failed';
   sentAt: Date | null;
