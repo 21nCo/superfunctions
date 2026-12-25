@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createMcpFnServer, type McpFnServer } from "@mcpfn/core";
@@ -430,7 +430,9 @@ export async function forward(
   port: number
 ): Promise<void> {
   // A page that rebinds its own DNS name to 127.0.0.1 still sends that name as the Host.
-  if (!isOwnHost(req.headers.host, port)) {
+  // Exactly one Host: `req.headers` would keep the first of several.
+  const hosts = req.headersDistinct.host ?? [];
+  if (hosts.length !== 1 || !isOwnHost(hosts[0], port)) {
     res.writeHead(403).end();
     return;
   }
@@ -446,12 +448,15 @@ export async function forward(
   for (const [name, value] of Object.entries(req.headers)) {
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) headers.append(name, item);
   }
-  const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  // The handler reads a copy, so a body it refuses unread or cuts off is still drained from the
+  // socket once the answer is sent; otherwise the connection's next request would never be read.
+  const body = req.method !== "GET" && req.method !== "HEAD" ? req.pipe(new PassThrough()) : undefined;
+  if (body) res.once("finish", () => req.unpipe(body).resume());
   const response = await handler(
     new Request(`http://${HTTP_HOST}:${port}${target}`, {
       method: req.method,
       headers,
-      body: hasBody ? (Readable.toWeb(req) as ReadableStream<Uint8Array>) : undefined,
+      body: body ? (Readable.toWeb(body) as ReadableStream<Uint8Array>) : undefined,
       signal: controller.signal,
       duplex: "half",
     } as RequestInit & { duplex: "half" })
@@ -475,6 +480,7 @@ async function serveHttp(
 ): Promise<void> {
   let boundPort = port;
   const handler = await server.createWebStandardHandler();
+  if (signal?.aborted) return;
   const http = createServer((req, res) => {
     forward(handler, req, res, boundPort).catch(() => {
       if (!res.headersSent) res.writeHead(500);

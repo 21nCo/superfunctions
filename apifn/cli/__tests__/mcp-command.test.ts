@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { createServer, IncomingMessage, request as httpRequest, ServerResponse, type IncomingHttpHeaders, type Server } from "node:http";
+import { Agent, createServer, IncomingMessage, request as httpRequest, ServerResponse, type IncomingHttpHeaders, type Server } from "node:http";
 import { connect, Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
@@ -454,6 +454,32 @@ describe("apifn mcp --http (built CLI)", () => {
     expect(output.stderr).not.toMatch(/Error|\n\s+at /);
   }, 30_000);
 
+  it("answers the next request on a connection whose last request body it did not read", async () => {
+    const { endpoint } = await startHttp(["--base-url", apiUrl]);
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const post = (extra: Record<string, string>, body: string) =>
+      new Promise<{ status?: number; reused: boolean }>((resolve, reject) => {
+        const req = httpRequest(endpoint, { method: "POST", agent, headers: { ...headers, ...extra }, timeout: 5_000 }, (res) => {
+          res.resume();
+          res.once("end", () => resolve({ status: res.statusCode, reused: req.reusedSocket }));
+        });
+        req.once("timeout", () => req.destroy(new Error("no answer")));
+        req.once("error", reject);
+        req.end(body);
+      });
+    const list = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    try {
+      // Refused from its headers, and refused part way through (over the transport's 4 MiB limit).
+      expect(await post({ origin: "https://page.example.test" }, "x".repeat(1_000_000))).toEqual({ status: 403, reused: false });
+      expect(await post({}, list)).toEqual({ status: 200, reused: true });
+      expect((await post({ "transfer-encoding": "chunked" }, "x".repeat(8_000_000))).status).toBe(413);
+      expect((await post({}, list)).status).toBe(200);
+    } finally {
+      agent.destroy();
+    }
+  }, 30_000);
+
   it("exits 2 with one line and no stack trace when the port is taken", async () => {
     const { port } = new URL(apiUrl);
     const result = await runBin(["mcp", "--spec", ONE_SERVER_SPEC, "--http", port], { cwd: await tempDir("apifn-mcp-taken-") });
@@ -485,6 +511,9 @@ describe("apifn mcp --http requests (in process)", () => {
   it.each([
     ["localhost", "/mcp", 204],
     ["127.0.0.1:80", "/mcp?x=1", 204],
+    [["127.0.0.1:80", "other.example.test"], "/mcp", 403],
+    [["other.example.test", "127.0.0.1:80"], "/mcp", 403],
+    [[], "/mcp", 403],
     ["127.0.0.1:80", "/other/../mcp", 404],
     ["127.0.0.1:80", "/%2e/mcp", 404],
     ["127.0.0.1:80", "http://127.0.0.1/mcp", 404],
@@ -494,7 +523,7 @@ describe("apifn mcp --http requests (in process)", () => {
     const req = new IncomingMessage(new Socket());
     req.method = "GET";
     req.url = target;
-    req.headers.host = host;
+    req.headersDistinct = { host: [host].flat() };
     const res = new ServerResponse(req);
     const handler = vi.fn(async (_request: Request) => new Response(null, { status: 204 }));
 
@@ -537,6 +566,18 @@ describe("apifn mcp --http requests (in process)", () => {
     expect(await run).toBe(0);
     unchanged("after --http");
     expect(await canConnect("127.0.0.1", port)).toBe(false);
+  }, 30_000);
+
+  it("resolves 0 without opening the port when the caller aborts just before", async () => {
+    const stop = new AbortController();
+    // The API fixture holds this port, so trying to listen would exit 2.
+    const code = await runCli(["mcp", "--base-url", BASE, "--http", new URL(apiUrl).port], {
+      cwd: FIXTURE_DIR, stdout: () => {}, signal: stop.signal,
+      stderr: (text) => {
+        if (text.startsWith("Skipped operations")) stop.abort();
+      },
+    });
+    expect({ code, aborted: stop.signal.aborted }).toEqual({ code: 0, aborted: true });
   }, 30_000);
 
   it("reports nothing as it starts with --quiet, but still serves", async () => {
