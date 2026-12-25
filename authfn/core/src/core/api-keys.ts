@@ -57,6 +57,8 @@ export interface SanitizedApiKey {
   /** Leading characters of the secret; null for a key created before schema v5. */
   displayPrefix: string | null;
   enabled: boolean;
+  /** The key's own state when it was read; the first that applies of revoked, expired and disabled. */
+  status: ApiKeyStatus;
   scopes?: string[];
   metadata?: Record<string, unknown>;
   expiresAt?: Date | null;
@@ -65,6 +67,37 @@ export interface SanitizedApiKey {
   createdAt: Date;
   updatedAt: Date;
 }
+
+export type ApiKeyStatus = 'active' | 'disabled' | 'expired' | 'revoked';
+
+/**
+ * Whose keys a read may return: one owner's, or an operator's view. AuthFn does
+ * not decide who is an operator: pass `operator: true` only after your
+ * application has authorized the caller. An operator reads every key of the
+ * namespace, or with `userId` one owner's keys (null: unowned service keys).
+ */
+export type ApiKeyReadScope =
+  | { userId: string; operator?: false }
+  | { operator: true; userId?: string | null };
+
+export interface ListApiKeysOptions {
+  /** Returns only the keys issued for this identity. */
+  externalIdentity?: string;
+  /** Page size; `AUTHFN_API_KEY_PAGE_LIMIT` by default and at most. */
+  limit?: number;
+  /** The previous page's `nextCursor`. */
+  cursor?: string;
+  now?: () => Date;
+}
+
+export interface ApiKeyPage {
+  keys: SanitizedApiKey[];
+  /** Null on the last page. */
+  nextCursor: string | null;
+}
+
+/** The most keys one page holds. A higher requested limit is lowered to it. */
+export const AUTHFN_API_KEY_PAGE_LIMIT = 100;
 
 export async function createApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
@@ -154,6 +187,96 @@ export async function createApiKey(
   };
 }
 
+/**
+ * One page of the keys in `scope`, as safe metadata, oldest first (creation
+ * time, then ID).
+ */
+export async function listApiKeys(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  scope: ApiKeyReadScope,
+  options: ListApiKeysOptions = {}
+): Promise<ApiKeyPage> {
+  const { externalIdentity } = options;
+  assertValidReadScope(scope);
+  assertValidExternalIdentity(externalIdentity);
+  const limit = resolvePageLimit(options.limit);
+  const after = options.cursor === undefined ? null : decodeApiKeyCursor(options.cursor);
+  const where = [
+    ...(scope.userId === undefined ? [] : [{ field: 'userId', operator: 'eq' as const, value: scope.userId }]),
+    ...(externalIdentity === undefined
+      ? []
+      : [{ field: 'externalIdentity', operator: 'eq' as const, value: externalIdentity }]),
+    ...(after ? [{ field: 'createdAt', operator: 'gte' as const, value: new Date(after.createdAt) }] : [])
+  ];
+  const inScope = (record: AuthFnApiKeyRecord) => isInReadScope(record, scope)
+    && (externalIdentity === undefined || record.externalIdentity === externalIdentity);
+
+  // A database can store a finer time than the cursor's milliseconds, so the
+  // read restarts at the cursor's millisecond and skips up to its key. Rows of
+  // that millisecond are held until the key is found; when it was deleted, the
+  // ones with a higher ID follow it.
+  const found: AuthFnApiKeyRecord[] = [];
+  let held: AuthFnApiKeyRecord[] | null = after ? [] : null;
+  const releaseHeld = () => {
+    found.push(...(held ?? []).filter((record) => record.id > after!.id));
+    held = null;
+  };
+  // One extra row shows whether another page follows, one is the cursor's key.
+  const batchSize = limit + 2;
+  for (let offset = 0; found.length <= limit; offset += batchSize) {
+    const batch = await config.database.findMany<AuthFnApiKeyRecord>({ // NOSONAR S9382: paged scan
+      model: 'api_keys',
+      where,
+      orderBy: [
+        { field: 'createdAt', direction: 'asc' },
+        { field: 'id', direction: 'asc' }
+      ],
+      limit: batchSize,
+      offset,
+      namespace: namespace(config)
+    });
+    for (const record of batch.filter(inScope)) {
+      if (held && new Date(record.createdAt).getTime() > after!.createdAt) releaseHeld();
+      if (!held) found.push(record);
+      else if (record.id === after!.id) held = null;
+      else held.push(record);
+    }
+    if (batch.length < batchSize) {
+      if (held) releaseHeld();
+      break;
+    }
+  }
+
+  const page = found.slice(0, limit);
+  const now = options.now?.() ?? new Date();
+  return {
+    keys: page.map((record) => sanitizeApiKeyRecord(record, now)),
+    nextCursor: found.length > limit ? encodeApiKeyCursor(page[page.length - 1]) : null
+  };
+}
+
+/**
+ * One key in `scope`, as safe metadata. A key outside the scope fails exactly
+ * like a missing one.
+ */
+export async function getApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  scope: ApiKeyReadScope,
+  keyId: string,
+  options?: { now?: () => Date }
+): Promise<SanitizedApiKey> {
+  assertValidReadScope(scope);
+  const record = isStorableText(keyId) ? await findApiKeyById(config, keyId) : null;
+  if (!record || record.id !== keyId || !isInReadScope(record, scope)) {
+    throw new AuthFnNotFoundError('API key not found', { keyId });
+  }
+  return sanitizeApiKeyRecord(record, options?.now?.() ?? new Date());
+}
+
+/**
+ * Every key of one owner in one array, for trusted server code. The result is
+ * not bounded; use `listApiKeys` to answer a request.
+ */
 export async function listApiKeysForUser(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   userId: string,
@@ -422,7 +545,8 @@ export function isApiKeyEnabled(record: Pick<AuthFnApiKeyRecord, 'enabled'>): bo
   return record.enabled == null || Boolean(record.enabled);
 }
 
-export function sanitizeApiKeyRecord(record: AuthFnApiKeyRecord): SanitizedApiKey {
+/** The key's metadata without its secret hash; fields are listed one by one so a new column stays private. */
+export function sanitizeApiKeyRecord(record: AuthFnApiKeyRecord, now: Date = new Date()): SanitizedApiKey {
   return {
     id: record.id,
     userId: record.userId,
@@ -430,6 +554,7 @@ export function sanitizeApiKeyRecord(record: AuthFnApiKeyRecord): SanitizedApiKe
     externalIdentity: record.externalIdentity ?? null,
     displayPrefix: record.displayPrefix ?? null,
     enabled: isApiKeyEnabled(record),
+    status: readApiKeyStatus(record, now),
     scopes: record.scopes,
     metadata: record.metadata,
     expiresAt: record.expiresAt ?? null,
@@ -439,6 +564,56 @@ export function sanitizeApiKeyRecord(record: AuthFnApiKeyRecord): SanitizedApiKe
     updatedAt: record.updatedAt
   };
 }
+
+function readApiKeyStatus(record: AuthFnApiKeyRecord, now: Date): ApiKeyStatus {
+  if (record.revokedAt) return 'revoked';
+  if (record.expiresAt && new Date(record.expiresAt).getTime() <= now.getTime()) return 'expired';
+  return isApiKeyEnabled(record) ? 'active' : 'disabled';
+}
+
+/** Compared here as well as in the query: MySQL's default collation also matches another case. */
+function isInReadScope(record: AuthFnApiKeyRecord, scope: ApiKeyReadScope): boolean {
+  return scope.userId === undefined || (record.userId ?? null) === scope.userId;
+}
+
+function assertValidReadScope(scope: ApiKeyReadScope): void {
+  const isOwner = typeof scope?.userId === 'string' && scope.userId.length > 0;
+  if (!isOwner && !(scope?.operator === true && scope.userId == null)) {
+    throw new AuthFnValidationError('API key reads need an owner or operator scope', { field: 'scope' });
+  }
+}
+
+function resolvePageLimit(limit: number = AUTHFN_API_KEY_PAGE_LIMIT): number {
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new AuthFnValidationError('limit must be a positive integer', { field: 'limit' });
+  }
+  return Math.min(limit, AUTHFN_API_KEY_PAGE_LIMIT);
+}
+
+interface ApiKeyCursor {
+  createdAt: number;
+  id: string;
+}
+
+/** A position only. The scope is applied to every read, so a cursor grants nothing. */
+function encodeApiKeyCursor(record: AuthFnApiKeyRecord): string {
+  return Buffer.from(JSON.stringify([new Date(record.createdAt).getTime(), record.id])).toString('base64url');
+}
+
+function decodeApiKeyCursor(cursor: string): ApiKeyCursor {
+  try {
+    const [createdAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as [unknown, unknown];
+    if (Number.isInteger(createdAt) && Math.abs(createdAt as number) <= MAX_CURSOR_TIME && typeof id === 'string') {
+      return { createdAt: createdAt as number, id };
+    }
+  } catch {
+    // Reported below, like a decoded value of another shape.
+  }
+  throw new AuthFnValidationError('Invalid API keys cursor', { field: 'cursor' });
+}
+
+/** The end of year 2999, which every supported database can compare with. */
+const MAX_CURSOR_TIME = Date.UTC(3000, 0) - 1;
 
 /** Random characters of the secret shown in its display prefix; the other 26 (156 bits) stay secret. */
 const DISPLAY_PREFIX_RANDOM_LENGTH = 6;
@@ -476,12 +651,16 @@ function assertValidApiKeyName(name: string): void {
   }
 }
 
+/** Databases cannot store, and some refuse to compare, NUL or an unpaired surrogate. */
+function isStorableText(value: unknown): value is string {
+  return typeof value === 'string' && !/[\0\uD800-\uDFFF]/u.test(value);
+}
+
 function assertValidExternalIdentity(externalIdentity: string | undefined): void {
   if (externalIdentity === undefined) {
     return;
   }
-  // Databases cannot store NUL or an unpaired surrogate unchanged.
-  if (typeof externalIdentity !== 'string' || externalIdentity.trim().length === 0 || /[\0\uD800-\uDFFF]/u.test(externalIdentity)) {
+  if (!isStorableText(externalIdentity) || externalIdentity.trim().length === 0) {
     throw new AuthFnValidationError('API key external identity must be a non-empty string without NUL or unpaired surrogate characters', {
       field: 'externalIdentity'
     });
