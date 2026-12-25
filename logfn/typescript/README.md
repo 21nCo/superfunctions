@@ -89,6 +89,39 @@ when `url` is given.
   removed; then the message is shortened. A custom sink receives the
   sanitized event without a size bound.
 
+## Key-decision events
+
+One versioned event (`version: "1"`, `eventType: "logfn.key_decision"`) for
+every decision about an API key: `stage` (`verify`, `request_limit`, `quota`,
+`permission` or `ip`), `decision` (`allow` or `deny`), `category`,
+`timestamp` (RFC 3339), `correlation` (`requestId`, optional `eventId`,
+`traceId`, `spanId`) and `identity` (safe ids, `keyRole` and `scopes` only).
+
+```ts
+import { createKeyDecisionEvent, fromKeyDecisionLogEvent, toKeyDecisionLogEvent } from "@logfn/core";
+
+const event = createKeyDecisionEvent({
+  stage: "quota",
+  decision: "deny",
+  category: "quota_exceeded",
+  correlation: { requestId: "req-1" },
+  identity: { tenantId: "tenant-1", keyId: "key-1" },
+  metadata: { limit: 1000, remaining: 0 },
+});
+const logEvent = toKeyDecisionLogEvent(event); // for any sink; the event is in ctx.keyDecision
+const parsed = fromKeyDecisionLogEvent(logEvent); // { valid: true, event, issues: [] }
+```
+
+`createKeyDecisionEvent`, `redactKeyDecisionEvent` and `toKeyDecisionLogEvent`
+always redact: the rules below plus raw keys (`ak_`, `rk_`, `sk_` and AuthFn
+secrets with any prefix), JWTs, `Basic` and `ApiKey` credentials, and auth
+header values in header maps, pairs, lists and lines. They throw
+`KeyDecisionEventError` on an invalid event. `validateKeyDecisionEvent` returns
+the issues instead. It refuses unknown versions (`UNSUPPORTED_VERSION`) and
+unknown fields, and it checks the shape only: redact an event that did not come
+from these functions before you log it. Put a credential of any other format
+under a credential-named key, as for all text rules.
+
 ## Redaction
 
 `redactSecFn(options)` (stage) and `redactEvent(event, options)` redact the

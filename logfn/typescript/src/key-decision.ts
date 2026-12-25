@@ -158,11 +158,16 @@ export const KEY_DECISION_REDACTION_KEYS: readonly string[] = [
   "rawAuthHeader", "rawAuthHeaders", "wwwAuthenticate", "proxyAuthenticate", "xApiKeyHash",
 ];
 
+// Any letter case; the credential must hold a capital, digit or `=`, so "basic plan" prose is kept.
 const BASIC_AUTH_CREDENTIAL =
-  /(?<![A-Za-z0-9_-])Basic[ \t]+(?=[A-Za-z0-9+/_=-]{8,}(?![A-Za-z0-9+/_=-]))(?:[A-Za-z0-9+/_-]{4})*(?:[A-Za-z0-9+/_-]{4}|[A-Za-z0-9+/_-]{3}=|[A-Za-z0-9+/_-]{2}==)/g;
+  /(?<![A-Za-z0-9_-])[Bb][Aa][Ss][Ii][Cc][ \t]+(?=[A-Za-z0-9+/_-]*[A-Z0-9=])(?=[A-Za-z0-9+/_=-]{8,}(?![A-Za-z0-9+/_=-]))(?:[A-Za-z0-9+/_-]{4})*(?:[A-Za-z0-9+/_-]{4}|[A-Za-z0-9+/_-]{3}=|[A-Za-z0-9+/_-]{2}==)/g;
 const API_KEY_SCHEME = /(?<![A-Za-z0-9_-])Api-?Key[ \t]+[A-Za-z0-9\-._~+/=]{6,}/gi;
 const JWT_TOKEN = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/g;
 const RAW_KEY_MATERIAL = /(?<![A-Za-z0-9_-])(?:ak|rk|sk)_[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g;
+// AuthFn secrets are `<prefix>_` plus 24 random bytes in base64url (32 characters), and the prefix is
+// configurable. Mixed case is required, so prefixed ids (hex, UUID) and snake_case names are kept.
+const PREFIXED_SECRET =
+  /(?<![A-Za-z0-9_-])[A-Za-z][A-Za-z0-9_-]*_(?=[A-Za-z0-9_-]{0,31}[A-Z])(?=[A-Za-z0-9_-]{0,31}[a-z])[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/g;
 const RAW_AUTH_HEADER_LINE =
   /(?<![A-Za-z0-9_-])(?:(?:WWW|Proxy)-Authenticate|X-(?:[A-Za-z0-9-]+-)?Auth(?:-[A-Za-z0-9-]+)?|X-(?:[A-Za-z0-9-]+-)?(?:Key|Token|Secret))[ \t]*:[ \t]*[^ \t\r\n][^\r\n]*/gi;
 
@@ -173,34 +178,39 @@ export const KEY_DECISION_REDACTION_PATTERNS: readonly RegExp[] = [
   API_KEY_SCHEME,
   JWT_TOKEN,
   RAW_KEY_MATERIAL,
+  PREFIXED_SECRET,
   RAW_AUTH_HEADER_LINE,
 ];
 
 const AUTH_HEADER_KEY_PATTERN =
   /^(?:(?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie|www[-_]?authenticate|proxy[-_]?authenticate|(?:raw|auth)[-_]?headers?|x[-_]auth(?:$|[-_])|x[-_](?:.*[-_])?(?:auth|token|secret|key|cred|credential|credentials|session|session[-_]?id|sig|signature))$/i;
 const HEADER_CONTAINER_KEYS = new Set([
-  "headers", "requestheaders", "responseheaders", "httpheaders", "incomingheaders", "outgoingheaders",
+  "header", "headers", "requestheaders", "responseheaders", "httpheaders", "incomingheaders", "outgoingheaders",
 ]);
 
 const VERSION_SET = new Set<string>(SUPPORTED_KEY_DECISION_EVENT_VERSIONS);
 const STAGE_SET = new Set<string>(KEY_DECISION_STAGES);
 const OUTCOME_SET = new Set<string>(KEY_DECISION_OUTCOMES);
 const ROLE_SET = new Set<string>(KEY_DECISION_KEY_ROLES);
-const ROOT_KEYS = new Set<string>([
+const ROOT_KEYS = [
   "version", "eventType", "stage", "decision", "category", "timestamp", "correlation", "identity", "metadata",
-]);
+] as const;
+const ROOT_KEY_SET = new Set<string>(ROOT_KEYS);
 const CORRELATION_KEYS = ["requestId", "eventId", "traceId", "spanId"] as const;
 const CORRELATION_KEY_SET = new Set<string>(CORRELATION_KEYS);
 const SAFE_IDENTITY_STRING_KEYS = [
   "tenantId", "installationId", "organizationId", "workspaceId", "projectId",
   "environmentId", "namespace", "keyId", "apiId", "userId", "actorId", "subjectId",
 ] as const;
-const SAFE_IDENTITY_KEY_SET = new Set<string>([...SAFE_IDENTITY_STRING_KEYS, "keyRole", "scopes"]);
+const SAFE_IDENTITY_KEYS = [...SAFE_IDENTITY_STRING_KEYS, "keyRole", "scopes"] as const;
+const SAFE_IDENTITY_KEY_SET = new Set<string>(SAFE_IDENTITY_KEYS);
 const CATEGORY_PATTERN = /^[a-z][a-z0-9_.-]{0,63}$/;
 const RFC3339_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|([+-])(\d{2}):(\d{2}))$/;
 
 const isNonEmptyString = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+const hasOtherKeys = (value: Record<string, unknown>, allowed: ReadonlySet<string>): boolean =>
+  Object.keys(value).some((key) => !allowed.has(key));
 const normalizeHeaderKey = (key: string): string => key.toLowerCase().replace(/[^a-z0-9]/g, "");
 const isAuthHeaderKey = (key: string, extraKeys: readonly string[]): boolean =>
   AUTH_HEADER_KEY_PATTERN.test(key) || isSensitiveKey(key, extraKeys);
@@ -233,12 +243,14 @@ function scrubHeaderValue(value: unknown, replacement: string, extraKeys: readon
     );
   }
   if (!isRecord(value)) return value;
+  // `{ name: "Authorization", value: "..." }` header records
+  const namesAuthHeader = [value.name, value.key].some((name) => typeof name === "string" && isAuthHeaderKey(name, extraKeys));
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
     setOwn(
       out,
       key,
-      isAuthHeaderKey(key, extraKeys)
+      isAuthHeaderKey(key, extraKeys) || (namesAuthHeader && (key === "value" || key === "values"))
         ? replacement
         : scrubHeaderValue(entry, replacement, extraKeys, HEADER_CONTAINER_KEYS.has(normalizeHeaderKey(key)))
     );
@@ -246,7 +258,11 @@ function scrubHeaderValue(value: unknown, replacement: string, extraKeys: readon
   return out;
 }
 
-/** Validates an unknown value against the versioned KeyDecisionEvent contract; unknown versions fail with UNSUPPORTED_VERSION. */
+/**
+ * Validates an unknown value against the versioned KeyDecisionEvent contract;
+ * unknown versions fail with UNSUPPORTED_VERSION. Issues never repeat input
+ * values or unexpected field names, since either may hold a credential.
+ */
 export function validateKeyDecisionEvent(value: unknown): KeyDecisionValidationResult {
   if (!isRecord(value)) {
     return { valid: false, issues: [{ code: "INVALID_EVENT", path: "", message: "Event must be a plain object" }] };
@@ -254,11 +270,9 @@ export function validateKeyDecisionEvent(value: unknown): KeyDecisionValidationR
   const issues: KeyDecisionValidationIssue[] = [];
   const push = (code: KeyDecisionValidationErrorCode, path: string, message: string) => void issues.push({ code, path, message });
 
-  for (const key of Object.keys(value)) {
-    if (!ROOT_KEYS.has(key)) push("UNEXPECTED_FIELD", key, `Unexpected field "${key}" on key-decision event`);
-  }
+  if (hasOtherKeys(value, ROOT_KEY_SET)) push("UNEXPECTED_FIELD", "", `Only these fields are allowed: ${ROOT_KEYS.join(", ")}`);
   if (typeof value.version !== "string" || !VERSION_SET.has(value.version)) {
-    push("UNSUPPORTED_VERSION", "version", `Unsupported key-decision event version: ${String(value.version)}`);
+    push("UNSUPPORTED_VERSION", "version", `version must be one of: ${SUPPORTED_KEY_DECISION_EVENT_VERSIONS.join(", ")}`);
   }
   if (value.eventType !== KEY_DECISION_EVENT_TYPE) {
     push("INVALID_EVENT_TYPE", "eventType", `eventType must be "${KEY_DECISION_EVENT_TYPE}"`);
@@ -281,8 +295,8 @@ export function validateKeyDecisionEvent(value: unknown): KeyDecisionValidationR
   if (!isRecord(value.correlation)) {
     push("INVALID_CORRELATION", "correlation", "correlation must be a plain object");
   } else {
-    for (const key of Object.keys(value.correlation)) {
-      if (!CORRELATION_KEY_SET.has(key)) push("INVALID_CORRELATION", `correlation.${key}`, `Unexpected correlation field "${key}"`);
+    if (hasOtherKeys(value.correlation, CORRELATION_KEY_SET)) {
+      push("INVALID_CORRELATION", "correlation", `Only these fields are allowed: ${CORRELATION_KEYS.join(", ")}`);
     }
     if (!isNonEmptyString(value.correlation.requestId)) {
       push("INVALID_CORRELATION", "correlation.requestId", "correlation.requestId must be a non-empty string");
@@ -297,8 +311,8 @@ export function validateKeyDecisionEvent(value: unknown): KeyDecisionValidationR
   if (!isRecord(value.identity)) {
     push("INVALID_IDENTITY", "identity", "identity must be a plain object");
   } else {
-    for (const key of Object.keys(value.identity)) {
-      if (!SAFE_IDENTITY_KEY_SET.has(key)) push("INVALID_IDENTITY", `identity.${key}`, `Unsafe or unknown identity field "${key}"`);
+    if (hasOtherKeys(value.identity, SAFE_IDENTITY_KEY_SET)) {
+      push("INVALID_IDENTITY", "identity", `Only these fields are allowed: ${SAFE_IDENTITY_KEYS.join(", ")}`);
     }
     for (const field of SAFE_IDENTITY_STRING_KEYS) {
       if (value.identity[field] !== undefined && !isNonEmptyString(value.identity[field])) {
@@ -358,27 +372,19 @@ export function redactKeyDecisionEvent(
   const patterns = [...KEY_DECISION_REDACTION_PATTERNS, ...(options.patterns ?? [])];
   const replacement = options.replacement ?? REDACTED;
 
-  const redactedEnvelope = redactEvent(
-    { ts: "1970-01-01T00:00:00.000Z", level: "info", msg: KEY_DECISION_EVENT_TYPE, name: KEY_DECISION_EVENT_TYPE, version: DEFAULT_VERSION, ctx: { event } },
+  if (!isRecord(event)) return assertValidKeyDecisionEvent(event);
+  // Schema fields only, metadata last: the walk is bounded, so oversized metadata must not use up the other fields' budget.
+  const projected = pickOwn(event, ROOT_KEYS);
+  if (isRecord(projected.correlation)) projected.correlation = pickOwn(projected.correlation, CORRELATION_KEYS);
+  if (isRecord(projected.identity)) projected.identity = pickOwn(projected.identity, SAFE_IDENTITY_KEYS);
+
+  const envelope = redactEvent(
+    { ts: "1970-01-01T00:00:00.000Z", level: "info", msg: KEY_DECISION_EVENT_TYPE, name: KEY_DECISION_EVENT_TYPE, version: DEFAULT_VERSION, ctx: { event: projected } },
     { keys, patterns, replacement }
   );
-  const raw = (redactedEnvelope.ctx as { event?: unknown } | undefined)?.event;
-  if (!isRecord(raw)) return assertValidKeyDecisionEvent(raw);
-
-  const projected: Record<string, unknown> = {
-    version: raw.version,
-    eventType: raw.eventType,
-    stage: raw.stage,
-    decision: raw.decision,
-    category: raw.category,
-    timestamp: raw.timestamp,
-    correlation: isRecord(raw.correlation) ? pickOwn(raw.correlation, CORRELATION_KEYS) : raw.correlation,
-    identity: isRecord(raw.identity) ? pickOwn(raw.identity, [...SAFE_IDENTITY_STRING_KEYS, "keyRole", "scopes"]) : raw.identity,
-  };
-  if (raw.metadata !== undefined) {
-    projected.metadata = isRecord(raw.metadata) ? scrubHeaderValue(raw.metadata, replacement, keys, false) : raw.metadata;
-  }
-  return assertValidKeyDecisionEvent(projected);
+  const redacted = (envelope.ctx as { event: Record<string, unknown> }).event;
+  if (isRecord(redacted.metadata)) redacted.metadata = scrubHeaderValue(redacted.metadata, replacement, keys, false);
+  return assertValidKeyDecisionEvent(redacted);
 }
 
 /** Builds, validates and redacts a KeyDecisionEvent. Throws KeyDecisionEventError on contract violations. */
@@ -397,8 +403,8 @@ export function createKeyDecisionEvent(
         : input.timestamp;
 
   const candidate: Record<string, unknown> = {
-    version: input.version ?? KEY_DECISION_EVENT_VERSION,
-    eventType: input.eventType ?? KEY_DECISION_EVENT_TYPE,
+    version: input.version === undefined ? KEY_DECISION_EVENT_VERSION : input.version,
+    eventType: input.eventType === undefined ? KEY_DECISION_EVENT_TYPE : input.eventType,
     stage: input.stage,
     decision: input.decision,
     category: input.category,

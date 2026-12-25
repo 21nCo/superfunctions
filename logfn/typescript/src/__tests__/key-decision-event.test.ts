@@ -363,6 +363,71 @@ describe("key-decision event redaction", () => {
     expect(redactKeyDecisionEvent(redacted)).toEqual(redacted);
   });
 
+  it("redacts AuthFn secrets with a custom prefix but keeps prefixed ids", () => {
+    // The shape AuthFn issues: a configurable prefix plus 24 bytes in base64url.
+    const secret = `acme_live_${base64Url("test-custom-prefix-key-1")}`;
+    const ids = {
+      hexId: `key_${"0".repeat(15)}1`,
+      compactUuid: `org_${"0".repeat(31)}1`,
+      uuid: "tenant_00000000-0000-4000-8000-000000000001",
+      snake: "monthly_request_quota_for_the_whole_organization_plan",
+    };
+
+    const redacted = createKeyDecisionEvent({
+      stage: "verify",
+      decision: "deny",
+      category: KEY_DECISION_CATEGORIES.invalidKey,
+      correlation: { requestId: secret },
+      identity: { tenantId: ids.uuid, organizationId: ids.compactUuid, keyId: ids.hexId, subjectId: secret },
+      metadata: { note: `presented ${secret}.`, ...ids },
+    });
+
+    expect(JSON.stringify(redacted)).not.toContain(secret);
+    expect(redacted.correlation.requestId).toBe(REDACTED);
+    expect(redacted.identity).toEqual({
+      tenantId: ids.uuid,
+      organizationId: ids.compactUuid,
+      keyId: ids.hexId,
+      subjectId: REDACTED,
+    });
+    expect(redacted.metadata).toEqual({ note: `presented ${REDACTED}.`, ...ids });
+  });
+
+  it("redacts name/value header records, single header pairs and lowercase basic credentials", () => {
+    const opaque = "test-opaque-header-val";
+    const basic = Buffer.from("test-user:test-pass", "utf8").toString("base64");
+    const redacted = createKeyDecisionEvent({
+      ...KEY_DECISION_FAMILY_FIXTURES.verify,
+      metadata: {
+        headers: [
+          { name: "Authorization", value: opaque },
+          { key: "X-Custom-Auth", values: [opaque] },
+          { name: "Accept", value: "application/json" },
+        ],
+        header: ["X-Custom-Auth", opaque],
+        note: `rejected basic ${basic}`,
+      },
+    });
+
+    expect(redacted.metadata).toEqual({
+      headers: [
+        { name: "Authorization", value: REDACTED },
+        { key: "X-Custom-Auth", values: REDACTED },
+        { name: "Accept", value: "application/json" },
+      ],
+      header: ["X-Custom-Auth", REDACTED],
+      note: `rejected ${REDACTED}`,
+    });
+  });
+
+  it("keeps the required fields when oversized metadata comes first", () => {
+    const { metadata: _metadata, ...rest } = KEY_DECISION_FAMILY_FIXTURES.quota;
+    const redacted = redactKeyDecisionEvent({ metadata: { blob: "x".repeat(2_000_000), after: 1 }, ...rest });
+
+    expect(redacted).toMatchObject(rest);
+    expect(redacted.metadata?.blob).toBe("[max-size]");
+  });
+
   it("strips smuggled unsafe fields from root, correlation and identity in redactKeyDecisionEvent", () => {
     const smuggled = {
       ...KEY_DECISION_FAMILY_FIXTURES.verify,
@@ -454,13 +519,40 @@ describe("key-decision event validator", () => {
     }
   });
 
-  it("refuses unknown version in createKeyDecisionEvent", () => {
+  it.each(["2", null])("refuses unknown version %s in createKeyDecisionEvent", (version) => {
     expect(() =>
       createKeyDecisionEvent({
         ...validEvent,
-        version: "2" as unknown as typeof KEY_DECISION_EVENT_VERSION,
+        version: version as unknown as typeof KEY_DECISION_EVENT_VERSION,
       })
     ).toThrow(KeyDecisionEventError);
+  });
+
+  it("never repeats input values or unexpected field names in errors", () => {
+    const secret = "test-secret-in-error";
+    const candidate = {
+      ...validEvent,
+      version: secret,
+      stage: secret,
+      category: `${secret} `,
+      [secret]: 1,
+      correlation: { ...validEvent.correlation, [secret]: 1 },
+      identity: { keyRole: secret, [secret]: 1 },
+    };
+
+    const result = validateKeyDecisionEvent(candidate);
+    expect(result.issues.map((issue) => issue.code)).toEqual([
+      "UNEXPECTED_FIELD",
+      "UNSUPPORTED_VERSION",
+      "INVALID_STAGE",
+      "INVALID_CATEGORY",
+      "INVALID_CORRELATION",
+      "INVALID_IDENTITY",
+      "INVALID_IDENTITY",
+    ]);
+    expect(JSON.stringify(result.issues)).not.toContain(secret);
+    // A value with no text form is reported, not thrown on.
+    expect(validateKeyDecisionEvent({ ...validEvent, version: Object.create(null) }).valid).toBe(false);
   });
 
   it.each([
