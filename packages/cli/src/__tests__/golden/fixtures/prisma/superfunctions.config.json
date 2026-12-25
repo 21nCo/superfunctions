@@ -1,0 +1,4 @@
+{
+  "adapter": { "type": "prisma" },
+  "libraries": ["./src/profile.mjs"]
+}
