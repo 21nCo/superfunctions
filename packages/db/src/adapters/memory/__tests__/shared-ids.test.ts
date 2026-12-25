@@ -106,6 +106,20 @@ describe('memoryAdapter record ids', () => {
     await expect(base.create({ model: 'task', data: { id: 'old', title: 'new' } })).resolves.toMatchObject({ title: 'new' });
   });
 
+  it.each([
+    ['in the same namespace', 'user:alice'],
+    ['without a namespace', undefined],
+  ])('stay taken %s after a row renamed onto a shared id is deleted', async (_name, namespace) => {
+    const db = wrapWithRowLevelNamespace(base, { enabled: true, mandatory: false });
+    const old = { model: 'task', data: { id: 'old', title: 'Alice' } };
+    await db.create({ ...old, namespace: 'user:alice' });
+    await create(db, 'Bob', 'user:bob');
+    await db.update({ model: 'task', where: [{ field: 'id', operator: 'eq', value: 'old' }], data: { id: 'shared' }, namespace: 'user:alice' });
+    await db.create({ ...old, namespace: 'user:alice' });
+    await db.delete({ model: 'task', where, namespace: 'user:alice' });
+    await expect(db.create({ ...old, namespace })).rejects.toMatchObject(duplicate);
+  });
+
   it('are checked against the stored rows only when the id is in use', async () => {
     const values = vi.spyOn(Map.prototype, 'values');
     const tableReads = () => values.mock.contexts.filter((map) => (map as Map<unknown, unknown>).has('shared')).length;

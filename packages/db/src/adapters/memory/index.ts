@@ -493,7 +493,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
             if (matchesWhere(record, params.where)) {
               pages.change(tableName, record);
               table.delete(id);
-              if (id === record.id) restoreIdKeys(table);
+              if (typeof id !== 'symbol') restoreIdKeys(table);
               return;
             }
           }
