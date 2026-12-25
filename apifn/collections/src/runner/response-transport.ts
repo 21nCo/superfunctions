@@ -153,13 +153,19 @@ function readOp(op: TransportOp): TransportOp {
 const BIGINT_LIMIT = 1n << BigInt(TRANSPORT_CHUNK_BYTES * 8);
 const NEGATIVE_BIGINT_LIMIT = -BIGINT_LIMIT;
 
-/** The most bytes a checked operation can take once posted, whichever way the engine stores its parts. */
-function opBytes(op: TransportOp): number {
+function bigintBytes(value: bigint): number {
+  if (value >= BIGINT_LIMIT || value <= NEGATIVE_BIGINT_LIMIT) return Infinity;
+  return 16 + Math.ceil(value.toString(16).length / 2);
+}
+
+const opTooLarge = () => new RangeError("An operation exceeds the script transport chunk limit");
+
+/** The most bytes a checked operation, or a list of values, can take once posted, however the engine stores its parts. */
+function partsBytes(parts: readonly TransportValue[]): number {
   let bytes = 16;
-  for (const part of op) {
+  for (const part of parts) {
     if (typeof part === "string") bytes += 8 + part.length * 2;
-    else if (typeof part === "bigint" && (part >= BIGINT_LIMIT || part <= NEGATIVE_BIGINT_LIMIT)) return Infinity;
-    else if (typeof part === "bigint") bytes += 16 + Math.ceil(part.toString(16).length / 2);
+    else if (typeof part === "bigint") bytes += bigintBytes(part);
     else bytes += part !== null && typeof part === "object" ? 16 : 9;
   }
   return bytes;
@@ -174,9 +180,9 @@ export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> 
   let bytes = MESSAGE_OVERHEAD_BYTES;
   for (const given of ops) {
     const op = readOp(given);
-    const size = opBytes(op);
+    const size = partsBytes(op);
     if (MESSAGE_OVERHEAD_BYTES + size > TRANSPORT_CHUNK_BYTES) {
-      throw new RangeError("An operation exceeds the script transport chunk limit");
+      throw opTooLarge();
     }
     if (bytes + size > TRANSPORT_CHUNK_BYTES) {
       yield chunk;
@@ -187,6 +193,212 @@ export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> 
     bytes += size;
   }
   if (chunk.length) yield chunk;
+}
+
+/** Longest property name, and longest piece of a text, in one operation. */
+const MAX_PIECE_CHARS = 64 * 1024;
+/** Longer text is sent ahead in pieces. Two texts of this length, or one and a name, fit one operation. */
+const MAX_INLINE_CHARS = 32 * 1024;
+/** Most steps that send nothing, such as gaps in an array, before the caller gets a turn. */
+const MAX_IDLE_STEPS = 16 * 1024;
+
+/**
+ * Whether a class that comes with the platform made an object. Such objects, for example Headers, keep
+ * their contents where nothing else can see them. Stops at a proxy, whose traps must not run.
+ */
+function isPlatformInstance(value: object): boolean {
+  let prototype = Object.getPrototypeOf(value);
+  while (prototype !== null && prototype !== Object.prototype && !types.isProxy(prototype)) {
+    const type = Reflect.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+    if (typeof type === "function" && !types.isProxy(type)) {
+      const name = Reflect.getOwnPropertyDescriptor(type, "name")?.value;
+      if (typeof name === "string" && (globalThis as Record<string, unknown>)[name] === type) return true;
+    }
+    prototype = Object.getPrototypeOf(prototype);
+  }
+  return false;
+}
+
+/** How to rebuild an object, or undefined when it cannot be carried. Runs no code of the object's own. */
+function kindOf(value: object): NodeKind | undefined {
+  if (types.isProxy(value)) return undefined;
+  if (Array.isArray(value)) return "array";
+  if (types.isMap(value)) return "map";
+  if (types.isSet(value)) return "set";
+  if (types.isDate(value)) return "date";
+  if (
+    hasHiddenContents(value) || types.isPromise(value) || types.isWeakMap(value) || types.isWeakSet(value)
+    || types.isGeneratorObject(value) || types.isMapIterator(value) || types.isSetIterator(value)
+  ) return undefined;
+  if (isPlatformInstance(value)) return isUrl(value) ? "url" : undefined;
+  return Object.getPrototypeOf(value) === null ? "bare" : "object";
+}
+
+const canCarry = (value: unknown) =>
+  typeof value === "object" && value !== null ? kindOf(value) !== undefined : typeof value !== "function" && typeof value !== "symbol";
+
+/** The names of an object's enumerable properties, without the items of an array, which the engine lists first. */
+function propertyNames(node: object): string[] {
+  const names = Object.keys(node);
+  if (!Array.isArray(node)) return names;
+  const isItem = (name: string) => isId(Number(name)) && String(Number(name)) === name;
+  let first = names.length;
+  while (first > 0 && !isItem(names[first - 1])) first--;
+  return names.slice(first);
+}
+
+/** The value of an own property, undefined for an accessor, which is never run. */
+const readOwn = (node: object, key: PropKey): { value?: unknown } | undefined => {
+  const found = Reflect.getOwnPropertyDescriptor(node, key);
+  return found && { value: found.value };
+};
+
+/**
+ * The operations that rebuild everything under `roots`, and undefined for a step that sends nothing.
+ * Collects the live objects by number in `live`, and returns the encoded roots.
+ */
+function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generator<TransportOp | undefined, TransportValue[]> {
+  const ids = new Map<object, number>();
+  const kinds: NodeKind[] = [];
+  /** What has to arrive before the next operation: the objects and texts that it refers to. */
+  const pending: TransportOp[] = [];
+  let texts = 0;
+
+  const register = (object: object, kind: NodeKind): number => {
+    const id = live.push(object) - 1;
+    ids.set(object, id);
+    kinds.push(kind);
+    pending.push(["n", id, kind]);
+    return id;
+  };
+
+  const encodeText = (text: string, maxInline = MAX_INLINE_CHARS): TransportValue => {
+    // The length comes first, so that only a text within the budget is read.
+    meter.reserve(text.length);
+    meter.spend(Buffer.byteLength(text) + 3);
+    if (text.length <= maxInline) return text;
+    for (let at = 0; at < text.length; at += MAX_PIECE_CHARS) pending.push(["t", texts, text.slice(at, at + MAX_PIECE_CHARS)]);
+    return { s: texts++ };
+  };
+
+  /** Charges about the size of the value in compact JSON, so that the budget follows the size of a response. */
+  const encode = (value: unknown): TransportValue => {
+    if (typeof value === "string") return encodeText(value);
+    if (typeof value === "bigint") {
+      const bytes = bigintBytes(value);
+      if (bytes > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
+      meter.spend(bytes);
+      return value;
+    }
+    if (typeof value === "object" && value !== null) {
+      const known = ids.get(value);
+      const kind = known === undefined ? kindOf(value) : undefined;
+      if (known !== undefined || kind) {
+        meter.spend(2);
+        return { r: known ?? register(value, kind!) };
+      }
+    } else if (typeof value !== "function" && typeof value !== "symbol") {
+      meter.spend(value === undefined ? 1 : String(value).length + 1);
+      return value as TransportValue;
+    }
+    meter.spend(1);
+    return undefined;
+  };
+
+  function* describe(id: number, node: object, kind: NodeKind): Generator<TransportOp | undefined, void> {
+    if (kind === "date") return yield ["d", id, Date.prototype.getTime.call(node)];
+    if (kind === "url") return yield ["u", id, encodeText(readAddress.call(node))];
+    // A key or member that cannot be carried is left out: as undefined it could replace a real one.
+    if (kind === "map") {
+      for (const [key, value] of Map.prototype.entries.call(node)) {
+        if (canCarry(key)) yield ["M", id, encode(key), encode(value)];
+        else {
+          meter.spend(1);
+          yield undefined;
+        }
+      }
+      return;
+    }
+    if (kind === "set") {
+      for (const member of Set.prototype.values.call(node)) {
+        if (canCarry(member)) yield ["a", id, encode(member)];
+        else {
+          meter.spend(1);
+          yield undefined;
+        }
+      }
+      return;
+    }
+    if (Array.isArray(node)) {
+      const { length } = node;
+      // Every item and gap is charged before any is looked at, which refuses a very sparse array at once.
+      meter.spend(length);
+      yield ["l", id, length];
+      for (let index = 0; index < length; index++) {
+        const item = readOwn(node, index);
+        yield item && ["p", id, index, encode(item.value)];
+      }
+    }
+    const names = propertyNames(node);
+    // The shortest property takes four bytes: its name with quotes and a colon, and a value.
+    meter.reserve(names.length * 4);
+    for (const name of names) {
+      const property = readOwn(node, name);
+      if (property) {
+        if (name.length > MAX_PIECE_CHARS) throw new RangeError(`A property name exceeds ${MAX_PIECE_CHARS} characters`);
+        meter.spend(Buffer.byteLength(name) + 3);
+      }
+      yield property && ["p", id, name, encode(property.value)];
+    }
+  }
+
+  // The roots travel together in one message of the caller's, so their texts are always sent ahead.
+  const encoded = roots.map((root) => (typeof root === "string" ? encodeText(root, 0) : encode(root)));
+  if (MESSAGE_OVERHEAD_BYTES + partsBytes(encoded) > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
+  yield* pending.splice(0);
+  for (let id = 0; id < live.length; id++) {
+    for (const op of describe(id, live[id], kinds[id])) {
+      if (pending.length) yield* pending.splice(0);
+      yield op;
+    }
+  }
+  return encoded;
+}
+
+/**
+ * Sends the live values in `roots` and everything they hold as messages for `applyTransportOps`, without
+ * copying them first. Returns the roots for `resolveTransportValue`, which fit one message, and the live
+ * objects by number. An object that is reached more than once arrives once.
+ *
+ * Waits for `turn` after every message, and after much work with nothing to send, so that the caller can
+ * stop at a deadline by throwing there. Rejects with a RangeError once the values exceed the budget, which
+ * may be after earlier messages were sent.
+ *
+ * Carried are primitives, arrays, Maps, Sets, dates, URLs, and the enumerable properties of other objects,
+ * whose class is lost. Anything else arrives as undefined: functions, symbols, accessors, proxies,
+ * binary data, regular expressions, errors, and objects such as promises and Headers. An object that can
+ * be carried is listed in one go, because the engine cannot list only some of its properties.
+ */
+export async function encodeGraph(
+  roots: unknown[], send: (ops: TransportOp[]) => void, turn: () => Promise<void>,
+): Promise<{ roots: TransportValue[]; live: object[] }> {
+  const live: object[] = [];
+  const steps = describeGraph(roots, live, createMeter("Script input"));
+  let step = steps.next();
+  function* untilIdle(): Generator<TransportOp> {
+    for (let idle = 0; !step.done && idle < MAX_IDLE_STEPS; step = steps.next()) {
+      if (step.value) yield step.value;
+      else idle++;
+    }
+  }
+  while (!step.done) {
+    for (const ops of chunkOps(untilIdle())) {
+      send(ops);
+      await turn();
+    }
+    await turn();
+  }
+  return { roots: step.value, live };
 }
 
 const notValid = () => new TypeError("Script transport operation is not valid");

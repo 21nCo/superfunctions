@@ -1,0 +1,260 @@
+import { serialize } from "node:v8";
+import { runInNewContext } from "node:vm";
+import {
+  applyTransportOps,
+  encodeGraph,
+  resolveTransportValue,
+  TRANSPORT_CHUNK_BYTES,
+  type TransportOp,
+} from "../src/runner/response-transport.js";
+
+const budgetError = new RangeError("Script input exceeds the 10 MiB script transport limit");
+const chunkError = new RangeError("An operation exceeds the script transport chunk limit");
+
+/** Sends the roots as separate messages, applies each one on arrival, and returns what arrived. */
+async function transfer(roots: unknown[], turn = async () => {}) {
+  const objects: object[] = [];
+  const texts: string[][] = [];
+  const sizes: number[] = [];
+  const send = (ops: TransportOp[]) => {
+    sizes.push(serialize({ kind: "ops", ops }).byteLength);
+    expect(applyTransportOps(objects, structuredClone(ops), texts)).toBe(0);
+  };
+  const { roots: encoded, live } = await encodeGraph(roots, send, turn);
+  expect(Math.max(0, ...sizes)).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
+  expect(serialize({ kind: "end", roots: encoded }).byteLength).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
+  const received = structuredClone(encoded).map((root) => resolveTransportValue(objects, root, texts)) as any[];
+  return { received, live, objects, sizes };
+}
+
+/** An object that fails the test when any of its traps runs. */
+function guarded(target: object): object {
+  const fail = (_: object, trap: string) => () => {
+    throw new Error(`The trap ${trap} ran`);
+  };
+  return new Proxy(target, new Proxy({}, { get: fail as ProxyHandler<object>["get"] }));
+}
+
+const failingGetter = () => {
+  throw new Error("The getter ran");
+};
+
+describe("encodeGraph", () => {
+  it("sends a graph larger than one frame within the chunk limit and keeps shared objects shared", async () => {
+    const shared = { note: "shared" };
+    const request = { headers: { accept: "text/plain" }, shared };
+    const body = {
+      text: "sample \u4e00".repeat(60_000),
+      rows: Array.from({ length: 5_000 }, (_, id) => ({ id, label: `row ${id}`, ratio: id + 0.5 })),
+      byKey: new Map<unknown, unknown>([[shared, "as a key"], ["request", request]]),
+      members: new Set<unknown>([shared, 1]),
+      self: undefined as unknown,
+    };
+    body.self = body;
+    const { received, live, objects, sizes } = await transfer([request, body, { MODE: "test" }]);
+
+    expect(sizes.length).toBeGreaterThan(3);
+    expect(received).toEqual([request, body, { MODE: "test" }]);
+    const [requestCopy, bodyCopy] = received;
+    expect(bodyCopy.self).toBe(bodyCopy);
+    expect(bodyCopy.byKey.get("request")).toBe(requestCopy);
+    expect(bodyCopy.byKey.has(requestCopy.shared)).toBe(true);
+    expect(bodyCopy.members.has(requestCopy.shared)).toBe(true);
+    // Numbers on both sides refer to the same object, which is what sending edits back needs.
+    expect(live.slice(0, 2)).toEqual([request, body]);
+    expect(live[0]).toBe(request);
+    expect(live[1]).toBe(body);
+    expect(objects).toHaveLength(live.length);
+    expect(objects[live.indexOf(shared)]).toBe(requestCopy.shared);
+  });
+
+  it("keeps values, order and kinds", async () => {
+    const list = Object.assign([1, , undefined, 4], { index: 2, "01": "named" });
+    const values = {
+      z: -0, nan: Number.NaN, big: -(1n << 70n), none: null, missing: undefined, yes: true, empty: "", lone: "\ud800",
+      999: "number name", list, trailing: new Array(3), nested: { deep: [{}] },
+      bare: Object.assign(Object.create(null), { a: 1 }), foreign: runInNewContext("({ a: [1] })"),
+    };
+    Object.defineProperty(values, "__proto__", { value: "own", enumerable: true });
+    const { received: [copy] } = await transfer([values]);
+
+    expect(Object.keys(copy)).toEqual(Object.keys(values));
+    expect(Object.getOwnPropertyDescriptor(copy, "__proto__")?.value).toBe("own");
+    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+    expect(Object.is(copy.z, -0)).toBe(true);
+    expect(copy).toMatchObject({ nan: Number.NaN, big: values.big, none: null, yes: true, empty: "", lone: "\ud800", 999: "number name" });
+    expect(Object.keys(copy.list)).toEqual(["0", "2", "3", "index", "01"]);
+    expect(copy.list).toEqual(list);
+    expect([copy.trailing.length, Object.keys(copy.trailing)]).toEqual([3, []]);
+    expect(copy.nested).toEqual({ deep: [{}] });
+    expect(Object.getPrototypeOf(copy.bare)).toBeNull();
+    expect(copy.foreign).toEqual({ a: [1] });
+  });
+
+  it("reads dates and URLs through the native accessors", async () => {
+    const date = new Date(100);
+    const url = new URL(`https://example.test/${"a".repeat(70_000)}`);
+    Object.defineProperty(date, "getTime", { get: failingGetter });
+    Object.defineProperty(url, "href", { get: failingGetter });
+    const { received } = await transfer([date, url, new Date(Number.NaN)]);
+    expect(received[0].getTime()).toBe(100);
+    expect(received[1]).toBeInstanceOf(URL);
+    expect(received[1].pathname).toHaveLength(70_001);
+    expect(received[2].getTime()).toBeNaN();
+  });
+
+  it("fits the largest names, keys and inline texts in one frame each", async () => {
+    const wide = "\u4e00";
+    const [name, text] = [wide.repeat(64 * 1024), wide.repeat(32 * 1024)];
+    const { received } = await transfer([{ [name]: text }, new Map([[text, text]]), new Map([[name, `${name}${text}`]]), name, ""]);
+    expect(received[0][name] === text).toBe(true);
+    expect(received[1].get(text) === text).toBe(true);
+    expect(received[2].get(name) === `${name}${text}`).toBe(true);
+    expect(received[3] === name).toBe(true);
+    expect(received[4]).toBe("");
+  });
+
+  it("returns roots that fit one message when several of them are texts", async () => {
+    const roots = Array.from({ length: 5 }, (_, index) => `${"\u4e00".repeat(30_000)}${index}`);
+    const { received } = await transfer(roots);
+    expect(received.every((text, index) => text === roots[index])).toBe(true);
+  });
+
+  describe("budget", () => {
+    const many = (count: number, create: (index: number) => unknown) => Array.from({ length: count }, (_, index) => create(index));
+    it.each<[string, () => unknown]>([
+      ["one long text", () => "a".repeat(10 * 1024 * 1024)],
+      ["one wide text", () => "\u4e00".repeat(4 * 1024 * 1024)],
+      ["one text used many times", () => many(11, () => "a".repeat(1024 * 1024))],
+      ["long property names", () => many(200, (index) => ({ [`${"a".repeat(60_000)}${index}`]: 1 }))],
+      ["large BigInts", () => many(100, () => 1n << BigInt(200_000 * 8))],
+      ["a long URL", () => many(11, () => new URL(`https://example.test/${"a".repeat(1024 * 1024)}`))],
+      ["several sparse arrays", () => [new Array(1024 * 1024), new Array(9.5 * 1024 * 1024)]],
+    ])("refuses %s above it", async (_label, create) => {
+      await expect(transfer([create()])).rejects.toThrow(budgetError);
+    });
+
+    it("accepts a text just below it", async () => {
+      const text = "a".repeat(10 * 1024 * 1024 - 100);
+      const { received } = await transfer([{ text }]);
+      expect(received[0].text === text).toBe(true);
+    });
+
+    it("counts request, response and environment together", async () => {
+      const text = () => ({ text: "a".repeat(4 * 1024 * 1024) });
+      await expect(transfer([text(), text()])).resolves.toBeDefined();
+      await expect(transfer([text(), text(), text()])).rejects.toThrow(budgetError);
+    });
+
+    it("stops a Map that keeps growing while it is read", async () => {
+      const map = new Map<number, string>();
+      const grow = async () => {
+        for (let count = 0; count < 500; count++) map.set(map.size, "a".repeat(1_000));
+      };
+      await grow();
+      await expect(transfer([map], grow)).rejects.toThrow(budgetError);
+    });
+
+    it("refuses a very sparse array before it looks at any item or name", async () => {
+      const sparse: unknown[] = [];
+      sparse[2 ** 32 - 2] = "last";
+      const spies = [vi.spyOn(Object, "keys"), vi.spyOn(Reflect, "ownKeys"), vi.spyOn(Reflect, "getOwnPropertyDescriptor")];
+      const looked = () => spies.some((spy) => (spy.mock.calls as unknown[][]).some(([target]) => target === sparse));
+      try {
+        await expect(encodeGraph([{ sparse }], () => {}, async () => {})).rejects.toThrow(budgetError);
+        expect(looked()).toBe(false);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    });
+
+    it.each<[string, unknown[], RangeError]>([
+      ["a property name that is too long", [{ ["a".repeat(64 * 1024 + 1)]: 1 }], new RangeError("A property name exceeds 65536 characters")],
+      ["a BigInt that is too large", [{ value: 1n << BigInt(TRANSPORT_CHUNK_BYTES * 8) }], chunkError],
+      ["a Map entry of two large BigInts", [new Map([[1n << 1_200_000n, 1n << 1_200_000n]])], chunkError],
+      ["roots that do not fit one message", [1n << 1_200_000n, 1n << 1_200_000n], chunkError],
+    ])("refuses %s", async (_label, roots, error) => {
+      await expect(transfer(roots)).rejects.toThrow(error);
+    });
+  });
+
+  describe("turns", () => {
+    it("stops as soon as the caller throws, without reading or sending more", async () => {
+      const stop = new Error("deadline");
+      const send = vi.fn();
+      const later = { value: 1 };
+      const reads = vi.spyOn(Object, "keys");
+      try {
+        await expect(encodeGraph(["a".repeat(1024 * 1024), later], send, () => Promise.reject(stop))).rejects.toBe(stop);
+        expect(reads.mock.calls.some(([target]) => target === later)).toBe(false);
+      } finally {
+        reads.mockRestore();
+      }
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, () => unknown]>([
+      ["gaps in an array", () => new Array(200_000)],
+      ["Set members that cannot be carried", () => new Set(Array.from({ length: 200_000 }, () => () => {}))],
+    ])("gives the caller turns during %s, which send nothing", async (_label, create) => {
+      let turns = 0;
+      const { sizes } = await transfer([create()], async () => { turns++; });
+      expect(sizes.length).toBeLessThan(3);
+      expect(turns).toBeGreaterThan(10);
+    });
+  });
+
+  describe("values that cannot be carried", () => {
+    class Custom {
+      own = 1;
+      get computed() { return failingGetter(); }
+    }
+    it.each<[string, unknown]>([
+      ["a function", failingGetter],
+      ["a symbol", Symbol("sample")],
+      ["a proxy", guarded({ a: 1 })],
+      ["a proxy of an array", guarded([1])],
+      ["a proxy of a function", guarded(failingGetter)],
+      ["binary data", new Uint8Array([1])],
+      ["a buffer", new ArrayBuffer(1)],
+      ["a regular expression", /a/],
+      ["an error", new Error("sample")],
+      ["a promise", Promise.resolve()],
+      ["a boxed text", Object("a")],
+      ["a WeakMap", new WeakMap()],
+      ["an iterator", new Map().entries()],
+      ["Headers", new Headers({ accept: "text/plain" })],
+      ["URLSearchParams", new URLSearchParams("a=1")],
+      ["a subclass of URLSearchParams", new (class Query extends URLSearchParams {})("a=1")],
+    ])("delivers %s as undefined, wherever it is", async (_label, value) => {
+      const map = new Map<unknown, unknown>([[undefined, "kept"], [value, "left out"], ["value", value]]);
+      const { received } = await transfer([value, { value, after: 1 }, [value, 1], map, new Set([undefined, value, 1])]);
+      expect(received[0]).toBeUndefined();
+      expect(Object.entries(received[1])).toEqual([["value", undefined], ["after", 1]]);
+      expect(Object.entries(received[2])).toEqual([["0", undefined], ["1", 1]]);
+      // As a key or member it is left out, so that it cannot replace a real undefined.
+      expect([...received[3]]).toEqual([[undefined, "kept"], ["value", undefined]]);
+      expect([...received[4]]).toEqual([undefined, 1]);
+    });
+
+    it("never runs an accessor", async () => {
+      const accessor = { get: failingGetter, set: failingGetter, enumerable: true };
+      const object = Object.defineProperty({ after: 1 }, "computed", accessor);
+      const list = Object.defineProperty([0, 1], 0, accessor);
+      const { received } = await transfer([object, list, new Custom()]);
+      expect(received[0]).toStrictEqual({ after: 1, computed: undefined });
+      expect(received[1]).toStrictEqual([undefined, 1]);
+      expect(received[2]).toStrictEqual({ own: 1 });
+    });
+
+    it("never runs a trap or accessor behind an object's prototype", async () => {
+      // Assigning a property would run the trap here, in the test itself.
+      const withOwn = (from: object) => Object.create(from, { a: { value: 1, enumerable: true } });
+      const prototype = Object.defineProperty({}, "constructor", { get: failingGetter });
+      const oddClass = { constructor: guarded(class {}) };
+      const oddName = { constructor: class { static get name() { return failingGetter(); } } };
+      const { received } = await transfer([guarded({}), prototype, oddClass, oddName].map(withOwn));
+      expect(received).toEqual([{ a: 1 }, { a: 1 }, { a: 1 }, { a: 1 }]);
+    });
+  });
+});
