@@ -8,7 +8,7 @@ describe('dialog primitive', () => {
       modal: true,
       returnFocusId: 'dialog-trigger',
       scrollLock: false,
-    });
+    }, { scopeId: 'test-dialog' });
 
     dialog.actions.open('open-trigger');
     expect(dialog.state.open).toBe(true);
@@ -28,7 +28,7 @@ describe('dialog primitive', () => {
       defaultOpen: true,
       outsideInteractionBehavior: 'close',
       returnFocusId: 'trigger',
-    });
+    }, { scopeId: 'test-dialog' });
 
     const closed = dialog.actions.onOutsideInteraction();
     expect(closed).toBe(true);
@@ -42,7 +42,7 @@ describe('dialog primitive', () => {
       open: false,
       onOpenChange,
       returnFocusId: 'dialog-trigger',
-    });
+    }, { scopeId: 'test-dialog' });
 
     dialog.actions.open('open-trigger');
     expect(onOpenChange).toHaveBeenCalledWith(true);

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.28
+
+- Styled tables keep keyboard focus clear of the sticky column header: the scrolling root pads by the header's rendered height, which the React, Solid and Svelte tables publish. Plain markup sets `--uifn-table-header-block-size` when its header is taller than a row.
+- The selected-row marker is at least 3:1 against the selected fill in light and dark, mirrors in RTL, and uses `HighlightText` in forced colors.
+
+## 0.0.27
+
+- Button: a link with the button look (`<a>`) has no underline, except in the `link` variant.
+- Document `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip props in the generated catalog.
+- In forced colors, a disabled current pagination page reads as disabled (`GrayText`) instead of taking the `Highlight` fill.
+
+## 0.0.25
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.24
 
 - Align the styled recipe contracts with @uifn/recipes 0.0.16.

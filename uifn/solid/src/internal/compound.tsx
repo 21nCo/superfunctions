@@ -624,7 +624,9 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     const nextValue = value();
     const nextContainer = runtime.source().container as UIFnPortalTarget | undefined;
     if (!node || (Object.is(nextValue, registeredValue) && Object.is(nextContainer, registeredContainer))) return;
-    runtime.bridge.registerElement(runtime.part, registeredValue, null, registeredContainer);
+    if (runtime.bridge.getElement(runtime.part, registeredValue) === node) {
+      runtime.bridge.registerElement(runtime.part, registeredValue, null, registeredContainer);
+    }
     registeredValue = nextValue;
     registeredContainer = nextContainer;
     runtime.bridge.registerElement(runtime.part, registeredValue, node, registeredContainer);
@@ -642,7 +644,9 @@ function SolidPrimitiveElement(runtime: SolidPrimitiveElementRuntimeProps): JSX.
     partPropsBinding?.destroy();
     partPropsBinding = null;
     if (currentRef) assignRef(currentRef, null);
-    runtime.bridge.registerElement(runtime.part, registeredValue, null, registeredContainer);
+    if (node && runtime.bridge.getElement(runtime.part, registeredValue) === node) {
+      runtime.bridge.registerElement(runtime.part, registeredValue, null, registeredContainer);
+    }
     node = null;
   });
 
