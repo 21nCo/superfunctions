@@ -184,7 +184,10 @@ function ownData(object: object, key: string, where: string): { value: unknown }
   return own;
 }
 
-/** The fields the introspector reads from a route's meta (KNOWN_DESCRIPTOR_KEYS in @apifn/core's introspect.ts). */
+/**
+ * The fields the generator reads from a route's meta: KNOWN_DESCRIPTOR_KEYS in @apifn/core's
+ * introspect.ts, and the two flags that keep an internal route out of the document.
+ */
 const DESCRIPTOR_KEYS = [
   "body",
   "query",
@@ -197,6 +200,8 @@ const DESCRIPTOR_KEYS = [
   "deprecated",
   "headers",
   "security",
+  "internal",
+  "hidden",
 ] as const;
 
 function isEmptyList(value: unknown): boolean {
@@ -244,13 +249,13 @@ function deepFreeze<T>(value: T): T {
 
 /**
  * Fails unless every operation in the document carries exactly the security checked for its route
- * (the generator keeps a non-empty list only). Introspects only each route's method, path and
- * frozen checked security, so no router code runs (a getter inside a response would run again).
+ * (the generator keeps a non-empty list only). Introspects only each published route's method,
+ * path and frozen checked security, so no router code runs (a getter inside a response would run again).
  */
 function assertSecurityAsChecked(snapshot: Router<unknown>, doc: Record<string, unknown>): void {
   const checked = snapshot.getRoutes().map(({ method, path: routePath, meta }) => {
-    const security = meta !== null && typeof meta === "object" && !Array.isArray(meta) ? (meta as { security?: unknown }).security : undefined;
-    return { method, path: routePath, meta: security === undefined ? {} : { security } };
+    const { security, internal, hidden } = (isMetaObject(meta) && !Array.isArray(meta) ? meta : {}) as Record<string, unknown>;
+    return { method, path: routePath, meta: { ...(security === undefined ? {} : { security }), internal, hidden } };
   });
   const paths = (doc.paths ?? {}) as Record<string, Record<string, { security?: unknown } | undefined> | undefined>;
   for (const route of introspectRouter({ getRoutes: () => checked } as unknown as Router<unknown>)) {

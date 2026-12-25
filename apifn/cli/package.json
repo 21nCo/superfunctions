@@ -23,7 +23,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@apifn/collections": "0.0.8",
+    "@apifn/collections": "0.0.9",
     "@apifn/contracts": "0.1.5",
     "@apifn/core": "0.4.0",
     "@apifn/mock": "0.0.9",

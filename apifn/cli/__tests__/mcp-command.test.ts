@@ -354,6 +354,22 @@ describe("apifn mcp options and config (in process)", () => {
     expectUsageFailure(spec, "mcp.securitySchemes applies only to router documents");
   }, 60_000);
 
+  it("leaves out routes marked internal or hidden, as generate does", async () => {
+    const dir = await tempDir("apifn-mcp-internal-");
+    const responses = `responses: { 200: { description: "OK" } }`;
+    await writeFile(
+      path.join(dir, "router.ts"),
+      routerModule(
+        "",
+        route("/users", `{ operationId: "listUsers", internal: false, ${responses} }`),
+        route("/admin", `{ operationId: "getAdmin", internal: true, ${responses} }`),
+        route("/stats", `{ operationId: "getStats", hidden: true, security: [{ keyAuth: [] }], ${responses} }`)
+      )
+    );
+    const result = await runCaptured(["mcp", "./router.ts", "--list", "--base-url", BASE], { cwd: dir });
+    expect(result).toMatchObject({ code: 0, stdout: "Tools (1):\n  listUsers  GET /users (listUsers)  read-only\n" });
+  }, 60_000);
+
   it("uses the spec's single servers entry, with its variable defaults, as the base URL", async () => {
     const dir = await tempDir("apifn-mcp-spec-");
     const list = async (variable: object) => {

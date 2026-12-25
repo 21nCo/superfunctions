@@ -112,7 +112,7 @@ export async function verifyPhase10Contract({ requireDist = false } = {}) {
       if (JSON.stringify(Object.keys(controller.parts)) !== JSON.stringify(ANATOMY[name])) issues.push(issue('UIFN_CATALOG_IMPLEMENTATION_INCOMPLETE', `${name} anatomy differs from catalog.`, 'uifn/core/dist/index.mjs'));
       controller.destroy();
     }
-    const slider = publicCore.createSliderController({ defaultValue: [50], dir: 'rtl', locale: 'ar-EG' });
+    const slider = publicCore.createSliderController({ defaultValue: [50], dir: 'rtl', locale: 'ar-EG' }, { scopeId: 'phase10-slider' });
     slider.actions.keyStep(0, 'ArrowRight');
     if (slider.state.value[0] !== 49 || slider.state.valueText[0] === '49') issues.push(issue('UIFN_RTL_KEYBOARD_DIVERGED', 'Built Slider did not preserve logical RTL direction and localized value text.', 'uifn/core/dist/index.mjs'));
     slider.destroy();

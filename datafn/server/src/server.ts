@@ -75,6 +75,7 @@ import {
 import {
   PUBLIC_LINK_RESOLVE_PATH,
   preparePublicLinkResolveRequest,
+  publicLinkResolveBodyMiddleware,
   type DatafnPublicLinksPlugin,
 } from "./plugins/public-links.js";
 import { getDatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
@@ -2501,15 +2502,18 @@ export async function createDatafnServer<TContext = any>(
     routes,
     basePath: "/",
     context: config.context,
-    middleware: observabilityScope
-      ? [
-          createObservabilityMiddleware({
-            observability: observabilityScope,
-            serverTiming: true,
-            headers: { prefix: "x-datafn" },
-          }),
-        ]
-      : undefined,
+    middleware: [
+      publicLinkResolveBodyMiddleware,
+      ...(observabilityScope
+        ? [
+            createObservabilityMiddleware({
+              observability: observabilityScope,
+              serverTiming: true,
+              headers: { prefix: "x-datafn" },
+            }),
+          ]
+        : []),
+    ],
   });
   if (publicLinkBodyLimit !== undefined && boundedResolveRoute) {
     const handle = router.handle;

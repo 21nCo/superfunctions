@@ -50,8 +50,6 @@ export async function buildSpecFromRouter(options: {
 
   const { router: loadedRouter, file: routerFile } = await loadRouterModule(routerPath, options.cwd, options.beforeImport);
   const router = options.prepareRouter ? options.prepareRouter(loadedRouter) : loadedRouter;
-  const routes = router.getRoutes();
-
   const configuredInfo = options.config.openapi?.info;
   const doc = fromRouter(router, {
     info: {
@@ -63,7 +61,8 @@ export async function buildSpecFromRouter(options: {
     ...(options.securitySchemes ? { securitySchemes: options.securitySchemes } : {}),
   });
 
-  return { doc, routeCount: routes.length, routerFile };
+  const routeCount = Object.values(doc.paths).reduce((count, item) => count + Object.keys(item).length, 0);
+  return { doc, routeCount, routerFile };
 }
 
 export async function runGenerateCommand(options: {

@@ -11,6 +11,12 @@ function npmDirectDependencies(packageJson: Record<string, unknown>): Record<str
   return Object.assign(Object.create(null), ...sections.map(section => packageJson[section]));
 }
 
+/** The spec npm installs for a direct dependency when several sections declare it; peerDependencies alone do not count. */
+export function npmInstalledSpec(packageJson: Record<string, unknown>, name: string): string | undefined {
+  const spec = npmDirectDependencies({ ...packageJson, peerDependencies: undefined })[name];
+  return typeof spec === 'string' ? spec : undefined;
+}
+
 function effectiveRangeRequiresVersion(spec: unknown, version: string): boolean {
   const range = typeof spec === 'string' ? semver.validRange(spec) : null;
   if (!range || !semver.satisfies(version, range)) return false;

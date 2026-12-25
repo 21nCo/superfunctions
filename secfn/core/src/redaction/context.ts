@@ -7,7 +7,7 @@
  * the operation.
  */
 
-import { decodedView, toInput } from "./rules/escapes.js";
+import { decodedValue, decodedView, toInput } from "./rules/escapes.js";
 import { fieldRules, keyFindings, keyKind, valueStart, type FieldRules, type Finding } from "./rules/keys.js";
 import { privateKeyFindings } from "./rules/private-keys.js";
 import { tokenFindings } from "./rules/tokens.js";
@@ -123,7 +123,7 @@ function checkMarker(marker: unknown): string {
   // A marker the rules would read as a credential name (`SECRET`) or a token would change what a second pass hides.
   const fields = fieldRules([], []);
   const work = new Work(Number.MAX_SAFE_INTEGER);
-  if (keyKind(marker, fields) !== "none" || identify(marker, fields, work).hidden.length > 0) {
+  if (keyKind(marker, fields) !== "none" || identify(marker, fields, work, marker).hidden.length > 0) {
     throw new TypeError("redaction marker must not read as a credential");
   }
   return marker;
@@ -135,14 +135,14 @@ function checkMarker(marker: unknown): string {
  * own (`token=…&password=…`). Learned values are hidden in place too, through the registry, so they only add to what
  * is hidden.
  */
-function identify(text: string, fields: FieldRules, work: Work, learn = false): { hidden: Finding[]; learned: Finding[] } {
+function identify(text: string, fields: FieldRules, work: Work, marker: string, learn = false): { hidden: Finding[]; learned: Finding[] } {
   const view = decodedView(text, work);
-  const found = [...keyFindings(view, fields, work), ...tokenFindings(text, work), ...privateKeyFindings(text, work)];
+  const found = [...keyFindings(view, fields, work, "hide", marker), ...tokenFindings(text, work), ...privateKeyFindings(text, work)];
   const learned = learn ? keyFindings(view, fields, work, "learn").filter(({ capture }) => capture) : [];
   // A token written with escapes (`xoxb-…\u002d…`) is found whole on the decoded view and mapped back to the input.
   if (view.origin) {
     for (const { span } of tokenFindings(view.text, work)) {
-      found.push({ span: toInput(view, span[0], span[1]), capture: true, decoded: view.text.slice(span[0], span[1]) });
+      found.push({ span: toInput(view, span[0], span[1]), capture: true, decoded: decodedValue(view, span[0], span[1]) });
     }
   }
   return { hidden: found, learned };
@@ -187,7 +187,7 @@ class Context implements RedactionContext {
     let spans: Span[];
     try {
       if (state.incomplete) throw new Error("incomplete context");
-      const { hidden: found, learned } = identify(text, state.fields, work, true);
+      const { hidden: found, learned } = identify(text, state.fields, work, state.marker, true);
       for (const { span, decoded, runs } of distinctCaptures(text, [...found, ...learned], work)) {
         const written = text.slice(span[0], span[1]);
         state.registry.add(written, work);
