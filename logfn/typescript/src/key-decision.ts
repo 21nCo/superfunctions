@@ -221,9 +221,9 @@ function inspect(value: unknown, fill: boolean): KeyDecisionValidationResult {
 }
 
 /** An accessor or proxy may throw, with anything in its message, so such a value is refused without it. */
-function inspectSafely(value: unknown, fill: boolean): KeyDecisionValidationResult {
+function guarded(run: () => KeyDecisionValidationResult): KeyDecisionValidationResult {
   try {
-    return inspect(value, fill);
+    return run();
   } catch {
     return { valid: false, issues: [{ code: "INVALID_EVENT", path: "", message: "could not be read" }] };
   }
@@ -235,11 +235,11 @@ function inspectSafely(value: unknown, fill: boolean): KeyDecisionValidationResu
  * input, since a refused value or field name may hold a credential.
  */
 export function validateKeyDecisionEvent(value: unknown): KeyDecisionValidationResult {
-  return inspectSafely(value, false);
+  return guarded(() => inspect(value, false));
 }
 
 function assertValid(value: unknown, fill: boolean): KeyDecisionEvent {
-  const result = inspectSafely(value, fill);
+  const result = guarded(() => inspect(value, fill));
   if (!result.valid) throw new KeyDecisionEventError(result.issues);
   return result.event;
 }
@@ -285,8 +285,9 @@ export function toKeyDecisionLogEvent(event: KeyDecisionEvent, options: { name?:
 
 /** Reads and validates the key-decision event inside a LogEvent. */
 export function fromKeyDecisionLogEvent(logEvent: unknown): KeyDecisionValidationResult {
-  if (!isValidLogEvent(logEvent)) {
-    return { valid: false, issues: [{ code: "INVALID_EVENT", path: "", message: "must be a valid LogEvent" }] };
-  }
-  return validateKeyDecisionEvent(logEvent.ctx?.keyDecision);
+  return guarded(() =>
+    isValidLogEvent(logEvent)
+      ? inspect(logEvent.ctx?.keyDecision, false)
+      : { valid: false, issues: [{ code: "INVALID_EVENT", path: "", message: "must be a valid LogEvent" }] }
+  );
 }

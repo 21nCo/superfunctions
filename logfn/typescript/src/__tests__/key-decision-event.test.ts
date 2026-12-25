@@ -291,5 +291,12 @@ describe("key-decision event validator", () => {
   it("refuses a LogEvent that is invalid or carries no key decision", () => {
     expect(fromKeyDecisionLogEvent(null).valid).toBe(false);
     expect(fromKeyDecisionLogEvent({ ...toKeyDecisionLogEvent(VALID), ctx: undefined }).valid).toBe(false);
+    const throwing = {
+      ...toKeyDecisionLogEvent(VALID),
+      get ctx(): never {
+        throw new Error(OPAQUE);
+      },
+    };
+    expect(fromKeyDecisionLogEvent(throwing).issues).toEqual([{ code: "INVALID_EVENT", path: "", message: "could not be read" }]);
   });
 });

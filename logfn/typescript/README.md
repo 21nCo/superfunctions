@@ -120,6 +120,11 @@ and long opaque base64 (32 characters or more) or hex (40 or more).
 `KeyDecisionEventError`, so catch it where an event must not affect a decision;
 `validateKeyDecisionEvent` returns the issues. Neither repeats the refused input.
 
+A scope whose owner is an HTTP auth header name (`authorization`, `cookie`,
+`apikey`, `x-…`, or a name ending in `-key`, `-token`, `-secret`, `-session` and the
+like) is refused, because `cookie:value` could be a header. Leave such a scope
+out of the event; `api_key:read` is fine.
+
 Limits: a short secret that looks like a plain id or scope name cannot be
 recognized, so never pass one. Use your own request id, not a caller's header.
 `sinkHttp` always runs the general redaction below, which writes a scope such as
