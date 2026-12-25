@@ -169,6 +169,32 @@ describe("audit events", () => {
     expect(await caller({ namespaceId: own.id }).actions()).toHaveLength(4);
   });
 
+  it("creates no namespace for a rate-limit denial, and still records it", async () => {
+    server = createServer({ enabled: true, limits: { perIP: 1, perUser: 1, perEndpoint: 1 } });
+    for (const scope of [{ namespace: "team-a" }, { namespace: "Team A" }, { namespaceId: "missing" }, { namespace: "team-a", environment: "missing" }]) {
+      const userId = JSON.stringify(scope);
+      await caller(scope).run("secfn.rate-limits.check", { userId });
+      await caller(scope).run("secfn.rate-limits.check", { userId });
+    }
+    for (const model of ["secfn_namespaces", "secfn_environments"]) expect(await db.findMany({ model, where: [] })).toEqual([]);
+    const events = await server.audit.queryEvents({ tenantId });
+    expect(events.map((value) => [value.action, value.namespaceId ?? null, value.environmentId ?? null])).toEqual(Array(4).fill(["request", null, null]));
+  });
+
+  it("files a rate-limit denial of a label-bound caller under no sibling and no environment", async () => {
+    server = createServer({ enabled: true, limits: { perIP: 1, perUser: 1, perEndpoint: 1 } });
+    const own = await server.vault.createNamespace({ tenantId, slug: "team-a", label: "Team B", createdBy });
+    const sibling = await namespace("team-b");
+    await environment("production", own.id);
+    const inherited = await environment("production");
+    const bound = caller({ namespace: "Team B", environment: "production" });
+    await bound.run("secfn.rate-limits.check", {});
+    await bound.run("secfn.rate-limits.check", {});
+    expect(await caller({ namespaceId: sibling.id }).actions()).toEqual([]);
+    expect(await caller({ environmentId: inherited.id }).actions()).toEqual([]);
+    expect(await caller().actions()).toEqual(["request"]);
+  });
+
   it("refuses to answer a bound reader when the server ignores the ID filters", async () => {
     const { own, production } = await audited();
     const query = server.audit.queryEvents.bind(server.audit);

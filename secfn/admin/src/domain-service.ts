@@ -196,6 +196,26 @@ async function resolveEnvironment(server: SecFnServer, scope: SecFnDomainScope):
   return environment ? { ...scope, environmentId: environment.id, environment: environment.name } : scope;
 }
 
+// The IDs a rate-limit denial is filed under, found without creating anything:
+// listNamespaces creates a default namespace in a tenant that has none. A
+// namespace counts by its ID or exact slug, not by a label. When a bound one does
+// not resolve, the denial has no IDs: its environment name could mean another one.
+async function denialAuditScope(server: SecFnServer, scope: SecFnDomainScope) {
+  const { tenantId, namespace } = scope;
+  let namespaceId = scope.namespaceId || undefined;
+  if (namespaceId) {
+    // Refuses an ID that is not a namespace of this tenant.
+    await server.vault.listSecrets({ tenantId, namespaceId, limit: 1 });
+  } else if (namespace && CANONICAL_SLUG.test(namespace)) {
+    ({ namespaceId } = await server.vault.lookupAuditScope({ tenantId, namespace }));
+  }
+  if (namespaceBound(scope) && !namespaceId) return {};
+  const resolved = await resolveEnvironment(server, { ...scope, namespaceId });
+  // An environment ID outside the caller's namespace would show the event to that environment's readers.
+  const [environment] = resolved.environmentId ? await listScopedEnvironments(server, resolved) : [];
+  return { namespaceId, environmentId: environment?.id };
+}
+
 function isNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -561,12 +581,7 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
               endpoint: optionalText(input.endpoint, "endpoint"),
               tenantId: scope.tenantId,
               namespace: scope.namespace,
-              auditScope: async () => {
-                const resolved = await resolveEnvironment(server, await canonicalScope(server, scope));
-                // An environment ID outside the caller's namespace would show the event to that environment's readers.
-                const [environment] = resolved.environmentId ? await listScopedEnvironments(server, resolved) : [];
-                return { namespaceId: resolved.namespaceId, environmentId: environment?.id };
-              },
+              auditScope: () => denialAuditScope(server, scope),
             }));
           default:
             throw new AdminError("not_found", "Unsupported SecFn admin operation.");
