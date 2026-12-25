@@ -14,8 +14,8 @@ const packagePaths = new Map([
   ['@uifn/design', 'design'],
 ]);
 
-export function lanePolicyCheck() {
-  const lanes = JSON.parse(readFileSync(path.join(repoRoot, 'uifn', 'release-lanes.json'), 'utf8'));
+export function lanePolicyCheck(options = {}) {
+  const lanes = options.lanes ?? JSON.parse(readFileSync(path.join(repoRoot, 'uifn', 'release-lanes.json'), 'utf8'));
   const rootPackage = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const failures = [];
   const seen = new Set();
@@ -31,7 +31,7 @@ export function lanePolicyCheck() {
       manifest.version !== entry.version
       || manifest.publishConfig?.tag !== entry.distTag
       || entry.stableBlocking !== false
-      || typeof entry.gate !== 'string'
+      || entry.gate !== `verify:uifn-${packagePath}`
       || !Object.hasOwn(rootPackage.scripts ?? {}, entry.gate)
     ) {
       failures.push({ code: 'UIFN_EXPERIMENTAL_LANE_POLICY_INVALID', package: entry.package });

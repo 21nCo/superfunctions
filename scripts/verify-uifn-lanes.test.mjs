@@ -38,3 +38,13 @@ test('experimental lane verification and phase-01 isolation cover every experime
   assert.deepEqual(runExperimentalVerification({ skipCommands: true }).packages, expectedNames);
   assert.deepEqual(experimentalPackages, expectedDirs);
 });
+
+test('experimental lane policy rejects a gate that belongs to another package', () => {
+  const lanes = JSON.parse(readFileSync('uifn/release-lanes.json', 'utf8'));
+  lanes.experimental.find((entry) => entry.package === '@uifn/design').gate = 'verify:uifn-shell';
+  const policy = lanePolicyCheck({ lanes });
+  assert.equal(policy.ok, false);
+  assert.deepEqual(JSON.parse(policy.stderr), [
+    { code: 'UIFN_EXPERIMENTAL_LANE_POLICY_INVALID', package: '@uifn/design' },
+  ]);
+});
