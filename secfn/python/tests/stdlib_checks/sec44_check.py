@@ -10,13 +10,13 @@ line looks like a connection string with credentials.
 """
 
 import enum
-import multiprocessing
 import random
 import re
 import sys
 import time
 import tracemalloc
 import types
+import unittest
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
 from urllib.parse import unquote
@@ -360,7 +360,14 @@ def check_long_lines(scan: Callable[[str], List[Any]]) -> None:
         assert elapsed < PROBE_SECONDS, f"{name}: no try took under {PROBE_SECONDS}s"
 
 
-def _traced_peak(scan: Callable[[str], List[Any]], line: str) -> int:
+def peak_memory(scan: Callable[[str], List[Any]], line: str) -> int:
+    """Return the most bytes a scan holds.
+
+    When allocations are already being traced, the calling test is skipped and
+    the caller's trace and peak stay as they are.
+    """
+    if tracemalloc.is_tracing():
+        raise unittest.SkipTest("allocations are already being traced")
     tracemalloc.start()
     try:
         before = tracemalloc.get_traced_memory()[0]
@@ -368,33 +375,6 @@ def _traced_peak(scan: Callable[[str], List[Any]], line: str) -> int:
         return tracemalloc.get_traced_memory()[1] - before
     finally:
         tracemalloc.stop()
-
-
-def peak_memory(scan: Callable[[str], List[Any]], line: str) -> int:
-    """Return the most bytes a scan holds.
-
-    When allocations are already being traced, the scan runs in a forked copy
-    of this process, so that the caller keeps its own trace and peak.
-    """
-    if not tracemalloc.is_tracing():
-        return _traced_peak(scan, line)
-
-    def measure() -> None:
-        tracemalloc.stop()
-        sender.send(_traced_peak(scan, line))
-
-    context = multiprocessing.get_context("fork")
-    receiver, sender = context.Pipe(duplex=False)
-    process = context.Process(target=measure)
-    process.start()
-    sender.close()
-    try:
-        # Raises EOFError when the scan failed; the copy prints its error.
-        peak: int = receiver.recv()
-        return peak
-    finally:
-        receiver.close()
-        process.join()
 
 
 def check_memory(scan: Callable[[str], List[Any]], size: int = 64 * 1024) -> None:

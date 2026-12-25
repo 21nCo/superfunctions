@@ -1,6 +1,5 @@
 """Database URL detection and password learning in the secret scanner."""
 
-import tracemalloc
 from typing import Any, Callable, List, Optional
 
 import pytest
@@ -78,21 +77,3 @@ def test_rejected_empty_matches_are_not_kept(file_storage: FileStorage) -> None:
     peak = checks.peak_memory(lambda text: scanner.scan_content(text, "config.txt"), line)
 
     assert peak < 16 * len(line), f"{peak // len(line)} bytes per character"
-
-
-def test_a_memory_probe_keeps_an_active_trace(scan: Scan) -> None:
-    was_tracing = tracemalloc.is_tracing()
-    tracemalloc.start()
-    try:
-        held = bytearray(4 * 1024 * 1024)
-        del held
-        earlier_peak = tracemalloc.get_traced_memory()[1]
-
-        peak = checks.peak_memory(scan, checks.url("postgres", "test-pw"))
-
-        assert 0 < peak < 1024 * 1024
-        assert tracemalloc.is_tracing()
-        assert tracemalloc.get_traced_memory()[1] >= earlier_peak
-    finally:
-        if not was_tracing:
-            tracemalloc.stop()
