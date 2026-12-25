@@ -220,6 +220,42 @@ describe('MailFn Cloudflare HTTP API', () => {
     });
   });
 
+  it('keeps the request ID and CORS headers when a path is malformed', async () => {
+    const config = { mailfn: createTestMailFn(), corsOrigins: ['https://app.example.com'] };
+    const headers = { 'X-Request-Id': 'test-request-id', Origin: 'https://app.example.com' };
+    const malformed = () => new Request('https://mailfn.test/v1/inboxes/%E0%A4%A', { headers });
+    const responses = [
+      await createMailFnRouter(config).handler(malformed()),
+      await createMailFnHttpHandler(config)(malformed()),
+    ];
+
+    for (const response of responses) {
+      expect(response.status).toBe(400);
+      expect(response.headers.get('X-Request-Id')).toBe('test-request-id');
+      expect(await response.json()).toMatchObject({
+        ok: false, error: { code: 'MAILFN_VALIDATION_FAILED', message: 'Invalid URL path encoding' },
+        meta: { requestId: 'test-request-id' },
+      });
+    }
+    expect(responses[1].headers.get('Access-Control-Allow-Origin')).toBe('https://app.example.com');
+  });
+
+  it('returns 413 in the MailFn envelope for a body over the router limit', async () => {
+    const mailfn = createTestMailFn();
+    const { credential } = await mailfn.bootstrapProject({ slug: 'body-limit', displayName: 'Body Limit' });
+    const response = await createMailFnRouter({ mailfn }).handle(new Request('https://mailfn.test/v1/inboxes', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json', 'X-Request-Id': 'test-request-id' },
+      body: JSON.stringify({ padding: 'x'.repeat(1024 * 1024) }),
+    }));
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('X-Request-Id')).toBe('test-request-id');
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false, error: { code: 'MAILFN_VALIDATION_FAILED', message: 'Request rejected' },
+    });
+  });
+
   it('lets token-manage-only credentials revoke inbox tokens without inbox-read scope', async () => {
     const mailfn = createTestMailFn();
     const bootstrap = await mailfn.bootstrapProject({ slug: 'token-manager', displayName: 'Token Manager' });
