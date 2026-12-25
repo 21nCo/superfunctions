@@ -1040,7 +1040,7 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
 
   it("counts each spelling of a long value once, however it is seen again", () => {
     const context = createRedactionContext();
-    const values = [1, 2, 3].map((n) => `test-it's${n}${"&also'more".repeat(5_900)}`);
+    const values = [1, 2, 3, 4].map((n) => `test-it's${n}${"&also'more".repeat(5_900)}`);
     for (const value of values) context.clean(`token='${value}' next`);
     for (const value of values) context.clean(JSON.stringify({ token: value }));
     expect(context.clean("plain text")).toBe("plain text");
