@@ -157,11 +157,27 @@ The losing region also rolls back any local writes it had begun. Implement
 `lookupStore.setIfAbsent` *before* you do any irreversible write in custom
 flows.
 
+A password sign-up completes only when it inserted the entry or the entry
+already belongs to its user. An entry in the same region that has no `userId`
+(written before user ids were stored) gets one, through `compareAndSet` when the
+store has it. If the sign-up fails later, it undoes only its own write: it
+deletes the entry it inserted, or puts back the entry it completed.
+
+A store may report `inserted: false` without `existing`, or fail while it
+writes. The plugin then reads the entry once more. If that does not show the
+owner either, the sign-up fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503,
+retryable), rolls back its local writes and leaves the entry alone, because it
+may be the winner's. If that entry was in fact this sign-up's own write, it
+names a user that no longer exists, and retries answer `AUTHFN_REGION_MISMATCH`
+with this region until you delete the entry. Strongly consistent reads
+(`consistentRead: true` for `@authfn/lookup-dynamodb`) keep this rare.
+
 ## Errors
 
 | Code | When |
 | --- | --- |
 | `AUTHFN_REGION_MISMATCH` | This authority is not the right one for this user. `details.redirectTo` says where. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | The lookup store did not show who owns the identifier after a claim. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | The identifier has no region pinning yet. Typically not user-visible — the kernel uses the current region. |
 | `AUTHFN_VALIDATION_ERROR` | `lookupRegion` called with a bad identifier. |
 
@@ -169,6 +185,7 @@ flows.
 
 - `authfn.region.lookup` — successful lookup (every privileged route).
 - `authfn.region.lookup.conflict` — registration race lost.
+- `authfn.region.lookup` with outcome `release-failed` — a failed registration could not undo its own entry.
 
 ## Client integration
 

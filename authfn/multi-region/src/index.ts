@@ -192,7 +192,8 @@ export function authFnMultiRegionPlugin(
             primaryEmail: readOptionalString(payload.primaryEmail)
           },
           environment: runtime,
-          request: ctx.request
+          request: ctx.request,
+          operationState: ctx.operationState
         });
       },
       beforeSessionIssue: async (ctx, input) => {

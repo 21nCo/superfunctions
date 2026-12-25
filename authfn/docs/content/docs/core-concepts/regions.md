@@ -135,7 +135,9 @@ When a user signs up in direct mode, authfn writes a `region_profiles` row with 
 
 ## Conflicts and races
 
-If two regions both attempt to register the same email at the same time, the lookup store's `putIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+If two regions both attempt to register the same email at the same time, the lookup store's `setIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+
+A password sign-up that fails removes only the entry it inserted itself, so the winner's entry stays. When the store reports a lost claim but does not show who holds the entry, the sign-up fails with the retryable `AUTHFN_REGION_LOOKUP_UNAVAILABLE` and leaves the directory alone. See [Conflicts and races](../plugins/multi-region#conflicts-and-races).
 
 ## Caching
 

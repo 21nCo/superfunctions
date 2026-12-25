@@ -13,6 +13,8 @@ import type { AuthFnDeliveryRequest, AuthFnPlugin, AuthFnRuntimeConfig } from '.
 import { findUserByPrimaryEmail } from '../core/users.js';
 import { buildLookupResult, lookupRegionByIdentifier, registerUserRegion } from '../core/regions.js';
 import { getLatestOtpChallenge } from '../core/verifications.js';
+import { signUpWithPassword } from '../core/passwords.js';
+import { AuthFnConflictError } from '../core/errors.js';
 
 function createLookupStore(
   records: Map<string, AuthFnRegionLookupRecord>,
@@ -1151,5 +1153,199 @@ describe('region lookup answers name no user (AF-10)', () => {
       ownedElsewhere: true,
       redirectTo: 'https://eu.account.example.com'
     });
+  });
+});
+
+describe('direct sign-up directory claims (AUTH-98)', () => {
+  const email = 'race@example.com';
+  const key = `authfn:region:${email}`;
+  const regions = ['us', 'eu'].map((id) => ({
+    regionId: id,
+    authority: `https://${id}.account.example.com`,
+    hosts: [`${id}.account.example.com`]
+  }));
+  const ownerlessEntry = JSON.stringify({
+    identifier: email,
+    regionId: 'us',
+    authority: regions[0].authority,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z'
+  });
+
+  /** One directory shared by every region, keeping the exact stored strings. */
+  function createSharedDirectory(): { values: Map<string, string>; store: Required<ConditionalKVStoreAdapter> } {
+    const values = new Map<string, string>();
+    const store = {
+      get: async (id: string) => values.get(id) ?? null,
+      set: async (input: { key: string; value: string }) => {
+        values.set(input.key, input.value);
+      },
+      setIfAbsent: async (input: { key: string; value: string }) => {
+        const existing = values.get(input.key);
+        if (existing !== undefined) return { inserted: false, existing };
+        values.set(input.key, input.value);
+        return { inserted: true };
+      },
+      compareAndSet: async (input: { key: string; expected: string | null; value: string }) => {
+        const existing = values.get(input.key);
+        if ((existing ?? null) !== input.expected) return { updated: false, existing };
+        values.set(input.key, input.value);
+        return { updated: true };
+      },
+      delete: async (id: string) => {
+        values.delete(id);
+      }
+    };
+    return { values, store: store as unknown as Required<ConditionalKVStoreAdapter> };
+  }
+
+  /** A region with its own database. `failProfileWrites` fails that many profile inserts. */
+  function createRegion(regionId: 'us' | 'eu', lookupStore: ConditionalKVStoreAdapter, failProfileWrites = 0) {
+    const database = memoryAdapter({ debug: false });
+    const create = database.create.bind(database);
+    database.create = (async (input: Parameters<typeof create>[0]) => {
+      if (input.model === 'region_profiles' && failProfileWrites > 0) {
+        failProfileWrites -= 1;
+        throw new Error('profile write failed');
+      }
+      return create(input);
+    }) as typeof database.create;
+    const config: AuthFnRuntimeConfig = {
+      database,
+      namespace: 'authfn',
+      environment: authFnMultiRegionEnvironment({ regions, lookupStore }),
+      plugins: [authFnPasswordPlugin(), authFnMultiRegionPlugin()],
+      pluginRuntime: {}
+    };
+    const auth = createTestServer(config);
+    return {
+      config,
+      signUp: () => auth.router.handle(new Request(`https://${regionId}.account.example.com/auth/sign-up/password`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, password: 'Sup3rSecurePassphrase!' })
+      })),
+      rowCounts: () => Promise.all(['users', 'password_credentials', 'region_profiles'].map(
+        (model) => database.count({ model, namespace: 'authfn' })
+      ))
+    };
+  }
+
+  it.each([
+    { loss: 'names the winner', omitExisting: false, staleReads: false, status: 409, code: 'AUTHFN_REGION_MISMATCH' },
+    { loss: 'omits a readable winner', omitExisting: true, staleReads: false, status: 409, code: 'AUTHFN_REGION_MISMATCH' },
+    { loss: 'cannot show the winner', omitExisting: true, staleReads: true, status: 503, code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE' }
+  ])('keeps the winning entry when the losing claim $loss', async ({ omitExisting, staleReads, status, code }) => {
+    const { values, store } = createSharedDirectory();
+    const eu = createRegion('eu', store);
+    let raced = false;
+    let winningEntry: string | undefined;
+    const us = createRegion('us', {
+      ...store,
+      get: async (id) => (staleReads && raced && id === key ? null : store.get(id)),
+      setIfAbsent: async (input) => {
+        // Both regions have passed the initial check; the other one commits first.
+        raced = true;
+        expect((await eu.signUp()).status).toBe(200);
+        winningEntry = values.get(key);
+        const result = await store.setIfAbsent(input);
+        return omitExisting ? { inserted: result.inserted } : result;
+      }
+    });
+
+    const lost = await us.signUp();
+    expect(lost.status).toBe(status);
+    expect((await lost.json()).error).toMatchObject({ code, retryable: status === 503 });
+    expect(winningEntry).toBeDefined();
+    expect([...values]).toEqual([[key, winningEntry]]);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+    await expect(eu.rowCounts()).resolves.toEqual([1, 1, 1]);
+
+    // Once the entry is readable, a retry is sent to the winner.
+    raced = false;
+    const retry = await us.signUp();
+    expect(retry.status).toBe(409);
+    expect((await retry.json()).error.details).toMatchObject({ regionId: 'eu' });
+    expect(values.get(key)).toBe(winningEntry);
+  });
+
+  it.each([
+    { entry: 'no entry', before: undefined, conditional: true },
+    { entry: 'an entry without a user id', before: ownerlessEntry, conditional: true },
+    { entry: 'an entry without a user id and no compareAndSet', before: ownerlessEntry, conditional: false }
+  ])('restores $entry after a failed profile write and converges on retry', async ({ before, conditional }) => {
+    const { values, store } = createSharedDirectory();
+    if (before) values.set(key, before);
+    const us = createRegion('us', { ...store, compareAndSet: conditional ? store.compareAndSet : undefined }, 1);
+
+    expect((await us.signUp()).status).toBe(500);
+    expect(values.get(key)).toBe(before);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+
+    expect((await us.signUp()).status).toBe(200);
+    await expect(us.rowCounts()).resolves.toEqual([1, 1, 1]);
+    const user = await findUserByPrimaryEmail(us.config, email);
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: 'us' });
+  });
+
+  it('keeps the entry of the same owner when a repeated registration fails, then completes it', async () => {
+    const { values, store } = createSharedDirectory();
+    const { config } = createRegion('us', store, 1);
+    const entry = JSON.stringify({ ...JSON.parse(ownerlessEntry), userId: 'user_owner' });
+    values.set(key, entry);
+    const register = () => registerUserRegion(config, { regions, lookupStore: store }, {
+      user: { id: 'user_owner', primaryEmail: email },
+      environment: { issuer: regions[0].authority, baseUrl: regions[0].authority, regionId: 'us' }
+    });
+
+    await expect(register()).rejects.toThrow('profile write failed');
+    expect(values.get(key)).toBe(entry);
+    await expect(register()).resolves.toMatchObject({ userId: 'user_owner', regionId: 'us' });
+    expect(values.get(key)).toBe(entry);
+  });
+
+  it('completes a sign-up whose claim landed although the store reported an error', async () => {
+    const { values, store } = createSharedDirectory();
+    const us = createRegion('us', {
+      ...store,
+      setIfAbsent: async (input) => {
+        await store.setIfAbsent(input);
+        throw new Error('response lost');
+      }
+    });
+
+    expect((await us.signUp()).status).toBe(200);
+    const user = await findUserByPrimaryEmail(us.config, email);
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id });
+  });
+
+  it.each(['direct', 'gateway'] as const)('removes its own %s entry when a later critical step fails', async (mode) => {
+    const { values, store } = createSharedDirectory();
+    const pluginConfig = {
+      regions,
+      lookupStore: store,
+      ...(mode === 'gateway' ? {
+        routing: { mode, publicAuthority: 'https://account.example.com', cell: { regionId: 'us' } }
+      } : {})
+    } as unknown as Parameters<typeof registerUserRegion>[1];
+    const config: AuthFnRuntimeConfig = {
+      ...createRegion('us', store).config,
+      environment: authFnMultiRegionEnvironment(pluginConfig)
+    };
+
+    await expect(signUpWithPassword(config, {
+      afterUserCreate: async (ctx, user) => {
+        await registerUserRegion(config, pluginConfig, {
+          user: { id: String(user.id), primaryEmail: email },
+          environment: { issuer: regions[0].authority, baseUrl: regions[0].authority, regionId: 'us' },
+          operationState: ctx.operationState
+        });
+        expect(values.has(key)).toBe(true);
+        throw new AuthFnConflictError('later step failed');
+      }
+    }, { email, password: 'Sup3rSecurePassphrase!' })).rejects.toThrow('later step failed');
+
+    expect(values.size).toBe(0);
+    await expect(findUserByPrimaryEmail(config, email)).resolves.toBeNull();
   });
 });

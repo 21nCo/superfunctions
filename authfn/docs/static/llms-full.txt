@@ -2255,6 +2255,7 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_PLUGIN_ABORTED` | 500 | no | A plugin's `before*` hook threw / aborted. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | The request was rate-limited (by an external limiter or by an authfn-internal counter). |
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or OAuth `redirect_uri`) is not in `allowlistedReturnTo` / `allowlistedRedirectUris`. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a sign-up's claim. |
 | `AUTHFN_REGION_MISMATCH` | 409 | no | This request must continue against a different region authority. The response `details.redirectTo` says where. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | The region lookup yielded no record for the given identifier. |
 | `AUTHFN_ROUTING_ASSERTION_INVALID` | 401 | no | A cell rejected a missing, expired, replayed, or request-mismatched gateway assertion. |
@@ -2300,6 +2301,7 @@ The first-party SDKs throw a typed `AuthFnError` so you can `try`/`catch` and br
 - `AUTHFN_RATE_LIMITED` — wait and retry; the response should carry `details.retryAfterMs` if known.
 - `AUTHFN_INTERNAL_ERROR` — kernel-side glitch; safe to retry once with backoff.
 - `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` — retry after the canonical placement coordinator recovers.
+- `AUTHFN_REGION_LOOKUP_UNAVAILABLE` — retry the sign-up; its local writes were rolled back.
 - `AUTHFN_PLACEMENT_MOVING` — retry after the fenced identity move completes or rolls back.
 
 `AUTHFN_ROUTING_CELL_UNAVAILABLE` is deliberately not retryable: an internal transport failure can happen after the cell starts executing. Retry only when a signed mismatch proves `executionStarted: false`, or when the operation has its own idempotency guarantee.
@@ -3490,7 +3492,9 @@ When a user signs up in direct mode, authfn writes a `region_profiles` row with 
 
 ## Conflicts and races
 
-If two regions both attempt to register the same email at the same time, the lookup store's `putIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+If two regions both attempt to register the same email at the same time, the lookup store's `setIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+
+A password sign-up that fails removes only the entry it inserted itself, so the winner's entry stays. When the store reports a lost claim but does not show who holds the entry, the sign-up fails with the retryable `AUTHFN_REGION_LOOKUP_UNAVAILABLE` and leaves the directory alone. See [Conflicts and races](../plugins/multi-region#conflicts-and-races).
 
 ## Caching
 
@@ -6307,11 +6311,27 @@ The losing region also rolls back any local writes it had begun. Implement
 `lookupStore.setIfAbsent` *before* you do any irreversible write in custom
 flows.
 
+A password sign-up completes only when it inserted the entry or the entry
+already belongs to its user. An entry in the same region that has no `userId`
+(written before user ids were stored) gets one, through `compareAndSet` when the
+store has it. If the sign-up fails later, it undoes only its own write: it
+deletes the entry it inserted, or puts back the entry it completed.
+
+A store may report `inserted: false` without `existing`, or fail while it
+writes. The plugin then reads the entry once more. If that does not show the
+owner either, the sign-up fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503,
+retryable), rolls back its local writes and leaves the entry alone, because it
+may be the winner's. If that entry was in fact this sign-up's own write, it
+names a user that no longer exists, and retries answer `AUTHFN_REGION_MISMATCH`
+with this region until you delete the entry. Strongly consistent reads
+(`consistentRead: true` for `@authfn/lookup-dynamodb`) keep this rare.
+
 ## Errors
 
 | Code | When |
 | --- | --- |
 | `AUTHFN_REGION_MISMATCH` | This authority is not the right one for this user. `details.redirectTo` says where. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | The lookup store did not show who owns the identifier after a claim. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | The identifier has no region pinning yet. Typically not user-visible — the kernel uses the current region. |
 | `AUTHFN_VALIDATION_ERROR` | `lookupRegion` called with a bad identifier. |
 
@@ -6319,6 +6339,7 @@ flows.
 
 - `authfn.region.lookup` — successful lookup (every privileged route).
 - `authfn.region.lookup.conflict` — registration race lost.
+- `authfn.region.lookup` with outcome `release-failed` — a failed registration could not undo its own entry.
 
 ## Client integration
 
@@ -10209,6 +10230,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - API keys can carry an owner-scoped `externalIdentity` (a customer, organization or tenant), store a public `displayPrefix` that never authenticates, and have an `enabled` flag; a key stored with `enabled: false` fails authentication in the TypeScript kernel (the Python kernel does not read the flag yet). `listApiKeysForUser` and `GET /auth/api-keys` return the three fields. See [API keys](../plugins/api-keys#schema).
 - The two-factor plugin takes an optional `pluginRuntime.twoFactor.authorizeEnrollment` callback that decides which signed-in users may enroll an authenticator. It runs on `/2fa/enroll` and `/2fa/confirm`; anything but `true`, including an error, refuses the request with the new error code `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). Sign-in, recovery codes and disabling two-factor are not affected, and without the callback nothing changes. See [Restricting enrollment](../plugins/two-factor#restricting-enrollment).
 - `POST /2fa/confirm` checks the submitted code on every call, also when the enrollment is already confirmed. A wrong code is refused with `AUTHFN_2FA_INVALID_CODE`, counts as a failed attempt and does not add `two-factor` to the session's methods; each code works once, so a repeated request needs a new code. A right code gets the same answer as before, and `confirmedAt` keeps its first value.
+- A direct multi-region password sign-up that fails no longer deletes the lookup entry of the region that won the same email; it undoes only its own write. When the lookup store reports a lost claim without showing the owner, the sign-up fails with the new retryable error code `AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503) instead of continuing. Upgrade `authfn` and `@authfn/multi-region` together. See [Conflicts and races](../plugins/multi-region#conflicts-and-races).
 
 ### Migration
 
@@ -10593,6 +10615,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or `state.returnTo`) wasn't on the allowlist. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | A limit refused the request, such as the HTTP rate limiter or the two-factor enrollment lock (`details.reason: 'enrollment-locked'`). `details.resetAt`, when present, is when to try again; some refusals (for example a compromised-password provider that is rate limiting) carry none. |
 | `AUTHFN_REGION_MISMATCH` | 409 | yes | Request landed on the wrong region. `details.redirectTo`. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a sign-up's claim. The sign-up was rolled back; retry it. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | Identifier isn't registered to any region (anti-enumeration friendly: usually 200 with a fake answer is preferred — see plugin config). |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | 503 | yes | Canonical identity placement could not be read or atomically updated. Gateway mode fails closed. |
 | `AUTHFN_PLACEMENT_MOVING` | 503 | yes | The identity is fenced during a cell move. No auth side effect started. |
