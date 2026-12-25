@@ -58,10 +58,23 @@ export function authFnApiKeyPlugin(
   }
   return {
     name: 'apiKey',
-    schema: () => options.schema ?? createApiKeySchema(),
+    schema: () => (options.schema ? withIdentityFields(options.schema) : createApiKeySchema()),
     routes: (ctx) => createApiKeyRoutes(ctx, options),
     credentialPlacementSource: (runtimeConfig) => createApiKeyCredentialPlacementSource(runtimeConfig)
   };
+}
+
+/**
+ * A schema override written for schema v4 or earlier has no external identity,
+ * display prefix or enabled columns, and creating a key writes them. The
+ * default definitions are added where the override has none; its own fields,
+ * including custom column names, are kept.
+ */
+function withIdentityFields(schemas: AuthFnSchemaDefinition['schemas']): AuthFnSchemaDefinition['schemas'] {
+  const { externalIdentity, displayPrefix, enabled } = createApiKeySchema()[0]!.fields;
+  return schemas.map((table) => table.modelName === 'api_keys'
+    ? { ...table, fields: { externalIdentity: externalIdentity!, displayPrefix: displayPrefix!, enabled: enabled!, ...table.fields } }
+    : table);
 }
 
 function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
@@ -77,7 +90,11 @@ function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
           maxLength: AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH
         },
         name: { type: 'string', required: false, fieldName: 'name' },
+        // Nullable, like the two below: keys created before schema v5 have no value.
+        externalIdentity: { type: 'string', required: false, fieldName: 'external_identity', maxLength: 255 },
         secretHash: { type: 'string', required: true, fieldName: 'secret_hash', maxLength: 255 },
+        displayPrefix: { type: 'string', required: false, fieldName: 'display_prefix' },
+        enabled: { type: 'boolean', required: false, fieldName: 'enabled' },
         scopes: { type: 'json', required: false, fieldName: 'scopes' },
         metadata: { type: 'json', required: false, fieldName: 'metadata' },
         expiresAt: { type: 'date', required: false, fieldName: 'expires_at' },
@@ -87,6 +104,12 @@ function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
         updatedAt: { type: 'date', required: true, fieldName: 'updated_at' }
       },
       indexes: [
+        {
+          // Owner-scoped reads also filter on userId, which is too wide to
+          // share an index with another string within MySQL's key limit.
+          name: 'idx_authfn_api_keys_external_identity_created_at',
+          fields: ['externalIdentity', 'createdAt']
+        },
         {
           name: 'idx_authfn_api_keys_secret_hash',
           fields: ['secretHash'],
