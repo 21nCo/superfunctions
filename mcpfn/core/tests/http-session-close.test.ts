@@ -1,3 +1,6 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -174,6 +177,28 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     await vi.waitFor(() => expect(child).toHaveProperty("closeSession", undefined));
     await child!.close();
     expect(fake.tornDown).toEqual(["session-1"]);
+  });
+
+  it("does not retain a closed session through a timer its cleanup hook started", async () => {
+    setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let closedServer: WeakRef<McpFnServer<undefined>> | undefined;
+    const { send } = await setup({
+      configureRequestServer: (child) => { closedServer = new WeakRef(child); },
+      onsessionclosed: () => { timer = setInterval(() => undefined, 60_000); },
+    });
+    try {
+      await send("POST");
+      expect((await send("DELETE", "session-1")).status).toBe(200);
+      expect(timer).toBeDefined();
+      await vi.waitFor(() => {
+        collect();
+        expect(closedServer!.deref()).toBeUndefined();
+      }, { timeout: 5_000 });
+    } finally {
+      clearInterval(timer);
+    }
   });
 
   it("frees the session's slot before a request server's close resolves", async () => {

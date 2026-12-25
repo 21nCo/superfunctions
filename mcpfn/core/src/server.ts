@@ -73,7 +73,7 @@ import type {
 
 // The HTTP sessions whose cleanup is running the current code. A close made from
 // there cannot wait for that cleanup, while an independent close must.
-const sessionCleanups = new AsyncLocalStorage<ReadonlySet<object>>();
+const sessionCleanups = new AsyncLocalStorage<ReadonlySet<symbol>>();
 
 /** The MCP request a tool visibility hook is evaluated for. */
 export type McpFnToolVisibilityRequestKind = "tools/list" | "tools/call";
@@ -1513,6 +1513,9 @@ export class McpFnServer<TContext = undefined> {
       });
       let disposed = false;
       let closing: Promise<void> | undefined;
+      // Marks this session's cleanup in the async context. Whatever the closed
+      // hook starts inherits that context, so it must not hold the session.
+      const cleanupToken = Symbol("session cleanup");
       // The one teardown of the session's own server, once a close started it.
       let serverTeardown: Promise<void> | undefined;
       let lastActivity = performance.now();
@@ -1537,7 +1540,7 @@ export class McpFnServer<TContext = undefined> {
         if (acceptedId !== undefined) sessions.delete(acceptedId);
         // Until it detaches, a parent close waits for this cleanup. Detach
         // before calling host code so that code can safely close the parent.
-        const cleanups = new Set(sessionCleanups.getStore()).add(session);
+        const cleanups = new Set(sessionCleanups.getStore()).add(cleanupToken);
         closing = Promise.resolve().then(() => sessionCleanups.run(cleanups, async () => {
           try {
             try {
@@ -1638,7 +1641,7 @@ export class McpFnServer<TContext = undefined> {
         const cleanup = stopSession().catch(() => undefined);
         // Like DELETE, wait for the hook and the slot, unless the cleanup is
         // what waits for this close.
-        if (sessionCleanups.getStore()?.has(session)) return teardown;
+        if (sessionCleanups.getStore()?.has(cleanupToken)) return teardown;
         return Promise.allSettled([teardown, cleanup]).then(() => teardown);
       };
       this.requestServers.add(requestServer);
