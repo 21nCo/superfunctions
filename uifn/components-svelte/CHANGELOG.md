@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.41
+## 0.0.42
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
+## 0.0.41
+
+- Update exact UIfn pins for the styled table accessibility fixes.
 
 ## 0.0.40
 

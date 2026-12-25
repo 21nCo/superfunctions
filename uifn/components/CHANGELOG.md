@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.0.28
+## 0.0.29
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
+## 0.0.28
+
+- Styled tables keep keyboard focus clear of the sticky column header: the scrolling root pads by the header's rendered height, which the React, Solid and Svelte tables publish. Plain markup sets `--uifn-table-header-block-size` when its header is taller than a row.
+- The selected-row marker is at least 3:1 against the selected fill in light and dark, mirrors in RTL, and uses `HighlightText` in forced colors.
 
 ## 0.0.27
 
