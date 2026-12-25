@@ -61,6 +61,8 @@ function mockLayout() {
     return isRoot(this) ? naturalHeight(this) : height(this);
   });
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    // The page starts at the origin, so fixed coordinates are viewport coordinates.
+    if (this === document.documentElement || this === document.body) return new DOMRect(0, 0, width(this), height(this));
     const menu = this.closest('[aria-label="Project actions"]');
     const rows = menu ? [...menu.querySelectorAll(':scope > [data-value]')] : [];
     const index = rows.findIndex((entry) => entry === this);
