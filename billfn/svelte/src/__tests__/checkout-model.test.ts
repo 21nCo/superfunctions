@@ -182,6 +182,33 @@ describe('BillFn checkout', () => {
       await expect(launched).resolves.toMatchObject({ ok: false, error: { code: 'BILLFN_CHECKOUT_RESET' } });
       expect(get(store)).toMatchObject({ contact: {}, launchStatus: 'idle', checkout: null });
     });
+
+    /** Runs the action once, inside the state change to `launching`. */
+    const whenLaunching = (action: () => void) => {
+      let done = false;
+      context.store.subscribe(({ launchStatus }) => {
+        if (done || launchStatus !== 'launching') return;
+        done = true;
+        action();
+      });
+    };
+
+    it('sends the contact it checked when a subscriber clears the form during the launch', async () => {
+      const { store, requests } = context;
+      store.setContact({ email: 'buyer@example.test' });
+      whenLaunching(() => store.setContact({ email: 'not-an-email' }));
+      await expect(store.launch(purchase)).resolves.toMatchObject({ ok: true });
+      expect(requests[0].body).toEqual({ ...purchase, customer: { email: 'buyer@example.test' } });
+      expect(get(store).contact).toEqual({ email: 'not-an-email' });
+    });
+
+    it('sends nothing when a subscriber resets during the launch', async () => {
+      const { store, requests } = context;
+      whenLaunching(() => store.reset());
+      await expect(store.launch(purchase)).resolves.toMatchObject({ ok: false, error: { code: 'BILLFN_CHECKOUT_RESET' } });
+      expect(requests).toEqual([]);
+      expect(get(store)).toMatchObject({ launchStatus: 'idle', checkout: null });
+    });
   });
 
   describe('return', () => {
@@ -258,6 +285,65 @@ describe('BillFn checkout', () => {
       store.reset();
       await late;
       expect(get(store)).toMatchObject({ returnStatus: 'idle', verification: null });
+    });
+
+    it.each([
+      { name: 'pending', reply: verified('pending') },
+      { name: 'unverified', reply: failure('BILLFN_PROVIDER_ERROR', 502) }
+    ])('keeps a $name return blocking when another checkout settles', async ({ reply }) => {
+      const { store, replies } = context;
+      replies.verify = reply;
+      await store.verifyReturn(returned);
+      await expect(store.launch(purchase)).resolves.toMatchObject(openError);
+      replies.verify = verified('failed', 'inactive', 'chk_other');
+      await store.verifyReturn({ checkoutSessionId: 'chk_other' });
+      expect(get(store)).toMatchObject({ returnStatus: 'failed', launchStatus: 'duplicate' });
+      await expect(store.launch(purchase)).resolves.toMatchObject(openError);
+
+      replies.verify = verified('failed', 'inactive');
+      await store.verifyReturn(returned);
+      expect(get(store)).toMatchObject({ launchStatus: 'idle', checkout: null });
+      await expect(store.launch(purchase)).resolves.toMatchObject({ ok: true });
+    });
+
+    it('closes the open checkout that settles while another return still blocks', async () => {
+      const { store, replies } = context;
+      await store.launch(purchase);
+      replies.verify = verified('pending', 'inactive', 'chk_older');
+      await store.verifyReturn({ checkoutSessionId: 'chk_older' });
+      replies.verify = verified('succeeded');
+      await store.verifyReturn(returned);
+      expect(get(store)).toMatchObject({ launchStatus: 'idle', checkout: null });
+      await expect(store.launch(purchase)).resolves.toMatchObject(openError);
+    });
+
+    it('stops blocking when an overtaken verification settles', async () => {
+      const { store, replies } = context;
+      const slow = deferred();
+      replies.verify = slow.promise;
+      const overtaken = store.verifyReturn(returned);
+      replies.verify = verified('succeeded', 'active', 'chk_other');
+      await store.verifyReturn({ checkoutSessionId: 'chk_other' });
+      await expect(store.launch(purchase)).resolves.toMatchObject(openError);
+      slow.resolve(verified('failed', 'inactive'));
+      await overtaken;
+      expect(get(store).returnStatus).toBe('succeeded');
+      await expect(store.launch(purchase)).resolves.toMatchObject({ ok: true });
+    });
+
+    it('forgets unsettled returns on a reset, and lets no older reply settle a later one', async () => {
+      const { store, replies } = context;
+      const slow = deferred();
+      replies.verify = slow.promise;
+      const old = store.verifyReturn(returned);
+      store.reset();
+      await expect(store.launch(purchase)).resolves.toMatchObject({ ok: true });
+      store.reset();
+      replies.verify = verified('pending');
+      await store.verifyReturn(returned);
+      slow.resolve(verified('succeeded'));
+      await old;
+      await expect(store.launch(purchase)).resolves.toMatchObject(openError);
     });
   });
 });

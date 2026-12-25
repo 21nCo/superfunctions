@@ -62,8 +62,9 @@ export interface BillFnCheckout {
    * Creates a checkout with the entered contact. The host navigates: open the checkout only when the result is ok.
    *
    * It sends nothing and returns `BILLFN_CHECKOUT_NOT_AVAILABLE` while a checkout is being created, is open, or has a
-   * return that is not settled, so a second click cannot open a second payment. This covers one model: it does not see
-   * a checkout from another tab or before a page reload. `reset()` gives up the open checkout.
+   * return that is not settled, so a second click cannot open a second payment. Each return blocks until a
+   * verification of that same checkout settles it. This covers one model: it does not see a checkout from another tab
+   * or before a page reload. `reset()` gives up the open checkout and the unsettled returns.
    */
   launch(input: BillFnCheckoutLaunchInput): Promise<Envelope<BillFnCreateCheckoutResponseData>>;
   /**
@@ -93,6 +94,8 @@ export function createBillFnCheckout(
   let contact: BillFnBillingContact = {};
   let resets = 0;
   let latestReturn = 0;
+  // The checkouts whose return is not settled. `returnStatus` shows only the latest one.
+  const unsettledReturns = new Set<string>();
 
   return {
     getState,
@@ -105,9 +108,9 @@ export function createBillFnCheckout(
       update({ contact: { ...contact }, contactErrors, launchStatus });
     },
     async launch(input) {
-      const { launchStatus, checkout: held, returnStatus } = getState();
+      const { launchStatus, checkout: held } = getState();
       if (launchStatus === 'launching') return checkoutOpen();
-      if (held?.ok || ['verifying', 'pending', 'unverified'].includes(returnStatus)) {
+      if (held?.ok || unsettledReturns.size > 0) {
         const refusal = checkoutOpen();
         update({ launchStatus: 'duplicate', checkout: held?.ok ? held : refusal });
         return refusal;
@@ -124,12 +127,13 @@ export function createBillFnCheckout(
         });
       }
       const startedAt = resets;
+      // Built before the update: a subscriber can change the contact or reset the model during it.
+      const request = { ...input, customer: toCustomer(contact) };
       update({ contactErrors, launchStatus: 'launching', checkout: null, returnStatus: 'idle', verification: null });
-      const reply = await settle(() => client.createCheckout({ ...input, customer: toCustomer(contact) }));
+      if (startedAt !== resets) return checkoutReset();
+      const reply = await settle(() => client.createCheckout(request));
       // A reset may mean another account: its host must not open this checkout.
-      if (startedAt !== resets) {
-        return err({ code: 'BILLFN_CHECKOUT_RESET', message: 'The checkout was reset', status: 409, retryable: false });
-      }
+      if (startedAt !== resets) return checkoutReset();
       const checkout = toUsableCheckout(reply);
       const refused = !checkout.ok && checkout.error.code === 'BILLFN_CHECKOUT_NOT_AVAILABLE';
       update({ checkout, launchStatus: checkout.ok ? 'ready' : refused ? 'duplicate' : 'failed' });
@@ -137,22 +141,30 @@ export function createBillFnCheckout(
     },
     async verifyReturn(input) {
       const returnId = ++latestReturn;
+      const startedAt = resets;
+      const { checkoutSessionId } = input;
+      unsettledReturns.add(checkoutSessionId);
       update({ returnStatus: 'verifying' });
       const reply = await settle(() => client.verifyCheckout(input));
       const verification = reply.ok && !reply.data?.checkoutSession?.status ? invalidResponse('verification') : reply;
-      if (returnId !== latestReturn) return verification;
+      if (startedAt !== resets) return verification;
       const returnStatus = toReturnStatus(verification);
-      const { checkout, launchStatus } = getState();
       const settled = returnStatus !== 'pending' && returnStatus !== 'unverified';
-      const otherIsOpen = checkout?.ok && checkout.data.checkoutSession.checkoutSessionId !== input.checkoutSessionId;
-      // A settled return frees the launch it was blocking.
-      const freed = settled && !otherIsOpen && (launchStatus === 'ready' || launchStatus === 'duplicate');
+      // Also for an overtaken call: its outcome is final, although the state shows a later one.
+      if (settled) unsettledReturns.delete(checkoutSessionId);
+      if (returnId !== latestReturn) return verification;
+      const { checkout, launchStatus } = getState();
+      // A settled return closes its own open checkout, or clears a refusal that no other return still causes.
+      const unblocked = checkout?.ok
+        ? checkout.data.checkoutSession.checkoutSessionId === checkoutSessionId
+        : unsettledReturns.size === 0;
+      const freed = settled && unblocked && (launchStatus === 'ready' || launchStatus === 'duplicate');
       update({ returnStatus, verification, ...(freed ? { launchStatus: 'idle', checkout: null } : {}) });
       return verification;
     },
     reset() {
       resets += 1;
-      latestReturn += 1;
+      unsettledReturns.clear();
       contact = {};
       update(createInitialState());
     }
@@ -242,6 +254,10 @@ function toReturnStatus(verification: Envelope<BillFnVerifyCheckoutResponseData>
     default:
       return 'pending';
   }
+}
+
+function checkoutReset(): BillFnClientErrorEnvelope {
+  return err({ code: 'BILLFN_CHECKOUT_RESET', message: 'The checkout was reset', status: 409, retryable: false });
 }
 
 function checkoutOpen(): BillFnClientErrorEnvelope {
