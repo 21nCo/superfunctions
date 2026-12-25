@@ -36,8 +36,11 @@ export interface UIFnOverlayDomBindingOptions<TState extends UIFnOverlayBaseStat
   readonly initialFocus?: HTMLElement | (() => HTMLElement | null) | null;
   readonly fallbackFocus?: HTMLElement | (() => HTMLElement | null) | null;
   readonly forceMount?: boolean;
+  /** Used only when the controller state has no `sideOffset` (dialogs); Popover, HoverCard and Tooltip state wins. */
   readonly sideOffset?: number;
+  /** Used only when the controller state has no `alignOffset`. */
   readonly alignOffset?: number;
+  /** Used only when the controller state has no `collisionPadding`. */
   readonly collisionPadding?: number;
   readonly strategy?: 'absolute' | 'fixed';
   readonly validateAccessibleName?: boolean;
@@ -79,6 +82,14 @@ function partTarget(
   }
   if (state.policy.initialFocus === 'content') return content;
   return null;
+}
+
+type PositionOffsetKey = 'sideOffset' | 'alignOffset' | 'collisionPadding';
+
+/** The controller state is the single source; the option covers controllers without the field. */
+function readOffset(state: object, key: PositionOffsetKey, fallback: number | undefined): number | undefined {
+  const value = (state as Partial<Record<PositionOffsetKey, unknown>>)[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
 function elementNode(value: Node | null | undefined): Element | null {
@@ -131,6 +142,16 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
   const floating = () => resolve(options.positioner) ?? content();
   const state = () => controller.getState();
   const policy = state().policy;
+  const positionOffsets = () => {
+    const current = state();
+    return {
+      sideOffset: readOffset(current, 'sideOffset', options.sideOffset),
+      alignOffset: readOffset(current, 'alignOffset', options.alignOffset),
+      collisionPadding: readOffset(current, 'collisionPadding', options.collisionPadding),
+    };
+  };
+  // First read before any resource is acquired, so a throwing controller leaks nothing.
+  let appliedOffsets = positionOffsets();
 
   const layer: UIFnDismissableLayerHandle = platform.layers.register({
     id: `${state().ids.rootId}-layer`,
@@ -224,9 +245,10 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       arrow: options.arrow,
       placement: state().placement,
       strategy: options.strategy,
-      sideOffset: options.sideOffset,
-      alignOffset: options.alignOffset,
-      collisionPadding: options.collisionPadding,
+      // Getters: the positioner reads its options on every computation, so a later change needs only a recompute.
+      get sideOffset() { return positionOffsets().sideOffset; },
+      get alignOffset() { return positionOffsets().alignOffset; },
+      get collisionPadding() { return positionOffsets().collisionPadding; },
       autoUpdate: true,
       onUpdate(result) {
         options.onPosition?.({ x: result.x, y: result.y, placement: result.placement });
@@ -299,8 +321,16 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       dismissOnEscape: current.closeOnEscape,
     });
     presence?.update({ present: current.open, forceMount: options.forceMount ?? current.forceMount });
+    const offsets = positionOffsets();
+    const offsetsChanged = offsets.sideOffset !== appliedOffsets.sideOffset
+      || offsets.alignOffset !== appliedOffsets.alignOffset
+      || offsets.collisionPadding !== appliedOffsets.collisionPadding;
+    appliedOffsets = offsets;
     if (current.open && !open) openResources();
     else if (!current.open && open) closeResources();
+    else if (offsetsChanged && current.open && positioner?.running) {
+      void positioner.update().catch((error) => scope.environment.error(error));
+    }
     open = current.open;
     schedulePending();
   };

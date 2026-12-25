@@ -4,7 +4,9 @@ import { defineUIFnStaticContract, freezeUIFnParts } from './static-contract';
 import { resolveFieldControlInputs, type FieldControlBinding } from './field-control';
 
 export interface InputProps {
-  readonly type?: string; readonly value?: string | number; readonly defaultValue?: string | number; readonly name?: string;
+  readonly type?: string;
+  /** A number can be passed in; an edit always gives text back, also from a `number` field. */
+  readonly value?: string | number; readonly defaultValue?: string | number; readonly name?: string;
   readonly disabled?: boolean; readonly readOnly?: boolean; readonly required?: boolean; readonly invalid?: boolean;
   /** The surrounding field's control binding; the input becomes that field's control. */
   readonly field?: FieldControlBinding;
