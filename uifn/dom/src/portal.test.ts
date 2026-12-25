@@ -300,13 +300,16 @@ describe('portal container that is a shadow root', () => {
     expect(warnings).toEqual([]);
   });
 
-  it('does not warn when the app lets a stylesheet variable inherit', () => {
-    vi.mocked(window.getComputedStyle).mockImplementation(() => (
-      { getPropertyValue: (name: string) => (name === '--uifn-component-bg' ? 'uifn-missing' : 'Canvas') } as unknown as CSSStyleDeclaration
-    ));
+  it.each<[string, boolean, string[]]>([
+    ['does not warn when the app lets one stylesheet variable inherit', true, []],
+    ['still warns when the app sets only one stylesheet variable', false, ['UIFN_PORTAL_STYLESHEET_MISSING']],
+  ])('%s', (_name, othersApply, expected) => {
+    vi.mocked(window.getComputedStyle).mockImplementation(() => ({
+      getPropertyValue: (name: string) => ((name === '--uifn-component-bg') === othersApply ? 'uifn-missing' : 'Canvas'),
+    }) as unknown as CSSStyleDeclaration);
     mount(scopeWith(shadow));
     settle();
-    expect(warnings).toEqual([]);
+    expect(codes()).toEqual(expected);
   });
 
   it('leaves the warning to the next environment that can report it', () => {

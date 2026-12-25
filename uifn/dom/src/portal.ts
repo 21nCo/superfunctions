@@ -183,7 +183,7 @@ function warnPortalTarget({ source, warn }: PortalDefaults, message: string, det
   warn({ code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND', component: 'Portal', message, details });
 }
 
-/** `@uifn/components/styles.css` sets these on every styled part. Several, because an app may let one inherit. */
+/** `@uifn/components/styles.css` sets these on every styled part. Two of them have to apply, because an app may set one itself or let one inherit. */
 const STYLESHEET_VARIABLES = ['--uifn-component-bg', '--uifn-component-fg', '--uifn-component-border'];
 /** Shadow roots that wait for their stylesheet check or were reported. */
 const checkedShadowRoots = new WeakSet<ShadowRoot>();
@@ -196,9 +196,9 @@ function hasUIfnStylesheet(root: ShadowRoot, view: Window): boolean {
   part.setAttribute('data-uifn-component', '');
   root.append(parent);
   const style = view.getComputedStyle(part);
-  const found = STYLESHEET_VARIABLES.some((name) => style.getPropertyValue(name).trim() !== 'uifn-missing');
+  const applied = STYLESHEET_VARIABLES.filter((name) => style.getPropertyValue(name).trim() !== 'uifn-missing');
   parent.remove();
-  return found;
+  return applied.length > 1;
 }
 
 /** Whether a stylesheet, or one it imports, is empty, still loading or closed to scripts. */

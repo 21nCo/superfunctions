@@ -20,6 +20,7 @@ const STYLESHEET_SCENARIOS = [
   { scenario: 'portal-stylesheet-missing', expected: MISSING, when: 'for a shadow root without the UIfn stylesheet' },
   { scenario: 'portal-stylesheet-missing-default', expected: MISSING, when: 'for such a shadow root as the environment default' },
   { scenario: 'portal-stylesheet-other-link', expected: MISSING, when: 'once another stylesheet in the shadow root has loaded' },
+  { scenario: 'portal-stylesheet-missing-override', expected: MISSING, when: 'for such a shadow root where the app sets one of the variables' },
   { scenario: 'portal-stylesheet-missing-headless', expected: [], when: 'for headless parts' },
   { scenario: 'portal-stylesheet-missing-production', expected: [], when: 'in production' },
   { scenario: 'portal-stylesheet-element', expected: [], when: 'for a normal element' },

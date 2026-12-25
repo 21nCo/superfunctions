@@ -60,6 +60,12 @@ function styledShadowScenario(prepare: (shadow: ShadowRoot) => void): () => Port
   };
 }
 
+/** The page's load event waits for a stylesheet that is added before it, and the spec opens the page before it answers. */
+function afterLoad(append: () => void): void {
+  if (document.readyState === 'complete') append();
+  else window.addEventListener('load', append, { once: true });
+}
+
 function appendLink(shadow: ShadowRoot, href: string): void {
   const link = document.createElement('link');
   link.rel = 'stylesheet';
@@ -102,15 +108,20 @@ export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptio
     sheet.replaceSync(stylesheet);
     shadow.adoptedStyleSheets = [sheet];
   }),
+  'portal-stylesheet-missing-override': styledShadowScenario((shadow) => {
+    shadow.append(Object.assign(document.createElement('style'), {
+      textContent: '[data-uifn-component] { --uifn-component-fg: navy; }',
+    }));
+  }),
   'portal-stylesheet-inherit': styledShadowScenario((shadow) => {
     shadow.append(Object.assign(document.createElement('style'), {
       textContent: `${stylesheet}\n[data-uifn-component] { --uifn-component-bg: inherit; }`,
     }));
   }),
   // The spec holds back the answer to `late` requests.
-  'portal-stylesheet-link': styledShadowScenario((shadow) => appendLink(shadow, `${stylesheetUrl}?late`)),
-  'portal-stylesheet-import': styledShadowScenario((shadow) => {
+  'portal-stylesheet-link': styledShadowScenario((shadow) => afterLoad(() => appendLink(shadow, `${stylesheetUrl}?late`))),
+  'portal-stylesheet-import': styledShadowScenario((shadow) => afterLoad(() => {
     shadow.append(Object.assign(document.createElement('style'), { textContent: `@import "${stylesheetUrl}?late";` }));
-  }),
-  'portal-stylesheet-other-link': styledShadowScenario((shadow) => appendLink(shadow, '/other.css?late')),
+  })),
+  'portal-stylesheet-other-link': styledShadowScenario((shadow) => afterLoad(() => appendLink(shadow, '/other.css?late'))),
 };
