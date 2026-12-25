@@ -92,11 +92,39 @@ const isId = (part: unknown): part is number => typeof part === "number" && part
 const isLength = (part: unknown): part is number => typeof part === "number" && part >>> 0 === part;
 
 type UrlPart = "href" | "protocol" | "searchParams";
+const urlGetter = (part: UrlPart) => Reflect.getOwnPropertyDescriptor(URL.prototype, part)?.get;
+/** As they were when this module loaded, so that a later replacement is never run. */
+const URL_GETTERS = { href: urlGetter("href"), protocol: urlGetter("protocol"), searchParams: urlGetter("searchParams") };
+
+/** What the engine reads of a URL's search parameters to bring its address up to date. */
+const QUERY_READS = ["size", Symbol.toPrimitive, "toString"];
+
+const inheritedQueryRead = (key: PropertyKey) => Reflect.getOwnPropertyDescriptor(URLSearchParams.prototype, key);
+/** Those that all search parameters inherit, as they were when this module loaded. The engine has no Symbol.toPrimitive there. */
+const LOADED_QUERY_READS = (["size", "toString"] as const).map((key) => [key, inheritedQueryRead(key)] as const);
+
+/**
+ * Whether a function is the platform's own member of a class: its source begins as that member does and is part of
+ * the source of the class. That of a replacement is not, whatever its own toString says. Runs neither.
+ */
+function isNativeMember(owner: object, member: unknown, start: string): boolean {
+  if (typeof member !== "function") return false;
+  const source = Function.prototype.toString.call(member);
+  return source.startsWith(start) && Function.prototype.toString.call(owner).includes(source);
+}
+
+/** Whether all that reading a URL runs was the platform's own when this module loaded. If not, no URL is read. */
+const CAN_READ_URLS = Object.entries(URL_GETTERS).every(([part, getter]) => isNativeMember(URL, getter, `get ${part}(`))
+  && LOADED_QUERY_READS.every(([key, loaded]) => key === "size"
+    ? isNativeMember(URLSearchParams, loaded?.get, "get size(")
+    : isNativeMember(URLSearchParams, loaded?.value, "toString("));
+
 /** Reads a part of a URL natively, whatever properties of its own the URL has. Throws for anything else. */
 const readUrl = <Part extends UrlPart>(url: object, part: Part): URL[Part] =>
-  Object.getOwnPropertyDescriptor(URL.prototype, part)!.get!.call(url);
+  Reflect.apply(URL_GETTERS[part] as () => URL[Part], url, []);
 
 function isUrl(value: object): boolean {
+  if (!CAN_READ_URLS) return false;
   try {
     // Not the address: reading that can run code of the caller's, see `canReadAddress`.
     readUrl(value, "protocol");
@@ -205,13 +233,6 @@ export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> 
   if (chunk.length) yield chunk;
 }
 
-/** What the engine reads of a URL's search parameters to bring its address up to date. */
-const QUERY_READS = ["size", Symbol.toPrimitive, "toString"];
-
-const inheritedQueryRead = (key: PropertyKey) => Reflect.getOwnPropertyDescriptor(URLSearchParams.prototype, key);
-/** Those that all search parameters inherit, as they were when this module loaded. The engine has no Symbol.toPrimitive there. */
-const LOADED_QUERY_READS = (["size", "toString"] as const).map((key) => [key, inheritedQueryRead(key)] as const);
-
 /** Whether search parameters still inherit what the engine reads from the platform. Compares, and runs nothing. */
 const inheritsPlatformReads = () => Object.getPrototypeOf(URLSearchParams.prototype) === Object.prototype
   && [URLSearchParams.prototype, Object.prototype].every((prototype) => !Object.hasOwn(prototype, Symbol.toPrimitive))
@@ -225,12 +246,11 @@ const inheritsPlatformReads = () => Object.getPrototypeOf(URLSearchParams.protot
  * brings the address up to date only when it is read, through properties of the parameters that the caller can
  * replace. A URL whose parameters have one of those of their own, or another prototype, is therefore not carried,
  * edited or not, because the engine does not tell whether an edit is waiting. Other properties do not matter.
- * No URL is carried while the host has replaced what all parameters inherit.
+ * No URL is carried while the host has replaced what all parameters inherit, or at all if it had when this module loaded.
  *
- * Known limits: a replacement that the host made there before this module loaded is taken for the platform's. And the
- * engine offers no other way to reach the parameters, and none to learn the length of the query first, so a query not
- * used before is parsed here in one go, before the budget can refuse the address and without a turn for the caller. A
- * query of 12 MB took about 0.2 to 0.6 seconds and 100 to 180 MB of memory.
+ * Known limit: the engine offers no other way to reach the parameters, and none to learn the length of the query first,
+ * so a query not used before is parsed here in one go, before the budget can refuse the address and without a turn for
+ * the caller. A query of 12 MB took about 0.2 to 0.6 seconds and 100 to 180 MB of memory.
  */
 function canReadAddress(url: object): boolean {
   const query = readUrl(url, "searchParams");
@@ -306,13 +326,15 @@ const LIST_ITERATOR_TAGS = new Set<unknown>(["Headers Iterator", "FormData Itera
 const isListIteratorPrototype = (prototype: object) => Object.getPrototypeOf(prototype) === ITERATOR_PROTOTYPE
   && LIST_ITERATOR_TAGS.has(Reflect.getOwnPropertyDescriptor(prototype, Symbol.toStringTag)?.value);
 
-/** Whether a prototype is or extends one of the platform's. Stops at a proxy, whose traps must not run. */
-function isPlatformPrototype(prototype: object | null): boolean {
+/** Whether a prototype is or extends one that matches. Stops at a proxy, whose traps must not run. */
+function extendsOne(prototype: object | null, matches: (at: object) => boolean): boolean {
   for (let at = prototype; at !== null && !types.isProxy(at); at = Object.getPrototypeOf(at)) {
-    if (PLATFORM_PROTOTYPES.has(at) || isListIteratorPrototype(at)) return true;
+    if (matches(at)) return true;
   }
   return false;
 }
+
+const isPlatformPrototype = (at: object) => PLATFORM_PROTOTYPES.has(at) || isListIteratorPrototype(at);
 
 /** The byte that the engine's serializer starts an ordinary object with. */
 const ORDINARY_OBJECT = "o".charCodeAt(0);
@@ -349,7 +371,9 @@ function kindOf(value: object): NodeKind | "empty" | undefined {
   const prototype = Object.getPrototypeOf(value);
   if (prototype === null) return "bare";
   if (prototype === Object.prototype) return "object";
-  const isPlatform = isPlatformPrototype(prototype);
+  const isPlatform = extendsOne(prototype, isPlatformPrototype);
+  // Told by its prototype, because telling a URL for certain takes a getter that may not be the platform's.
+  if (isPlatform && !CAN_READ_URLS && extendsOne(prototype, (at) => at === URL.prototype)) return undefined;
   if (isPlatform && isUrl(value)) return canReadAddress(value) ? "url" : undefined;
   // With a property to carry it is kept, accessors too, so that a caller's class loses nothing for what it extends.
   if (Object.keys(value).length > 0) return "object";

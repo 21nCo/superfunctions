@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
 import { createSecretKey } from "node:crypto";
-import { MIMEType } from "node:util";
+import { readFileSync } from "node:fs";
+import { MIMEType, promisify } from "node:util";
 import { Serializer, serialize } from "node:v8";
 import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import {
   applyTransportOps,
   encodeGraph,
@@ -533,6 +536,64 @@ describe("encodeGraph", () => {
         expect(run).not.toHaveBeenCalled();
         expect(url.href).toBe("https://example.test/path?b=2+3");
         expect((await transfer([url])).received[0].href).toBe("https://example.test/path?b=2+3");
+      });
+
+      describe("in a program that replaces what the platform reads", () => {
+        const source = ts.transpile(readFileSync(new URL("../src/runner/response-transport.ts", import.meta.url), "utf8"), {
+          target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+        });
+
+        /** Runs a new process that replaces a member before or after it loads the module, then sends two edited URLs. */
+        async function runProgram(when: "before" | "after" | "never", owner: string, name: string, replacement: string) {
+          const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
+            let ran = 0;
+            const urls = [new URL("https://example.test/path"), Object.assign(new URL("https://example.test/"), { note: "sample" })];
+            for (const url of urls) url.searchParams.append("b", "2 3");
+            const native = Object.getOwnPropertyDescriptor(${owner}.prototype, "${name}");
+            const kind = native.get ? "get" : "value";
+            const replace = () => Object.defineProperty(${owner}.prototype, "${name}", { ...native, [kind]: ${replacement} });
+            if ("${when}" === "before") replace();
+            const { encodeGraph } = await import("data:text/javascript;base64,${Buffer.from(source).toString("base64")}");
+            if ("${when}" === "after") replace();
+            const sent = [];
+            const { roots } = await encodeGraph([...urls, { after: 1 }], (ops) => sent.push(...ops), async () => {});
+            Object.defineProperty(${owner}.prototype, "${name}", native);
+            const addresses = sent.filter(([op]) => op === "u").map((op) => op[2]);
+            console.log(JSON.stringify({ ran, carried: roots.map((root) => root !== undefined), addresses, kept: urls.map((url) => url.href) }));
+          `], { timeout: 12_000 });
+          return JSON.parse(stdout);
+        }
+
+        const kept = ["https://example.test/path?b=2+3", "https://example.test/?b=2+3"];
+        const throwing = "function () { ran++; throw new Error('The replacement ran'); }";
+        // Node.js reads other URLs while it loads a module.
+        const throwingForSent = `function () { return urls.includes(this) ? (${throwing})() : native.get.call(this); }`;
+
+        it.each([
+          ["a size getter that throws", "URLSearchParams", "size", throwing],
+          ["a size getter that returns another value", "URLSearchParams", "size", "function () { ran++; return 0; }"],
+          ["a size getter whose toString is faked", "URLSearchParams", "size",
+            "Object.assign(function () { ran++; return 0; }, { toString: () => Function.prototype.toString.call(native.get) })"],
+          ["a proxy of the size getter", "URLSearchParams", "size", "new Proxy(native.get, { apply() { ran++; return 0; } })"],
+          ["another native function as the size getter", "URLSearchParams", "size", "URLSearchParams.prototype.toString"],
+          ["another toString", "URLSearchParams", "toString", throwing],
+          ["another href getter", "URL", "href", throwingForSent],
+          ["another protocol getter", "URL", "protocol", throwingForSent],
+          ["another searchParams getter", "URL", "searchParams", throwingForSent],
+        ])("is undefined with %s before the load, which is not run", async (_label, owner, name, replacement) => {
+          expect(await runProgram("before", owner, name, replacement))
+            .toEqual({ ran: 0, carried: [false, false, true], addresses: [], kept });
+        });
+
+        it.each([
+          ["nothing replaced", "never", "size"],
+          ["another href getter after the load", "after", "href"],
+          ["another protocol getter after the load", "after", "protocol"],
+          ["another searchParams getter after the load", "after", "searchParams"],
+        ] as const)("arrives with %s", async (_label, when, name) => {
+          const owner = name === "size" ? "URLSearchParams" : "URL";
+          expect(await runProgram(when, owner, name, throwingForSent)).toEqual({ ran: 0, carried: [true, true, true], addresses: kept, kept });
+        });
       });
 
       it("is read before the caller gets a turn to change the parameters", async () => {
