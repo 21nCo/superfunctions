@@ -3,6 +3,7 @@
   import PrimitivePart from '../../internal/PrimitivePart.svelte';
   import type { SveltePrimitivePartProps } from '../../internal/compound.js';
   import { svelteNativeSelectBehavior } from '../../internal/native-select.js';
+  import { readSvelteSelectEdit } from '../../internal/early-edits.js';
   import { SelectDefinition } from './definition.js';
 
   type Props = SveltePrimitivePartProps<SelectController['parts']['native'], 'select', false>;
@@ -30,4 +31,5 @@
   {render}
   bind:ref
   behavior={svelteNativeSelectBehavior}
+  readEarlyEdit={readSvelteSelectEdit}
 />
