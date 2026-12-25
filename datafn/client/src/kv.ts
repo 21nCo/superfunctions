@@ -8,6 +8,7 @@ import type { DatafnStorageAdapter } from "./storage.js";
 import { EventBus } from "./events/bus.js";
 import type { DatafnTable } from "./tables/table.js";
 import { DebouncerMap } from "./debounce.js";
+import { cancelIdleWait, type IdleCancellableSignal } from "./signals/derived.js";
 import type { DatafnSignalCacheOptions } from "./signals/options.js";
 
 // Re-export for convenience
@@ -446,7 +447,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
 
       // Transform the signal to extract the value field.
       // After the query signal unwrap, baseSignal emits the record array directly.
-      const transformedSignal: DatafnSignal<T> = {
+      const transformedSignal: IdleCancellableSignal<T> = {
         subscribe: (handler: (value: T) => void) => {
           return baseSignal.subscribe((records: any) => {
             if (Array.isArray(records) && records.length > 0) {
@@ -468,6 +469,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         get refreshing() { return baseSignal.refreshing; },
         get nextCursor() { return baseSignal.nextCursor; },
         dispose: () => baseSignal.dispose(),
+        cancelIdleWait: () => cancelIdleWait(baseSignal),
       };
 
       return transformedSignal;
