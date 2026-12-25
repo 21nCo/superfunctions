@@ -212,6 +212,11 @@ Single-artwork React and Svelte icons can apply tokens to eligible
 geometry revealed by host CSS and display animations that target their own
 element. Fixed-colour copies, mask geometry, and inherited width expressions
 keep their widths. A caller-supplied `style` disables the revealed stroke token.
+One case has no token support. When no `currentColor` stroke in an icon is visible
+and two or more stroked shapes in it inherit their width, a literal width on a
+`currentColor` path reached through a nested reference, such as a `use` of a group
+that holds its own `use`, stays as authored. `stroke="regular"` and `stroke="strong"`
+do not change it. The count includes fixed-colour shapes and each `use` copy.
 Style variants and sprites determine token eligibility from visible artwork.
 
 ## React imports in Next.js
