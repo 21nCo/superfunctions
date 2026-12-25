@@ -37,6 +37,7 @@ The code is a JSX module for the automatic JSX runtime, with a default-exported 
 - Text and props are printed as JavaScript literals, never as markup.
 - Unknown props and slots, values that don't match the component's prop type, missing required props and nodes inside an `img`, `input` or `textarea` are reported. So are parts that need their own prop, such as a tab trigger's `value`, because format v1 has no place for it.
 - Values that make a component throw when it renders are reported too: an empty image cropper `src` or QR code `value` or `label`, a QR code `value` too long for its error correction, a negative pagination `count` or timer time, a slider `step` that isn't positive or a `min` above its `max`, an invalid `locale` (including one with a Unicode extension on a date input or picker), and a non-empty initial value on a file input.
+- A steps `count` above 1,000, a pagination `siblingCount` that would show more than 1,000 entries, and a pagination `count` with more pages than JavaScript can count exactly are reported, because the component would build a list of that length. A large `count` with the default `siblingCount` compiles.
 - A color picker reads only hex colors and `rgb()` with spaces, so a color token in another format, such as `oklch()`, is reported.
 - Leave a select's `native` slot and a QR code's `image` slot empty. Their components draw the options and the code from the props, and nodes there would replace them, so they are reported.
 - Give a textarea its text with `defaultValue`.

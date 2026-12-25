@@ -85,6 +85,9 @@ const KEYED = new Set([
   'tags-input.defaultValue', 'tags-input.value', 'tour.steps', 'tree-view.items',
 ]);
 
+/** The most entries a component may build from a number, so that a short file cannot make it build an endless list. */
+const MAX_GENERATED = 1000;
+
 type Rule = [valid: (value: never) => boolean, reason: string];
 
 const notEmpty: Rule = [(value: string) => value !== '', 'Value must not be empty.'];
@@ -124,6 +127,7 @@ const RULES: Record<string, Rule> = {
   'qr-code.label': notEmpty,
   'qr-code.value': notEmpty,
   'slider.step': positive,
+  'steps.count': [(value: number) => value <= MAX_GENERATED, `Value must not be greater than ${MAX_GENERATED}.`],
   'timer.announceInterval': notNegative,
   'timer.defaultRemaining': notNegative,
   'timer.duration': notNegative,
@@ -201,6 +205,15 @@ export function combinationProblem(primitive: string, props: Fields): [name: str
   if (Object.hasOwn(DEFAULT_MAX, primitive)) {
     const { min = 0, max = DEFAULT_MAX[primitive] } = props as { min?: number; max?: number };
     if (min > max) return [props.max === undefined ? 'min' : 'max', `The minimum (${min}) is greater than the maximum (${max}).`];
+  }
+  if (primitive === 'pagination') {
+    const { count = 0, pageSize = 10, siblingCount = 1 } = props as { count?: number; pageSize?: number; siblingCount?: number };
+    const pages = Math.ceil(Math.floor(count) / Math.max(1, Math.floor(pageSize)));
+    // The component steps through page numbers one by one, which never ends once adding one no longer changes them.
+    if (pages > Number.MAX_SAFE_INTEGER) return ['count', 'Value makes more pages than the pagination can number.'];
+    // The most entries on any page: both ends, two ellipses, and the current page with its siblings.
+    const entries = Math.min(pages, Math.max(0, Math.floor(siblingCount)) * 2 + 5);
+    if (entries > MAX_GENERATED) return ['siblingCount', `The pagination would show ${entries} entries, more than the ${MAX_GENERATED} allowed.`];
   }
   if (primitive === 'qr-code') {
     const capacity = QR_CAPACITY[(props.errorCorrection ?? 'M') as string];

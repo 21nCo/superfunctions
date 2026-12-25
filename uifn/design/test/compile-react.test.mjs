@@ -263,6 +263,20 @@ test('date locales, extended number locales and empty file inputs compile and mo
   assert.deepEqual(errors, []);
 });
 
+test('paginations and steps up to their limits compile and mount', async (t) => {
+  const { app, errors } = await run(t, compile(withNodes(
+    // All 1000 pages, then a window of siblings among more pages, on the page where it is widest.
+    component('pagination', { count: 10_000, siblingCount: 1e9 }),
+    component('pagination', { count: 1e6, page: 50_000, siblingCount: 497.9 }),
+    component('pagination', { count: 1e12 }),
+    component('pagination', { count: Number.MAX_SAFE_INTEGER, pageSize: 0.5 }),
+    component('pagination', { count: 20, siblingCount: 1e9 }),
+    component('steps', { count: 1000 }),
+  )), 'production');
+  assert.equal(app.children.length, 6);
+  assert.deepEqual(errors, []);
+});
+
 test('a native select and a QR code draw their content in an empty slot', async (t) => {
   const { app, errors } = await run(t, compile(withNodes(
     component('select', { items: ['apple', 'pear'] }, { native: [] }),
@@ -465,6 +479,13 @@ const failures = [
     ['qr-code', { value: 'a'.repeat(2332), label: 'Code' }, 'value'],
     ['qr-code', { value: 'a'.repeat(1274), label: 'Code', errorCorrection: 'H' }, 'value'],
     ['pagination', { count: -1 }, 'count'],
+    ['pagination', { count: 10_001, siblingCount: 1e9 }, 'siblingCount'],
+    ['pagination', { count: 1001, pageSize: 0.5, siblingCount: 498 }, 'siblingCount'],
+    ['pagination', { count: 1e6, siblingCount: 498 }, 'siblingCount'],
+    ['pagination', { count: 5e10, siblingCount: 5e9 }, 'siblingCount'],
+    ['pagination', { count: 1e17 }, 'count'],
+    ['steps', { count: 1001 }, 'count'],
+    ['steps', { count: 5e9 }, 'count'],
     ['timer', { duration: -1 }, 'duration'],
     ...['remaining', 'defaultRemaining', 'announceInterval'].map((name) => ['timer', { duration: 1, [name]: -1 }, name]),
     ...['slider', 'angle-slider'].flatMap((id) => [
