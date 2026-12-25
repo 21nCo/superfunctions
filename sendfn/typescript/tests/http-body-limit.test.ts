@@ -375,6 +375,43 @@ describe('HTTP request body limit', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
+  it.each(['json', 'text', 'formData'] as const)('answers 400 in the envelope when the stream fails while middleware reads it with ctx.%s()', async (method) => {
+    const { create, sendEmail } = setup();
+    const { router } = create();
+    router.use(async (_req: Request, ctx: any, next: () => Promise<Response>) => {
+      await ctx[method]();
+      return next();
+    });
+    const broken = new Request('http://localhost/email', {
+      method: 'POST',
+      headers: request('').headers,
+      body: new ReadableStream({ pull: (controller) => controller.error(new Error('test stream failure')) }),
+      duplex: 'half',
+    } as RequestInit);
+
+    const response = await router.handle(broken);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'SENDFN_VALIDATION_ERROR', details: { reason: 'Request body could not be read' } },
+      meta: { requestId: 'req_body_limit' },
+    });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('hands middleware the parse error of a body that was read but is not JSON', async () => {
+    const { router } = setup().create();
+    let caught: unknown;
+    router.use(async (_req: Request, ctx: any, next: () => Promise<Response>) => {
+      await ctx.json().catch((error: unknown) => { caught = error; });
+      return next();
+    });
+
+    expect((await post(router, '{"userId":')).status).toBe(400);
+    expect(caught).toBeInstanceOf(SyntaxError);
+  });
+
   it('names the body, not the query, when the body of a device delete cannot be read', async () => {
     const { router } = setup().create();
     const remove = (body: string, path: string) => request(body, 'stream', 'DELETE', path);

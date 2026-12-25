@@ -131,10 +131,11 @@ class EnvelopedUnreadableBodyError extends RouterBadRequestError {
 /**
  * Refuses a body that was read from outside the route context: it is incomplete, even when the rest parses.
  * A body read through the context is cached there, so middleware and the handler can share it.
- * A body over the limit gets the SendFn envelope, also when middleware is the first to read it.
+ * A body over the limit, or one whose stream fails, gets the SendFn envelope, also when middleware is the first to read it.
  */
 const guardBodyReads: Middleware = (req, ctx, next) => {
   let readByContext = false;
+  const readText = ctx.text;
   const guard = <T>(read: () => Promise<T>) => async (): Promise<T> => {
     if (!readByContext && (req.bodyUsed || req.body?.locked)) {
       throw new EnvelopedUnreadableBodyError(createRequestId(req));
@@ -143,9 +144,14 @@ const guardBodyReads: Middleware = (req, ctx, next) => {
     try {
       return await read();
     } catch (error) {
-      throw error instanceof RouterPayloadTooLargeError
-        ? new EnvelopedPayloadTooLargeError(error, createRequestId(req))
-        : error;
+      if (error instanceof RouterPayloadTooLargeError) {
+        throw new EnvelopedPayloadTooLargeError(error, createRequestId(req));
+      }
+      // All readers share one buffered body, so its text fails only when the stream did, not when parsing did.
+      await readText().catch(() => {
+        throw new EnvelopedUnreadableBodyError(createRequestId(req));
+      });
+      throw error;
     }
   };
   ctx.json = guard(ctx.json) as RouteContext['json'];
