@@ -14,14 +14,16 @@ import {
   acquireUIFnDomPlatform,
   createUIFnNativeFormResetBinding,
   observeUIFnPortalContext,
+  resolveUIFnPortalTarget,
   UIFN_PORTAL_CONTAINER_CAPABILITY,
   type UIFnAdapterDomBinding,
   type UIFnAdapterDomBindingHandle,
   type UIFnDomResourceSnapshot,
+  type UIFnPortalEnvironment,
   type UIFnPortalTarget,
 } from '@uifn/dom';
 import { toReactPartProps } from '../core-props';
-import { Portal } from '../portal';
+import { PortalHost } from '../portal';
 import { Slot, composeReactRefs } from '../utils/slot';
 
 export const AUTOMATIC_PORTAL_PRIMITIVES: ReadonlySet<string> = new Set(['Select', 'Menu', 'ContextMenu']);
@@ -592,6 +594,16 @@ export interface ReactPrimitivePartBehavior {
   use(context: ReactPrimitivePartBehaviorContext): React.ReactNode;
 }
 
+/** Resolves in the document's shared scope, as a DOM-owned portal does, so an app's default there applies as well. */
+function resolveInSharedScope(ownerDocument: Document, container?: UIFnPortalTarget | null, environment?: UIFnPortalEnvironment) {
+  const lease = acquireUIFnDomPlatform({ root: ownerDocument });
+  try {
+    return resolveUIFnPortalTarget(lease.platform.scope, container, environment);
+  } finally {
+    lease.release();
+  }
+}
+
 function PortalContextObserver({
   bridge,
   nodeRef,
@@ -679,11 +691,11 @@ export function ReactPrimitivePart({
     // Only an element says which document it belongs to; anything else waits for the root.
     if (!ownerDocument && (!container || typeof container !== 'object')) return null;
     return (
-      <Portal container={container} ownerDocument={ownerDocument} environment={bridge.environment}>
+      <PortalHost container={container} ownerDocument={ownerDocument} environment={bridge.environment} resolveTarget={resolveInSharedScope}>
         {subtree}
         {/* Portal mounts this after the host ref is attached, and skips it during SSR. */}
         {automaticPortal && <PortalContextObserver bridge={bridge} nodeRef={nodeRef} elementVersion={elementVersion} />}
-      </Portal>
+      </PortalHost>
     );
   }
   return subtree;

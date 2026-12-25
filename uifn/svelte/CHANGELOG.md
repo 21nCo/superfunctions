@@ -2,7 +2,7 @@
 
 ## 0.0.40
 
-- Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it.
+- Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it. Generated ARIA references to such a popup are kept while its container is not attached yet.
 - A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
 
 ## 0.0.39

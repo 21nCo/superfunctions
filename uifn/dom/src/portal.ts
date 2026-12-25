@@ -149,16 +149,18 @@ interface PortalDefaults {
 
 function portalDefaults(scope: UIFnDomScope | null, environment?: UIFnPortalEnvironment): PortalDefaults | null {
   const scopeTarget = scope?.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
-  if (environment) {
+  const target = (environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as PortalDefaults['target']) ?? scopeTarget;
+  // An environment that says nothing about warnings leaves them to the scope, as it does the default container.
+  if (environment && (!scope || environment.mode !== undefined || environment.warn !== undefined)) {
     return {
       source: environment,
-      target: (environment.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as PortalDefaults['target']) ?? scopeTarget,
+      target,
       warn: (environment.mode ?? 'production') === 'production' ? undefined : (warning) => environment.warn?.(warning),
     };
   }
   return scope && {
     source: scope,
-    target: scopeTarget,
+    target,
     warn: scope.environment.mode === 'production' ? undefined : (warning) => scope.environment.warn(warning),
   };
 }
@@ -222,6 +224,13 @@ export function resolveUIFnPortalTarget(
   return document?.body ?? document?.documentElement ?? null;
 }
 
+const mountedTargets = new WeakMap<Node, Element | ShadowRoot>();
+
+/** The container a live `createUIFnPortal` handle moved `node` into, whoever holds that handle; null when none did. */
+export function getUIFnPortalMountTarget(node: Node): Element | ShadowRoot | null {
+  return mountedTargets.get(node) ?? null;
+}
+
 export function createUIFnPortal(
   scope: UIFnDomScope,
   initialOptions: UIFnPortalOptions,
@@ -278,6 +287,7 @@ export function createUIFnPortal(
         originalParent.insertBefore(node, placeholder.nextSibling);
       }
       mountedTarget = null;
+      mountedTargets.delete(node);
       clearContext();
       return;
     }
@@ -300,6 +310,7 @@ export function createUIFnPortal(
     // observable to the branch callback.
     if (element && options.registerBranch) releaseBranch = options.registerBranch(element);
     mountedTarget = target;
+    mountedTargets.set(node, target);
     applyContext();
     scope.environment.trace({
       kind: 'dom-portal',
@@ -313,6 +324,7 @@ export function createUIFnPortal(
     move();
   } catch (error) {
     releaseBranch();
+    mountedTargets.delete(node);
     clearContext();
     if (element) {
       if (previousPortalId === null) element.removeAttribute('data-uifn-portal-id');
@@ -361,6 +373,7 @@ export function createUIFnPortal(
       }
       placeholder.remove();
       mountedTarget = null;
+      mountedTargets.delete(node);
       releaseResource();
     },
   };

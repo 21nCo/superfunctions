@@ -3,6 +3,7 @@ import type { UIFnEnvironmentMode, UIFnEnvironmentWarning } from '@uifn/core/env
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createUIFnPortal,
+  getUIFnPortalMountTarget,
   resolveUIFnPortalTarget,
   UIFN_PORTAL_CONTAINER_CAPABILITY,
   type UIFnPortalOptions,
@@ -126,6 +127,17 @@ describe('portal container', () => {
   });
 });
 
+it('tells which container a live portal moved a node into', () => {
+  expect(getUIFnPortalMountTarget(node)).toBeNull();
+  const portal = mount(scopeWith(defaultContainer));
+  expect(getUIFnPortalMountTarget(node)).toBe(defaultContainer);
+  portal.update({ disabled: true });
+  expect(getUIFnPortalMountTarget(node)).toBeNull();
+  portal.update({ disabled: false });
+  portal.destroy();
+  expect(getUIFnPortalMountTarget(node)).toBeNull();
+});
+
 describe('portal container that is not found', () => {
   it('falls back from an unmatched selector to the environment default with one development warning', () => {
     const scope = scopeWith(defaultContainer);
@@ -190,6 +202,15 @@ describe('portal container that is not found', () => {
       const scopeDefault = appendElement('scope-default');
       mount(scopeWith(scopeDefault), { environment: {} });
       expect(node.parentElement).toBe(scopeDefault);
+    });
+
+    it.each([
+      ['the scope default', undefined, '#missing-default'],
+      ['a selector of the portal', '#missing', undefined],
+    ])('leaves the warning for %s to the scope when it sets no mode or warn', (_subject, target, scopeTarget) => {
+      mount(scopeWith(scopeTarget), { target, environment: {} });
+      expect(node.parentElement).toBe(document.body);
+      expect(warnings.map(({ code }) => code)).toEqual(['UIFN_PORTAL_CONTAINER_NOT_FOUND']);
     });
 
     it('reports an unmatched selector to it once, and only outside production', () => {

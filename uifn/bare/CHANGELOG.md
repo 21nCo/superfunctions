@@ -2,7 +2,7 @@
 
 ## 0.0.39
 
-- Update exact UIfn dependency pins for portal containers.
+- Keep the UIfn front door, Core and Registry aligned for the portal container update.
 
 ## 0.0.38
 

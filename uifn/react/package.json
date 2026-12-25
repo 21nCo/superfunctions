@@ -41,8 +41,8 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/adapter-kit": "0.0.37",
-    "@uifn/core": "0.0.38",
+    "@uifn/adapter-kit": "0.0.38",
+    "@uifn/core": "0.0.39",
     "@uifn/dom": "0.0.38"
   },
   "peerDependencies": {

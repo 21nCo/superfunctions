@@ -14,7 +14,10 @@ export interface PortalProps {
    * the function returns null, and calls it again after the next render.
    */
   container?: UIFnPortalTarget | null;
-  /** The environment whose `portalContainer` capability is the default container. */
+  /**
+   * The environment whose `portalContainer` capability is the default container. The portal moves when that default
+   * changes, so keep a function given there stable between renders.
+   */
   environment?: UIFnPortalEnvironment;
   /** The document that selectors and the default body belong to; the page's when absent. */
   ownerDocument?: Document | null;
@@ -32,12 +35,24 @@ interface ResolvedTarget {
   connected: boolean;
 }
 
-/** An inline function is new on every render, so two functions count as the same request. */
-function sameTarget(left: RequestedTarget, right: RequestedTarget): boolean {
+/** An inline `container` function is new on every render, so two functions count as the same request. */
+function sameContainer(left: RequestedTarget, right: RequestedTarget): boolean {
   return left === right || (typeof left === 'function' && typeof right === 'function');
 }
 
-export const Portal: React.FC<PortalProps> = ({ children, container, environment, ownerDocument: givenDocument }) => {
+interface PortalHostProps extends PortalProps {
+  /** How a compound's parts look up a container, which includes the default of the shared DOM scope. */
+  readonly resolveTarget?: (ownerDocument: Document, container: RequestedTarget, environment?: UIFnPortalEnvironment) => MountNode;
+}
+
+/** `Portal` with the lookup that compounds replace. */
+export function PortalHost({
+  children,
+  container,
+  environment,
+  ownerDocument: givenDocument,
+  resolveTarget = resolveUIFnPortalTarget,
+}: PortalHostProps): React.ReactPortal | null {
   const [portalReady, setPortalReady] = React.useState(false);
   const containerNode = container && typeof container === 'object' ? container : null;
   const ownerDocument = containerNode?.ownerDocument
@@ -54,13 +69,13 @@ export const Portal: React.FC<PortalProps> = ({ children, container, environment
       : environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as RequestedTarget;
     const previous = resolved.current;
     if (previous?.node && previous.ownerDocument === ownerDocument
-      && sameTarget(previous.container, container) && sameTarget(previous.fallback, fallback)) {
+      && sameContainer(previous.container, container) && previous.fallback === fallback) {
       const { isConnected } = previous.node;
       previous.connected ||= isConnected;
       // Only a container that left the document is looked up again.
       if (isConnected || !previous.connected) return;
     }
-    const node = ownerDocument ? resolveUIFnPortalTarget(ownerDocument, container, environment) : null;
+    const node = ownerDocument ? resolveTarget(ownerDocument, container, environment) : null;
     resolved.current = { container, fallback, ownerDocument, node, connected: node?.isConnected ?? false };
     setResolvedNode(node);
   });
@@ -93,4 +108,6 @@ export const Portal: React.FC<PortalProps> = ({ children, container, environment
     }
     throw error;
   }
-};
+}
+
+export const Portal: React.FC<PortalProps> = PortalHost;

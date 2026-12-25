@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, render } from '@testing-library/svelte';
+import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { UIFN_PORTAL_CONTAINER_CAPABILITY } from '@uifn/dom';
 import PortalContainerHarness from './fixtures/PortalContainerHarness.svelte';
@@ -20,6 +20,20 @@ afterEach(() => {
 });
 
 describe('Svelte portal containers', () => {
+  it.each(['Menu', 'Popover', 'Select'])('%s keeps its ARIA references while its container is detached', async (primitive) => {
+    const container = document.createElement('div');
+    render(PortalContainerHarness, { props: { primitive, container } });
+    const trigger = () => document.querySelector('[data-testid="trigger"]');
+    await waitFor(() => expect(container.querySelector('[data-testid="portaled"]')).not.toBeNull());
+    for (let index = 0; index < 3; index += 1) await tick();
+    const id = trigger()?.getAttribute('aria-controls');
+    expect(id).toBeTruthy();
+    expect(container.querySelector(`[id="${id}"]`)).not.toBeNull();
+    document.body.append(container);
+    await tick();
+    expect(trigger()?.getAttribute('aria-controls')).toBe(id);
+  });
+
   it.each(['Menu', 'Popover', 'Tooltip', 'Select', 'Dialog'])('%s mounts in its container, else in the environment default', async (primitive) => {
     const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: fallback } };
     const view = render(PortalContainerHarness, { props: { primitive, environment } });

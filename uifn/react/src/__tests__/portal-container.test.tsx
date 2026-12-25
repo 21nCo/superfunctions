@@ -1,7 +1,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { UIFnEnvironment, UIFnEnvironmentWarning } from '@uifn/core/environment';
-import { UIFN_PORTAL_CONTAINER_CAPABILITY, type UIFnPortalTarget } from '@uifn/dom';
+import { acquireUIFnDomPlatform, UIFN_PORTAL_CONTAINER_CAPABILITY, type UIFnPortalTarget } from '@uifn/dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Combobox, Dialog, Menu, Popover, Portal, Select, Tooltip } from '../index';
 
@@ -243,6 +243,32 @@ describe('React portal containers', () => {
     expect(content()?.parentElement).toBe(given);
     await render(tree());
     expect(content()?.parentElement).toBe(document.body);
+  });
+
+  it('follows an environment default that changes from one function to another', async () => {
+    const toGiven = vi.fn(() => given);
+    const toFallback = vi.fn(() => fallback);
+    const tree = (target: UIFnPortalTarget) => <Portal environment={environmentWith(target)}><p data-testid="content">Text</p></Portal>;
+    await render(tree(toGiven));
+    await render(tree(toGiven));
+    expect(content()?.parentElement).toBe(given);
+    expect(toGiven).toHaveBeenCalledTimes(1);
+    await render(tree(toFallback));
+    expect(content()?.parentElement).toBe(fallback);
+    expect(toFallback).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(primitives)('%s falls back to the default of the shared document scope when a selector matches nothing', async (name) => {
+    const warnings: UIFnEnvironmentWarning[] = [];
+    const lease = acquireUIFnDomPlatform({ root: document, environment: { scopeId: 'shared', ...environmentWith(fallback, warnings) } });
+    try {
+      await render(trees[name]({ container: '#missing' }));
+      expect(content()?.parentElement).toBe(fallback);
+      expect(warnings.map(({ code }) => code)).toEqual(['UIFN_PORTAL_CONTAINER_NOT_FOUND']);
+      await act(async () => root.render(null));
+    } finally {
+      lease.release();
+    }
   });
 
   it('calls a function that returns a detached container once, and keeps that container when the app attaches it', async () => {
