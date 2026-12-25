@@ -30,19 +30,30 @@ export interface ResolvedDesign {
   tokens: Map<string, string | number>;
 }
 
-const VOID_ELEMENTS = new Set(['img', 'input']);
+/** Elements that take no nodes. React refuses most children of a textarea, whose text is its value prop. */
+const CHILDLESS_ELEMENTS = new Set(['img', 'input', 'textarea']);
 const NON_JSON_TYPES = new Set(['date-predicate', 'file[]', 'function', 'value-formatter']);
+/** Shapes of the catalog's named types that are not plain objects. */
+const NAMED_TYPES: Record<string, string> = {
+  TItem: 'string | number | object',
+  UIFnSelectionValue: 'string | string[] | null',
+  stroke: 'object[]',
+};
 
-/** Check a value against a catalog type. Named structured types are left to the component. */
+/** Check a value against a catalog type. A named type is checked for its outer shape, not its fields. */
 function accepts(type: string, value: unknown): boolean {
-  return type.split(' | ').some((option) => {
-    if (NON_JSON_TYPES.has(option)) return false;
-    if (['boolean', 'number', 'string'].includes(option)) return typeof value === option;
-    const literal = /^(["'])(.*)\1$/.exec(option);
-    if (literal) return value === literal[2];
-    const item = /^(?:readonly )?(number|string)\[\]$/.exec(option)?.[1];
-    return item === undefined || (Array.isArray(value) && value.every((entry) => typeof entry === item));
-  });
+  if (NON_JSON_TYPES.has(type)) return false;
+  // Split on the union's own delimiters, not on those inside parentheses.
+  const options = type.split(/ \| (?![^(]*\))/);
+  if (options.length > 1) return options.some((option) => accepts(option, value));
+  const item = /^(?:readonly )?(?:\((.+)\)|(.+))\[\]$/.exec(type);
+  if (item) return Array.isArray(value) && value.every((entry) => accepts(item[1] ?? item[2], entry));
+  if (['boolean', 'number', 'string'].includes(type)) return typeof value === type;
+  if (type === 'null') return value === null;
+  const literal = /^(["'])(.*)\1$/.exec(type);
+  if (literal) return value === literal[2];
+  if (Object.hasOwn(NAMED_TYPES, type)) return accepts(NAMED_TYPES[type], value);
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Catalog names become import paths and identifiers, so anything else is unmapped. */
@@ -110,7 +121,7 @@ export function resolveDesign(input: unknown, catalog: DesignCompilerCatalog): R
       const slotPath = pointer(`${path}/slots`, name);
       let slot = primitive.slots.find((candidate) => candidate.name === name);
       if (!slot) report(slotPath, 'The catalog has no such slot for this primitive.');
-      else if (VOID_ELEMENTS.has(slot.element) && contents.get(name)!.length > 0) {
+      else if (CHILDLESS_ELEMENTS.has(slot.element) && contents.get(name)!.length > 0) {
         report(slotPath, `Slot renders <${slot.element}>, which cannot contain nodes.`);
       }
       while (slot && slot !== root && !parents.has(slot.name)) {

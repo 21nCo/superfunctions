@@ -34,15 +34,19 @@ export function compileReact(input: unknown, catalog: DesignCompilerCatalog): Co
     function render(node: ResolvedNode): string[] {
       if (node.kind === 'text') return [`{${literal(node.text)}}`];
       if (node.kind === 'alternatives') {
+        const names = node.alternatives.map(({ name }) => name);
+        // Iterbar lists an object's keys, and JavaScript moves integer-like keys such as "2" to the front.
+        const ordered = Object.keys(Object.fromEntries(names.map((name) => [name, true])))
+          .every((name, index) => name === names[index]);
         return [
           `<${use('@iterbar/react', 'Variants')}`,
           `  slot={${literal(node.slot)}}`,
           `  default={${literal(node.default)}}`,
-          '  variants={{',
+          ordered ? '  variants={{' : '  variants={new Proxy({',
           ...node.alternatives.flatMap(({ name, nodes }) => indent(indent([
             `${literal(name)}: (`, ...indent(fragment(nodes.flatMap(render))), '),',
           ]))),
-          '  }}',
+          ordered ? '  }}' : `  }, { ownKeys: () => ${literal(names)} })}`,
           '/>',
         ];
       }

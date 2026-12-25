@@ -35,7 +35,8 @@ The code is a JSX module for the automatic JSX runtime, with a default-exported 
 - Slots within one component follow the catalog's anatomy order. Nodes within a slot keep the file's order.
 - A token reference reads the theme value from a `tokens` constant in the module.
 - Text and props are printed as JavaScript literals, never as markup.
-- Unknown props and slots, values that don't match the catalog's prop type, missing required props and nodes inside an `img` or `input` are reported. So are parts that need their own prop, such as a tab trigger's `value`, because format v1 has no place for it.
+- Unknown props and slots, values that don't match the catalog's prop type, missing required props and nodes inside an `img`, `input` or `textarea` are reported. So are parts that need their own prop, such as a tab trigger's `value`, because format v1 has no place for it.
+- Give a textarea its text with `defaultValue`. A structured prop, such as a tour's `steps`, is checked for its outer shape (an array of objects), not for the fields of each object.
 
 ## Format v1
 

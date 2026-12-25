@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
@@ -44,7 +45,8 @@ async function bundle(code, mode, resolveDir = designRoot) {
         context.onLoad({ filter: /.*/, namespace: 'generated' }, () => ({ contents: code, loader: 'jsx', resolveDir }));
       },
     }],
-    alias: { react: packageDirectory('react'), 'react-dom': packageDirectory('react-dom') },
+    // The workspace has several copies of React; an isolated consumer resolves its own.
+    alias: resolveDir === designRoot ? { react: packageDirectory('react'), 'react-dom': packageDirectory('react-dom') } : {},
     bundle: true,
     write: false,
     format: 'iife',
@@ -56,8 +58,8 @@ async function bundle(code, mode, resolveDir = designRoot) {
   return result.outputFiles[0].text;
 }
 
-async function run(t, code, mode, query = '') {
-  const script = await bundle(code, mode);
+async function run(t, code, mode, query = '', resolveDir = designRoot) {
+  const script = await bundle(code, mode, resolveDir);
   const dom = new JSDOM('<!doctype html><div id="app"></div>', {
     url: `https://design.example/${query}`, runScripts: 'outside-only', pretendToBeVisual: true,
   });
@@ -132,6 +134,29 @@ export default function Design() {
 `);
 });
 
+/** Install a package and its dependencies from this checkout, with workspace packages as their packed files. */
+async function install(consumer, name, from = designRoot, installed = new Map()) {
+  if (installed.has(name)) return;
+  let directory = from;
+  while (!existsSync(join(directory, 'node_modules', name))) {
+    assert.notEqual(directory, dirname(directory), `${name} is not installed`);
+    directory = dirname(directory);
+  }
+  const root = realpathSync(join(directory, 'node_modules', name));
+  const target = join(consumer, 'node_modules', name);
+  installed.set(name, root);
+  mkdirSync(target, { recursive: true });
+  if (/[\\/]node_modules[\\/]/.test(root)) {
+    cpSync(root, target, { recursive: true });
+  } else {
+    await promisify(execFile)('npm', ['pack', root, '--pack-destination', target, '--ignore-scripts', '--offline'], { cwd: consumer });
+    const [tarball] = readdirSync(target);
+    execFileSync('tar', ['-xzf', join(target, tarball), '--strip-components', '1', '-C', target]);
+  }
+  const { dependencies = {} } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  await Promise.all(Object.keys(dependencies).map((dependency) => install(consumer, dependency, root, installed)));
+}
+
 test('development switches variants in place and production renders only the default', async (t) => {
   const code = compile(example);
   const [development, linked, production] = await Promise.all([
@@ -160,18 +185,60 @@ test('development switches variants in place and production renders only the def
   for (const { errors } of [development, linked, production]) assert.deepEqual(errors, []);
 });
 
+test('alternatives keep the file order when their names look like integers', async (t) => {
+  const names = ['save', '10', '2'];
+  const code = compile(withNodes({
+    kind: 'alternatives', slot: 's', default: '10', alternatives: names.map((name) => ({ name, nodes: [text(`version ${name}`)] })),
+  }));
+  const [development, linked, production] = await Promise.all([
+    run(t, code, 'development'), run(t, code, 'development', '?iterbar=s:2'), run(t, code, 'production'),
+  ]);
+  await nextTask();
+  assert.deepEqual([...development.window.__ITERBAR__.getSnapshot().slots[0].variants], names);
+  assert.deepEqual([development, linked, production].map(({ app }) => app.textContent), ['version 10', 'version 2', 'version 10']);
+  for (const { errors } of [development, linked, production]) assert.deepEqual(errors, []);
+});
+
+test('a textarea renders its text from its value prop', async (t) => {
+  const { app, errors } = await run(t, compile(withNodes(component('textarea', { defaultValue: 'a\n<b>' }))), 'development');
+  assert.equal(app.querySelector('textarea').value, 'a\n<b>');
+  assert.deepEqual(errors, []);
+});
+
+test('structured props accept their catalog shapes', () => {
+  const step = { id: 'intro', title: 'Introduction', target: '#target' };
+  const rect = { x: 0, y: 0, width: 100, height: 40 };
+  compile(withNodes(
+    component('combobox', { items: ['a', { value: 'b', label: 'B' }], value: ['a'] }),
+    component('listbox', { items: ['a', 1, { id: 'b' }], value: null }),
+    component('select', { items: ['a'], value: 'a' }),
+    component('tour', { steps: [step] }),
+    component('tree-view', { items: [{ id: 'a', textValue: 'A' }], selection: ['a'] }),
+    component('image-cropper', { src: 'image.png', crop: rect }),
+    component('signature-pad', { value: [[{ x: 1, y: 2 }]] }),
+    component('toast', { toasts: [], messages: { dismissed: 'Close' } }),
+    component('date-input', { value: { calendar: 'gregory', year: 2026, month: 7, day: 22 } }),
+  ));
+});
+
 test('strings stay literal data in text, props and nested values', async (t) => {
   const hostile = '</script>{alert(1)}<img src=x onerror="alert(1)">`${1}` \\ \' " */ // \n\u2028 &amp; é😀';
   const items = JSON.parse(`[{"value":"a","label":${JSON.stringify(hostile)},"__proto__":{"polluted":true}}]`);
   const code = compile(withNodes(
     text(hostile),
-    component('avatar', { alt: hostile }),
+    component('avatar', { alt: hostile, src: 'avatar.png' }, { image: [] }),
     component('combobox', { items }),
+    component('textarea', { defaultValue: hostile, placeholder: hostile }),
   ));
   assert.match(code, /\["__proto__"\]: \{ "polluted": true \}/);
   const { app, errors } = await run(t, code, 'production');
   assert.equal(app.firstChild.data, hostile);
   assert.equal(app.querySelector('script, img[src="x"]'), null);
+  assert.equal(part(app, 'avatar', 'image').getAttribute('alt'), hostile);
+  assert.equal(app.querySelector('textarea').placeholder, hostile);
+  assert.equal(app.querySelector('textarea').value, hostile);
+  const source = code.match(/items=\{(.*)\}/)[1];
+  assert.equal(new Function(`return ${source}`)()[0].label, hostile);
   assert.deepEqual(errors, []);
 });
 
@@ -198,9 +265,9 @@ test('slots use a named parent, then the nested composition, in anatomy order', 
 });
 
 test('every primitive and every slot without its own required props maps to a published part', async () => {
-  const samples = { number: 1, string: 'sample', object: [] };
+  const samples = { number: 1, string: 'sample' };
   const nodes = canvasMetadata.primitives.flatMap(({ id, props, slots }) => {
-    const required = Object.fromEntries(props.filter((prop) => prop.required).map(({ name, type }) => [name, samples[type] ?? samples.object]));
+    const required = Object.fromEntries(props.filter((prop) => prop.required).map(({ name, type }) => [name, samples[type] ?? (type.endsWith('[]') ? [] : {})]));
     return [component(id, required), ...slots.map(({ name }) => component(id, required, { [name]: [] }))
       .filter((node) => compileReact(withNodes(node), canvasMetadata).ok)];
   });
@@ -223,6 +290,16 @@ const failures = [
   ['unknown slot', withNodes(button({}, { 'a/b~': [] })), '/nodes/0/slots/a~1b~0'],
   ['slot with a required prop', withNodes(component('tabs', {}, { trigger: [] })), '/nodes/0/slots/trigger'],
   ['nodes in a void element', withNodes(component('avatar', { alt: 'A' }, { image: [text('x')] })), '/nodes/0/slots/image'],
+  ['one node in a textarea', withNodes(component('textarea', {}, { root: [text('x')] })), '/nodes/0/slots/root'],
+  ['nodes in a nested textarea', withNodes(component('input-group', {}, { textarea: [text('x'), text('y')] })), '/nodes/0/slots/textarea'],
+  ['string for a structured array', withNodes(component('combobox', { items: 'abc' })), '/nodes/0/props/items'],
+  ['mistyped item of a union array', withNodes(component('combobox', { items: ['a', 1] })), '/nodes/0/props/items'],
+  ['number for tour steps', withNodes(component('tour', { steps: 5 })), '/nodes/0/props/steps'],
+  ['strings for tree nodes', withNodes(component('tree-view', { items: ['a'] })), '/nodes/0/props/items'],
+  ['array for an object type', withNodes(component('toast', { messages: [] })), '/nodes/0/props/messages'],
+  ['object for a stroke', withNodes(component('signature-pad', { value: [{ x: 1 }] })), '/nodes/0/props/value'],
+  ['number for a selection value', withNodes(component('select', { items: [1], value: 1 })), '/nodes/0/props/value'],
+  ['file prop', withNodes(component('file-upload', { files: [] })), '/nodes/0/props/files'],
   ['problem in a nested alternative', withNodes({
     kind: 'alternatives', slot: 's', default: 'a', alternatives: [{ name: 'a', nodes: [] }, { name: 'b', nodes: [button({}, { label: [button({ nope: 1 })] })] }],
   }), '/nodes/0/alternatives/1/nodes/0/slots/label/0/props/nope'],
@@ -249,17 +326,13 @@ test('a catalog without a usable component mapping is reported', () => {
   }
 });
 
-test('the packed package compiles source that builds in an isolated consumer', { timeout: 60_000 }, async (t) => {
+test('the packed package compiles source that runs in an isolated consumer', { timeout: 60_000 }, async (t) => {
   const consumer = mkdtempSync(join(tmpdir(), 'uifn-design-react-'));
   t.after(() => rmSync(consumer, { recursive: true, force: true }));
-  const packages = { design: designRoot, tokens: dirname(dirname(require.resolve('@uifn/tokens'))) };
-  for (const [name, root] of Object.entries(packages)) {
-    const target = join(consumer, 'node_modules/@uifn', name);
-    mkdirSync(target, { recursive: true });
-    execFileSync('npm', ['pack', root, '--pack-destination', target, '--ignore-scripts', '--offline'], { cwd: consumer, stdio: 'ignore' });
-    const [tarball] = readdirSync(target);
-    execFileSync('tar', ['-xzf', join(target, tarball), '--strip-components', '1', '-C', target]);
-  }
+  const installed = new Map();
+  await Promise.all(['@uifn/tokens', '@uifn/components-react', '@iterbar/react', 'react', 'react-dom']
+    .map((name) => install(consumer, name, designRoot, installed)));
+  await install(consumer, '@uifn/design', designRoot, installed);
   writeFileSync(join(consumer, 'input.json'), JSON.stringify([example, canvasMetadata]));
   const read = "const input = JSON.parse(require('node:fs').readFileSync('input.json', 'utf8'));";
   const print = 'process.stdout.write(compileReact(...input).code);';
@@ -268,6 +341,8 @@ test('the packed package compiles source that builds in an isolated consumer', {
   for (const script of ['compile.cjs', 'compile.mjs']) {
     const code = execFileSync(process.execPath, ['--disallow-code-generation-from-strings', script], { cwd: consumer, encoding: 'utf8' });
     assert.equal(code, compile(example));
-    await bundle(code, 'production');
+    const { app, errors } = await run(t, code, 'production', '', consumer);
+    assert.equal(part(app, 'button', 'label').textContent, 'Save changes');
+    assert.deepEqual(errors, []);
   }
 });
