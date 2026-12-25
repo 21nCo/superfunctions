@@ -122,6 +122,47 @@ when `url` is given.
   already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
 
+## Key-decision events
+
+One closed, versioned event for every decision about an API key: `stage`
+(`verify`, `request_limit`, `quota`, `permission` or `ip`), `decision` (`allow`
+or `deny`), `category`, UTC `timestamp`, `correlation` (`requestId`, optional
+`eventId`, `traceId`, `spanId`) and `identity` (safe ids, `keyRole`, `scopes`).
+
+```ts
+import { createKeyDecisionEvent, fromKeyDecisionLogEvent, toKeyDecisionLogEvent } from "@logfn/core";
+
+const event = createKeyDecisionEvent({
+  stage: "quota",
+  decision: "deny",
+  category: "quota_exceeded",
+  correlation: { requestId: "req-1" },
+  identity: { tenantId: "tenant-1", keyId: "key-1", scopes: ["billing:read"] },
+});
+const logEvent = toKeyDecisionLogEvent(event); // for any sink; the event is in ctx.keyDecision
+const parsed = fromKeyDecisionLogEvent(logEvent); // { valid: true, event, issues: [] }
+```
+
+There is no free text. Ids are 1 to 255 letters, digits, `_`, `.` or `-`;
+`category` is a lowercase code of at most 64 characters; a scope is `*`, a name,
+`owner:action` or `owner:*`. Anything else (unknown fields and versions, spaces,
+quotes, header text, URLs, emails) is refused, and so is a value shaped like a
+credential: `ak_`, `rk_` and `sk_` keys, AuthFn secrets with any prefix, JWTs,
+and long opaque base64 (32 characters or more) or hex (40 or more).
+`createKeyDecisionEvent` and `toKeyDecisionLogEvent` then throw
+`KeyDecisionEventError`, so catch it where an event must not affect a decision;
+`validateKeyDecisionEvent` returns the issues. Neither repeats the refused input.
+
+A scope whose owner is an HTTP auth header name (`authorization`, `cookie`,
+`apikey`, `x-…`, or a name ending in `-key`, `-token`, `-secret`, `-session` and the
+like) is refused, because `cookie:value` could be a header. Leave such a scope
+out of the event; `api_key:read` is fine.
+
+Limits: a short secret that looks like a plain id or scope name cannot be
+recognized, so never pass one. Use your own request id, not a caller's header.
+`sinkHttp` always runs the general redaction below, which writes a scope such as
+`secrets:read` as `secrets:[redacted]`; that form is still valid.
+
 ## Redaction
 
 `redactSecFn(options)` (stage) and `redactEvent(event, options)` redact the
@@ -133,7 +174,7 @@ every other event field, object keys and top-level field names included (it reda
   `token`, `jwt` or `signature`, and a few exact names such as `auth`, `sid`).
   Keys are compared lowercased with punctuation removed; `maxTokens` and
   `tokenCount` are kept. A key whose redacted text is such a name counts too.
-- URL credentials (`scheme://user:pass@host`, up to the last `@` of the
+- URL credentials (`scheme://<userinfo>@host`, up to the last `@` of the
   authority as URL parsers read it), credential query and fragment
   values (names are percent-decoded; the value runs to the next `&`, `#`,
   whitespace or quote; parameters inside a percent-encoded URL such as a

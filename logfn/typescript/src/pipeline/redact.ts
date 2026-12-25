@@ -127,7 +127,7 @@ const HEADER_LINE_KEYS = new Set([
 
 // Whitespace is spelled out as ASCII so both runtimes agree on Unicode spaces.
 // Userinfo runs to the last `@` of the authority, as URL parsers read it, so
-// an unencoded `@` in a password (`postgres://u:p@ss@db`) is redacted too.
+// an unencoded `@` in a password (such as `p@ss`) is redacted too.
 const URL_USERINFO = /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^ \t\n\r\f\v/?#]+@/g;
 // A query or fragment parameter: `?name=`, `&name=` or `#name=`.
 const QUERY_PARAM = /[?&#]([^=&#? \t\n\r\f\v"'<>]+)=/g;
