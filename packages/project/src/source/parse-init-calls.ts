@@ -1,9 +1,8 @@
 import type { PackageRegistry } from '../packages/discover.js';
 import type { ParsedLibraryInit } from './init-calls.js';
+import { loadSource, type TypescriptUnavailable } from './load.js';
 
-export type InitCallsResult =
-  | { status: 'parsed'; inits: ParsedLibraryInit[] }
-  | { status: 'typescript-unavailable'; cause: unknown };
+export type InitCallsResult = { status: 'parsed'; inits: ParsedLibraryInit[] } | TypescriptUnavailable;
 
 /**
  * Parse a file's library initialization calls, loading the optional `typescript` peer on first use.
@@ -14,11 +13,8 @@ export async function parseInitCalls(
   registry: PackageRegistry,
   includeUnresolvedAuthFn = false,
 ): Promise<InitCallsResult> {
-  try {
-    await import('typescript');
-  } catch (cause) {
-    return { status: 'typescript-unavailable', cause };
-  }
-  const { parseLibraryInitializations } = await import('./init-calls.js');
+  const loaded = await loadSource();
+  if (loaded.status !== 'loaded') return loaded;
+  const { parseLibraryInitializations } = loaded.source;
   return { status: 'parsed', inits: parseLibraryInitializations(filePath, registry, includeUnresolvedAuthFn) };
 }

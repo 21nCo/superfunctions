@@ -1,11 +1,15 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { detectInstalledLibraries, findConfig, readSuperfunctionsField } from '../index.js';
+import { detectInstalledLibraries, findConfig, parseInitCalls, readSuperfunctionsField } from '../index.js';
 
+const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
 let root: string;
 
 function write(file: string, content = ''): string {
@@ -71,44 +75,65 @@ describe('detectInstalledLibraries', () => {
 
 describe('parseInitCalls', () => {
   it('returns the parsed calls when typescript is installed', async () => {
-    const { parseInitCalls } = await import('../index.js');
     const file = write('src/auth.ts', "createExample({ namespace: 'example' });");
     expect(await parseInitCalls(file, { createExample: 'example' })).toMatchObject({
       status: 'parsed',
       inits: [{ packageName: 'example', config: { namespace: 'example' } }],
     });
   });
+});
 
-  describe('without typescript', () => {
-    beforeEach(() => {
-      vi.resetModules();
-      vi.doMock('typescript', () => {
-        throw new Error("Cannot find package 'typescript'");
-      });
+describe('the built package without typescript or jiti', () => {
+  let project: string;
+
+  beforeAll(() => {
+    project = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sf-project-built-'));
+    const installed = path.join(project, 'node_modules/@superfunctions/project');
+    const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
+    execFileSync(process.execPath, [tsc, '-p', packageRoot, '--outDir', path.join(installed, 'dist')]);
+    fs.copyFileSync(path.join(packageRoot, 'package.json'), path.join(installed, 'package.json'));
+    const glob = createRequire(import.meta.url).resolve('glob/package.json');
+    fs.symlinkSync(path.dirname(glob), path.join(project, 'node_modules/glob'), 'junction');
+    fs.writeFileSync(path.join(project, 'auth.ts'), "createExample({ namespace: 'example' });");
+  }, 60_000);
+
+  afterAll(() => {
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
+  /** Runs in a plain Node process, so the package's own `exports` and Node's resolver are used. */
+  function run(source: string): unknown {
+    const script = path.join(project, 'run.mjs');
+    fs.writeFileSync(script, source);
+    return JSON.parse(execFileSync(process.execPath, [script], { cwd: project, encoding: 'utf8' }));
+  }
+
+  it.each(['@superfunctions/project', '@superfunctions/project/source'])(
+    'parseInitCalls from %s returns typescript-unavailable', (entry) => {
+      expect(run(`
+        import { parseInitCalls } from '${entry}';
+        const { status, cause } = await parseInitCalls('auth.ts', { createExample: 'example' });
+        console.log(JSON.stringify({ status, code: cause.code }));
+      `)).toEqual({ status: 'typescript-unavailable', code: 'ERR_MODULE_NOT_FOUND' });
     });
 
-    afterEach(() => {
-      vi.doUnmock('typescript');
-      vi.resetModules();
-    });
+  it('loadSource returns typescript-unavailable', () => {
+    expect(run(`
+      import { loadSource } from '@superfunctions/project/source';
+      console.log(JSON.stringify({ status: (await loadSource()).status }));
+    `)).toEqual({ status: 'typescript-unavailable' });
+  });
 
-    it('returns typescript-unavailable', async () => {
-      const { parseInitCalls } = await import('../index.js');
-      const file = write('src/auth.ts', "createExample({ namespace: 'example' });");
-      expect(await parseInitCalls(file, { createExample: 'example' })).toMatchObject({
-        status: 'typescript-unavailable',
-      });
-    });
-
-    it.each([
-      ['json', '{"adapter":{"type":"kysely"}}'],
-      ['mjs', "export default { adapter: { type: 'kysely' } };"],
-    ])('still loads a .%s config', async (extension, source) => {
-      const { loadConfig, loadConfigModule } = await import('../index.js');
-      const file = write(`superfunctions.config.${extension}`, source);
-      const config = { adapter: { type: 'kysely' } };
-      expect(await loadConfig(file)).toEqual(config);
-      expect((await loadConfigModule(file)).value).toEqual(config);
-    });
+  it.each([
+    ['json', '{"adapter":{"type":"kysely"}}'],
+    ['mjs', "export default { adapter: { type: 'kysely' } };"],
+  ])('still loads a .%s config', (extension, source) => {
+    const file = `superfunctions.config.${extension}`;
+    fs.writeFileSync(path.join(project, file), source);
+    const config = { adapter: { type: 'kysely' } };
+    expect(run(`
+      import { loadConfig, loadConfigModule } from '@superfunctions/project';
+      console.log(JSON.stringify([await loadConfig('${file}'), (await loadConfigModule('${file}')).value]));
+    `)).toEqual([config, config]);
   });
 });

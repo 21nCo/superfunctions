@@ -11,7 +11,7 @@ npm install @superfunctions/project
 | Peer | Needed for |
 |---|---|
 | `jiti` | `loadConfigModule` and `loadLibraryConfig` on a `.ts` file |
-| `typescript` | `parseInitCalls` and the `@superfunctions/project/source` entry |
+| `typescript` | `parseInitCalls` and `loadSource` |
 
 ## Config
 
@@ -19,11 +19,12 @@ npm install @superfunctions/project
 import { findConfig, loadConfigModule } from "@superfunctions/project";
 
 const { configPath, nested } = await findConfig(process.cwd());
+if (configPath?.endsWith(".mts")) throw new Error(`Rename ${configPath} to .ts: .mts configs cannot be loaded yet`);
 const config = configPath && (await loadConfigModule(configPath)).value;
 ```
 
 - `findConfig(cwd)` looks for `superfunctions.config` with the extensions `ts`, `mts`, `mjs`, `js`, `cjs` and `json`, in that order. `configPath` is the one in `cwd`, or `null`. `nested` has one path for each directory below it that has a config, skipping `node_modules`, `dist` and `build`.
-- `loadConfigModule(path, options)` loads `.ts`, `.js`, `.mjs`, `.cjs` and `.json`. It does not load `.mts` yet.
+- `loadConfigModule(path, options)` loads `.ts`, `.js`, `.mjs`, `.cjs` and `.json`. It rejects `.mts`, which `findConfig` can return, so check for it first.
 - `loadConfig(path)` is the loader of the CLI's schema commands. It rejects `.ts`, and returns `null` when the file does not exist.
 
 ## Libraries
@@ -44,4 +45,14 @@ if (result.status === "parsed") console.log(result.inits);
 else console.log("Install typescript to read initialization calls");
 ```
 
-`@superfunctions/project/source` exports the synchronous `parseLibraryInitializations` and the helpers `parseSourceFile`, `findCalls`, `findImports` and `evaluateLiteral`. Importing that entry fails when `typescript` is not installed.
+`@superfunctions/project/source` also exports `loadSource`, which gives the synchronous `parseLibraryInitializations` and the helpers `parseSourceFile`, `findCalls`, `findImports` and `evaluateLiteral`. Both functions return the status `typescript-unavailable`, with the cause, when `typescript` is not installed:
+
+```ts
+import { loadSource } from "@superfunctions/project/source";
+
+const loaded = await loadSource();
+if (loaded.status === "loaded") {
+  const { findImports, parseSourceFile } = loaded.source;
+  console.log(findImports(parseSourceFile("example.ts", 'import "example";')));
+}
+```

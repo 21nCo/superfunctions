@@ -1,6 +1,6 @@
 /**
- * Helpers over the TypeScript parser. This module needs the optional `typescript` peer, so the package root
- * never imports it statically.
+ * Helpers over the TypeScript parser. This module needs the optional `typescript` peer, so the package
+ * entries reach it only through `loadSource`.
  */
 
 import * as ts from 'typescript';
