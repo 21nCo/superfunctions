@@ -91,6 +91,7 @@ describe('api key schema v5 migration', () => {
         missingColumns: expect.arrayContaining(['display_prefix', 'enabled', 'external_identity']),
         columnChanges: []
       })]);
+      expect(sqlite.prepare('SELECT version FROM _superfunctions_schema_versions WHERE namespace = ?').pluck().get('authfn')).toBe(5);
 
       const config = createConfig(drizzleAdapter({
         db: drizzle(sqlite, { schema: authFnSqliteSchema }),
