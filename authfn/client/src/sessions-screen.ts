@@ -1,5 +1,15 @@
-import type { AuthFnAuthMethod, AuthFnClient, AuthFnErrorEnvelope, AuthFnSession } from './types.js';
+import type {
+  AuthFnAuthMethod,
+  AuthFnClient,
+  AuthFnErrorEnvelope,
+  AuthFnListSessionsEnvelope,
+  AuthFnSession
+} from './types.js';
 
+/**
+ * The sessions endpoints accept only a cookie session. A client that signs in
+ * with a bearer token alone is answered as signed out.
+ */
 export type AuthFnSessionsClient = Pick<AuthFnClient, 'listSessions' | 'revokeSession'>;
 
 /** Device details to show for a session. AuthFn servers send none of their own. */
@@ -29,7 +39,7 @@ export interface AuthFnSessionsScreenState {
   sessions: AuthFnSessionView[];
   /** The session whose revocation waits for the user's confirmation. */
   confirming: AuthFnSessionView | null;
-  /** The server ended or no longer accepts this device's session. */
+  /** The server's answer to the newest refresh was that this device has no valid cookie session. */
   signedOut: boolean;
   refreshError: AuthFnErrorEnvelope['error'] | null;
   revokeError: { sessionId: string; error: AuthFnErrorEnvelope['error'] } | null;
@@ -48,7 +58,11 @@ export interface AuthFnSessionsScreen {
   /** Asks for confirmation; nothing is sent until `confirmRevoke`. */
   requestRevoke(sessionId: string): void;
   cancelRevoke(): void;
-  /** Revokes the session being confirmed. Resolves to whether the server revoked it. */
+  /**
+   * Revokes the session being confirmed, then reloads the list, which also
+   * tells whether this device is still signed in. Resolves to whether the
+   * server revoked the session.
+   */
   confirmRevoke(): Promise<boolean>;
 }
 
@@ -113,7 +127,6 @@ export function createAuthFnSessionsScreen(
   }
 
   function markSignedOut(): void {
-    refreshVersion += 1;
     signOutVersion += 1;
     sessions = [];
     currentSessionId = undefined;
@@ -133,7 +146,7 @@ export function createAuthFnSessionsScreen(
     refreshError = null;
     publish();
 
-    const result = await settle(() => client.listSessions());
+    const result = checkList(await settle(() => client.listSessions()));
     if (version !== refreshVersion) {
       return;
     }
@@ -150,6 +163,9 @@ export function createAuthFnSessionsScreen(
       signedOut = false;
       if (!sessions.some((session) => session.id === confirmingId)) {
         confirmingId = null;
+      }
+      if (!sessions.some((session) => session.id === revokeError?.sessionId)) {
+        revokeError = null;
       }
     } else {
       refreshError = result.error;
@@ -168,12 +184,8 @@ export function createAuthFnSessionsScreen(
     publish();
 
     const result = await settle(() => client.revokeSession({ sessionId }));
-    const revoked = result.ok && result.data.revoked;
+    const revoked = result.ok && result.data?.revoked === true && result.data.sessionId === sessionId;
     if (version !== signOutVersion) {
-      return revoked;
-    }
-    if (revoked ? sessionId === currentSessionId : !result.ok && SIGNED_OUT_CODES.has(result.error.code)) {
-      markSignedOut();
       return revoked;
     }
 
@@ -181,12 +193,13 @@ export function createAuthFnSessionsScreen(
     if (revoked) {
       sessions = sessions.filter((session) => session.id !== sessionId);
     }
-    if (!result.ok) {
+    if (!result.ok && sessions.some((session) => session.id === sessionId)) {
       revokeError = { sessionId, error: result.error };
     }
-    if (result.ok || result.error.code === 'AUTHFN_NOT_FOUND') {
-      // Also supersedes a refresh sent before the revocation, which could
-      // still list the session.
+    if (result.ok || result.error.code === 'AUTHFN_NOT_FOUND' || SIGNED_OUT_CODES.has(result.error.code)) {
+      // Only the reload can tell whether this device is signed out: another tab
+      // may have signed in again since the list was loaded. It also supersedes
+      // a refresh sent before the revocation, which could still list the session.
       await refresh();
     } else {
       publish();
@@ -236,6 +249,31 @@ async function settle<TEnvelope>(
       requestId: ''
     };
   }
+}
+
+/** Turns a success without a usable list, such as an empty 2xx answer, into an error to retry. */
+function checkList(
+  result: AuthFnListSessionsEnvelope | AuthFnErrorEnvelope
+): AuthFnListSessionsEnvelope | AuthFnErrorEnvelope {
+  if (!result.ok) {
+    return result;
+  }
+  const sessions: unknown = result.data?.sessions;
+  if (
+    Array.isArray(sessions) &&
+    sessions.every((session) => typeof session?.id === 'string' && Array.isArray(session.methods))
+  ) {
+    return result;
+  }
+  return {
+    ok: false,
+    error: {
+      code: 'AUTHFN_INTERNAL_ERROR',
+      message: 'AuthFn returned an invalid sessions list',
+      retryable: true
+    },
+    requestId: result.requestId
+  };
 }
 
 function toDate(value: Date | string | undefined): Date | null {
