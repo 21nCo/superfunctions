@@ -17,6 +17,7 @@ import type {
 import { inheritAdapterCodecs } from './schema-codecs.js';
 import { isUnfilteredWhere, isWhereGroup, listSupportedWhereClauses, listWhereClauses, markScopeClause } from './where-groups.js';
 import { carryDeleteReturningScopes } from './delete-returning-scope.js';
+import { withRowNamespaceColumn } from './row-namespace-scope.js';
 
 // ---------------------------------------------------------------------------
 // Error
@@ -203,6 +204,8 @@ function createNamespaceWrappedBase(
   };
   const buildScopedWhere = (where: WhereNode[] | undefined, namespace: string | undefined) =>
     withNamespaceWhere(visibleTree(where), col, namespace) ?? [];
+  const scopeWrite = <T extends object>(params: T, namespace: string | undefined): T =>
+    namespace ? withRowNamespaceColumn(params, col) : params;
   return {
     // --- Pass-through metadata ---
     id: adapter.id,
@@ -221,7 +224,7 @@ function createNamespaceWrappedBase(
     async create(params) {
       const namespace = resolveNamespace(params.namespace, mandatory);
       const data = stampData(removeColumnFromData(params.data, col), col, namespace);
-      const result = await adapter.create({ ...params, data });
+      const result = await adapter.create(scopeWrite({ ...params, data }, namespace));
       return stripColumn(result, col);
     },
 
@@ -230,7 +233,7 @@ function createNamespaceWrappedBase(
       const data = params.data.map((d) =>
         stampData(removeColumnFromData(d, col), col, namespace),
       );
-      const results = await adapter.createMany({ ...params, data });
+      const results = await adapter.createMany(scopeWrite({ ...params, data }, namespace));
       return stripColumnFromArray(results, col);
     },
 
@@ -332,13 +335,13 @@ function createNamespaceWrappedBase(
         col,
         namespace,
       );
-      const result = await adapter.upsert({
+      const result = await adapter.upsert(scopeWrite({
         ...params,
         where: buildScopedWhere(params.where, namespace),
         create,
         update,
         conflictTarget,
-      });
+      }, namespace));
       return stripColumn(result, col);
     },
 

@@ -6,6 +6,7 @@ import { hasRelatedPageIndexes, relatedPageMethods } from '../../adapter/related
 import { createMemoryRelatedPages } from './related-page.js';
 import { randomUUID } from 'node:crypto';
 import { createAdapterFactory } from '../../adapter/factory.js';
+import { getRowNamespaceColumn } from '../../adapter/row-namespace-scope.js';
 import { ConstraintViolationError, NotFoundError } from '../../adapter/errors.js';
 import { icontains } from '../../adapter/icontains.js';
 import { evaluateWhere, isUnfilteredWhere } from '../../adapter/where-groups.js';
@@ -316,7 +317,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
     },
     adapter: (context) => {
       // In-memory storage
-      const store = new Map<string, Map<string, any>>();
+      const store = new Map<string, Map<unknown, any>>();
       const pages = createMemoryRelatedPages(context, config?.observeRelatedPageWork);
       const isolate = <T extends object>(table: string, row: T): T => pages.indexed(table) ? { ...row } : row;
       const schemaVersions = new Map<string, number>();
@@ -330,13 +331,13 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
       );
 
       const restoreStore = (
-        storeSnapshot: Map<string, Map<string, any>>,
+        storeSnapshot: Map<string, Map<unknown, any>>,
         schemaVersionsSnapshot: Map<string, number>,
       ) => {
         store.clear();
         pages.clear();
         for (const [tableName, records] of storeSnapshot) {
-          const restored = new Map(Array.from(records, ([id, record]) => [id, structuredClone(record)]));
+          const restored = new Map(Array.from(records, ([key, record]) => [key, structuredClone(record)]));
           store.set(tableName, restored);
           for (const record of restored.values()) pages.change(tableName, undefined, record);
         }
@@ -359,18 +360,18 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           const table = store.get(tableName)!;
           const id = params.data.id || randomUUID();
 
-          // Enforce uniqueness: create must fail if record with this ID already exists
-          if (table.has(id)) {
+          const record = { ...params.data, id } as Record<string, any>;
+
+          // A key no row uses means no row has the id, see restoreIdKeys
+          if (table.has(id) && isIdTaken(table, record, getRowNamespaceColumn(params))) {
             throw new ConstraintViolationError(
               `UNIQUE constraint failed: record with id "${id}" already exists in ${tableName}`,
               `${tableName}_pkey`,
             );
           }
 
-          const record = { ...params.data, id } as Record<string, any>;
-
           pages.change(tableName, undefined, record);
-          table.set(id, record);
+          addRow(table, record);
 
           if (params.select) {
             const selected: Record<string, any> = {};
@@ -462,6 +463,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
               const updated = { ...record, ...params.data };
               pages.change(tableName, record, updated);
               table.set(id, updated);
+              if (updated.id !== record.id) restoreIdKeys(table);
 
               if (params.select) {
                 const selected: any = {};
@@ -493,6 +495,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
             if (matchesWhere(record, params.where)) {
               pages.change(tableName, record);
               table.delete(id);
+              if (typeof id !== 'symbol') restoreIdKeys(table);
               return;
             }
           }
@@ -501,12 +504,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
         async createMany<T>(params: CreateManyParams): Promise<T[]> {
           const results: T[] = [];
           for (const data of params.data) {
-            const result = await this.create<T>({
-              model: params.model,
-              data,
-              select: params.select,
-              namespace: params.namespace,
-            });
+            const result = await this.create<T>({ ...params, data });
             results.push(result);
           }
           return results;
@@ -521,7 +519,8 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           }
 
           let count = 0;
-          const applied = pages.indexed(tableName) ? [] as { id: string; previous: any; next: any }[] : undefined;
+          let idsChanged = false;
+          const applied = pages.indexed(tableName) ? [] as { id: unknown; previous: any; next: any }[] : undefined;
           try {
             for (const [id, record] of table.entries()) {
               if (matchesWhere(record, params.where)) {
@@ -529,6 +528,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
                 pages.change(tableName, record, updated);
                 table.set(id, updated);
                 applied?.push({ id, previous: record, next: updated });
+                idsChanged ||= updated.id !== record.id;
                 count++;
               }
             }
@@ -538,6 +538,8 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
               table.set(id, previous);
             }
             throw error;
+          } finally {
+            if (idsChanged) restoreIdKeys(table);
           }
 
           return count;
@@ -552,12 +554,16 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           }
 
           let count = 0;
-          for (const [id, record] of table.entries()) {
-            if (matchesWhere(record, params.where)) {
-              pages.change(tableName, record);
-              table.delete(id);
-              count++;
+          try {
+            for (const [id, record] of table.entries()) {
+              if (matchesWhere(record, params.where)) {
+                pages.change(tableName, record);
+                table.delete(id);
+                count++;
+              }
             }
+          } finally {
+            if (count > 0) restoreIdKeys(table);
           }
 
           return count;
@@ -580,12 +586,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
                 namespace: params.namespace,
               });
             } else {
-              return await this.create({
-                model: params.model,
-                data: params.create,
-                select: params.select,
-                namespace: params.namespace,
-              });
+              return await this.create({ ...params, data: params.create });
             }
           } catch (error) {
             throw error;
@@ -707,6 +708,44 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
       return (...args: unknown[]) => enqueueOperation(() => Promise.resolve(Reflect.apply(value, target, args)));
     },
   });
+}
+
+/**
+ * Store a row under its id, or under a key that equals no id when another row
+ * already uses that key.
+ */
+function addRow(table: Map<unknown, any>, row: Record<string, any>): void {
+  table.set(table.has(row.id) ? Symbol('shared id') : row.id, row);
+}
+
+/**
+ * Keep the id of every row in use as a key after rows were removed or their ids
+ * changed, so that create reads the table only for an id that is in use. Rows
+ * keep their order.
+ */
+function restoreIdKeys(table: Map<unknown, any>): void {
+  for (const [key, row] of table) {
+    if (key === row.id || table.has(row.id)) continue;
+    const rows = [...table.values()];
+    table.clear();
+    for (const each of rows) addRow(table, each);
+    return;
+  }
+}
+
+/**
+ * Whether a stored row already holds the new record's id. Only rows that both
+ * have a namespace, and not the same one, can share an id.
+ */
+function isIdTaken(table: Map<unknown, any>, record: Record<string, any>, namespaceColumn: string | undefined): boolean {
+  for (const row of table.values()) {
+    if (row.id !== record.id) continue;
+    if (namespaceColumn === undefined) return true;
+    const namespace = Object.hasOwn(row, namespaceColumn) ? row[namespaceColumn] : undefined;
+    // Like the wrapper, read an empty namespace as none
+    if (typeof namespace !== 'string' || namespace === '' || namespace === record[namespaceColumn]) return true;
+  }
+  return false;
 }
 
 /**

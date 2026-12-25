@@ -29,7 +29,7 @@
   },
   "devDependencies": {
     "@datafn/server": "0.7.0",
-    "@superfunctions/db": "0.4.4",
+    "@superfunctions/db": "0.5.0",
     "@superfunctions/http": "0.3.1",
     "@mcpfn/testing": "0.1.0",
     "@types/node": "^20.0.0",
