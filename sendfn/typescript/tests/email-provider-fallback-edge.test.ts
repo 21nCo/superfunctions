@@ -102,16 +102,20 @@ describe('ordered email provider list sending', () => {
   });
 
   it('gives the next provider the original message when a provider or the caller changes it', async () => {
+    const bytes = Buffer.from('original bytes');
     const original = {
       ...message, to: ['ada@example.com', 'bob@example.com'], cc: ['cy@example.com'], bcc: ['di@example.com'],
       headers: { 'X-Test': 'original' }, tags: ['original'], metadata: { id: 'original' },
-      attachments: [{ filename: 'original.txt', content: 'original' }],
+      attachments: [{ filename: 'original.txt', content: 'original' }, { filename: 'original.bin', content: bytes }],
     };
     const seen: unknown[] = [];
     const [first, second] = [fakeProvider('first'), fakeProvider('second')];
     first.sendEmail.mockImplementation(async (received: any) => {
       seen.push(structuredClone(received));
       original.to.pop();
+      original.metadata.id = 'changed';
+      bytes.fill(0);
+      received.attachments[1].content.fill(1);
       received.subject = 'changed';
       for (const list of [received.to, received.cc, received.bcc]) list.pop();
       for (const record of [received.headers, received.tags, received.metadata]) record.changed = 'changed';
@@ -123,9 +127,15 @@ describe('ordered email provider list sending', () => {
       seen.push(structuredClone(received));
       return sent('second');
     });
-    await client([first, second]).email(original);
-    expect(seen[0]).toMatchObject({ subject: 'Your code', to: ['ada@example.com', 'bob@example.com'] });
+    const result = await client([first, second]).email(original);
+    const delivered = {
+      subject: 'Your code', to: ['ada@example.com', 'bob@example.com'], metadata: { id: 'original' },
+    };
+    expect(seen[0]).toMatchObject({
+      ...delivered, attachments: [{ content: 'original' }, { content: new TextEncoder().encode('original bytes') }],
+    });
     expect(seen[1]).toEqual(seen[0]);
+    expect(result).toMatchObject(delivered);
   });
 
   it.each<[string, () => unknown, string, unknown]>([

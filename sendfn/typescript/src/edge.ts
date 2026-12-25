@@ -141,10 +141,11 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
       };
 
       let sentBy = emailProvider;
+      let sentRequest = request;
       let response;
       let attempts: EmailSendAttempt[] | undefined;
       if (failover) {
-        ({ provider: sentBy, response, attempts } = await failover.send(request));
+        ({ provider: sentBy, response, request: sentRequest, attempts } = await failover.send(request));
       } else {
         await ensureEmailInitialized();
         response = await emailProvider.sendEmail(request);
@@ -156,9 +157,9 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
       return {
         id: crypto.randomUUID(),
         userId: params.userId,
-        to: recipients.length === 1 ? recipients[0]! : recipients,
+        to: sentRequest.to.length === 1 ? sentRequest.to[0]! : sentRequest.to,
         from: sender.email,
-        subject: params.subject ?? '',
+        subject: sentRequest.subject,
         templateId: params.templateId ?? null,
         templateData: params.templateData ?? null,
         status: 'sent',
@@ -168,7 +169,7 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         deliveredAt: null,
         bouncedAt: null,
         complainedAt: null,
-        metadata: params.metadata ?? {},
+        metadata: sentRequest.metadata ?? {},
         createdAt: now,
         updatedAt: now,
         sentAt: response.timestamp

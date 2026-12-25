@@ -30,6 +30,8 @@ export interface EmailFailoverResult {
   /** The provider that sent the message. */
   provider: EmailProvider;
   response: SendEmailResponse;
+  /** The message that was sent, unaffected by later changes to the caller's request. */
+  request: SendEmailRequest;
   /** Every provider tried, in order; the last one sent the message. */
   attempts: EmailSendAttempt[];
 }
@@ -112,7 +114,7 @@ export function createEmailFailoverRunner(
       const result = await attempt(provider, copyRequest(request));
       if ('response' in result) {
         attempts.push({ provider: provider.name, outcome: 'sent' });
-        return { provider, response: result.response, attempts };
+        return { provider, response: result.response, request, attempts };
       }
 
       failure = result.failure;
@@ -156,14 +158,18 @@ export function createEmailFailoverRunner(
   };
 }
 
-/** Copies every container in the request; attachment bytes and nested metadata values stay shared. */
+/** Copies every container in the request and the attachment bytes; nested metadata values stay shared. */
 function copyRequest(request: SendEmailRequest): SendEmailRequest {
   return {
     ...request,
     to: [...request.to],
     cc: request.cc && [...request.cc],
     bcc: request.bcc && [...request.bcc],
-    attachments: request.attachments?.map((attachment) => ({ ...attachment })),
+    attachments: request.attachments?.map((attachment) => ({
+      ...attachment,
+      // Not `slice()`, which shares the memory of a Node Buffer.
+      content: ArrayBuffer.isView(attachment.content) ? new Uint8Array(attachment.content) : attachment.content,
+    })),
     headers: request.headers && { ...request.headers },
     tags: request.tags && { ...request.tags },
     metadata: request.metadata && { ...request.metadata },
