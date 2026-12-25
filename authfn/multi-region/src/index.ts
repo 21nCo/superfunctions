@@ -90,6 +90,7 @@ export type {
   AuthFnGatewayCell,
   AuthFnGatewayIdentity,
   AuthFnGatewayResourceRoutes,
+  AuthFnGatewayVerifiedCaller,
   AuthFnIdentityMoveCallbacks,
   AuthFnRouteClassification,
   AuthFnRouteScope,

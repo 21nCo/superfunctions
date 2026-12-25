@@ -8,7 +8,7 @@ description: User-owned and server-issued unowned API keys — hashed, scoped, r
 `authFnApiKeyPlugin` lets signed-in users issue user-owned API keys and use them as bearer tokens against your service. Trusted TypeScript server code can also issue unowned service keys with the exported `createApiKey` helper. Keys are:
 
 - **User-owned or unowned** — cookie-session routes bind keys to the signed-in user's `userId`; trusted server code can explicitly pass `userId: null` to issue an unowned service key.
-- **Hashed at rest** — the plaintext is shown once at creation; only `secretHash` is persisted.
+- **Hashed at rest** — the plaintext is shown once at creation. Only its hash (`secretHash`) and a short [display prefix](#schema) that cannot authenticate are stored.
 - **Scoped** — keys carry `<owner>:<action>` scopes from the registry your app declares; `requireScopes` enforces them.
 - **Named** — for a user's UI or a service ("CI", "personal laptop", "retrieval-worker").
 - **Revocable** — cookie-session routes revoke the caller's user-owned keys; trusted server code can revoke unowned keys with `revokeApiKeyById`. Both set `revokedAt`.
@@ -40,14 +40,22 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
 | `POST` | `/auth/api-keys` | `createApiKey` | Body: `{ name?, scopes?, expiresAt?, metadata? }`. Returns plaintext once. A scope outside the registry fails with HTTP 400 and stores nothing. |
-| `GET` | `/auth/api-keys` | `listApiKeys` | Lists the caller's keys. Plaintext is never returned again. |
+| `GET` | `/auth/api-keys` | `listApiKeys` | Lists the caller's keys, with their display prefix. The full secret is never returned again. |
 | `DELETE` | `/auth/api-keys/:keyId` | `revokeApiKey` | Revokes a key. |
 
 ## Schema
 
 | Table | Purpose |
 | --- | --- |
-| `authfn_api_keys` | One row per key: `{ id, userId, secretHash, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
+| `authfn_api_keys` | One row per key: `{ id, userId, externalIdentity, secretHash, displayPrefix, enabled, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
+
+`externalIdentity`, `displayPrefix` and `enabled` were added in AuthFn schema version 5 and are nullable. Add them before deploying the release that declares them; a key created earlier has no value in them, counts as enabled and keeps working. See the [changelog](../reference/changelog).
+
+- `externalIdentity` names the customer, organization or tenant a key is for, in your application's own terms (at most 255 characters). Trusted server code sets it with `createApiKey(config, { userId, name, externalIdentity })`. Several keys may share one, and it is scoped to the key's owner: `listApiKeysForUser(config, userId, { externalIdentity })` returns only that owner's keys.
+- `displayPrefix` is the secret prefix and the first six random characters, for telling keys apart in a list. It never authenticates.
+- `enabled` set to `false` stops the key from authenticating in the TypeScript kernel without revoking it. The Python kernel does not read the flag yet: if it shares the database, revoke a key to stop it there too.
+
+A custom `schema` that already uses one of these column names for another field fails at startup with a duplicate column mapping error. Declare the new field with another `fieldName` to keep both.
 
 ## Authentication via API key
 
@@ -55,7 +63,7 @@ When a request carries `Authorization: Bearer <secret>`, the TypeScript `authfn`
 
 1. Looks up the key by `secretHash`; returns `null` if no key matches.
 2. Throws `AUTHFN_API_KEY_REVOKED` if `revokedAt` is set.
-3. Returns `null` if `expiresAt` is at or before the current time.
+3. Returns `null` if `enabled` is `false` or `expiresAt` is at or before the current time.
 4. For a user-owned key, loads the owner; returns `null` if the owner was deleted or is disabled (`metadata.disabled === true` on the user record). Such a key fails authentication (401) and no session is issued, and the key is not marked as used. Session cookies and bearer session tokens of a disabled user are refused the same way while the flag is set (including for placement contexts). The session records are kept, so clearing the flag restores bearer tokens; a browser whose cookies were cleared by a `GET /session` in the meantime signs in again.
 5. Updates `lastUsedAt`.
 6. Synthesizes an `AuthFnSession` with `type: 'api-key'`, `methods: ['api-key']`, `scopes` set to the key's stored scopes that the registry can grant (`[]` when it has none), and `credential: { type: 'api-key', id: <keyId> }`.

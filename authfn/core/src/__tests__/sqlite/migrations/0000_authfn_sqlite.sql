@@ -1,6 +1,9 @@
 CREATE TABLE `authfn_api_keys` (
 	`created_at` integer NOT NULL,
+	`display_prefix` text,
+	`enabled` integer,
 	`expires_at` integer,
+	`external_identity` text,
 	`id` text PRIMARY KEY NOT NULL,
 	`last_used_at` integer,
 	`metadata` text,
@@ -12,6 +15,7 @@ CREATE TABLE `authfn_api_keys` (
 	`user_id` text
 );
 --> statement-breakpoint
+CREATE INDEX `idx_authfn_api_keys_external_identity_created_at` ON `authfn_api_keys` (`external_identity`,`created_at`);--> statement-breakpoint
 CREATE UNIQUE INDEX `idx_authfn_api_keys_secret_hash` ON `authfn_api_keys` (`secret_hash`);--> statement-breakpoint
 CREATE INDEX `idx_authfn_api_keys_user_id_created_at` ON `authfn_api_keys` (`user_id`,`created_at`);--> statement-breakpoint
 CREATE TABLE `authfn_otp_challenges` (

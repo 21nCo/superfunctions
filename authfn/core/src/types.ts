@@ -160,7 +160,17 @@ export interface AuthFnSessionRecord {
 export interface AuthFnApiKeyRecord {
   id: string;
   userId?: string | null;
+  /**
+   * The customer, organization or tenant the key was issued for, as the host
+   * names it. Scoped to `userId`: the same value under two owners is two
+   * identities. Several keys may share one.
+   */
+  externalIdentity?: string | null;
   secretHash: string;
+  /** Leading characters of the secret, for display only; never a credential. */
+  displayPrefix?: string | null;
+  /** A key without a stored value (created before schema v5) is enabled. */
+  enabled?: boolean | null;
   name?: string;
   scopes?: string[];
   metadata?: Record<string, unknown>;
