@@ -92,3 +92,16 @@ test('a package installed on its own, as for a release, needs no Turbo', t => {
   mkdirSync(path.join(root, 'node_modules'));
   assert.notEqual(run().status, 0, 'the root is installed, but without Turbo');
 });
+
+// The McpFn release gate builds AuthFn from a clean checkout with plain npm, which builds no dependency for it.
+test('the McpFn release gate builds every workspace dependency of authfn/core before it', () => {
+  const gate = readFileSync(path.join(REPO_ROOT, 'scripts/gate-mcpfn-release.mjs'), 'utf8');
+  const steps = gate.slice(gate.lastIndexOf('\ntry {'));
+  const authfn = steps.indexOf('"authfn/core"');
+  assert.notEqual(authfn, -1, 'the gate builds authfn/core');
+  const { packages } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+  const linked = Object.keys(packages['authfn/core'].dependencies)
+    .filter(name => (packages[`authfn/core/node_modules/${name}`] ?? packages[`node_modules/${name}`])?.link);
+  assert.ok(linked.length > 0, 'authfn/core resolves workspace packages');
+  assert.deepEqual(linked.filter(name => !steps.slice(0, authfn).includes(`"${name}"`)), []);
+});

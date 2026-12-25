@@ -13,6 +13,15 @@ import { VaultService } from "./vault.js";
 export type * from "./types.js";
 export { AuditService, createSecurityLoggerSink } from "./audit.js";
 export { AccessService, matchesPermission } from "./access.js";
+export { KeyIpPolicyService } from "./key-ip-policy.js";
+export type {
+  KeyIpPolicy,
+  KeyIpPolicyCheck,
+  KeyIpPolicyDecision,
+  KeyIpPolicyLists,
+  KeyIpPolicyScope,
+  KeyIpPolicyTarget,
+} from "./key-ip-policy.js";
 export { SecFnRateLimiter } from "./rate-limit.js";
 export { VaultService } from "./vault.js";
 export { createSecFnRouter } from "./router.js";
