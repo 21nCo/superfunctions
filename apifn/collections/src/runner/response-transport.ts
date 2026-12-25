@@ -1,7 +1,10 @@
 import { KeyObject } from "node:crypto";
+import { PerformanceEntry } from "node:perf_hooks";
+import { TextDecoderStream, TextEncoderStream } from "node:stream/web";
 import { URL, URLSearchParams } from "node:url";
 import { MIMEParams, MIMEType, types } from "node:util";
 import { Serializer } from "node:v8";
+import { BroadcastChannel, MessageChannel, MessagePort } from "node:worker_threads";
 
 /** Most bytes one kind of script traffic may carry in total. */
 export const MAX_TRANSPORT_BYTES = 10 * 1024 * 1024;
@@ -205,19 +208,34 @@ export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> 
 /** What the engine reads of a URL's search parameters to bring its address up to date. */
 const QUERY_READS = ["size", Symbol.toPrimitive, "toString"];
 
+const inheritedQueryRead = (key: PropertyKey) => Reflect.getOwnPropertyDescriptor(URLSearchParams.prototype, key);
+/** Those that all search parameters inherit, as they were when this module loaded. The engine has no Symbol.toPrimitive there. */
+const LOADED_QUERY_READS = (["size", "toString"] as const).map((key) => [key, inheritedQueryRead(key)] as const);
+
+/** Whether search parameters still inherit what the engine reads from the platform. Compares, and runs nothing. */
+const inheritsPlatformReads = () => Object.getPrototypeOf(URLSearchParams.prototype) === Object.prototype
+  && [URLSearchParams.prototype, Object.prototype].every((prototype) => !Object.hasOwn(prototype, Symbol.toPrimitive))
+  && LOADED_QUERY_READS.every(([key, loaded]) => {
+    const now = inheritedQueryRead(key);
+    return now?.get === loaded?.get && now?.value === loaded?.value;
+  });
+
 /**
  * Whether reading a URL's address runs no code of the caller's. After an edit of the search parameters the engine
  * brings the address up to date only when it is read, through properties of the parameters that the caller can
  * replace. A URL whose parameters have one of those of their own, or another prototype, is therefore not carried,
  * edited or not, because the engine does not tell whether an edit is waiting. Other properties do not matter.
+ * No URL is carried while the host has replaced what all parameters inherit.
  *
- * Known limit: the engine offers no other way to reach the parameters, and none to learn the length of the query
- * first, so a query not used before is parsed here in one go, before the budget can refuse the address and without
- * a turn for the caller. A query of 12 MB took about 0.2 to 0.6 seconds and 100 to 180 MB of memory.
+ * Known limits: a replacement that the host made there before this module loaded is taken for the platform's. And the
+ * engine offers no other way to reach the parameters, and none to learn the length of the query first, so a query not
+ * used before is parsed here in one go, before the budget can refuse the address and without a turn for the caller. A
+ * query of 12 MB took about 0.2 to 0.6 seconds and 100 to 180 MB of memory.
  */
 function canReadAddress(url: object): boolean {
   const query = readUrl(url, "searchParams");
-  return Object.getPrototypeOf(query) === URLSearchParams.prototype && !QUERY_READS.some((key) => Object.hasOwn(query, key));
+  return Object.getPrototypeOf(query) === URLSearchParams.prototype && !QUERY_READS.some((key) => Object.hasOwn(query, key))
+    && inheritsPlatformReads();
 }
 
 /** Longest property name, and longest piece of a text, in one operation. */
@@ -229,15 +247,14 @@ const MAX_IDLE_STEPS = 16 * 1024;
 
 /** Global classes that Node.js writes in JavaScript. To the engine their objects look like those of a caller's class. */
 const PLATFORM_CLASSES = [
-  "AbortController", "AbortSignal", "Blob", "BroadcastChannel", "ByteLengthQueuingStrategy", "CloseEvent",
-  "CompressionStream", "CountQueuingStrategy", "Crypto", "CryptoKey", "CustomEvent", "DecompressionStream",
-  "DOMException", "ErrorEvent", "Event", "EventSource", "EventTarget", "File", "FormData", "Headers", "MessageChannel",
-  "MessageEvent", "MessagePort", "Navigator", "Performance", "PerformanceEntry", "PerformanceObserver",
-  "PerformanceObserverEntryList", "QuotaExceededError", "ReadableByteStreamController", "ReadableStream",
-  "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest", "ReadableStreamDefaultController",
-  "ReadableStreamDefaultReader", "Request", "Response", "SubtleCrypto", "TextDecoder", "TextDecoderStream",
-  "TextEncoder", "TextEncoderStream", "TransformStream", "TransformStreamDefaultController", "URLPattern",
-  "WebSocket", "WritableStream", "WritableStreamDefaultController", "WritableStreamDefaultWriter",
+  "AbortController", "AbortSignal", "Blob", "ByteLengthQueuingStrategy", "CloseEvent", "CompressionStream",
+  "CountQueuingStrategy", "Crypto", "CryptoKey", "CustomEvent", "DecompressionStream", "DOMException", "ErrorEvent",
+  "Event", "EventSource", "EventTarget", "File", "FormData", "Headers", "MessageEvent", "Navigator", "Performance",
+  "PerformanceObserver", "PerformanceObserverEntryList", "QuotaExceededError", "ReadableByteStreamController",
+  "ReadableStream", "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest", "ReadableStreamDefaultController",
+  "ReadableStreamDefaultReader", "Request", "Response", "SubtleCrypto", "TextDecoder", "TextEncoder",
+  "TransformStream", "TransformStreamDefaultController", "URLPattern", "WebSocket", "WritableStream",
+  "WritableStreamDefaultController", "WritableStreamDefaultWriter",
 ];
 
 /**
@@ -246,19 +263,37 @@ const PLATFORM_CLASSES = [
  */
 const NODE_LAZY_GETTER = /^(function get\(\) \{\s*mod \?\?= require\(id\);|\(\) => \{\s*const DOMException = lazyDOMExceptionClass\(\);)/;
 
-/** The prototype of a global class, or undefined when there is none or the host put a getter of its own there. */
+/** What the prototype of Navigator has in Node.js 22 and later; Node.js 20 has none. It carries no tag. */
+const NAVIGATOR_GETTERS = ["hardwareConcurrency", "language", "languages", "userAgent", "platform"];
+
+/**
+ * Whether a prototype found under a global name is marked as the platform marks its own, so that an ordinary class
+ * that the host put there is not taken for the platform's. One that copies the mark too stands in for it, and counts.
+ */
+const isMarkedAs = (name: string, prototype: object) => name === "Navigator"
+  ? NAVIGATOR_GETTERS.every((key) => Reflect.getOwnPropertyDescriptor(prototype, key)?.get !== undefined)
+  : Reflect.getOwnPropertyDescriptor(prototype, Symbol.toStringTag)?.value === name;
+
+/** The prototype of the platform's global class, or undefined when there is none or the host put something else there. */
 function globalPrototype(name: string): unknown {
   const found = Reflect.getOwnPropertyDescriptor(globalThis, name);
   const isLazy = found?.get !== undefined && NODE_LAZY_GETTER.test(Function.prototype.toString.call(found.get));
   const value: unknown = isLazy ? found.get!.call(globalThis) : found?.value;
   if (typeof value !== "function" || types.isProxy(value)) return undefined;
-  return Reflect.getOwnPropertyDescriptor(value, "prototype")?.value;
+  const prototype: unknown = Reflect.getOwnPropertyDescriptor(value, "prototype")?.value;
+  if (typeof prototype !== "object" || prototype === null || types.isProxy(prototype)) return undefined;
+  return isMarkedAs(name, prototype) ? prototype : undefined;
 }
 
-/** The prototypes of those classes, and of a few that are not global. Read once, so that no global is looked up later. */
+/**
+ * The prototypes of those classes, and of a few that a module of Node.js gives without looking up a global, among
+ * them the global ones that carry no tag. Read once, so that no global is looked up later.
+ */
 const PLATFORM_PROTOTYPES = new Set<unknown>([
   ...PLATFORM_CLASSES.map(globalPrototype),
   URL.prototype, URLSearchParams.prototype, KeyObject.prototype, MIMEType.prototype, MIMEParams.prototype,
+  BroadcastChannel.prototype, MessageChannel.prototype, MessagePort.prototype, PerformanceEntry.prototype,
+  TextDecoderStream.prototype, TextEncoderStream.prototype,
 ]);
 
 const ITERATOR_PROTOTYPE = Object.getPrototypeOf(Object.getPrototypeOf([].values()));

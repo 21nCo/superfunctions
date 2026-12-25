@@ -14,7 +14,7 @@ const budgetError = new RangeError("Script input exceeds the 10 MiB script trans
 const chunkError = new RangeError("An operation exceeds the script transport chunk limit");
 
 /** Sends the roots as separate messages, applies each one on arrival, and returns what arrived. */
-async function transfer(roots: unknown[], turn = async () => {}) {
+async function transfer(roots: unknown[], turn = async () => {}, encodeRoots = encodeGraph) {
   const objects: object[] = [];
   const texts: string[][] = [];
   const sizes: number[] = [];
@@ -22,7 +22,7 @@ async function transfer(roots: unknown[], turn = async () => {}) {
     sizes.push(serialize({ kind: "ops", ops }).byteLength);
     expect(applyTransportOps(objects, structuredClone(ops), texts)).toBe(0);
   };
-  const { roots: encoded, live } = await encodeGraph(roots, send, turn);
+  const { roots: encoded, live } = await encodeRoots(roots, send, turn);
   expect(Math.max(0, ...sizes)).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
   expect(serialize({ kind: "end", roots: encoded }).byteLength).toBeLessThanOrEqual(TRANSPORT_CHUNK_BYTES);
   const received = structuredClone(encoded).map((root) => resolveTransportValue(objects, root, texts)) as any[];
@@ -372,6 +372,36 @@ describe("encodeGraph", () => {
       }
     });
 
+    it.each(["Navigator", "EventSource"])("carries an empty object of an ordinary class that the host called %s before the load", async (name) => {
+      const before = Object.getOwnPropertyDescriptor(globalThis, name);
+      const empty = new (class Sample {})();
+      vi.resetModules();
+      try {
+        Object.defineProperty(globalThis, name, { value: empty.constructor, configurable: true, writable: true });
+        const fresh = await import("../src/runner/response-transport.js");
+        const { received } = await transfer([empty, new Map([[empty, "kept"]]), new Set([empty])], undefined, fresh.encodeGraph);
+        expect(received[0]).toStrictEqual({});
+        expect(received[1].get(received[0])).toBe("kept");
+        expect(received[2].has(received[0])).toBe(true);
+      } finally {
+        Reflect.deleteProperty(globalThis, name);
+        if (before) Object.defineProperty(globalThis, name, before);
+        vi.resetModules();
+      }
+    });
+
+    it.each([
+      "BroadcastChannel", "MessageChannel", "MessagePort", "Navigator", "PerformanceEntry", "TextDecoderStream",
+      "TextEncoderStream", "MessageEvent", "Headers", "EventTarget", "Blob",
+    ])("delivers an empty object of the platform's %s as undefined", async (name) => {
+      const found = (globalThis as Record<string, any>)[name];
+      // Node.js 20 has no Navigator.
+      if (found === undefined) return expect([name, process.versions.node]).toEqual(["Navigator", expect.stringMatching(/^20\./)]);
+      const empty = Object.create(found.prototype);
+      const { received } = await transfer([empty, new Map([[empty, "left out"]])]);
+      expect(received).toEqual([undefined, new Map()]);
+    });
+
     /** An object of a class that is marked just as the platform marks its own. */
     const tagged = (properties: PropertyDescriptorMap) =>
       Object.create(Object.defineProperty({}, Symbol.toStringTag, { value: "Tagged", configurable: true }), properties);
@@ -477,6 +507,32 @@ describe("encodeGraph", () => {
           expect(received[0].href).toBe(expected);
           expect(received[1].get(received[0])).toBe("kept");
         }
+      });
+
+      it.each<[string, object, PropertyKey]>([
+        ["size", URLSearchParams.prototype, "size"],
+        ["toString", URLSearchParams.prototype, "toString"],
+        ["Symbol.toPrimitive", URLSearchParams.prototype, Symbol.toPrimitive],
+        ["Symbol.toPrimitive of every object", Object.prototype, Symbol.toPrimitive],
+      ])("is undefined while the host replaces the inherited %s, and the caller's URL keeps its edit", async (_label, target, name) => {
+        const url = new URL("https://example.test/path");
+        append(url.searchParams);
+        const before = Object.getOwnPropertyDescriptor(target, name);
+        const send = vi.fn();
+        const run = vi.fn(failingGetter);
+        let roots: unknown;
+        Object.defineProperty(target, name, { get: run, configurable: true });
+        try {
+          ({ roots } = await encodeGraph([url], send, async () => {}));
+        } finally {
+          Reflect.deleteProperty(target, name);
+          if (before) Object.defineProperty(target, name, before);
+        }
+        expect(roots).toEqual([undefined]);
+        expect(send).not.toHaveBeenCalled();
+        expect(run).not.toHaveBeenCalled();
+        expect(url.href).toBe("https://example.test/path?b=2+3");
+        expect((await transfer([url])).received[0].href).toBe("https://example.test/path?b=2+3");
       });
 
       it("is read before the caller gets a turn to change the parameters", async () => {
