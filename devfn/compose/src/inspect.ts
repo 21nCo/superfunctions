@@ -37,7 +37,7 @@ export class InspectionError extends Error {
 
 /** An explicit local engine. Inherited DOCKER_HOST and DOCKER_CONTEXT values are never consulted. */
 export type LocalEngineSelection =
-  /** unix:///absolute/path or npipe:////./pipe/name. */
+  /** unix:///absolute/path (not on Windows) or npipe:////./pipe/name. */
   | { endpoint: string; context?: undefined }
   /** A named Docker context whose endpoint is one of those. */
   | { context: string; endpoint?: undefined };
@@ -122,12 +122,14 @@ export type InspectionCommandRunner = (file: string, args: string[], options: { 
 
 function localEndpoint(value: string): boolean {
   if (value.length > 1024 || /[\x00-\x1f\x7f]/.test(value)) return false;
-  return (/^unix:\/\/\/[^/]/.test(value) && !value.split("/").includes("..")) || /^npipe:\/\/\/\/\.\/pipe\/[A-Za-z0-9_.-]+$/.test(value);
+  // Windows opens any local path as a named pipe, and one like /\host/pipe/name is on another machine.
+  return (process.platform !== "win32" && /^unix:\/\/\/[^/]/.test(value) && !value.split("/").includes("..")) || /^npipe:\/\/\/\/\.\/pipe\/[A-Za-z0-9_.-]+$/.test(value);
 }
 
 type Json = Record<string, unknown>;
 
 const unavailable = () => new InspectionError("DEVFN_INSPECT_ENGINE_UNAVAILABLE", "The selected Docker engine or context could not be read in time.");
+const noIdLookup = () => new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine cannot look up a container by its ID alone.");
 const oversized = () => new InspectionError("DEVFN_INSPECT_OUTPUT_INVALID", "Docker output exceeded the inspection limit.");
 const malformed = () => new InspectionError("DEVFN_INSPECT_OUTPUT_INVALID", "Docker returned malformed inspection output.");
 
@@ -155,14 +157,15 @@ class EngineConnection {
     })({ keepAlive: true, maxSockets: 1 });
   }
 
-  /** The parsed response, or undefined when the engine has no such resource. */
-  public async read(path: string): Promise<unknown> {
+  /** The parsed response, or undefined when the engine has no such resource. `rejected` is the error for a request the engine calls invalid. */
+  public async read(path: string, rejected = unavailable): Promise<unknown> {
     let body: string | undefined;
     try {
       const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
       const response = await new Promise<IncomingMessage>((resolve, reject) => {
         get({ agent: this.agent, path, signal, headers: { host: "docker" } }, resolve).on("error", reject);
       });
+      if (response.statusCode === 400) throw rejected();
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const chunk of response as AsyncIterable<Buffer>) {
@@ -383,12 +386,12 @@ export class ContainerInspector implements ContainerInspectionAdapter {
 
   /** Undefined when the engine has no container with this ID. */
   private async container(engine: EngineConnection, containerId: string): Promise<Json | undefined> {
-    const value = await engine.read(`${containerPath(containerId)}/json`);
+    const value = await engine.read(`${containerPath(containerId)}/json`, noIdLookup);
     if (value === undefined) {
       // The ID filter never matches names. An engine that lists the ID but cannot look it up must not make the container look removed.
       const listed = await engine.read(`/containers/json?all=true&filters=${encodeURIComponent(JSON.stringify({ id: [containerId] }))}`);
       if (!Array.isArray(listed)) throw malformed();
-      if (listed.some((entry) => object(entry).Id === containerId)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine cannot look up a container by its ID alone.");
+      if (listed.some((entry) => object(entry).Id === containerId)) throw noIdLookup();
       return undefined;
     }
     const raw = selectFields(value);
