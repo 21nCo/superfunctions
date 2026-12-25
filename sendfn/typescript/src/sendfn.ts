@@ -264,12 +264,13 @@ export class Sendfn implements SendfnClient {
         }
     }
 
-    // Create FCM last: it registers a global Firebase app that a later constructor failure would leave behind.
+    // Create FCM after the other providers: it registers a global Firebase app, which the catch below deletes if a later step fails.
+    let fcmProvider: FcmProvider | undefined;
     if (!pushProvidersToInitialize.has('ios') && config.push?.providers.apns) {
         pushProvidersToInitialize.set('ios', new ApnsProvider(config.push.providers.apns));
     }
     if (config.push?.providers.fcm && (!pushProvidersToInitialize.has('android') || !pushProvidersToInitialize.has('web'))) {
-        const fcmProvider = new FcmProvider(config.push.providers.fcm);
+        fcmProvider = new FcmProvider(config.push.providers.fcm);
         if (!pushProvidersToInitialize.has('android')) {
           pushProvidersToInitialize.set('android', fcmProvider);
         }
@@ -278,36 +279,41 @@ export class Sendfn implements SendfnClient {
         }
     }
 
-    for (const [platform, provider] of pushProvidersToInitialize) {
-        this.pushProviders.set(platform, provider);
-    }
-    this.pushInitialization = trackInitialization(Promise.all(
-      [...new Set(pushProvidersToInitialize.values())].map((provider) => provider.initialize())
-    ).then(() => undefined));
+    try {
+      for (const [platform, provider] of pushProvidersToInitialize) {
+          this.pushProviders.set(platform, provider);
+      }
+      this.pushInitialization = trackInitialization(Promise.all(
+        [...new Set(pushProvidersToInitialize.values())].map((provider) => provider.initialize())
+      ).then(() => undefined));
 
-    this.pushService = new PushService(
-        this.pushProviders,
-        this.db,
-        this.deviceManager,
-        config.options || {}
-    );
+      this.pushService = new PushService(
+          this.pushProviders,
+          this.db,
+          this.deviceManager,
+          config.options || {}
+      );
 
-    this.awsSesWebhookHandler = new AwsSesWebhookHandler(
-        this.db,
-        this.suppressionManager,
-        {
-          logger: this.config.options?.logger,
-          verifier: this.config.awsSns
-            ? AwsSesWebhookHandler.createVerifier({
-                topicArns: this.config.awsSns.topicArns,
-                maxAgeMs: this.config.awsSns.maxAgeMs,
-              })
-            : undefined,
-        }
-    );
+      this.awsSesWebhookHandler = new AwsSesWebhookHandler(
+          this.db,
+          this.suppressionManager,
+          {
+            logger: this.config.options?.logger,
+            verifier: this.config.awsSns
+              ? AwsSesWebhookHandler.createVerifier({
+                  topicArns: this.config.awsSns.topicArns,
+                  maxAgeMs: this.config.awsSns.maxAgeMs,
+                })
+              : undefined,
+          }
+      );
 
-    if (config.enableApi) {
-        this.initializeRouter();
+      if (config.enableApi) {
+          this.initializeRouter();
+      }
+    } catch (error) {
+      void fcmProvider?.close().catch(() => undefined);
+      throw error;
     }
   }
 

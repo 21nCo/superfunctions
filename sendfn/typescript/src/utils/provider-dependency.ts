@@ -14,6 +14,7 @@ export function loadProviderSdk<Sdk>(
     const missingExport = code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' &&
       error.message.replace(/\\/g, '/').includes(`/${packageName}/package.json`);
     if (!missingModule && !missingExport) throw error;
-    throw new SendFnProviderDependencyError(packageName, error);
+    const subpath = missingExport ? /^Package subpath '\.\/([^']+)'/.exec(error.message)?.[1] : undefined;
+    throw new SendFnProviderDependencyError(packageName, error, subpath && `${packageName}/${subpath}`);
   });
 }
