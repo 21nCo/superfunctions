@@ -6,6 +6,7 @@
 - Button: `href` renders a link with the button look.
 - Through `@uifn/svelte`: typing in an Input keeps the caret, early edits stay, label clicks change Checkbox and RadioGroup, and the FileUpload trigger opens the file picker.
 - The composed Menu calls `onSelect` once per selection, including when an item holds the app's own control.
+- Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
 
 ## 0.0.38
 

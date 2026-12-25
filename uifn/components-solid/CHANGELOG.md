@@ -4,6 +4,7 @@
 
 - Update exact UIfn pins for the Svelte form control fixes and the Checkbox, RadioGroup, FileUpload and Button changes in `@uifn/core`.
 - Update exact UIfn pins for menu item selection and `closeOnSelect` in `@uifn/core`.
+- Align exact UIfn dependencies with the Popover, HoverCard and Tooltip offset inputs and the @uifn/dom overlay positioning fix.
 
 ## 0.0.37
 
