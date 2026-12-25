@@ -796,6 +796,21 @@ describe("rate-limited reads", () => {
     expect(errors).toEqual([]);
   });
 
+  it("does not finish a read from storage once its signal is disposed during the switch to it", async () => {
+    const { client, query, beforeQuery, cloneFeeds } = setupChangingHook();
+    const signal = client.table("notes").signal({});
+    const { errors, values } = watch(signal);
+    await advance(500);
+    client.subscribe(() => signal.dispose(), { type: "sync_applied" });
+    await cloneFeeds();
+    await advance(65_000);
+
+    expect(values).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(beforeQuery).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["resourceCountsSignal", (client: any) => {
       const title = { $in: ["first"] };

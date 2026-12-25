@@ -47,13 +47,15 @@ function scheduleAfterFrame(run: () => void): void {
 /**
  * Runs a query and reports the query the client's plugins produced from it.
  * An abort of `signal` cancels a wait before the query is sent again, and
- * `onWait` is called when such a wait starts.
+ * `onWait` is called when such a wait starts. `preparedQuery`, the query an
+ * earlier try reported, is run as it is, without the plugins' hooks.
  */
 export type ObservedQueryRunner = (
   query: unknown,
   observeQuery?: (effectiveQuery: unknown) => void,
   signal?: AbortSignal,
   onWait?: () => void,
+  preparedQuery?: unknown,
 ) => Promise<unknown>;
 
 /** What a signal's read returns when its rate-limit wait was cancelled. */
@@ -587,9 +589,10 @@ function createQuerySignal<T>(
     for (const read of runningReads.keys()) read.abort();
   };
   /**
-   * Runs one read of this signal. A read whose wait was cancelled starts over
-   * when storage can serve it or someone still follows the signal, and
-   * otherwise, or once it is superseded, returns READ_CANCELLED.
+   * Runs one read of this signal. A read whose wait was cancelled is finished
+   * with the query it sent when storage can serve it, starts over when someone
+   * still follows the signal, and otherwise, or once it is superseded, returns
+   * READ_CANCELLED.
    */
   const runQuery = async (
     query: unknown,
@@ -597,6 +600,7 @@ function createQuerySignal<T>(
     isSuperseded?: () => boolean,
   ): Promise<any> => {
     if (!observedQuery) return client.query(query);
+    let preparedQuery: unknown;
     for (;;) {
       const read = new AbortController();
       if (disposed) read.abort();
@@ -612,6 +616,7 @@ function createQuerySignal<T>(
           () => {
             waitedSinceSettled = true;
           },
+          preparedQuery,
         );
       } catch (error: any) {
         const stopped = disposed || clientLifetime?.aborted;
@@ -621,6 +626,8 @@ function createQuerySignal<T>(
           staleWhileIdle = true;
           return READ_CANCELLED;
         }
+        preparedQuery =
+          read.signal.reason === STORAGE_READY ? runningReads.get(read) : undefined;
       } finally {
         runningReads.delete(read);
       }

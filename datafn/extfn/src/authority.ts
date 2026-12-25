@@ -93,6 +93,32 @@ export interface DatafnExtfnAuthority<S extends DatafnSchema> {
   destroy(): Promise<void>;
 }
 
+/**
+ * Only the proxy waits out a rate limit: waiting in the background too would
+ * outlast its request timeout, so a refusal is reported at once with its wait
+ * time.
+ */
+const PROXY_WAITS = { readRateLimitRetry: { maxRetries: 0 } };
+
+/** The same client, whose context switches keep PROXY_WAITS in new sync settings. */
+function keepWaitsInProxy<S extends DatafnSchema>(client: DatafnClient<S>): DatafnClient<S> {
+  const switchContext = (override: Parameters<typeof client.switchContext>[0]) =>
+    client.switchContext(
+      override.sync ? { ...override, sync: { ...override.sync, ...PROXY_WAITS } } : override,
+    );
+  // The callback gets this client, not the one that would drop the setting.
+  const subscribeClient = (callback: (client: DatafnClient<S>) => void) =>
+    client.subscribeClient(() => callback(kept));
+  const kept: DatafnClient<S> = new Proxy(client, {
+    get(target, prop) {
+      if (prop === "switchContext") return switchContext;
+      if (prop === "subscribeClient") return subscribeClient;
+      return Reflect.get(target, prop);
+    },
+  });
+  return kept;
+}
+
 export function createDatafnExtfnAuthority<S extends DatafnSchema>(
   options: DatafnExtfnOptions<S>,
   init: CreateDatafnExtfnAuthorityOptions<S> = {},
@@ -121,15 +147,15 @@ export function createDatafnExtfnAuthority<S extends DatafnSchema>(
         ? "sync"
         : "local-only"),
     ...options.sync,
-    // Only the proxy waits out a rate limit: waiting here too would outlast its
-    // request timeout, so a refusal is reported at once with its wait time.
-    readRateLimitRetry: { maxRetries: 0 },
+    ...PROXY_WAITS,
   } satisfies NonNullable<DatafnClientConfig<S>["sync"]>;
-  const client = clientFactory({
-    ...options,
-    sync,
-    storage,
-  });
+  const client = keepWaitsInProxy(
+    clientFactory({
+      ...options,
+      sync,
+      storage,
+    }),
+  );
   const subscriptions = new DatafnExtfnSubscriptions({
     subscribe: (handler, filter) => client.subscribe(handler, filter),
   });

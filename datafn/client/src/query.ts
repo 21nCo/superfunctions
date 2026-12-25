@@ -1514,6 +1514,8 @@ export async function canQueryRunLocally(
  * @param storage - Optional storage adapter for local-first execution
  * @param plugins - Optional plugins for hook execution
  * @param sendRead - Optional sender that retries a rate-limited remote read
+ * @param preparedQuery - What an earlier try of `q` gave `observeQuery`; it is
+ *   run as it is, without the beforeQuery hooks
  * @returns Query result(s)
  */
 export async function executeQuery<T = unknown>(
@@ -1528,6 +1530,7 @@ export async function executeQuery<T = unknown>(
   e2ee?: DatafnE2eeConfig,
   observeQuery?: (query: unknown) => void,
   sendRead?: RemoteReadSender,
+  preparedQuery?: unknown,
 ): Promise<T | T[]> {
   // One signal per query of a batch, so the wait ends once all are aborted.
   const signalsOf = (query: unknown): unknown =>
@@ -1537,9 +1540,11 @@ export async function executeQuery<T = unknown>(
   // Read before the hooks run: they may rebuild the query without its signal.
   const callerSignals = signalsOf(q);
   // Run beforeQuery hooks (fail-closed)
-  const transformedQuery = schema
-    ? await runBeforeQuery(plugins, schema, q)
-    : q;
+  const transformedQuery = preparedQuery !== undefined
+    ? preparedQuery
+    : schema
+      ? await runBeforeQuery(plugins, schema, q)
+      : q;
   const metadataNormalizedQuery = Array.isArray(transformedQuery)
     ? transformedQuery.map((entry) =>
         typeof entry === "object" && entry !== null

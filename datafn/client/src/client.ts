@@ -1649,13 +1649,15 @@ function _buildRawClient<S extends DatafnSchema>(
   /**
    * Runs a query; `observeQuery` receives the query after the client's
    * plugins transformed it. An abort of `signal` cancels a rate-limit wait;
-   * `onWait` is called when one starts.
+   * `onWait` is called when one starts. `preparedQuery` is the query an earlier
+   * try of this read observed; it runs without the plugins' hooks.
    */
   const runQuery = async (
     q: unknown | unknown[],
     observeQuery?: (query: unknown) => void,
     signal?: AbortSignal,
     onWait?: () => void,
+    preparedQuery?: unknown,
   ) => {
     guardDestroyed();
     await awaitNativeBridgeReady();
@@ -1674,6 +1676,7 @@ function _buildRawClient<S extends DatafnSchema>(
       config.e2ee,
       observeQuery,
       (send, signals) => retryQuery(send, [...signals, signal, lifetime.signal], onWait),
+      preparedQuery,
     );
   };
 
@@ -2857,12 +2860,15 @@ export function createDatafnClient<S extends DatafnSchema>(
         prop === "relationCountsSignal" ||
         prop === "recordsByIdsSignal"
       ) {
-        return (input: unknown, options?: DatafnSignalOptions) =>
-          liveRegistry.getOrCreateSignal(
-            `${String(prop)}:${JSON.stringify(input)}`,
+        return (input: unknown, options?: DatafnSignalOptions) => {
+          // As for table signals: the factory runs again after a context switch.
+          const ownInput = snapshotReadPayload(input);
+          return liveRegistry.getOrCreateSignal(
+            `${String(prop)}:${JSON.stringify(ownInput)}`,
             options,
-            () => (realClient as any)[prop](input, options),
+            () => (realClient as any)[prop](ownInput, options),
           );
+        };
       }
 
       const val = (realClient as any)[prop];
