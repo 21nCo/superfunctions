@@ -68,38 +68,50 @@ const OP_PARTS = new Map<unknown, string>(Object.entries({
   M: "ivv", J: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
 }));
 
-const isId = (part: unknown) => Number.isSafeInteger(part) && (part as number) >= 0;
+const isId = (part: unknown): part is number => Number.isSafeInteger(part) && (part as number) >= 0;
 
-/** Whether a value is a primitive or a plain record with nothing in it but one `r` or `s` number. */
-function isTransportValue(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return typeof value !== "symbol" && typeof value !== "function";
+/** Whether an object keeps contents that its own properties do not show, whatever its prototype says. */
+const hasHiddenContents = (value: object) =>
+  types.isMap(value) || types.isSet(value) || types.isAnyArrayBuffer(value) || types.isArrayBufferView(value)
+  || types.isBoxedPrimitive(value) || types.isRegExp(value) || types.isDate(value) || types.isNativeError(value);
+
+/** Reads a primitive, or copies a reference: a plain record with nothing in it but one `r` or `s` number. */
+function readValue(value: unknown): TransportValue {
+  if (typeof value === "symbol" || typeof value === "function") throw notValid();
+  if (typeof value !== "object" || value === null) return value as TransportValue;
   const prototype = Object.getPrototypeOf(value);
   // The prototype of a plain object from any realm has none of its own; that of a Map or a Date does.
-  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) return false;
+  if ((prototype !== null && Object.getPrototypeOf(prototype) !== null) || hasHiddenContents(value)) throw notValid();
   const [name, ...others] = Object.keys(value);
-  return others.length === 0 && (name === "r" || name === "s") && isId((value as Record<string, unknown>)[name]);
+  const id = others.length === 0 && (name === "r" || name === "s") ? (value as Record<string, unknown>)[name] : undefined;
+  if (!isId(id)) throw notValid();
+  return name === "r" ? { r: id } : { s: id };
 }
 
-function isPart(kind: string, part: unknown): boolean {
-  switch (kind) {
-    case "i": return isId(part);
-    case "t": return typeof part === "string";
-    case "k": return typeof part === "string" || typeof part === "number";
-    case "n": return typeof part === "number";
-    default: return isTransportValue(part);
-  }
+function readPart(kind: string, part: unknown): unknown {
+  const valid = kind === "i" ? isId(part)
+    : kind === "t" ? typeof part === "string"
+    : kind === "k" ? typeof part === "string" || typeof part === "number"
+    : kind !== "n" || typeof part === "number";
+  if (!valid) throw notValid();
+  return kind === "v" ? readValue(part) : part;
 }
 
 /**
- * Throws unless an operation has exactly the parts its kind takes. A part left out would read as
- * undefined when applied, and an extra field would be posted without being counted.
+ * Copies an operation, reading each part once by its index, so that what is checked and measured is what
+ * is posted even when the producer uses its array again. Throws unless the operation has exactly the
+ * parts its kind takes: one left out would read as undefined, and an extra one would be lost unseen.
  */
-function checkOp(op: TransportOp): void {
-  const parts = Array.isArray(op) ? OP_PARTS.get(op[0]) : undefined;
+function readOp(op: TransportOp): TransportOp {
+  const name = Array.isArray(op) ? op[0] : undefined;
+  const parts = OP_PARTS.get(name);
   if (parts === undefined || op.length !== parts.length + 1 || Object.keys(op).length !== op.length) throw notValid();
-  for (let index = 1; index < op.length; index++) {
-    if (!Object.hasOwn(op, index) || !isPart(parts[index - 1], op[index])) throw notValid();
+  const copy: unknown[] = [name];
+  for (let index = 1; index <= parts.length; index++) {
+    if (!Object.hasOwn(op, index)) throw notValid();
+    copy.push(readPart(parts[index - 1], op[index]));
   }
+  return copy as TransportOp;
 }
 
 /**
@@ -128,8 +140,8 @@ function opBytes(op: TransportOp): number {
 export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> {
   let chunk: TransportOp[] = [];
   let bytes = MESSAGE_OVERHEAD_BYTES;
-  for (const op of ops) {
-    checkOp(op);
+  for (const given of ops) {
+    const op = readOp(given);
     const size = opBytes(op);
     if (MESSAGE_OVERHEAD_BYTES + size > TRANSPORT_CHUNK_BYTES) {
       throw new RangeError("An operation exceeds the script transport chunk limit");
@@ -174,8 +186,29 @@ function fail(): never {
   throw notValid();
 }
 
+/** Whether every item from `length` up can be deleted. The engine finds out only after deleting those above. */
+function canShrink(target: unknown[], length: number): boolean {
+  const isFixed = (key: PropKey) => Reflect.getOwnPropertyDescriptor(target, key)?.configurable === false;
+  if (target.length - length > 1_000) {
+    // Lists the names there are, because the length of a sparse array says little about its contents.
+    return !Object.getOwnPropertyNames(target).some((key) => {
+      const index = Number(key) >>> 0;
+      return index >= length && index < target.length && String(index) === key && isFixed(key);
+    });
+  }
+  for (let index = length; index < target.length; index++) if (isFixed(index)) return false;
+  return true;
+}
+
+/** Sets an array's length, or changes nothing when the array refuses. */
+function setLength(target: unknown[], length: unknown): boolean {
+  if (typeof length !== "number" || length >>> 0 !== length) throw notValid();
+  return canShrink(target, length) && Reflect.set(target, "length", length);
+}
+
 /** Defines a new property, or assigns an existing writable data property so its attributes stay. */
 function defineValue(target: object, key: PropKey, value: unknown): boolean {
+  if (key === "length" && Array.isArray(target)) return setLength(target, value);
   const existing = Reflect.getOwnPropertyDescriptor(target, key);
   if (existing) return "value" in existing && Reflect.set(target, key, value);
   // The engine reserves memory up to a whole-number key, unless a hidden property is there first. An
@@ -230,8 +263,8 @@ export function applyTransportOps(
 ): number {
   const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
   let refused = 0;
-  for (const op of ops) {
-    checkOp(op);
+  for (const given of ops) {
+    const op = readOp(given);
     if (op[0] === "n") {
       objects[op[1]] = createNode(op[2]);
       continue;
@@ -245,7 +278,7 @@ export function applyTransportOps(
     if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]));
     else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
     else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
-      if (op[0] === "l" || target.length < op[2]) applied = Reflect.set(target, "length", op[2]);
+      if (op[0] === "l" || target.length < op[2]) applied = setLength(target, op[2]);
     } else if (op[0] === "u" && target instanceof URL) applied = setHref(target, resolve(op[2]));
     else if (op[0] === "d" && types.isDate(target)) Date.prototype.setTime.call(target, op[2]);
     else if (types.isMap(target)) applyToMap(target, op, resolve);

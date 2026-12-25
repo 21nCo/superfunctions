@@ -1,4 +1,5 @@
 import { serialize, setFlagsFromString } from "node:v8";
+import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
 import {
   applyTransportOps,
@@ -45,7 +46,7 @@ describe("chunkOps", () => {
     expect(frames.every((frame) => frame.length > 0)).toBe(true);
     const sent = frames.flat();
     expect(sent.length).toBe(count);
-    expect(sent.every((op, index) => op === ops[index])).toBe(true);
+    expect(sent.every((op, index) => isDeepStrictEqual(op, ops[index]))).toBe(true);
   });
 
   it.each<[string, TransportOp]>([
@@ -64,11 +65,38 @@ describe("chunkOps", () => {
     ["a text reference with another field", ["M", 0, { s: 0, note: long }, 1]],
     ["a reference that is not a number", ["a", 0, { r: long }]],
     ["a Map posing as a reference", ["a", 0, Object.assign(new Map([[1, long]]), { r: 0 })]],
+    ["a Map without a prototype posing as a reference",
+      ["a", 0, Object.setPrototypeOf(Object.assign(new Map([["note", long]]), { r: 0 }), null)]],
     ["an object in place of a property name", ["x", 0, { note: long }]],
     ["an extra part", ["x", 0, "a", { note: long }]],
     ["a named field on the operation", Object.assign(["x", 0, "a"], { note: long })],
   ])("refuses to send %s", (_label, op) => {
     expect(() => [...chunkOps([op as TransportOp])]).toThrow(new TypeError("Script transport operation is not valid"));
+  });
+
+  it("measures and sends the parts of an operation, whatever its iterator says", () => {
+    const misleading = (op: TransportOp) => Object.defineProperty(op, Symbol.iterator, { value: () => [][Symbol.iterator]() });
+    expect(() => [...chunkOps([misleading(["t", 0, long])])]).toThrow(RangeError);
+    expect([...chunkOps([misleading(["t", 0, "a"])])]).toEqual([[["t", 0, "a"]]]);
+  });
+
+  it("measures the same text that it sends when a part is read through a getter", () => {
+    let reads = 0;
+    const get = () => (reads++ ? long : "a");
+    const op = Object.defineProperty(["t", 0, ""], 2, { get, enumerable: true }) as TransportOp;
+    expect([...chunkOps([op])]).toEqual([[["t", 0, "a"]]]);
+  });
+
+  it("keeps operations apart when the producer reuses its array and reference", () => {
+    function* produce(): Generator<TransportOp> {
+      const reference = { r: 1 };
+      const op: TransportOp = ["p", 0, "a", reference];
+      yield op;
+      op[2] = "b";
+      reference.r = 2;
+      yield op;
+    }
+    expect([...chunkOps(produce())]).toEqual([[["p", 0, "a", { r: 1 }], ["p", 0, "b", { r: 2 }]]]);
   });
 
   it("refuses a huge BigInt without converting it to text", () => {
@@ -182,7 +210,41 @@ describe("applyTransportOps", () => {
     expect(setter).not.toHaveBeenCalled();
   });
 
+  const fixedItem = (list: unknown[], index: number) => Object.defineProperty(list, index, { configurable: false });
+  it.each<[string, () => unknown[], number]>([
+    ["a short array", () => fixedItem([1, 2, 3, 4], 1), 0],
+    ["an array fixed at the new length", () => fixedItem([1, 2, 3, 4], 2), 2],
+    ["a long array", () => fixedItem(Array.from({ length: 5_000 }, (_, index) => index), 1_500), 10],
+    ["a huge sparse array", () => fixedItem(Object.assign([1, 2], { 5: 6, length: 2 ** 32 - 1 }), 5), 1],
+  ])("deletes nothing when %s refuses to shrink", (_label, build, length) => {
+    for (const op of [["l", 0, length], ["p", 0, "length", length]] as TransportOp[]) {
+      const list = build();
+      expect(applyTransportOps([list], [op])).toBe(1);
+      expect(list.length).toBe(build().length);
+      expect(Object.getOwnPropertyDescriptors(list)).toEqual(Object.getOwnPropertyDescriptors(build()));
+    }
+  });
+
+  it("shrinks past fixed items and names that are not in the way", () => {
+    const long = Object.assign(fixedItem(Array.from({ length: 5_000 }, (_, index) => index), 1), { "1e3": 1, "4294967295": 1 });
+    for (const name of ["1e3", "4294967295"]) Object.defineProperty(long, name, { configurable: false });
+    const sparse = Object.assign([1, 2], { length: 2 ** 32 - 1 });
+    expect(applyTransportOps([long, sparse], [["l", 0, 2], ["p", 1, "length", 1]])).toBe(0);
+    expect(Object.keys(long)).toEqual(["0", "1", "1e3", "4294967295"]);
+    expect(long).toHaveLength(2);
+    expect(sparse).toEqual([1]);
+  });
+
   it.each<[string, unknown[]]>([
+    ["a negative object number", ["p", -1, "a", 1]],
+    ["a fractional object number", ["n", 0.5, "object"]],
+    ["an object number that names a prototype", ["p", "__proto__", "a", 1]],
+    ["a text number that names a prototype", ["t", "__proto__", "a"]],
+    ["a reference that names a prototype", ["p", 0, "a", { r: "__proto__" }]],
+    ["a text reference that names a method", ["p", 0, "a", { s: "concat" }]],
+    ["a negative reference", ["p", 0, "a", { r: -1 }]],
+    ["a negative length", ["l", 4, -1]],
+    ["a length that is not a number", ["p", 4, "length", "0"]],
     ["an object that never arrived", ["p", 9, "a", 1]],
     ["a value that never arrived", ["p", 0, "a", { r: 9 }]],
     ["a text that never arrived", ["p", 0, "a", { s: 9 }]],
@@ -196,11 +258,12 @@ describe("applyTransportOps", () => {
     ["an unknown operation", ["?", 0, 1]],
     ["an unknown kind of object", ["n", 4, "other"]],
   ])("throws for %s", (_label, op) => {
-    const objects = [{}, new Map(), new Set(), new URL("https://example.test/")];
+    const build = () => [{}, new Map(), new Set(), new URL("https://example.test/"), [1]];
+    const objects = build();
     expect(() => applyTransportOps(objects, [op as TransportOp])).toThrow(
       new TypeError("Script transport operation is not valid"),
     );
-    expect(objects).toEqual([{}, new Map(), new Set(), new URL("https://example.test/")]);
+    expect(objects).toEqual(build());
   });
 
   it.each<[string, unknown[]]>([
