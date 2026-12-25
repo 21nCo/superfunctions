@@ -602,6 +602,12 @@ type ClientLifecycle = {
 /** How many live clients use each storage adapter, so only the last one closes it. */
 const storageUsers = new WeakMap<object, number>();
 
+/** Whether every step of a transaction is a query, so it writes nothing. */
+function isReadOnlyTransact(payload: unknown): boolean {
+  const steps = (payload as { steps?: unknown } | null)?.steps;
+  return Array.isArray(steps) && steps.every((step) => step?.query && !step.mutation);
+}
+
 function _buildRawClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
   lifecycle: ClientLifecycle,
@@ -1353,6 +1359,10 @@ function _buildRawClient<S extends DatafnSchema>(
   // Enhanced sync facade with start/stop/pullNow/cloneNow/reconcileNow
   const sync: SyncFacade & SyncControlMethods = {
     ...baseSync,
+    // These write without naming the resources in an event.
+    seed: (payload) => signalRegistry.duringWrite(() => baseSync.seed(payload)),
+    push: (payload) => signalRegistry.duringWrite(() => baseSync.push(payload)),
+    cloneUp: (options) => signalRegistry.duringWrite(() => baseSync.cloneUp(options)),
     async start() {
       guardDestroyed();
       syncStatusController.markStarting();
@@ -1713,12 +1723,8 @@ function _buildRawClient<S extends DatafnSchema>(
       guardDestroyed();
       await awaitNativeBridgeReady();
       const prepared = await prepareTransactPayloadForE2ee(schema, config.e2ee, payload);
-      try {
-        return await executeTransact(remote, prepared);
-      } finally {
-        // A transaction sends no events, so signals cannot tell what it wrote.
-        signalRegistry.markAllChanged();
-      }
+      const run = () => executeTransact(remote, prepared);
+      return isReadOnlyTransact(prepared) ? run() : signalRegistry.duringWrite(run);
     },
 
     /**
@@ -1730,7 +1736,7 @@ function _buildRawClient<S extends DatafnSchema>(
       await searchProviderInitPromise;
       await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
       await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
-      const execution = executeMutation(
+      return signalRegistry.duringWrite(() => executeMutation(
         remote,
         eventBus,
         getTimestamp,
@@ -1746,13 +1752,7 @@ function _buildRawClient<S extends DatafnSchema>(
         config.e2ee,
         syncEngine?.withLocalWrite.bind(syncEngine),
         syncEngine?.maxPushAgeMs,
-      );
-      const items: unknown[] = Array.isArray(mutation) ? mutation : [mutation];
-      if (!items.some((item) => (item as { silent?: unknown } | null)?.silent === true)) {
-        return execution;
-      }
-      // Silent writes send no events, so signals are told here.
-      return execution.finally(() => signalRegistry.markAllChanged());
+      ));
     },
 
     /**
@@ -1958,7 +1958,7 @@ function _buildRawClient<S extends DatafnSchema>(
       }
 
       const storage = resolvedStorage;
-      return importData(resolvedStorage, schema, sync, data, options, async (imported, related) => {
+      return signalRegistry.duringWrite(() => importData(storage, schema, sync, data, options, async (imported, related) => {
         await indexImportedRecords(storage, imported);
         // Announce the imported records and join rows as local writes so open
         // live queries (in this tab and, through the relay, in others)
@@ -1985,7 +1985,7 @@ function _buildRawClient<S extends DatafnSchema>(
         for (const [resource, ids] of Object.entries(related)) {
           if (ids.length > 0) announce(resource, ids, "relate");
         }
-      });
+      }));
     },
 
     async search(params: unknown): Promise<DatafnSearchResult> {

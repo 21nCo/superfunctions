@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatafnClient, type DatafnClientConfig } from "../src/client.js";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
+import { EventBus } from "../src/events/bus.js";
 import { DefaultHttpTransport } from "../src/transport/http.js";
 
 const label = [{ name: "label", type: "string" as const, required: false }];
@@ -36,6 +37,8 @@ beforeEach(() => {
     if (failWrites) throw Object.assign(new Error("reply lost"), { code: "NETWORK" });
     return { ok: true, result: { ok: true, mutationId: m.mutationId, affectedIds: [], errors: [] } } as any;
   });
+  vi.spyOn(transport, "seed").mockResolvedValue({ ok: true, result: { ok: true } } as any);
+  vi.spyOn(transport, "push").mockResolvedValue({ ok: true, result: { ok: true, applied: [] } } as any);
   vi.spyOn(transport, "transact").mockResolvedValue({ ok: true, result: { ok: true, results: [] } } as any);
 });
 
@@ -107,6 +110,15 @@ describe("cache.staleTimeMs", () => {
     expect((await comeBack(always)).requests).toBe(1);
   });
 
+  it("keeps the client's default when a later lookup leaves the option undefined", async () => {
+    const client = createClient({ signals: { staleTimeMs: 30_000 } });
+    const lookUp = (staleTimeMs?: number) =>
+      client.table("note").signal({ sort: ["label"] }, { cache: { staleTimeMs } });
+    await visit(lookUp());
+    expect((await comeBack(lookUp())).requests).toBe(0);
+    expect((await comeBack(lookUp(0))).requests).toBe(1);
+  });
+
   it("re-reads after a failed refresh", async () => {
     const list = createClient().table("note").signal({ sort: ["label"] }, fresh);
     await visit(list);
@@ -133,8 +145,13 @@ describe("local writes while no one subscribes", () => {
     ["a write to the resource", (c) => c.table("note").mutate(insert())],
     ["a write to a related resource the select does not name", (c) => c.table("tag").mutate(insert())],
     ["a write to an indirectly related resource", (c) => c.table("folder").mutate(insert())],
+    // A server hook can make the query read any resource.
+    ["a write to an unrelated resource", (c) => c.table("other").mutate(insert())],
     ["a silent write", (c) => c.table("note").mutate(insert({ silent: true }))],
-    ["a transaction", (c) => c.transact({ steps: [] })],
+    ["a transaction", (c) => c.transact({ steps: [{ mutation: { resource: "note", version: 1, ...insert() } }] })],
+    ["sync.seed", (c) => c.sync.seed({})],
+    ["sync.push", (c) => c.sync.push({ mutations: [] })],
+    ["a failed sync.cloneUp", (c) => c.sync.cloneUp().catch(() => {})],
     [
       "a write whose reply was lost",
       (c) => {
@@ -156,13 +173,73 @@ describe("local writes while no one subscribes", () => {
     expect((await comeBack(list)).requests).toBe(0);
   });
 
-  it("a write to an unrelated resource causes none", async () => {
+  it.each([
+    ["only queries", [{ query: { resource: "note", version: 1 } }]],
+    ["no steps", []],
+  ])("a transaction with %s causes none", async (_name, steps) => {
     const client = createClient();
     const list = client.table("note").signal({ sort: ["label"] }, fresh);
     await visit(list);
-    await client.table("other").mutate(insert());
-    await settle();
+    await client.transact({ steps });
     expect((await comeBack(list)).requests).toBe(0);
+  });
+
+  it("a write a plugin makes silent causes one", async () => {
+    const plugin = {
+      name: "silencer",
+      runsOn: ["client"],
+      beforeMutation: async (_ctx: unknown, mutation: object) => ({ ...mutation, silent: true }),
+    };
+    const client = createClient({ plugins: [plugin as any] });
+    const list = client.table("note").signal({ sort: ["label"] }, fresh);
+    await visit(list);
+    await client.table("note").mutate(insert());
+    expect((await comeBack(list)).requests).toBe(1);
+  });
+
+  it("a debounced write shows before it is published", async () => {
+    const storage = new MemoryStorageAdapter();
+    await storage.setHydrationState("note", "hydrating");
+    await storage.setHydrationState("note", "ready");
+    await storage.upsertRecord("note", { id: "note:a", label: "old" });
+    const client = createClient({
+      storage,
+      sync: { remote: "http://example.com", offlinability: true } as any,
+    });
+    const list = client.table("note").signal({ sort: ["label"] }, fresh);
+    await visit(list);
+    await client.table("note").mutate({
+      operation: "merge",
+      id: "note:a",
+      record: { label: "new" },
+      debounceKey: "note:a",
+      debounceMs: 5000,
+    });
+    const { values } = await comeBack(list);
+    expect(values.at(-1)).toMatchObject([{ id: "note:a", label: "new" }]);
+  });
+
+  it("a merge that may have created a record causes one after a subscribed reader leaves", async () => {
+    const client = createClient();
+    const list = client.table("note").signal({}, fresh);
+    const leave = list.subscribe(() => {});
+    await settle();
+    queried.length = 0;
+    // Without storage, nothing says whether the record is new.
+    await client.table("note").mutate({ operation: "merge", id: "note:b", record: { label: "b" } });
+    await settle();
+    expect(queried).toEqual([]);
+    leave();
+    expect((await comeBack(list)).requests).toBe(1);
+  });
+
+  it.each(["sync_applied", "sync_failed"])("a background push (%s) causes one", async (type) => {
+    const subscribed = vi.spyOn(EventBus.prototype, "subscribe");
+    const list = createClient().table("note").signal({ sort: ["label"] }, fresh);
+    await visit(list);
+    const bus = subscribed.mock.contexts[0] as EventBus;
+    bus.emit({ type, timestampMs: 0, context: { phase: "push" } } as any);
+    expect((await comeBack(list)).requests).toBe(1);
   });
 
   it("a write that lands during a read still causes one", async () => {

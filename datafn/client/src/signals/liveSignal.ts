@@ -201,6 +201,8 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     this.cacheOptions = {
       ...this.cacheOptions,
       ...options,
+      // Undefined means not set, on every lookup: keep the client's default.
+      staleTimeMs: options.staleTimeMs ?? this.cacheOptions?.staleTimeMs,
     };
   }
 

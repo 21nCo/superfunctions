@@ -11,7 +11,6 @@ import {
   findRelationMatch,
   KV_RESOURCE_NAME,
   relationTargetEndpoint,
-  TIMEZONE_CHANGE_RESOURCE_NAME,
 } from "@datafn/core";
 import type { EventBus } from "../events/bus.js";
 import { KV_SET_MUTATION_ID_PREFIX } from "../kv.js";
@@ -157,9 +156,24 @@ export class SignalRegistry {
     this.signals.delete(key);
   }
 
-  /** Makes every signal re-read on return after a write that sends no event. */
+  /** Makes every signal re-read when a reader returns; see isFresh(). */
   markAllChanged(): void {
     this.signals.forEach((signal) => (signal as { markChanged?: () => void }).markChanged?.());
+  }
+
+  /**
+   * Runs a write made through this client. Its events may come later, as for
+   * a debounced write, or never, as for a silent one, so signals are told
+   * here: before it, for a return while it runs, and once it has settled,
+   * for a read that ran meanwhile. A failed write may still have been applied.
+   */
+  async duringWrite<T>(write: () => Promise<T>): Promise<T> {
+    this.markAllChanged();
+    try {
+      return await write();
+    } finally {
+      this.markAllChanged();
+    }
   }
 
   /**
@@ -448,24 +462,6 @@ function resourceHasRelations(schema: DatafnSchema, resource: string): boolean {
     (relation) =>
       endpointList(relation.from).includes(resource) || endpointList(relation.to).includes(resource),
   );
-}
-
-/**
- * Every resource a write to which could change a result of `resource`: those
- * linked to it through relations, directly or not, since a filter can read
- * them and a delete or trash can cascade from them, and the timezone history,
- * which moves date boundaries.
- */
-function linkedResources(schema: DatafnSchema, resource: string): Set<string> {
-  const linked = new Set([resource, TIMEZONE_CHANGE_RESOURCE_NAME]);
-  for (let size = 0; size !== linked.size; ) {
-    size = linked.size;
-    for (const relation of schema.relations ?? []) {
-      const ends = [...endpointList(relation.from), ...endpointList(relation.to)];
-      if (ends.some((end) => linked.has(end))) ends.forEach((end) => linked.add(end));
-    }
-  }
-  return linked;
 }
 
 /** Fields a local merge stamps without the caller naming them. */
@@ -906,24 +902,11 @@ function createQuerySignal<T>(
   // A write that could change the result arrived, or a read was cancelled,
   // while no one subscribed.
   let staleWhileIdle = false;
-  // When the last successful full read ended, and whether a write that no
-  // refresh covers could have changed the result since it started; see isFresh().
+  // When the last successful full read ended, and whether anything was written
+  // since it started; see isFresh(). Any resource counts: a hook here or on
+  // the server can make the query read one its own text does not name.
   let lastReadAt: number | undefined;
   let changedSinceRead = false;
-  // Plugins can make the query read any resource.
-  const linked = queryHooks.length > 0 ? null : linkedResources(schema, resource);
-  /** Notes a change to `resources` unless a refresh for subscribers covers it. */
-  const noteChange = (resources: string[], refreshes: boolean) => {
-    if (
-      resources.some(
-        (name) =>
-          (!linked || linked.has(name)) &&
-          !(refreshes && subscribers.size > 0 && footprint.has(name)),
-      )
-    ) {
-      changedSinceRead = true;
-    }
-  };
 
   const flushScheduled = () => {
     refreshTimerPending = false;
@@ -1063,13 +1046,22 @@ function createQuerySignal<T>(
       return;
     }
 
+    // Queued writes reach the server only now, or may have when the reply was
+    // lost, and a result read from the server before that lacks them.
+    if (
+      (event.type === "sync_applied" || event.type === "sync_failed") &&
+      (event as any).context?.phase === "push"
+    ) {
+      changedSinceRead = true;
+    }
+
     // Refresh after sync operations (clone/pull) that may have updated local storage
     if (event.type === "sync_applied") {
       const ctx = (event as any).context;
       const phase = ctx?.phase;
       if (phase === "clone" || phase === "pull" || phase === "reconcile") {
         const affectedResources: string[] = ctx?.resources ?? [];
-        noteChange(affectedResources, true);
+        if (affectedResources.length > 0) changedSinceRead = true;
         // Only refresh when specific resources that overlap with this signal's footprint
         // changed.  Removing the "length === 0" broadcast avoids refreshing all signals
         // (including KV) on every pull that returns no records (RC-3 / issue 2026-03-02-k7m4x9r8).
@@ -1091,14 +1083,11 @@ function createQuerySignal<T>(
       return;
     }
 
-    // A refused write counts too: it may have been applied all the same, as
-    // when the reply was lost.
-    if (
-      (event.type === "mutation_applied" || event.type === "mutation_rejected") &&
-      event.resource &&
-      !(event.resource === resource && pinnedWriteDecision(event) === "skip")
-    ) {
-      noteChange([event.resource], event.type === "mutation_applied");
+    // Another tab's writes and imports arrive only as events. A refused write
+    // counts too: it may have been applied all the same, as when the reply was
+    // lost. A full refresh that starts below clears this again.
+    if (event.type === "mutation_applied" || event.type === "mutation_rejected") {
+      changedSinceRead = true;
     }
 
     if (event.type === "mutation_applied" && event.resource) {
@@ -1293,8 +1282,8 @@ function createQuerySignal<T>(
     },
 
     /**
-     * Whether the last read succeeded less than `staleTimeMs` ago and no local
-     * write could have changed its result since; see LiveSignal.
+     * Whether the last read succeeded less than `staleTimeMs` ago and nothing
+     * was written since; see LiveSignal.
      */
     isFresh(staleTimeMs: number): boolean {
       if (lastReadAt === undefined || currentError !== null) return false;
