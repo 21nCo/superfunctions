@@ -11,7 +11,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { wrapWithRowLevelNamespace, NamespaceRequiredError } from '../adapter/row-level-namespace.js';
-import { NotFoundError } from '../adapter/errors.js';
+import { ConstraintViolationError, NotFoundError } from '../adapter/errors.js';
 import type { Adapter } from '../adapter/types.js';
 
 /**
@@ -242,6 +242,65 @@ export function runRowLevelNamespaceContractTests(
 
       const bRecords = await db.findMany({ model: 'task', where: [], namespace: NS_B });
       expect(bRecords).toHaveLength(1);
+    });
+  });
+
+  // =========================================================================
+  // Shared ids
+  // =========================================================================
+
+  describe('same record id in two namespaces', () => {
+    const where = [{ field: 'id', operator: 'eq' as const, value: 'shared' }];
+    const read = (namespace: string) => db.findMany({ model: 'task', where, namespace });
+    const createShared = (namespace: string, title: string) =>
+      db.create({ model: 'task', data: { id: 'shared', title }, namespace });
+
+    // An adapter with schema constraints is as strict as its table's own unique keys.
+    beforeEach(({ skip }) => {
+      if (baseAdapter.capabilities.schema.constraints) skip();
+    });
+
+    it('creates, reads, updates and deletes each record without touching the other', async () => {
+      expect(await createShared(NS_A, 'Alice')).toEqual({ id: 'shared', title: 'Alice' });
+      expect(await createShared(NS_B, 'Bob')).toEqual({ id: 'shared', title: 'Bob' });
+      expect(await read(NS_A)).toEqual([{ id: 'shared', title: 'Alice' }]);
+      expect(await read(NS_B)).toEqual([{ id: 'shared', title: 'Bob' }]);
+
+      await db.update({ model: 'task', where, data: { title: 'Bob 2' }, namespace: NS_B });
+      expect(await read(NS_A)).toEqual([{ id: 'shared', title: 'Alice' }]);
+      expect(await read(NS_B)).toEqual([{ id: 'shared', title: 'Bob 2' }]);
+
+      await db.delete({ model: 'task', where, namespace: NS_A });
+      expect(await read(NS_A)).toEqual([]);
+      expect(await read(NS_B)).toEqual([{ id: 'shared', title: 'Bob 2' }]);
+    });
+
+    it('creates through createMany and upsert', async () => {
+      await createShared(NS_A, 'Alice');
+      await db.createMany({ model: 'task', data: [{ id: 'shared', title: 'Bob' }], namespace: NS_B });
+      const upsert = (title: string) => db.upsert({
+        model: 'task', where, create: { id: 'shared', title }, update: { title }, namespace: 'user:carol',
+      });
+      await upsert('Carol');
+      await upsert('Carol 2');
+
+      expect(await read(NS_A)).toEqual([{ id: 'shared', title: 'Alice' }]);
+      expect(await read(NS_B)).toEqual([{ id: 'shared', title: 'Bob' }]);
+      expect(await read('user:carol')).toEqual([{ id: 'shared', title: 'Carol 2' }]);
+    });
+
+    it('rejects a duplicate id inside either namespace', async () => {
+      await createShared(NS_A, 'Alice');
+      await createShared(NS_B, 'Bob');
+      const duplicate = { name: ConstraintViolationError.name };
+      await expect(createShared(NS_A, 'Again')).rejects.toMatchObject(duplicate);
+      await expect(createShared(NS_B, 'Again')).rejects.toMatchObject(duplicate);
+
+      // Still taken once the first record with the id is gone.
+      await db.delete({ model: 'task', where, namespace: NS_A });
+      await expect(createShared(NS_B, 'Again')).rejects.toMatchObject(duplicate);
+      await createShared(NS_A, 'Alice again');
+      expect(await read(NS_B)).toEqual([{ id: 'shared', title: 'Bob' }]);
     });
   });
 
