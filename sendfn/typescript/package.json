@@ -160,7 +160,7 @@
   },
   "devDependencies": {
     "@aws-sdk/client-ses": "^3.400.0",
-    "@superfunctions/db": "0.4.4",
+    "@superfunctions/db": "0.4.5",
     "@types/node": "^20.11.0",
     "apns2": "^11.0.0",
     "authfn": "0.13.0",
