@@ -589,7 +589,7 @@ describe('checkpoints', () => {
     await expect(createCheckpoint({
       repoRoot:projectRoot,artifactStore,sessionId:'limited',runId:'limited',browser:'chromium',name:'limited',artifactCapBytes,
       delta:{newConsoleErrors:0,newPageErrors:0,newNetworkFailures:0},
-      source:{url:()=> 'http://127.0.0.1/',viewportSize:()=>({width:10,height:10}),screenshot:async()=>Buffer.from('png'),domSnapshot:async()=>({html:'large payload'}),accessibilitySnapshot:async()=>({}),layoutSnapshot:async()=>({})},
+      source:{url:()=> 'http://127.0.0.1/',viewportSize:()=>({width:10,height:10}),screenshot:async()=>Buffer.from('png'),domSnapshot:async()=>({html:'large payload'}),accessibilitySnapshot:async()=>'',layoutSnapshot:async()=>({})},
     })).rejects.toMatchObject({code:'E_STORAGE_CAP_EXCEEDED'});
     const paths=artifactStore.getCheckpointPaths('limited','limited');
     await expect(readFile(path.resolve(projectRoot,paths.manifestPath))).rejects.toMatchObject({code:'ENOENT'});
