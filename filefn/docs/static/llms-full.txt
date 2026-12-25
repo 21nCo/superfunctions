@@ -5547,6 +5547,8 @@ export const DELETE = handler;
 
 ## Client wiring
 
+Upgrade the server first: built-in replay needs a server that confirms the replay scope (on npm, `@filefn/server` 0.8.1 or later) and its [schema version 2 upgrade](../reference/schema). With an older server, each replay fails with `FILEFN_REPLAY_SCOPE_UNCONFIRMED` before it sends any file data. See the [client 0.5 migration](../reference/changelog).
+
 Expose your app's current session as a Svelte readable store named `localSession`. Initialize it from the local signed-in session on page load and publish updates for sign-in, sign-out, tenant switches, and changes from other tabs. Its value is `{ userId, tenantId?, accessToken } | null`. The token comes from your server and the tenant matches `resolveSession`. The offline queue reads this store without making a network request.
 
 ```ts

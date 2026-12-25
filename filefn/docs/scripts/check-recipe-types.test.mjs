@@ -553,58 +553,77 @@ test("the SvelteKit root layout and preview component follow the live session", 
     "@filefn/client": "export const createFileFnClient = (options) => globalThis.makeClient(options);",
   };
 
-  await withGlobals(globals, async () => {
-    const { Layout, Preview, mount, unmount, flushSync, createRawSnippet } = await importSvelteSnippets(
-      read(sveltekitFramework),
-      { Layout: "<!-- src/routes/+layout.svelte -->", Preview: "client.resolveRenderable(" },
-      fakes,
-    );
-    const target = window.document.body;
-    const settle = async () => {
-      await new Promise((done) => setTimeout(done));
-      flushSync();
-    };
-    const imageSource = () => target.querySelector("img")?.getAttribute("src") ?? null;
+  try {
+    await withGlobals(globals, async () => {
+      const { Layout, Preview, mount, unmount, flushSync, createRawSnippet } = await importSvelteSnippets(
+        read(sveltekitFramework),
+        { Layout: "<!-- src/routes/+layout.svelte -->", Preview: "client.resolveRenderable(" },
+        fakes,
+      );
+      const target = window.document.body;
+      const settle = async () => {
+        await new Promise((done) => setTimeout(done));
+        flushSync();
+      };
+      const imageSource = () => target.querySelector("img")?.getAttribute("src") ?? null;
 
-    // The layout alone starts replay on load, and follows every session change.
-    const layout = mount(Layout, { target, props: { children: createRawSnippet(() => ({ render: () => "<main></main>" })) } });
-    flushSync();
-    assert.ok(target.querySelector("main"));
-    assert.deepEqual(calls.splice(0), ["started user-a/tenant-1"]);
-    localSession.update((session) => ({ ...session, accessToken: "test-token-a2" }));
-    assert.deepEqual(calls.splice(0), [], "a token refresh keeps the client");
-    localSession.set({ userId: "user-a", tenantId: "tenant-2", accessToken: "test-token-b" });
-    assert.deepEqual(calls.splice(0), ["disposed user-a/tenant-1", "started user-a/tenant-2"]);
-    localSession.set(null);
-    assert.deepEqual(calls.splice(0), ["disposed user-a/tenant-2"]);
-    localSession.set({ userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" });
-    assert.deepEqual(calls.splice(0), ["started user-a/tenant-1"]);
+      const mounted = new Set();
+      const show = (component, props) => {
+        const instance = mount(component, { target, props });
+        mounted.add(instance);
+        return instance;
+      };
+      const remove = async (instance) => {
+        mounted.delete(instance);
+        await unmount(instance);
+      };
 
-    const preview = mount(Preview, { target, props: { fileId: "file-1" } });
-    flushSync();
-    renders[0].ready("blob:preview-a");
-    await settle();
-    assert.equal(imageSource(), "blob:preview-a");
+      try {
+        // The layout alone starts replay on load, and follows every session change.
+        const layout = show(Layout, { children: createRawSnippet(() => ({ render: () => "<main></main>" })) });
+        flushSync();
+        assert.ok(target.querySelector("main"));
+        assert.deepEqual(calls.splice(0), ["started user-a/tenant-1"]);
+        localSession.update((session) => ({ ...session, accessToken: "test-token-a2" }));
+        assert.deepEqual(calls.splice(0), [], "a token refresh keeps the client");
+        localSession.set({ userId: "user-a", tenantId: "tenant-2", accessToken: "test-token-b" });
+        assert.deepEqual(calls.splice(0), ["disposed user-a/tenant-1", "started user-a/tenant-2"]);
+        localSession.set(null);
+        assert.deepEqual(calls.splice(0), ["disposed user-a/tenant-2"]);
+        localSession.set({ userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" });
+        assert.deepEqual(calls.splice(0), ["started user-a/tenant-1"]);
 
-    // An account switch clears the previous account's preview before the next one resolves.
-    localSession.set({ userId: "user-b", tenantId: "tenant-1", accessToken: "test-token-b" });
-    flushSync();
-    assert.equal(imageSource(), null);
-    // A result for user B that arrives after sign-out is not shown.
-    localSession.set(null);
-    flushSync();
-    renders[1].ready("blob:preview-b");
-    await settle();
-    assert.equal(imageSource(), null);
-    assert.deepEqual(renders.map(({ account, fileId }) => [account, fileId]), [["user-a/tenant-1", "file-1"], ["user-b/tenant-1", "file-1"]]);
-    await unmount(preview);
+        const preview = show(Preview, { fileId: "file-1" });
+        flushSync();
+        renders[0].ready("blob:preview-a");
+        await settle();
+        assert.equal(imageSource(), "blob:preview-a");
 
-    // Leaving the layout stops the sync and the session subscription.
-    localSession.set({ userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" });
-    calls.length = 0;
-    await unmount(layout);
-    localSession.set({ userId: "user-b", tenantId: "tenant-1", accessToken: "test-token-b" });
-    assert.deepEqual(calls, ["disposed user-a/tenant-1"]);
-  });
-  window.close();
+        // An account switch clears the previous account's preview before the next one resolves.
+        localSession.set({ userId: "user-b", tenantId: "tenant-1", accessToken: "test-token-b" });
+        flushSync();
+        assert.equal(imageSource(), null);
+        // A result for user B that arrives after sign-out is not shown.
+        localSession.set(null);
+        flushSync();
+        renders[1].ready("blob:preview-b");
+        await settle();
+        assert.equal(imageSource(), null);
+        assert.deepEqual(renders.map(({ account, fileId }) => [account, fileId]), [["user-a/tenant-1", "file-1"], ["user-b/tenant-1", "file-1"]]);
+        await remove(preview);
+
+        // Leaving the layout stops the sync and the session subscription.
+        localSession.set({ userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" });
+        calls.length = 0;
+        await remove(layout);
+        localSession.set({ userId: "user-b", tenantId: "tenant-1", accessToken: "test-token-b" });
+        assert.deepEqual(calls, ["disposed user-a/tenant-1"]);
+      } finally {
+        // A failed assertion leaves components mounted; unmount them while the globals are still set.
+        for (const instance of [...mounted].reverse()) await remove(instance);
+      }
+    });
+  } finally {
+    window.close();
+  }
 });
