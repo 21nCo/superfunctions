@@ -476,9 +476,9 @@ describe("redirects", () => {
     await withServer((request, response) => {
       requested.push(request.url ?? "");
       if (request.url?.startsWith("/secfn/")) {
-        // The body never ends: the redirect is refused on its headers.
+        // Only the headers are sent: the redirect is refused without waiting for a body.
         response.writeHead(status, { location: "/elsewhere" });
-        response.write(JSON.stringify({ ok: false, error: { code: "test", message: "example-body-text" } }));
+        response.flushHeaders();
       } else {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(SECRETS_BODY);
