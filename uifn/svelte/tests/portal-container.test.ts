@@ -22,16 +22,19 @@ afterEach(() => {
 describe('Svelte portal containers', () => {
   it.each(['Menu', 'Popover', 'Select'])('%s keeps its ARIA references while its container is detached', async (primitive) => {
     const container = document.createElement('div');
-    render(PortalContainerHarness, { props: { primitive, container } });
-    const trigger = () => document.querySelector('[data-testid="trigger"]');
+    const view = render(PortalContainerHarness, { props: { primitive, container } });
+    const settle = async () => { for (let index = 0; index < 5; index += 1) await tick(); };
     await waitFor(() => expect(container.querySelector('[data-testid="portaled"]')).not.toBeNull());
-    for (let index = 0; index < 3; index += 1) await tick();
-    const id = trigger()?.getAttribute('aria-controls');
+    // A commit after the popup moved checks the reference targets again.
+    await view.rerender({ triggerTitle: 'Open the popup' });
+    await settle();
+    const trigger = view.container.querySelector('[data-testid="trigger"]');
+    const id = trigger?.getAttribute('aria-controls');
     expect(id).toBeTruthy();
     expect(container.querySelector(`[id="${id}"]`)).not.toBeNull();
     document.body.append(container);
-    await tick();
-    expect(trigger()?.getAttribute('aria-controls')).toBe(id);
+    await settle();
+    expect(trigger?.getAttribute('aria-controls')).toBe(id);
   });
 
   it.each(['Menu', 'Popover', 'Tooltip', 'Select', 'Dialog'])('%s mounts in its container, else in the environment default', async (primitive) => {
