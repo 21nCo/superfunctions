@@ -147,6 +147,11 @@ function patchToastInput(input: UIFnToastInput, patch: Partial<UIFnToastInput>, 
   const definedPatch = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
   return normalizeToastInput({ ...input, ...definedPatch, id: input.id }, fallback);
 }
+const toastInputKeys = ['id', 'title', 'description', 'duration', 'politeness', 'dedupeKey'] as const satisfies readonly (keyof UIFnToastInput)[];
+/** A copy of a list entry without the fields an app keeps on it for itself, such as a callback, which state cannot hold. */
+function pickToastInput(toast: UIFnToastInput): UIFnToastInput {
+  return Object.fromEntries(toastInputKeys.filter((key) => toast[key] !== undefined).map((key) => [key, toast[key]])) as unknown as UIFnToastInput;
+}
 /** What a listed toast falls back to when a later list leaves the field out. */
 function toastInputDefaults(id: string, duration: number | null): UIFnToastInput {
   return { id, title: '', description: '', politeness: 'polite', duration, dedupeKey: id };
@@ -154,8 +159,7 @@ function toastInputDefaults(id: string, duration: number | null): UIFnToastInput
 /** The fields that differ between two list entries for the same toast, or null when none do. */
 function diffToastInput(previous: UIFnToastInput, next: UIFnToastInput, duration: number | null): Partial<UIFnToastInput> | null {
   const defaults = toastInputDefaults(next.id, duration);
-  const keys = [...new Set([...Object.keys(previous), ...Object.keys(next)])] as (keyof UIFnToastInput)[];
-  const changed = keys.filter((key) => !Object.is(previous[key], next[key]));
+  const changed = toastInputKeys.filter((key) => !Object.is(previous[key], next[key]));
   return changed.length ? Object.fromEntries(changed.map((key) => [key, next[key] === undefined ? defaults[key] : next[key]])) : null;
 }
 export function createToastController(props: ToastProps = {}, env: UIFnEnvironment = {}): ToastController {
@@ -223,7 +227,7 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
   };
   // Copies of the last `toasts` list. Diffing against it, not against what is on screen, keeps a toast the user
   // dismissed from coming back while the app still lists it, and leaves toasts added through actions alone.
-  const copyList = (toasts: readonly UIFnToastInput[]) => new Map(toasts.map((toast) => [toast.id, { ...toast }]));
+  const copyList = (toasts: readonly UIFnToastInput[]) => new Map(toasts.map((toast) => [toast.id, pickToastInput(toast)]));
   let listed = copyList(props.toasts ?? []);
   // The entry each listed toast was last added or patched with. It trails `listed` while an update is running, so a
   // nested update patches from what was really applied, and the update around it finds nothing left to patch.
@@ -236,13 +240,22 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
     const next = listed = copyList(toasts);
     const removed = [...previous.keys()].filter((toastId) => !next.has(toastId));
     for (const toastId of next.keys()) if (!previous.has(toastId)) unadded.add(toastId);
-    // Queued removals and patches go first, so a slot freed below never shows a removed or outdated toast.
     const dropped = new Set(removed);
     for (const toastId of removed) unadded.delete(toastId);
     for (const toast of latest().queued) if (dropped.has(toast.id)) unreported.add(toast.id);
     // A removed toast that is still shown keeps its entry until it is dismissed: listed again before that, it is patched.
     for (const toastId of removed) if (!find(toastId) || find(toastId)?.status === 'exiting') applied.delete(toastId);
-    store.patchState({ queued: Object.freeze(latest().queued.filter((toast) => !dropped.has(toast.id))) });
+    // Queued removals and patches go first, in one write, so a slot freed by a subscriber or below never shows or
+    // announces a removed or outdated toast.
+    const queued = latest().queued.filter((toast) => !dropped.has(toast.id)).map((toast) => {
+      const before = applied.get(toast.id);
+      const entry = next.get(toast.id);
+      if (!before || !entry || find(toast.id)) return toast;
+      applied.set(toast.id, entry);
+      const patch = diffToastInput(before, entry, duration);
+      return patch ? patchToastInput(toast, patch, duration) : toast;
+    });
+    store.patchState({ queued: Object.freeze(queued) });
     // Subscribers, onDismiss and onAnnounce can pass a newer list from inside these loops, so each step reads the
     // latest one.
     for (const toastId of next.keys()) {

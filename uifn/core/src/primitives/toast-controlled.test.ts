@@ -222,6 +222,30 @@ describe('toast-controlled: the toasts input after creation', () => {
     toast.destroy();
   });
 
+  it('announces a queued toast as the list has it when a subscriber frees the slot', () => {
+    const { toast, visible, onAnnounce } = setup({ limit: 1, toasts: [{ id: 'a', title: 'Saving' }, { id: 'b', politeness: 'polite' }] });
+    onAnnounce.mockClear();
+    const stop = toast.subscribe(() => { if (toast.state.visible[0]?.title === 'Saved') toast.actions.dismiss('a'); });
+    toast.update({ toasts: [{ id: 'a', title: 'Saved' }, { id: 'b', politeness: 'assertive' }] });
+    stop();
+    expect(visible()).toEqual(['b']);
+    expect(toast.parts.root.getProps('b').role).toBe('alert');
+    expect(onAnnounce.mock.calls).toEqual([['b', 'assertive']]);
+    toast.destroy();
+  });
+
+  it('ignores the fields an app keeps on a list entry for itself', () => {
+    const { toast, visible, queued } = setup({ limit: 1, toasts: [] });
+    const entry = (id: string, title: string, status: string) => ({ ...failed, id, title, status, createdAt: -1, swipeOffset: 9, onUndo: () => undefined });
+    toast.update({ toasts: [entry('a', 'Saving', 'loading'), entry('b', 'Waiting', 'loading')] });
+    toast.update({ toasts: [entry('a', 'Saved', 'success'), entry('b', 'Sent', 'success')] });
+    expect([visible(), queued()]).toEqual([['a'], ['b']]);
+    expect(toast.parts.root.getProps('a').role).toBe('alert');
+    expect(toast.state.visible[0]).toMatchObject({ title: 'Saved', status: 'visible', createdAt: 0, swipeOffset: 0 });
+    expect(toast.state.queued[0]).toEqual({ ...failed, id: 'b', title: 'Sent' });
+    toast.destroy();
+  });
+
   it('times out a listed toast, and an unchanged list does not restart its timer', () => {
     const { toast, visible, onDismiss, scheduler } = setup({ duration: 100, toasts: [] });
     toast.update({ toasts: [{ id: 'a' }] });
