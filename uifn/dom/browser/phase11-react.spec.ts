@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import path from 'node:path';
 
 test('Phase 11 React compounds run controller and DOM services in real browsers', async ({ page }, testInfo) => {
@@ -128,6 +128,53 @@ for (const [composition, rows, style] of [
     expect(await page.evaluate(() => window.__UIFN_PHASE11_REACT__.finish().warnings)).toEqual([]);
   });
 }
+
+async function openLongContextMenu(page: Page, composition: 'render' | 'asChild', style: object, triggerStyle?: object) {
+  await page.setViewportSize({ width: 640, height: 350 });
+  await page.goto('/browser/index.html');
+  await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
+  await page.evaluate(([mode, css, row]) => window.__UIFN_PHASE11_REACT__.setupLongContextMenu(mode, css, row), [composition, style, triggerStyle] as const);
+  const menu = page.getByRole('menu', { name: 'Project actions' });
+  await expect(menu.getByRole('menuitem', { name: 'action-1', exact: true })).toBeFocused();
+  return menu;
+}
+
+for (const composition of ['render', 'asChild'] as const) {
+  test(`a long React ContextMenu with scaled ${composition} content reveals the row a key highlights`, async ({ page }) => {
+    const menu = await openLongContextMenu(page, composition, { transform: 'scaleY(0.75)' });
+    await expect(menu).toHaveCSS('overflow-y', 'auto');
+    for (const [key, name] of [['End', 'action-12'], ['Home', 'action-1']] as const) {
+      await page.keyboard.press(key);
+      const row = menu.getByRole('menuitem', { name, exact: true });
+      await expect(row).toBeFocused();
+      await expect(row).toBeInViewport({ ratio: 0.99 });
+    }
+  });
+
+  test(`a long React ContextMenu with ${composition} content opens the flyout of a narrow row beside the menu`, async ({ page }) => {
+    const menu = await openLongContextMenu(page, composition, { inlineSize: 240 }, { inlineSize: 'fit-content' });
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowRight');
+    const archive = page.getByRole('menuitem', { name: 'Archive' });
+    await expect(archive).toBeFocused();
+    await expect.poll(async () => {
+      const box = await archive.boundingBox();
+      return box!.x + box!.width / 2 - await menu.evaluate((element) => element.getBoundingClientRect().right);
+    }).toBeGreaterThan(0);
+    await archive.click();
+    await expect(page.locator('body')).toHaveAttribute('data-archived', 'true');
+  });
+}
+
+test('a long React ContextMenu with its own height keeps its own scroll position', async ({ page }) => {
+  const menu = await openLongContextMenu(page, 'render', { overflowY: 'auto', blockSize: 180 });
+  // Typeahead moves the highlight without a key the browser scrolls with.
+  await page.keyboard.type('action-12');
+  await expect(menu.getByRole('menuitem', { name: 'action-12', exact: true })).toBeFocused();
+  await page.waitForTimeout(200);
+  await expect(menu).not.toHaveAttribute('data-uifn-context-menu-viewport');
+  expect(await menu.evaluate((element) => element.scrollTop)).toBe(0);
+});
 
 test('a long React ContextMenu that keeps its own overflow places its own flyout', async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 350 });

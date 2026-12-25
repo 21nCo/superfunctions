@@ -1,7 +1,7 @@
 import type { MenuState } from '@uifn/core';
-import { createUIFnPositioner, type UIFnPositioner } from './positioning';
+import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
 import type { UIFnDomScope } from './scope';
-import { findUIFnItemScrollport, revealUIFnItemInScrollport } from './scrollport';
+import { findUIFnItemScrollport, getUIFnRenderedScale, revealUIFnItemInScrollport } from './scrollport';
 
 /** Marks content that the stylesheet caps to the viewport without restyling its rows. */
 const VIEWPORT_ATTRIBUTE = 'data-uifn-context-menu-viewport';
@@ -103,12 +103,34 @@ export function createUIFnContextMenuViewport(
 
   const reveal = () => {
     keyboardItem = null;
+    // A menu that is not capped here scrolls, if at all, in a scrollport the application owns.
+    if (!active) return;
     const { open, activeItem } = getState();
     const item = open && activeItem ? options.getItemElement(activeItem) : null;
     if (!item || !content.contains(item)) return;
     const scrollport = findUIFnItemScrollport(scope, item, flyoutOf(item) ?? content);
     if (scrollport) revealUIFnItemInScrollport(scope, scrollport, item);
   };
+
+  /**
+   * The row's vertical position with the width of the menu's row area, so that a flyout opens beside the
+   * menu also when its row is narrower.
+   */
+  const besideMenu = (item: HTMLElement): UIFnVirtualAnchor => ({
+    contextElement: item,
+    getBoundingClientRect() {
+      const row = item.getBoundingClientRect();
+      const menu = content.getBoundingClientRect();
+      const style = scope.window.getComputedStyle(content);
+      const scale = getUIFnRenderedScale(menu.width, content.offsetWidth);
+      // The border and, on the side that has it, the scrollbar.
+      const startEdge = content.clientLeft;
+      const endEdge = content.offsetWidth - content.clientWidth - startEdge;
+      const left = Math.min(row.left, menu.left + (startEdge + (Number.parseFloat(style.paddingLeft) || 0)) * scale);
+      const right = Math.max(row.right, menu.right - (endEdge + (Number.parseFloat(style.paddingRight) || 0)) * scale);
+      return new DOMRect(left, row.top, right - left, row.height);
+    },
+  });
 
   const placeFlyout = () => {
     const state = getState();
@@ -127,7 +149,7 @@ export function createUIFnContextMenuViewport(
         reference: () => {
           const path = getState().submenuPath;
           const owner = path.find((entry) => flyoutOf(options.getSubmenuContentElement(entry)) === floating);
-          return owner === undefined ? reference : options.getItemElement(owner) ?? reference;
+          return besideMenu((owner === undefined ? null : options.getItemElement(owner)) ?? reference);
         },
         floating,
         placement: state.dir === 'rtl' ? 'left-start' : 'right-start',

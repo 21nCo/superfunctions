@@ -26,6 +26,10 @@ interface MenuOptions {
 let root: Root | null = null;
 /** Where the mocked menu starts horizontally. */
 let menuLeft = 8;
+/** How much a transform stretches the mocked menu vertically. */
+let menuScale = 1;
+/** The width of the mocked submenu triggers; every other box is 200 wide. */
+let triggerWidth = 200;
 
 const content = () => document.querySelector<HTMLElement>('[aria-label="Project actions"]')!;
 const row = (id: string) => content().querySelector<HTMLElement>(`[data-value="${id}"]`)!;
@@ -37,10 +41,15 @@ function mockLayout() {
   const height = (element: Element) => {
     if (element === document.documentElement) return VIEWPORT.height;
     if (!isRoot(element)) return ROW;
+    const own = Number.parseFloat((element as HTMLElement).style.height);
+    if (own) return own;
     const capped = element.hasAttribute(MARKER) && getComputedStyle(element).maxHeight !== 'none';
     return capped ? Math.min(CAPPED, naturalHeight(element)) : naturalHeight(element);
   };
-  const width = (element: Element) => (element === document.documentElement ? VIEWPORT.width : 200);
+  const width = (element: Element) => {
+    if (element === document.documentElement) return VIEWPORT.width;
+    return element.getAttribute('aria-haspopup') === 'menu' && content()?.contains(element) ? triggerWidth : 200;
+  };
   const define = (name: string, get: (this: HTMLElement) => number) => {
     vi.spyOn(HTMLElement.prototype, name as 'offsetHeight', 'get').mockImplementation(get);
   };
@@ -55,7 +64,15 @@ function mockLayout() {
     const menu = this.closest('[aria-label="Project actions"]');
     const rows = menu ? [...menu.querySelectorAll(':scope > [data-value]')] : [];
     const index = rows.findIndex((entry) => entry === this);
-    return new DOMRect(menu ? menuLeft : 8, index < 0 ? 8 : 8 + index * ROW - menu!.scrollTop, width(this), height(this));
+    const scale = menu ? menuScale : 1;
+    // Rows start at the side the menu's text starts.
+    const inset = menu && getComputedStyle(menu).direction === 'rtl' ? 200 - width(this) : 0;
+    return new DOMRect(
+      (menu ? menuLeft : 8) + inset,
+      index < 0 ? 8 : 8 + (index * ROW - menu!.scrollTop) * scale,
+      width(this),
+      height(this) * scale,
+    );
   });
 }
 
@@ -139,6 +156,8 @@ async function hover(id: string) {
 
 beforeEach(() => {
   menuLeft = 8;
+  menuScale = 1;
+  triggerWidth = 200;
   mockLayout();
   const style = document.createElement('style');
   style.textContent = SHEET;
@@ -307,4 +326,39 @@ it('opens a right-to-left flyout on the left', async () => {
   expect(flyout().style.position).toBe('fixed');
   expect(flyout().dataset.side).toBe('left');
   expect(parseFloat(flyout().style.left)).toBeLessThan(menuLeft);
+});
+
+it.each([0.75, 1.25])('reveals the last and first enabled rows of a list drawn at %s of its height', async (scale) => {
+  mockPopover();
+  menuScale = scale;
+  await renderMenu('asChild', { contentStyle: { transform: `scaleY(${scale})` } });
+  await press('End');
+  expect(document.activeElement).toBe(row('action-10'));
+  expect(content().scrollTop).toBeCloseTo(11 * ROW - CAPPED);
+  await press('Home');
+  expect(document.activeElement).toBe(row('action-1'));
+  expect(content().scrollTop).toBeCloseTo(ROW);
+});
+
+it.each([
+  ['ltr', 'ArrowRight', 8, 208],
+  ['rtl', 'ArrowLeft', 400, 200],
+] as const)('opens a %s flyout beside the menu when its row is narrower', async (dir, key, start, left) => {
+  menuLeft = start;
+  triggerWidth = 80;
+  await renderMenu('render', { dir, contentStyle: { direction: dir } });
+  await press('End');
+  await press(key);
+  expect(document.activeElement).toBe(row('nested'));
+  expect(parseFloat(flyout().style.left)).toBe(left);
+  // The row still decides the height at which the flyout opens.
+  expect(parseFloat(flyout().style.top)).toBe(row('action-10').getBoundingClientRect().top);
+});
+
+it('leaves scrolling to an application that gives the list its own height', async () => {
+  await renderMenu('render', { contentStyle: { overflowY: 'auto', height: 180 } });
+  await press('End');
+  expect(document.activeElement).toBe(row('action-10'));
+  expect(content().hasAttribute(MARKER)).toBe(false);
+  expect(content().scrollTop).toBe(0);
 });

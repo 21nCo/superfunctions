@@ -127,7 +127,7 @@ function setupCustomContextMenu(composition: 'render' | 'asChild'): void {
 }
 
 // A menu taller than a short viewport, with an absolute flyout the application places itself.
-function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties): void {
+function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties): void {
   warnings.length = 0;
   const fixture = document.createElement('div');
   fixture.id = 'phase11-react-root';
@@ -152,7 +152,7 @@ function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.C
         <ContextMenu.Content {...styled('content')} aria-label="Project actions" style={style} render={({ props }) => (
           <section {...props}>
             {ids.map((id) => id === 'action-12'
-              ? <ContextMenu.SubmenuTrigger key={id} {...styled('submenuTrigger')} value={id}>{id}</ContextMenu.SubmenuTrigger>
+              ? <ContextMenu.SubmenuTrigger key={id} {...styled('submenuTrigger')} value={id} style={triggerStyle}>{id}</ContextMenu.SubmenuTrigger>
               : <ContextMenu.Item key={id} {...styled('item')} value={id}>{id}</ContextMenu.Item>)}
             {flyout}
           </section>
@@ -161,7 +161,7 @@ function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.C
         <ContextMenu.Content {...styled('content')} aria-label="Project actions" style={style} asChild>
           <ul>
             {ids.map((id) => id === 'action-12'
-              ? <ContextMenu.SubmenuTrigger key={id} {...styled('submenuTrigger')} value={id} asChild><li>{id}</li></ContextMenu.SubmenuTrigger>
+              ? <ContextMenu.SubmenuTrigger key={id} {...styled('submenuTrigger')} value={id} style={triggerStyle} asChild><li>{id}</li></ContextMenu.SubmenuTrigger>
               : <ContextMenu.Item key={id} {...styled('item')} value={id} asChild><li>{id}</li></ContextMenu.Item>)}
             <li role="none">{flyout}</li>
           </ul>
@@ -234,7 +234,7 @@ declare global {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
       setupCustomContextMenu(composition: 'render' | 'asChild'): void;
-      setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties): void;
+      setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties): void;
       setupSizedPopup(component: string): void;
       state(): Phase11State;
       finish(): Phase11State;
