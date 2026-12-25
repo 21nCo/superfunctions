@@ -114,6 +114,16 @@ export class DatabaseError extends SendfnError {
   }
 }
 
+export class PayloadTooLargeError extends SendfnError {
+  constructor(message: string, options: SendfnErrorOptions = {}) {
+    super(message, {
+      code: 'SENDFN_PAYLOAD_TOO_LARGE',
+      retryable: false,
+      ...options,
+    });
+  }
+}
+
 export class ValidationError extends SendfnError {
   constructor(message: string, options: SendfnErrorOptions = {}) {
     super(message, {
