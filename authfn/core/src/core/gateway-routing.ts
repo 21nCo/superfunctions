@@ -36,6 +36,12 @@ const MISMATCH_HEADER = 'x-authfn-routing-mismatch';
 /** Marks a cell's pre-execution "placement not active" rejection; stripped by the gateway. */
 const INACTIVE_HEADER = 'x-authfn-routing-inactive';
 const INTERNAL_HEADER_PREFIX = 'x-authfn-routing-';
+/**
+ * Reserved for the caller identity, key ID and scopes the gateway derives from a verified
+ * request, for example `x-authfn-caller-key-id`. A client can never supply these fields.
+ */
+const CALLER_HEADER_PREFIX = 'x-authfn-caller-';
+const GATEWAY_OWNED_REQUEST_HEADER_PREFIXES = [INTERNAL_HEADER_PREFIX, CALLER_HEADER_PREFIX];
 const PLACEMENT_KEY_PREFIX = 'authfn:placement:';
 /** The gateway buffers routed bodies to sign their digest, so resource limits stay bounded. */
 const MAX_RESOURCE_BODY_BYTES = 64 * 1024 * 1024;
@@ -97,8 +103,16 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
     request: Request;
   }): Promise<string> | string;
   resolveCell(regionId: string): Promise<AuthFnGatewayCell<TTarget> | null> | AuthFnGatewayCell<TTarget> | null;
+  /**
+   * Sends the request to a cell. Every `x-authfn-routing-*` and `x-authfn-caller-*` header the
+   * client sent has been removed, so a header with either prefix is one the gateway set. Any
+   * other header, including a host's own identity header, is forwarded as the client sent it.
+   */
   dispatch(target: TTarget, request: Request): Promise<Response>;
-  /** Global discovery/lookup routes terminate at the gateway and never reveal placement. */
+  /**
+   * Global discovery/lookup routes terminate at the gateway and never reveal placement. The
+   * request has the same client headers removed as one passed to `dispatch`.
+   */
   handleGlobal?: (
     request: Request,
     classification: AuthFnRouteClassification
@@ -796,7 +810,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         if (resource) {
           // The resolver sees only the request line and headers, so a request without a
           // recognized credential is challenged before its body is read.
-          const headers = strippedRoutingHeaders(request.headers);
+          const headers = strippedGatewayHeaders(request.headers);
           headers.set('x-request-id', resolveRequestId(request));
           // The credential-index and placement lookups share the body read's abort and time
           // bounds, so a stalled store cannot hold the request or its unread body.
@@ -845,7 +859,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
           const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
           if (bodyError) return bodyError;
         }
-        const sanitizedRequest = stripClientRoutingHeaders(request);
+        const sanitizedRequest = stripClientGatewayHeaders(request);
         sanitizedRequest.headers.set('x-request-id', resolveRequestId(request));
         if (classification.scope === 'global') {
           if (!options.handleGlobal) {
@@ -1539,22 +1553,25 @@ class RoutingAssertionOutsideWindowError extends AuthFnRoutingAssertionInvalidEr
 }
 
 function withRoutingAssertion(request: Request, assertion: string, requestId: string): Request {
-  const headers = strippedRoutingHeaders(request.headers);
+  const headers = strippedGatewayHeaders(request.headers);
   headers.set(ASSERTION_HEADER, assertion);
   headers.set('x-request-id', requestId);
   return new Request(request.clone(), { headers });
 }
 
-function stripClientRoutingHeaders(request: Request): Request {
-  return new Request(request.clone(), { headers: strippedRoutingHeaders(request.headers) });
+function stripClientGatewayHeaders(request: Request): Request {
+  return new Request(request.clone(), { headers: strippedGatewayHeaders(request.headers) });
 }
 
-function strippedRoutingHeaders(input: Headers): Headers {
+/** Removes every header only the gateway may set: its routing fields and the caller identity. */
+function strippedGatewayHeaders(input: Headers): Headers {
   const headers = new Headers(input);
   const keys: string[] = [];
   headers.forEach((_value, key) => keys.push(key));
   for (const key of keys) {
-    if (key.toLowerCase().startsWith(INTERNAL_HEADER_PREFIX)) headers.delete(key);
+    // CGI and WSGI backends read `_` and `-` in a header name as the same character.
+    const name = key.toLowerCase().replaceAll('_', '-');
+    if (GATEWAY_OWNED_REQUEST_HEADER_PREFIXES.some((prefix) => name.startsWith(prefix))) headers.delete(key);
   }
   return headers;
 }
