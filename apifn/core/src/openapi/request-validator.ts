@@ -149,8 +149,8 @@ const IGNORED_HEADER_PARAMETERS = new Set(["accept", "content-type", "authorizat
 const INT64_MIN = -(2n ** 63n);
 const INT64_MAX = (2n ** 63n) - 1n;
 const MAX_NUMBER_LENGTH = 400;
-/** Integers in other YAML notations, such as 0x1F. Their digits are never rounded within the safe integer range. */
-const YAML_INTEGER_RE = /^[+-]?(?:0[box][\da-f_]+|[\d_:]+)$/i;
+/** The methods Fetch upper-cases (its "normalize a method"); every other method is case-sensitive. */
+const FETCH_NORMALIZED_METHODS = new Set(["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"]);
 /** Years whose June or December ended with a leap second, from the IANA leap-seconds.list that expires in June 2027. */
 const JUNE_LEAP_SECONDS = new Set([1972, 1981, 1982, 1983, 1985, 1992, 1993, 1994, 1997, 2012, 2015]);
 const DECEMBER_LEAP_SECONDS = new Set([
@@ -659,6 +659,17 @@ function parseDecimal(raw: string): Decimal | null {
   };
 }
 
+/** Reads a contract literal exactly: a decimal, or an integer in a notation JavaScript shares with YAML, such as 0x1F. */
+function parseLiteral(text: string): Decimal | null {
+  const decimal = parseDecimal(text);
+  if (decimal || text.length > MAX_NUMBER_LENGTH) return decimal;
+  try {
+    return parseDecimal(BigInt(text).toString());
+  } catch {
+    return null;
+  }
+}
+
 /** The decimal a finite number stands for: its exact value for an integer, else its shortest literal. */
 function numberToDecimal(value: number): Decimal {
   return parseDecimal(Number.isInteger(value) ? BigInt(value).toString() : String(value))!;
@@ -712,11 +723,11 @@ function collectContractNumbers(
     else if (known === undefined) numbers.set(value, { decimal, text });
   };
   const addLiteral = (value: number, text: string) => {
-    const decimal = parseDecimal(text);
-    // A decimal too long to read exactly may have been rounded, and a literal that underflows to 0 has been.
-    const isExact = Number.isSafeInteger(value) && YAML_INTEGER_RE.test(text);
-    if (decimal === null) add(value, String(value), isExact ? numberToDecimal(value) : null);
-    else add(value, text, value === 0 && decimal.mantissa !== 0n ? null : decimal);
+    // YAML can read a text as another number than JavaScript does (YAML 1.1 reads 012 as 10), so the text counts only
+    // when both agree.
+    const decimal = Number(text) === value ? parseLiteral(text) : null;
+    // A literal that underflows to 0 has been rounded.
+    add(value, text, value === 0 && decimal?.mantissa !== 0n ? null : decimal);
   };
   const addText = (text: string) => {
     if (isJson(text)) {
@@ -1131,11 +1142,21 @@ function parseRelativeUrl(raw: string): { ok: true; pathname: string; search: st
   if (!pathname.startsWith("/")) {
     return { ok: false, message: "Request path must start with '/'" };
   }
-  // Absolute URLs are normalized by WHATWG parsing; reject what that would rewrite so both forms match one route.
+  // WHATWG parsing would rewrite these to another path, so a server behind this check could see a different route.
   if (pathname.includes("\\") || splitPathSegments(pathname).some((segment) => DOT_SEGMENT_RE.test(segment))) {
     return { ok: false, message: "Request path must not contain dot segments or backslashes" };
   }
   return { ok: true, pathname, search: queryIndex === -1 ? "" : withoutHash.slice(queryIndex + 1) };
+}
+
+/**
+ * The path, query and fragment of an http(s) URL exactly as sent. URL parsing resolves dot segments and backslashes, so
+ * its pathname cannot show that they were there. The scheme and authority end where that parsing ends them, and trailing
+ * spaces are dropped as it drops them.
+ */
+function rawUrlTarget(url: string): string {
+  const target = trimOptionalWhitespace(url).replace(/^https?:[\\/]*[^\\/?#]*/i, "");
+  return target.startsWith("/") ? target : `/${target}`;
 }
 
 function parseIncomingRequest(
@@ -1165,7 +1186,8 @@ function parseIncomingRequest(
     if (typeof rawMethod !== "string" || !HTTP_TOKEN_RE.test(rawMethod)) {
       return invalid("method", "Request method must be a valid non-empty HTTP token");
     }
-    const method = rawMethod.toUpperCase();
+    const upperMethod = rawMethod.toUpperCase();
+    const method = FETCH_NORMALIZED_METHODS.has(upperMethod) ? upperMethod : rawMethod;
 
     const rawUrl = (request as { url?: unknown }).url;
     const rawPath = (request as { path?: unknown }).path;
@@ -1182,6 +1204,7 @@ function parseIncomingRequest(
 
     if (typeof rawUrl === "string" && rawUrl.length > 0) {
       if (CONTROL_CHAR_RE.test(rawUrl)) return invalid("request", "Request URL contains invalid control characters");
+      let target = rawUrl;
       if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)) {
         let parsed: URL;
         try {
@@ -1189,16 +1212,14 @@ function parseIncomingRequest(
         } catch {
           return invalid("request", "Request URL is malformed");
         }
-        if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.pathname.startsWith("/")) {
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
           return invalid("request", "Request URL must use http or https with a valid path");
         }
-        pathname = parsed.pathname;
-        search = parsed.search.slice(1);
-      } else {
-        const relative = parseRelativeUrl(rawUrl);
-        if (!relative.ok) return invalid("request", relative.message);
-        ({ pathname, search } = relative);
+        target = rawUrlTarget(rawUrl);
       }
+      const relative = parseRelativeUrl(target);
+      if (!relative.ok) return invalid("request", relative.message);
+      ({ pathname, search } = relative);
     } else if (typeof rawPath === "string" && rawPath.length > 0) {
       if (CONTROL_CHAR_RE.test(rawPath)) return invalid("request", "Request path contains invalid control characters");
       const relative = parseRelativeUrl(rawPath);

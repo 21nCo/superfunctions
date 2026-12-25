@@ -1013,6 +1013,30 @@ paths:
       await expect(createOpenAPIRequestValidator(text)).rejects.toThrow(OpenAPIRequestValidatorContractError);
     });
 
+    it.each([
+      ["012", "10"],
+      ["0777", "511"],
+      ["1_000", "1000"],
+      ["1:30", "90"],
+    ])("refuses the YAML 1.1 literal %s, which it reads as %s, only when a parameter uses it", async (literal) => {
+      const yaml11 = (rule: string, extra = "") => `%YAML 1.1\n---${yamlContract(rule)}${extra}`;
+      await expect(createOpenAPIRequestValidator(yaml11(`maximum: ${literal}`))).rejects.toThrow(
+        /does not give one exact value for the number/,
+      );
+      const unused = await createOpenAPIRequestValidator(yaml11("maximum: 5", `x-other: ${literal}\n`));
+      expect(unused.validate({ method: "GET", url: "/v?id=5" }).valid).toBe(true);
+      expect(unused.validate({ method: "GET", url: "/v?id=6" }).valid).toBe(false);
+    });
+
+    it.each([
+      ["012", "12", "13"],
+      ["0o17", "15", "16"],
+    ])("reads the YAML 1.2 literal %s as %s", async (literal, accepted, refused) => {
+      const validator = await createOpenAPIRequestValidator(yamlContract(`maximum: ${literal}`));
+      expect(validator.validate({ method: "GET", url: `/v?id=${accepted}` }).valid).toBe(true);
+      expect(validator.validate({ method: "GET", url: `/v?id=${refused}` }).valid).toBe(false);
+    });
+
     it("refuses a limit that two different literals round to, only when a parameter uses it", async () => {
       const clash = ',"x-other":9007199254740996,"x-last":9007199254740995';
       await expect(createOpenAPIRequestValidator(contract(int64('"maximum":9007199254740995'), clash))).rejects.toThrow(
@@ -1152,5 +1176,71 @@ paths:
       valid: true,
       parameters: { header: { "X-Label": "a\tb\u0080\u00ff" } },
     });
+  });
+
+  it.each([
+    "/drafts/../users",
+    "/drafts/%2e%2E/users",
+    "/drafts/.%2e/users",
+    "/./users",
+    "/drafts\\..\\users",
+    "\\users",
+    "/drafts/..?q=1",
+    "/drafts/..#top",
+  ])("refuses the path %s in a relative and in an absolute URL", async (path) => {
+    const validator = await createQueryValidator([], "/users");
+    const origins = ["", "https://example.invalid", "HTTP://user@example.invalid:8080", "https:\\\\example.invalid"];
+    for (const origin of origins) {
+      expect(validator.validate({ method: "GET", url: `${origin}${path}` }), origin).toMatchObject({
+        valid: false,
+        code: "invalid_request",
+        issues: [{ code: "invalid_request", location: "request" }],
+      });
+    }
+  });
+
+  it("refuses a dot segment that URL parsing finds after dropping trailing spaces", async () => {
+    const validator = await createQueryValidator([], "/");
+    expect(validator.validate({ method: "GET", url: "https://example.invalid/drafts/..  " })).toMatchObject({
+      code: "invalid_request",
+    });
+  });
+
+  it("reads the path and query of an absolute URL as those of a relative one", async () => {
+    const validator = await createQueryValidator([{ name: "q", in: "query", schema: { type: "string" } }], "/caf\u00e9");
+    for (const origin of ["", "https://example.invalid", "https:example.invalid", "https:///example.invalid"]) {
+      expect(validator.validate({ method: "GET", url: `${origin}/caf\u00e9?q=../\u00e9 \\x#/../y` }), origin).toMatchObject({
+        valid: true,
+        parameters: { query: { q: "../\u00e9 \\x" } },
+      });
+    }
+    const root = await createQueryValidator([{ name: "q", in: "query", schema: { type: "string" } }], "/");
+    for (const url of ["https://example.invalid", "https://example.invalid?q=a", "https://example.invalid#top"]) {
+      expect(root.validate({ method: "GET", url }).valid, url).toBe(true);
+    }
+  });
+
+  it("upper-cases only the methods Fetch does", async () => {
+    const methods = ["delete", "get", "head", "options", "post", "put", "patch", "trace"];
+    const operation = { responses: { "200": { description: "OK" } } };
+    const validator = await createOpenAPIRequestValidator({
+      openapi: "3.1.0",
+      info: { title: "Method API", version: "1.0.0" },
+      paths: { "/v": Object.fromEntries(methods.map((method) => [method, operation])) },
+    });
+    for (const method of methods) {
+      expect(validator.validate({ method: method.toUpperCase(), url: "/v" }).valid, method).toBe(true);
+      const lower = validator.validate({ method, url: "/v" });
+      if (method === "patch" || method === "trace") {
+        expect(lower).toMatchObject({ valid: false, code: "method_not_allowed", method });
+      } else {
+        expect(lower, method).toMatchObject({ valid: true, matched: { method: method.toUpperCase() } });
+      }
+    }
+  });
+
+  it.each(["3.1.1", "3.1.2"])("accepts an OpenAPI %s contract", async (openapi) => {
+    const validator = await createOpenAPIRequestValidator({ ...createTestSpec(), openapi });
+    expect(validator.validate({ method: "GET", url: "/users/me" })).toMatchObject({ valid: true });
   });
 });
