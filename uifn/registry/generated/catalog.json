@@ -10,7 +10,7 @@
   ],
   "artifactCount": 69,
   "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-  "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+  "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
   "sourcePolicy": "clean-room",
   "licensePolicy": [
     "MIT"
@@ -33,7 +33,7 @@
       "lockKey": "component:accordion",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -69,12 +69,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -168,7 +168,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -208,7 +208,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -220,7 +220,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -240,7 +240,7 @@
       "lockKey": "component:alert-dialog",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -276,12 +276,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -420,7 +420,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -460,7 +460,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -472,7 +472,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -492,7 +492,7 @@
       "lockKey": "component:angle-slider",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -528,12 +528,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -618,7 +618,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -658,7 +658,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -670,7 +670,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -690,7 +690,7 @@
       "lockKey": "component:autocomplete",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -726,12 +726,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -852,7 +852,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -892,7 +892,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -904,7 +904,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -924,7 +924,7 @@
       "lockKey": "component:avatar",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -960,12 +960,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1032,7 +1032,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1072,7 +1072,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1084,7 +1084,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -1104,7 +1104,7 @@
       "lockKey": "component:button",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1140,12 +1140,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1221,7 +1221,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1261,7 +1261,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1273,7 +1273,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -1293,7 +1293,7 @@
       "lockKey": "component:carousel",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1329,12 +1329,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1446,7 +1446,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1486,7 +1486,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1498,7 +1498,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -1518,7 +1518,7 @@
       "lockKey": "component:checkbox",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1554,12 +1554,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1644,7 +1644,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1684,7 +1684,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1696,7 +1696,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -1716,7 +1716,7 @@
       "lockKey": "component:checkbox-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1752,12 +1752,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1860,7 +1860,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1900,7 +1900,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1912,7 +1912,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -1932,7 +1932,7 @@
       "lockKey": "component:clipboard",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -1968,12 +1968,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2040,7 +2040,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -2080,7 +2080,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -2092,7 +2092,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -2112,7 +2112,7 @@
       "lockKey": "component:collapsible",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2148,12 +2148,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2220,7 +2220,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -2260,7 +2260,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -2272,7 +2272,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -2292,7 +2292,7 @@
       "lockKey": "component:color-picker",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2328,12 +2328,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2481,7 +2481,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -2521,7 +2521,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -2533,7 +2533,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -2553,7 +2553,7 @@
       "lockKey": "component:combobox",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2589,12 +2589,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2742,7 +2742,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -2782,7 +2782,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -2794,7 +2794,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -2814,7 +2814,7 @@
       "lockKey": "component:context-menu",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -2850,12 +2850,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2994,7 +2994,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3034,7 +3034,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -3046,7 +3046,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -3066,7 +3066,7 @@
       "lockKey": "component:date-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3102,12 +3102,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -3192,7 +3192,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3232,7 +3232,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -3244,7 +3244,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -3264,7 +3264,7 @@
       "lockKey": "component:date-picker",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3300,12 +3300,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -3480,7 +3480,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3520,7 +3520,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -3532,7 +3532,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -3552,7 +3552,7 @@
       "lockKey": "component:dialog",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3588,12 +3588,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -3714,7 +3714,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3754,7 +3754,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -3766,7 +3766,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -3786,7 +3786,7 @@
       "lockKey": "component:drawer",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -3822,12 +3822,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -3957,7 +3957,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3997,7 +3997,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4009,7 +4009,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -4029,7 +4029,7 @@
       "lockKey": "component:editable",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4065,12 +4065,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -4191,7 +4191,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -4231,7 +4231,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4243,7 +4243,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -4263,7 +4263,7 @@
       "lockKey": "component:field",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4299,12 +4299,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -4398,7 +4398,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -4438,7 +4438,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4450,7 +4450,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -4470,7 +4470,7 @@
       "lockKey": "component:fieldset",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4506,12 +4506,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -4596,7 +4596,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -4636,7 +4636,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4648,7 +4648,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -4668,7 +4668,7 @@
       "lockKey": "component:file-upload",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4704,12 +4704,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -4857,7 +4857,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -4897,7 +4897,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4909,7 +4909,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -4929,7 +4929,7 @@
       "lockKey": "component:floating-panel",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -4965,12 +4965,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5100,7 +5100,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5140,7 +5140,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5152,7 +5152,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -5172,7 +5172,7 @@
       "lockKey": "component:form",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5208,12 +5208,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5280,7 +5280,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5320,7 +5320,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5332,7 +5332,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -5352,7 +5352,7 @@
       "lockKey": "component:hover-card",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5388,12 +5388,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5478,7 +5478,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5518,7 +5518,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5530,7 +5530,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -5550,7 +5550,7 @@
       "lockKey": "component:image-cropper",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5586,12 +5586,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5694,7 +5694,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5734,7 +5734,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5746,7 +5746,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -5766,7 +5766,7 @@
       "lockKey": "component:input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5802,12 +5802,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5856,7 +5856,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5896,7 +5896,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5908,7 +5908,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -5928,7 +5928,7 @@
       "lockKey": "component:listbox",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -5964,12 +5964,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6081,7 +6081,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6121,7 +6121,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -6133,7 +6133,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -6153,7 +6153,7 @@
       "lockKey": "component:marquee",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6189,12 +6189,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6270,7 +6270,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6310,7 +6310,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -6322,7 +6322,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -6342,7 +6342,7 @@
       "lockKey": "component:menu",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6378,12 +6378,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6522,7 +6522,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6562,7 +6562,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -6574,7 +6574,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -6594,7 +6594,7 @@
       "lockKey": "component:menubar",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6630,12 +6630,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6738,7 +6738,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6778,7 +6778,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -6790,7 +6790,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -6810,7 +6810,7 @@
       "lockKey": "component:meter",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -6846,12 +6846,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6936,7 +6936,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6976,7 +6976,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -6988,7 +6988,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -7008,7 +7008,7 @@
       "lockKey": "component:navigation-menu",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7044,12 +7044,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -7161,7 +7161,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -7201,7 +7201,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -7213,7 +7213,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -7233,7 +7233,7 @@
       "lockKey": "component:number-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7269,12 +7269,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -7395,7 +7395,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -7435,7 +7435,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -7447,7 +7447,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -7467,7 +7467,7 @@
       "lockKey": "component:pagination",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7503,12 +7503,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -7611,7 +7611,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -7651,7 +7651,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -7663,7 +7663,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -7683,7 +7683,7 @@
       "lockKey": "component:password-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7719,12 +7719,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -7818,7 +7818,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -7858,7 +7858,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -7870,7 +7870,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -7890,7 +7890,7 @@
       "lockKey": "component:pin-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -7926,12 +7926,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8025,7 +8025,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8065,7 +8065,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8077,7 +8077,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -8097,7 +8097,7 @@
       "lockKey": "component:popover",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8133,12 +8133,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8259,7 +8259,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8299,7 +8299,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8311,7 +8311,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -8331,7 +8331,7 @@
       "lockKey": "component:progress",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8367,12 +8367,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8466,7 +8466,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8506,7 +8506,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8518,7 +8518,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -8538,7 +8538,7 @@
       "lockKey": "component:qr-code",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8574,12 +8574,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8646,7 +8646,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8686,7 +8686,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8698,7 +8698,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -8718,7 +8718,7 @@
       "lockKey": "component:radio-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8754,12 +8754,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8862,7 +8862,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8902,7 +8902,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8914,7 +8914,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -8934,7 +8934,7 @@
       "lockKey": "component:rating-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -8970,12 +8970,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9078,7 +9078,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9118,7 +9118,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -9130,7 +9130,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -9150,7 +9150,7 @@
       "lockKey": "component:scroll-area",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9186,12 +9186,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9285,7 +9285,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9325,7 +9325,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -9337,7 +9337,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -9357,7 +9357,7 @@
       "lockKey": "component:segment-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9393,12 +9393,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9492,7 +9492,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9532,7 +9532,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -9544,7 +9544,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -9564,7 +9564,7 @@
       "lockKey": "component:select",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9600,12 +9600,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9780,7 +9780,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9820,7 +9820,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -9832,7 +9832,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -9852,7 +9852,7 @@
       "lockKey": "component:separator",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -9888,12 +9888,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9942,7 +9942,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9982,7 +9982,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -9994,7 +9994,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -10014,7 +10014,7 @@
       "lockKey": "component:signature-pad",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10050,12 +10050,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10158,7 +10158,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -10198,7 +10198,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -10210,7 +10210,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -10230,7 +10230,7 @@
       "lockKey": "component:slider",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10266,12 +10266,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10383,7 +10383,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -10423,7 +10423,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -10435,7 +10435,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -10455,7 +10455,7 @@
       "lockKey": "component:splitter",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10491,12 +10491,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10572,7 +10572,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -10612,7 +10612,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -10624,7 +10624,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -10644,7 +10644,7 @@
       "lockKey": "component:steps",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10680,12 +10680,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10797,7 +10797,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -10837,7 +10837,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -10849,7 +10849,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -10869,7 +10869,7 @@
       "lockKey": "component:switch",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -10905,12 +10905,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10995,7 +10995,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11035,7 +11035,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11047,7 +11047,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -11067,7 +11067,7 @@
       "lockKey": "component:tabs",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11103,12 +11103,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -11193,7 +11193,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11233,7 +11233,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11245,7 +11245,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -11265,7 +11265,7 @@
       "lockKey": "component:tags-input",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11301,12 +11301,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -11436,7 +11436,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11476,7 +11476,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11488,7 +11488,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -11508,7 +11508,7 @@
       "lockKey": "component:timer",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11544,12 +11544,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -11643,7 +11643,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11683,7 +11683,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11695,7 +11695,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -11715,7 +11715,7 @@
       "lockKey": "component:toast",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11751,12 +11751,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -11850,7 +11850,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11890,7 +11890,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11902,7 +11902,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -11922,7 +11922,7 @@
       "lockKey": "component:toggle",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -11958,12 +11958,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12012,7 +12012,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12052,7 +12052,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12064,7 +12064,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -12084,7 +12084,7 @@
       "lockKey": "component:toggle-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12120,12 +12120,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12183,7 +12183,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12223,7 +12223,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12235,7 +12235,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -12255,7 +12255,7 @@
       "lockKey": "component:toolbar",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12291,12 +12291,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12381,7 +12381,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12421,7 +12421,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12433,7 +12433,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -12453,7 +12453,7 @@
       "lockKey": "component:tooltip",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12489,12 +12489,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12579,7 +12579,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12619,7 +12619,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12631,7 +12631,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -12651,7 +12651,7 @@
       "lockKey": "component:tour",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12687,12 +12687,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12849,7 +12849,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12889,7 +12889,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12901,7 +12901,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -12921,7 +12921,7 @@
       "lockKey": "component:tree-view",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -12957,12 +12957,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13074,7 +13074,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13114,7 +13114,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -13126,7 +13126,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -13146,7 +13146,7 @@
       "lockKey": "component:badge",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13182,12 +13182,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13236,7 +13236,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13276,7 +13276,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -13288,7 +13288,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -13308,7 +13308,7 @@
       "lockKey": "component:breadcrumb",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13344,12 +13344,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13452,7 +13452,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13492,7 +13492,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -13504,7 +13504,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -13524,7 +13524,7 @@
       "lockKey": "component:card",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13560,12 +13560,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13668,7 +13668,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13708,7 +13708,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -13720,7 +13720,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -13740,7 +13740,7 @@
       "lockKey": "component:command",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -13776,12 +13776,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13938,7 +13938,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13978,7 +13978,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -13990,7 +13990,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -14010,7 +14010,7 @@
       "lockKey": "component:input-group",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14046,12 +14046,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -14154,7 +14154,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -14194,7 +14194,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -14206,7 +14206,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -14226,7 +14226,7 @@
       "lockKey": "component:skeleton",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14262,12 +14262,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -14316,7 +14316,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -14356,7 +14356,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -14368,7 +14368,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -14388,7 +14388,7 @@
       "lockKey": "component:table",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14424,12 +14424,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -14550,7 +14550,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -14590,7 +14590,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -14602,7 +14602,7 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     },
     {
@@ -14622,7 +14622,7 @@
       "lockKey": "component:textarea",
       "artifactDependencies": [],
       "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-      "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8",
+      "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3",
       "frameworks": {
         "react": {
           "supported": true,
@@ -14658,12 +14658,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -14712,7 +14712,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -14752,7 +14752,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -14764,9 +14764,9 @@
         "sourcePolicy": "clean-room",
         "generatedBy": "uifn-delivery-generator@16.6.0",
         "definitionSha256": "a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502",
-        "generatorSha256": "d8806a014a48265c93f24f4e578a0080a901221d88cdb7e80f613d36f637cca8"
+        "generatorSha256": "07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3"
       }
     }
   ],
-  "catalogSha256": "589f19bd555985b86fcdf79896556a43b78d2290baca3f93cf24c2b47f4e7840"
+  "catalogSha256": "4dc1cbe9c5c5ae556040f3481af572ee94a8c0aeebb1f641f785fd6079de205f"
 }

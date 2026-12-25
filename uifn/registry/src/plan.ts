@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import semver from 'semver';
 import { buildRegistry, type BuiltRegistry } from './build-registry';
 import { npmDependencyAdvanceConflict } from './npm-dependencies';
 import {
@@ -72,21 +73,26 @@ function normalizeArtifact(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-function dependencyVersion(dependency: RegistryDependency): string {
-  if (dependency.name === 'react' || dependency.name === 'react-dom') return '18.3.1';
-  if (dependency.name === 'svelte') return '5.46.4';
-  if (dependency.name === 'solid-js') return '1.9.13';
-  return dependency.version;
+const DEFAULT_PEER_VERSIONS: Readonly<Record<string, string | undefined>> = {
+  react: '18.3.1',
+  'react-dom': '18.3.1',
+  svelte: '5.46.4',
+  'solid-js': '1.9.13',
+};
+
+function dependencyVersion({ name, relationship, version }: RegistryDependency): string {
+  const preferred = relationship === 'peer' ? DEFAULT_PEER_VERSIONS[name] : undefined;
+  return preferred && semver.satisfies(preferred, version) ? preferred : version;
 }
 
-function dependencyCompatible(actual: string, required: string): boolean {
+function dependencyCompatible(actual: string, { relationship, version }: RegistryDependency): boolean {
   if (actual.startsWith('file:') || actual.startsWith('workspace:')) return true;
-  if (actual === required || actual === `^${required}` || actual === `~${required}`) return true;
-  const major = Number(actual.replace(/^[^0-9]*/, '').split('.')[0]);
-  if (required === '>=18.2.0 <20') return major === 18 || major === 19;
-  if (required === '>=5.0.0 <6') return major === 5;
-  if (required === '>=1.8.0 <2') return major === 1;
-  return false;
+  if (relationship === 'peer') {
+    const actualRange = semver.validRange(actual);
+    const requiredRange = semver.validRange(version);
+    return Boolean(actualRange && requiredRange && semver.subset(actualRange, requiredRange));
+  }
+  return actual === version || actual === `^${version}` || actual === `~${version}`;
 }
 
 const EXACT_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
@@ -283,7 +289,7 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
   for (const dependency of [...dependencyMap.values()].sort((left, right) => left.name.localeCompare(right.name))) {
     const current = packageDependencies[dependency.name];
     let operation: RegistryPlanDependency['operation'] = current ? 'present' : 'add';
-    if (current && !dependencyCompatible(current, dependency.version)) {
+    if (current && !dependencyCompatible(current, dependency)) {
       if (!updateSnapshot || !canAdvanceLockedDependency(current, dependency, lockfile, updatedKeys)) {
         return failure('UIFN_REGISTRY_DEPENDENCY_CONFLICT', `Dependency ${dependency.name}@${current} does not satisfy ${dependency.version}.`);
       }
