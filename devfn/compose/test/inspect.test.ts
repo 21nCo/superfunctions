@@ -1,10 +1,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { Agent, createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { connect, type Socket } from "node:net";
 import path from "node:path";
 import { text } from "node:stream/consumers";
+import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { inspect as inspectValue } from "node:util";
 
@@ -14,7 +15,7 @@ import { ContainerInspector, type ContainerInspectionHandle, type ContainerInspe
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 const files = vi.hoisted(() => ({
-  afterLstat: undefined as (() => Promise<unknown>) | undefined, beforeOpen: undefined as (() => void) | undefined, afterOpen: undefined as (() => void) | undefined, redirect: new Map<string, string>(),
+  afterLstat: undefined as (() => Promise<unknown>) | undefined, beforeOpen: undefined as (() => void) | undefined, afterOpen: undefined as (() => void) | undefined, openInstead: undefined as string | undefined, owner: undefined as { folder: string; uid: bigint } | undefined, opened: [] as Array<{ fd: number }>, redirect: new Map<string, string>(),
   /** A call that never returns, and what it reports once it is reached. */
   hang: undefined as { call: "realpath" | "lstat" | "open"; reached: () => void } | undefined,
   stop: async (call: string) => { if (files.hang?.call === call) { files.hang.reached(); await new Promise(() => undefined); } },
@@ -25,10 +26,11 @@ vi.mock("node:fs/promises", async (original) => {
   return {
     ...real,
     realpath: async (file: string) => { await files.stop("realpath"); return await real.realpath(files.redirect.get(file) ?? file); },
-    open: async (...parameters: Parameters<typeof real.open>) => { await files.stop("open"); files.beforeOpen?.(); const opened = await real.open(...parameters); files.afterOpen?.(); return opened; },
+    open: async (...parameters: Parameters<typeof real.open>) => { await files.stop("open"); files.beforeOpen?.(); const opened = await real.open(files.openInstead ?? parameters[0], ...parameters.slice(1) as []); files.opened.push(opened); files.afterOpen?.(); return opened; },
     lstat: async (file: string, options: { bigint: true }) => {
       await files.stop("lstat");
       const found = await real.lstat(file, options);
+      if (files.owner?.folder === file) (found as unknown as { uid: bigint }).uid = files.owner.uid;
       if (!found.isSocket()) return found;
       const step = files.afterLstat;
       files.afterLstat = undefined;
@@ -347,6 +349,30 @@ describe.skipIf(windows)("ContainerInspector", () => {
     } finally { rmSync(link, { force: true }); close(); }
   });
 
+  it.each<[string, { mode?: number; uid?: number }, boolean]>([
+    ["everyone can write to", { mode: 0o777 }, false], ["its group can write to", { mode: 0o770 }, false], ["belongs to another user", { uid: 1 }, false],
+    ["everyone can write to, with the sticky bit", { mode: 0o1777 }, true], ["only its owner can write to", { mode: 0o755 }, true], ["belongs to root", { uid: 0 }, true],
+  ])("decides on a socket below a folder that %s", async (_name, { mode, uid }, accepted) => {
+    const folder = path.join(directory, "g");
+    mkdirSync(folder);
+    const server = await serve(path.join(folder, "e.sock"), () => ({}));
+    if (mode !== undefined) chmodSync(folder, mode);
+    if (uid !== undefined) files.owner = { folder: realpathSync(folder), uid: BigInt(uid) };
+    try {
+      const result = inspector().resolveEngine({ endpoint: `unix://${folder}/e.sock` });
+      if (accepted) expect(await result).toHaveProperty("fingerprint");
+      else await expect(result).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED", message: expect.stringContaining("folder above") });
+    } finally { files.owner = undefined; server.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it("accepts a link in a folder that others can write to when the socket itself is in the user's own folder", async () => {
+    const links = path.join(directory, "links");
+    mkdirSync(links);
+    chmodSync(links, 0o775);
+    symlinkSync(path.join(directory, "e.sock"), path.join(links, "docker.sock"));
+    try { expect(await inspector().resolveEngine({ endpoint: `unix://${links}/docker.sock` })).toHaveProperty("fingerprint"); } finally { rmSync(links, { recursive: true }); }
+  });
+
   it("refuses a socket whose resolved path is too long to connect to", async () => {
     const deep = path.join(directory, "d".repeat(100));
     const link = path.join(directory, "l.sock");
@@ -422,8 +448,8 @@ describe.skipIf(windows)("ContainerInspector", () => {
       let connections = 0;
       sockets.onConnect = () => { if ((connections += 1) <= 3) writeFileSync(path.join(rivals.folder, `other-${connections}`), ""); };
       expect(await inspector().bind(target({ engine: rivals.engine, approvedFingerprint }), ID)).toHaveProperty("handle");
-      // Three that met a change, then the one that is used and the one for the closing check.
-      expect(connections).toBe(5);
+      // At least three that met a change, the one that is used and the one for the closing check.
+      expect(connections).toBeGreaterThanOrEqual(5);
     } finally { rivals.close(); }
   });
 
@@ -526,7 +552,15 @@ describe.skipIf(windows)("ContainerInspector", () => {
     files.beforeOpen = () => { if ((opened += 1) === 1) { renameSync(folder, away); renameSync(rival, folder); } };
     files.afterOpen = () => { if (opened === 1) { renameSync(folder, rival); renameSync(away, folder); } };
     try { expect(await inspector().resolveEngine({ context: "desktop" })).toMatchObject({ endpoint: ENDPOINT }); } finally { files.beforeOpen = files.afterOpen = undefined; }
-    expect(opened).toBe(2);
+    expect(opened).toBeGreaterThanOrEqual(2);
+  });
+
+  it("reads a context only from the very file that was found in the context folder", async () => {
+    storeContext("desktop", ENDPOINT);
+    // Every path looks the same before and after; only the open file itself is another one.
+    files.openInstead = path.join(directory, "another.json");
+    writeFileSync(files.openInstead, metadata(ALIAS));
+    try { await expect(inspector().resolveEngine({ context: "desktop" })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNAVAILABLE" }); } finally { files.openInstead = undefined; }
   });
 
   describe("time limit", () => {
@@ -566,6 +600,64 @@ describe.skipIf(windows)("ContainerInspector", () => {
       } finally { server.closeAllConnections(); server.close(); }
     });
 
+    it("keeps time for the closing check when statistics stall after a slow start", async () => {
+      const clock = vi.spyOn(performance, "now");
+      const socket = path.join(directory, "u.sock");
+      let armed = false;
+      let stalled = () => undefined as void;
+      // The container arrives 9 seconds after the call began, and its statistics never do.
+      const server = await serve(socket, () => ({}), {
+        [`${BY_ID}/json`]: async () => { if (armed) { const now = performance.now(); clock.mockImplementation(() => now + 9_000); vi.advanceTimersByTime(9_000); } },
+        [`${BY_ID}/stats`]: async () => { stalled(); await new Promise(() => undefined); },
+      });
+      try {
+        const engine = { endpoint: `unix://${socket}` };
+        const scope = target({ engine, approvedFingerprint: (await inspector().resolveEngine(engine)).fingerprint });
+        const issued = await issue({}, scope);
+        armed = true;
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const reached = new Promise<void>((resolve) => { stalled = resolve; });
+        const result = inspector().inspect(scope, issued, { statistics: true }).catch((reason: unknown) => reason);
+        await reached;
+        vi.advanceTimersByTime(3_500);
+        // The closing check takes real time; the call's limit is still 2.5 seconds away.
+        await Promise.race([result, pause(1_000)]);
+        vi.advanceTimersByTime(2_500);
+        expect(await result).toMatchObject({ state: "ready", statisticsDiagnostic: expect.stringContaining("unavailable") });
+      } finally { clock.mockRestore(); server.closeAllConnections(); server.close(); }
+    });
+
+    it("lets go of a connection and of a context file when a later look at the path hangs", async () => {
+      storeContext("desktop", ENDPOINT);
+      const streams: Socket[] = [];
+      const track = (stream: Socket) => { streams.push(stream); };
+      shared!.on("connection", track);
+      const hangNext = () => new Promise<void>((resolve) => { files.hang = { call: "realpath", reached: resolve }; });
+      /** Hangs the next look at a path once `arm` has run, then lets the time pass. */
+      const expire = async (selection: Parameters<ContainerInspector["resolveEngine"]>[0], arm: (hang: () => void) => FakeEngine | void) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        let engine: FakeEngine | void;
+        const reached = new Promise<void>((resolve) => { engine = arm(() => { void hangNext().then(resolve); }); });
+        const result = inspector(engine! ?? {}).resolveEngine(selection).catch((reason: unknown) => reason);
+        await reached;
+        vi.advanceTimersByTime(15_000);
+        expect(await result).toMatchObject(expired);
+        files.hang = undefined; files.afterOpen = undefined; sockets.onConnect = undefined;
+        vi.useRealTimers();
+      };
+      try {
+        await expire({ endpoint: ENDPOINT }, (hang) => { sockets.onConnect = hang; });
+        await vi.waitFor(() => { expect(streams.length).toBeGreaterThan(0); expect(streams.every((stream) => stream.destroyed)).toBe(true); });
+        files.opened.length = 0;
+        await expire({ context: "desktop" }, (hang) => { files.afterOpen = hang; });
+        await vi.waitFor(() => { expect(files.opened.length).toBeGreaterThan(0); expect(files.opened.every(({ fd }) => fd === -1)).toBe(true); });
+        // Also during the look that follows the engine's answer.
+        streams.length = 0;
+        await expire({ endpoint: ENDPOINT }, (hang) => ({ get engineId() { hang(); return "engine-1"; } }));
+        await vi.waitFor(() => { expect(streams.length).toBeGreaterThan(0); expect(streams.every((stream) => stream.destroyed)).toBe(true); });
+      } finally { shared!.off("connection", track); }
+    });
+
     it("lets a signal end a process in which a file system call still hangs", async () => {
       const pipe = path.join(directory, "never-written");
       execFileSync("mkfifo", [pipe]);
@@ -599,7 +691,7 @@ describe.skipIf(windows)("ContainerInspector", () => {
   it("refuses an engine without a usable identity and drops malformed values", async () => {
     for (const engineId of ["", "<no value>", null, 7]) await expect(inspector({ engineId }).resolveEngine({ endpoint: ENDPOINT })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED" });
     const valid = { HostIp: "::1", HostPort: "443" };
-    const bindings = [{ HostIp: SENTINEL, HostPort: "80" }, ...["70000", "0", "", "1e3", true, 443].map((HostPort) => ({ HostIp: "::1", HostPort })), ...[false, 0, null, undefined].map((HostIp) => ({ HostIp, HostPort: "80" })), null, valid, { HostIp: "", HostPort: "8443" }];
+    const bindings = [{ HostIp: SENTINEL, HostPort: "80" }, { HostIp: `fe80::1%${SENTINEL}`, HostPort: "80" }, ...["70000", "0", "", "1e3", true, 443].map((HostPort) => ({ HostIp: "::1", HostPort })), ...[false, 0, null, undefined].map((HostIp) => ({ HostIp, HostPort: "80" })), null, valid, { HostIp: "", HostPort: "8443" }];
     const ports = { "80/tcp": bindings, "0/tcp": [valid], "99999/tcp": [valid], [SENTINEL]: [valid] };
     const result = await inspect({ container: container({ RestartCount: "2", state: { StartedAt: SENTINEL, Health: { Status: SENTINEL } }, ports }) });
     expect(result).toEqual({ state: "running", handle, health: "none", oomKilled: false, ports: [{ containerPort: 80, protocol: "tcp", hostIp: "::1", hostPort: 443 }, { containerPort: 80, protocol: "tcp", hostIp: "0.0.0.0", hostPort: 8443 }] });

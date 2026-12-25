@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { Agent, get, type IncomingMessage } from "node:http";
 import { connect, isIP, type Socket } from "node:net";
@@ -23,6 +23,8 @@ const MAX_PORTS = 64;
 const CALL_TIMEOUT_MS = 15_000;
 /** Statistics that do not arrive must leave time to return the container without them. */
 const STATISTICS_TIMEOUT_MS = 8_000;
+/** Kept free after the statistics for the closing check of the engine. */
+const CLOSING_CHECK_MS = 3_000;
 /** Longer than one step of the clock from which Linux takes a file's change time. */
 const CHANGE_TIME_STEP_MS = 15;
 /** The system's limit for a socket address, with its closing NUL. Node reports a longer one as an uncaught error. */
@@ -150,8 +152,8 @@ const malformed = () => new InspectionError("DEVFN_INSPECT_OUTPUT_INVALID", "Doc
 /** The value as an object; anything else reads as one without fields. */
 const object = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 
-/** `reached` makes the error a caller gets when the time is up. */
-interface Limit { signal: AbortSignal; reached: () => InspectionError }
+/** `reached` makes the error a caller gets when the time is up, at `ends` by the performance clock. */
+interface Limit { signal: AbortSignal; ends: number; reached: () => InspectionError }
 
 /**
  * The result of `work`, or a diagnostic once the time is up. Node cannot
@@ -160,7 +162,7 @@ interface Limit { signal: AbortSignal; reached: () => InspectionError }
  */
 async function within<T>(milliseconds: number, work: (limit: Limit) => Promise<T>): Promise<T> {
   const controller = new AbortController();
-  const limit: Limit = { signal: controller.signal, reached: timedOut };
+  const limit: Limit = { signal: controller.signal, ends: performance.now() + milliseconds, reached: timedOut };
   let timer: NodeJS.Timeout | undefined;
   const expired = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { reject(limit.reached()); controller.abort(); }, milliseconds); });
   try { return await Promise.race([work(limit), expired]); } finally { clearTimeout(timer); }
@@ -174,20 +176,23 @@ interface Place {
   /** The identity with that of every folder above the file. Any change in one of these folders makes it differ. */
   route: string;
   isSocket: boolean;
+  /** Whether another user than root and the caller owns a folder above the file or can replace what is in it. */
+  shared: boolean;
 }
+
+// The sticky bit keeps others from renaming or removing what is not theirs.
+const isShared = ({ uid, mode }: BigIntStats): boolean => (uid !== 0n && uid !== BigInt(process.geteuid?.() ?? 0)) || ((mode & 0o022n) !== 0n && (mode & 0o1000n) === 0n);
+const stamp = ({ dev, ino, ctimeNs }: BigIntStats): string => `${dev}\0${ino}\0${ctimeNs}`;
 
 async function examine(file: string): Promise<Place> {
   try {
     const path = await realpath(file);
-    const folders: string[] = [];
+    const folders: BigIntStats[] = [];
     // The file comes last, so a folder that changes after the file was seen has its earlier change time here.
-    for (let folder = dirname(path), below = path; folder !== below; below = folder, folder = dirname(folder)) {
-      const { dev, ino, ctimeNs } = await lstat(folder, { bigint: true });
-      folders.push(`${dev}\0${ino}\0${ctimeNs}`);
-    }
+    for (let folder = dirname(path), below = path; folder !== below; below = folder, folder = dirname(folder)) folders.push(await lstat(folder, { bigint: true }));
     const found = await lstat(path, { bigint: true });
-    const identity = `${found.dev}\0${found.ino}\0${found.ctimeNs}\0${path}`;
-    return { path, identity, route: [identity, ...folders].join("\0"), isSocket: found.isSocket() };
+    const identity = `${stamp(found)}\0${path}`;
+    return { path, identity, route: [identity, ...folders.map(stamp)].join("\0"), isSocket: found.isSocket(), shared: folders.some(isShared) };
   } catch { throw unavailable(); }
 }
 
@@ -202,15 +207,21 @@ async function openUnmoved<T>(limit: Limit, find: () => Promise<Place>, open: (p
     await delay(CHANGE_TIME_STEP_MS);
     if (limit.signal.aborted) throw limit.reached();
     const opened = await open(place.path);
-    if ((await find().catch(() => undefined))?.route === place.route) { limit.reached = timedOut; return { place, opened }; }
-    limit.reached = moving;
-    await release(opened);
+    if (limit.signal.aborted) { await release(opened); throw limit.reached(); }
+    // When the time is up during a look that hangs, what was opened is still let go.
+    const letGo = () => { void release(opened); };
+    limit.signal.addEventListener("abort", letGo, { once: true });
+    const after = await find().catch(() => undefined);
+    limit.signal.removeEventListener("abort", letGo);
+    if (after?.route === place.route) { limit.reached = timedOut; return { place, opened }; }
+    limit.reached = moving; await release(opened);
   }
 }
 
 async function locate(endpoint: string): Promise<Place> {
   const place = await examine(endpoint.slice("unix://".length));
   if (!place.isSocket) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine endpoint is not a unix socket.");
+  if (place.shared) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "A user other than root and you can change a folder above the engine socket.");
   if (Buffer.byteLength(place.path) >= MAX_SOCKET_PATH_BYTES) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The resolved path of the engine socket is too long to connect to.");
   return place;
 }
@@ -223,7 +234,8 @@ async function locate(endpoint: string): Promise<Place> {
 class EngineConnection {
   private readonly agent: Agent;
 
-  private constructor(private readonly socket: Place, private readonly stream: Socket, private readonly limit: Limit) {
+  private constructor(private readonly socket: Place, private readonly stream: Socket, public readonly limit: Limit) {
+    limit.signal.addEventListener("abort", () => { this.close(); }, { once: true });
     let used = false;
     this.agent = new (class extends Agent {
       public override createConnection(_options: unknown, done?: (error: Error | null, stream: Duplex) => void): Duplex | undefined {
@@ -277,8 +289,7 @@ class EngineConnection {
 
   /** Whether the endpoint now names another socket file; undefined when it names none. */
   public async replaced(endpoint: string): Promise<boolean | undefined> {
-    const now = await locate(endpoint).catch(() => undefined);
-    return now && now.identity !== this.socket.identity;
+    return await locate(endpoint).then((now) => now.identity !== this.socket.identity, () => undefined);
   }
 
   public close(): void { this.agent.destroy(); this.stream.destroy(); }
@@ -291,14 +302,17 @@ async function contextEndpoint(context: string, home: string, limit: Limit): Pro
   let text: string;
   try {
     const store = join(home, ".docker", "contexts", "meta");
-    const { opened: file } = await openUnmoved(limit, async () => {
-      const place = await examine(join(store, createHash("sha256").update(context).digest("hex"), "meta.json"));
-      if (!place.path.startsWith(await realpath(store) + sep)) throw outside();
-      return place;
+    const { place, opened: file } = await openUnmoved(limit, async () => {
+      const found = await examine(join(store, createHash("sha256").update(context).digest("hex"), "meta.json"));
+      if (!found.path.startsWith(await realpath(store) + sep)) throw outside();
+      return found;
       // Without O_NONBLOCK, opening a FIFO would wait for a writer.
-    }, async (path) => await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW), async (moved) => { await moved.close(); });
+    }, async (path) => await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW), async (moved) => { await moved.close().catch(() => undefined); });
     try {
-      if (!(await file.stat()).isFile()) throw unavailable();
+      const found = await file.stat({ bigint: true });
+      if (!found.isFile()) throw unavailable();
+      // The open file itself must be the one that was found inside the store.
+      if (`${stamp(found)}\0${place.path}` !== place.identity) throw moving();
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const chunk of file.createReadStream({ autoClose: false, end: MAX_OUTPUT_BYTES }) as AsyncIterable<Buffer>) { size += chunk.length; chunks.push(chunk); }
@@ -376,7 +390,7 @@ function publishedPorts(value: unknown): PublishedPort[] {
       const hostPort = port(binding?.HostPort);
       // Docker sends an empty address for a port published on every interface.
       const hostIp = binding?.HostIp === "" ? "0.0.0.0" : binding?.HostIp;
-      if (hostPort === undefined || typeof hostIp !== "string" || !isIP(hostIp)) continue;
+      if (hostPort === undefined || typeof hostIp !== "string" || !isIP(hostIp) || hostIp.includes("%")) continue;
       ports.push({ containerPort, protocol: match[2] as PublishedPort["protocol"], hostIp, hostPort });
     }
   }
@@ -460,14 +474,14 @@ export class ContainerInspector implements ContainerInspectionAdapter {
     if (!FULL_CONTAINER_ID.test(containerId)) return { state: "unknown", reason: "The recorded container ID is not a full ID, so its identity is ambiguous." };
     if (!target.service.containerIds.includes(containerId)) return NOT_RECORDED;
     const ownership = recordedOwnership(target, containerId);
-    return await this.onApprovedEngine(target, async (engine) => {
+    return await within(CALL_TIMEOUT_MS, async (limit) => await this.onApprovedEngine(target, limit, async (engine) => {
       const raw = await this.container(engine, containerId);
       if (!raw) return MISSING;
       if (!ownershipMatches(raw, ownership)) return OWNERSHIP_MISMATCH;
       const createdAt = timestamp(raw.created);
       if (!createdAt) return { state: "unknown", reason: "Docker did not report when the container was created." };
       return { handle: { version: 1, engineFingerprint: target.approvedFingerprint, containerId, createdAt, ownership } };
-    });
+    }));
   }
 
   /** Read a container only while the engine, receipt, container generation and ownership still match its handle. */
@@ -480,7 +494,7 @@ export class ContainerInspector implements ContainerInspectionAdapter {
     if (handle.ownership?.instanceId !== ownership.instanceId || handle.ownership.lifecycle !== ownership.lifecycle || handle.ownership.devfnOwned !== ownership.devfnOwned) {
       throw new InspectionError("DEVFN_INSPECT_HANDLE_INVALID", "The inspection handle does not match the recorded container ownership.");
     }
-    return await this.onApprovedEngine(target, async (engine) => {
+    return await within(CALL_TIMEOUT_MS, async (limit) => await this.onApprovedEngine(target, limit, async (engine) => {
       const raw = await this.container(engine, containerId);
       if (!raw) return MISSING;
       if (raw.created !== createdAt) return { state: "stale", reason: "Container was replaced after the handle was issued." };
@@ -489,32 +503,30 @@ export class ContainerInspector implements ContainerInspectionAdapter {
       if (!options.statistics) return result;
       if (raw.status !== "running") return { ...result, statisticsDiagnostic: "Statistics are read only from a running container." };
       try {
-        const statistics = await within(STATISTICS_TIMEOUT_MS, async () => await this.statistics(engine, containerId));
+        const statistics = await within(Math.min(STATISTICS_TIMEOUT_MS, engine.limit.ends - performance.now() - CLOSING_CHECK_MS), async () => await this.statistics(engine, containerId));
         return { ...result, ...(statistics ? { statistics } : { statisticsDiagnostic: "Statistics are not supported for this engine: its sample has no Linux counters." }) };
       } catch { return { ...result, statisticsDiagnostic: "Statistics were unavailable, malformed or exceeded their limits." }; }
-    });
+    }));
   }
 
   /**
    * Identify the engine on one connection and read the container from that same
    * connection only. An endpoint that serves another engine by the end is reported.
    */
-  private async onApprovedEngine<T>(target: ContainerInspectionTarget, read: (engine: EngineConnection) => Promise<T>): Promise<T> {
+  private async onApprovedEngine<T>(target: ContainerInspectionTarget, limit: Limit, read: (engine: EngineConnection) => Promise<T>): Promise<T> {
     if (!FINGERPRINT.test(target.approvedFingerprint ?? "")) throw new InspectionError("DEVFN_INSPECT_ENGINE_NOT_APPROVED", "Approve the engine fingerprint before inspecting a container.");
+    const endpoint = await this.selectEndpoint(target.engine, limit);
     const requireApproved = (fingerprint: string) => {
       if (fingerprint !== target.approvedFingerprint) throw changed();
     };
-    return await within(CALL_TIMEOUT_MS, async (limit) => {
-      const endpoint = await this.selectEndpoint(target.engine, limit);
-      const engine = await EngineConnection.open(endpoint, limit);
-      let result: T;
-      try {
-        requireApproved(await engine.fingerprint(endpoint));
-        result = await read(engine);
-      } catch (error) { throw await engine.replaced(endpoint) ? changed() : error; } finally { engine.close(); }
-      requireApproved(await this.identify(endpoint, limit));
-      return result;
-    });
+    const engine = await EngineConnection.open(endpoint, limit);
+    let result: T;
+    try {
+      requireApproved(await engine.fingerprint(endpoint));
+      result = await read(engine);
+    } catch (error) { throw await engine.replaced(endpoint) ? changed() : error; } finally { engine.close(); }
+    requireApproved(await this.identify(endpoint, limit));
+    return result;
   }
 
   /** Undefined when the engine has no container with this ID. */
