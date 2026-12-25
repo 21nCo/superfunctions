@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
-import { authenticateApiKey, createApiKey } from '../core/api-keys.js';
+import { authenticateApiKey, createApiKey, revokeApiKeyById } from '../core/api-keys.js';
+import {
+  AuthFnApiKeyRevokedError,
+  AuthFnSessionExpiredError,
+  AuthFnSessionRevokedError,
+  AuthFnUnauthenticatedError
+} from '../core/errors.js';
 import type {
   AuthFnCanonicalGatewayOptions,
   AuthFnGatewayIdentity,
@@ -48,7 +54,7 @@ function createForwardHarness(resolve: () => AuthFnGatewayIdentity | null | Prom
     resourceRoutes: {
       classify: (request) => new URL(request.url).pathname === RESOURCE ? 'api' : null,
       resolveIdentity,
-      challenge: () => new Response(null, { status: 401 })
+      challenge: () => new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer realm="test"' } })
     }
   };
   return { ...createHarness(placement('us-east-1', 1), overrides), resolveIdentity };
@@ -119,6 +125,9 @@ describe('AuthFn canonical gateway verified caller identity', () => {
     ['an empty identity', verifiedCaller({ actorId: ' ' })],
     ['an identity with a lone surrogate', verifiedCaller({ actorId: 'ada\uD800' })],
     ['a credential without an ID', verifiedCaller({ credential: { type: 'api-key', id: '' } })],
+    ['a null credential', verifiedCaller({ credential: null as never })],
+    ['a credential that is not an API key', verifiedCaller({ credential: { type: 'oauth', id: 'key_ada' } as never })],
+    ['a sparse scope list', verifiedCaller({ scopes: new Array<string>(1) })],
     ['missing scopes', verifiedCaller({ scopes: undefined })],
     ['a scope that would read as two', verifiedCaller({ scopes: ['notes:read notes:admin'] })],
     ['a scope with a line break', verifiedCaller({ scopes: ['notes:read\nnotes:admin'] })],
@@ -155,7 +164,43 @@ describe('AuthFn canonical gateway verified caller identity', () => {
     expect(harness.resolveIdentity).not.toHaveBeenCalled();
   });
 
-  it('forwards an authenticated API key and refuses an unknown one', async () => {
+  it.each([
+    ['revoked API key', new AuthFnApiKeyRevokedError(), 401],
+    ['expired session', new AuthFnSessionExpiredError(), 401],
+    ['revoked session', new AuthFnSessionRevokedError(), 401],
+    ['unauthenticated caller', new AuthFnUnauthenticatedError(), 401],
+    ['verifier outage', new Error('test-outage'), 500]
+  ])('dispatches nothing when a resource verifier throws for a(n) %s', async (_label, error, status) => {
+    const harness = createForwardHarness(() => { throw error; });
+
+    const response = await sendForged(harness, RESOURCE);
+
+    expect(response.status).toBe(status);
+    expect(response.headers.has('www-authenticate')).toBe(status === 401);
+    expect(harness.dispatched).toEqual([]);
+  });
+
+  it('keeps the verified routing key when the region selector changes its copy', async () => {
+    const { directory, dispatched, send } = createHarness(placement('us-east-1', 1), {
+      resolveIdentity: () => ({
+        identityKey: 'person:new',
+        allowInitialPlacement: true,
+        verifiedCaller: verifiedCaller({}, 'person:new')
+      }),
+      selectInitialRegion: ({ identity }) => {
+        identity.identityKey = 'person:other';
+        return 'us-east-1';
+      }
+    });
+
+    expect((await send(AUTH, CLIENT_HEADERS)).status).toBe(200);
+
+    expect(callerFields(dispatched[0])).toEqual(VERIFIED);
+    expect(await directory.get('person:new')).toMatchObject({ regionId: 'us-east-1' });
+    expect(await directory.get('person:other')).toBeNull();
+  });
+
+  it('forwards an authenticated API key and refuses an unknown or revoked one alike', async () => {
     const config = { database: memoryAdapter(), namespace: 'authfn', scopes: { notes: ['read', 'write'] } };
     const issued = await createApiKey(config, { userId: null, name: 'test-key', scopes: ['notes:read'] });
     let secret = issued.secret;
@@ -173,7 +218,16 @@ describe('AuthFn canonical gateway verified caller identity', () => {
     ]);
 
     secret = 'test-unknown-key';
-    expect((await sendForged(harness, RESOURCE)).status).toBe(401);
+    const unknown = await sendForged(harness, RESOURCE);
+    secret = issued.secret;
+    await revokeApiKeyById(config, issued.keyId);
+    const revoked = await sendForged(harness, RESOURCE);
+    for (const response of [unknown, revoked]) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer realm="test"');
+      expect(await response.text()).toBe('');
+    }
+    expect((await sendForged(harness, AUTH)).status).toBe(401);
     expect(harness.dispatched).toHaveLength(1);
   });
 });

@@ -11,6 +11,7 @@ import type {
 } from '../plugin-types.js';
 import type { AuthFnEventInput, AuthFnRuntimeConfig, AuthFnSession } from '../types.js';
 import {
+  AuthFnApiKeyRevokedError,
   AuthFnConfigError,
   AuthFnError,
   AuthFnPlacementDirectoryUnavailableError,
@@ -19,6 +20,8 @@ import {
   AuthFnRegionNotFoundError,
   AuthFnRoutingAssertionInvalidError,
   AuthFnRoutingCellUnavailableError,
+  AuthFnSessionExpiredError,
+  AuthFnSessionRevokedError,
   AuthFnUnauthenticatedError,
   AuthFnValidationError,
   toAuthFnError
@@ -550,7 +553,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
   }
 
   async function resolveOrClaimPlacement(
-    identity: AuthFnGatewayIdentity,
+    identity: RoutedGatewayIdentity,
     request: Request,
     cacheMode: PlacementCacheMode,
     abandoned?: AbortSignal
@@ -562,7 +565,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
     }
     let regionId: string;
     try {
-      regionId = await options.selectInitialRegion({ identity, request });
+      // The host gets a copy: the routing key and caller headers accepted together stay as they are.
+      const { callerHeaders: _accepted, ...offered } = identity;
+      regionId = await options.selectInitialRegion({ identity: offered, request });
     } catch {
       throw new AuthFnRoutingCellUnavailableError('Initial region selection failed');
     }
@@ -859,10 +864,19 @@ export function createAuthFnCanonicalGateway<TTarget>(
           // bounds, so a stalled store cannot hold the request or its unread body.
           const lookupDeadline = Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS;
           const resolved = await boundedPlacementRead(
-            async () => resourceRoutes!.resolveIdentity(
-              new Request(request.url, { method: request.method, headers }),
-              resource
-            ),
+            async () => {
+              try {
+                return await resourceRoutes!.resolveIdentity(
+                  new Request(request.url, { method: request.method, headers }),
+                  resource
+                );
+              } catch (error) {
+                // AuthFn verifiers throw for some refused credentials, such as a revoked key. Each
+                // gets the same challenge as an unknown one.
+                if (isRefusedCredential(error)) return null;
+                throw error;
+              }
+            },
             request.signal,
             lookupDeadline
           );
@@ -1614,17 +1628,26 @@ function verifiedCallerHeaders(identity: AuthFnGatewayIdentity, identityKey: str
   const encodedActorId = encodeCallerId(actorId);
   if (!encodedActorId) return null;
   const headers: [string, string][] = [[CALLER_IDENTITY_HEADER, encodedActorId]];
-  if (credential) {
-    const encodedKeyId = encodeCallerId(credential.id);
+  if (credential !== undefined) {
+    const encodedKeyId = credential?.type === 'api-key' ? encodeCallerId(credential.id) : null;
     if (!encodedKeyId) return null;
     headers.push([CALLER_KEY_ID_HEADER, encodedKeyId]);
   }
-  if (
-    !Array.isArray(scopes)
-    || !scopes.every((scope) => typeof scope === 'string' && SCOPE_TOKEN_PATTERN.test(scope))
-  ) return null;
+  if (!Array.isArray(scopes)) return null;
+  // `for...of` also visits the holes of a sparse array, which `every` skips.
+  for (const scope of scopes) {
+    if (typeof scope !== 'string' || !SCOPE_TOKEN_PATTERN.test(scope)) return null;
+  }
   if (scopes.length > 0) headers.push([CALLER_SCOPES_HEADER, scopes.join(' ')]);
   return headers;
+}
+
+/** Whether AuthFn threw because it refused the credential, not because it could not check it. */
+function isRefusedCredential(error: unknown): boolean {
+  return error instanceof AuthFnApiKeyRevokedError
+    || error instanceof AuthFnSessionExpiredError
+    || error instanceof AuthFnSessionRevokedError
+    || error instanceof AuthFnUnauthenticatedError;
 }
 
 /** Percent-encodes an ID so any text survives as a header value; null when it is not sendable text. */
