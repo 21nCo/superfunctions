@@ -28,7 +28,8 @@ function headersFor(id: string, tenant?: string): Record<string, string> | null 
 }
 
 const client = createFileFnClient({
-  baseUrl: "/filefn",
+  // Absolute, so a <base href> cannot send the bearer token to another origin.
+  baseUrl: new URL("/filefn", location.origin).href,
   credentials: "omit",
   // Online requests act for the same account as the partition.
   getAuthHeaders: () => {

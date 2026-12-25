@@ -27,7 +27,8 @@ export function setupFileFn(
   const { userId, tenantId } = session;
   const account: OfflineQueuePrincipal = { kind: "user", principalId: userId, tenantId };
   return createFileFnClient({
-    baseUrl: "/filefn",
+    // Absolute, so a <base href> cannot send the bearer token to another origin.
+    baseUrl: new URL("/filefn", location.origin).href,
     credentials: "omit",
     // Online requests act for the same account as the partition.
     getAuthHeaders: () => {

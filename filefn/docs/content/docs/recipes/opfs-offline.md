@@ -29,7 +29,8 @@ export function startOfflineUploads(session: Session, readSession: () => Session
   }
 
   const client = createFileFnClient({
-    baseUrl: "/filefn",
+    // Absolute, so a <base href> cannot send the bearer token to another origin.
+    baseUrl: new URL("/filefn", location.origin).href,
     credentials: "omit",
     getAuthHeaders: () => {
       const headers = headersFor(userId, tenantId);

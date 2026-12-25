@@ -503,6 +503,38 @@ test("the SvelteKit framework starts one account sync and authorizes only mounte
   });
 });
 
+for (const [file, start] of [
+  ["core-concepts/offline.md", ({ setupFileFn }, { session, readSession }) => setupFileFn(session, readSession, () => session.accessToken)],
+  ["features/offline.md", ({ setupFileFn }, { session, readSession }) => setupFileFn(session, readSession, () => ({ Authorization: `Bearer ${session.accessToken}` }), {})],
+  ["recipes/opfs-offline.md", ({ startOfflineUploads }, { session, readSession }) => startOfflineUploads(session, readSession)],
+  ["sdk/client.md", () => {}], // creates its client when imported
+]) {
+  test(`${file}: a <base href> cannot send the offline client's bearer token to another origin`, async () => {
+    const markdown = read({ file: `filefn/docs/content/docs/${file}` });
+    const clients = extractBlocks(markdown).filter(({ code }) => /createFileFnClient\([\s\S]*getAuthHeaders:/.test(code));
+    assert.equal(clients.length, 1, "one client with account credentials");
+    const session = { userId: "user-a", tenantId: "tenant-1", accessToken: "test-token-a" };
+    const readSession = () => session;
+    const globals = {
+      session,
+      readLocalSession: readSession,
+      location: { origin: "https://app.example", href: "https://app.example/notes" },
+      document: { baseURI: "https://other.example/" },
+      fakeFiles: {
+        getOfflineQueue: () => ({ capabilities: () => ({ durable: true }) }),
+        createOfflineSync: () => ({ start() {} }),
+      },
+    };
+    await withGlobals(globals, async () => {
+      start(await importBlock(markdown, clients[0].path, { "@filefn/client": fakeFileFnClient }), { session, readSession });
+      const { options } = globalThis.fakeFiles;
+      assert.deepEqual(options.getAuthHeaders(), { Authorization: "Bearer test-token-a" });
+      // Resolved as the browser does, against the document base.
+      assert.equal(new URL(options.baseUrl, document.baseURI).href, "https://app.example/filefn");
+    });
+  });
+}
+
 /** Imports the page's Svelte snippets, compiled for the browser, over the page's own client helper. */
 async function importSvelteSnippets(markdown, markers, fakes) {
   const { compile } = await import("svelte/compiler");
