@@ -15,6 +15,7 @@
 - Enter or Space on another control inside a menu, such as a filter input or a button, is left to that control and chooses nothing. During text composition neither key chooses an item.
 - Declare `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs in the generated catalog.
 - Align the Core version with the UIfn front door and Registry for the forced-colors pagination fix.
+- Release alongside @uifn/registry and the uifn front door for the @uifn/dom selector safety fixes.
 
 ## 0.0.38
 

@@ -118,12 +118,6 @@ function virtualAnchor(state: MenuState): UIFnVirtualAnchor | null {
   return { getBoundingClientRect: () => new DOMRect(x, y, 0, 0) };
 }
 
-function escaped(value: string): string {
-  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-    ? CSS.escape(value)
-    : value.replace(/["\\]/g, '\\$&');
-}
-
 /**
  * Owns all browser behavior for Menu and ContextMenu. Core remains DOM-free;
  * framework adapters only render controller parts and pass their elements here.
@@ -152,7 +146,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   const positioner = () => resolve(options.positioner) ?? content();
   const bindingId = options.id?.trim() || controller.getState().primitive.toLowerCase();
   const itemElement = (id: string) => options.getItemElement?.(id)
-    ?? content()?.querySelector<HTMLElement>(`[data-value="${escaped(id)}"]`)
+    ?? Array.from(content()?.querySelectorAll<HTMLElement>('[data-value]') ?? []).find((element) => element.getAttribute('data-value') === id)
     ?? scope.document.getElementById(id);
   const submenuFor = (id: string) => submenus.find((submenu) => submenu.id === id);
   // The highlighted item that has already received focus. An adapter can sync again without a change.

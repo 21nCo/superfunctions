@@ -6,6 +6,7 @@
 - Refresh preset pins and the delivery catalog for menu item selection and `closeOnSelect`.
 - Regenerate the registry catalog with the Popover, HoverCard and Tooltip offset inputs.
 - Refresh the catalog pins for the forced-colors pagination fix.
+- Update dependency pins for the @uifn/dom selector safety fixes.
 
 ## 0.0.38
 

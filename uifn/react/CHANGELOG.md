@@ -7,6 +7,7 @@
 - Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
 - Align exact UIfn dependencies with the @uifn/dom overlay positioning fix.
 - Update exact UIfn pins for the forced-colors pagination fix.
+- Update dependency pins for the @uifn/dom selector safety fixes.
 
 ## 0.0.39
 
