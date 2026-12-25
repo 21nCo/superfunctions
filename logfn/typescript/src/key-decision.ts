@@ -160,36 +160,48 @@ export const KEY_DECISION_REDACTION_KEYS: readonly string[] = [
   "rawAuthHeader", "rawAuthHeaders", "wwwAuthenticate", "proxyAuthenticate", "xApiKeyHash",
 ];
 
-// Scheme names match in any letter case. A credential must hold a capital after its first character, a digit
-// or a symbol, so prose such as "Basic Authentication required" or "api-key missing" is kept.
-const BASIC_AUTH_CREDENTIAL =
-  /(?<![A-Za-z0-9_-])[Bb][Aa][Ss][Ii][Cc][ \t]+(?=[A-Za-z0-9+/_-]*[a-z0-9=])(?=[A-Za-z0-9+/_-]+[A-Z0-9=])[A-Za-z0-9+/_-]{4,}={0,2}/g;
-const API_KEY_SCHEME =
-  /(?<![A-Za-z0-9_-])[Aa][Pp][Ii]-?[Kk][Ee][Yy][ \t]+(?=[A-Za-z0-9\-._~+/=]+[A-Z0-9\-_~+/=])[A-Za-z0-9\-._~+/=]{6,}/g;
-// Dot-separated base64url led by a JSON object, compact or pretty-printed: JWTs and AuthFn's two-part assertions.
-const JWT_TOKEN = /(?<![A-Za-z0-9_-])(?:ey[JA]|ew[ok0])[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]{4,})+(?![A-Za-z0-9_-])/g;
-const RAW_KEY_MATERIAL = /(?<![A-Za-z0-9_-])(?:ak|rk|sk)_[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g;
+// Where a credential or header name may start: not inside a word, except after an escaped newline or tab (JSON text).
+const START = String.raw`(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))`;
+const startingAt = (pattern: RegExp): RegExp => new RegExp(START + pattern.source, pattern.flags);
+// Scheme names match in any letter case. A Basic credential must hold a capital after its first character, a digit
+// or `=`, and a short word after `api-key` a capital, digit or symbol, so prose such as "Basic Authentication
+// required" or "api-key missing" is kept.
+const BASIC_AUTH_CREDENTIAL = startingAt(
+  /[Bb][Aa][Ss][Ii][Cc][ \t]+(?=[A-Za-z0-9+/_-]*[a-z0-9=])(?=[A-Za-z0-9+/_-]+[A-Z0-9=])[A-Za-z0-9+/_-]{4,}={0,2}/g
+);
+const BASIC_AUTH_CANDIDATE = startingAt(/basic[ \t]+([A-Za-z0-9+/_-]{4,})={0,2}/gi);
+const API_KEY_SCHEME = startingAt(
+  /[Aa][Pp][Ii](?:[Kk][Ee][Yy][ \t]+|-[Kk][Ee][Yy][ \t]+(?=[A-Za-z0-9\-._~+/=]+[A-Z0-9\-_~+/=]|[a-z.]{16}))[A-Za-z0-9\-._~+/=]{6,}/g
+);
+const ESCAPED_BEARER = /(?<=\\[nrt])bearer[ \t]+[A-Za-z0-9\-._~+/]+=*/gi;
+// Dot-separated base64url led by a JSON object, compact or pretty-printed: JWTs, encrypted ones with an empty key
+// segment included, and AuthFn's two-part assertions.
+const JWT_TOKEN = startingAt(/(?:ey[JA]|ew[ok0])[A-Za-z0-9_-]{4,}(?:\.(?=\.))?(?:\.[A-Za-z0-9_-]{4,})+(?![A-Za-z0-9_-])/g);
+const RAW_KEY_MATERIAL = startingAt(/(?:ak|rk|sk)_[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g);
 // AuthFn secrets are `<prefix>_` plus 24 random bytes in base64url (32 characters), and the prefix is
 // configurable. Mixed case is required, so prefixed ids (hex, UUID) and snake_case names are kept.
-const PREFIXED_SECRET =
-  /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]*_(?=[A-Za-z0-9_-]{0,31}[A-Z])(?=[A-Za-z0-9_-]{0,31}[a-z])[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/g;
+const PREFIXED_SECRET = startingAt(
+  /[A-Za-z0-9_-]*_(?=[A-Za-z0-9_-]{0,31}[A-Z])(?=[A-Za-z0-9_-]{0,31}[a-z])[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/g
+);
 // Custom auth header names, shared by header text and structured headers. The bounds keep matching linear.
 const X_AUTH_HEADER = String.raw`x[-_](?:[a-z0-9_-]{0,64}[-_])?(?:auth(?:[-_][a-z0-9_-]{0,64})?|(?:token|secret|key|cred|credentials?|session(?:[-_]?id)?|sig|signature|assertion|verifier|csrf|xsrf))`;
 const AUTH_HEADER = `(?:proxy-)?authorization|(?:set-)?cookie|(?:www|proxy)-authenticate|${X_AUTH_HEADER}`;
 const AUTH_HEADER_NAME = new RegExp(`^(?:${AUTH_HEADER})$`, "i");
-// An auth header's name and separator in text; group 1 is the closing quote of a quoted name (JSON text). The shared
-// rules already take the value of `Authorization:` and `Cookie:`, but only the first word after `=`.
+// An auth header's name and separator in text. Group 1 is the closing quote of a quoted name (JSON text), group 2 the
+// comma of a serialized `["<name>","<value>"]` pair; a `{"name":"<name>","value":...}` record is read as `"<name>":`.
+const HEADER_START = String.raw`${START}["']?(?:${AUTH_HEADER})`;
 const AUTH_HEADER_TEXT = new RegExp(
-  String.raw`(?<![A-Za-z0-9_-])["']?(?:(?:(?:proxy-)?authorization|(?:set-)?cookie)(?=[ \t]*=)|(?:www|proxy)-authenticate|${X_AUTH_HEADER})(?:(\\{0,7}["'])\s*[:=]\s*|[ \t]*[:=][ \t]*)`,
+  String.raw`${HEADER_START}(?:(\\{0,7}["'])(?:\s*,\s*\\{0,7}["']values?\\{0,7}["'])?(?:\s*[:=]\s*|\s*(,)\s*(?=\\{0,7}["'[]))|[ \t]*[:=][ \t]*)`,
   "gi"
 );
-const RAW_AUTH_HEADER_LINE = new RegExp(String.raw`${AUTH_HEADER_TEXT.source}[^\r\n]+`, "gi");
+const RAW_AUTH_HEADER_LINE = new RegExp(String.raw`${HEADER_START}(?:\\{0,7}["'])?[ \t]*[:=][^\r\n]+`, "gi");
 
 /** Extra string patterns layered on top of LogFn's default credential rules */
 export const KEY_DECISION_REDACTION_PATTERNS: readonly RegExp[] = [
   ...DEFAULT_PATTERNS,
   BASIC_AUTH_CREDENTIAL,
   API_KEY_SCHEME,
+  ESCAPED_BEARER,
   JWT_TOKEN,
   RAW_KEY_MATERIAL,
   PREFIXED_SECRET,
@@ -249,21 +261,35 @@ function scrubHeaderText(text: string, replacement: string): string {
   let from = 0;
   for (let match = header.exec(text); match !== null; match = header.exec(text)) {
     const start = header.lastIndex;
-    const scanned = scanValue(text, start, replacement)?.end ?? start;
+    const value = scanValue(text, start, replacement);
+    const scanned = value?.end ?? start;
     const end = match[1] !== undefined && /["'[{\\]/.test(text.charAt(start)) ? scanned : Math.max(scanned, lineEnd(text, start));
-    if (end === start) continue;
+    // After a comma, a quoted text followed by `:` is the next key of an object, not this header's value.
+    if (end === start || (match[2] !== undefined && /^\s*:/.test(text.slice(value?.tail, end + 8)))) continue;
     output += text.slice(from, match.index) + replacement;
     from = header.lastIndex = end;
   }
-  return output + text.slice(from);
+  // Short Basic credentials can look like words, so candidates are also decoded.
+  return (output + text.slice(from)).replace(BASIC_AUTH_CANDIDATE, (found, token: string) =>
+    isBasicCredential(token) ? replacement : found
+  );
+}
+
+function isBasicCredential(token: string): boolean {
+  if (token.length % 4 === 1) return false;
+  return atob(token.replace(/-/g, "+").replace(/_/g, "/")).includes(":");
 }
 
 /** Replaces auth header values in a JSON-safe value: maps, pairs, flat lists, `{ name, value }` records and text */
 function scrubHeaderValue(value: unknown, replacement: string, extraKeys: readonly string[], insideHeaderMap: boolean): unknown {
   if (typeof value === "string") return scrubHeaderText(value, replacement);
   if (Array.isArray(value)) {
-    // Under a header key every odd entry is a value; elsewhere only `[<auth header name>, value]` is a pair.
-    const pair = value.length === 2 && typeof value[0] === "string" && AUTH_HEADER_NAME.test(value[0]);
+    // Under a header key every odd entry is a value; elsewhere only `[<auth header or extra key>, value]` is a pair.
+    const first: unknown = value[0];
+    const pair =
+      value.length === 2 &&
+      typeof first === "string" &&
+      (AUTH_HEADER_NAME.test(first) || extraKeys.some((key) => normalizeHeaderKey(key) === normalizeHeaderKey(first)));
     return value.map((entry, i) =>
       i % 2 === 1 && (pair || (insideHeaderMap && isAuthHeaderName(value[i - 1], extraKeys)))
         ? replacement
@@ -306,7 +332,11 @@ export function validateKeyDecisionEvent(event: unknown): KeyDecisionValidationR
   if (isRecord(value.correlation)) value.correlation = { ...value.correlation };
   if (isRecord(value.identity)) {
     const identity: Record<string, unknown> = { ...value.identity };
-    if (Array.isArray(identity.scopes)) identity.scopes = Array.from(identity.scopes);
+    if (Array.isArray(identity.scopes)) {
+      // By index, so no iterator of the array decides what is checked.
+      const scopes: ArrayLike<unknown> = identity.scopes;
+      identity.scopes = Array.from({ length: scopes.length }, (_, i) => scopes[i]);
+    }
     value.identity = identity;
   }
   const issues: KeyDecisionValidationIssue[] = [];

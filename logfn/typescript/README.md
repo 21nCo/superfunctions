@@ -94,7 +94,7 @@ when `url` is given.
 One versioned event (`version: "1"`, `eventType: "logfn.key_decision"`) for
 every decision about an API key: `stage` (`verify`, `request_limit`, `quota`,
 `permission` or `ip`), `decision` (`allow` or `deny`), `category`,
-`timestamp` (RFC 3339), `correlation` (`requestId`, optional `eventId`,
+`timestamp` (RFC 3339 with capital `T` and `Z` and at most nine fraction digits), `correlation` (`requestId`, optional `eventId`,
 `traceId`, `spanId`) and `identity` (safe ids, `keyRole` and `scopes` only).
 
 ```ts
@@ -121,7 +121,7 @@ the issues instead. It refuses unknown versions (`UNSUPPORTED_VERSION`) and
 unknown fields, and it checks the shape only: redact an event that did not come
 from these functions before you log it. Put a credential of any other format
 under a credential-named key, as for all text rules, or match it with
-`patterns`. An id with the exact shape of an AuthFn secret (`<prefix>_` and 32
+`patterns` (a short all-lowercase word after `api-key` is read as prose). An id with the exact shape of an AuthFn secret (`<prefix>_` and 32
 mixed-case base64url characters) is redacted too.
 
 Scopes such as `secrets:read` are names and are kept, so never pass a secret as
