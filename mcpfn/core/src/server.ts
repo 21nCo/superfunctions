@@ -1510,6 +1510,8 @@ export class McpFnServer<TContext = undefined> {
       let closing: Promise<void> | undefined;
       // The one teardown of the session's own server, once a close started it.
       let serverTeardown: Promise<void> | undefined;
+      // Whether the cleanup itself is inside requestServer.close().
+      let cleanupClosesServer = false;
       let lastActivity = performance.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const notifyClosed = async () => {
@@ -1537,6 +1539,7 @@ export class McpFnServer<TContext = undefined> {
             try {
               if (!serverTeardown) {
                 detach();
+                cleanupClosesServer = true;
                 await requestServer.close();
               } else {
                 await serverTeardown;
@@ -1627,8 +1630,12 @@ export class McpFnServer<TContext = undefined> {
       admitted.add(session);
       requestServer.closeSession = () => {
         serverTeardown ??= requestServer.teardown();
-        expire();
-        return serverTeardown;
+        const teardown = serverTeardown;
+        // As for a parent close, only a teardown failure rejects this close.
+        const cleanup = stopSession().catch(() => undefined);
+        // Like DELETE, wait for the hook and the slot, unless the cleanup is
+        // what waits for this close.
+        return cleanupClosesServer ? teardown : cleanup.then(() => teardown);
       };
       this.requestServers.add(requestServer);
       this.httpTransportClosers.set(requestServer, () => stopSession().catch(() => undefined));

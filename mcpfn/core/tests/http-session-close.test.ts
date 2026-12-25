@@ -176,7 +176,42 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     expect(fake.tornDown).toEqual(["session-1"]);
   });
 
-  it("makes a parent close wait for the cleanup of a session that is closing", async () => {
+  it("frees the session's slot before a request server's close resolves", async () => {
+    const cleanup = signal();
+    const cleanupStarted = signal();
+    const onsessionclosed = vi.fn(async () => {
+      cleanupStarted.resolve();
+      await cleanup.promise;
+      throw new Error("test cleanup failure");
+    });
+    const { children, send } = await setup({ onsessionclosed });
+    await send("POST");
+    const closing = children[0]!.close();
+    await cleanupStarted.promise;
+    expect((await send("POST")).status).toBe(503);
+    cleanup.resolve();
+    // A failing hook does not fail the close, as when the parent closes.
+    await closing;
+    expect((await send("POST")).status).toBe(200);
+    expect(onsessionclosed).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles a DELETE when the host's close() wrapper closes the server twice", async () => {
+    const context = await setup({
+      configureRequestServer: (child) => {
+        const close = child.close.bind(child);
+        child.close = async () => {
+          await close();
+          await close();
+        };
+      },
+    });
+    await context.send("POST");
+    expect((await context.send("DELETE", "session-1")).status).toBe(200);
+    await expectClosedOnce(context);
+  });
+
+  it("makes parent and direct closes wait for the cleanup of a session that is closing", async () => {
     const cleanup = signal();
     const cleanupStarted = signal();
     const onsessionclosed = vi.fn(async () => {
@@ -185,15 +220,16 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
     });
     const { server, children, send } = await setup({ onsessionclosed });
     await send("POST");
-    const childClosing = children[0]!.close();
+    let childClosed = false;
+    const childClosing = children[0]!.close().then(() => { childClosed = true; });
     let parentClosed = false;
     const parentClosing = server.close().then(() => { parentClosed = true; });
     await cleanupStarted.promise;
-    await childClosing;
     await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(childClosed).toBe(false);
     expect(parentClosed).toBe(false);
     cleanup.resolve();
-    await parentClosing;
+    await Promise.all([childClosing, parentClosing]);
     expect(onsessionclosed).toHaveBeenCalledTimes(1);
   });
 

@@ -680,7 +680,7 @@ Each stateful handler defaults to 1,000 sessions (`maxSessions`) and 100 session
 
 An idle session expires after 30 minutes without a matching HTTP request that passes the configured Host and Origin checks (`sessionIdleTimeoutMs`), even if a response stream is open or a previous request is still pending. Initialization has the same time limit from admission until the HTTP response is ready. A stalled initialization receives HTTP 408. Expiry closes the isolated server and transport and calls `onsessionclosed`, when supplied. Subsequent requests receive HTTP 404 and must initialize a new session. Set any of the three options to a positive safe integer to adjust the defaults.
 
-Closing the parent server or a session's own server (the one `configureRequestServer` receives) ends the session as DELETE does: later requests with its ID receive HTTP 404, and `onsessionclosed` runs once. A session server closed during initialization creates no session, and that request receives HTTP 503.
+Closing the parent server or a session's own server (the one `configureRequestServer` receives) ends the session as DELETE does: later requests with its ID receive HTTP 404, and `onsessionclosed` runs once. Closing a session's own server also waits for that hook, so do not await that close from code the hook waits for. A session server closed during initialization creates no session, and that request receives HTTP 503.
 
 Use `onsessionclosed` to release host-managed session resources such as subscription registrations. Pending lifecycle hooks and event-store writes started during setup hold capacity until they finish and cleanup completes. Give hooks and event stores that rely on external services their own timeouts.
 

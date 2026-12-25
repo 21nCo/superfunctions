@@ -1011,8 +1011,12 @@ describe("createWebStandardHandler session routes after close (MCP-NEW-06)", () 
     dispatched.mockClear();
     expect((await call("session-1")).status).toBe(404);
     expect(dispatched).not.toHaveBeenCalled();
-    const fresh = await initialize();
-    expect(fresh.status).toBe(200);
+    // The slot stays reserved until the interrupted initialization unwinds.
+    const fresh = await vi.waitFor(async () => {
+      const response = await initialize();
+      expect(response.status).toBe(200);
+      return response;
+    });
     expect((await call(fresh.sessionId!)).status).toBe(200);
   });
 });
