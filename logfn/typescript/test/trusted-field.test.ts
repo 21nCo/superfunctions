@@ -228,11 +228,11 @@ describe("trusted field redaction", () => {
     }
   });
 
-  it("exempts paths under trusted apart from ctx and never replaces the field itself", () => {
+  it("exempts paths under trusted apart from ctx, and keeps the field when `trusted` itself is allowlisted", () => {
     const facts = { owner: "ops@example.com", other: "ops@example.com" };
     const [exempt, none] = [{ owner: "ops@example.com", other: "[redacted]" }, { owner: "[redacted]", other: "[redacted]" }];
     const rules = { keys: ["trusted"], patterns: [/trusted/, /ops@example\.com/] };
-    // `trusted` is allowlisted for ctx only so that the caller's record of that name is not masked as a whole.
+    // `trusted` is allowlisted so that neither the field nor the caller's record of that name is masked as a whole.
     for (const [allowlist, trustedAllowlist, inTrusted, inCtx] of [
       [["trusted"], ["trusted.owner"], exempt, none],
       [["trusted", "trusted.owner"], undefined, none, exempt],
@@ -281,6 +281,36 @@ describe("trusted field redaction", () => {
     }
     const sent = fetch.mock.calls.flatMap(([, init]) => (JSON.parse(init.body) as { events: LogEvent[] }).events);
     expect(sent.map((event) => event.trusted)).toEqual(["[redacted]", "[redacted]"]);
+  });
+
+  it("masks the whole field in the HTTP sink when the app lists `trusted` as a sensitive key, and only then", async () => {
+    vi.resetModules();
+    const other = await import("../src/index.js");
+    expect(other.sinkHttp).not.toBe(sinkHttp);
+    const set = (value: unknown): PipelineStage => (event) => ({ ...event, trusted: value }) as unknown as LogEvent;
+    const error = set(new Error("test-private-diagnostic"));
+    const copy: PipelineStage = (event) => JSON.parse(JSON.stringify(event)) as LogEvent;
+    const spread: PipelineStage = (event) => ({ ...event, trusted: { ...event.trusted } });
+    const cases: Array<[string, PipelineStage[], typeof sinkHttp]> = [
+      ["text", [set("test-private-diagnostic")], sinkHttp],
+      ["Error", [error], sinkHttp],
+      ["record", [set({ note: "test-private-diagnostic" })], sinkHttp],
+      ["JSON copy", [error, redactSecFn(), copy], sinkHttp],
+      ["spread copy", [error, redactSecFn(), spread], sinkHttp],
+      ["second loaded copy of the package", [error], other.sinkHttp],
+      ["checked facts", [], sinkHttp],
+      ["checked facts, JSON copy", [copy], other.sinkHttp],
+    ];
+    const send = async (pipeline: PipelineStage[], sink: typeof sinkHttp, redact?: { keys: string[] }) => {
+      const fetch = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true, status: 200 }));
+      const { logger, errors } = collect({ trustedContext: { region: "eu" }, pipeline, sinks: [sink({ url: "https://logs.example.com/ingest", fetch, redact })] });
+      logger.info("m");
+      await logger.flush();
+      expect(errors).toEqual([]);
+      return (JSON.parse(fetch.mock.calls[0][1].body) as { events: LogEvent[] }).events[0].trusted;
+    };
+    for (const [name, pipeline, sink] of cases) expect(await send(pipeline, sink, { keys: ["trusted"] }), name).toBe("[redacted]");
+    for (const [name, pipeline, sink] of cases.slice(-2)) expect(await send(pipeline, sink), name).toEqual({ region: "eu" });
   });
 
   it("keeps the size marks readable, whatever the rules match", async () => {

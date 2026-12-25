@@ -6,7 +6,7 @@
  */
 
 import type { LogEvent, PipelineStage } from "../types.js";
-import { OWN_BUDGET, isNonRecordTrusted, markNonRecordTrusted, sanitizeEvent } from "../validation.js";
+import { OWN_BUDGET, sanitizeEvent } from "../validation.js";
 
 /** Replacement written in place of a redacted value */
 export const REDACTED = "[redacted]";
@@ -625,7 +625,7 @@ function redactNode(
   }
 }
 
-// Like ctx, a record in trusted is redacted inside only, by its own allowlist. The size marks LogFn sets keep
+// Like ctx, a record in trusted is redacted inside, by its own allowlist. The size marks LogFn sets keep
 // their names, whatever the rules match: their values are fixed, so they carry no caller text.
 function redactTrusted(value: Record<string, unknown>, redactor: CompiledRedactor): unknown {
   const allowlist = new Set(redactor.trustedAllowlist);
@@ -646,8 +646,8 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
       redacted.msg = redactor.allowlist.has(key) ? String(value) : redactText(String(value), redactor);
     } else if (key === "ctx") {
       redacted.ctx = redactNode(value, redactor, "", new Set(), 0);
-    } else if (key === "trusted" && isRecord(value) && !isNonRecordTrusted(value)) {
-      // Any other value, from a stage, is no checked fact: below, its name can make it sensitive as a whole.
+    } else if (key === "trusted" && isRecord(value) && (redactor.allowlist.has(key) || !redactor.isSensitive(key))) {
+      // An app that lists `trusted` as a sensitive key gets the whole field masked below, whatever its value is or where it came from.
       redacted.trusted = redactTrusted(value, redactor);
     } else if (key === "tags" && Array.isArray(value)) {
       redacted.tags = redactNode(Array.from({ length: value.length }, (_, index) => tagText(value[index])), redactor, key, new Set(), 0);
@@ -657,9 +657,7 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
       // A value is replaced when the written name is sensitive too, so redacting the output again keeps it.
       const allowed = redactor.allowlist.has(key);
       const name = OWN_BUDGET.has(key) ? key : uniqueKey(redacted, allowed ? key : redactText(key, redactor), used, OWN_BUDGET);
-      const masked = !allowed && (redactor.isSensitive(key) || redactor.isSensitive(name)) ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0);
-      if (key === "trusted" && isNonRecordTrusted(value) && isRecord(masked)) markNonRecordTrusted(masked);
-      setOwn(redacted, name, masked);
+      setOwn(redacted, name, !allowed && (redactor.isSensitive(key) || redactor.isSensitive(name)) ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0));
     }
   }
   return redacted as unknown as LogEvent;

@@ -33,9 +33,10 @@ description: "Create a logger, log at each level, add child loggers and flush pe
     even with that marker is left out, so put the facts you need most first.
   - It is redacted like `ctx`, but `allowlist` does not apply to it: exempt a
     fact with `trustedAllowlist: ["trusted.region"]`, which in turn does not
-    exempt a `region` in `ctx.trusted`. Redaction never renames the field,
-    replaces it as a whole or hides its size marks. A `trusted` that a stage set
-    to anything but a record is treated like any other extra field.
+    exempt a `region` in `ctx.trusted`. Redaction never renames the field
+    or hides its size marks. An app that lists `trusted` as a sensitive key
+    (`keys: ["trusted"]`) hides the checked facts too: the whole field becomes
+    `"[redacted]"`, unless `allowlist` names `trusted`.
   - It counts towards the 64 KB event limit, but an oversized event loses its
     `ctx`, not `trusted`.
 - Logging calls and `flush()` never throw. Pipeline and sink failures go to
