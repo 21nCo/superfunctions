@@ -7,6 +7,7 @@ import {
   type UIFnNativePartEvent,
 } from '@uifn/adapter-kit';
 import type { UIFnPartProps, UIFnPartRef } from '@uifn/core/parts';
+import type { SvelteEarlyEditReader } from './early-edits.js';
 
 type DomEventHandler = (event: Event) => void;
 
@@ -14,10 +15,25 @@ const RESERVED = new Set([
   'children', 'render', 'value', 'forceMount', 'container', 'environment', 'ref',
 ]);
 
+const VALUE_IS_ATTRIBUTE = /^(?:checkbox|radio|submit|button|reset|image|file|hidden)$/i;
+
+/** Whether an input of this type is ticked: without a value it sends `on`. */
+export function isTicked(type: unknown): boolean {
+  return /^(?:checkbox|radio)$/i.test(String(type));
+}
 
 function assignRef<TElement>(ref: UIFnPartRef<TElement>, value: TElement | null): void {
   if (typeof ref === 'function') ref(value);
   else if (ref && typeof ref === 'object') ref.current = value;
+}
+
+/**
+ * Whether the field already holds this value, so writing it would only move the caret, drop the undo history or clear
+ * a partly typed date or number. A number field typed as `1.0` holds the number 1, but not the text `1`.
+ */
+function holdsValue(node: HTMLInputElement, value: unknown): boolean {
+  if (node.value === String(value)) return true;
+  return typeof value === 'number' && node.type === 'number' && node.value !== '' && Number(node.value) === value;
 }
 
 function setAttribute(node: HTMLElement, name: string, value: unknown): void {
@@ -30,7 +46,7 @@ function setAttribute(node: HTMLElement, name: string, value: unknown): void {
   }
   if (['checked', 'disabled', 'required', 'readonly', 'multiple', 'selected'].includes(name)) {
     (node as unknown as Record<string, unknown>)[name === 'readonly' ? 'readOnly' : name] = Boolean(value);
-  } else if (name === 'value' && 'value' in node) {
+  } else if (name === 'value' && 'value' in node && !holdsValue(node as HTMLInputElement, value)) {
     (node as HTMLInputElement).value = String(value);
   }
   node.setAttribute(name, value === true && !name.startsWith('aria-') ? '' : String(value));
@@ -91,6 +107,8 @@ export function toSvelteUserPartProps(input: Record<string, unknown>): UIFnPartP
 }
 
 export function toSvelteSpreadProps(partProps: UIFnPartProps): Record<string, unknown> {
+  const generatedStyle = toCssStyleString(partProps.style);
+  const inlineStyle = partProps.attributes?.style;
   const result: Record<string, unknown> = {
     ...(partProps.attributes ?? {}),
     role: partProps.role,
@@ -99,12 +117,27 @@ export function toSvelteSpreadProps(partProps: UIFnPartProps): Record<string, un
     hidden: partProps.hidden,
     disabled: partProps.disabled,
     class: partProps.class ?? partProps.className,
-    style: toCssStyleString(partProps.style) ?? partProps.attributes?.style,
+    style: typeof inlineStyle === 'string'
+      ? [generatedStyle, inlineStyle].filter(Boolean).join(';')
+      : generatedStyle ?? inlineStyle,
     ...normalizeAriaAttributes(partProps.aria),
     ...normalizeDataAttributes(partProps.data),
   };
   for (const key of Object.keys(result)) if (result[key] === undefined) delete result[key];
   return result;
+}
+
+/**
+ * The props the renderer spreads in the browser. `value` and `checked` stay readable but are not spread: the part
+ * action is the only writer of a control's live value. On the server they are spread, because no action runs there.
+ */
+export function toSvelteElementProps(partProps: UIFnPartProps): Record<string, unknown> {
+  const props = toSvelteSpreadProps(partProps);
+  if (typeof globalThis.document === 'undefined') return props;
+  for (const name of ['value', 'checked']) {
+    if (name in props) Object.defineProperty(props, name, { enumerable: false });
+  }
+  return props;
 }
 
 export function applySveltePartProps(
@@ -140,35 +173,85 @@ export function applySveltePartProps(
 export function createSveltePartAction(
   register: (node: HTMLElement | null) => void,
   afterCommit: () => void = () => undefined,
+  readEarlyEdit?: SvelteEarlyEditReader,
 ) {
   return (node: HTMLElement, initial: UIFnPartProps = {}) => {
     let currentRef: UIFnPartRef<unknown> | undefined;
     let appliedAttributes = new Set<string>();
     let appliedStyles = new Set<string>();
+    let inlineStyleParser: CSSStyleDeclaration | undefined;
+    let inlineStyle: { original: string | null; applied: string } | undefined;
     let eventCleanups: Array<() => void> = [];
+    let appliedValue: unknown;
+
+    const clearAppliedStyles = () => {
+      if (inlineStyle && node.getAttribute('style') === inlineStyle.applied) {
+        setAttribute(node, 'style', inlineStyle.original);
+      } else {
+        appliedStyles.forEach((name) => node.style.removeProperty(name));
+      }
+      inlineStyle = undefined;
+      appliedStyles.clear();
+    };
 
     const apply = (next: UIFnPartProps) => {
-      const attributes = toSvelteSpreadProps(next);
+      const { defaultValue, ...attributes } = toSvelteSpreadProps(next);
+      // The renderer sets the default of an input. A textarea's default is its text, and the renderer sets that only once,
+      // to the text it shows first.
+      const textarea = node.localName === 'textarea' ? node as HTMLTextAreaElement : undefined;
+      const nextDefault = String(defaultValue ?? '');
+      if (textarea && textarea.defaultValue !== nextDefault) {
+        // An untouched textarea shows its default. Setting the text it has keeps it, and the caret, where they are.
+        if (attributes.value !== undefined && textarea.value === textarea.defaultValue) textarea.value = textarea.defaultValue;
+        textarea.defaultValue = nextDefault;
+      }
+      // The app took the value away: the text is no longer its own, so the field starts empty. In an input that does not
+      // hold text, the value is its attribute, and an empty one would be sent or shown.
+      const { value: nextValue = null } = attributes;
+      const holdsText = node.localName === 'textarea'
+        || (node.localName === 'input' && !VALUE_IS_ATTRIBUTE.test(String(attributes.type ?? (node as HTMLInputElement).type)));
+      if (appliedValue != null && nextValue === null && holdsText) (node as HTMLInputElement).value = '';
+      appliedValue = nextValue;
       const nextAttributes = new Set(
         Object.keys(attributes).filter((name) => name !== 'style'),
       );
       for (const name of appliedAttributes) {
-        if (!nextAttributes.has(name)) setAttribute(node, name, undefined);
+        // An input's value attribute is its default, which the renderer has set to the defaultValue.
+        if (!nextAttributes.has(name) && !(name === 'value' && defaultValue !== undefined)) setAttribute(node, name, undefined);
       }
       for (const [name, value] of Object.entries(attributes)) {
         if (name !== 'style') setAttribute(node, name, value);
       }
       appliedAttributes = nextAttributes;
 
-      const styleEntries = toCssStyleEntries(next.style);
-      const nextStyles = new Set(styleEntries.map(([name]) => name));
-      for (const name of appliedStyles) {
-        if (!nextStyles.has(name)) node.style.removeProperty(name);
+      if (typeof next.attributes?.style === 'string' && typeof attributes.style === 'string') {
+        // Preserve the declaration list. CSSOM may report an empty value for the
+        // longhands of a shorthand that uses var(). Track names only for cleanup.
+        const parser = inlineStyleParser ??= node.ownerDocument.createElement('span').style;
+        parser.cssText = attributes.style;
+        clearAppliedStyles();
+        const names = Array.from({ length: parser.length }, (_, index) => parser.item(index));
+        appliedStyles = new Set(names.filter((name) => (
+          node.style.getPropertyPriority(name) !== 'important' || parser.getPropertyPriority(name) === 'important'
+        )));
+        // Reading CSSOM's cssText can lose pending longhands from an existing
+        // shorthand with var(). Retain the attribute text supplied by the renderer.
+        const original = node.getAttribute('style');
+        const applied = original === attributes.style ? original : [original, attributes.style].filter(Boolean).join(';');
+        if (applied !== original) node.setAttribute('style', applied);
+        inlineStyle = { original, applied };
+      } else {
+        if (inlineStyle) clearAppliedStyles();
+        const styleEntries = toCssStyleEntries(next.style);
+        const nextStyles = new Set(styleEntries.map(([name]) => name));
+        for (const name of appliedStyles) {
+          if (!nextStyles.has(name)) node.style.removeProperty(name);
+        }
+        for (const [name, value] of styleEntries) {
+          node.style.setProperty(name, value);
+        }
+        appliedStyles = nextStyles;
       }
-      for (const [name, value] of styleEntries) {
-        node.style.setProperty(name, value);
-      }
-      appliedStyles = nextStyles;
 
       eventCleanups.forEach((cleanup) => cleanup());
       eventCleanups = [];
@@ -189,9 +272,12 @@ export function createSveltePartAction(
       }
     };
 
+    // Read before anything writes to the node.
+    const edit = readEarlyEdit?.(node);
     register(node);
-    apply(initial);
+    apply(edit ? edit.keep(initial) : initial);
     afterCommit();
+    edit?.report();
     return {
       update(next: UIFnPartProps = {}) {
         apply(next);
@@ -200,7 +286,7 @@ export function createSveltePartAction(
       destroy() {
         eventCleanups.forEach((cleanup) => cleanup());
         appliedAttributes.forEach((name) => setAttribute(node, name, undefined));
-        appliedStyles.forEach((name) => node.style.removeProperty(name));
+        clearAppliedStyles();
         assignRef(currentRef, null);
         register(null);
       },

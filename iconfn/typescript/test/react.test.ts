@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/command.js";
 import { linkFixturePackage, writeFrameworkFixture } from "./fixtures/icon-set.js";
+import { addStrokeArtwork } from "./fixtures/stroke-precedence.js";
 
 const require = createRequire(import.meta.url);
 const react19 = createRequire(require.resolve("@iconfn/react-19-test/package.json"));
@@ -88,6 +89,7 @@ describe("React target", () => {
       "--strict", "--skipLibCheck", "--noImplicitReturns", "--noUnusedLocals", "--noUnusedParameters", "--target", "es2022", "--module", "node16", "--jsx", "react-jsx",
       "--outDir", "compiled", "example.tsx",
     ], { cwd: project, encoding: "utf8", stdio: "pipe", timeout: 20_000 });
+    await addStrokeArtwork(project, "react");
     cpSync(new URL("./fixtures/render-react.cjs", import.meta.url), join(project, "render.cjs"));
     execFileSync(process.execPath, ["render.cjs", major], { cwd: project, encoding: "utf8", stdio: "pipe", timeout: 20_000 });
   }, 45_000);

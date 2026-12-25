@@ -214,6 +214,7 @@
   { "slug": "uifn-sf", "path": "uifn/sf", "name": "@uifn/sf" },
   { "slug": "uifn-shell", "path": "uifn/shell", "name": "@uifn/shell" },
   { "slug": "uifn-shell-svelte", "path": "uifn/shell-svelte", "name": "@uifn/shell-svelte" },
+  { "slug": "uifn-design", "path": "uifn/design", "name": "@uifn/design" },
   { "slug": "langfn", "path": "langfn/typescript", "name": "langfn" },
   { "slug": "catchfn", "path": "catchfn/typescript", "name": "catchfn" },
   { "slug": "iconfn-core", "path": "iconfn/typescript", "name": "@iconfn/core" },

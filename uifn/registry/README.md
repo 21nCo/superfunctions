@@ -93,8 +93,9 @@ After the generator changes land on `dev`, prepare the release branch with
 `node scripts/generate-uifn-registry.mjs --write --canvas-metadata`. Commit the
 generated registry files and use the protected signing workflow above. Subsequent
 registry generation carries the canvas digest forward from the existing catalog.
-Use the explicit `--canvas-metadata` flag again if the canvas catalog needs to be
-recreated after its JSON is lost or unreadable.
+The same goes for the framework peer ranges taken from the packages. If the catalog
+needs to be recreated after its JSON is lost or unreadable, pass both flags again:
+`node scripts/generate-uifn-registry.mjs --write --canvas-metadata --package-peer-ranges`.
 
 Build the metadata with `npm run build --workspace @uifn/catalog`. Distribute
 `uifn/catalog/dist/canvas-metadata.json` with the matching registry payload and

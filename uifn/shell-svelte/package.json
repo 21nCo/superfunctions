@@ -1,6 +1,6 @@
 {
   "name": "@uifn/shell-svelte",
-  "version": "0.1.0-experimental.2",
+  "version": "0.1.0-experimental.5",
   "description": "Svelte app shell for UIfn: AppShell, Sidebar, TopBar, side panels, command palette and settings screens",
   "type": "module",
   "main": "dist/index.js",
@@ -8,7 +8,12 @@
   "types": "dist/index.d.ts",
   "svelte": "./dist/index.js",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "svelte": "./dist/index.js", "import": "./dist/index.js", "default": "./dist/index.js" },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "svelte": "./dist/index.js",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
     "./styles.css": "./dist/styles.css"
   },
   "scripts": {
@@ -19,13 +24,15 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@uifn/components-svelte": "0.0.34",
-    "@uifn/dom": "0.0.33",
-    "@uifn/shell": "0.1.0-experimental.8",
-    "@uifn/svelte": "0.0.35",
-    "@uifn/theme": "0.0.14"
+    "@uifn/components-svelte": "0.0.41",
+    "@uifn/dom": "0.0.40",
+    "@uifn/shell": "0.1.0-experimental.11",
+    "@uifn/svelte": "0.0.42",
+    "@uifn/theme": "0.0.15"
   },
-  "peerDependencies": { "svelte": ">=5.20.0 <6" },
+  "peerDependencies": {
+    "svelte": ">=5.20.0 <6"
+  },
   "devDependencies": {
     "@sveltejs/package": "^2.5.8",
     "@sveltejs/vite-plugin-svelte": "^7.2.0",
@@ -36,13 +43,29 @@
     "typescript": "^5.0.0",
     "vitest": "^4.1.10"
   },
-  "sideEffects": ["**/*.svelte", "**/*.css"],
-  "files": ["dist", "README.md", "CHANGELOG.md"],
+  "sideEffects": [
+    "**/*.svelte",
+    "**/*.css"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
   "author": "21n",
   "license": "MIT",
-  "engines": { "node": ">=20 <23" },
-  "repository": { "type": "git", "url": "git+https://github.com/21nCo/superfunctions.git", "directory": "uifn/shell-svelte" },
-  "publishConfig": { "access": "public", "tag": "experimental" },
+  "engines": {
+    "node": ">=20 <23"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "uifn/shell-svelte"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "experimental"
+  },
   "uifn": {
     "status": "experimental",
     "layer": "shell-framework",

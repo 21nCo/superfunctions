@@ -30,6 +30,11 @@
         "uifn/tokens/src": "tsconfig paths for type-checking; tsup keeps the @uifn/tokens dependency external."
       }
     },
+    "@uifn/recipes": {
+      "inputs": {
+        "uifn/adapter-kit/src/merge-props.ts": "The recipe build bundles the shared CSS object serializer."
+      }
+    },
     "@uifn/theme-tailwind": {
       "references": {
         "uifn/recipes/src": "tsconfig paths for type-checking; tsup keeps the @uifn/recipes dependency external.",
@@ -46,6 +51,10 @@
     "@uifn/components-svelte": {
       "excluded": {
         "scripts/svelte-script-sources.mjs": "Verification helper imported only by scripts/verify-uifn-package-graph.mjs; not in files and no lifecycle script runs it."
+      },
+      "references": {
+        "uifn/svelte/lib/generated": "Tests only: they compare the styled parts with the headless ones and reuse the headless tests' harnesses.",
+        "uifn/svelte/tests/fixtures": "Tests only: they compare the styled parts with the headless ones and reuse the headless tests' harnesses."
       }
     },
     "@uifn/components-solid": {},

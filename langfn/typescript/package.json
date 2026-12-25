@@ -102,7 +102,7 @@
   },
   "dependencies": {
     "@mcpfn/core": "0.4.0",
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@superfunctions/auth": "0.2.1",
     "@superfunctions/db": "0.2.0",
     "@superfunctions/http": "0.2.0",

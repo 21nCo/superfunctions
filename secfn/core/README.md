@@ -73,4 +73,4 @@ try {
 - The context keeps every value out of its diagnostics: errors, `toString`, `util.inspect` and JSON never show one.
 - Work is linear in the input. Text the engine cannot finish within its work limit (`maxWork`), or that would grow the context's known values past their limit, is hidden whole, and so is every later text cleaned through that context, since a value the unfinished text held may not have been learned.
 
-URLs, HTTP headers, cookies and forms, and structured values are not covered by this subpath yet.
+Headers, cookies, form fields and bracketed values are covered where they are written in text, as described above. Structured inputs (header maps, cookie jars, form objects and other objects passed as values) and URLs are not covered by this subpath yet.

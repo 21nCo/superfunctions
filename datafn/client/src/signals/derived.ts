@@ -1,5 +1,16 @@
 import type { DatafnError, DatafnSignal } from "@datafn/core";
 
+/** A signal that passes cancelIdleWait() on to the reads behind it. */
+export type IdleCancellableSignal<TValue> = DatafnSignal<TValue> & { cancelIdleWait(): void };
+
+/**
+ * Cancels the rate-limit wait of a signal's read when no one follows the
+ * signal any more. The signal stays usable: its next subscriber reads again.
+ */
+export function cancelIdleWait(signal: DatafnSignal<any> | null): void {
+  (signal as { cancelIdleWait?: () => void } | null)?.cancelIdleWait?.();
+}
+
 export function mapSignal<TSource, TValue>(
   source: DatafnSignal<TSource>,
   mapper: (value: TSource) => TValue,
@@ -7,7 +18,7 @@ export function mapSignal<TSource, TValue>(
   let lastValue: TValue | undefined;
   let currentError: DatafnError | null = null;
 
-  return {
+  const signal: IdleCancellableSignal<TValue> = {
     get(): TValue {
       const value = source.get();
       lastValue = mapper(value);
@@ -43,7 +54,11 @@ export function mapSignal<TSource, TValue>(
     dispose(): void {
       source.dispose();
     },
+    cancelIdleWait(): void {
+      cancelIdleWait(source);
+    },
   };
+  return signal;
 }
 
 export type CombineSignalsOptions<TValue> = {
@@ -85,7 +100,7 @@ export function combineSignals<TValue>(
   let allUnsubs: Array<() => void> = [];
   let disposed = false;
 
-  return {
+  const signal: IdleCancellableSignal<TValue> = {
     get(): TValue {
       lastValue = compute();
       return lastValue;
@@ -153,6 +168,12 @@ export function combineSignals<TValue>(
       disposed = true;
       for (const unsub of allUnsubs) unsub();
       allUnsubs = [];
+      // The sources may have other readers, so they are not disposed.
+      signal.cancelIdleWait();
+    },
+    cancelIdleWait(): void {
+      sources.forEach(cancelIdleWait);
     },
   };
+  return signal;
 }

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.20
+
+- Export `createUtilityManifest()` for lint tools that need token-backed utility names, resolved values, color role permissions, and recipe classes.
+- Add the button recipe's `uifn-button--outline` class to the preset, with a transparent surface and a strong border.
+
+## 0.0.19
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.18
+
+- Align the exact dependency on @uifn/recipes.
+
 ## 0.0.17
 
 - Update exact UIfn package versions for the new theme color roles.

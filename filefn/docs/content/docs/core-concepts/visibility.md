@@ -59,7 +59,28 @@ Four-digit UTC ISO timestamps such as `2026-03-20T12:00:00.123Z` sort chronologi
 
 Built-in listing accepts the existing tuple cursor and a bare file ID the caller can list. A cursor with control characters, an oversized file ID or timestamp, or a bare ID that does not exactly match a listable file starts the list over. A cursor issued mid-tie by an earlier version may skip a file once if its file-ID order differs from the database collation.
 
-Passing an explicit `authorizer`, including one created by `createDefaultAuthorizer`, selects the custom listing path. That path evaluates the files and the caller's grants before sorting and paging.
+### Listing with your own authorizer
+
+Passing an explicit `authorizer`, including one created by `createDefaultAuthorizer`, selects the custom listing path. `GET /` then walks the files of the whole namespace in the same order as the built-in listing, newest `updatedAt` first and then by file ID in the database's collation, and returns those that `authorizer.canRead` allows or that a read grant names the caller for. A custom authorizer decides across tenants, so check `file.tenantId` in yours.
+
+One request asks the authorizer about at most `listScanLimit` files (default 500). When it reaches that limit, the page ends with the files found so far, possibly none, and a `nextCursor`. Keep following `nextCursor` until it is absent. A short or empty page can show a caller that the request passed files they can't read, but not which ones. An authorizer that denies most files gives many short or empty pages: omit `authorizer` if the built-in rules are enough, or raise the limit if your authorizer is cheap.
+
+This path needs a `listCursorKey`, and `createFileFn` throws without a valid one. Generate a random secret, for example with `openssl rand -base64 32`, keep it with your other secrets, and give every instance serving the same list the same value:
+
+```ts
+const fileFn = createFileFn({
+  database,
+  storage,
+  authorizer,
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,
+});
+```
+
+On Cloudflare Workers, store it with `wrangler secret put FILEFN_LIST_CURSOR_KEY` and pass `env.FILEFN_LIST_CURSOR_KEY`. Every cursor on this path is sealed with the key, so it says nothing about the file a page ended on, and listing resumes after that position even if the file has been deleted.
+
+A cursor from an earlier version still resumes when the file it names exists and the caller can read it. A tuple resumes only if that file has not been updated since. A bare file ID resumes at the file's current position, so if the file was updated, the list can repeat files. Otherwise the list starts over. Looking that file up counts as one file toward `listScanLimit`. Earlier versions ordered files with the same `updatedAt` by a locale comparison (`file_a` before `file_B`) instead of the database's collation. A cursor taken between two such files resumes after its file in the new order, so the rest of that listing can skip or repeat files with that same `updatedAt`. Start the list again after upgrading if that matters.
+
+The database reads `(updatedAt, fileId)` ranges over the whole files table. For a large table, create that index by hand, with the columns' own collation; `getSchema()` does not declare it. On PostgreSQL that is `CREATE INDEX <namespace>_files_list_idx ON <files table> (<updatedAt column>, <fileId column>)`.
 
 ## How visibility resolves at request time
 

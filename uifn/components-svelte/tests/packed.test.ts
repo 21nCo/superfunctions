@@ -3,6 +3,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+// @ts-expect-error The build script is plain JavaScript without declarations.
+import { importedPackages } from '../scripts/declare-generated-props.mjs';
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
 // Inside the package so the packed copy resolves its dependencies from the workspace.
@@ -57,6 +59,15 @@ describe('packed @uifn/components-svelte', () => {
     expect(types).toContain('ComposedItem');
   });
 
+  // The packed copy resolves from the workspace, so a missing dependency would not fail the type checks below.
+  it('declares every package its declarations import from', () => {
+    const { dependencies, peerDependencies } = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+    const files = readdirSync(path.join(installed, 'dist'), { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.d.ts'));
+    const imported = new Set(files.flatMap((file) => importedPackages(readFileSync(path.join(installed, 'dist', file), 'utf8')) as string[]));
+    expect([...imported].sort()).toEqual(['@uifn/recipes', '@uifn/svelte', 'svelte']);
+    expect(Object.keys({ ...dependencies, ...peerDependencies })).toEqual(expect.arrayContaining([...imported]));
+  });
+
   it('imports and server-renders a composed component from the packed files', async () => {
     const entry = await import(/* @vite-ignore */ pathToFileURL(path.join(installed, 'dist', 'composed', 'index.js')).href) as typeof import('../src/composed/index.js');
     expect(Object.keys(entry).sort()).toEqual(['Combobox', 'Dialog', 'Menu', 'Select', 'Tabs', 'Tooltip']);
@@ -64,6 +75,37 @@ describe('packed @uifn/components-svelte', () => {
     const { body } = render(entry.Select, { props: { items: [{ value: 'one', label: 'One' }], value: 'one', label: 'Pick' } });
     const trigger = /<button\b[^>]*data-uifn-part="trigger"[^>]*>([\s\S]*?)<\/button>/.exec(body);
     expect(trigger?.[1]?.split(/<[^>]*>/).join('').trim()).toBe('One');
+  });
+
+  it('accepts native string styles and omitted recipe props in a packed Svelte consumer', () => {
+    const consumer = path.join(workDir, 'consumer', 'string-style');
+    mkdirSync(consumer);
+    const fixture = 'StringStyle.svelte';
+    writeFileSync(path.join(consumer, fixture), `<script lang="ts">
+  import { Button } from '@uifn/components-svelte/button';
+  import { Dialog } from '@uifn/components-svelte/dialog';
+  import { Input } from '@uifn/components-svelte/input';
+</script>
+
+<Button.Root type="button" style="width: 40%">Save</Button.Root>
+<Dialog.Root><Dialog.Content>Details</Dialog.Content></Dialog.Root>
+<Input.Root style={{ width: '20%' }} aria-label="Name" />
+`);
+    const config = 'tsconfig.string-style.json';
+    // A workspace install can hold two copies of svelte's types, which conflict with each other. The declarations
+    // themselves are checked by the test that type-checks a consumer below.
+    writeFileSync(path.join(consumer, config), JSON.stringify({
+      compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', strict: true, skipLibCheck: true, noEmit: true, types: [] },
+      files: [fixture],
+    }));
+    run('npm', ['exec', '--offline', '--', 'svelte-check', '--tsconfig', config], consumer);
+  }, CHILD_TIMEOUT_MS);
+
+  it('server-renders a string style from the packed Button with caller declarations last', async () => {
+    const { Button } = await import(/* @vite-ignore */ pathToFileURL(path.join(installed, 'dist', 'generated', 'button', 'index.js')).href) as typeof import('../src/generated/button/index.js');
+    const { render } = await import('svelte/server');
+    const { body } = render(Button.Root, { props: { style: 'width: 40%', styles: { root: { width: 24, opacity: 0.5 } } } });
+    expect(body).toContain('style="width:24px;opacity:0.5;width: 40%"');
   });
 
   // A consumer type-checks against the published declarations, not the package source the workspace resolves. A

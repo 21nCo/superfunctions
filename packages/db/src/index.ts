@@ -44,6 +44,8 @@ export type {
   UpsertParams,
   CountParams,
   WhereClause,
+  WhereGroup,
+  WhereNode,
   OrderBy,
   JoinConfig,
   TableSchema,
@@ -110,6 +112,7 @@ export {
   SchemaValidationError,
   OperationNotSupportedError,
 } from './adapter/errors.js';
+export { assertNoWhereGroups, isWhereGroup, WhereGroupLimitError } from './adapter/where-groups.js';
 export type { AdapterErrorOptions } from './adapter/errors.js';
 
 // Utils

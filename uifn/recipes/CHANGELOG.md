@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.17
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.16
+
+- Accept CSS declaration strings alongside object styles and serialize part declarations before caller declarations.
+
 ## 0.0.15
 
 - Update exact UIfn package versions for the new theme color roles.
