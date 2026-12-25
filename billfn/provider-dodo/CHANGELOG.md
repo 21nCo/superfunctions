@@ -1,0 +1,6 @@
+# Changelog
+
+## 0.10.2
+
+- `@billfn/core` is now a peer dependency (`^0.10.2`) instead of a regular dependency. Apps must install `@billfn/core` 0.10.2 or later in the 0.10.x line themselves; npm warns or fails when an app pins an older core. If your app uses the `billfn` package, upgrade it to 0.10.2 or later in the 0.10.x line.
+- Core 0.9.x is no longer accepted: it does not apply a catalog trial only once per account, which this adapter relies on core to decide.
