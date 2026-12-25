@@ -75,6 +75,29 @@ describe("rate-limited reads through the extension", () => {
     expect(errors).toEqual([]);
   });
 
+  it.each([
+    ["the background client", (authority: any) => authority.client],
+    ["the client given to its subscribers", (authority: any) => {
+      let current: any;
+      authority.client.subscribeClient((client: unknown) => { current = client; });
+      return current;
+    }],
+  ])("keeps the wait in the proxy after %s switches context with new sync settings", async (_name, clientOf) => {
+    const { authority, proxy, query } = setup();
+    await clientOf(authority).switchContext({ sync: { ...authority.options.sync } });
+    const signal = proxy.table("clip").signal({});
+    signal.subscribe(() => {});
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(signal.error).toBeNull();
+    expect(signal.loading).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(signal.get()).toEqual([{ id: "clip:1", title: "First clip" }]);
+  });
+
   it("sends nothing more once the proxy signal is disposed during the wait", async () => {
     const { proxy, query } = setup();
     const signal = proxy.table("clip").signal({});

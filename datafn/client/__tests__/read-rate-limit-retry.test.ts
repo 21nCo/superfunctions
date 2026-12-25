@@ -736,6 +736,92 @@ describe("rate-limited reads", () => {
     expect(query).toHaveBeenCalledTimes(2);
   });
 
+  /**
+   * A client whose plugin sends every query to the resource and title in
+   * `target`, which the test changes while the read waits. A clone of "feeds"
+   * then stores two titles, and refreshes no signal of "notes" by itself.
+   */
+  function setupChangingHook() {
+    const target = { resource: "feeds", title: "first" };
+    const beforeQuery = vi.fn(async (_ctx: unknown, q: unknown) => ({
+      ...(q as object),
+      resource: target.resource,
+      filters: { title: target.title },
+    }));
+    const [resource] = schema.resources;
+    const { client, query } = setup(
+      [refusal(5_000)],
+      {},
+      {
+        schema: {
+          ...schema,
+          resources: [
+            resource,
+            { ...resource, name: "feeds" },
+            { ...resource, name: "archive", isRemoteOnly: true },
+          ],
+        },
+        storage: new MemoryStorageAdapter(["notes", "feeds", "archive"]),
+        plugins: [{ name: "changing", runsOn: ["client"], beforeQuery }],
+      },
+      async () => ({
+        ok: true,
+        result: {
+          ...cloned.result,
+          data: { feeds: [{ id: "f1", title: "first" }, { id: "f2", title: "second" }] },
+        },
+      }),
+    );
+    const cloneFeeds = () => client.sync.clone({ clientId: "test-client", tables: ["feeds"] });
+    return { client, query, target, beforeQuery, cloneFeeds };
+  }
+
+  it.each([
+    ["other rows", { title: "second" }],
+    ["a resource only the server has", { resource: "archive" }],
+  ])("finishes a refused read from storage as it was sent when a hook now asks for %s", async (_name, change) => {
+    const { client, query, target, beforeQuery, cloneFeeds } = setupChangingHook();
+    const signal = client.table("notes").signal({});
+    const { errors, values } = watch(signal);
+    await advance(500);
+    expect(query).toHaveBeenCalledTimes(1);
+    Object.assign(target, change);
+    await cloneFeeds();
+    await advance(REFRESH_WINDOW_MS);
+
+    expect(values).toMatchObject([[{ id: "f1", title: "first" }]]);
+    expect(beforeQuery).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(signal.loading).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it.each([
+    ["resourceCountsSignal", (client: any) => {
+      const title = { $in: ["first"] };
+      watch(client.resourceCountsSignal({
+        resources: ["notes"], queriesByResource: { notes: { filters: { title } } },
+      }));
+      return () => { title.$in = ["second"]; };
+    }],
+    ["recordsByIdsSignal", (client: any) => {
+      const ids = ["notes:1"];
+      watch(client.recordsByIdsSignal({ ids }));
+      return () => { ids[0] = "notes:2"; };
+    }],
+  ])("asks for the input %s was created with after a context switch", async (_name, create) => {
+    const { client, query } = setup([]);
+    const changeInput = create(client);
+    await advance(0);
+    changeInput();
+    await client.switchContext({ clientId: "other-client" });
+    await advance(REFRESH_WINDOW_MS);
+
+    const sent = (query.mock.calls as unknown[][]).map(([payload]) => (payload as any).filters);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
   it("finishes a read with the query it sent when the caller changes it during the wait", async () => {
     const storage = new MemoryStorageAdapter(["notes"]);
     await storage.setHydrationState("notes", "hydrating");
