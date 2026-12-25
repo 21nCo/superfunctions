@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.40
+
+- Update the theme and registry pins and regenerated stories for the switched-off elevation shadow fix.
+
 ## 0.0.39
 
 - Update generated stories for the refreshed registry catalog.
