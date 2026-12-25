@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.39
+
+- Menu, ContextMenu and Menubar accept `onItemSelect` and `closeOnSelect`; see `@uifn/core` 0.0.40.
+- Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+- Update the exact UIfn pins.
+
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.36
+
+- Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed.
+- A container selector that matches nothing falls back to the document body instead of failing the mount.
+- Toolbar: Tab enters the toolbar on one button, and the arrow keys, Home and End move between its enabled, visible buttons.
+
 ## 0.0.35
 
 - Update exact UIfn pins for the Svelte popup style fix.

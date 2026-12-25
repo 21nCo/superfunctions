@@ -11,9 +11,9 @@
   },
   "dependencies": {
     "@mdfn/components": "0.1.3",
-    "@mdfn/components-svelte": "0.1.4",
+    "@mdfn/components-svelte": "0.1.7",
     "@mdfn/svelte": "0.1.3",
-    "@uifn/components": "0.0.24",
+    "@uifn/components": "0.0.27",
     "@mdfn/facade": "0.1.3",
     "svelte": "^5.46.4"
   },

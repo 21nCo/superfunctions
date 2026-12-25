@@ -1,0 +1,54 @@
+{
+  "name": "@uifn/design",
+  "version": "0.1.0-experimental.0",
+  "description": "Versioned design documents for UIfn components, themes and alternatives",
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    },
+    "./schema/v1.json": "./schema/v1.json"
+  },
+  "scripts": {
+    "build": "node scripts/compile-schema.mjs && tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/validation.test.mjs test/pack.test.mjs test/migrations.test.cjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@uifn/tokens": "0.0.8"
+  },
+  "devDependencies": {
+    "ajv": "8.20.0",
+    "tsup": "^8.0.0",
+    "tsx": "4.21.0",
+    "typescript": "^5.0.0"
+  },
+  "files": ["dist", "schema", "README.md", "CHANGELOG.md"],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20 <23"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "uifn/design"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "experimental"
+  },
+  "uifn": {
+    "status": "experimental",
+    "layer": "design",
+    "schemaVersion": 1,
+    "sourcePolicy": "clean-room",
+    "releaseLane": "experimental",
+    "stableBlocking": false,
+    "versionPolicy": "independent"
+  }
+}

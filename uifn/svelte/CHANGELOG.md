@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.0.41
+
+- Input: typing in the middle of a bound value no longer moves the caret, breaks undo or clears a half-typed date or number.
+- What a person types, ticks or picks in a server-rendered Input, Checkbox, RadioGroup or `Select.Native` before the scripts load stays, and the app is told once. An Input tells the app only when the app gives it a `value` (an empty string counts). Text typed in a Textarea without a `value` stays too. A Textarea's text is in the server HTML.
+- Checkbox and RadioGroup: a click on the label text changes the control, on screen, in the form and in the app.
+- Button: `href` renders a link with the button look and without the button-only attributes. A disabled or loading link cannot be followed.
+- FileUpload: the trigger opens the device's file picker, and the choice reaches `onFilesChange`, `bind:files` and the form. The same file can be chosen again, and a cancelled picker keeps the earlier choice.
+- Input: when the app gives a value later, that value becomes what a reset goes back to. A `defaultValue` that is taken away leaves an empty default instead of the text `null`, in an Input and in a Textarea.
+- An Input that is a checkbox or radio and has no value sends `on`, also after its `defaultValue` is taken away or when it was a text field somebody typed in.
+- Known limit: in an Input without a `value`, a form reset keeps text typed after the scripts loaded instead of going back to the `defaultValue`. The screen and the form agree.
+- Menu, ContextMenu and Menubar accept `onItemSelect` and `closeOnSelect`; see `@uifn/core` 0.0.40.
+- In an open Menu or ContextMenu, focus stays on a control inside the menu while the highlight stays the same.
+- In an open Menubar, Enter or Space on a control inside the menu no longer moves focus back to the highlighted item, so a button there gets its click.
+- Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+- Update the exact UIfn pins.
+
+## 0.0.39
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
+## 0.0.38
+
+- Select and Listbox: typing moves the highlight to the item whose text starts with what was typed. Repeating a character cycles through the matches, disabled items are skipped, and a closed Select stays closed.
+- A container selector that matches nothing falls back to the document body instead of failing the mount.
+- Toolbar: Tab enters the toolbar on one button, and the arrow keys, Home and End move between its enabled, visible buttons.
+
 ## 0.0.37
 
 - Update exact UIfn pins for the popup width fix in `@uifn/dom`: an open Select, Combobox or Autocomplete popup keeps its size while the keyboard moves the highlight.

@@ -12,7 +12,7 @@ React, Svelte, and Solid adapters bind these services to their lifecycle systems
 import { createPopoverController } from '@uifn/core'
 import { acquireUIFnDomPlatform, createUIFnOverlayDomBinding } from '@uifn/dom'
 
-const controller = createPopoverController()
+const controller = createPopoverController({}, { scopeId: 'account-popover' })
 const lease = acquireUIFnDomPlatform({ root: trigger.ownerDocument })
 const binding = createUIFnOverlayDomBinding({
   platform: lease.platform,
@@ -29,6 +29,8 @@ binding.destroy()
 controller.destroy()
 lease.release()
 ```
+
+For Popover, HoverCard and Tooltip, set `sideOffset`, `alignOffset` and `collisionPadding` on the controller; the binding reads them from its state (5, 0 and 8 by default). The binding options of the same name apply only to controllers without these fields, such as dialogs.
 
 Pass `parent` when an overlay is portaled from another overlay. The binding registers document and Shadow DOM branches with the parent layer, focus scope, and modal isolation manager. Touch outside dismissal completes on pointer-up; interrupted presence, removed triggers, abrupt unmount, and nested modal locks all retain deterministic cleanup.
 
@@ -82,7 +84,28 @@ const scope = createUIFnDomScope({
 scope.destroy()
 ```
 
+The environment of a DOM scope needs no `scopeId`, `hydrationSeed` or `generateId`; a scope without one gets a unique `scopeId`. Controllers rendered on the server need an ID source of their own, because a DOM scope exists only in the browser.
+
 Imports do not read browser globals. The same contracts work with same-origin iframe documents and open shadow roots. Optional capability failures use stable uifn errors rather than ambient `ReferenceError`s.
+
+## Portal container
+
+A portal's `target` (`portalTarget` on the overlay, popup and menu bindings) is an element or shadow root, a selector looked up in the scope root, or a function called each time the portal mounts. Set a default for every portal in a scope through the environment's `portalContainer` capability, which takes the same three forms:
+
+```ts
+import { createUIFnDomScope, UIFN_PORTAL_CONTAINER_CAPABILITY } from '@uifn/dom'
+
+const scope = createUIFnDomScope({
+  root: document,
+  environment: {
+    mode: 'development',
+    warn: (warning) => console.warn(warning.message),
+    capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: '#app-overlays' },
+  },
+})
+```
+
+The portal's own target comes first, then the environment default, then `document.body` (or the shadow root, in a shadow-rooted scope). A selector that matches nothing falls back to the next step and, outside production mode, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to the environment's `warn` once per scope. A target function that returns `null` throws `UIFN_DOM_SCOPE_INVALID`.
 
 ## Verification
 

@@ -64,6 +64,9 @@ Root inputs and defaults:
 | `openDelay` | `number` | no | yes | `undefined (no public prop override)` | Optional reactive openDelay input from the canonical HoverCard contract. |
 | `closeDelay` | `number` | no | yes | `undefined (no public prop override)` | Optional reactive closeDelay input from the canonical HoverCard contract. |
 | `placement` | `string` | no | yes | `undefined (no public prop override)` | Optional reactive placement input from the canonical HoverCard contract. |
+| `sideOffset` | `number` | no | yes | `undefined (no public prop override)` | Optional reactive sideOffset input from the canonical HoverCard contract. |
+| `alignOffset` | `number` | no | yes | `undefined (no public prop override)` | Optional reactive alignOffset input from the canonical HoverCard contract. |
+| `collisionPadding` | `number` | no | yes | `undefined (no public prop override)` | Optional reactive collisionPadding input from the canonical HoverCard contract. |
 
 ## Controlled and uncontrolled
 
