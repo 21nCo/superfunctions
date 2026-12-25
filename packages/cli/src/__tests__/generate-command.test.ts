@@ -2212,7 +2212,7 @@ describe('generate command migration planning', () => {
       constraints: [],
     }];
 
-    expect(AUTHFN_SCHEMA_VERSION).toBe(4);
+    expect(AUTHFN_SCHEMA_VERSION).toBe(5);
     for (const dialect of ['postgres', 'mysql', 'sqlite'] as const) {
       const library = {
         libraryName: 'authfn',
@@ -2256,7 +2256,7 @@ describe('generate command migration planning', () => {
         columnChanges: [],
       })]);
       const content = pending?.migrationFile.content ?? '';
-      expect(content).toContain('From version 3 to 4');
+      expect(content).toContain('From version 3 to 5');
       const addColumn = content
         .split('\n')
         .find((line) => line.includes('ADD COLUMN') && line.includes('placement_retired_index_id'));

@@ -9,6 +9,7 @@
  *     [--allow-breaking] [--write] [--format <type>] [--report <path>]
  */
 
+import { attachSeparateValues, isSeparateValue, kebab, SHORT_FLAGS } from "./argv.js";
 import { CHECK_FORMATS } from "./check-report.js";
 
 export class CheckArgsError extends Error {}
@@ -48,22 +49,6 @@ const FLAGS: Record<string, "allowBreaking" | "write" | null> = {
   help: null,
   version: null,
 };
-
-const SHORT_FLAGS = new Set(["-h", "-v"]);
-
-/** cac accepts `--baseSpec` for `--base-spec`; compare names in kebab case. */
-function kebab(name: string): string {
-  return name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
-}
-
-/**
- * True when `next`, the token after a value option, is that option's separate value: anything but
- * a `--` option or a short flag, so `--spec -odd.yml` names a path like `--spec=-odd.yml` does,
- * while `--spec --help` is a missing value.
- */
-function isSeparateValue(next: string | undefined): next is string {
-  return next !== undefined && !next.startsWith("--") && !SHORT_FLAGS.has(next);
-}
 
 /** Reads one `--name[=value]` token (and its separate value) into `args`; returns tokens consumed. */
 function readLongOption(argv: string[], i: number, args: CheckArgs, given: Set<string>): number {
@@ -181,19 +166,9 @@ export function isCheckInvocation(argv: string[]): boolean {
  * reject the flag after the command, while the pre-parser accepts both.
  */
 export function attachCheckValues(argv: string[]): string[] {
-  const attached: string[] = [];
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i];
-    const name = kebab(token.slice(2));
-    const plain = token.startsWith("--") && !token.includes("=");
-    if (plain && Object.hasOwn(VALUE_OPTIONS, name) && isSeparateValue(argv[i + 1])) {
-      attached.push(`${token}=${argv[i + 1]}`);
-      i += 1;
-    } else if (plain && Object.hasOwn(FLAGS, name)) {
-      attached.push(`--${FLAGS[name] ?? name}`);
-    } else {
-      attached.push(token);
-    }
-  }
-  return attached;
+  return attachSeparateValues(
+    argv,
+    (name) => Object.hasOwn(VALUE_OPTIONS, name),
+    (token, name) => (Object.hasOwn(FLAGS, name) ? `--${FLAGS[name] ?? name}` : token)
+  );
 }
