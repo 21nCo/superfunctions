@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { Agent, get, type IncomingMessage } from "node:http";
-import { connect, isIP } from "node:net";
+import { connect, isIP, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import type { Duplex } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { ManagedComposeService } from "./index.js";
 
@@ -17,7 +19,12 @@ const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d
 const PORT = /^[1-9]\d{0,4}$/;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_PORTS = 64;
-const READ_TIMEOUT_MS = 8_000;
+/** For one whole call: the context lookup, the socket lookup and every engine request. */
+const CALL_TIMEOUT_MS = 15_000;
+/** Statistics that do not arrive must leave time to return the container without them. */
+const STATISTICS_TIMEOUT_MS = 8_000;
+/** Longer than one step of the clock from which Linux takes a file's change time. */
+const CHANGE_TIME_STEP_MS = 15;
 /** The system's limit for a socket address, with its closing NUL. Node reports a longer one as an uncaught error. */
 const MAX_SOCKET_PATH_BYTES = process.platform === "darwin" ? 104 : 108;
 /** What Docker's built-in context names; it has no stored metadata. */
@@ -29,6 +36,7 @@ export type InspectionErrorCode =
   | "DEVFN_INSPECT_ENGINE_UNAVAILABLE"
   | "DEVFN_INSPECT_ENGINE_CHANGED"
   | "DEVFN_INSPECT_ENGINE_NOT_APPROVED"
+  | "DEVFN_INSPECT_TIMEOUT"
   | "DEVFN_INSPECT_OUTPUT_INVALID"
   | "DEVFN_INSPECT_HANDLE_INVALID";
 
@@ -130,7 +138,10 @@ function localEndpoint(value: string): boolean {
 
 type Json = Record<string, unknown>;
 
-const unavailable = () => new InspectionError("DEVFN_INSPECT_ENGINE_UNAVAILABLE", "The selected Docker engine or context could not be read in time.");
+const unavailable = () => new InspectionError("DEVFN_INSPECT_ENGINE_UNAVAILABLE", "The selected Docker engine or context could not be read.");
+const outside = () => new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The stored Docker context leads outside Docker's context folder.");
+const moving = () => new InspectionError("DEVFN_INSPECT_ENGINE_UNAVAILABLE", "The path to the selected Docker engine or context kept changing while it was opened.");
+const timedOut = () => new InspectionError("DEVFN_INSPECT_TIMEOUT", "The inspection did not finish within its time limit.");
 const changed = () => new InspectionError("DEVFN_INSPECT_ENGINE_CHANGED", "The selected Docker engine is not the approved one.");
 const noIdLookup = () => new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine cannot look up a container by its ID alone.");
 const oversized = () => new InspectionError("DEVFN_INSPECT_OUTPUT_INVALID", "Docker output exceeded the inspection limit.");
@@ -139,23 +150,69 @@ const malformed = () => new InspectionError("DEVFN_INSPECT_OUTPUT_INVALID", "Doc
 /** The value as an object; anything else reads as one without fields. */
 const object = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 
-interface EngineSocket {
-  /** The socket file itself, with every symbolic link resolved. */
-  path: string;
-  /** Differs for every socket file, also for a new one at the same path or one moved away and back. */
-  identity: string;
+/** `reached` makes the error a caller gets when the time is up. */
+interface Limit { signal: AbortSignal; reached: () => InspectionError }
+
+/**
+ * The result of `work`, or a diagnostic once the time is up. Node cannot
+ * cancel a file system call that hangs: the caller gets its answer, but until that call
+ * returns, only a signal such as SIGTERM ends the process.
+ */
+async function within<T>(milliseconds: number, work: (limit: Limit) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const limit: Limit = { signal: controller.signal, reached: timedOut };
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { reject(limit.reached()); controller.abort(); }, milliseconds); });
+  try { return await Promise.race([work(limit), expired]); } finally { clearTimeout(timer); }
 }
 
-async function locate(endpoint: string): Promise<EngineSocket> {
-  let path: string;
-  let file: { dev: bigint; ino: bigint; ctimeNs: bigint; isSocket(): boolean };
+interface Place {
+  /** The file itself, with every symbolic link resolved. */
+  path: string;
+  /** Differs for every file, also for a new one at the same path or one moved away and back. */
+  identity: string;
+  /** The identity with that of every folder above the file. Any change in one of these folders makes it differ. */
+  route: string;
+  isSocket: boolean;
+}
+
+async function examine(file: string): Promise<Place> {
   try {
-    path = await realpath(endpoint.slice("unix://".length));
-    file = await lstat(path, { bigint: true });
+    const path = await realpath(file);
+    const folders: string[] = [];
+    // The file comes last, so a folder that changes after the file was seen has its earlier change time here.
+    for (let folder = dirname(path), below = path; folder !== below; below = folder, folder = dirname(folder)) {
+      const { dev, ino, ctimeNs } = await lstat(folder, { bigint: true });
+      folders.push(`${dev}\0${ino}\0${ctimeNs}`);
+    }
+    const found = await lstat(path, { bigint: true });
+    const identity = `${found.dev}\0${found.ino}\0${found.ctimeNs}\0${path}`;
+    return { path, identity, route: [identity, ...folders].join("\0"), isSocket: found.isSocket() };
   } catch { throw unavailable(); }
-  if (!file.isSocket()) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine endpoint is not a unix socket.");
-  if (Buffer.byteLength(path) >= MAX_SOCKET_PATH_BYTES) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The resolved path of the engine socket is too long to connect to.");
-  return { path, identity: `${file.dev}\0${file.ino}\0${file.ctimeNs}\0${path}` };
+}
+
+/**
+ * Opens what `find` finds and keeps it only if nothing on the way to it changed meanwhile, so
+ * what was opened is what was found. Unrelated changes in these folders look the same, so it tries again until the time is up.
+ */
+async function openUnmoved<T>(limit: Limit, find: () => Promise<Place>, open: (path: string) => Promise<T>, release: (opened: T) => unknown): Promise<{ place: Place; opened: T }> {
+  for (;;) {
+    const place = await find();
+    // A folder that is put back after the opening then has a later change time than the one just read.
+    await delay(CHANGE_TIME_STEP_MS);
+    if (limit.signal.aborted) throw limit.reached();
+    const opened = await open(place.path);
+    if ((await find().catch(() => undefined))?.route === place.route) { limit.reached = timedOut; return { place, opened }; }
+    limit.reached = moving;
+    await release(opened);
+  }
+}
+
+async function locate(endpoint: string): Promise<Place> {
+  const place = await examine(endpoint.slice("unix://".length));
+  if (!place.isSocket) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine endpoint is not a unix socket.");
+  if (Buffer.byteLength(place.path) >= MAX_SOCKET_PATH_BYTES) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The resolved path of the engine socket is too long to connect to.");
+  return place;
 }
 
 /**
@@ -166,25 +223,34 @@ async function locate(endpoint: string): Promise<EngineSocket> {
 class EngineConnection {
   private readonly agent: Agent;
 
-  public constructor(private readonly socket: EngineSocket) {
-    let opened = false;
+  private constructor(private readonly socket: Place, private readonly stream: Socket, private readonly limit: Limit) {
+    let used = false;
     this.agent = new (class extends Agent {
       public override createConnection(_options: unknown, done?: (error: Error | null, stream: Duplex) => void): Duplex | undefined {
         // Reported through the callback: the agent also calls this from a socket event, where a throw would be uncaught.
-        if (opened) { done?.(unavailable(), undefined as unknown as Duplex); return undefined; }
-        opened = true;
-        return connect(socket.path);
+        if (used || stream.destroyed) { done?.(unavailable(), undefined as unknown as Duplex); return undefined; }
+        used = true;
+        return stream;
       }
     })({ keepAlive: true, maxSockets: 1 });
+  }
+
+  public static async open(endpoint: string, limit: Limit): Promise<EngineConnection> {
+    const { place, opened } = await openUnmoved(limit, () => locate(endpoint), async (path) => {
+      // A later error reaches the request that uses the connection.
+      const stream = connect(path).on("error", () => undefined);
+      try { await once(stream, "connect", { signal: limit.signal }); } catch { stream.destroy(); throw unavailable(); }
+      return stream;
+    }, (stream) => stream.destroy());
+    return new EngineConnection(place, opened, limit);
   }
 
   /** The parsed response, or undefined when the engine has no such resource. `rejected` is the error for a request the engine calls invalid. */
   public async read(path: string, rejected = unavailable): Promise<unknown> {
     let body: string | undefined;
     try {
-      const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
       const response = await new Promise<IncomingMessage>((resolve, reject) => {
-        get({ agent: this.agent, path, signal, headers: { host: "docker" } }, resolve).on("error", reject);
+        get({ agent: this.agent, path, signal: this.limit.signal, headers: { host: "docker" } }, resolve).on("error", reject);
       });
       if (response.statusCode === 400) throw rejected();
       const chunks: Buffer[] = [];
@@ -204,23 +270,33 @@ class EngineConnection {
   public async fingerprint(endpoint: string): Promise<string> {
     const id = object(await this.read("/info")).ID;
     // The engine reports its own ID, so another listener can claim it; the socket file shows which one was reached.
-    const now = await locate(endpoint).catch(() => undefined);
-    if (now?.identity !== this.socket.identity) throw changed();
+    if (await this.replaced(endpoint) !== false) throw changed();
     if (typeof id !== "string" || !ENGINE_ID.test(id)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The selected engine does not report a usable identity.");
     return createHash("sha256").update(`devfn-engine-v1\0${id}\0${endpoint}\0${this.socket.identity}`).digest("hex");
   }
 
-  public close(): void { this.agent.destroy(); }
+  /** Whether the endpoint now names another socket file; undefined when it names none. */
+  public async replaced(endpoint: string): Promise<boolean | undefined> {
+    const now = await locate(endpoint).catch(() => undefined);
+    return now && now.identity !== this.socket.identity;
+  }
+
+  public close(): void { this.agent.destroy(); this.stream.destroy(); }
 }
 
 /** The endpoint a context names, from Docker's own metadata file. No executable is run and no DOCKER_* variable is read. */
-async function contextEndpoint(context: string, home: string): Promise<unknown> {
+async function contextEndpoint(context: string, home: string, limit: Limit): Promise<unknown> {
   if (context === "default") return DEFAULT_ENDPOINT;
   if (!isAbsolute(home)) throw unavailable();
   let text: string;
   try {
-    // Without O_NONBLOCK, opening a FIFO would wait for a writer.
-    const file = await open(join(home, ".docker", "contexts", "meta", createHash("sha256").update(context).digest("hex"), "meta.json"), constants.O_RDONLY | constants.O_NONBLOCK);
+    const store = join(home, ".docker", "contexts", "meta");
+    const { opened: file } = await openUnmoved(limit, async () => {
+      const place = await examine(join(store, createHash("sha256").update(context).digest("hex"), "meta.json"));
+      if (!place.path.startsWith(await realpath(store) + sep)) throw outside();
+      return place;
+      // Without O_NONBLOCK, opening a FIFO would wait for a writer.
+    }, async (path) => await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW), async (moved) => { await moved.close(); });
     try {
       if (!(await file.stat()).isFile()) throw unavailable();
       const chunks: Buffer[] = [];
@@ -354,24 +430,26 @@ export class ContainerInspector implements ContainerInspectionAdapter {
   public constructor(private readonly home: string = homedir()) {}
 
   public async resolveEngine(selection: LocalEngineSelection): Promise<ResolvedEngine> {
-    const endpoint = await this.selectEndpoint(selection);
-    return { endpoint, fingerprint: await this.identify(endpoint) };
+    return await within(CALL_TIMEOUT_MS, async (limit) => {
+      const endpoint = await this.selectEndpoint(selection, limit);
+      return { endpoint, fingerprint: await this.identify(endpoint, limit) };
+    });
   }
 
   /** The fingerprint of whatever engine a new connection to the endpoint reaches. */
-  private async identify(endpoint: string): Promise<string> {
-    const engine = new EngineConnection(await locate(endpoint));
+  private async identify(endpoint: string, limit: Limit): Promise<string> {
+    const engine = await EngineConnection.open(endpoint, limit);
     try { return await engine.fingerprint(endpoint); } finally { engine.close(); }
   }
 
-  private async selectEndpoint(selection: LocalEngineSelection): Promise<string> {
+  private async selectEndpoint(selection: LocalEngineSelection, limit: Limit): Promise<string> {
     if ((selection?.context === undefined) === (selection?.endpoint === undefined)) {
       throw new InspectionError("DEVFN_INSPECT_ENGINE_NOT_SELECTED", "Select one local Docker engine by endpoint or context name; inherited DOCKER_HOST and DOCKER_CONTEXT are not used.");
     }
     let endpoint: unknown = selection.endpoint;
     if (selection.context !== undefined) {
       if (!CONTEXT_NAME.test(selection.context)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "The Docker context name contains unsupported characters.");
-      endpoint = await contextEndpoint(selection.context, this.home);
+      endpoint = await contextEndpoint(selection.context, this.home, limit);
     }
     if (typeof endpoint !== "string" || !localEndpoint(endpoint)) throw new InspectionError("DEVFN_INSPECT_ENGINE_UNSUPPORTED", "Only an engine on a local unix socket can be inspected; named pipes and other endpoints are refused.");
     return endpoint;
@@ -411,7 +489,7 @@ export class ContainerInspector implements ContainerInspectionAdapter {
       if (!options.statistics) return result;
       if (raw.status !== "running") return { ...result, statisticsDiagnostic: "Statistics are read only from a running container." };
       try {
-        const statistics = await this.statistics(engine, containerId);
+        const statistics = await within(STATISTICS_TIMEOUT_MS, async () => await this.statistics(engine, containerId));
         return { ...result, ...(statistics ? { statistics } : { statisticsDiagnostic: "Statistics are not supported for this engine: its sample has no Linux counters." }) };
       } catch { return { ...result, statisticsDiagnostic: "Statistics were unavailable, malformed or exceeded their limits." }; }
     });
@@ -423,18 +501,20 @@ export class ContainerInspector implements ContainerInspectionAdapter {
    */
   private async onApprovedEngine<T>(target: ContainerInspectionTarget, read: (engine: EngineConnection) => Promise<T>): Promise<T> {
     if (!FINGERPRINT.test(target.approvedFingerprint ?? "")) throw new InspectionError("DEVFN_INSPECT_ENGINE_NOT_APPROVED", "Approve the engine fingerprint before inspecting a container.");
-    const endpoint = await this.selectEndpoint(target.engine);
     const requireApproved = (fingerprint: string) => {
       if (fingerprint !== target.approvedFingerprint) throw changed();
     };
-    const engine = new EngineConnection(await locate(endpoint));
-    let result: T;
-    try {
-      requireApproved(await engine.fingerprint(endpoint));
-      result = await read(engine);
-    } finally { engine.close(); }
-    requireApproved(await this.identify(endpoint));
-    return result;
+    return await within(CALL_TIMEOUT_MS, async (limit) => {
+      const endpoint = await this.selectEndpoint(target.engine, limit);
+      const engine = await EngineConnection.open(endpoint, limit);
+      let result: T;
+      try {
+        requireApproved(await engine.fingerprint(endpoint));
+        result = await read(engine);
+      } catch (error) { throw await engine.replaced(endpoint) ? changed() : error; } finally { engine.close(); }
+      requireApproved(await this.identify(endpoint, limit));
+      return result;
+    });
   }
 
   /** Undefined when the engine has no container with this ID. */
@@ -454,7 +534,8 @@ export class ContainerInspector implements ContainerInspectionAdapter {
 
   private async statistics(engine: EngineConnection, containerId: string): Promise<ContainerStatistics | undefined> {
     const raw = object(await engine.read(`${containerPath(containerId)}/stats?stream=false`));
-    if (raw.id !== containerId) throw malformed();
+    // For a container that stopped meanwhile, Docker sends an empty sample with a zero time.
+    if (raw.id !== containerId || String(raw.read).startsWith("0001-")) throw malformed();
     return selectStatistics(raw);
   }
 }

@@ -1,32 +1,48 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { Agent, createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
-import { connect } from "node:net";
+import { connect, type Socket } from "node:net";
 import path from "node:path";
 import { text } from "node:stream/consumers";
+import { fileURLToPath } from "node:url";
 import { inspect as inspectValue } from "node:util";
 
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContainerInspector, type ContainerInspectionHandle, type ContainerInspectionTarget } from "../src/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
-const files = vi.hoisted(() => ({ afterLstat: undefined as (() => Promise<unknown>) | undefined, redirect: new Map<string, string>() }));
-/** The real file system, with a step after the socket is examined and with paths that stand for another one. */
+const files = vi.hoisted(() => ({
+  afterLstat: undefined as (() => Promise<unknown>) | undefined, beforeOpen: undefined as (() => void) | undefined, afterOpen: undefined as (() => void) | undefined, redirect: new Map<string, string>(),
+  /** A call that never returns, and what it reports once it is reached. */
+  hang: undefined as { call: "realpath" | "lstat" | "open"; reached: () => void } | undefined,
+  stop: async (call: string) => { if (files.hang?.call === call) { files.hang.reached(); await new Promise(() => undefined); } },
+}));
+/** The real file system, with a step after the socket is examined or before a file is opened, calls that hang, and paths that stand for another one. */
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
   return {
     ...real,
-    realpath: async (file: string) => await real.realpath(files.redirect.get(file) ?? file),
+    realpath: async (file: string) => { await files.stop("realpath"); return await real.realpath(files.redirect.get(file) ?? file); },
+    open: async (...parameters: Parameters<typeof real.open>) => { await files.stop("open"); files.beforeOpen?.(); const opened = await real.open(...parameters); files.afterOpen?.(); return opened; },
     lstat: async (file: string, options: { bigint: true }) => {
+      await files.stop("lstat");
       const found = await real.lstat(file, options);
+      if (!found.isSocket()) return found;
       const step = files.afterLstat;
       files.afterLstat = undefined;
       await step?.();
       return found;
     },
   };
+});
+
+const sockets = vi.hoisted(() => ({ onConnect: undefined as (() => void) | undefined }));
+/** The real network, with a step at the moment a connection is made, before anything else sees it. */
+vi.mock("node:net", async (original) => {
+  const real = await original<typeof import("node:net")>();
+  return { ...real, connect: (file: string) => { const stream = real.connect(file); if (sockets.onConnect) stream.once("connect", sockets.onConnect); return stream; } };
 });
 
 const ID = "a".repeat(64);
@@ -98,6 +114,8 @@ function contextFile(name: string): string {
   return path.join(store, "meta.json");
 }
 const metadata = (Host: unknown) => JSON.stringify({ Name: SENTINEL, Metadata: { Description: SENTINEL }, Endpoints: { docker: { Host, SkipTLSVerify: false } } });
+/** The same file, left as it is. */
+const contextFileOf = (name: string) => path.join(HOME, ".docker", "contexts", "meta", createHash("sha256").update(name).digest("hex"), "meta.json");
 const storeContext = (name: string, host: unknown) => { writeFileSync(contextFile(name), metadata(host)); };
 
 const fingerprint = windows ? "0".repeat(64) : (await inspector().resolveEngine({ endpoint: ENDPOINT })).fingerprint;
@@ -162,6 +180,7 @@ describe.skipIf(windows)("ContainerInspector", () => {
   it.each<[string, Reply]>([
     ["malformed", { text: "not json" }], ["for another container", { ...STATS, id: OTHER }], ["incomplete", { ...STATS, memory_stats: { usage: 5_000 } }], ["not numbers", { ...STATS, networks: { eth0: { rx_bytes: SENTINEL, tx_bytes: 0 } } }],
     ["oversized", { ...STATS, padding: "1".repeat(1024 * 1024) }], ["refused", { status: 500 }], ["for a container that is gone", "missing"],
+    ["empty because the container stopped", { id: ID, name: `/${SENTINEL}`, read: "0001-01-01T00:00:00Z", cpu_stats: { cpu_usage: { total_usage: 0 } }, memory_stats: {} }],
   ])("keeps the state and adds a diagnostic when statistics are %s", async (_name, stats) => {
     const result = await inspect({ stats }, { statistics: true });
     expect(result).toMatchObject({ state: "ready", statisticsDiagnostic: "Statistics were unavailable, malformed or exceeded their limits." });
@@ -258,7 +277,7 @@ describe.skipIf(windows)("ContainerInspector", () => {
       rmSync(socket);
       replacement = await serve(socket, () => ({ requests: other }));
     };
-    const original = await serve(socket, () => ({ requests: approved }), after(swap));
+    const original = await serve(socket, () => ({ ...current, requests: approved }), after(swap));
     return { engine: { endpoint: `unix://${socket}` }, socket, approved, other, swap, close: () => { files.afterLstat = undefined; original.close(); replacement?.close(); } };
   }
 
@@ -297,6 +316,18 @@ describe.skipIf(windows)("ContainerInspector", () => {
     } finally { close(); }
   });
 
+  it("reports a replaced engine also when the container read fails, and otherwise the read's own error", async () => {
+    let armed = false;
+    const { engine, close } = await rivals((swap) => ({ [`${BY_ID}/json`]: async () => { if (armed) await swap(); } }));
+    const failing: FakeEngine = { container: { status: 500 } };
+    try {
+      const scope = target({ engine, approvedFingerprint: (await inspector().resolveEngine(engine)).fingerprint });
+      await expect(inspector(failing).bind(scope, ID)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNAVAILABLE" });
+      armed = true;
+      await expect(inspector(failing).bind(scope, ID)).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_CHANGED" });
+    } finally { close(); }
+  });
+
   it("refuses a socket that was moved away and back, and a link that now names another socket", async () => {
     const { engine, socket, close } = await rivals();
     const link = path.join(directory, "link.sock");
@@ -326,6 +357,74 @@ describe.skipIf(windows)("ContainerInspector", () => {
       symlinkSync(path.join(deep, "m.sock"), link);
       await expect(inspector().resolveEngine({ endpoint: `unix://${link}` })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED", message: expect.stringContaining("too long") });
     } finally { server.close(); }
+  });
+
+  /** Two engines that report the same ID, in folders that can be swapped for each other. */
+  async function rivalFolders() {
+    const [folder, away, rival] = ["f", "f-away", "f-rival"].map((name) => path.join(directory, name)) as [string, string, string];
+    const requests: string[] = [];
+    const received = { connections: 0, bytes: 0 };
+    const servers: Server[] = [];
+    for (const [place, log] of [[folder, requests], [rival, []]] as const) {
+      mkdirSync(place);
+      servers.push(await serve(path.join(place, "e.sock"), () => ({ requests: log })));
+    }
+    const streams: Socket[] = [];
+    servers[1]!.on("connection", (stream) => { received.connections += 1; streams.push(stream); });
+    let swapped = false;
+    return {
+      engine: { endpoint: `unix://${folder}/e.sock` }, folder, requests, received,
+      /** What the rival received, once each of its connections has ended. */
+      settled: async () => { await vi.waitFor(() => { expect(streams.every((stream) => stream.destroyed)).toBe(true); }); received.bytes = streams.reduce((sum, stream) => sum + stream.bytesRead, 0); return received; },
+      swapIn: () => { renameSync(folder, away); renameSync(rival, folder); swapped = true; },
+      swapBack: () => { if (!swapped) return; renameSync(folder, rival); renameSync(away, folder); swapped = false; },
+      close() { files.afterLstat = undefined; sockets.onConnect = undefined; this.swapBack(); for (const server of servers) server.close(); for (const place of [folder, rival]) rmSync(place, { recursive: true, force: true }); },
+    };
+  }
+
+  it("sends nothing to a listener in a folder that is swapped in for the connection and then put back", async () => {
+    const rivals = await rivalFolders();
+    try {
+      const { fingerprint: approvedFingerprint } = await inspector().resolveEngine(rivals.engine);
+      files.afterLstat = async () => { rivals.swapIn(); };
+      sockets.onConnect = rivals.swapBack;
+      rivals.requests.length = 0;
+      expect(await inspector().bind(target({ engine: rivals.engine, approvedFingerprint }), ID)).toHaveProperty("handle");
+      expect(await rivals.settled()).toEqual({ connections: 1, bytes: 0 });
+      expect(rivals.requests).toEqual(["GET /info", `GET ${BY_ID}/json`, "GET /info"]);
+    } finally { rivals.close(); }
+  });
+
+  it("reports a path that is swapped for every connection when the time is up, and sends nothing to that listener", async () => {
+    const rivals = await rivalFolders();
+    try {
+      const { fingerprint: approvedFingerprint } = await inspector().resolveEngine(rivals.engine);
+      rivals.requests.length = 0;
+      files.afterLstat = async () => { rivals.swapIn(); };
+      sockets.onConnect = () => { rivals.swapBack(); files.afterLstat = async () => { rivals.swapIn(); }; };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const result = inspector().bind(target({ engine: rivals.engine, approvedFingerprint }), ID).catch((reason: unknown) => reason);
+      await vi.waitUntil(() => rivals.received.connections >= 5, { timeout: 4_000 });
+      vi.advanceTimersByTime(15_000);
+      expect(await result).toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNAVAILABLE", message: expect.stringContaining("kept changing") });
+      files.afterLstat = undefined;
+      const { connections, bytes } = await rivals.settled();
+      expect(connections).toBeGreaterThanOrEqual(5);
+      expect(bytes).toBe(0);
+      expect(rivals.requests).toEqual([]);
+    } finally { vi.useRealTimers(); rivals.close(); }
+  });
+
+  it("accepts an engine in a folder where other files come and go", async () => {
+    const rivals = await rivalFolders();
+    try {
+      const { fingerprint: approvedFingerprint } = await inspector().resolveEngine(rivals.engine);
+      let connections = 0;
+      sockets.onConnect = () => { if ((connections += 1) <= 3) writeFileSync(path.join(rivals.folder, `other-${connections}`), ""); };
+      expect(await inspector().bind(target({ engine: rivals.engine, approvedFingerprint }), ID)).toHaveProperty("handle");
+      // Three that met a change, then the one that is used and the one for the closing check.
+      expect(connections).toBe(5);
+    } finally { rivals.close(); }
   });
 
   it.each(["/info", `${BY_ID}/json`])("does not reconnect when the connection ends after %s", async (hangUpAfter) => {
@@ -392,6 +491,100 @@ describe.skipIf(windows)("ContainerInspector", () => {
     expect(error).toMatchObject({ code: `DEVFN_INSPECT_${code}` });
     expect(inspectValue(error)).not.toContain(SENTINEL);
     expect(requests).toEqual([]);
+  });
+
+  it("reads a context only from inside Docker's context folder, also through links", async () => {
+    const outside = path.join(directory, "outside");
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, "meta.json"), metadata(ENDPOINT));
+    const linkedFile = contextFile("linked");
+    const refused = async () => { await expect(inspector().resolveEngine({ context: "linked" })).rejects.toMatchObject({ code: "DEVFN_INSPECT_ENGINE_UNSUPPORTED", message: expect.stringContaining("context folder") }); };
+    symlinkSync(path.join(outside, "meta.json"), linkedFile);
+    await refused();
+    rmSync(path.dirname(linkedFile), { recursive: true });
+    symlinkSync(outside, path.dirname(linkedFile));
+    await refused();
+    rmSync(path.dirname(linkedFile));
+    // A link that stays inside is followed, and so is a .docker folder that is itself a link.
+    storeContext("desktop", ENDPOINT);
+    symlinkSync(path.dirname(contextFileOf("desktop")), path.dirname(linkedFile));
+    expect(await inspector().resolveEngine({ context: "linked" })).toMatchObject({ endpoint: ENDPOINT });
+    rmSync(path.dirname(linkedFile));
+    const home = path.join(directory, "linked-home");
+    mkdirSync(home);
+    symlinkSync(path.join(HOME, ".docker"), path.join(home, ".docker"));
+    expect(await new ContainerInspector(home).resolveEngine({ context: "desktop" })).toMatchObject({ endpoint: ENDPOINT });
+  });
+
+  it("does not use a context file from a folder that is swapped in while it is opened and then put back", async () => {
+    storeContext("desktop", ENDPOINT);
+    const folder = path.dirname(contextFileOf("desktop"));
+    const [away, rival] = [path.join(directory, "c-away"), path.join(directory, "c-rival")];
+    mkdirSync(rival);
+    writeFileSync(path.join(rival, "meta.json"), metadata(ALIAS));
+    let opened = 0;
+    files.beforeOpen = () => { if ((opened += 1) === 1) { renameSync(folder, away); renameSync(rival, folder); } };
+    files.afterOpen = () => { if (opened === 1) { renameSync(folder, rival); renameSync(away, folder); } };
+    try { expect(await inspector().resolveEngine({ context: "desktop" })).toMatchObject({ endpoint: ENDPOINT }); } finally { files.beforeOpen = files.afterOpen = undefined; }
+    expect(opened).toBe(2);
+  });
+
+  describe("time limit", () => {
+    const expired = { code: "DEVFN_INSPECT_TIMEOUT", message: expect.stringContaining("time limit") };
+    afterEach(() => { files.hang = undefined; vi.useRealTimers(); });
+
+    it.each([["realpath", ENDPOINT], ["lstat", ENDPOINT], ["open", undefined]] as const)("answers in time when %s hangs", async (call, endpoint) => {
+      storeContext("desktop", ENDPOINT);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const reached = new Promise<void>((resolve) => { files.hang = { call, reached: resolve }; });
+      const result = inspector().resolveEngine(endpoint ? { endpoint } : { context: "desktop" }).catch((reason: unknown) => reason);
+      await reached;
+      vi.advanceTimersByTime(15_000);
+      expect(await result).toMatchObject(expired);
+    });
+
+    it("covers the engine requests, and returns a container whose statistics do not arrive", async () => {
+      let [silent, arrived] = ["", () => undefined as void];
+      const socket = path.join(directory, "t.sock");
+      const wait = (own: string) => async () => { if (silent === own) { arrived(); await new Promise(() => undefined); } };
+      const server = await serve(socket, () => ({}), { "/info": wait("/info"), [`${BY_ID}/stats`]: wait("stats") });
+      const during = async <T>(own: string, milliseconds: number, call: () => Promise<T>) => {
+        const reached = new Promise<void>((resolve) => { silent = own; arrived = resolve; });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const result = call().catch((reason: unknown) => reason);
+        await reached;
+        silent = "";
+        vi.advanceTimersByTime(milliseconds);
+        return await result;
+      };
+      try {
+        const engine = { endpoint: `unix://${socket}` };
+        const scope = target({ engine, approvedFingerprint: (await inspector().resolveEngine(engine)).fingerprint });
+        const issued = await issue({}, scope);
+        expect(await during("stats", 8_000, async () => await inspector().inspect(scope, issued, { statistics: true }))).toMatchObject({ state: "ready", statisticsDiagnostic: expect.stringContaining("unavailable") });
+        expect(await during("/info", 15_000, async () => await inspector().bind(scope, ID))).toMatchObject(expired);
+      } finally { server.closeAllConnections(); server.close(); }
+    });
+
+    it("lets a signal end a process in which a file system call still hangs", async () => {
+      const pipe = path.join(directory, "never-written");
+      execFileSync("mkfifo", [pipe]);
+      // In the child, looking up the socket waits for a writer of the pipe, and the time limit is shorter.
+      const script = `
+        import fs from "node:fs/promises"; import { syncBuiltinESMExports } from "node:module";
+        const { open } = fs; fs.realpath = async () => await open(${JSON.stringify(pipe)}); syncBuiltinESMExports();
+        const { setTimeout: real } = globalThis; globalThis.setTimeout = (run, milliseconds) => real(run, milliseconds / 50);
+        const { ContainerInspector } = await import(${JSON.stringify(new URL("../src/inspect.ts", import.meta.url).href)});
+        await new ContainerInspector().resolveEngine({ endpoint: "unix:///e.sock" }).catch((error) => { console.log(error.code); });`;
+      const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: ["ignore", "pipe", "inherit"] });
+      const ended = new Promise((resolve) => { child.once("exit", (_code, signal) => { resolve(signal); }); });
+      try {
+        const answer = await new Promise((resolve) => { child.stdout.once("data", (data) => { resolve(String(data).trim()); }); child.once("exit", resolve); });
+        expect(answer).toBe("DEVFN_INSPECT_TIMEOUT");
+        child.kill("SIGTERM");
+        expect(await ended).toBe("SIGTERM");
+      } finally { child.kill("SIGKILL"); }
+    }, 20_000);
   });
 
   it.each<[string, FakeEngine]>([
