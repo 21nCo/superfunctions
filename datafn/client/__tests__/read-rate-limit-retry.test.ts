@@ -378,6 +378,24 @@ describe("rate-limited reads", () => {
     expect(refreshingWhenNotified.at(-1)).toBe(false);
   });
 
+  it("reads everything again, once, for a reader who returns while a per-record re-read waits", async () => {
+    const full = { ok: true, result: { data: [{ id: "n1", title: "second" }, { id: "n2", title: "elsewhere" }] } };
+    const { client, query } = setup([page(), refusal(60_000), full]);
+    const signal = client.table("notes").signal({});
+    const leave = signal.subscribe(() => {});
+    await advance(0);
+    await editShownRecord(client);
+    expect(signal.refreshing).toBe(true);
+    leave();
+    signal.subscribe(() => {});
+    await advance(65_000);
+
+    const filters = (query.mock.calls as unknown[][]).map(([payload]) => (payload as any).filters);
+    expect(filters).toEqual([undefined, { id: { $in: ["n1"] } }, undefined]);
+    expect(signal.get()).toEqual(full.result.data);
+    expect(signal.refreshing).toBe(false);
+  });
+
   it("reports a refused per-record re-read without a second round of retries", async () => {
     const { client, query } = setup([page(), ...Array.from({ length: 4 }, () => refusal())]);
     const signal = client.table("notes").signal({});
