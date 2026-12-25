@@ -3,6 +3,7 @@ export * from "./errors.js";
 export * from "./id.js";
 export * from "./encryption.js";
 export * from "./schema.js";
+export * from "./permissions/permissions.js";
 export * from "./scanner/scanner.js";
 export * from "./scanner/rules.js";
 export * from "./scanner/reporters.js";
