@@ -90,7 +90,7 @@ export function createAuthFnSessionsScreen(
   let revokeError: AuthFnSessionsScreenState['revokeError'] = null;
   // Only the newest refresh may write its result.
   let refreshVersion = 0;
-  // Revocations sent before a sign-out must not touch the state after it.
+  // Revocations that fail after a later sign-out must not touch the state after it.
   let signOutVersion = 0;
   let state = buildState();
 
@@ -185,13 +185,18 @@ export function createAuthFnSessionsScreen(
 
     const result = await settle(() => client.revokeSession({ sessionId }));
     const revoked = result.ok && result.data?.revoked === true && result.data.sessionId === sessionId;
-    if (version !== signOutVersion) {
+    // After a sign-out only a success still matters, and only when a newer
+    // sign-in has loaded, or is loading, a list that may contain the session.
+    if (version !== signOutVersion && !(revoked && (!signedOut || loading))) {
       return revoked;
     }
 
     revoking.delete(sessionId);
     if (revoked) {
       sessions = sessions.filter((session) => session.id !== sessionId);
+      if (confirmingId === sessionId) {
+        confirmingId = null;
+      }
     }
     if (!result.ok && sessions.some((session) => session.id === sessionId)) {
       revokeError = { sessionId, error: result.error };
@@ -276,7 +281,8 @@ function checkList(
   };
 }
 
-function toDate(value: Date | string | undefined): Date | null {
-  const date = value === undefined ? null : new Date(value);
+/** The value comes from the server unchecked; `new Date` throws on some objects. */
+function toDate(value: unknown): Date | null {
+  const date = typeof value === 'string' || value instanceof Date ? new Date(value) : null;
   return date && !Number.isNaN(date.getTime()) ? date : null;
 }

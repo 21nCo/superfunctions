@@ -342,4 +342,67 @@ describe('@authfn/svelte sessions and devices store', () => {
     expect(get(store).refreshError).toBeNull();
     expect(ids(store)).toEqual(['sess_here', 'sess_new']);
   });
+
+  describe('when a revocation succeeds after this device was signed out', () => {
+    /** Leaves the revocation of `sess_other` unanswered while the screen turns to signed out. */
+    async function signedOutHarness() {
+      const harness = await loadedHarness(['sess_old', 'sess_other'], 'sess_old');
+      const result = confirm(harness.store, 'sess_other');
+      const late = await harness.revokeRequest('sess_other');
+      const refresh = harness.store.refresh();
+      (await harness.listRequest()).reply(failure('AUTHFN_SESSION_EXPIRED', 401));
+      await refresh;
+      expect(get(harness.store).signedOut).toBe(true);
+      return { ...harness, result, late };
+    }
+
+    it('stays signed out without another request', async () => {
+      const { store, requests, result, late } = await signedOutHarness();
+      late.reply(revoked('sess_other'));
+      expect(await result).toBe(true);
+      expect(get(store)).toMatchObject({ signedOut: true, loading: false, sessions: [] });
+      expect(requests).toEqual([]);
+    });
+
+    it('drops the session from the list of a newer sign-in', async () => {
+      const { store, listRequest, result, late } = await signedOutHarness();
+      const again = store.refresh();
+      (await listRequest()).reply(list(['sess_new', 'sess_other'], 'sess_new'));
+      await again;
+      store.requestRevoke('sess_other');
+
+      late.reply(revoked('sess_other'));
+      const reload = await listRequest();
+      expect(ids(store)).toEqual(['sess_new']);
+      reload.drop();
+      expect(await result).toBe(true);
+      expect(ids(store)).toEqual(['sess_new']);
+      expect(await store.confirmRevoke()).toBe(false);
+    });
+
+    it('replaces a list request of a newer sign-in that may still contain the session', async () => {
+      const { store, listRequest, result, late } = await signedOutHarness();
+      const again = store.refresh();
+      const stale = await listRequest();
+      late.reply(revoked('sess_other'));
+      const reload = await listRequest();
+
+      stale.reply(list(['sess_new', 'sess_other'], 'sess_new'));
+      await again;
+      reload.reply(list(['sess_new'], 'sess_new'));
+      expect(await result).toBe(true);
+      expect(get(store)).toMatchObject({ signedOut: false, loading: false });
+      expect(ids(store)).toEqual(['sess_new']);
+    });
+  });
+
+  it.each([
+    ['an object that cannot become a date', { toString: null, valueOf: null }],
+    ['null', null]
+  ])('shows no expiry when the server sends %s', async (_name, expiresAt) => {
+    const { store, listRequest } = createHarness();
+    (await listRequest()).reply(ok({ sessions: [{ ...session('sess_here'), expiresAt }], currentSessionId: 'sess_here' }));
+    await settled(store);
+    expect(get(store)).toMatchObject({ loaded: true, refreshError: null, sessions: [{ id: 'sess_here', expiresAt: null }] });
+  });
 });
