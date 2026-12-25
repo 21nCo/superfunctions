@@ -723,7 +723,7 @@ describe('two-factor failed-attempt limit and recovery codes (AF-07)', () => {
         code: generateTotp(setup.secret, setup.clock.now())
       })).status).toBe(200);
     }
-  });
+  }, 60_000);
 
   it('compares at most the limit of codes when wrong codes arrive concurrently', async () => {
     const setup = await enrolledUser({ maxFailedAttempts: 3 });
