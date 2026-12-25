@@ -1,5 +1,9 @@
 import { SecFnValidationError } from "../errors.js";
 
+// Key grants are dot-separated and belong to an owner. `matchesPermission` in
+// `@secfn/server` is separate: it reads colon-separated role permissions, which
+// have no owner and where a bare `*` allows everything.
+
 /** What an owner gives a key: every permission of `owner` that `pattern` matches. */
 export interface PermissionGrant {
   readonly owner: string;
@@ -57,8 +61,10 @@ export function matchesPermissionGrant(grant: PermissionGrant, request: Permissi
 export function hasPermission(grants: readonly PermissionGrant[], request: PermissionRequest): boolean {
   if (!Array.isArray(grants)) throw invalid("grants", "must be an array");
   const wanted = readRequest(request);
-  // Read by index: an array can carry its own iterator, which could skip a grant.
-  const checked = Array.from({ length: grants.length }, (_, index) => readGrant(grants[index]));
+  // Read own entries by index: an array's own iterator could skip a grant, and
+  // its prototype could supply one for an empty slot.
+  const checked = Array.from({ length: grants.length }, (_, index) =>
+    readGrant(Object.hasOwn(grants, index) ? grants[index] : undefined));
   return checked.some((grant) => matches(grant, wanted));
 }
 

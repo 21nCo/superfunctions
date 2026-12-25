@@ -163,6 +163,13 @@ describe("hasPermission", () => {
     expectRefused(() => hasPermission(grants, request), "pattern");
   });
 
+  it("refuses an empty slot that the array's prototype would fill with a grant", () => {
+    const grants = new Array<typeof grant>(1);
+    Object.setPrototypeOf(grants, Object.assign(Object.create(Array.prototype), { 0: grant }));
+    expect(grants[0]).toBe(grant);
+    expectRefused(() => hasPermission(grants, request), "grant");
+  });
+
   it("refuses inputs that are not grants or a request", () => {
     expectRefused(() => hasPermission(grant as never, request), "grants");
     expectRefused(() => hasPermission([null as never], request), "grant");
