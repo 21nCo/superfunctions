@@ -332,6 +332,63 @@ describe('HTTP request body limit', () => {
     expect(deactivate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['json', 'locked'],
+    ['json', 'partly read'],
+    ['text', 'locked'],
+    ['text', 'partly read'],
+    ['formData', 'locked'],
+    ['formData', 'partly read'],
+  ] as const)('answers 400 in the envelope when middleware calls ctx.%s() on a body that is %s', async (method, state) => {
+    const { create, sendEmail } = setup();
+    const { router } = create();
+    let caught: unknown;
+    router.use(async (_req: Request, ctx: any, next: () => Promise<Response>) => {
+      await ctx[method]().catch((error: unknown) => {
+        caught = error;
+        throw error;
+      });
+      return next();
+    });
+    const email = request(emailBody(4096).body, 'stream');
+    const reader = email.body!.getReader();
+    if (state === 'partly read') {
+      await reader.read();
+      reader.releaseLock();
+    }
+
+    const response = await router.handle(email);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      data: null,
+      error: {
+        code: 'SENDFN_VALIDATION_ERROR',
+        message: 'Request body failed validation',
+        retryable: false,
+        details: { reason: 'Request body could not be read' },
+      },
+      meta: { requestId: 'req_body_limit', version: 'v0' },
+    });
+    expect(inspect(caught, { depth: 4 })).not.toContain('test-admin-key');
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('names the body, not the query, when the body of a device delete cannot be read', async () => {
+    const { router } = setup().create();
+    const remove = (body: string, path: string) => request(body, 'stream', 'DELETE', path);
+    const unreadable = remove('x', '/devices?token=test-device-token');
+    unreadable.body!.getReader();
+
+    await expect((await router.handle(unreadable)).json()).resolves.toMatchObject({
+      error: { message: 'Request body failed validation' },
+    });
+    await expect((await router.handle(remove('x', '/devices'))).json()).resolves.toMatchObject({
+      error: { message: 'Request query failed validation' },
+    });
+  });
+
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])('refuses a limit of %s at creation', (limit) => {
     const { create, initialize } = setup(limit);
 

@@ -40,6 +40,7 @@ import type { SnsMessage } from './events/aws-sns-verifier';
 import { welcomeEmailTemplate, passwordResetTemplate, notificationTemplate } from './templates/defaults';
 import {
   createRouter,
+  BadRequestError as RouterBadRequestError,
   PayloadTooLargeError as RouterPayloadTooLargeError,
   type Middleware,
   type RouteContext,
@@ -70,6 +71,8 @@ interface CanonicalMeta {
 // Fits the 10 MiB of attachments that SES takes (about 13.4 MiB as base64) with the message text.
 const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
 
+const BODY_VALIDATION_MESSAGE = 'Request body failed validation';
+
 const SUPPORTED_PUSH_PLATFORMS = ['ios', 'android', 'web'] as const;
 
 async function parseJsonBody<T = unknown>(ctx: Pick<RouteContext, 'json'>): Promise<T> {
@@ -83,15 +86,21 @@ async function parseJsonBody<T = unknown>(ctx: Pick<RouteContext, 'json'>): Prom
   }
 }
 
+/** Reported as a body failure, also on a route whose other validation errors are about the query. */
+class UnreadableBodyError extends ValidationError {
+  constructor(options: { cause?: unknown } = {}) {
+    const reason = 'Request body could not be read';
+    super(reason, { details: { reason }, ...options });
+  }
+}
+
 /** Applies the size limit on a route that takes no body. A body of unknown size is refused. */
 async function enforceBodyLimit(ctx: Pick<RouteContext, 'text'>): Promise<void> {
   try {
     await ctx.text();
   } catch (error) {
     throwIfTooLarge(error);
-    throw new ValidationError('Request body could not be read', {
-      details: { reason: 'Request body could not be read' }, cause: error,
-    });
+    throw new UnreadableBodyError({ cause: error });
   }
 }
 
@@ -107,6 +116,18 @@ class EnvelopedPayloadTooLargeError extends RouterPayloadTooLargeError {
   }
 }
 
+/** A body that cannot be read any more, answered in the SendFn envelope when middleware lets it through to the router. */
+class EnvelopedUnreadableBodyError extends RouterBadRequestError {
+  constructor(private readonly requestId: string) {
+    super('Request body could not be read', 'SENDFN_VALIDATION_ERROR');
+  }
+
+  override toResponse(): Response {
+    const { code, details, retryable } = new UnreadableBodyError();
+    return buildErrorResponse({ code, message: BODY_VALIDATION_MESSAGE, retryable, details }, this.requestId, this.statusCode);
+  }
+}
+
 /**
  * Refuses a body that was read from outside the route context: it is incomplete, even when the rest parses.
  * A body read through the context is cached there, so middleware and the handler can share it.
@@ -115,7 +136,9 @@ class EnvelopedPayloadTooLargeError extends RouterPayloadTooLargeError {
 const guardBodyReads: Middleware = (req, ctx, next) => {
   let readByContext = false;
   const guard = <T>(read: () => Promise<T>) => async (): Promise<T> => {
-    if (!readByContext && req.bodyUsed) throw new TypeError('Request body was already read');
+    if (!readByContext && (req.bodyUsed || req.body?.locked)) {
+      throw new EnvelopedUnreadableBodyError(createRequestId(req));
+    }
     readByContext = true;
     try {
       return await read();
@@ -421,7 +444,9 @@ export class Sendfn implements SendfnClient {
             return buildErrorResponse(
               {
                 code: error.code,
-                message: options.validationMessage ?? 'Request body failed validation',
+                message: error instanceof UnreadableBodyError
+                  ? BODY_VALIDATION_MESSAGE
+                  : options.validationMessage ?? BODY_VALIDATION_MESSAGE,
                 retryable: error.retryable,
                 details: error.details,
               },
