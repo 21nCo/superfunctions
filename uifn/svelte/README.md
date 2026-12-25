@@ -124,15 +124,20 @@ When the container is a shadow root and the popups use the styled components, th
   import { Popover } from '@uifn/components-svelte';
   import styles from '@uifn/components/styles.css?inline';
 
-  const shadow = document.querySelector('#overlays')!.attachShadow({ mode: 'open' });
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(styles);
-  shadow.adoptedStyleSheets = [sheet];
+  function overlays() {
+    const host = document.querySelector('#overlays')!;
+    if (host.shadowRoot) return host.shadowRoot;
+    const shadow = host.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(styles);
+    shadow.adoptedStyleSheets = [sheet];
+    return shadow;
+  }
 </script>
 
 <Popover.Root>
   <Popover.Trigger>Open</Popover.Trigger>
-  <Popover.Positioner container={shadow}><Popover.Content>…</Popover.Content></Popover.Positioner>
+  <Popover.Positioner container={overlays}><Popover.Content aria-label="Details">…</Popover.Content></Popover.Positioner>
 </Popover.Root>
 ```
 

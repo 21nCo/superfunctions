@@ -182,19 +182,19 @@ function warnPortalTarget({ source, warn }: PortalDefaults, message: string, det
 
 /** `@uifn/components/styles.css` sets this on every styled part. */
 const STYLESHEET_VARIABLE = '--uifn-component-bg';
-/** Shadow roots that wait for their stylesheet check or have its result. */
+/** Shadow roots that wait for their stylesheet check or were reported. */
 const checkedShadowRoots = new WeakSet<ShadowRoot>();
 
 /** Reads the variable below a parent that overrides it, because a shadow root inherits the page's value. */
 function hasUIfnStylesheet(root: ShadowRoot, view: Window): boolean {
   const parent = root.ownerDocument.createElement('div');
   const part = parent.appendChild(root.ownerDocument.createElement('div'));
-  parent.style.setProperty(STYLESHEET_VARIABLE, 'none');
+  parent.style.setProperty(STYLESHEET_VARIABLE, 'uifn-missing');
   part.setAttribute('data-uifn-component', '');
   root.append(parent);
   const value = view.getComputedStyle(part).getPropertyValue(STYLESHEET_VARIABLE).trim();
   parent.remove();
-  return value !== 'none';
+  return value !== 'uifn-missing';
 }
 
 /** Whether a stylesheet, or one it imports, is empty, still loading or closed to scripts. */
@@ -214,15 +214,13 @@ function checkShadowRoot(root: ShadowRoot, warn: UIFnEnvironment['warn'], delay 
   checkedShadowRoots.add(root);
   // The popup mounts after this lookup, and the app may still be adding its styles.
   view.setTimeout(() => {
-    // Headless parts carry no `data-uifn-component` and need no stylesheet.
-    const styled = root.isConnected && root.querySelector('[data-uifn-component]');
-    if (styled && hasUIfnStylesheet(root, view)) return;
     checkedShadowRoots.delete(root);
-    if (!styled) return;
+    // Headless parts carry no `data-uifn-component` and need no stylesheet.
+    if (!root.isConnected || !root.querySelector('[data-uifn-component]') || hasUIfnStylesheet(root, view)) return;
     // Read from the elements, because WebKit lists a sheet in `root.styleSheets` only once its imports have loaded.
     const elements = root.querySelectorAll<HTMLStyleElement | HTMLLinkElement>('style, link[rel~="stylesheet" i]');
     if ([...Array.from(elements, ({ sheet }) => sheet), ...(root.adoptedStyleSheets ?? [])].some(isUnsettled)) {
-      checkShadowRoot(root, warn, delay * 2);
+      if (delay < 30_000) checkShadowRoot(root, warn, delay * 2);
       return;
     }
     checkedShadowRoots.add(root);

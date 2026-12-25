@@ -239,7 +239,7 @@ describe('portal container that is a shadow root', () => {
     const getComputedStyle = window.getComputedStyle.bind(window);
     vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => (
       element.getRootNode() === shadow
-        ? { getPropertyValue: () => (stylesheetApplies ? 'Canvas' : 'none') } as unknown as CSSStyleDeclaration
+        ? { getPropertyValue: () => (stylesheetApplies ? 'none' : 'uifn-missing') } as unknown as CSSStyleDeclaration
         : getComputedStyle(element, pseudo)
     ));
   });
@@ -307,10 +307,29 @@ describe('portal container that is a shadow root', () => {
   ])('waits while a stylesheet in it %s, then reports the result', (_state, pending) => {
     adopt(pending());
     mount(scopeWith(shadow));
-    settle();
+    vi.advanceTimersByTime(2_000);
     expect(warnings).toEqual([]);
 
     adopt({ cssRules: [{}] });
+    settle();
+    expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
+  });
+
+  it('stops checking a stylesheet that never settles', () => {
+    adopt({ cssRules: [] });
+    mount(scopeWith(shadow));
+    settle();
+    settle();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(warnings).toEqual([]);
+  });
+
+  it('checks again for a later popup, after the stylesheet was removed', () => {
+    stylesheetApplies = true;
+    mount(scopeWith(shadow));
+    settle();
+    stylesheetApplies = false;
+    mount(scopeWith(shadow), { id: 'another-portal', node: appendElement('another', source) });
     settle();
     expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
   });
