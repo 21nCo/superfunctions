@@ -9,7 +9,7 @@ import type {
   AuthFnRoutingReplayStore,
   MultiRegionPluginRuntimeConfig
 } from '../plugin-types.js';
-import type { AuthFnEventInput, AuthFnRuntimeConfig } from '../types.js';
+import type { AuthFnEventInput, AuthFnRuntimeConfig, AuthFnSession } from '../types.js';
 import {
   AuthFnConfigError,
   AuthFnError,
@@ -19,6 +19,7 @@ import {
   AuthFnRegionNotFoundError,
   AuthFnRoutingAssertionInvalidError,
   AuthFnRoutingCellUnavailableError,
+  AuthFnUnauthenticatedError,
   AuthFnValidationError,
   toAuthFnError
 } from './errors.js';
@@ -36,6 +37,23 @@ const MISMATCH_HEADER = 'x-authfn-routing-mismatch';
 /** Marks a cell's pre-execution "placement not active" rejection; stripped by the gateway. */
 const INACTIVE_HEADER = 'x-authfn-routing-inactive';
 const INTERNAL_HEADER_PREFIX = 'x-authfn-routing-';
+/**
+ * Reserved for the caller identity, key ID and scopes the gateway derives from a verified
+ * request, for example `x-authfn-caller-key-id`. A client can never supply these fields.
+ */
+const CALLER_HEADER_PREFIX = 'x-authfn-caller-';
+const CALLER_IDENTITY_HEADER = `${CALLER_HEADER_PREFIX}identity`;
+const CALLER_KEY_ID_HEADER = `${CALLER_HEADER_PREFIX}key-id`;
+const CALLER_SCOPES_HEADER = `${CALLER_HEADER_PREFIX}scopes`;
+/** RFC 6749 section 3.3 `scope-token`: it has no space, so a scope can never read as two. */
+const SCOPE_TOKEN_PATTERN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
+const REFUSED_CREDENTIAL_CODES: ReadonlySet<string> = new Set([
+  'AUTHFN_API_KEY_REVOKED',
+  'AUTHFN_SESSION_EXPIRED',
+  'AUTHFN_SESSION_REVOKED',
+  'AUTHFN_UNAUTHENTICATED'
+]);
+const GATEWAY_OWNED_REQUEST_HEADER_PREFIXES = [INTERNAL_HEADER_PREFIX, CALLER_HEADER_PREFIX];
 const PLACEMENT_KEY_PREFIX = 'authfn:placement:';
 /** The gateway buffers routed bodies to sign their digest, so resource limits stay bounded. */
 const MAX_RESOURCE_BODY_BYTES = 64 * 1024 * 1024;
@@ -73,7 +91,34 @@ export interface AuthFnGatewayIdentity {
   preferredRegionId?: string;
   /** True only for a route explicitly allowed to create first-use placement. */
   allowInitialPlacement?: boolean;
+  /**
+   * The caller, only when the resolver verified the request's credential. The gateway sends it
+   * to the cell as `x-authfn-caller-*` headers. Omit it when nothing was verified: the request
+   * is routed without those headers. Null means verification failed: the request is refused.
+   */
+  verifiedCaller?: AuthFnGatewayVerifiedCaller | null;
 }
+
+/**
+ * A verified credential's caller. A placement lookup, such as
+ * `createAuthFnBearerIdentityResolver`, verifies nothing and must not be turned into one.
+ */
+export interface AuthFnGatewayVerifiedCaller {
+  /**
+   * The routing key derived from the verified session, not from the request or a placement
+   * index. The request is refused when it differs from the key the request is routed by.
+   */
+  identityKey: string;
+  /** The verified session, such as the result of `authenticateApiKey`. */
+  session: Pick<AuthFnSession, 'actorId' | 'credential' | 'scopes'>;
+}
+
+/** A routing identity with the caller headers fixed when the gateway accepted it. */
+interface RoutedGatewayIdentity extends AuthFnGatewayIdentity {
+  callerHeaders: CallerHeaders;
+}
+
+type CallerHeaders = readonly (readonly [name: string, value: string])[];
 
 export interface AuthFnGatewayCell<TTarget> {
   regionId: string;
@@ -97,8 +142,25 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
     request: Request;
   }): Promise<string> | string;
   resolveCell(regionId: string): Promise<AuthFnGatewayCell<TTarget> | null> | AuthFnGatewayCell<TTarget> | null;
+  /**
+   * Sends the request to a cell. Every `x-authfn-routing-*` and `x-authfn-caller-*` header the
+   * client sent has been removed, so a header with either prefix is one the gateway set. No
+   * other client header is removed, including a host's own identity header, so a backend must
+   * not trust one. `x-request-id` is replaced when it is missing or invalid.
+   *
+   * When the resolver returned a `verifiedCaller`, the request carries:
+   * - `x-authfn-caller-identity`: the session's `actorId`, percent-encoded (`encodeURIComponent`);
+   * - `x-authfn-caller-key-id`: the API key ID, percent-encoded; absent without an API key;
+   * - `x-authfn-caller-scopes`: the granted scopes separated by spaces; absent when there are none.
+   *
+   * The routing assertion does not cover these headers, so they mean nothing on a request that
+   * can reach the backend without passing through the gateway.
+   */
   dispatch(target: TTarget, request: Request): Promise<Response>;
-  /** Global discovery/lookup routes terminate at the gateway and never reveal placement. */
+  /**
+   * Global discovery/lookup routes terminate at the gateway and never reveal placement. The
+   * request has the same client headers removed as one passed to `dispatch`.
+   */
   handleGlobal?: (
     request: Request,
     classification: AuthFnRouteClassification
@@ -494,7 +556,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
   }
 
   async function resolveOrClaimPlacement(
-    identity: AuthFnGatewayIdentity,
+    identity: RoutedGatewayIdentity,
     request: Request,
     cacheMode: PlacementCacheMode,
     abandoned?: AbortSignal
@@ -506,7 +568,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
     }
     let regionId: string;
     try {
-      regionId = await options.selectInitialRegion({ identity, request });
+      // The host gets a copy: the routing key and caller headers accepted together stay as they are.
+      const { callerHeaders: _accepted, ...offered } = identity;
+      regionId = await options.selectInitialRegion({ identity: offered, request });
     } catch {
       throw new AuthFnRoutingCellUnavailableError('Initial region selection failed');
     }
@@ -642,7 +706,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
 
   async function forward(
     request: Request,
-    identity: AuthFnGatewayIdentity,
+    identity: RoutedGatewayIdentity,
     placement: AuthFnIdentityPlacement,
     attempt: 0 | 1,
     classification: AuthFnRouteClassification,
@@ -681,7 +745,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
     const routedRequest = withRoutingAssertion(
       request,
       signPayload(assertion, options.keyring),
-      requestId
+      requestId,
+      identity.callerHeaders
     );
     let response: Response;
     try {
@@ -791,33 +856,44 @@ export function createAuthFnCanonicalGateway<TTarget>(
       }
       const classification = resource ?? classifyAuthFnRoute(request, basePath);
       try {
-        let resourceIdentity: AuthFnGatewayIdentity | null = null;
+        let resourceIdentity: RoutedGatewayIdentity | null = null;
         let resourcePlacement: AuthFnIdentityPlacement | null = null;
         if (resource) {
           // The resolver sees only the request line and headers, so a request without a
           // recognized credential is challenged before its body is read.
-          const headers = strippedRoutingHeaders(request.headers);
+          const headers = strippedGatewayHeaders(request.headers);
           headers.set('x-request-id', resolveRequestId(request));
           // The credential-index and placement lookups share the body read's abort and time
           // bounds, so a stalled store cannot hold the request or its unread body.
           const lookupDeadline = Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS;
           const resolved = await boundedPlacementRead(
-            async () => resourceRoutes!.resolveIdentity(
-              new Request(request.url, { method: request.method, headers }),
-              resource
-            ),
+            async () => {
+              try {
+                return await resourceRoutes!.resolveIdentity(
+                  new Request(request.url, { method: request.method, headers }),
+                  resource
+                );
+              } catch (error) {
+                // AuthFn verifiers throw for some refused credentials, such as a revoked key. Each
+                // gets the same challenge as an unknown one.
+                if (isRefusedCredential(error)) return null;
+                throw error;
+              }
+            },
             request.signal,
             lookupDeadline
           );
           if (!resolved.settled) return await interruptedResourceRead(request, resolved.reason);
           const identity = resolved.value;
           const identityKey = typeof identity?.identityKey === 'string' ? identity.identityKey.trim() : '';
-          if (!identity || !identityKey) {
+          const callerHeaders = identity && identityKey ? verifiedCallerHeaders(identity, identityKey) : null;
+          if (!callerHeaders) {
+            // A failed verification looks like an unknown credential.
             cancelBody(request.body);
             return await resourceChallenge(request);
           }
           // A resource request never creates identity placement, whatever the resolver returns.
-          const routedIdentity = { ...identity, identityKey, allowInitialPlacement: false };
+          const routedIdentity = { ...identity, identityKey, allowInitialPlacement: false, callerHeaders };
           resourceIdentity = routedIdentity;
           // Placement is resolved before the body is read, so an identity without an active
           // placement gets the unknown-credential challenge whatever the body size. Only a
@@ -845,7 +921,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
           const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
           if (bodyError) return bodyError;
         }
-        const sanitizedRequest = stripClientRoutingHeaders(request);
+        const sanitizedRequest = stripClientGatewayHeaders(request);
         sanitizedRequest.headers.set('x-request-id', resolveRequestId(request));
         if (classification.scope === 'global') {
           if (!options.handleGlobal) {
@@ -854,7 +930,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
           const response = await options.handleGlobal(sanitizedRequest, classification);
           return stripInternalResponseHeaders(response);
         }
-        let normalizedIdentity: AuthFnGatewayIdentity;
+        let normalizedIdentity: RoutedGatewayIdentity;
         if (resourceIdentity) {
           normalizedIdentity = resourceIdentity;
         } else {
@@ -862,7 +938,10 @@ export function createAuthFnCanonicalGateway<TTarget>(
           if (!identity?.identityKey?.trim()) {
             return jsonError(request, new AuthFnValidationError('A trusted identity routing key is required'));
           }
-          normalizedIdentity = { ...identity, identityKey: identity.identityKey.trim() };
+          const identityKey = identity.identityKey.trim();
+          const callerHeaders = verifiedCallerHeaders(identity, identityKey);
+          if (!callerHeaders) return jsonError(request, new AuthFnUnauthenticatedError());
+          normalizedIdentity = { ...identity, identityKey, callerHeaders };
         }
         const placement = resourcePlacement ?? await resolveOrClaimPlacement(
           normalizedIdentity,
@@ -1538,23 +1617,82 @@ class RoutingAssertionOutsideWindowError extends AuthFnRoutingAssertionInvalidEr
   }
 }
 
-function withRoutingAssertion(request: Request, assertion: string, requestId: string): Request {
-  const headers = strippedRoutingHeaders(request.headers);
+/**
+ * The headers that carry a verified caller to the cell: none when the resolver verified nothing,
+ * and null when verification failed, the caller belongs to another routing identity, or a value
+ * is missing or cannot be sent faithfully. A null refuses the request, so a partial caller is
+ * never sent.
+ */
+function verifiedCallerHeaders(identity: AuthFnGatewayIdentity, identityKey: string): CallerHeaders | null {
+  const caller = identity.verifiedCaller;
+  if (caller === undefined) return [];
+  if (!caller?.session || caller.identityKey !== identityKey) return null;
+  const { actorId, credential, scopes } = caller.session;
+  const encodedActorId = encodeCallerId(actorId);
+  if (!encodedActorId) return null;
+  const headers: [string, string][] = [[CALLER_IDENTITY_HEADER, encodedActorId]];
+  if (credential !== undefined) {
+    const encodedKeyId = credential?.type === 'api-key' ? encodeCallerId(credential.id) : null;
+    if (!encodedKeyId) return null;
+    headers.push([CALLER_KEY_ID_HEADER, encodedKeyId]);
+  }
+  if (!Array.isArray(scopes)) return null;
+  // `for...of` also visits the holes of a sparse array, which `every` skips. Only the checked
+  // values are sent.
+  const sentScopes: string[] = [];
+  for (const scope of scopes) {
+    if (typeof scope !== 'string' || !SCOPE_TOKEN_PATTERN.test(scope)) return null;
+    sentScopes.push(scope);
+  }
+  if (sentScopes.length > 0) headers.push([CALLER_SCOPES_HEADER, sentScopes.join(' ')]);
+  return headers;
+}
+
+/**
+ * Whether AuthFn threw because it refused the credential, not because it could not check it.
+ * Matched by code, so a verifier using another installed copy of the package counts too.
+ */
+function isRefusedCredential(error: unknown): boolean {
+  return REFUSED_CREDENTIAL_CODES.has(readErrorCode(error));
+}
+
+/** Percent-encodes an ID so any text survives as a header value; null when it is not sendable text. */
+function encodeCallerId(id: unknown): string | null {
+  if (typeof id !== 'string' || !id.trim()) return null;
+  try {
+    return encodeURIComponent(id);
+  } catch {
+    // A lone surrogate has no encoding.
+    return null;
+  }
+}
+
+function withRoutingAssertion(
+  request: Request,
+  assertion: string,
+  requestId: string,
+  callerHeaders: CallerHeaders
+): Request {
+  const headers = strippedGatewayHeaders(request.headers);
+  for (const [name, value] of callerHeaders) headers.set(name, value);
   headers.set(ASSERTION_HEADER, assertion);
   headers.set('x-request-id', requestId);
   return new Request(request.clone(), { headers });
 }
 
-function stripClientRoutingHeaders(request: Request): Request {
-  return new Request(request.clone(), { headers: strippedRoutingHeaders(request.headers) });
+function stripClientGatewayHeaders(request: Request): Request {
+  return new Request(request.clone(), { headers: strippedGatewayHeaders(request.headers) });
 }
 
-function strippedRoutingHeaders(input: Headers): Headers {
+/** Removes every header only the gateway may set: its routing fields and the caller identity. */
+function strippedGatewayHeaders(input: Headers): Headers {
   const headers = new Headers(input);
   const keys: string[] = [];
   headers.forEach((_value, key) => keys.push(key));
   for (const key of keys) {
-    if (key.toLowerCase().startsWith(INTERNAL_HEADER_PREFIX)) headers.delete(key);
+    // CGI and WSGI backends read `_` and `-` in a header name as the same character.
+    const name = key.toLowerCase().replace(/_/g, '-');
+    if (GATEWAY_OWNED_REQUEST_HEADER_PREFIXES.some((prefix) => name.startsWith(prefix))) headers.delete(key);
   }
   return headers;
 }
