@@ -2,6 +2,7 @@
   import type { CheckboxController } from '@uifn/core/primitives/checkbox';
   import PrimitivePart from '../../internal/PrimitivePart.svelte';
   import type { SveltePrimitivePartProps } from '../../internal/compound.js';
+  import { readSvelteChoiceEdit } from '../../internal/early-edits.js';
   import { CheckboxDefinition } from './definition.js';
 
   type Props = SveltePrimitivePartProps<CheckboxController['parts']['hiddenInput'], 'input', false>;
@@ -28,4 +29,5 @@
   {children}
   {render}
   bind:ref
+  readEarlyEdit={readSvelteChoiceEdit}
 />

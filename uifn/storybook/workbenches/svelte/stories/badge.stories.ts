@@ -9,7 +9,7 @@ const meta = {
   component: StoryHarness,
   tags: ['autodocs'],
   args: { Root: BadgeRoot, parts, primitive: "badge", scenario: 'default', rootId: "root", rootElement: "span", rootProps: {}, rootVoid: false },
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"badge","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"9807ce607cd44fad6e4ced6bde31050ef787cc6cd62b61ff44411ba62f9e10d2","registryCatalogSha256":"947f09016dd94b5e52a32c6b6c47dfcda86f687c6a6b94aadd56dafc7b8c1f22","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"badge","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"985f070bd2b70aca3b2ff96869419823a9b6b57e4bce5b35bdd4bc0d38215acc","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

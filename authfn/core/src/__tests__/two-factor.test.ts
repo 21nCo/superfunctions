@@ -1,5 +1,5 @@
-import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { generateTotp } from './helpers.js';
 import { createTestServer } from './test-server.js';
 import type { Adapter } from '@superfunctions/db';
 import type { TwoFactorPluginRuntimeConfig } from '../plugin-types.js';
@@ -21,7 +21,6 @@ import { createUser } from '../core/users.js';
 import { AuthFnTwoFactorInvalidCodeError } from '../core/errors.js';
 
 const TEST_NOW = new Date('2026-03-22T00:00:00.000Z');
-const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const TEST_2FA_KEY = Buffer.alloc(32, 7);
 
 function createClock(start: Date = TEST_NOW) {
@@ -192,43 +191,6 @@ function cookieHeaderFromSetCookies(setCookies: string[]): string {
   return setCookies
     .map((cookie) => cookie.split(';', 1)[0])
     .join('; ');
-}
-
-function decodeBase32(secret: string): Buffer {
-  let buffer = 0;
-  let bits = 0;
-  const bytes: number[] = [];
-
-  for (const char of secret.replace(/=+$/g, '').toUpperCase()) {
-    const index = BASE32_ALPHABET.indexOf(char);
-    if (index < 0) {
-      continue;
-    }
-
-    buffer = (buffer << 5) | index;
-    bits += 5;
-    if (bits >= 8) {
-      bytes.push((buffer >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-
-  return Buffer.from(bytes);
-}
-
-function generateTotp(secret: string, now: Date = TEST_NOW, digits = 6, periodSeconds = 30): string {
-  const counter = Math.floor(now.getTime() / 1000 / periodSeconds);
-  const key = decodeBase32(secret);
-  const buffer = Buffer.alloc(8);
-  buffer.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
-  buffer.writeUInt32BE(counter >>> 0, 4);
-  const digest = createHmac('sha1', key).update(buffer).digest();
-  const offset = digest[digest.length - 1] & 0x0f;
-  const binary = ((digest[offset] & 0x7f) << 24)
-    | ((digest[offset + 1] & 0xff) << 16)
-    | ((digest[offset + 2] & 0xff) << 8)
-    | (digest[offset + 3] & 0xff);
-  return String(binary % (10 ** digits)).padStart(digits, '0');
 }
 
 describe('authfn two factor plugin', () => {

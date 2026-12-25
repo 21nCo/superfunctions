@@ -8,7 +8,8 @@ export type SvelteDomBindingKind =
   | 'popupDomBinding'
   | 'navigationMenuDomBinding'
   | 'rovingFocusDomBinding'
-  | 'rangeGestureDomBinding';
+  | 'rangeGestureDomBinding'
+  | 'stickyHeaderDomBinding';
 
 export interface SvelteDomBindingSpec {
   readonly installer: SvelteDomBindingKind;
@@ -59,6 +60,9 @@ export const POPUP: Readonly<Record<string, Readonly<Record<string, unknown>>>> 
   DatePicker: { trigger: 'trigger', reference: ['input', 'trigger'] },
   Select: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
 };
+export const STICKY_HEADER: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  Table: { header: 'header', property: '--uifn-table-header-rendered-size' },
+};
 
 function described(installer: SvelteDomBindingKind, factory: string, descriptor: string | Readonly<Record<string, unknown>>): SvelteDomBindingSpec {
   return typeof descriptor === 'string' ? { installer, factory, target: descriptor } : { installer, factory, descriptor };
@@ -78,5 +82,6 @@ export function svelteDomBindingSpecs(target: { readonly name: string; readonly 
   if (RANGE_GESTURE[name]) {
     specs.push({ ...described('rangeGestureDomBinding', 'createUIFnRangeGestureAdapterBinding', RANGE_GESTURE[name]), driver: `uifn${name}GestureDriver` });
   }
+  if (STICKY_HEADER[name]) specs.push(described('stickyHeaderDomBinding', 'createUIFnStickyHeaderAdapterBinding', STICKY_HEADER[name]));
   return specs;
 }

@@ -1,18 +1,21 @@
 <script lang="ts">
-  import type { ButtonProps } from '@uifn/core/primitives/button';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
-  import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
+  import type { ButtonRootOwnProps } from '../../internal/button-link.js';
   import { ButtonDefinition } from './definition.js';
 
-  type Props = SveltePrimitiveRootProps<ButtonProps, 'button'>;
-  let { children, render, ref = $bindable(null), ...rest }: Props = $props();
+  let { children, render, ref = $bindable(null), ...rest }: ButtonRootOwnProps = $props();
 
-  const runtimeProps = $derived({ ...rest });
+  const link = $derived(typeof rest.href === 'string');
+  // Nothing the app passes makes a disabled link reachable or active.
+  const enabledOnly = /^(?:on:?click|role|tabindex|aria-disabled)$/i;
+  const runtimeProps = $derived(link && (rest.disabled || rest.loading)
+    ? Object.fromEntries(Object.entries(rest).filter(([name]) => !enabledOnly.test(name)))
+    : { ...rest });
 </script>
 
 <PrimitiveRoot
   definition={ButtonDefinition}
-  element="button"
+  element={link ? 'a' : 'button'}
   props={runtimeProps}
   {children}
   {render}

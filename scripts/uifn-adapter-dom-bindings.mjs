@@ -45,6 +45,10 @@ const POPUP = Object.freeze({
   DatePicker: { trigger: 'trigger', reference: ['input', 'trigger'] },
   Select: { trigger: 'trigger', reference: CONTROL_REFERENCE, matchReferenceWidth: true, highlight: HIGHLIGHTED_ITEM },
 });
+// Sticky headers: the part that sticks and the root property that carries its rendered height.
+const STICKY_HEADER = Object.freeze({
+  Table: { header: 'header', property: '--uifn-table-header-rendered-size' },
+});
 const MENU_PRIMITIVES = new Set(['ContextMenu', 'Menu']);
 
 const binding = (installer, ready) => ({ installer, ready });
@@ -71,6 +75,7 @@ export function adapterDomBindingSpecs(primitive) {
   if (RANGE_GESTURE[primitive.name]) {
     specs.push({ ...described('rangeGestureDomBinding', 'createUIFnRangeGestureAdapterBinding', RANGE_GESTURE[primitive.name]), driver: `uifn${primitive.name}GestureDriver` });
   }
+  if (STICKY_HEADER[primitive.name]) specs.push(described('stickyHeaderDomBinding', 'createUIFnStickyHeaderAdapterBinding', STICKY_HEADER[primitive.name]));
   return specs;
 }
 

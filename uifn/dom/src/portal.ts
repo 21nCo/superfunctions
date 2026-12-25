@@ -1,6 +1,7 @@
 import type { UIFnEnvironment, UIFnEnvironmentMode } from '@uifn/core/environment';
 import { createUIFnError } from '@uifn/core/errors';
 import type { UIFnDomRoot, UIFnDomScope } from './scope';
+import { queryUIFnSelector } from './selector';
 
 /**
  * Where a portal mounts: an element or shadow root, a selector looked up in the scope root, or a function
@@ -236,7 +237,7 @@ function checkShadowRoot(root: ShadowRoot, warn: UIFnEnvironment['warn'], delay 
 function resolveDefaultPortalTarget(root: UIFnDomRoot, defaults: PortalDefaults): Element | ShadowRoot | null {
   const { target } = defaults;
   if (!target) return null;
-  const resolved = typeof target === 'function' ? target() : typeof target === 'string' ? root.querySelector(target) : target;
+  const resolved = typeof target === 'function' ? target() : typeof target === 'string' ? queryUIFnSelector(root, target) : target;
   if (!resolved) {
     warnPortalTarget(
       defaults,
@@ -250,8 +251,8 @@ function resolveDefaultPortalTarget(root: UIFnDomRoot, defaults: PortalDefaults)
 /**
  * Resolve where a portal mounts: its own `target`, then the environment's default container (see
  * `UIFN_PORTAL_CONTAINER_CAPABILITY`), then the shadow root or the document's body. A selector that matches
- * nothing falls through to the next step with a development warning. A `target` function that returns null
- * resolves to null. The given environment comes before the scope's. A bare root has none of its own, so
+ * nothing, or is malformed, falls through to the next step with a development warning. A `target` function that
+ * returns null resolves to null. The given environment comes before the scope's. A bare root has none of its own, so
  * without a given environment neither the default container nor the warnings apply. In development, a shadow root
  * that holds styled parts without the UIfn stylesheet is reported once.
  */
@@ -271,7 +272,7 @@ export function resolveUIFnPortalTarget(
 function findPortalTarget(scope: UIFnDomScope | null, root: UIFnDomRoot, target?: UIFnPortalTarget | null, defaults?: PortalDefaults | null): Element | ShadowRoot | null {
   if (typeof target === 'function') return target();
   if (typeof target === 'string') {
-    const match = root.querySelector(target);
+    const match = queryUIFnSelector(root, target);
     if (match) return match;
     if (defaults) {
       warnPortalTarget(
@@ -332,21 +333,14 @@ export function createUIFnPortal(
     });
   };
 
-  const move = () => {
-    // A disabled portal does not mount, so its target is neither called nor looked up.
-    const target = options.disabled ? null : resolveUIFnPortalTarget(scope, options.target, options.environment);
-    releaseBranch();
-    releaseBranch = () => undefined;
-    if (!target) {
-      if (!options.disabled) {
-        throw createUIFnError({
-          code: 'UIFN_DOM_SCOPE_INVALID',
-          package: '@uifn/dom',
-          component: 'Portal',
-          message: `Portal ${options.id} could not resolve its target in the injected root.`,
-          details: { portalId: options.id },
-        });
-      }
+  // Options are committed and the branch released only once the new target is accepted, so a rejected
+  // update leaves the mounted portal as it was.
+  const move = (nextOptions: UIFnPortalOptions) => {
+    if (nextOptions.disabled) {
+      // A disabled portal does not mount, so its target is neither called nor looked up.
+      options = nextOptions;
+      releaseBranch();
+      releaseBranch = () => undefined;
       if (originalParent && placeholder.parentNode === originalParent) {
         originalParent.insertBefore(node, placeholder.nextSibling);
       }
@@ -355,20 +349,33 @@ export function createUIFnPortal(
       clearContext();
       return;
     }
+    const target = resolveUIFnPortalTarget(scope, nextOptions.target, nextOptions.environment);
+    if (!target) {
+      throw createUIFnError({
+        code: 'UIFN_DOM_SCOPE_INVALID',
+        package: '@uifn/dom',
+        component: 'Portal',
+        message: `Portal ${nextOptions.id} could not resolve its target in the injected root.`,
+        details: { portalId: nextOptions.id },
+      });
+    }
     if (element) {
-      const selector = `[data-uifn-portal-id="${escapeAttribute(options.id)}"]`;
+      const selector = `[data-uifn-portal-id="${escapeAttribute(nextOptions.id)}"]`;
       const duplicate = target.querySelector<Element>(selector) ?? scope.query<Element>(selector);
       if (duplicate && duplicate !== element) {
         throw createUIFnError({
           code: 'UIFN_PORTAL_HYDRATION_DUPLICATE',
           package: '@uifn/dom',
           component: 'Portal',
-          message: `Portal ${options.id} would create a duplicate hydrated node.`,
-          details: { portalId: options.id },
+          message: `Portal ${nextOptions.id} would create a duplicate hydrated node.`,
+          details: { portalId: nextOptions.id },
         });
       }
-      element.setAttribute('data-uifn-portal-id', options.id);
     }
+    options = nextOptions;
+    releaseBranch();
+    releaseBranch = () => undefined;
+    if (element) element.setAttribute('data-uifn-portal-id', options.id);
     target.appendChild(node);
     // Register after the move so shadow-root ownership and composed ancestry are
     // observable to the branch callback.
@@ -385,7 +392,7 @@ export function createUIFnPortal(
   };
 
   try {
-    move();
+    move(options);
   } catch (error) {
     releaseBranch();
     mountedTargets.delete(node);
@@ -413,8 +420,7 @@ export function createUIFnPortal(
     },
     update(next) {
       assertAlive('update portal');
-      options = { ...options, ...next };
-      move();
+      move({ ...options, ...next });
     },
     destroy() {
       if (destroyed) return;

@@ -42,6 +42,7 @@ export {
   AuthFnRoutingCellUnavailableError,
   AuthFnSessionExpiredError,
   AuthFnSessionRevokedError,
+  AuthFnTwoFactorEnrollmentForbiddenError,
   AuthFnTwoFactorInvalidCodeError,
   AuthFnTwoFactorRequiredError,
   AuthFnUnauthenticatedError,

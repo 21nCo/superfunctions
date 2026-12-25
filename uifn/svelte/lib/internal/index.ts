@@ -7,3 +7,4 @@ export {
   type SveltePrimitiveRenderPayload,
   type SveltePrimitiveRootProps,
 } from './compound.js';
+export type { ButtonRootOwnProps } from './button-link.js';

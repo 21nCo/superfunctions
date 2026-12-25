@@ -11,8 +11,9 @@ secfn scan --format table|json|sarif
 secfn scan --fail-on high
 secfn scan --baseline secfn-baseline.json
 
-secfn env pull --endpoint https://app.example.com/secfn --api-key "$SECFN_TOKEN" --set production
-secfn env run --endpoint https://app.example.com/secfn --api-key "$SECFN_TOKEN" --set production -- npm run build
+# With SECFN_ENDPOINT and SECFN_API_KEY set in the environment:
+secfn env pull --set production
+secfn env run --set production -- npm run build
 ```
 
 `--staged` scans the staged content recorded in the Git index (what the next commit will contain), not the working-tree files, so unstaged local edits neither hide nor add findings.
@@ -20,3 +21,11 @@ secfn env run --endpoint https://app.example.com/secfn --api-key "$SECFN_TOKEN" 
 The scanner uses the default SecFn secret rule pack and reporter interfaces from `@secfn/core`. Supply-chain and bad-code checks should be added as future rule packs using the same extension model.
 
 Scan output never contains a raw matched secret: JSON drops the `match` field, and each finding's `context` snippet has every secret detected in that file, plus whole PEM and PGP-armored private-key blocks, redacted, including secrets whose findings a baseline filters out. Overlapping matches are redacted as one span, so no fragment of either survives.
+
+The `env` commands read the endpoint from `SECFN_ENDPOINT` and the API key from `SECFN_API_KEY`. Prefer these to flags: command-line arguments are visible to other local users and stay in shell history.
+
+- The endpoint must use `https://`. Plain `http://` is accepted only for `localhost`, `127.0.0.0/8` and `[::1]`, and never with port 0. An endpoint that contains a user name or a password is refused. Plain `http://` requests go straight to this machine, never through a proxy. Redirects are not followed.
+- `http://localhost` tries `[::1]` first, then `127.0.0.1`. When two services share a port, use the literal address of the SecFn server.
+- Both commands refuse to start while `NODE_DEBUG` is set to any value, also an empty one. Remove it from the environment first.
+- A server reached over plain `http://` has five minutes to finish its response.
+- `env run` does not pass its own `SECFN_API_KEY` to the command. A secret of that name in the set is still passed.

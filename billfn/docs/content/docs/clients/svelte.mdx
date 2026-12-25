@@ -3,12 +3,12 @@ title: Svelte
 description: Svelte context and store helpers for BillFn clients.
 ---
 
-`@billfn/svelte` is intentionally small. It helps you pass a shared `BillFnClient` through component context and expose entitlement reads through a store.
+`@billfn/svelte` is intentionally small. It helps you pass a shared `BillFnClient` through component context and expose entitlement reads and plan selection through stores.
 
 ## Install
 
 ```bash
-npm install @billfn/client @billfn/svelte
+npm install @billfn/core @billfn/client @billfn/svelte
 ```
 
 ## Provide the Client
@@ -53,3 +53,37 @@ npm install @billfn/client @billfn/svelte
 ```
 
 The store preserves error envelopes rather than pretending failures are successful entitlement payloads, so UI code can handle unhappy paths explicitly.
+
+## Plan Selection Store
+
+`createBillFnPlanSelectionStore` loads the catalog and the account's entitlements together and tells you which prices the account can select. It needs `@billfn/client` 0.9.2 or later and ships no UI.
+
+```svelte
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { createBillFnPlanSelectionStore, getBillFnClientContext } from "@billfn/svelte";
+
+  const { client } = getBillFnClientContext();
+  const selection = createBillFnPlanSelectionStore(client, { provider: "dodo" });
+
+  onMount(() => {
+    void selection.refresh();
+  });
+</script>
+
+{#each $selection.plans as { plan, current, prices } (plan.planKey)}
+  <h2>{plan.displayName}{current ? " (current)" : ""}</h2>
+  {#each prices as { price, selectable } (`${price.provider}:${price.priceId}`)}
+    <button disabled={!selectable} onclick={() => selection.select(price.priceId, price.provider, plan.planKey)}>
+      {price.displayName ?? price.interval}
+    </button>
+  {/each}
+{/each}
+```
+
+- `refresh()` reloads both responses. For a signed-out visitor, call `refresh({ signedOut: true })` to load only the catalog.
+- `$selection.catalog` and `$selection.entitlements` hold the BillFn response envelopes. If entitlements fail to load, no plan is selectable, because the account may already have a subscription.
+- A price that is not selectable has a `blockedBy` reason: `current`, `provider`, `restricted` or `entitlements_unavailable`. A price with an `eligibility` tag is selectable only if the `isPriceEligible` option approves it, and the server still decides at checkout.
+- `select(priceId, provider, planKey)` returns an envelope. The provider and plan key are optional, but pass them if your catalog reuses a price id across providers or plans. `$selection.selected` holds the chosen `plan` and `price`, and a refresh clears it when the price is no longer selectable. While a refresh for another subject, across signed-in and signed-out states, or without a subject is in flight, `select` returns a retryable `BILLFN_PLANS_LOADING` error until the latest refresh settles; the previous plans stay visible meanwhile. A refresh for the same passed subject or another signed-out refresh keeps `select` working.
+
+Without Svelte, use `createBillFnPlanSelection` from `@billfn/client`. It has the same actions, plus `getState()` and `subscribe()`.

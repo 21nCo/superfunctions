@@ -1,10 +1,21 @@
 # Changelog
 
-## 0.0.38
+## 0.0.41
 
 - Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it.
 - A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
 - In an app that already sets a shadow root as the container, popups now open there, and styled ones need the UIfn stylesheet (`@uifn/components/styles.css`) inside it. In development, the environment's `warn` reports a shadow root that lacks it as `UIFN_PORTAL_STYLESHEET_MISSING`.
+
+## 0.0.40
+
+- Table roots carry the rendered header height as `--uifn-table-header-rendered-size`, so styled scroll padding clears a tall sticky header.
+- Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.39
+
+- Menu, ContextMenu and Menubar accept `onItemSelect` and `closeOnSelect`; see `@uifn/core` 0.0.40.
+- Accept `sideOffset`, `alignOffset` and `collisionPadding` as Popover, HoverCard and Tooltip inputs.
+- Update the exact UIfn pins.
 
 ## 0.0.37
 

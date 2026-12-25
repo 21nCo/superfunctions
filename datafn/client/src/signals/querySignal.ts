@@ -12,6 +12,7 @@ import {
   relationTargetEndpoint,
 } from "@datafn/core";
 import type { EventBus } from "../events/bus.js";
+import { isRateLimitCode, snapshotReadPayload } from "../remote/rate-limit-retry.js";
 import type { DatafnSignalOptions } from "./options.js";
 
 /** Options the client uses for signals it builds itself. */
@@ -45,11 +46,31 @@ function scheduleAfterFrame(run: () => void): void {
 
 /**
  * Runs a query and reports the query the client's plugins produced from it.
+ * An abort of `signal` cancels a wait before the query is sent again, and
+ * `onWait` is called when such a wait starts. `preparedQuery`, the query an
+ * earlier try reported, is run as it is, without the plugins' hooks.
  */
 export type ObservedQueryRunner = (
   query: unknown,
-  observeQuery: (effectiveQuery: unknown) => void,
+  observeQuery?: (effectiveQuery: unknown) => void,
+  signal?: AbortSignal,
+  onWait?: () => void,
+  preparedQuery?: unknown,
 ) => Promise<unknown>;
+
+/** What a signal's read returns when its rate-limit wait was cancelled. */
+const READ_CANCELLED = Symbol("read cancelled");
+
+/** Abort reason for a wait that ends because storage can now serve the read. */
+const STORAGE_READY = "storage-ready";
+
+function toDatafnError(error: any): DatafnError {
+  return {
+    code: error?.code || "INTERNAL",
+    message: error?.message || "Query failed",
+    details: error?.details,
+  };
+}
 
 /**
  * Signal registry for caching signals by dfqlKey
@@ -61,6 +82,8 @@ export class SignalRegistry {
   private schema: DatafnSchema;
   private plugins: DatafnPlugin[];
   private observedQuery?: ObservedQueryRunner;
+  private clientLifetime?: AbortSignal;
+  private canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>;
 
   /**
    * @param plugins The client's plugins. Signals read the query these
@@ -68,6 +91,9 @@ export class SignalRegistry {
    * @param observedQuery Runs a signal's query and reports the query the
    *   plugins produced. Without it, a signal whose query plugins can rewrite
    *   refreshes on every merge.
+   * @param clientLifetime Aborted when the client is destroyed.
+   * @param canReadLocally Whether storage, not the server, now serves a
+   *   query the plugins produced.
    */
   constructor(
     client: any,
@@ -75,12 +101,16 @@ export class SignalRegistry {
     schema: DatafnSchema,
     plugins: DatafnPlugin[] = [],
     observedQuery?: ObservedQueryRunner,
+    clientLifetime?: AbortSignal,
+    canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
   ) {
     this.client = client;
     this.eventBus = eventBus;
     this.schema = schema;
     this.plugins = plugins;
     this.observedQuery = observedQuery;
+    this.clientLifetime = clientLifetime;
+    this.canReadLocally = canReadLocally;
   }
 
   getSignal<T>(
@@ -97,18 +127,21 @@ export class SignalRegistry {
       return this.signals.get(key) as DatafnSignal<T>;
     }
 
-    // Create new signal
+    // Create new signal. It keeps its own copy of the query, so every later
+    // read asks for what its key names even if the caller changes the filters.
     const signal = createQuerySignal<T>(
       this.client,
       this.eventBus,
       this.schema,
-      fullQuery,
+      snapshotReadPayload(fullQuery),
       key,
       () => this.removeSignal(key),
       options,
       internal,
       this.plugins,
       this.observedQuery,
+      this.clientLifetime,
+      this.canReadLocally,
     );
     this.signals.set(key, signal);
     return signal;
@@ -531,6 +564,8 @@ function createQuerySignal<T>(
   internal?: QuerySignalInternalOptions,
   plugins: DatafnPlugin[] = [],
   observedQuery?: ObservedQueryRunner,
+  clientLifetime?: AbortSignal,
+  canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
 ): DatafnSignal<T> {
   const countValue = internal?.value === "count";
   let currentValue: T | undefined;
@@ -543,6 +578,61 @@ function createQuerySignal<T>(
   let currentError: DatafnError | null = null;
   const resource = fullQuery.resource;
   let disposed = false;
+  // One controller per running read; aborting it cancels a rate-limit wait.
+  // The value is the query the plugins produced, once they have.
+  const runningReads = new Map<AbortController, unknown>();
+  // A read has waited out a rate limit, long enough for a subscriber to have
+  // seen the signal refreshing. Whichever read then settles the signal, this
+  // one or a later one that replaces it, tells subscribers, even if it failed.
+  let waitedSinceSettled = false;
+  const cancelWaits = () => {
+    for (const read of runningReads.keys()) read.abort();
+  };
+  /**
+   * Runs one read of this signal. A read whose wait was cancelled is finished
+   * with the query it sent when storage can serve it, starts over when someone
+   * still follows the signal, and otherwise, or once it is superseded, returns
+   * READ_CANCELLED.
+   */
+  const runQuery = async (
+    query: unknown,
+    observeQuery?: (effectiveQuery: unknown) => void,
+    isSuperseded?: () => boolean,
+  ): Promise<any> => {
+    if (!observedQuery) return client.query(query);
+    let preparedQuery: unknown;
+    for (;;) {
+      const read = new AbortController();
+      if (disposed) read.abort();
+      runningReads.set(read, undefined);
+      try {
+        return await observedQuery(
+          query,
+          (effectiveQuery) => {
+            runningReads.set(read, effectiveQuery);
+            observeQuery?.(effectiveQuery);
+          },
+          read.signal,
+          () => {
+            waitedSinceSettled = true;
+          },
+          preparedQuery,
+        );
+      } catch (error: any) {
+        const stopped = disposed || clientLifetime?.aborted;
+        if (error?.code !== "DFQL_ABORTED" || !(stopped || read.signal.aborted)) throw error;
+        if (!stopped && isSuperseded?.()) return READ_CANCELLED;
+        if (stopped || (read.signal.reason !== STORAGE_READY && subscribers.size === 0)) {
+          staleWhileIdle = true;
+          return READ_CANCELLED;
+        }
+        preparedQuery =
+          read.signal.reason === STORAGE_READY ? runningReads.get(read) : undefined;
+      } finally {
+        runningReads.delete(read);
+      }
+    }
+  };
   let unsubscribeFn: (() => void) | null = null;
 
   // Track cached record IDs for fine-grained invalidation (SIG-002)
@@ -554,6 +644,12 @@ function createQuerySignal<T>(
   // Helper to notify all subscribers (notify on any state change, not just value change)
   const notifySubscribers = () => {
     subscribers.forEach((fn) => fn(currentValue as T));
+  };
+
+  /** Notifies subscribers that a read ended; clear its flags first. */
+  const notifySettled = () => {
+    waitedSinceSettled = false;
+    notifySubscribers();
   };
 
   const fetchQuery = async (refresh = false): Promise<void> => {
@@ -568,8 +664,12 @@ function createQuerySignal<T>(
     inFlight = true;
     isRefresh = refresh;
     queuedRefresh = false;
-    // A full read supersedes any per-record re-read still running.
+    staleWhileIdle = false;
+    // A full read supersedes any per-record re-read still running, the only
+    // kind that can be here: that one need not wait to be sent again.
     fullFetchSeq++;
+    recordsRefreshing = false;
+    cancelWaits();
     // Clear error when starting a new fetch
     if (!refresh) {
       currentError = null;
@@ -577,6 +677,11 @@ function createQuerySignal<T>(
 
     try {
       const result = await runFullQuery();
+      if (result === READ_CANCELLED) {
+        // The next subscriber reads again; one that just arrived is waiting.
+        queuedRefresh = !disposed && !clientLifetime?.aborted && subscribers.size > 0;
+        return;
+      }
       // Unwrap pagination envelope: emit the record array directly
       const queryResult = result as {
         data?: any[];
@@ -604,14 +709,9 @@ function createQuerySignal<T>(
       inFlight = false;
       isRefresh = false;
 
-      notifySubscribers();
+      notifySettled();
     } catch (error: any) {
-      // Convert error to DatafnError format
-      const dfError: DatafnError = {
-        code: error?.code || "INTERNAL",
-        message: error?.message || "Query failed",
-        details: error?.details,
-      };
+      const dfError = toDatafnError(error);
 
       if (!refresh) {
         // Initial load error - store and notify
@@ -619,13 +719,19 @@ function createQuerySignal<T>(
         // Clear flight flags BEFORE notifying so loading reads correctly
         inFlight = false;
         isRefresh = false;
-        notifySubscribers();
+        notifySettled();
         // Preserve throw behavior for initial-load failures
         throw error;
       } else {
         // Refresh error - store but don't notify with error updates
         currentError = dfError;
-        // Don't notify subscribers of refresh errors to avoid UI disruption
+        // Don't notify subscribers of refresh errors to avoid UI disruption,
+        // except for a refusal or once a read has waited out a rate limit.
+        if (waitedSinceSettled || isRateLimitCode(dfError.code)) {
+          inFlight = false;
+          isRefresh = false;
+          notifySettled();
+        }
       }
     } finally {
       inFlight = false;
@@ -709,12 +815,12 @@ function createQuerySignal<T>(
    */
   const runFullQuery = (): Promise<unknown> => {
     if (!baseMembershipFields || queryHooks.length === 0 || !observedQuery) {
-      return client.query(fullQuery);
+      return runQuery(fullQuery);
     }
     const run = ++membershipRun;
     // Until this read reports its query, every merge counts.
     membershipFields = null;
-    return observedQuery(fullQuery, (effectiveQuery) => {
+    return runQuery(fullQuery, (effectiveQuery) => {
       if (run !== membershipRun) return;
       const fields = deriveMembershipFields(effectiveQuery, schema);
       membershipFields = fields ? new Set([...baseMembershipFields, ...fields]) : null;
@@ -729,8 +835,11 @@ function createQuerySignal<T>(
   // Per-record re-reads run one at a time and never alongside a full read;
   // a full read that starts while one runs makes its result stale.
   let recordsInFlight = false;
+  // Like recordsInFlight, but cleared before subscribers are notified.
+  let recordsRefreshing = false;
   let flushAfterRecords = false;
-  // A write that could change the result arrived while no one subscribed.
+  // A write that could change the result arrived, or a read was cancelled,
+  // while no one subscribed.
   let staleWhileIdle = false;
 
   const flushScheduled = () => {
@@ -753,14 +862,15 @@ function createQuerySignal<T>(
       staleWhileIdle = true;
       return;
     }
-    if (subscribers.size === 0 && currentError !== null && !inFlight) {
-      // The first read failed and nobody is reading: the next subscribe
-      // retries it.
+    if (subscribers.size === 0 && (currentError !== null || staleWhileIdle) && !inFlight) {
+      // The first read failed or was cancelled and nobody is reading: the
+      // next subscribe retries it.
       pendingFullRefresh = false;
       pendingRecordIds.clear();
       return;
     }
-    if (pendingFullRefresh || inFlight) {
+    // After a failed read other records may be out of date too.
+    if (pendingFullRefresh || inFlight || currentError !== null) {
       pendingFullRefresh = false;
       pendingRecordIds.clear();
       fetchQuery(true).catch(() => {});
@@ -770,15 +880,32 @@ function createQuerySignal<T>(
       const ids = [...pendingRecordIds];
       pendingRecordIds.clear();
       recordsInFlight = true;
+      recordsRefreshing = true;
+      const startedAt = fullFetchSeq;
       refreshRecords(ids)
-        .catch(() => scheduleRefresh())
+        .catch((error: any) => {
+          if (!isRateLimitCode(error?.code)) {
+            scheduleRefresh();
+            return;
+          }
+          // Its retries are used up: a full read would only be refused as well.
+          // One started since then reports for itself.
+          if (disposed || fullFetchSeq !== startedAt) return;
+          currentError = toDatafnError(error);
+          // No later read follows to tell subscribers that this one ended.
+          recordsRefreshing = false;
+          notifySettled();
+        })
         .finally(() => {
           recordsInFlight = false;
+          recordsRefreshing = false;
           if (flushAfterRecords) {
             flushAfterRecords = false;
             scheduleFlush();
           }
-        });
+        })
+        // A subscriber that throws has nobody else to report to.
+        .catch(() => {});
     }
   };
 
@@ -804,8 +931,13 @@ function createQuerySignal<T>(
    */
   const refreshRecords = async (ids: string[]): Promise<void> => {
     const startedAt = fullFetchSeq;
-    const result = await client.query(withIdFilter(fullQuery, ids));
-    if (disposed) return;
+    const result = await runQuery(
+      withIdFilter(fullQuery, ids),
+      undefined,
+      () => fullFetchSeq !== startedAt,
+    );
+    recordsRefreshing = false;
+    if (disposed || result === READ_CANCELLED) return;
     // A full read started since this one did, so its result is newer.
     if (fullFetchSeq !== startedAt) return;
     const data: any[] | null = Array.isArray(result?.data)
@@ -836,10 +968,8 @@ function createQuerySignal<T>(
       changed = true;
       return fresh;
     });
-    if (changed) {
-      currentValue = next as T;
-      notifySubscribers();
-    }
+    if (changed) currentValue = next as T;
+    if (changed || waitedSinceSettled) notifySettled();
   };
 
   // Listen for mutation_applied and sync_applied events for auto-refresh (SIG-002, SIG-003)
@@ -861,6 +991,17 @@ function createQuerySignal<T>(
         // (including KV) on every pull that returns no records (RC-3 / issue 2026-03-02-k7m4x9r8).
         if (affectedResources.some(r => footprint.has(r))) {
           scheduleRefresh();
+        }
+        // A read waiting out a rate limit need not go to the server again once
+        // this sync has made its data available in storage. Plugins may have
+        // sent it to a resource outside the footprint, so ask for its query.
+        for (const [read, effectiveQuery] of runningReads) {
+          // Without its query yet, the read is still to be routed.
+          if (effectiveQuery === undefined) continue;
+          canReadLocally?.(effectiveQuery).then(
+            (local) => local && read.abort(STORAGE_READY),
+            () => {},
+          );
         }
       }
       return;
@@ -1041,7 +1182,12 @@ function createQuerySignal<T>(
     },
 
     get refreshing(): boolean {
-      return inFlight && isRefresh;
+      return (inFlight && isRefresh) || recordsRefreshing;
+    },
+
+    /** Whether every record is being read, not only changed ones; see LiveSignal. */
+    get fullReadRunning(): boolean {
+      return inFlight;
     },
 
     get nextCursor(): string | null {
@@ -1052,6 +1198,11 @@ function createQuerySignal<T>(
       return fetchQuery(true);
     },
 
+    /** See cancelIdleWait() in derived.ts. */
+    cancelIdleWait(): void {
+      if (subscribers.size === 0) cancelWaits();
+    },
+
     dispose(): void {
       // Guard against double-dispose
       if (disposed) {
@@ -1060,6 +1211,7 @@ function createQuerySignal<T>(
 
       // Mark as disposed
       disposed = true;
+      cancelWaits();
 
       // Unsubscribe from event bus
       if (unsubscribeFn) {

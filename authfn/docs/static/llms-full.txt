@@ -2225,6 +2225,7 @@ interface AuthFnErrorEnvelope {
 
 | Code | HTTP | Retryable | Meaning |
 | --- | --- | --- | --- |
+| `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` | 403 | no | The app's `authorizeEnrollment` callback did not allow this user to enroll an authenticator. |
 | `AUTHFN_2FA_INVALID_CODE` | 400 | no | TOTP code or recovery code is wrong. |
 | `AUTHFN_2FA_REQUIRED` | 401 | no | Sign-in succeeded for the primary method, but 2FA must complete before a session is issued. The response carries a challenge id for the follow-up call. |
 | `AUTHFN_ADMIN_AMBIGUOUS_USER` | 409 | no | An admin lookup matched multiple users. |
@@ -7361,6 +7362,7 @@ All of these options are `pluginRuntime.twoFactor` fields. The factory takes onl
 | `lockoutSeconds` | `900` (15 min) | How long a locked enrollment refuses TOTP codes with `AUTHFN_RATE_LIMITED`. Whole number from 60 to 31536000 (one year): a lock is dated just before it is written, so it must outlast a slow write. Both limits are checked when the server starts; a bad value fails with `AUTHFN_CONFIG_INVALID`. |
 | `encryptionKeyRef` | `'default'` | Identifier passed to your `encryptionKeyResolver`. |
 | `encryptionKeyResolver` | required for production | Returns a `Buffer` used to encrypt the TOTP secret at rest. |
+| `authorizeEnrollment` | unset: every signed-in user may enroll | Decides who may enroll an authenticator. See [Restricting enrollment](#restricting-enrollment). |
 
 The TOTP secret is encrypted at rest using AES-256-GCM with the key returned by `encryptionKeyResolver`. **Do not** hardcode keys; load them from a KMS, Vault, AWS Secrets Manager, or equivalent. Decrypt always uses the currently configured `encryptionKeyRef`; there is no public re-encrypt helper. See [Recipes → Rotating 2FA encryption](../recipes/rotate-2fa-encryption).
 
@@ -7397,6 +7399,27 @@ sequenceDiagram
 ```
 
 `recoveryCodes` are returned **once** at enrollment. Show them to the user and tell them to save them. The kernel only stores their hashes.
+
+## Restricting enrollment
+
+Set `authorizeEnrollment` to decide which signed-in users may enroll an authenticator, for example during a gradual rollout:
+
+```ts
+pluginRuntime: {
+  twoFactor: {
+    encryptionKeyResolver: async () => loadKeyFromVault(),
+    authorizeEnrollment: async ({ id }) => isInTwoFactorRollout(id),
+  },
+}
+```
+
+The callback receives the user's `id` and `primaryEmail` (absent when the user has none) and returns, or resolves to, a boolean. It runs on `/2fa/enroll` and `/2fa/confirm`, after the session and CSRF checks and before any enrollment is read or written. An enrollment started before a restriction is therefore refused at `/2fa/confirm` when the callback runs after the restriction takes effect. The callback runs at most once per request, so a request it has already allowed can still finish.
+
+Decide by account `id`. `primaryEmail` may be unverified: password sign-up returns a session without verifying the address (see [Unverified accounts](/docs/plugins/password#unverified-accounts)), so a matching address does not prove that the user owns it. If eligibility depends on an email address or domain, also check in the callback that the account's email is verified.
+
+Only `true` allows the request. `false`, any other value, a thrown error or a rejected promise fails it with `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). AuthFn does not report the callback's own error anywhere, so log failures inside the callback.
+
+Users who already enrolled can still sign in with two-factor, use recovery codes and turn it off: sign-in challenges, recovery codes and `/2fa/disable` never call the callback. When the callback refuses an `/2fa/enroll` or `/2fa/confirm` request from such a user, the response is the same 403.
 
 ## Sign-in with 2FA
 
@@ -7446,6 +7469,7 @@ The recipe in [Recipes → Adding 2FA](../recipes/adding-2fa) walks through both
 
 | Code | When |
 | --- | --- |
+| `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` | `authorizeEnrollment` did not allow this user to enroll or confirm. |
 | `AUTHFN_2FA_INVALID_CODE` | Submitted code is wrong (TOTP or recovery). |
 | `AUTHFN_2FA_REQUIRED` | Sign-in succeeded for the primary method; 2FA challenge needs to complete. |
 | `AUTHFN_RATE_LIMITED` | With `details.reason: 'enrollment-locked'`, the enrollment is locked after too many wrong codes; `details.resetAt` is when the lock ends, and recovery codes still work. With `details.reason: 'attempt-not-recorded'`, this check could not be counted (concurrent requests, or a write the database could not confirm): retry shortly. Without a reason, the HTTP rate limiter refused the route. |
@@ -10170,6 +10194,10 @@ The Node kernel package is **`authfn`**. Plugin packages (`@authfn/password`, `@
 
 The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 
+## Unreleased
+
+- The two-factor plugin takes an optional `pluginRuntime.twoFactor.authorizeEnrollment` callback that decides which signed-in users may enroll an authenticator. It runs on `/2fa/enroll` and `/2fa/confirm`; anything but `true`, including an error, refuses the request with the new error code `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). Sign-in, recovery codes and disabling two-factor are not affected, and without the callback nothing changes. See [Restricting enrollment](../plugins/two-factor#restricting-enrollment).
+
 ## authfn 0.13.0, @authfn/multi-region 0.4.0, @authfn/api-keys 0.3.4 and @authfn/oauth-provider 0.6.0
 
 - `@authfn/oauth-provider` cells that opt in to credential placement must set `credentialPlacement.indexId`. Grant revocations and disconnects record the rotated refresh tokens they retire, so a retry after a timeout skips them.
@@ -10344,7 +10372,7 @@ Runtime dependencies keyed by plugin name. Schema and policy options stay on the
 | `emailOtp` | `delivery` (required), `message`, `codeGenerator`, `now`, `challengeTtlSeconds`, `maxAttempts`, `maxFailedAttemptsPerEmail`, `maxChallengesPerEmail`, `emailAttemptWindowSeconds` |
 | `password` | `otp` (password-reset delivery and challenge settings) |
 | `socialOAuth` | `providers` (required), `fetcher`, `tokenHttpClient`, `now` |
-| `twoFactor` | `issuer`, `encryptionKeyRef`, `encryptionKeyResolver`, TOTP window/digits/period |
+| `twoFactor` | `issuer`, `encryptionKeyRef`, `encryptionKeyResolver`, TOTP window/digits/period, `authorizeEnrollment` |
 | `apiKey` | `now` |
 | `multiRegion` | Configure `regions`, `defaultRegionId`, `lookupStore`, and `routing` with `authFnMultiRegionEnvironment(...)`, then pass it as `environment`. |
 | `nativeHandoff` | `now` |
@@ -10532,6 +10560,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_INSUFFICIENT_SCOPE` | 403 | no | `requireScopes` found a needed scope the session does not grant. `details.requiredScopes`, `details.missingScopes`. |
 | `AUTHFN_2FA_REQUIRED` | 401 | yes | Sign-in succeeded credentials-wise; user must complete `/2fa/challenge`. `details.challengeId`. |
 | `AUTHFN_2FA_INVALID_CODE` | 401 | yes | Wrong TOTP / recovery code. |
+| `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` | 403 | no | The app's `authorizeEnrollment` callback did not allow this user to enroll or confirm an authenticator. |
 | `AUTHFN_OTP_INVALID` | 401 | yes | OTP code didn't match. |
 | `AUTHFN_OTP_EXPIRED` | 401 | yes | OTP has aged past TTL. |
 | `AUTHFN_OTP_REPLAYED` | 401 | no | OTP was already consumed. |

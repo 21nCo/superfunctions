@@ -7,7 +7,7 @@ export const TooltipDefinition: SveltePrimitiveDefinition<TooltipProps> = {
   family: 'modal-overlay',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["open","defaultOpen","openDelay","closeDelay","placement","disabled"],
+  inputNames: ["open","defaultOpen","openDelay","closeDelay","placement","sideOffset","alignOffset","collisionPadding","disabled"],
   contextKey: Symbol('uifn.Tooltip'),
   createController: createTooltipController as never,
   domBindings: [uifnOverlayAdapterBinding],

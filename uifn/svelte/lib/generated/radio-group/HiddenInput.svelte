@@ -2,6 +2,7 @@
   import type { RadioGroupController } from '@uifn/core/primitives/radio-group';
   import PrimitivePart from '../../internal/PrimitivePart.svelte';
   import type { SveltePrimitivePartProps } from '../../internal/compound.js';
+  import { readSvelteChoiceEdit } from '../../internal/early-edits.js';
   import { RadioGroupDefinition } from './definition.js';
 
   type Props = SveltePrimitivePartProps<RadioGroupController['parts']['hiddenInput'], 'input', true>;
@@ -28,4 +29,5 @@
   {children}
   {render}
   bind:ref
+  readEarlyEdit={readSvelteChoiceEdit}
 />

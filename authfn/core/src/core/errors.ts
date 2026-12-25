@@ -1,4 +1,5 @@
 export type AuthFnErrorCode =
+  | 'AUTHFN_2FA_ENROLLMENT_FORBIDDEN'
   | 'AUTHFN_2FA_INVALID_CODE'
   | 'AUTHFN_2FA_REQUIRED'
   | 'AUTHFN_ADMIN_AMBIGUOUS_USER'
@@ -81,6 +82,17 @@ export class AuthFnTwoFactorRequiredError extends AuthFnError {
       details
     });
     this.name = 'AuthFnTwoFactorRequiredError';
+  }
+}
+
+/** Raised when the app's `authorizeEnrollment` callback does not allow a user to enroll an authenticator. */
+export class AuthFnTwoFactorEnrollmentForbiddenError extends AuthFnError {
+  constructor(message: string = 'Two-factor enrollment is not allowed', details?: Record<string, unknown>) {
+    super('AUTHFN_2FA_ENROLLMENT_FORBIDDEN', message, {
+      status: 403,
+      details
+    });
+    this.name = 'AuthFnTwoFactorEnrollmentForbiddenError';
   }
 }
 

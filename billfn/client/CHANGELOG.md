@@ -1,0 +1,7 @@
+# Changelog
+
+## 0.9.2
+
+- `@billfn/core` is now a peer dependency (`^0.9.0 || ^0.10.0`) instead of a regular dependency, so this package uses the app's own core. The accepted versions are unchanged. Apps must install `@billfn/core` themselves; npm warns or fails when an app pins an older core.
+- New `createBillFnPlanSelection`: framework-neutral plan-selection state and actions over a client's catalog and entitlements. Its types are exported too: `BillFnPlanSelection`, `BillFnPlanSelectionOptions`, `BillFnPlanSelectionRefreshInput`, `BillFnPlanSelectionState`, `BillFnPlanOption`, `BillFnPlanPriceOption`, `BillFnPlanPriceBlock` and `BillFnSelectedPlan`.
+- New `toBillFnSubjectQuery`: turns a subject into the query for `getEntitlements` and `getUsage`.

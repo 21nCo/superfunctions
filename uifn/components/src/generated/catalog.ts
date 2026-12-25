@@ -6789,6 +6789,24 @@ const STYLED_COMPONENT_SEEDS = [
         "required": false,
         "type": "string",
         "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "sideOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "alignOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "collisionPadding",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
       }
     ],
     "callbacks": [
@@ -8963,6 +8981,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-subtle",
         "scope": "shared"
       },
@@ -9008,6 +9030,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-data-selected-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-data-selected-marker",
         "scope": "shared"
       },
       {
@@ -9860,6 +9886,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-subtle",
         "scope": "shared"
       },
@@ -9905,6 +9935,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-data-selected-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-data-selected-marker",
         "scope": "shared"
       },
       {
@@ -10636,6 +10670,24 @@ const STYLED_COMPONENT_SEEDS = [
         "defaultValue": "undefined (no public prop override)"
       },
       {
+        "name": "sideOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "alignOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "collisionPadding",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
         "name": "closeOnEscape",
         "required": false,
         "type": "boolean",
@@ -10977,6 +11029,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-subtle",
         "scope": "shared"
       },
@@ -11018,6 +11074,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-data-selected-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-data-selected-marker",
         "scope": "shared"
       },
       {
@@ -12083,6 +12143,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-subtle",
         "scope": "shared"
       },
@@ -12128,6 +12192,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-data-selected-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-data-selected-marker",
         "scope": "shared"
       },
       {
@@ -13309,6 +13377,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-subtle",
         "scope": "shared"
       },
@@ -13350,6 +13422,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-data-selected-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-data-selected-marker",
         "scope": "shared"
       },
       {
@@ -16738,6 +16814,24 @@ const STYLED_COMPONENT_SEEDS = [
         "defaultValue": "undefined (no public prop override)"
       },
       {
+        "name": "sideOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "alignOffset",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
+        "name": "collisionPadding",
+        "required": false,
+        "type": "number",
+        "defaultValue": "undefined (no public prop override)"
+      },
+      {
         "name": "disabled",
         "required": false,
         "type": "boolean",
@@ -17938,6 +18032,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-subtle",
         "scope": "shared"
       },
@@ -17983,6 +18081,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-data-selected-fg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-data-selected-marker",
         "scope": "shared"
       },
       {
@@ -19197,6 +19299,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-accent-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-accent-subtle",
         "scope": "shared"
       },
@@ -19253,6 +19359,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-data-selected-marker",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-data-stripe-bg",
         "scope": "shared"
       },
@@ -19295,6 +19405,14 @@ const STYLED_COMPONENT_SEEDS = [
       {
         "name": "--uifn-styled-controls-size",
         "scope": "shared"
+      },
+      {
+        "name": "--uifn-table-header-block-size",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-table-header-rendered-size",
+        "scope": "component"
       },
       {
         "name": "--uifn-table-max-block-size",

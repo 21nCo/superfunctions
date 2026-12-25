@@ -1,10 +1,27 @@
 # Changelog
 
-## 0.0.38
+## 0.0.41
 
 - Portals can read their default container from an environment of their own: `createUIFnPortal` takes `environment`, the overlay, popup and menu bindings take `portalEnvironment`, and `resolveUIFnPortalTarget` takes it as a third argument. The adapter bindings pass the `container` of a Positioner or Content part to the portal. An input-only popup stays in place unless it has a container. An environment that sets no default container leaves the scope's in force, and one that sets neither `mode` nor `warn` leaves the warnings to the scope. `getUIFnPortalMountTarget` tells which container a live portal moved a node into. Adapter bindings that portal a popup say so in `popup`, for an adapter whose framework has to own that portal.
 - A modal whose portal target is inside a shadow tree stays usable: the modal manager no longer isolates the shadow host around it, and isolates the modal's siblings in that shadow tree instead.
 - In development, a shadow root that holds styled popups without the UIfn stylesheet is reported once to the environment's `warn` as `UIFN_PORTAL_STYLESHEET_MISSING`. Headless parts, normal elements and a stylesheet that is still loading are not reported.
+
+## 0.0.40
+
+- Add `createUIFnStickyHeaderAdapterBinding`, which publishes a sticky header row's rendered height on the scrolling root.
+- The same binding scrolls keyboard focus clear of the sticky header in Firefox, which leaves a control where it is when part of it is already in view. The README shows how a plain HTML table installs it.
+- Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.39
+
+- `createUIFnNativeFilePickerCapability`: `pick` takes an optional `signal` that ends an open pick and removes its listeners.
+- `createUIFnNativeFilePickerCapability`: a cancel by the person rejects with an `AbortError` instead of `UIFN_FILE_REJECTED`, so a FileUpload that uses it goes back to its earlier state instead of ending in an error. Code that calls `pick` itself and looks for `UIFN_FILE_REJECTED` after a cancel has to look for the `AbortError` now.
+- A Menu or ContextMenu no longer moves focus back to the highlighted item while the highlight stays the same and focus is on another control inside the menu. In Svelte, any key press on such a control moved focus away, so a button lost its Space press. A letter that matches an item still moves the highlight and focus.
+- The shared overlay binding reads `sideOffset`, `alignOffset` and `collisionPadding` from the controller state and follows later changes, so they reach the positioner (side offset 5 and collision padding 8 by default). This also covers direct `createUIFnOverlayDomBinding` calls: for Popover, HoverCard and Tooltip set the values on the controller, because the options of the same name now apply only to controllers without these fields.
+- Treat a malformed selector as matching nothing instead of throwing a raw `SyntaxError`: a tour anchor resolves to no target, and a portal container or environment default container falls back as any unmatched selector does, with one development warning.
+- Keep a mounted portal, its options and its dismissable-layer branch when an update is rejected.
+- Find menu items by comparing `data-value` exactly, so values with quotes, backslashes or line breaks resolve without building a selector.
+- Update the exact UIfn pins.
 
 ## 0.0.37
 

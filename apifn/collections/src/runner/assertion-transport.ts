@@ -1,6 +1,7 @@
 import { types } from "node:util";
 import { DefaultSerializer } from "node:v8";
-import { TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
+import type { AssertionResult } from "../types.js";
+import { createMeter, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
 
 const MAX_DEPTH = 128;
 const MAX_BIGINT_BYTES = 1024;
@@ -10,6 +11,27 @@ const FRAME_OVERHEAD_BYTES = 64;
 const MAX_FRAME_BYTES = TRANSPORT_CHUNK_BYTES - FRAME_OVERHEAD_BYTES;
 /** View items that may be listed for one value. Views of one buffer add almost nothing to its size. */
 const MAX_LISTED_ITEMS = 8 * MAX_FRAME_BYTES;
+
+/** Most bytes the expected or the actual value of one result may take. */
+const MAX_DIAGNOSTIC_BYTES = 64 * 1024;
+/** Most characters of a name or an error. With two values of the largest size, a result always fits a frame. */
+const MAX_TEXT_CHARS = 16 * 1024;
+/** Longer text is not cut, because cutting a text that was joined from parts first builds all of it. */
+const MAX_CUT_CHARS = 4 * MAX_TEXT_CHARS;
+const BRIEF_TEXT_CHARS = 2_000;
+const BRIEF_BUDGET_BYTES = 1024 * 1024;
+/**
+ * Work for the objects of one list of results, sent or not, in steps of about the time that one number
+ * in a list takes. It stops after about 30,000 objects, or fewer when they hold many values.
+ */
+const MAX_STEPS = 500_000;
+const OBJECT_STEPS = 15;
+/** View items and characters are cheaper than other values. */
+const VIEW_ITEMS_PER_STEP = 8;
+const CHARS_PER_STEP = 1_000;
+/** The tag and the length of the list of results in one message. */
+const LIST_OVERHEAD_BYTES = 8;
+const LEFT_OUT = "[value left out: the results hold too many objects]";
 
 // Read through the built-in getters, captured at load: a script can shadow the properties.
 const getter = (prototype: object, key: PropertyKey) => Object.getOwnPropertyDescriptor(prototype, key)?.get;
@@ -40,8 +62,16 @@ function viewGetters(prototype: object) {
 class FrameTooLargeError extends RangeError {}
 
 const tooLarge = () => new FrameTooLargeError("Value exceeds the script transport chunk limit");
-const unsupported = (what = "This kind of value") => new TypeError(`${what} cannot be sent to or from a script`);
-const extraOrMissing = () => unsupported("An array with gaps, or a built-in object with properties of its own,");
+class UnsupportedError extends TypeError {
+  constructor(what: string, readonly reason: string) {
+    super(`${what} cannot be sent to or from a script`);
+  }
+}
+
+const unsupported = (what = "This kind of value", reason = "unsupported type") => new UnsupportedError(what, reason);
+const extraOrMissing = () =>
+  unsupported("An array with gaps, or a built-in object with properties of its own,", "array with gaps or extra properties");
+const tooDeep = () => unsupported("A value nested this deeply", "nested too deeply");
 const notValid = () => new TypeError("Script transport frame is not valid");
 
 /** The kinds from `Date` on are objects, which can be referred to and count as a level. */
@@ -54,6 +84,22 @@ const VIEW_TYPES = [
   "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
   "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
 ];
+
+/** Counts the steps for one list of results. A value that is not sent uses none of the byte budgets. */
+class Work {
+  private steps = 0;
+
+  get spent(): boolean {
+    return this.steps >= MAX_STEPS;
+  }
+
+  add(steps: number): void {
+    if (this.spent) throw new WorkSpentError();
+    this.steps += steps;
+  }
+}
+
+class WorkSpentError extends Error {}
 
 /**
  * One value as the pieces that will be written, with their exact size. No content is copied before
@@ -83,7 +129,11 @@ class Pieces {
   private nextId = 0;
   private listedItems = 0;
 
-  constructor(private readonly value: unknown, private readonly limit: number) {
+  /**
+   * `work` is given for a diagnostic. It limits the time spent on objects, and a view is then written with
+   * only the bytes it shows, not the whole buffer behind it.
+   */
+  constructor(private readonly value: unknown, private readonly limit: number, private readonly work?: Work) {
     this.add(value, 0);
   }
 
@@ -129,6 +179,7 @@ class Pieces {
   private text(text: string): void {
     // The length check comes first so that only text within the limit is scanned.
     if (text.length > this.limit - this.size - this.pending) throw tooLarge();
+    this.work?.add(text.length / CHARS_PER_STEP);
     const wide = /[^\u0000-\u00ff]/.test(text);
     this.byte(wide ? Tag.Utf16 : Tag.Latin1);
     this.count(text.length);
@@ -137,7 +188,7 @@ class Pieces {
   }
 
   private bigint(value: bigint): void {
-    if (value > MAX_BIGINT || value < -MAX_BIGINT) throw unsupported("A BigInt of more than 8,192 bits");
+    if (value > MAX_BIGINT || value < -MAX_BIGINT) throw unsupported("A BigInt of more than 8,192 bits", "BigInt of more than 8,192 bits");
     const digits = (value < 0n ? -value : value).toString(16);
     const hex = digits.length % 2 ? `0${digits}` : digits;
     this.byte(value < 0n ? Tag.NegativeBigInt : Tag.BigInt);
@@ -162,37 +213,55 @@ class Pieces {
     const [buffer, offset, length] = [getters.buffer.call(view), getters.byteOffset.call(view), getters.byteLength.call(view)];
     this.byte(Tag.View);
     this.byte(kind);
-    this.count(offset);
+    this.count(this.work ? 0 : offset);
     this.count(length);
-    this.add(buffer, depth + 1);
+    if (this.work) {
+      if (depth >= MAX_DEPTH) throw tooDeep();
+      this.nextId++;
+      this.bytes(buffer, offset, length);
+    } else this.add(buffer, depth + 1);
     const items = typed ? typedArrayLength.call(view) : 0;
     this.listedItems += items;
-    if (this.listedItems > MAX_LISTED_ITEMS) throw unsupported("A value with this many overlapping views");
+    if (this.listedItems > MAX_LISTED_ITEMS) throw unsupported("A value with this many overlapping views", "too many overlapping views");
     this.requireKeys(view, items);
+  }
+
+  /**
+   * Lists all own properties. A value may be refused right after, so every listing is charged.
+   *
+   * Known limit: one object may be listed in full once per list of results. The engine cannot list only
+   * some of an object's keys, so that one listing can go past the work limit, however many keys the
+   * object has. The objects after it are left out.
+   */
+  private keys(object: object): PropertyKey[] {
+    const keys = Reflect.ownKeys(object);
+    this.work?.add(types.isTypedArray(object) ? keys.length / VIEW_ITEMS_PER_STEP : keys.length);
+    return keys;
   }
 
   /** Refuses an object with properties besides its content, also hidden ones, or an array with gaps. */
   private requireKeys(object: object, count: number): void {
-    if (Reflect.ownKeys(object).length !== count) throw extraOrMissing();
+    if (this.keys(object).length !== count) throw extraOrMissing();
   }
 
   private object(object: object, depth: number): void {
-    if (!isPlain(object)) throw unsupported("An instance of a class");
+    if (!isPlain(object)) throw unsupported("An instance of a class", "class instance");
     if (hasHiddenType(object)) throw unsupported();
-    const keys = Reflect.ownKeys(object);
+    const keys = this.keys(object);
     this.byte(Tag.Object);
     // The shortest property takes three bytes.
     this.pending += keys.length * 3;
     this.count(keys.length);
     for (const key of keys) {
       this.pending -= 3;
-      if (typeof key !== "string") throw unsupported("A symbol property");
+      if (typeof key !== "string") throw unsupported("A symbol property", "symbol property");
       this.text(key);
       this.add(ownValue(object, key), depth + 1);
     }
   }
 
   private add(value: unknown, depth: number): void {
+    this.work?.add(1);
     if (value === undefined) return this.byte(Tag.Undefined);
     if (value === null) return this.byte(Tag.Null);
     if (typeof value === "boolean") return this.byte(value ? Tag.True : Tag.False);
@@ -209,7 +278,8 @@ class Pieces {
       this.byte(Tag.Reference);
       return this.count(id);
     }
-    if (depth > MAX_DEPTH) throw unsupported("A value nested this deeply");
+    if (depth > MAX_DEPTH) throw tooDeep();
+    this.work?.add(OBJECT_STEPS);
     if (types.isProxy(value)) throw unsupported();
     this.ids.set(value, this.nextId++);
 
@@ -237,7 +307,7 @@ class Pieces {
     }
     if (types.isAnyArrayBuffer(value)) {
       // A copy cannot stay shared or resizable.
-      if (types.isSharedArrayBuffer(value) || arrayBufferResizable?.call(value)) throw unsupported("A shared or resizable buffer");
+      if (types.isSharedArrayBuffer(value) || arrayBufferResizable?.call(value)) throw unsupported("A shared or resizable buffer", "shared or resizable buffer");
       return this.bytes(value, 0, arrayBufferLength.call(value));
     }
     this.byte(isMap ? Tag.Map : Tag.Set);
@@ -250,7 +320,7 @@ class Pieces {
 function ownValue(object: object, key: PropertyKey): unknown {
   const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
   if (!descriptor) throw extraOrMissing();
-  if (!descriptor.enumerable || !("value" in descriptor)) throw unsupported("A hidden property or a getter");
+  if (!descriptor.enumerable || !("value" in descriptor)) throw unsupported("A hidden property or a getter", "hidden property or getter");
   return descriptor.value;
 }
 
@@ -441,4 +511,129 @@ function attempt<T>(run: () => T): T {
 export function decodeCookieFrame<T>(bytes: Uint8Array): T {
   if (bytes.byteLength > MAX_FRAME_BYTES) throw cookieFrameTooLarge();
   return decode(bytes) as T;
+}
+
+/** Shortens a text. One far above any limit is replaced by its length, see `MAX_CUT_CHARS`. */
+function boundedText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return text.length > MAX_CUT_CHARS ? textLeftOut(text) : `${text.slice(0, limit - 1)}…`;
+}
+
+const textLeftOut = (text: string) => `[text of ${text.length} characters left out]`;
+
+/**
+ * Scripts written in JavaScript can use any value where the types declare text. Converting an
+ * object could run script code that never returns, so only an error's own message is read.
+ */
+function asText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (types.isNativeError(value)) {
+    const message = Reflect.getOwnPropertyDescriptor(value, "message")?.value;
+    if (typeof message === "string") return message;
+  }
+  const isLong = typeof value === "bigint" && (value > MAX_BIGINT || value < -MAX_BIGINT);
+  return isLong || typeof value === "symbol" || typeof value === "function" || isObject(value) ? "[not text]" : String(value);
+}
+
+const isObject = (value: unknown) => typeof value === "object" && value !== null;
+
+/** Encodes a value on its own, or a text that says why it is not sent. */
+function encodeDiagnostic(value: unknown, work: Work): ArrayBufferLike | undefined {
+  if (value === undefined) return undefined;
+  const encode = (content: unknown) => new Pieces(content, MAX_DIAGNOSTIC_BYTES, isObject(content) ? work : undefined).join().buffer;
+  if (isObject(value) && work.spent) return encode(LEFT_OUT);
+  try {
+    return encode(value);
+  } catch (error) {
+    if (error instanceof WorkSpentError) return encode(LEFT_OUT);
+    if (error instanceof FrameTooLargeError) return encode(typeof value === "string" ? textLeftOut(value) : "[value too large to report]");
+    return encode(`[value cannot be reported${error instanceof UnsupportedError ? `: ${error.reason}` : ""}]`);
+  }
+}
+
+type EncodedResult = [name: string, passed: boolean, error?: string, expected?: ArrayBufferLike, actual?: ArrayBufferLike];
+
+/**
+ * Results with their encoded size. Once the budget for detail is spent, later results keep their
+ * outcome and a shorter name and error, and a final failed result says so. That result also covers
+ * any that no longer fit in the budget for shortened results.
+ */
+function* encodeResults(results: AssertionResult[]): Generator<{ result: EncodedResult; size: number }> {
+  // The part held back is for the final result and the framing of the messages.
+  const detailed = createMeter("Assertion results", MAX_TRANSPORT_BYTES - BRIEF_BUDGET_BYTES - TRANSPORT_CHUNK_BYTES);
+  const brief = createMeter("Shortened assertion results", BRIEF_BUDGET_BYTES);
+  const work = new Work();
+  const encode = ({ name, passed, error }: AssertionResult, limit: number, ...values: (ArrayBufferLike | undefined)[]) => {
+    const text = error === undefined ? undefined : boundedText(asText(error), limit);
+    const result = [boundedText(asText(name), limit), Boolean(passed), text, values[0], values[1]] as EncodedResult;
+    return { result, size: new Pieces(result, MAX_FRAME_BYTES).size };
+  };
+  const fits = (meter: Meter, size: number): boolean => {
+    try {
+      meter.reserve(size);
+    } catch {
+      return false;
+    }
+    meter.spend(size);
+    return true;
+  };
+
+  let shortened = false;
+  for (const result of results) {
+    if (!shortened) {
+      const full = encode(result, MAX_TEXT_CHARS, encodeDiagnostic(result.expected, work), encodeDiagnostic(result.actual, work));
+      if (fits(detailed, full.size)) {
+        yield full;
+        continue;
+      }
+      shortened = true;
+    }
+    const short = encode(result, BRIEF_TEXT_CHARS);
+    if (!fits(brief, short.size)) break;
+    yield short;
+  }
+  if (shortened) {
+    const error = "Assertion results exceeded the transport limit and were shortened";
+    yield encode({ name: "assertion results", passed: false, error }, BRIEF_TEXT_CHARS);
+  }
+}
+
+/**
+ * Encodes the results of a test script into messages. As with cookies, the bytes that are measured
+ * are the bytes to send. This is only the codec: the runner does not call it yet.
+ */
+export function* assertionFrames(results: AssertionResult[]): Generator<Uint8Array> {
+  const limit = MAX_FRAME_BYTES - LIST_OVERHEAD_BYTES;
+  let frame: EncodedResult[] = [];
+  let used = 0;
+  for (const { result, size } of encodeResults(results)) {
+    if (used + size > limit) {
+      yield new Pieces(frame, MAX_FRAME_BYTES).join();
+      frame = [];
+      used = 0;
+    }
+    frame.push(result);
+    used += size;
+  }
+  if (frame.length) yield new Pieces(frame, MAX_FRAME_BYTES).join();
+}
+
+export function decodeAssertionFrame(bytes: Uint8Array): AssertionResult[] {
+  if (bytes.byteLength > MAX_FRAME_BYTES) throw new RangeError("Assertion results exceed the script transport chunk limit");
+  const frame = decode(bytes);
+  if (!Array.isArray(frame)) throw notValid();
+  // A repeated reference to one buffer would otherwise be decoded again each time.
+  let left = bytes.byteLength;
+  const value = (key: "expected" | "actual", buffer: unknown) => {
+    if (buffer === undefined) return {};
+    if (!types.isArrayBuffer(buffer) || buffer.byteLength > MAX_DIAGNOSTIC_BYTES || (left -= buffer.byteLength) < 0) throw notValid();
+    return { [key]: decode(new Uint8Array(buffer)) };
+  };
+  const isText = (text: unknown): text is string => typeof text === "string" && text.length <= MAX_TEXT_CHARS;
+  return frame.map((result) => {
+    if (!Array.isArray(result) || result.length !== 5) throw notValid();
+    const [name, passed, error, expected, actual] = result;
+    if (!isText(name) || typeof passed !== "boolean" || (error !== undefined && !isText(error))) throw notValid();
+    return { name, passed, ...value("expected", expected), ...value("actual", actual), ...(error !== undefined && { error }) };
+  });
 }

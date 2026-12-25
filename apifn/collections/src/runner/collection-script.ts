@@ -2,6 +2,7 @@ import type { CookieJar } from "../types.js";
 import { executePreRequestScript, SCRIPT_TIMEOUT_MS } from "./script-sandbox.js";
 import type { ExecutePreRequestScriptOptions, ScriptExecutionError } from "./script-sandbox.js";
 import {
+  LATE_COOKIE_CALL,
   decodeScriptArgument,
   decodeScriptRequest,
   encodeScriptRequest,
@@ -55,12 +56,23 @@ export async function executeCollectionPreRequestScript(
     try {
       result = await new Promise<ScriptWorkerResult>((resolve, reject) => {
         let completed: ScriptWorkerResult | undefined;
+        let endedByRefusal = false;
         const timeOut = () => reject(new Error(`Script execution timed out after ${timeoutMs}ms`));
         // A result received in time is kept even while the worker is still flushing output.
         const reachDeadline = () => (completed ? resolve(completed) : timeOut());
         timer = setTimeout(reachDeadline, Math.max(0, deadline - performance.now()));
+        const wakeWorker = (cookieSignal: Int32Array) => {
+          Atomics.store(cookieSignal, 0, 1);
+          Atomics.notify(cookieSignal, 0);
+        };
         worker.on("message", (message: ScriptWorkerMessage) => {
-          if (performance.now() >= deadline) {
+          if (completed && message.kind === "cookie" && signal) {
+            // The script's unawaited work must not change the jar once its result is kept.
+            worker.postMessage(LATE_COOKIE_CALL);
+            wakeWorker(signal);
+            // Settle before the worker can report that its own wait for this reply timed out.
+            if (performance.now() >= deadline) reachDeadline();
+          } else if (performance.now() >= deadline) {
             reachDeadline();
           } else if (message.kind === "result") {
             completed = message;
@@ -85,16 +97,20 @@ export async function executeCollectionPreRequestScript(
             } catch (error) {
               reject(new Error(scriptErrorMessage(error)));
             } finally {
-              Atomics.store(signal, 0, 1);
-              Atomics.notify(signal, 0);
+              wakeWorker(signal);
             }
           }
         });
         worker.once("messageerror", reject);
-        worker.once("error", reject);
+        worker.once("error", (error: NodeJS.ErrnoException) => {
+          // Unawaited work can leave the refusal unhandled, which ends the worker. Any other error is a script failure.
+          // Errors travel on their own port, so this one can arrive before the result; exit follows both.
+          if (error?.code === LATE_COOKIE_CALL.code) endedByRefusal = true;
+          else reject(error);
+        });
         worker.once("exit", (exitCode) => {
           // A natural exit lets Node deliver the worker's standard output.
-          if (exitCode === 0 && completed) resolve(completed);
+          if (completed && (exitCode === 0 || endedByRefusal)) resolve(completed);
           else if (performance.now() >= deadline) timeOut();
           else reject(new Error(`Script worker exited without a result (code ${exitCode})`));
         });
