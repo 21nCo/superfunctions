@@ -28,9 +28,9 @@ function rejected(reason: SarifUriRejection): SarifUriPlacement {
   return { status: "rejected", reason };
 }
 
-/** The host of an absolute URI by the standard parser, or undefined when it has none or does not parse. */
+/** The host of an absolute URI by the standard parser, which is empty for a local file, or undefined when it does not parse. */
 function hostOf(uri: string): string | undefined {
-  try { return new URL(uri).hostname || undefined; }
+  try { return new URL(uri).hostname; }
   catch { return undefined; }
 }
 
@@ -102,14 +102,17 @@ export function classifySarifUri(uri: string, root: string): SarifUriPlacement {
   // A reference without a scheme has the workspace's own, so "//host/path" names a file on another host too.
   const rest = scheme === undefined ? uri : uri.slice("file:".length);
   const authority = /^\/\/([^/?#]*)/.exec(rest)?.[1];
-  // Compared as written, because `URL` also reads a drive letter in this position as a local path.
-  const remote = Boolean(authority) && authority?.toLowerCase() !== "localhost";
-  if (remote && !hostOf(`file:${rest}`)) return rejected("malformed-uri");
+  // The parser reads every spelling of localhost as no host. It also reads a drive letter here as a local path.
+  const host = authority ? hostOf(`file:${rest}`) : "";
+  if (host === undefined || /^[a-z][:|]$/i.test(authority ?? "")) return rejected("malformed-uri");
   const path = authority === undefined ? rest : rest.slice(2 + authority.length) || "/";
   const segments = decodeFilePath(path.replace(/[?#].*$/, ""));
   if (!segments) return rejected("unreadable-path");
-  if (remote) return { status: "external", scheme: "file" };
+  if (host) return { status: "external", scheme: "file" };
+
+  const placed = placeLocal(segments, path.startsWith("/"), workspace);
   // A file has no query or fragment. An unescaped "?" or "#" in a file name looks the same, so neither is guessed.
-  if (/[?#]/.test(path) || (scheme === "file" && !path.startsWith("/"))) return { status: "unplaced", reason: "unsupported-form" };
-  return placeLocal(segments, path.startsWith("/"), workspace);
+  const unsupported = /[?#]/.test(path) || (scheme === "file" && !path.startsWith("/"));
+  // An escaping path is refused in every form.
+  return unsupported && placed.status !== "rejected" ? { status: "unplaced", reason: "unsupported-form" } : placed;
 }
