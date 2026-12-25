@@ -97,13 +97,13 @@ async function enforceBodyLimit(ctx: Pick<RouteContext, 'text'>): Promise<void> 
 
 /** The router's own 413 error, answered in the SendFn envelope when middleware lets it through to the router. */
 class EnvelopedPayloadTooLargeError extends RouterPayloadTooLargeError {
-  constructor(error: RouterPayloadTooLargeError, private readonly request: Request) {
+  constructor(error: RouterPayloadTooLargeError, private readonly requestId: string) {
     super(error.message, error.code);
   }
 
   override toResponse(): Response {
     const { code, message, retryable } = new PayloadTooLargeError(this.message);
-    return buildErrorResponse({ code, message, retryable }, createRequestId(this.request), this.statusCode);
+    return buildErrorResponse({ code, message, retryable }, this.requestId, this.statusCode);
   }
 }
 
@@ -120,7 +120,9 @@ const guardBodyReads: Middleware = (req, ctx, next) => {
     try {
       return await read();
     } catch (error) {
-      throw error instanceof RouterPayloadTooLargeError ? new EnvelopedPayloadTooLargeError(error, req) : error;
+      throw error instanceof RouterPayloadTooLargeError
+        ? new EnvelopedPayloadTooLargeError(error, createRequestId(req))
+        : error;
     }
   };
   ctx.json = guard(ctx.json) as RouteContext['json'];

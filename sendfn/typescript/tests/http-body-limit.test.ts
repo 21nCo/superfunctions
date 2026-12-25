@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { ForbiddenError } from '@superfunctions/http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EmailProvider } from '../src/email/provider';
@@ -223,6 +224,34 @@ describe('HTTP request body limit', () => {
         message: 'Request body exceeds the maximum allowed size of 4096 bytes',
         retryable: false,
       },
+      meta: { requestId: 'req_body_limit', version: 'v0' },
+    });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('keeps request credentials out of the 413 error that middleware catches', async () => {
+    const { create, sendEmail } = setup(4096);
+    const { router } = create();
+    let caught: unknown;
+    router.use(async (_req: Request, ctx: any, next: () => Promise<Response>) => {
+      try {
+        await ctx.json();
+      } catch (error) {
+        caught = error;
+        throw error;
+      }
+      return next();
+    });
+
+    const response = await post(router, emailBody(4097).body);
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(inspect(caught, { depth: 4 })).not.toContain('test-admin-key');
+    expect(Object.values(caught as object)).not.toContainEqual(expect.any(Request));
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toEqual({
+      ok: false, data: null,
+      error: { code: 'SENDFN_PAYLOAD_TOO_LARGE', message: 'Request body exceeds the maximum allowed size of 4096 bytes', retryable: false },
       meta: { requestId: 'req_body_limit', version: 'v0' },
     });
     expect(sendEmail).not.toHaveBeenCalled();
