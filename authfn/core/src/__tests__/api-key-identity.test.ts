@@ -3,9 +3,11 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import type { TableSchema } from '@superfunctions/db';
-import { createPendingMigration } from '../../../../packages/cli/src/commands/generate.js';
+import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
+// Not commands/generate.js: the release job installs only this package's dependencies, and that file loads the CLI's.
+import { generateDrizzleMigration } from '../../../../packages/cli/src/utils/generators.js';
 import { introspectSQLite } from '../../../../packages/cli/src/utils/introspection.js';
-import { drizzleAdapter } from '../../../../packages/db/src/adapters/drizzle/index.js';
+import { createMigrationPlan, diffTables } from '../../../../packages/cli/src/utils/schema-diff.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import {
   authenticateApiKey,
@@ -62,17 +64,13 @@ describe('api key schema v5 migration', () => {
   }
 
   async function migrate(sqlite: Database.Database, version: number, currentVersion: number, tables: TableSchema[]) {
-    const pending = createPendingMigration({
-      adapterType: 'drizzle',
-      dialect: 'sqlite',
-      library: { libraryName: 'authfn', namespace: 'authfn', version, tables },
-      currentVersion,
-      currentTables: await introspectSQLite({
-        all: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).all(...params)
-      }, 'authfn_')
-    });
-    sqlite.exec(pending!.migrationFile.content);
-    return pending!.tableDiffs;
+    const currentTables = await introspectSQLite({
+      all: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).all(...params)
+    }, 'authfn_');
+    const diffs = diffTables(tables, currentTables, 'authfn');
+    const plan = createMigrationPlan('authfn', currentVersion, version, diffs);
+    sqlite.exec(generateDrizzleMigration(plan, tables, 'sqlite').content);
+    return diffs;
   }
 
   it('keeps a key created before the migration authenticating after it', async () => {
