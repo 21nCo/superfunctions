@@ -217,10 +217,9 @@ export async function confirmTwoFactorEnrollment(
   code: string,
   pluginConfig: TwoFactorPluginRuntimeConfig = {}
 ): Promise<AuthFnTwoFactorEnrollmentRecord> {
+  // Confirming adds "two-factor" to the session, so a confirmed enrollment
+  // gets the same check as a new one.
   const enrollment = await requireTwoFactorEnrollment(config, userId);
-  if (enrollment.confirmedAt) {
-    return enrollment;
-  }
 
   // The secret is read before the attempt is counted, so a key that cannot
   // be resolved does not use up the owner's attempts.
@@ -234,7 +233,7 @@ export async function confirmTwoFactorEnrollment(
     model: 'two_factor_enrollments',
     where: [{ field: 'id', operator: 'eq', value: enrollment.id }],
     data: {
-      confirmedAt: now,
+      confirmedAt: enrollment.confirmedAt ?? now,
       updatedAt: now
     },
     namespace: namespace(config)
