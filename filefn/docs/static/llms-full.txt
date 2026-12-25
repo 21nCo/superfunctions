@@ -5589,7 +5589,8 @@ export function getFilefnClient(
   if (!current) {
     const { userId, tenantId } = session;
     const client = createFileFnClient({
-      baseUrl: mount,
+      // Absolute, so a <base href> cannot send the bearer token to another origin.
+      baseUrl: new URL(mount, location.origin).href,
       credentials: "omit",
       getAuthHeaders: () => requireHeadersFor(userId, tenantId),
       offline: {
@@ -5624,7 +5625,7 @@ export async function loadPreviewSource(
   }
   const target = new URL(`${mount}${url}`, location.origin);
   if (!target.pathname.startsWith(`${mount}/proxy/files/`)) throw new Error("Invalid FileFn preview URL");
-  return fetchPreview(target.pathname + target.search, requireHeadersFor(session.userId, session.tenantId), signal);
+  return fetchPreview(target.href, requireHeadersFor(session.userId, session.tenantId), signal);
 }
 
 async function fetchPreview(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<Blob> {

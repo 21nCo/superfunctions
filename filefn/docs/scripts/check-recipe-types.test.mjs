@@ -436,6 +436,7 @@ test("the SvelteKit framework starts one account sync and authorizes only mounte
     sessions,
     durable: true,
     location: { origin: "https://app.example" },
+    document: { baseURI: "https://other.example/" }, // a <base href> must not receive the bearer token
     makeClient: (options) => ({
       options,
       getOfflineQueue: () => ({ capabilities: () => ({ durable: globalThis.durable }) }),
@@ -443,7 +444,7 @@ test("the SvelteKit framework starts one account sync and authorizes only mounte
       dispose: () => calls.push("disposed"),
     }),
     fetch: async (url, options) => {
-      calls.push([url, options]);
+      calls.push([new URL(url, document.baseURI).href, options]); // resolved as the browser does
       return new Response("image");
     },
   };
@@ -457,6 +458,7 @@ test("the SvelteKit framework starts one account sync and authorizes only mounte
     assert.deepEqual(calls, ["started"]);
     assert.equal(first.options.offline.implicitReplay, false);
     assert.equal(first.options.credentials, "omit");
+    assert.equal(first.options.baseUrl, "https://app.example/filefn");
     assert.deepEqual(first.options.getAuthHeaders(), { Authorization: "Bearer test-token-a" });
 
     const signal = new AbortController().signal;
@@ -468,7 +470,7 @@ test("the SvelteKit framework starts one account sync and authorizes only mounte
     const preview = await loadPreviewSource(proxyUrl, sessions.current, signal);
     assert.equal(await preview.text(), "image");
     assert.deepEqual(calls.pop(), [
-      `/filefn${proxyUrl}`,
+      `https://app.example/filefn${proxyUrl}`,
       { credentials: "omit", headers: { Authorization: "Bearer test-token-a" }, redirect: "error", signal },
     ]);
     // A signed URL that needs headers is fetched with them, never with the bearer token.
