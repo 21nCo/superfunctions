@@ -38,13 +38,14 @@ import { SuppressionManager } from './suppression/manager';
 import { AwsSesWebhookHandler } from './events/webhook-handler';
 import type { SnsMessage } from './events/aws-sns-verifier';
 import { welcomeEmailTemplate, passwordResetTemplate, notificationTemplate } from './templates/defaults';
-import { createRouter } from '@superfunctions/http';
+import { createRouter, PayloadTooLargeError as RouterPayloadTooLargeError } from '@superfunctions/http';
 import { wrapWithSchema, type Adapter } from '@superfunctions/db';
 import { randomUUID } from 'node:crypto';
 import { getSchema } from './schema';
 import {
   DatabaseError,
   EmailProviderError,
+  PayloadTooLargeError,
   PushProviderError,
   SendfnError,
   SmsProviderError,
@@ -61,16 +62,29 @@ interface CanonicalMeta {
   version: 'v0';
 }
 
+// Fits the 10 MiB of attachments that SES takes (about 13.4 MiB as base64) with the message text.
+const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
+
 const SUPPORTED_PUSH_PLATFORMS = ['ios', 'android', 'web'] as const;
 
 async function parseJsonBody<T = unknown>(ctx: { json(): Promise<unknown> }): Promise<T> {
   try {
     return await ctx.json() as T;
   } catch (error) {
+    if (error instanceof RouterPayloadTooLargeError) {
+      throw new PayloadTooLargeError(error.message, { cause: error });
+    }
     throw new ValidationError('Request body must be valid JSON', {
       code: 'SENDFN_VALIDATION_ERROR', retryable: false, cause: error,
     });
   }
+}
+
+function resolveMaxBodyBytes(value: number = DEFAULT_MAX_BODY_BYTES): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ValidationError('`apiConfig.maxBodyBytes` must be a positive whole number of bytes');
+  }
+  return value;
 }
 
 function isPlatform(value: string): value is Platform {
@@ -167,10 +181,12 @@ export class Sendfn implements SendfnClient {
   private whatsappInitialization: Promise<void> = Promise.resolve();
   private pushInitialization: Promise<void> = Promise.resolve();
   private closed = false;
+  private readonly maxBodyBytes: number;
 
   public router: any;
 
   constructor(private config: SendfnConfig) {
+    this.maxBodyBytes = resolveMaxBodyBytes(config.apiConfig?.maxBodyBytes);
     const configuredPushProviders = config.pushProviders ?? {};
     const unsupportedPushPlatforms = Object.keys(configuredPushProviders).filter(
       (platform) => !isPlatform(platform)
@@ -365,7 +381,9 @@ export class Sendfn implements SendfnClient {
                   ? 400
                   : error.code === 'SENDFN_VALIDATION_ERROR'
                     ? 400
-                    : 500;
+                    : error instanceof PayloadTooLargeError
+                      ? 413
+                      : 500;
 
             return buildErrorResponse(
               {
@@ -396,6 +414,7 @@ export class Sendfn implements SendfnClient {
       const adminRouteMiddleware = [adminAuthMiddleware];
 
       this.router = createRouter({
+          maxBodyBytes: this.maxBodyBytes,
           routes: [
               // POST /email
               {

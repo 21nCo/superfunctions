@@ -128,6 +128,8 @@ app.listen(3000);
 // POST /webhooks/aws-ses - Present only when awsSns.topicArns is configured
 ```
 
+Every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails.
+
 ## Configuration
 
 ```typescript
@@ -150,6 +152,7 @@ interface SendfnConfig {
   enableApi?: boolean;            // default: false
   apiConfig?: {
     adminKey?: string;           // Required if enableApi is true
+    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB)
   };
 }
 ```

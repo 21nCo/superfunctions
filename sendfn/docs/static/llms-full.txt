@@ -198,6 +198,12 @@ const client = sendfn({ database, enableApi: true, apiConfig: { adminKey: proces
 
 In an actual deployment, also configure the providers those routes need. Keep the admin key server-side, use TLS, and place the router behind the application's normal ingress controls. The [TypeScript reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md#2-use-the-api-router) lists the routes.
 
+## Request size limit
+
+All routes share one limit for the size of a request body: 16 MiB (16,777,216 bytes) by default, enough for 10 MiB of attachments as base64 with the message text. Set `apiConfig.maxBodyBytes` to a positive whole number of bytes to change it; any other value fails when the client is created.
+
+A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`, `retryable: false` and the request ID. A body parser in front of the router, such as `express.json`, has its own limit: set both.
+
 ---
 
 <!-- page:docs:idempotency.md path:/docs/idempotency -->
@@ -797,6 +803,8 @@ app.listen(3000);
 // POST /webhooks/aws-ses - Present only when awsSns.topicArns is configured
 ```
 
+Every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails.
+
 ## Configuration
 
 ```typescript
@@ -819,6 +827,7 @@ interface SendfnConfig {
   enableApi?: boolean;            // default: false
   apiConfig?: {
     adminKey?: string;           // Required if enableApi is true
+    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB)
   };
 }
 ```
