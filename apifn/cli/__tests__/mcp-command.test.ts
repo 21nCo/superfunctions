@@ -375,7 +375,8 @@ describe("apifn mcp options and config (in process)", () => {
   it.each([
     ["a relative server URL", `{ "openapi": "3.1.0", "servers": [{ "url": "/api?token=test-spec-credential" }], "paths": {} }`, "server URL is not an absolute http(s) URL"],
     ["a syntax error", `openapi: 3.1.0\nx-key: "test-spec-credential" test-spec-credential\n`, /openapi\.yml is not valid YAML or JSON: [A-Z_]+ at line 2, column \d+/],
-    ["an unresolved alias", "openapi: 3.1.0\nx-key: *test-spec-credential\n", "openapi.yml is not valid YAML or JSON"],
+    ["an unresolved alias", "openapi: 3.1.0\nx-key: *test-spec-credential\n", "openapi.yml is not valid YAML or JSON: an alias cannot be resolved"],
+    ["an unknown tag", "openapi: 3.1.0\nservers: []\nx-key: !test-spec-credential value\n", /openapi\.yml: YAML warning TAG_RESOLVE_FAILED at line 3, column \d+\n[^]*lists no servers/],
   ] as const)("refuses a spec with %s without printing its text", async (_name, source, message) => {
     const dir = await tempDir("apifn-mcp-spec-text-");
     await writeFile(path.join(dir, "openapi.yml"), source);

@@ -149,15 +149,21 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * The values of a plain container's own keys, each checked to be an enumerable data property with
  * a string key: the only keys the IPC snapshot copies, so validation and the snapshot see the same
  * data. A symbol key, a non-enumerable or accessor property is an error, never silently dropped.
+ * `keyLabel` names a key in that error.
  */
-function ownDataEntries(value: object, pathLabel: string, skip?: (key: string) => boolean): Array<[string, unknown]> {
+function ownDataEntries(
+  value: object,
+  pathLabel: string,
+  skip?: (key: string) => boolean,
+  keyLabel: (key: string) => string = (key) => `${pathLabel}.${key}`
+): Array<[string, unknown]> {
   const entries: Array<[string, unknown]> = [];
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key === "symbol") throw new Error(`${pathLabel} must not have symbol keys`);
     if (skip?.(key)) continue;
     const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
     if (!descriptor.enumerable || !("value" in descriptor)) {
-      throw new Error(`${pathLabel}.${key} must be a plain enumerable data property`);
+      throw new Error(`${keyLabel(key)} must be a plain enumerable data property`);
     }
     entries.push([key, descriptor.value]);
   }
@@ -204,9 +210,10 @@ function validateMcpConfig(value: unknown): void {
     if (!isPlainRecord(mcp.headers)) {
       throw new Error("mcp.headers must be an object of header name to environment variable name");
     }
-    for (const [key, variable] of ownDataEntries(mcp.headers, "mcp.headers")) {
+    // An error never repeats a header's name: it may be a credential given there by mistake.
+    for (const [index, [, variable]] of ownDataEntries(mcp.headers, "mcp.headers", undefined, () => "each mcp.headers entry").entries()) {
       if (typeof variable !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable)) {
-        throw new Error(`mcp.headers.${key} must name an environment variable`);
+        throw new Error(`mcp.headers entry ${index + 1} must name an environment variable`);
       }
     }
   }

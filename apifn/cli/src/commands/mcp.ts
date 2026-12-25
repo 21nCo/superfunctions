@@ -384,8 +384,9 @@ function formatTools(result: FromOpenApiResult<undefined>): string {
     operation: describeOperation(tool.operation),
     access: tool.annotations.readOnlyHint ? "read-only" : "mutating",
   }));
-  const width = Math.max(0, ...rows.map((row) => row.name.length));
-  const opWidth = Math.max(0, ...rows.map((row) => row.operation.length));
+  // Not Math.max(...rows): a large document has more rows than a call takes arguments.
+  const width = rows.reduce((max, row) => Math.max(max, row.name.length), 0);
+  const opWidth = rows.reduce((max, row) => Math.max(max, row.operation.length), 0);
   const lines = rows.map(({ name, operation, access }) => {
     return `  ${name.padEnd(width)}  ${operation.padEnd(opWidth)}  ${access}`;
   });

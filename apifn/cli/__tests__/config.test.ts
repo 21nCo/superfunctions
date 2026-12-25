@@ -83,16 +83,16 @@ describe("config loading", () => {
       // A Map (or Headers) has no own entries to read, so its credentials would vanish silently.
       ["{ headers: new Map([['Authorization', 'API_TOKEN']]) }", "mcp.headers must be an object"],
       ["{ headers: ['API_TOKEN'] }", "mcp.headers must be an object"],
-      ["{ headers: { Authorization: 'Bearer x y' } }", "mcp.headers.Authorization must name an environment variable"],
+      ["{ headers: { Authorization: 'Bearer x y' } }", "mcp.headers entry 1 must name an environment variable"],
       // Entries Object.entries skips would also vanish: symbol keys, non-enumerable and accessor properties.
       ["{ headers: { [Symbol('Authorization')]: 'API_TOKEN' } }", "mcp.headers must not have symbol keys"],
       [
         "{ headers: Object.defineProperty({}, 'Authorization', { value: 'API_TOKEN', enumerable: false }) }",
-        "mcp.headers.Authorization must be a plain enumerable data property",
+        "each mcp.headers entry must be a plain enumerable data property",
       ],
       [
         "{ headers: Object.defineProperty({}, 'Authorization', { get: () => 'API_TOKEN', enumerable: true }) }",
-        "mcp.headers.Authorization must be a plain enumerable data property",
+        "each mcp.headers entry must be a plain enumerable data property",
       ],
       ["{ http: 8080 }", "Unknown config field: mcp.http"],
       ["{ timeout: 0 }", "mcp.timeout must be an integer"],

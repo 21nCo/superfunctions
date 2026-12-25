@@ -11,7 +11,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Writable } from "node:stream";
-import { LineCounter, YAMLParseError, parse as parseYaml } from "yaml";
+import { LineCounter, parseDocument, type YAMLError } from "yaml";
 import { loadConfig, snapshotMcpConfig, type ApifnMcpConfig } from "../config.js";
 import { isDeepStrictEqual, types } from "node:util";
 import { introspectRouter } from "@apifn/core";
@@ -112,15 +112,20 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
   return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
 }
 
-/** Parses a spec. An error names the place only: the text there may hold a credential. */
+/** Parses a spec. An error or warning names the place only: the text there may hold a credential. */
 function parseSpec(text: string, specPath: string): unknown {
   const lineCounter = new LineCounter();
+  const place = ({ code, pos }: YAMLError) => {
+    const { line, col } = lineCounter.linePos(pos[0]);
+    return `${code} at line ${line}, column ${col}`;
+  };
+  const document = parseDocument(text, { prettyErrors: false, lineCounter });
+  if (document.errors.length > 0) throw new Error(`${specPath} is not valid YAML or JSON: ${place(document.errors[0])}`);
+  for (const warning of document.warnings) console.error(`${specPath}: YAML warning ${place(warning)}`);
   try {
-    return parseYaml(text, { prettyErrors: false, lineCounter });
-  } catch (error) {
-    if (!(error instanceof YAMLParseError)) throw new Error(`${specPath} is not valid YAML or JSON`);
-    const { line, col } = lineCounter.linePos(error.pos[0]);
-    throw new Error(`${specPath} is not valid YAML or JSON: ${error.code} at line ${line}, column ${col}`);
+    return document.toJS() as unknown;
+  } catch {
+    throw new Error(`${specPath} is not valid YAML or JSON: an alias cannot be resolved`);
   }
 }
 
