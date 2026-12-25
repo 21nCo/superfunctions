@@ -97,13 +97,13 @@ pluginRuntime: {
 }
 ```
 
-The callback receives the user's `id` and `primaryEmail` (absent when the user has none) and returns, or resolves to, a boolean. It runs on `/2fa/enroll` and `/2fa/confirm`, after the session and CSRF checks and before any enrollment is read or written, so an enrollment started before a restriction cannot be confirmed after it.
+The callback receives the user's `id` and `primaryEmail` (absent when the user has none) and returns, or resolves to, a boolean. It runs on `/2fa/enroll` and `/2fa/confirm`, after the session and CSRF checks and before any enrollment is read or written. An enrollment started before a restriction is therefore refused at `/2fa/confirm` when the callback runs after the restriction takes effect. The callback runs once per request, so a request it has already allowed can still finish.
 
-Decide by account `id`. `primaryEmail` may be unverified: password sign-up returns a session without verifying the address (see [Unverified accounts](./password#unverified-accounts)), so a matching address does not prove that the user owns it. If eligibility depends on an email address or domain, also check in the callback that the account's email is verified.
+Decide by account `id`. `primaryEmail` may be unverified: password sign-up returns a session without verifying the address (see [Unverified accounts](/docs/plugins/password#unverified-accounts)), so a matching address does not prove that the user owns it. If eligibility depends on an email address or domain, also check in the callback that the account's email is verified.
 
 Only `true` allows the request. `false`, any other value, a thrown error or a rejected promise fails it with `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). AuthFn does not report the callback's own error anywhere, so log failures inside the callback.
 
-Users who already enrolled are not affected: sign-in challenges, recovery codes and `/2fa/disable` never call it.
+Users who already enrolled can still sign in with two-factor, use recovery codes and turn it off: sign-in challenges, recovery codes and `/2fa/disable` never call the callback. `/2fa/enroll` and `/2fa/confirm` always do, so if the callback now refuses such a user, repeating either request returns the same 403.
 
 ## Sign-in with 2FA
 
