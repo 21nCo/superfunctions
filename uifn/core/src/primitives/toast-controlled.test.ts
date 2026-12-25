@@ -336,4 +336,76 @@ describe('toast-controlled: the toasts input after creation', () => {
     expect(removed.onAnnounce.mock.calls).toEqual([['retry', 'polite'], ['retry', 'assertive']]);
     removed.toast.destroy();
   });
+
+  it('keeps the running deadline when a list patch leaves the duration as it is', () => {
+    const { scheduler, toast, visible, onDismiss } = setup({ duration: 100, toasts: [{ id: 'a', title: 'Saving' }] });
+    scheduler.advanceBy(40);
+    toast.update({ toasts: [{ id: 'a', title: 'Still saving', description: 'Almost there' }] });
+    scheduler.advanceBy(40);
+    toast.update({ toasts: [{ id: 'a', title: 'Saved', politeness: 'assertive', duration: 100 }] });
+    expect(toast.state.visible[0]).toMatchObject({ title: 'Saved', description: '', politeness: 'assertive' });
+    scheduler.advanceBy(19);
+    expect(visible()).toEqual(['a']);
+    scheduler.advanceBy(1);
+    expect(visible()).toEqual([]);
+    expect(onDismiss.mock.calls).toEqual([['a', 'timeout']]);
+    toast.destroy();
+  });
+
+  it('starts the timer again for a new duration, and for any direct update', () => {
+    const { scheduler, toast, visible } = setup({ toasts: [{ id: 'a', duration: 100 }, { id: 'b', duration: 100 }] });
+    scheduler.advanceBy(80);
+    toast.update({ toasts: [{ id: 'a', duration: 50 }, { id: 'b', duration: 100 }] });
+    toast.actions.update('b', { title: 'Saved' });
+    scheduler.advanceBy(49);
+    expect(visible()).toEqual(['a', 'b']);
+    scheduler.advanceBy(1);
+    expect(visible()).toEqual(['b']);
+    scheduler.advanceBy(50);
+    expect(visible()).toEqual([]);
+    toast.destroy();
+  });
+
+  it('keeps a paused toast paused, with the time it had left, when the list patches it', () => {
+    const { scheduler, toast, visible } = setup({ toasts: [{ id: 'a', title: 'Saving', duration: 100 }] });
+    scheduler.advanceBy(80);
+    toast.actions.pause('hover');
+    toast.update({ toasts: [{ id: 'a', title: 'Saved', duration: 100 }] });
+    expect(toast.state.visible[0]).toMatchObject({ title: 'Saved', status: 'paused', remaining: 20 });
+    scheduler.advanceBy(200);
+    expect(visible()).toEqual(['a']);
+    toast.actions.resume('hover');
+    scheduler.advanceBy(19);
+    expect(visible()).toEqual(['a']);
+    scheduler.advanceBy(1);
+    expect(visible()).toEqual([]);
+    toast.destroy();
+  });
+
+  it('starts no timer when onAnnounce destroys the controller', () => {
+    const scheduler = createManualRuntimeScheduler();
+    const setTimeout = vi.spyOn(scheduler, 'setTimeout');
+    const toast = createToastController(
+      { toasts: [], onAnnounce: () => toast.destroy() },
+      { scheduler, now: scheduler.now, scopeId: 'toast-controlled' },
+    );
+    toast.update({ toasts: [{ id: 'a', duration: 100 }] });
+    expect(setTimeout).not.toHaveBeenCalled();
+  });
+
+  it('leaves a toast added through actions alone when a listed duplicate of it leaves the list', () => {
+    const { toast, visible, queued, onDismiss } = setup({ limit: 1, toasts: [] });
+    toast.actions.add({ id: 'shown' });
+    toast.actions.add({ id: 'waiting' });
+    toast.update({ toasts: [{ id: 'shown' }, { id: 'waiting' }] });
+    toast.update({ toasts: [] });
+    expect([visible(), queued()]).toEqual([['shown'], ['waiting']]);
+    expect(onDismiss).not.toHaveBeenCalled();
+    toast.actions.dismiss('shown');
+    toast.update({ toasts: [{ id: 'shown' }] });
+    toast.update({ toasts: [] });
+    expect([visible(), queued()]).toEqual([['waiting'], []]);
+    expect(onDismiss.mock.calls).toEqual([['shown', 'programmatic'], ['shown', 'controlled']]);
+    toast.destroy();
+  });
 });
