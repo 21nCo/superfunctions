@@ -75,14 +75,35 @@ function resolveContent(record: ModalRecord): HTMLElement | null {
     : record.options.content;
 }
 
-function isolationContainer(root: UIFnDomRoot, document: Document): ParentNode & Node {
-  if (root.nodeType === 9) return (document.body ?? document.documentElement) as ParentNode & Node;
-  return root as ParentNode & Node;
+function enclosingShadowRoot(node: Node): ShadowRoot | null {
+  const root = node.getRootNode();
+  return root.nodeType === 11 && 'host' in root ? root as ShadowRoot : null;
+}
+
+/** `Node.contains()` that also reaches into the shadow trees below `ancestor`. */
+function composedContains(ancestor: Node, node: Node): boolean {
+  for (let current: Node | undefined = node; current; current = enclosingShadowRoot(current)?.host) {
+    if (ancestor.contains(current)) return true;
+  }
+  return false;
+}
+
+/**
+ * The containers whose children are background: the scope's own, and every shadow root between it and the modal
+ * content, because a portal can mount the content in a shadow tree below the scope root.
+ */
+function isolationContainers(root: UIFnDomRoot, document: Document, content: Element | null): ParentNode[] {
+  const containers: ParentNode[] = [root.nodeType === 9 ? document.body ?? document.documentElement : root];
+  for (
+    let shadow = content && enclosingShadowRoot(content);
+    shadow && shadow !== root && composedContains(root, shadow.host);
+    shadow = enclosingShadowRoot(shadow.host)
+  ) containers.push(shadow);
+  return containers;
 }
 
 function isProtected(element: Element, protectedElements: readonly Element[]): boolean {
-  return protectedElements.some((allowed) =>
-    element === allowed || element.contains(allowed) || allowed.contains(element));
+  return protectedElements.some((allowed) => composedContains(element, allowed) || allowed.contains(element));
 }
 
 function isIOS(window: Window): boolean {
@@ -161,8 +182,8 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     restoreIsolation();
     if (record.options.isolate === false) return;
     const protectedElements = activeProtected(record);
-    const container = isolationContainer(scope.root, scope.document);
-    for (const child of Array.from(container.children)) {
+    const containers = isolationContainers(scope.root, scope.document, resolveContent(record));
+    for (const child of containers.flatMap((container) => Array.from(container.children))) {
       if (isProtected(child, protectedElements)) continue;
       const html = child as HTMLElement;
       isolation.set(child, {

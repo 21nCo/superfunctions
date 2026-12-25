@@ -34,4 +34,12 @@ export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptio
   'portal-environment-default': () => ({
     environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: appPortalRoot() } },
   }),
+  // An app that keeps its themed overlays in a web component, next to other content of that component.
+  'portal-shadow-environment-default': () => {
+    const shadow = appPortalRoot().attachShadow({ mode: 'open' });
+    const sibling = document.createElement('button');
+    sibling.textContent = 'Shadow background';
+    shadow.append(sibling);
+    return { environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: shadow } } };
+  },
 };

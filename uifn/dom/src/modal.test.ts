@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createUIFnModalManager } from './modal';
+import { createUIFnDomScope, type UIFnDomRoot, type UIFnDomScope } from './scope';
+
+let scopes: UIFnDomScope[] = [];
+let background: HTMLElement;
+let app: HTMLElement;
+let host: HTMLElement;
+let shadow: ShadowRoot;
+
+function append(parent: ParentNode, id: string): HTMLElement {
+  const element = document.createElement('div');
+  element.id = id;
+  parent.append(element);
+  return element;
+}
+
+function openModal(content: HTMLElement, root: UIFnDomRoot = document) {
+  const scope = createUIFnDomScope({ root });
+  scopes.push(scope);
+  return createUIFnModalManager(scope).acquire({ content, lockScroll: false });
+}
+
+const isolated = (...elements: HTMLElement[]) =>
+  elements.map((element) => element.getAttribute('aria-hidden') === 'true' && element.inert === true);
+
+beforeEach(() => {
+  background = append(document.body, 'background');
+  app = append(document.body, 'app');
+  host = append(app, 'host');
+  shadow = host.attachShadow({ mode: 'open' });
+});
+
+afterEach(() => {
+  scopes.forEach((scope) => scope.destroy());
+  scopes = [];
+  document.body.replaceChildren();
+});
+
+describe('modal isolation across shadow roots', () => {
+  it('keeps the shadow host around the content usable and isolates the rest of both trees', () => {
+    const sibling = append(shadow, 'sibling');
+    const content = append(append(shadow, 'portal'), 'content');
+    const modal = openModal(content);
+    expect(isolated(background, sibling)).toEqual([true, true]);
+    expect(isolated(app, host, content.parentElement!, content)).toEqual([false, false, false, false]);
+
+    modal.destroy();
+    expect(isolated(background, sibling)).toEqual([false, false]);
+    expect(background.hasAttribute('aria-hidden') || sibling.hasAttribute('aria-hidden')).toBe(false);
+  });
+
+  it('reaches content through nested shadow roots', () => {
+    const outerSibling = append(shadow, 'outer-sibling');
+    const innerHost = append(shadow, 'inner-host');
+    const inner = innerHost.attachShadow({ mode: 'open' });
+    const innerSibling = append(inner, 'inner-sibling');
+    const content = append(inner, 'content');
+    openModal(content);
+    expect(isolated(background, outerSibling, innerSibling)).toEqual([true, true, true]);
+    expect(isolated(app, innerHost, content)).toEqual([false, false, false]);
+  });
+
+  it('keeps a branch in a shadow tree usable while the content is in the document', () => {
+    const content = append(document.body, 'content');
+    const branch = append(shadow, 'branch');
+    const modal = openModal(content);
+    expect(isolated(app)).toEqual([true]);
+    const release = modal.addBranch(branch);
+    expect(isolated(background, app, content)).toEqual([true, false, false]);
+    release();
+    expect(isolated(app)).toEqual([true]);
+  });
+
+  it('keeps isolating the content siblings when their shadow host is a branch', () => {
+    const sibling = append(shadow, 'sibling');
+    openModal(append(shadow, 'content')).addBranch(host);
+    expect(isolated(sibling, app)).toEqual([true, false]);
+  });
+
+  it('leaves elements outside the scope root alone', () => {
+    const scopeRoot = append(shadow, 'scope-root');
+    const outside = append(shadow, 'outside');
+    const inside = append(scopeRoot, 'inside');
+    openModal(append(scopeRoot, 'content'), scopeRoot);
+    expect(isolated(inside)).toEqual([true]);
+    expect(isolated(outside, background, app)).toEqual([false, false, false]);
+  });
+});

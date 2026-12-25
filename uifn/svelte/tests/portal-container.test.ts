@@ -20,6 +20,16 @@ afterEach(() => {
 });
 
 describe('Svelte portal containers', () => {
+  it('keeps a modal Dialog usable when the environment default is a shadow root', async () => {
+    const shadow = given.attachShadow({ mode: 'open' });
+    const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: shadow } };
+    render(PortalContainerHarness, { props: { primitive: 'Dialog', environment } });
+    await waitFor(() => expect(fallback.getAttribute('aria-hidden')).toBe('true'));
+    expect(given.getAttribute('aria-hidden')).toBeNull();
+    shadow.querySelector<HTMLElement>('[role="dialog"] button')!.click();
+    await waitFor(() => expect(fallback.getAttribute('aria-hidden')).toBeNull());
+  });
+
   it.each(['Menu', 'Popover', 'Select'])('%s keeps its ARIA references while its container is detached', async (primitive) => {
     const container = document.createElement('div');
     const view = render(PortalContainerHarness, { props: { primitive, container } });

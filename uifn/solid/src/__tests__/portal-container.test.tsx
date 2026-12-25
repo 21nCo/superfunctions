@@ -41,7 +41,7 @@ const trees: Record<string, (props: TreeProps) => JSX.Element> = {
     <Dialog.Root defaultOpen environment={props.environment}>
       <Dialog.Trigger>Open</Dialog.Trigger>
       <Dialog.Portal container={props.container} data-testid="portaled">
-        <Dialog.Content aria-label="Dialog">Dialog text</Dialog.Content>
+        <Dialog.Content aria-label="Dialog">Dialog text <Dialog.Close>Close</Dialog.Close></Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
   ),
@@ -60,6 +60,19 @@ afterEach(() => {
 });
 
 describe('Solid portal containers', () => {
+  it('keeps a modal Dialog usable when the environment default is a shadow root', async () => {
+    const [app, background, host] = ['app', 'background', 'host'].map(() => document.body.appendChild(document.createElement('div')));
+    const shadow = app.attachShadow({ mode: 'open' });
+    const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: shadow } };
+    dispose = render(() => trees.Dialog({ environment }), host);
+    await settle();
+    expect(app.getAttribute('aria-hidden')).toBeNull();
+    expect(background.getAttribute('aria-hidden')).toBe('true');
+    shadow.querySelector<HTMLElement>('[role="dialog"] button')!.click();
+    await settle();
+    expect(background.getAttribute('aria-hidden')).toBeNull();
+  });
+
   it.each(Object.keys(trees))('%s mounts in its container, else in the environment default', async (name) => {
     const given = document.createElement('div');
     given.id = 'given-container';

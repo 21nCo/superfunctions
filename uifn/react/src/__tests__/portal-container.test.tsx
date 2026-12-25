@@ -47,7 +47,7 @@ const trees: Record<string, (options: TreeOptions) => React.ReactElement> = {
     <Dialog defaultOpen environment={environment}>
       <Dialog.Trigger>Open</Dialog.Trigger>
       <Dialog.Portal container={container} data-testid="content">
-        <Dialog.Content aria-label="Dialog">Dialog text</Dialog.Content>
+        <Dialog.Content aria-label="Dialog">Dialog text <Dialog.Close>Close</Dialog.Close></Dialog.Content>
       </Dialog.Portal>
     </Dialog>
   ),
@@ -145,6 +145,15 @@ describe('React portal containers', () => {
       </Dialog>,
     );
     expect(content()?.parentElement).toBe(given);
+  });
+
+  it('keeps a modal Dialog usable when the environment default is a shadow root', async () => {
+    const shadow = given.attachShadow({ mode: 'open' });
+    await render(trees.Dialog({ environment: environmentWith(shadow) }));
+    expect(given.getAttribute('aria-hidden')).toBeNull();
+    expect(fallback.getAttribute('aria-hidden')).toBe('true');
+    await act(async () => shadow.querySelector<HTMLElement>('[role="dialog"] button')!.click());
+    expect(fallback.getAttribute('aria-hidden')).toBeNull();
   });
 
   it('moves an input-only Combobox popup only when it has a container', async () => {

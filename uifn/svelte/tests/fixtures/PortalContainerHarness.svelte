@@ -39,7 +39,7 @@
   <Dialog.Root defaultOpen {environment}>
     <Dialog.Trigger data-testid="trigger" title={triggerTitle}>Open</Dialog.Trigger>
     <Dialog.Portal {container} data-testid="portaled">
-      <Dialog.Content aria-label="Dialog">Dialog text</Dialog.Content>
+      <Dialog.Content aria-label="Dialog">Dialog text <Dialog.Close>Close</Dialog.Close></Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>
 {/if}

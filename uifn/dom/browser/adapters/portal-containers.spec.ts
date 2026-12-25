@@ -41,4 +41,29 @@ for (const framework of ADAPTER_FRAMEWORKS) {
       await expect(page.locator('[data-portaled]')).toHaveCount(0);
     });
   }
+
+  test(`${framework} portal-shadow-environment-default: a modal dialog in a shadow tree stays usable`, async ({ page }) => {
+    await mountAdapterScenario(page, framework, 'portal-shadow-environment-default');
+    const trigger = page.getByText('Open dialog', { exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Dialog', exact: true });
+    const close = dialog.getByRole('button', { name: 'Close dialog' });
+    const background = page.getByText('Shadow background', { exact: true });
+
+    await trigger.click();
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate((node) => (node.getRootNode() as ShadowRoot).host?.id)).toBe('app-portal-root');
+    await expect(dialog).toHaveCSS('color', 'rgb(12, 34, 56)');
+    await expect(background).toHaveAttribute('aria-hidden', 'true');
+    await close.click();
+    await expect(dialog).toBeHidden();
+    await expect(background).not.toHaveAttribute('aria-hidden', 'true');
+
+    await trigger.click();
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden();
+    await unmountAdapterScenario(page);
+  });
 }
