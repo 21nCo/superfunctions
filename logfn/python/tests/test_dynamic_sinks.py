@@ -215,6 +215,30 @@ def test_comparing_sinks_never_runs_their_own_equality() -> None:
     assert [event["msg"] for event in events] == ["delivered", "delivered"]
 
 
+def test_comparing_sinks_never_runs_their_metaclass_equality() -> None:
+    class Meta(type):
+        def __eq__(cls, other: object) -> bool:
+            raise RuntimeError("compared by value")
+
+        __hash__ = type.__hash__
+
+    class Capture(metaclass=Meta):
+        def __init__(self) -> None:
+            self.events: list[LogEvent] = []
+
+        def __call__(self, batch: list[LogEvent]) -> None:
+            self.events.extend(batch)
+
+    errors: list[BaseException] = []
+    configured, attached = Capture(), Capture()
+    logger = Logger("app", [configured], on_error=lambda error, _: errors.append(error))
+    logger.add_sink(attached)
+    logger.add_sink(attached)
+    logger.info("once")
+    assert errors == []
+    assert len(configured.events) == len(attached.events) == 1
+
+
 def test_builtin_methods_attach_once_per_object_also_when_configured() -> None:
     configured: list[LogEvent] = []
     attached: list[LogEvent] = []
@@ -290,6 +314,32 @@ def test_sink_configured_while_flush_waits_for_a_failing_one_is_flushed() -> Non
     asyncio.run(scenario())
     assert [event["msg"] for event in events] == ["switched to the fallback"]
     assert flushes == ["flushed"]
+
+
+def test_configured_sink_removed_while_flush_waits_is_not_flushed() -> None:
+    flushes: list[str] = []
+
+    class Destination:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def __call__(self, batch: list[LogEvent]) -> None:
+            if self.name == "retired":
+                raise RuntimeError("storage unavailable")
+
+        async def flush(self) -> None:
+            flushes.append(self.name)
+
+    def replace(error: BaseException, context: dict[str, str]) -> None:
+        logger.sinks[:] = [Destination("fallback")]
+
+    async def scenario() -> None:
+        logger.info("accepted")
+        await logger.flush()
+
+    logger = Logger("app", [Destination("retired")], on_error=replace)
+    asyncio.run(scenario())
+    assert flushes == ["fallback"]
 
 
 @pytest.mark.parametrize("kind", [str, int, float, bool, date, datetime])

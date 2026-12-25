@@ -117,8 +117,10 @@ def _same_sink(left: Sink, right: Sink) -> bool:
         return True
     if type(left) is MethodType and type(right) is MethodType:
         return left.__self__ is right.__self__ and left.__func__ is right.__func__
-    # These two compare the receiver by identity in their own ==.
-    return type(left) is type(right) and type(left) in (BuiltinMethodType, MethodWrapperType) and left == right
+    # These two compare the receiver by identity in their own ==. The types are
+    # tested with ``is``: ``in`` could call a sink's metaclass __eq__.
+    kind = type(left)
+    return kind is type(right) and (kind is BuiltinMethodType or kind is MethodWrapperType) and left == right
 
 
 class _AttachedSinks:
@@ -424,12 +426,13 @@ class Logger:
         """Wait for async sink calls scheduled before the call, also on other
         threads' loops and through child loggers, then flush every sink. Sink
         failures are reported to on_error, never raised."""
-        # Read before and after the wait: a sink detached during it is still
-        # flushed, and so is one added during it.
-        before = self._all_sinks()
+        # The sinks are read after the wait, so one added during it is flushed
+        # and one removed from ``sinks`` is not. An attached sink that detaches
+        # during the wait still is.
+        attached = self._attached.snapshot()
         await self._drain()
         current = self._all_sinks()
-        sinks = [*current, *(sink for sink in before if not any(_same_sink(sink, other) for other in current))]
+        sinks = [*current, *(sink for sink in attached if not any(_same_sink(sink, other) for other in current))]
 
         async def flush_one(sink: Sink) -> None:
             async def call() -> None:

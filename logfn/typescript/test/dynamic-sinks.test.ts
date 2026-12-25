@@ -93,6 +93,26 @@ describe("attached sinks", () => {
     expect(flush).toHaveBeenCalledOnce();
   });
 
+  it("does not flush a configured sink removed while flush() waits", async () => {
+    const retired = vi.fn(async () => undefined);
+    const fallback = vi.fn(async () => undefined);
+    const failing: Sink = async () => {
+      throw new Error("storage unavailable");
+    };
+    const sinks: Sink[] = [Object.assign(failing, { flush: retired })];
+    const logger = new Logger({
+      name: "app",
+      sinks,
+      onError: () => {
+        sinks.splice(0, sinks.length, Object.assign(capture().sink, { flush: fallback }));
+      },
+    });
+    logger.info("accepted");
+    await logger.flush();
+    expect(retired).not.toHaveBeenCalled();
+    expect(fallback).toHaveBeenCalledOnce();
+  });
+
   it("isolates every configured and attached sink from nested changes by the others", () => {
     const seen: string[] = [];
     const received: LogEvent[] = [];
