@@ -480,9 +480,9 @@ function assertValidExternalIdentity(externalIdentity: string | undefined): void
   if (externalIdentity === undefined) {
     return;
   }
-  // PostgreSQL cannot store NUL in text.
-  if (typeof externalIdentity !== 'string' || externalIdentity.trim().length === 0 || externalIdentity.includes('\0')) {
-    throw new AuthFnValidationError('API key external identity must be a non-empty string without NUL characters', {
+  // Databases cannot store NUL or an unpaired surrogate unchanged.
+  if (typeof externalIdentity !== 'string' || externalIdentity.trim().length === 0 || /[\0\uD800-\uDFFF]/u.test(externalIdentity)) {
+    throw new AuthFnValidationError('API key external identity must be a non-empty string without NUL or unpaired surrogate characters', {
       field: 'externalIdentity'
     });
   }

@@ -160,7 +160,7 @@ describe('api key external identity', () => {
     expect(listed.map(({ id }) => id)).toEqual([key.keyId]);
   });
 
-  it.each([[''], ['  '], ['org\0test'], ['x'.repeat(256)], [null], [7]])('rejects %j and stores nothing', async (value) => {
+  it.each([[''], ['  '], ['org\0test'], ['org\uD83D'], ['x'.repeat(256)], [null], [7]])('rejects %j and stores nothing', async (value) => {
     const { config, ada, issue } = await setup();
     const refused = { code: 'AUTHFN_VALIDATION_ERROR' };
     await expect(issue(ada.id, value as string)).rejects.toMatchObject(refused);
