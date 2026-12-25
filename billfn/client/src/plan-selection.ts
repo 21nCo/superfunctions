@@ -12,7 +12,7 @@ import type { BillFnClient, BillFnClientErrorEnvelope } from './types.js';
 /**
  * Why a price cannot be selected:
  * - `current`: the account's subscription is already on it.
- * - `provider`: another provider sells it than the one offered or the one that holds the subscription.
+ * - `provider`: another provider sells it than the one offered or the one that holds the recurring subscription.
  * - `restricted`: it has an `eligibility` tag and `isPriceEligible` did not approve it.
  * - `entitlements_unavailable`: the account's entitlements failed to load, so its subscription is unknown.
  */
@@ -125,7 +125,9 @@ export function createBillFnPlanSelection(
       ]);
       const catalog = catalogReply.ok && !hasPlans(catalogReply.data) ? invalidResponse('catalog') : catalogReply;
       const entitlements = entitlementsReply?.ok && !entitlementsReply.data ? invalidResponse('entitlements') : entitlementsReply;
-      const plans = catalog.ok ? catalog.data.plans.map((plan) => toPlanOption(plan, entitlements, options)) : [];
+      const catalogPlans = catalog.ok ? catalog.data.plans : [];
+      const changeProvider = findChangeProvider(catalogPlans, entitlements);
+      const plans = catalogPlans.map((plan) => toPlanOption(plan, entitlements, changeProvider, options));
       if (refreshId === latestRefresh) {
         const { plan, price } = state.selected ?? {};
         const selected = plan && price && findPrice(plans, price.priceId, price.provider, plan.planKey);
@@ -185,14 +187,35 @@ function invalidResponse(resource: 'catalog' | 'entitlements'): BillFnClientErro
   });
 }
 
+/**
+ * The provider a plan change must stay with: a recurring subscription changes only to a price of its own provider.
+ * A one-time purchase is never changed in place, so its holder can buy from any provider. As in BillFn core, the kind
+ * recorded on the purchase wins over the catalog's; a purchase of an unknown kind counts as recurring.
+ */
+function findChangeProvider(
+  plans: BillFnPlanDefinition[],
+  entitlements: BillFnPlanSelectionState['entitlements']
+): BillingProviderName | undefined {
+  const subscription = entitlements?.ok ? entitlements.data.subscription : null;
+  if (!subscription) return undefined;
+  const recordedKind = subscription.metadata?.billfnPriceKind;
+  const kind = recordedKind === 'one_time' || recordedKind === 'subscription'
+    ? recordedKind
+    : plans
+      .find((plan) => plan.planKey === subscription.planKey)
+      ?.prices.find((price) => price.priceId === subscription.priceId && price.provider === subscription.provider)?.kind;
+  return kind === 'one_time' ? undefined : subscription.provider;
+}
+
 function toPlanOption(
   plan: BillFnPlanDefinition,
   entitlements: BillFnPlanSelectionState['entitlements'],
+  changeProvider: BillingProviderName | undefined,
   options: BillFnPlanSelectionOptions
 ): BillFnPlanOption {
   const snapshot = entitlements?.ok ? entitlements.data.entitlements : null;
   const prices = plan.prices.map((price): BillFnPlanPriceOption => {
-    const blockedBy = findPriceBlock(price, plan, entitlements, options);
+    const blockedBy = findPriceBlock(price, plan, entitlements, changeProvider, options);
     return blockedBy ? { price, selectable: false, blockedBy } : { price, selectable: true };
   });
   return {
@@ -207,6 +230,7 @@ function findPriceBlock(
   price: BillFnPriceDefinition,
   plan: BillFnPlanDefinition,
   entitlements: BillFnPlanSelectionState['entitlements'],
+  changeProvider: BillingProviderName | undefined,
   options: BillFnPlanSelectionOptions
 ): BillFnPlanPriceBlock | undefined {
   if (entitlements && !entitlements.ok) return 'entitlements_unavailable';
@@ -217,8 +241,7 @@ function findPriceBlock(
     subscription.provider === price.provider
   ) return 'current';
   if (options.provider && price.provider !== options.provider) return 'provider';
-  // A subscription changes only to a price of its own provider.
-  if (subscription && price.provider !== subscription.provider) return 'provider';
+  if (changeProvider && price.provider !== changeProvider) return 'provider';
   const restricted = price.eligibility !== undefined && price.eligibility !== null;
   if (restricted && !isApproved(price, plan, options)) return 'restricted';
   return undefined;

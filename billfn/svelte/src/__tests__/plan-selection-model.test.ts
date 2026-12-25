@@ -171,6 +171,37 @@ describe('BillFn plan selection', () => {
     expect(selectablePrices()).toEqual(selectable);
   });
 
+  it.each([
+    { name: 'a lifetime purchase', priceId: 'mobile_lifetime', selectable: ['mobile_month', 'web_lifetime'] },
+    {
+      name: 'a lifetime purchase whose price left the catalog', priceId: 'retired', kind: 'one_time',
+      selectable: ['mobile_month', 'mobile_lifetime', 'web_lifetime']
+    },
+    { name: 'a subscription', priceId: 'mobile_month', selectable: ['mobile_lifetime'] },
+    {
+      name: 'a subscription recorded before its price became a lifetime one', priceId: 'mobile_lifetime', kind: 'subscription',
+      selectable: ['mobile_month']
+    },
+    { name: 'a purchase of an unknown kind', priceId: 'retired', selectable: ['mobile_month', 'mobile_lifetime'] }
+  ])('offers the right providers to the holder of $name', async ({ priceId, kind, selectable }) => {
+    const lifetime = { kind: 'one_time', interval: 'lifetime' } as const;
+    const account = subscribed('mobile', 'active', 'apple');
+    const { store, selectablePrices } = setup({
+      catalog: success({
+        plans: [
+          plan('mobile', [price('mobile_month', { provider: 'apple' }), price('mobile_lifetime', { provider: 'apple', ...lifetime })]),
+          plan('web', [price('web_lifetime', lifetime)])
+        ]
+      }),
+      entitlements: success({
+        ...account.data,
+        subscription: { ...account.data.subscription, priceId, metadata: kind && { billfnPriceKind: kind } }
+      })
+    });
+    await store.refresh();
+    expect(selectablePrices()).toEqual(selectable);
+  });
+
   it('reloads the catalog and entitlements on refresh and drops a selection that is no longer selectable', async () => {
     const { store, current, requests } = setup();
     await store.refresh({ subject: { principalId: 'user & 1', tenantId: undefined } });
