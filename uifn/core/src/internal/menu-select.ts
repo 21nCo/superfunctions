@@ -8,9 +8,12 @@ import type { UIFnNavigationIds } from '../primitives/navigation';
  */
 export function createMenuSelection(props: MenuSelectProps) {
   let closeOnSelect = props.closeOnSelect;
+  // Read from the props on each choice, because an adapter passes live ones, until an update brings another handler.
+  let handler: Pick<MenuSelectProps, 'onItemSelect'> = props;
   return {
     update(inputs: MenuSelectProps): void {
       if ('closeOnSelect' in inputs) closeOnSelect = inputs.closeOnSelect;
+      if ('onItemSelect' in inputs) handler = { onItemSelect: inputs.onItemSelect };
     },
     choose(value: string): boolean {
       let defaultPrevented = false;
@@ -20,7 +23,7 @@ export function createMenuSelection(props: MenuSelectProps) {
         get defaultPrevented() { return defaultPrevented; },
         preventDefault() { defaultPrevented = true; },
       };
-      props.onItemSelect?.(event);
+      handler.onItemSelect?.(event);
       return !defaultPrevented && (closeOnSelect ?? true);
     },
   };

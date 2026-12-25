@@ -195,7 +195,10 @@ export function createUIFnClipboardCapability(platform: UIFnDomPlatform): UIFnCl
   });
 }
 
-/** `signal` ends a pick that is still open: it rejects with the signal's reason and leaves the input alone. */
+/**
+ * A cancel by the person rejects with an `AbortError`, which FileUpload does not treat as an error. `signal` ends a pick
+ * that is still open: it rejects with the signal's reason and leaves the input alone.
+ */
 export function createUIFnNativeFilePickerCapability(
   platform: UIFnDomPlatform,
   input: HTMLInputElement,
@@ -218,7 +221,7 @@ export function createUIFnNativeFilePickerCapability(
             native: file,
           }))));
         };
-        const onCancel = () => { cleanup(); reject(createUIFnError({ code: 'UIFN_FILE_REJECTED', package: '@uifn/dom', component: 'FileUpload', message: 'The native file picker was cancelled.', recoverable: true })); };
+        const onCancel = () => { cleanup(); reject(new DOMException('The native file picker was cancelled.', 'AbortError')); };
         const onAbort = () => { cleanup(); reject(options.signal?.reason); };
         const cleanup = () => {
           input.removeEventListener('change', onChange);

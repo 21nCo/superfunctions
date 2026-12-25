@@ -351,9 +351,34 @@ describe.each(primitives)('%s item select event', (_name, create) => {
     menu.controller.destroy();
   });
 
+  it('calls the handler of the last update that has one, and none once it is unset', () => {
+    const [first, second] = [vi.fn(), vi.fn()];
+    const menu = create({ closeOnSelect: false, onItemSelect: first });
+    menu.controller.update({ onItemSelect: second });
+    menu.controller.actions.selectItem('copy');
+    menu.controller.update({ closeOnSelect: undefined });
+    menu.controller.update({ closeOnSelect: false });
+    menu.controller.actions.selectItem('copy');
+    expect([first.mock.calls.length, second.mock.calls.length]).toEqual([0, 2]);
+    menu.controller.update({ onItemSelect: undefined });
+    expect(menu.controller.actions.selectItem('copy')).toBe(true);
+    expect([first.mock.calls.length, second.mock.calls.length]).toEqual([0, 2]);
+    menu.controller.destroy();
+  });
+
   it('stops after a handler that destroys the controller', () => {
     const { menu, values } = setup({ onItemSelect: () => menu.controller.destroy() });
     expect(menu.controller.actions.selectItem('copy')).toBe(true);
     expect(values()).toEqual(['copy']);
   });
+});
+
+it('reads a handler of live props at each choice, as an adapter passes them', () => {
+  const [first, second] = [vi.fn(), vi.fn()];
+  let current = first;
+  const menu = createMenuController({ defaultOpen: true, items, closeOnSelect: false, get onItemSelect() { return current; } }, env);
+  current = second;
+  menu.actions.selectItem('copy');
+  expect([first.mock.calls.length, second.mock.calls.length]).toEqual([0, 1]);
+  menu.destroy();
 });

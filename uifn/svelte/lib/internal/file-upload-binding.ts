@@ -1,4 +1,4 @@
-import { createUIFnError, isUIFnError } from '@uifn/core/errors';
+import { createUIFnError } from '@uifn/core/errors';
 import type { FileUploadController, FileUploadProps } from '@uifn/core/primitives/file-upload';
 import { createUIFnFileInputBinding, createUIFnNativeFilePickerCapability } from '@uifn/dom';
 import type { SvelteDomBindingInstaller } from './compound.js';
@@ -90,9 +90,6 @@ export const svelteFileUploadBinding: SvelteDomBindingInstaller = ({ bridge, con
       abandonPick = abandon;
       try {
         return await native.pick({ ...options, signal: abandon.signal });
-      } catch (error) {
-        // The native picker reports a cancel as a refused file.
-        throw isUIFnError(error) && error.code === 'UIFN_FILE_REJECTED' ? cancelled() : error;
       } finally {
         if (abandonPick === abandon) abandonPick = null;
       }
