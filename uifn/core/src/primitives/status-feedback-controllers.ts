@@ -163,7 +163,7 @@ function diffToastInput(previous: UIFnToastInput, next: UIFnToastInput, duration
   return changed.length ? Object.fromEntries(changed.map((key) => [key, next[key] === undefined ? defaults[key] : next[key]])) : null;
 }
 export function createToastController(props: ToastProps = {}, env: UIFnEnvironment = {}): ToastController {
-  const resolved = createUIFnEnvironment(env); const { id } = createUIFnPhase10Ids('Toast', 'toast', env); const limit = Math.max(1, props.limit ?? 3); const duration = normalizeToastDuration(props.duration, 5000); const timers = new Map<string, { handle: unknown; startedAt: number }>();
+  const resolved = createUIFnEnvironment(env); const { id } = createUIFnPhase10Ids('Toast', 'toast', env); const limit = Math.max(1, props.limit ?? 3); const duration = normalizeToastDuration(props.duration, 5000); const timers = new Map<string, { handle: unknown; startedAt: number }>(); const announcedIds = new Set<string>();
   const toRecord = (input: UIFnToastInput): UIFnToastRecord => { const toast = normalizeToastInput(input, duration); return Object.freeze({ ...toast, politeness: toast.politeness ?? 'polite', status: 'visible', remaining: toast.duration ?? null, createdAt: resolved.now(), swipeOffset: 0 }); };
   const initial = Object.freeze((props.toasts ?? []).map((toast) => normalizeToastInput(toast, duration)));
   const store = createStateChannel<ToastState>({ visible: Object.freeze(initial.slice(0, limit).map(toRecord)), queued: Object.freeze(initial.slice(limit)), pauseReasons: Object.freeze([]), announcements: Object.freeze([]), callbackOrder: Object.freeze([]), destroyed: false });
@@ -174,7 +174,7 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
   const clearTimer = (toastId: string) => { const timer = timers.get(toastId); if (!timer) return; resolved.scheduler.clearTimeout(timer.handle); timers.delete(toastId); };
   const replaceRecord = (toastId: string, update: (toast: UIFnToastRecord) => UIFnToastRecord) => store.patchState({ visible: Object.freeze(latest().visible.map((toast) => toast.id === toastId ? update(toast) : toast)) });
   const schedule = (toast: UIFnToastRecord) => { clearTimer(toast.id); if (toast.remaining === null || toast.remaining <= 0 || latest().pauseReasons.length) return; const startedAt = resolved.now(); const handle = resolved.scheduler.setTimeout(() => { timers.delete(toast.id); actions.dismiss(toast.id, 'timeout'); }, toast.remaining); timers.set(toast.id, { handle, startedAt }); };
-  const announceToast = (toast: UIFnToastRecord) => { const state = latest(); if (state.announcements.some((entry) => entry.id === toast.id)) return; const announcement = { id: toast.id, politeness: toast.politeness ?? 'polite' }; store.patchState({ announcements: Object.freeze([...state.announcements, announcement]) }); props.onAnnounce?.(toast.id, announcement.politeness); };
+  const announceToast = (toast: UIFnToastRecord) => { if (announcedIds.has(toast.id)) return; announcedIds.add(toast.id); const state = latest(); const announcement = { id: toast.id, politeness: toast.politeness ?? 'polite' }; store.patchState({ announcements: Object.freeze([...state.announcements, announcement]) }); props.onAnnounce?.(toast.id, announcement.politeness); };
   // A subscriber or onAnnounce can patch or dismiss the toast, so each step reads it again.
   const present = (toastId: string) => {
     const toast = find(toastId);
@@ -190,6 +190,7 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
       clearTimer(toastId);
       const state = latest();
       if (!state.visible.some((toast) => toast.id === toastId)) return;
+      announcedIds.delete(toastId);
       const visible = state.visible.filter((toast) => toast.id !== toastId);
       // The first queued toast takes the slot in the same write, so nothing added by a subscriber or onRemove gets ahead.
       const promoted = visible.length < limit ? state.queued[0] : undefined;

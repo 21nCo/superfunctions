@@ -293,4 +293,47 @@ describe('toast-controlled: the toasts input after creation', () => {
     expect(toast.state.visible[0].title).toBe('Saved');
     toast.destroy();
   });
+
+  it('announces a toast added again after its id leaves the list, without repeating on patch or resubmit', () => {
+    const { toast, visible, onAnnounce } = setup({ toasts: [] });
+    const saveError: UIFnToastInput = { id: 'save-error', title: 'Could not save', politeness: 'assertive', duration: null };
+    toast.update({ toasts: [saveError] });
+    toast.update({ toasts: [] });
+    toast.update({ toasts: [{ ...saveError, title: 'Retry failed' }] });
+    toast.update({ toasts: [{ ...saveError, title: 'Retry failed' }] });
+    toast.update({ toasts: [{ ...saveError, title: 'Still failing', politeness: 'polite' }] });
+    expect(visible()).toEqual(['save-error']);
+    expect(onAnnounce.mock.calls).toEqual([['save-error', 'assertive'], ['save-error', 'assertive']]);
+    expect(toast.state.announcements).toEqual([
+      { id: 'save-error', politeness: 'assertive' },
+      { id: 'save-error', politeness: 'assertive' },
+    ]);
+    toast.destroy();
+  });
+
+  it('announces a reused id once it is promoted from the queue or re-added from onRemove', () => {
+    const { toast, visible, queued, onAnnounce } = setup({ limit: 1, toasts: [{ id: 'save-error', politeness: 'polite' }] });
+    toast.update({ toasts: [{ id: 'other' }] });
+    toast.update({ toasts: [{ id: 'other' }, { id: 'save-error', politeness: 'assertive' }] });
+    expect([visible(), queued()]).toEqual([['other'], ['save-error']]);
+    expect(onAnnounce.mock.calls).toEqual([['save-error', 'polite'], ['other', 'polite']]);
+    toast.update({ toasts: [{ id: 'save-error', politeness: 'assertive' }] });
+    expect(visible()).toEqual(['save-error']);
+    expect(onAnnounce.mock.calls).toEqual([['save-error', 'polite'], ['other', 'polite'], ['save-error', 'assertive']]);
+    toast.destroy();
+
+    let readded = false;
+    const removed = setup({
+      toasts: [{ id: 'retry', politeness: 'polite' }],
+      onRemove: (id) => {
+        if (id !== 'retry' || readded) return;
+        readded = true;
+        removed.toast.actions.add({ id: 'retry', politeness: 'assertive' });
+      },
+    });
+    removed.toast.update({ toasts: [] });
+    expect(removed.visible()).toEqual(['retry']);
+    expect(removed.onAnnounce.mock.calls).toEqual([['retry', 'polite'], ['retry', 'assertive']]);
+    removed.toast.destroy();
+  });
 });
