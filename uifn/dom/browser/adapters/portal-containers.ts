@@ -1,9 +1,20 @@
 import type { UIFnEnvironment } from '@uifn/core/environment';
 import { UIFN_PORTAL_CONTAINER_CAPABILITY, type UIFnPortalTarget } from '@uifn/dom';
+import stylesheet from '../../../components/src/styles.css?inline';
+import stylesheetUrl from '../../../components/src/styles.css?url';
 
 export interface PortalScenarioOptions {
   readonly container?: UIFnPortalTarget;
   readonly environment?: UIFnEnvironment;
+  /** What the styled components add to each portaled part; headless parts have none of it. */
+  readonly marker?: Readonly<Record<'data-uifn-component', string>>;
+}
+
+declare global {
+  interface Window {
+    /** Codes of the environment warnings in a `portal-stylesheet-*` scenario. */
+    __UIFN_PORTAL_WARNINGS__?: string[];
+  }
 }
 
 export const PORTAL_CONTAINER_ID = 'app-portal-root';
@@ -18,6 +29,42 @@ function appPortalRoot(): HTMLElement {
   container.style.setProperty('--app-accent', 'rgb(12, 34, 56)');
   document.body.append(container);
   return container;
+}
+
+/** Styled popups in a shadow root of a page that has the UIfn stylesheet and an element that sets its variables. */
+function styledShadowRoot(): ShadowRoot {
+  const pageStyles = document.createElement('style');
+  pageStyles.textContent = stylesheet;
+  document.head.append(pageStyles);
+  const container = appPortalRoot();
+  container.setAttribute('data-uifn-component', 'card');
+  return container.attachShadow({ mode: 'open' });
+}
+
+function reportingEnvironment(mode: UIFnEnvironment['mode'], target?: UIFnPortalTarget): UIFnEnvironment {
+  const codes: string[] = window.__UIFN_PORTAL_WARNINGS__ = [];
+  return {
+    mode,
+    warn: ({ code }) => codes.push(code),
+    capabilities: target ? { [UIFN_PORTAL_CONTAINER_CAPABILITY]: target } : {},
+  };
+}
+
+const marker = { 'data-uifn-component': 'popover' } as const;
+
+function styledShadowScenario(prepare: (shadow: ShadowRoot) => void): () => PortalScenarioOptions {
+  return () => {
+    const container = styledShadowRoot();
+    prepare(container);
+    return { container, environment: reportingEnvironment('development'), marker };
+  };
+}
+
+function appendLink(shadow: ShadowRoot, href: string): void {
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = href;
+  shadow.append(link);
 }
 
 /** Each scenario mounts the same popups with one container form, or with only an environment default. */
@@ -42,4 +89,23 @@ export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptio
     shadow.append(sibling);
     return { environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: shadow } } };
   },
+  'portal-stylesheet-missing': styledShadowScenario(() => undefined),
+  'portal-stylesheet-missing-default': () => ({ environment: reportingEnvironment('development', styledShadowRoot()), marker }),
+  'portal-stylesheet-missing-headless': () => ({ container: styledShadowRoot(), environment: reportingEnvironment('development') }),
+  'portal-stylesheet-missing-production': () => ({ container: styledShadowRoot(), environment: reportingEnvironment('production'), marker }),
+  'portal-stylesheet-element': () => ({ container: appPortalRoot(), environment: reportingEnvironment('development'), marker }),
+  'portal-stylesheet-style': styledShadowScenario((shadow) => {
+    shadow.append(Object.assign(document.createElement('style'), { textContent: stylesheet }));
+  }),
+  'portal-stylesheet-adopted': styledShadowScenario((shadow) => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(stylesheet);
+    shadow.adoptedStyleSheets = [sheet];
+  }),
+  // The spec holds back the answer to `late` requests.
+  'portal-stylesheet-link': styledShadowScenario((shadow) => appendLink(shadow, `${stylesheetUrl}?late`)),
+  'portal-stylesheet-import': styledShadowScenario((shadow) => {
+    shadow.append(Object.assign(document.createElement('style'), { textContent: `@import "${stylesheetUrl}?late";` }));
+  }),
+  'portal-stylesheet-other-link': styledShadowScenario((shadow) => appendLink(shadow, '/other.css?late')),
 };

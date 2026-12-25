@@ -1,4 +1,4 @@
-import type { UIFnEnvironment } from '@uifn/core/environment';
+import type { UIFnEnvironment, UIFnEnvironmentMode } from '@uifn/core/environment';
 import { createUIFnError } from '@uifn/core/errors';
 import type { UIFnDomRoot, UIFnDomScope } from './scope';
 
@@ -144,6 +144,7 @@ interface PortalDefaults {
   /** Identifies the environment, which reports a given problem once. */
   readonly source: object;
   readonly target: UIFnPortalTarget | null | undefined;
+  readonly mode: UIFnEnvironmentMode;
   readonly warn?: UIFnEnvironment['warn'];
 }
 
@@ -152,15 +153,18 @@ function portalDefaults(scope: UIFnDomScope | null, environment?: UIFnPortalEnvi
   const target = (environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as PortalDefaults['target']) ?? scopeTarget;
   // An environment that says nothing about warnings leaves them to the scope, as it does the default container.
   if (environment && (!scope || environment.mode !== undefined || environment.warn !== undefined)) {
+    const { mode = 'production' } = environment;
     return {
       source: environment,
       target,
-      warn: (environment.mode ?? 'production') === 'production' ? undefined : (warning) => environment.warn?.(warning),
+      mode,
+      warn: mode === 'production' || !environment.warn ? undefined : (warning) => environment.warn?.(warning),
     };
   }
   return scope && {
     source: scope,
     target,
+    mode: scope.environment.mode,
     warn: scope.environment.mode === 'production' ? undefined : (warning) => scope.environment.warn(warning),
   };
 }
@@ -174,6 +178,61 @@ function warnPortalTarget({ source, warn }: PortalDefaults, message: string, det
   if (warned.has(message)) return;
   warnedTargets.set(source, warned.add(message));
   warn({ code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND', component: 'Portal', message, details });
+}
+
+/** `@uifn/components/styles.css` sets this on every styled part. */
+const STYLESHEET_VARIABLE = '--uifn-component-bg';
+/** Shadow roots that wait for their stylesheet check or have its result. */
+const checkedShadowRoots = new WeakSet<ShadowRoot>();
+
+/** Reads the variable below a parent that overrides it, because a shadow root inherits the page's value. */
+function hasUIfnStylesheet(root: ShadowRoot, view: Window): boolean {
+  const parent = root.ownerDocument.createElement('div');
+  const part = parent.appendChild(root.ownerDocument.createElement('div'));
+  parent.style.setProperty(STYLESHEET_VARIABLE, 'none');
+  part.setAttribute('data-uifn-component', '');
+  root.append(parent);
+  const value = view.getComputedStyle(part).getPropertyValue(STYLESHEET_VARIABLE).trim();
+  parent.remove();
+  return value !== 'none';
+}
+
+/** Whether a stylesheet, or one it imports, is empty, still loading or closed to scripts. */
+function isUnsettled(sheet: CSSStyleSheet | null): boolean {
+  try {
+    const rules = Array.from(sheet?.cssRules ?? []);
+    return !rules.length || rules.some((rule) => 'styleSheet' in rule && isUnsettled((rule as CSSImportRule).styleSheet));
+  } catch {
+    return true;
+  }
+}
+
+/** Page styles do not reach into a shadow root, so development reports one that has styled parts but no stylesheet. */
+function checkShadowRoot(root: ShadowRoot, warn: UIFnEnvironment['warn'], delay = 500): void {
+  const view = root.ownerDocument.defaultView;
+  if (!view || checkedShadowRoots.has(root)) return;
+  checkedShadowRoots.add(root);
+  // The popup mounts after this lookup, and the app may still be adding its styles.
+  view.setTimeout(() => {
+    // Headless parts carry no `data-uifn-component` and need no stylesheet.
+    const styled = root.isConnected && root.querySelector('[data-uifn-component]');
+    if (styled && hasUIfnStylesheet(root, view)) return;
+    checkedShadowRoots.delete(root);
+    if (!styled) return;
+    // DOMs without layout, such as jsdom, have neither list on a shadow root.
+    const links = Array.from(root.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet" i]'), ({ sheet }) => sheet);
+    if ([...links, ...Array.from(root.styleSheets ?? []), ...(root.adoptedStyleSheets ?? [])].some(isUnsettled)) {
+      checkShadowRoot(root, warn, delay * 2);
+      return;
+    }
+    checkedShadowRoots.add(root);
+    warn?.({
+      code: 'UIFN_PORTAL_STYLESHEET_MISSING',
+      component: 'Portal',
+      message: 'Popups mount in a shadow root without the UIfn stylesheet, so they show unstyled. Add @uifn/components/styles.css inside that shadow root, as a <style>, a <link> or an adopted stylesheet.',
+      details: { shadowRoot: root },
+    });
+  }, delay);
 }
 
 function resolveDefaultPortalTarget(root: UIFnDomRoot, defaults: PortalDefaults): Element | ShadowRoot | null {
@@ -195,17 +254,24 @@ function resolveDefaultPortalTarget(root: UIFnDomRoot, defaults: PortalDefaults)
  * `UIFN_PORTAL_CONTAINER_CAPABILITY`), then the shadow root or the document's body. A selector that matches
  * nothing falls through to the next step with a development warning. A `target` function that returns null
  * resolves to null. The given environment comes before the scope's. A bare root has none of its own, so
- * without a given environment neither the default container nor the warning applies.
+ * without a given environment neither the default container nor the warnings apply. In development, a shadow root
+ * that holds styled parts without the UIfn stylesheet is reported once.
  */
 export function resolveUIFnPortalTarget(
   scopeOrRoot: UIFnDomScope | UIFnDomRoot,
   target?: UIFnPortalTarget | null,
   environment?: UIFnPortalEnvironment,
 ): Element | ShadowRoot | null {
-  if (typeof target === 'function') return target();
   const scope = isDomScope(scopeOrRoot) ? scopeOrRoot : null;
   const root = scope?.root ?? scopeOrRoot as UIFnDomRoot;
   const defaults = portalDefaults(scope, environment);
+  const resolved = findPortalTarget(scope, root, target, defaults);
+  if (defaults?.mode === 'development' && defaults.warn && resolved?.nodeType === 11) checkShadowRoot(resolved as ShadowRoot, defaults.warn);
+  return resolved;
+}
+
+function findPortalTarget(scope: UIFnDomScope | null, root: UIFnDomRoot, target?: UIFnPortalTarget | null, defaults?: PortalDefaults | null): Element | ShadowRoot | null {
+  if (typeof target === 'function') return target();
   if (typeof target === 'string') {
     const match = root.querySelector(target);
     if (match) return match;

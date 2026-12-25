@@ -4,6 +4,7 @@
 
 - Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it.
 - A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
+- In an app that already sets a shadow root as the container, popups now open there, and styled ones need the UIfn stylesheet (`@uifn/components/styles.css`) inside it. In development, the environment's `warn` reports a shadow root that lacks it as `UIFN_PORTAL_STYLESHEET_MISSING`.
 
 ## 0.0.37
 

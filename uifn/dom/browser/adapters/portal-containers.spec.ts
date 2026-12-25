@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { ADAPTER_FRAMEWORKS, mountAdapterScenario, unmountAdapterScenario } from './scenario';
 
@@ -10,6 +11,23 @@ const POPUPS = [
   { name: 'combobox', role: 'listbox' },
   { name: 'dialog', role: 'dialog' },
 ] as const;
+
+const STYLESHEET_PATH = path.resolve(__dirname, '../../../components/src/styles.css');
+/** Longer than the wait before the development check for the UIfn stylesheet. */
+const STYLESHEET_CHECK_MS = 700;
+const MISSING = ['UIFN_PORTAL_STYLESHEET_MISSING'];
+const STYLESHEET_SCENARIOS = [
+  { scenario: 'portal-stylesheet-missing', expected: MISSING, when: 'for a shadow root without the UIfn stylesheet' },
+  { scenario: 'portal-stylesheet-missing-default', expected: MISSING, when: 'for such a shadow root as the environment default' },
+  { scenario: 'portal-stylesheet-other-link', expected: MISSING, when: 'once another stylesheet in the shadow root has loaded' },
+  { scenario: 'portal-stylesheet-missing-headless', expected: [], when: 'for headless parts' },
+  { scenario: 'portal-stylesheet-missing-production', expected: [], when: 'in production' },
+  { scenario: 'portal-stylesheet-element', expected: [], when: 'for a normal element' },
+  { scenario: 'portal-stylesheet-style', expected: [], when: 'with the stylesheet in a style element' },
+  { scenario: 'portal-stylesheet-adopted', expected: [], when: 'with an adopted stylesheet' },
+  { scenario: 'portal-stylesheet-link', expected: [], when: 'while a link loads the stylesheet, or after' },
+  { scenario: 'portal-stylesheet-import', expected: [], when: 'while a style element imports the stylesheet, or after' },
+];
 
 for (const framework of ADAPTER_FRAMEWORKS) {
   for (const scenario of SCENARIOS) {
@@ -66,4 +84,33 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await expect(dialog).toBeHidden();
     await unmountAdapterScenario(page);
   });
+
+  for (const { scenario, expected, when } of STYLESHEET_SCENARIOS) {
+    test(`${framework} ${scenario}: ${expected.length ? 'warns once' : 'does not warn'} ${when}`, async ({ page }) => {
+      const loadsLate = /-(?:link|import)$/.test(scenario);
+      let answerLate: () => void = () => undefined;
+      const late = new Promise<void>((resolve) => { answerLate = resolve; });
+      await page.route(/\?late$/, async (route) => {
+        await late;
+        if (route.request().url().includes('/other.css')) await route.fulfill({ contentType: 'text/css', body: 'p { margin: 0 }' });
+        else await route.fulfill({ contentType: 'text/css', path: STYLESHEET_PATH });
+      });
+      const warnings = () => page.evaluate(() => window.__UIFN_PORTAL_WARNINGS__);
+      await mountAdapterScenario(page, framework, scenario);
+      for (const name of ['popover', 'dialog']) {
+        await page.getByText(`Open ${name}`, { exact: true }).click();
+        await expect(page.getByRole('dialog', { name })).toBeVisible();
+        await page.waitForTimeout(STYLESHEET_CHECK_MS);
+        if (name === 'popover' && loadsLate) {
+          expect(await warnings()).toEqual([]);
+          answerLate();
+        }
+        await page.keyboard.press('Escape');
+      }
+      // A check that finds a stylesheet still loading runs again later.
+      if (loadsLate) await page.waitForTimeout(3 * STYLESHEET_CHECK_MS);
+      expect(await warnings()).toEqual(expected);
+      await unmountAdapterScenario(page);
+    });
+  }
 }

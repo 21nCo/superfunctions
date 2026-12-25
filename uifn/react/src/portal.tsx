@@ -79,6 +79,10 @@ export function PortalHost({
     resolved.current = { container, fallback, ownerDocument, node, connected: node?.isConnected ?? false };
     setResolvedNode(node);
   });
+  // A shadow root given directly needs no lookup, only the lookup's development check for the UIfn stylesheet.
+  React.useEffect(() => {
+    if (containerNode?.nodeType === 11 && ownerDocument?.defaultView) resolveTarget(ownerDocument, containerNode, environment);
+  }, [containerNode, ownerDocument, environment, resolveTarget]);
   const mountNode = containerNode ?? resolvedNode;
 
   const [fallbackHost, setFallbackHost] = React.useState<HTMLElement | null>(null);

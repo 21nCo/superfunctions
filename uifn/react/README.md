@@ -37,3 +37,20 @@ const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: '#app-
 ```
 
 The part's own `container` comes first, then this default, then `document.body`. A selector that matches nothing falls back to the next step and, when the environment's `mode` is `development` or `test`, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to its `warn`. Content mounted this way inherits the container's CSS variables and scoped styles. A Root reads its `environment` once, when it mounts.
+
+When the container is a shadow root and the popups use the styled components, that shadow root needs the UIfn stylesheet inside it, as a `<style>`, a `<link>` or an adopted stylesheet, because styles of the page do not reach into it. When the environment's `mode` is `development`, a shadow root without it is reported once to the environment's `warn` as `UIFN_PORTAL_STYLESHEET_MISSING`. With Vite, for example:
+
+```tsx
+import { Popover } from '@uifn/components-react'
+import styles from '@uifn/components/styles.css?inline'
+
+const shadow = document.querySelector('#overlays')!.attachShadow({ mode: 'open' })
+const sheet = new CSSStyleSheet()
+sheet.replaceSync(styles)
+shadow.adoptedStyleSheets = [sheet]
+
+<Popover.Root>
+  <Popover.Trigger>Open</Popover.Trigger>
+  <Popover.Positioner container={shadow}><Popover.Content>…</Popover.Content></Popover.Positioner>
+</Popover.Root>
+```

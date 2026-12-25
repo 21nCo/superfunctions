@@ -224,3 +224,105 @@ describe('portal container that is not found', () => {
     });
   });
 });
+
+// jsdom does not style a shadow tree, so these fake what the stylesheet sets there. The real stylesheet is checked in
+// uifn/dom/browser/adapters/portal-containers.spec.ts.
+describe('portal container that is a shadow root', () => {
+  let shadow: ShadowRoot;
+  let stylesheetApplies: boolean;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    shadow = defaultContainer.attachShadow({ mode: 'open' });
+    stylesheetApplies = false;
+    node.setAttribute('data-uifn-component', 'popover');
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => (
+      element.getRootNode() === shadow
+        ? { getPropertyValue: () => (stylesheetApplies ? 'Canvas' : 'none') } as unknown as CSSStyleDeclaration
+        : getComputedStyle(element, pseudo)
+    ));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  const settle = () => vi.advanceTimersByTime(60_000);
+  const codes = () => warnings.map(({ code }) => code);
+  /** jsdom has no `adoptedStyleSheets`. */
+  const adopt = (sheet: object) => Object.defineProperty(shadow, 'adoptedStyleSheets', { configurable: true, value: [sheet] });
+
+  it.each<[string, (root: ShadowRoot) => void]>([
+    ['its own target', (root) => { mount(scopeWith(), { target: root }); }],
+    ['a function', (root) => { mount(scopeWith(), { target: () => root }); }],
+    ['the scope default', (root) => { mount(scopeWith(root)); }],
+    ['the default of its own environment', (root) => {
+      const capabilities = { [UIFN_PORTAL_CONTAINER_CAPABILITY]: root };
+      mount(scopeWith(), { environment: { mode: 'development', warn: (warning) => warnings.push(warning), capabilities } });
+    }],
+  ])('warns once about the missing stylesheet when it is given as %s', (_form, open) => {
+    open(shadow);
+    settle();
+    expect(warnings).toEqual([{
+      code: 'UIFN_PORTAL_STYLESHEET_MISSING',
+      component: 'Portal',
+      message: expect.stringContaining('Add @uifn/components/styles.css inside that shadow root'),
+      details: { shadowRoot: shadow },
+    }]);
+
+    mount(scopeWith(shadow), { id: 'another-portal', node: appendElement('another', source) });
+    settle();
+    expect(warnings).toHaveLength(1);
+    expect(shadow.children).toHaveLength(2);
+  });
+
+  it.each<[string, () => void]>([
+    ['the stylesheet applies in it', () => { stylesheetApplies = true; mount(scopeWith(shadow)); }],
+    ['its parts are headless', () => { node.removeAttribute('data-uifn-component'); mount(scopeWith(shadow)); }],
+    ['the environment is in production', () => { mount(scopeWith(shadow, { mode: 'production' })); }],
+    ['the environment is a test', () => { mount(scopeWith(shadow, { mode: 'test' })); }],
+    ['the container is a normal element', () => { mount(scopeWith(partContainer)); }],
+    ['it is not in the document', () => { defaultContainer.remove(); mount(scopeWith(shadow)); }],
+  ])('does not warn when %s', (_reason, open) => {
+    open();
+    settle();
+    expect(warnings).toEqual([]);
+  });
+
+  it('leaves the warning to the next environment that can report it', () => {
+    mount(scopeWith(shadow), { environment: { mode: 'development' } });
+    settle();
+    expect(warnings).toEqual([]);
+    mount(scopeWith(shadow), { id: 'another-portal', node: appendElement('another', source) });
+    settle();
+    expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
+  });
+
+  it.each<[string, () => object]>([
+    ['is empty', () => ({ cssRules: [] })],
+    ['still loads an import', () => ({ cssRules: [{ styleSheet: null }] })],
+    ['cannot be read', () => ({ get cssRules() { throw new Error('SecurityError'); } })],
+  ])('waits while a stylesheet in it %s, then reports the result', (_state, pending) => {
+    adopt(pending());
+    mount(scopeWith(shadow));
+    settle();
+    expect(warnings).toEqual([]);
+
+    adopt({ cssRules: [{}] });
+    settle();
+    expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
+  });
+
+  it('stays silent when a link loads the stylesheet late', () => {
+    const link = document.createElement('link');
+    link.setAttribute('rel', 'stylesheet');
+    shadow.append(link);
+    mount(scopeWith(shadow));
+    vi.advanceTimersByTime(2_000);
+    stylesheetApplies = true;
+    settle();
+    expect(warnings).toEqual([]);
+  });
+});
