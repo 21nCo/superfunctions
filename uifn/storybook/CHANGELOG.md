@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.42
+
+- Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.41
+
+- Use the registry catalog with the form control, menu selection, overlay offset, forced-colors and selector changes.
+
 ## 0.0.39
 
 - Update generated stories for the refreshed registry catalog.

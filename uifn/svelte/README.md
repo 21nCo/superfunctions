@@ -96,6 +96,18 @@ An `Input.Root` or `Textarea.Root` rendered inside `Field.Root` becomes the fiel
 - An explicit `id` on the input is kept, and the label's `for` follows it. During SSR the label still names the generated id; it follows the input's own id after hydration.
 - `Field.Control` stays available for custom controls. A field has one control: the first one rendered (a `Field.Control` or an input) is it, and when it unmounts the next one takes over, so swapping an `Input.Root` for a `Textarea.Root` or remounting it keeps the label working. A control that still shares the field once rendering settles is reported through the environment's `warn` with the code `UIFN_FIELD_CONTROL_DUPLICATE`, and on the console when the field's environment `mode` is `development`. A `Field.Control` that is not the field's control renders without the control id and references. An `Input.Root` whose `type` is `hidden` (in any letter case) is not a field control; one that changes to `hidden` hands the field on, and one that stops being hidden joins the end of the line. A control leaving with an outro transition stays the field's control until the transition ends.
 
+### Text typed before the scripts load
+
+Text a person types in a server-rendered `Input.Root` before the page's scripts load stays in the field and is sent with the form. The app is told, once and through `bind:value` or `oninput`, only when it gives the Input a `value`; an empty string counts, `undefined` does not. So start a bound text as `''`:
+
+```svelte
+<script>
+  let name = $state('');
+</script>
+
+<Input.Root name="name" bind:value={name} />
+```
+
 ## Forms and portals
 
 Render the catalog's `HiddenInput` parts for form primitives. Checkbox and radio families use native checked controls; other value families serialize through hidden inputs. Form reset is delegated to the shared DOM platform.
