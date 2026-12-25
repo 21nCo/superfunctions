@@ -222,6 +222,41 @@ test('structured props accept their catalog shapes', () => {
   ));
 });
 
+test('values at the edge of what a component takes compile and mount', async (t) => {
+  const accordion = (props) => component('accordion', props);
+  const { app, errors } = await run(t, compile(withNodes(
+    accordion({ items: ['a', 'b'], defaultValue: 'b' }),
+    accordion({ items: ['a', 'b'], type: 'multiple', value: ['a', 'b'] }),
+    accordion({ items: ['a'], defaultValue: '' }),
+    accordion({ items: ['a'], type: 'multiple', defaultValue: [''] }),
+    accordion({ items: ['a'], defaultValue: [] }),
+    // The component reads neither the second value of a single accordion nor a default beside a value.
+    accordion({ items: ['a'], defaultValue: ['a', 'z'] }),
+    accordion({ items: ['a'], value: 'a', defaultValue: 'z' }),
+    accordion({ defaultValue: 'z' }),
+    ...['#fff', '#336699cc', ' rgb(1 2 3) ', 'rgba(1.5 +2 .5 / 50%)'].map((value) => component('color-picker', { value })),
+    ...Object.entries({ L: 2953, M: 2331, Q: 1663, H: 1273 })
+      .map(([errorCorrection, length]) => component('qr-code', { value: 'a'.repeat(length), label: 'Code', errorCorrection })),
+    component('timer', { duration: 0, remaining: 0, announceInterval: 0 }),
+    component('pagination', { count: 0 }),
+    component('slider', { min: 100, step: 0.5 }),
+    component('angle-slider', { min: -10, max: -10 }),
+    component('number-input', { locale: 'de-DE' }),
+  )), 'production');
+  assert.equal(app.children.length, 21);
+  assert.deepEqual(errors, []);
+});
+
+test('a native select and a QR code draw their content in an empty slot', async (t) => {
+  const { app, errors } = await run(t, compile(withNodes(
+    component('select', { items: ['apple', 'pear'] }, { native: [] }),
+    component('qr-code', { value: 'https://example.com', label: 'Example' }, { image: [] }),
+  )), 'production');
+  assert.deepEqual([...app.querySelectorAll('option')].map(({ value }) => value).filter(Boolean), ['apple', 'pear']);
+  assert.ok(part(app, 'qr-code', 'image').querySelector('path').getAttribute('d'));
+  assert.deepEqual(errors, []);
+});
+
 test('strings stay literal data in text, props and nested values', async (t) => {
   const hostile = '</script>{alert(1)}<img src=x onerror="alert(1)">`${1}` \\ \' " */ // \n\u2028 &amp; é😀';
   const items = JSON.parse(`[{"value":"a","label":${JSON.stringify(hostile)},"__proto__":{"polluted":true}}]`);
@@ -268,7 +303,8 @@ test('slots use a named parent, then the nested composition, in anatomy order', 
 const option = { value: 'sample', label: 'Sample' };
 const date = { calendar: 'gregory', year: 2028, month: 2, day: 29 };
 /** Values for each catalog type that JSON can hold. */
-function samples(type) {
+function samples(type, prop) {
+  if (prop?.startsWith('color-picker.') && type === 'string' && prop !== 'color-picker.name') return ['#336699'];
   if (type.startsWith('"')) return type.split(' | ').map((literal) => JSON.parse(literal));
   if (/^readonly \(\w+Item \| string\)\[\]$/.test(type)) return [['sample', { ...option, value: 'other' }]];
   return {
@@ -292,14 +328,14 @@ test('every primitive and every slot without its own required props maps to a pu
   await bundle(compile(withNodes(...nodes)), 'production');
 });
 
-test('every catalog prop compiles to what the published component declares, or is reported', () => {
+test('every catalog prop compiles to what the published component declares and renders, or is reported', async (t) => {
   const nodes = [];
   const unsupported = [];
   for (const primitive of canvasMetadata.primitives) {
     const { id, props, slots, variants } = primitive;
     for (const variant of variants) nodes.push(component(id, { ...requiredProps(primitive), variant }));
     for (const { name, type } of props) {
-      for (const value of samples(type) ?? ['no JSON value']) {
+      for (const value of samples(type, `${id}.${name}`) ?? ['no JSON value']) {
         const node = component(id, { ...requiredProps(primitive), [name]: value });
         const result = compileReact(withNodes(node), canvasMetadata);
         if (result.ok) nodes.push(node);
@@ -335,6 +371,10 @@ test('every catalog prop compiles to what the published component declares, or i
   host.getSourceFile = (path, ...rest) => (path === file ? ts.createSourceFile(path, source, options.target) : getSourceFile(path, ...rest));
   const problems = ts.getPreEmitDiagnostics(ts.createProgram([file], options, host));
   assert.deepEqual(problems.map(({ messageText, start }) => [ts.flattenDiagnosticMessageText(messageText, ' '), source.slice(start, start + 80)]), []);
+
+  // Types cannot show a value that its component refuses by throwing.
+  const { app } = await run(t, compile(withNodes(...nodes)), 'production');
+  assert.ok(app.childNodes.length > 0);
 });
 
 test('a file upload gets its accepted types as the string its component splits', async (t) => {
@@ -392,6 +432,31 @@ const failures = [
     ['date-input', 'value', 'another calendar', { ...date, calendar: 'hebrew' }],
     ['signature-pad', 'value', 'a point without pressure', [[{ x: 1, y: 2, time: 0 }]]],
   ].map(([id, name, problem, value]) => [`${id} ${name} with ${problem}`, withNodes(component(id, { [name]: value })), `/nodes/0/props/${name}`]),
+  ...[
+    ['single value', { defaultValue: 'general' }], ['first value', { value: ['general', 'profile'] }],
+    ['multiple value', { type: 'multiple', defaultValue: ['profile', 'general'] }], ['value beside a default', { value: 'general', defaultValue: 'profile' }],
+  ].map(([problem, props]) => [
+    `an accordion ${problem} that is not an item`, withNodes(component('accordion', { items: ['profile'], ...props })),
+    `/nodes/0/props/${props.value ? 'value' : 'defaultValue'}`,
+  ]),
+  ...['value', 'defaultValue'].flatMap((name) => ['', 'red', 'oklch(50% 0 0)', 'rgb(1, 2, 3)', 'rgb(1.2.3 2 3)', '#12345', { $token: 'text.primary' }]
+    .map((value) => [`color-picker ${name} ${JSON.stringify(value)}`, withNodes(component('color-picker', { [name]: value })), `/nodes/0/props/${name}`])),
+  ...[
+    ['image-cropper', { src: '' }, 'src'],
+    ['qr-code', { value: '', label: 'Code' }, 'value'],
+    ['qr-code', { value: 'a', label: '' }, 'label'],
+    ['qr-code', { value: 'a'.repeat(2332), label: 'Code' }, 'value'],
+    ['qr-code', { value: 'a'.repeat(1274), label: 'Code', errorCorrection: 'H' }, 'value'],
+    ['pagination', { count: -1 }, 'count'],
+    ['timer', { duration: -1 }, 'duration'],
+    ...['remaining', 'defaultRemaining', 'announceInterval'].map((name) => ['timer', { duration: 1, [name]: -1 }, name]),
+    ...['slider', 'angle-slider'].flatMap((id) => [
+      [id, { step: 0 }, 'step'], [id, { max: -1 }, 'max'], [id, { min: 361 }, 'min'], [id, { min: 5, max: 4 }, 'max'],
+    ]),
+    ...['date-input', 'date-picker', 'number-input'].flatMap((id) => ['', 'not a locale'].map((locale) => [id, { locale }, 'locale'])),
+  ].map(([id, props, name]) => [`${id} with ${JSON.stringify(props).slice(0, 60)}`, withNodes(component(id, props)), `/nodes/0/props/${name}`]),
+  ['nodes in a native select', withNodes(component('select', { items: ['apple'] }, { native: [text('Choose a fruit')] })), '/nodes/0/slots/native'],
+  ['nodes in a QR code image', withNodes(component('qr-code', { value: 'a', label: 'Code' }, { image: [text('x')] })), '/nodes/0/slots/image'],
   ['incomplete crop', withNodes(component('image-cropper', { src: 'a.png', crop: { x: 0, y: 0 } })), '/nodes/0/props/crop'],
   ['prop the component does not have', withNodes(component('clipboard', { value: 'x' })), '/nodes/0/props/value'],
   ['file prop', withNodes(component('file-upload', { files: [] })), '/nodes/0/props/files'],

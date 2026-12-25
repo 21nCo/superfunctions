@@ -4,7 +4,7 @@ import { failure } from '../migrations';
 import type { DesignComponent, DesignDiagnostic, DesignFailure, DesignNode, DesignProp, DesignText } from '../types';
 import { isTokenReference, pointer, validateDesign } from '../validate';
 import type { DesignCompilerCatalog, DesignCompilerPrimitive, DesignCompilerSlot } from './types';
-import { componentValue, propProblem } from './values';
+import { combinationProblem, componentValue, propProblem } from './values';
 
 /** One component part, with its nested parts already in place. */
 export interface ResolvedPart {
@@ -33,6 +33,9 @@ export interface ResolvedDesign {
 
 /** Elements that take no nodes. React refuses most children of a textarea, whose text is its value prop. */
 const CHILDLESS_ELEMENTS = new Set(['img', 'input', 'textarea']);
+
+/** Slots whose component draws their content from its props, but only when they have no nodes. */
+const GENERATED_SLOTS = new Set(['qr-code.image', 'select.native']);
 
 /** Catalog names become import paths and identifiers, so anything else is unmapped. */
 function isMapped(primitive: DesignCompilerPrimitive): boolean {
@@ -63,6 +66,8 @@ export function resolveDesign(input: unknown, catalog: DesignCompilerCatalog): R
 
   function resolveProps(node: DesignComponent, primitive: DesignCompilerPrimitive, path: string): ResolvedPart['props'] {
     const props = Object.entries(node.props ?? {});
+    const values: Record<string, unknown> = {};
+    const before = diagnostics.length;
     for (const [name, value] of props) {
       const type = primitive.props.find((prop) => prop.name === name)?.type
         ?? (name === 'variant' ? primitive.variants.map((variant) => JSON.stringify(variant)).join(' | ') : undefined);
@@ -76,10 +81,13 @@ export function resolveDesign(input: unknown, catalog: DesignCompilerCatalog): R
         ? 'The catalog has no such prop for this primitive.'
         : propProblem(primitive.id, name, type, resolved);
       if (problem) report(pointer(path, name), problem);
+      else values[name] = resolved;
     }
     for (const { name, required } of primitive.props) {
       if (required && !Object.hasOwn(node.props ?? {}, name)) report(pointer(path, name), 'Required prop is missing.');
     }
+    const conflict = diagnostics.length === before ? combinationProblem(primitive.id, values) : undefined;
+    if (conflict) report(pointer(path, conflict[0]), conflict[1]);
     return props.map(([name, value]) => [name, componentValue(primitive.id, name, value)]);
   }
 
@@ -103,6 +111,8 @@ export function resolveDesign(input: unknown, catalog: DesignCompilerCatalog): R
       if (!slot) report(slotPath, 'The catalog has no such slot for this primitive.');
       else if (CHILDLESS_ELEMENTS.has(slot.element) && contents.get(name)!.length > 0) {
         report(slotPath, `Slot renders <${slot.element}>, which cannot contain nodes.`);
+      } else if (GENERATED_SLOTS.has(`${primitive.id}.${name}`) && contents.get(name)!.length > 0) {
+        report(slotPath, `Nodes in slot "${name}" would replace the content its component draws from its props.`);
       }
       while (slot && slot !== root && !parents.has(slot.name)) {
         const required = slot.props.find((prop) => prop.required);

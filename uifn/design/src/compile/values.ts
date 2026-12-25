@@ -85,6 +85,53 @@ const KEYED = new Set([
   'tags-input.defaultValue', 'tags-input.value', 'tour.steps', 'tree-view.items',
 ]);
 
+type Rule = [valid: (value: never) => boolean, reason: string];
+
+const notEmpty: Rule = [(value: string) => value !== '', 'Value must not be empty.'];
+const notNegative: Rule = [(value: number) => value >= 0, 'Value must not be negative.'];
+const positive: Rule = [(value: number) => value > 0, 'Value must be greater than zero.'];
+const NUMBER = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)';
+const COLOR = new RegExp(
+  `^(?:#(?:[\\da-f]{3,4}|[\\da-f]{6}|[\\da-f]{8})|rgba?\\(\\s*${NUMBER}(?:\\s+${NUMBER}){2}(?:\\s*/\\s*${NUMBER}%?)?\\s*\\))$`, 'i',
+);
+const color: Rule = [
+  (value: string) => COLOR.test(value.trim()),
+  'A color picker reads only hex colors and rgb() with spaces, such as "#336699" or "rgb(51 102 153)".',
+];
+const locale: Rule = [
+  (value: string) => {
+    try {
+      return Intl.getCanonicalLocales(value).length > 0;
+    } catch {
+      return false;
+    }
+  },
+  'Value is not a valid locale, such as "en-US".',
+];
+
+/** Values of the right type that the component still refuses, by throwing when it renders. */
+const RULES: Record<string, Rule> = {
+  'angle-slider.step': positive,
+  'color-picker.defaultValue': color,
+  'color-picker.value': color,
+  'date-input.locale': locale,
+  'date-picker.locale': locale,
+  'image-cropper.src': notEmpty,
+  'number-input.locale': locale,
+  'pagination.count': notNegative,
+  'qr-code.label': notEmpty,
+  'qr-code.value': notEmpty,
+  'slider.step': positive,
+  'timer.announceInterval': notNegative,
+  'timer.defaultRemaining': notNegative,
+  'timer.duration': notNegative,
+  'timer.remaining': notNegative,
+};
+
+const DEFAULT_MAX: Record<string, number> = { slider: 100, 'angle-slider': 360 };
+/** The characters that fit in the largest QR code of each error correction level. */
+const QR_CAPACITY: Record<string, number> = { L: 2953, M: 2331, Q: 1663, H: 1273 };
+
 /** Check a JSON value against a type as the catalog prints it. */
 function accepts(type: string, value: unknown): boolean {
   if (NON_JSON_TYPES.has(type)) return false;
@@ -123,11 +170,36 @@ export function propProblem(primitive: string, name: string, catalogType: string
   const type = Object.hasOwn(COMPONENT_TYPES, prop) ? COMPONENT_TYPES[prop] : catalogType;
   if (type === null) return 'The UIfn component does not support this catalog prop.';
   if (!accepts(type, value)) return `Value does not match the type ${type}, or lacks a field its component needs.`;
+  if (Object.hasOwn(RULES, prop)) {
+    const [valid, reason] = RULES[prop];
+    if (!valid(value as never)) return reason;
+  }
   if (!KEYED.has(prop)) return undefined;
   const found = keys(value as unknown[]);
   if (prop === 'tour.steps' && found.length === 0) return 'A tour needs at least one step.';
   const usable = found.every((key) => typeof key === 'number' || (typeof key === 'string' && key !== ''));
   if (!usable || new Set(found.map(String)).size < found.length) return 'Every item needs its own non-empty id or value.';
+  return undefined;
+}
+
+/** The prop whose value the component refuses because of its other props, and why. Each prop is valid on its own. */
+export function combinationProblem(primitive: string, props: Fields): [name: string, reason: string] | undefined {
+  if (primitive === 'accordion') {
+    const name = props.value === undefined ? 'defaultValue' : 'value';
+    const items = (props.items ?? []) as string[];
+    const selected = [props[name] ?? []].flat() as string[];
+    // A single accordion reads only the first value, and an empty string selects nothing.
+    const used = props.type === 'multiple' ? selected : selected.slice(0, 1);
+    if (items.length && used.some((value) => value !== '' && !items.includes(value))) return [name, 'Value is not one of the accordion\'s items.'];
+  }
+  if (Object.hasOwn(DEFAULT_MAX, primitive)) {
+    const { min = 0, max = DEFAULT_MAX[primitive] } = props as { min?: number; max?: number };
+    if (min > max) return [props.max === undefined ? 'min' : 'max', `The minimum (${min}) is greater than the maximum (${max}).`];
+  }
+  if (primitive === 'qr-code') {
+    const capacity = QR_CAPACITY[(props.errorCorrection ?? 'M') as string];
+    if ((props.value as string).length > capacity) return ['value', `Value is longer than the ${capacity} characters this QR code can hold.`];
+  }
   return undefined;
 }
 
