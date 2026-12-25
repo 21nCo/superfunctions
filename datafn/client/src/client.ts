@@ -2610,12 +2610,15 @@ export function createDatafnClient<S extends DatafnSchema>(
           return (query: unknown, options?: DatafnSignalOptions) => {
             const currentRawTable = realClient.table(typedTableName);
             const version = (currentRawTable as any).version as number;
+            // The factory runs again after a context switch, by when the
+            // caller may have changed the query this signal is cached under.
+            const ownQuery = snapshotReadPayload(query);
             const factory = () =>
-              realClient.table(typedTableName).signal(query as any, options);
+              realClient.table(typedTableName).signal(ownQuery as any, options);
             return liveRegistry.getOrCreateTableSignal(
               tableName,
               version,
-              query,
+              ownQuery,
               options,
               factory,
             );

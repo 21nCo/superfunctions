@@ -258,7 +258,7 @@ const client = createDatafnClient({
 ```
 
 - One read waits at most 65 seconds in total, enough for a full 60-second window. If the server asks for more, the refusal is reported right away.
-- While it waits, a signal stays `loading` (first read) or `refreshing` (re-read after a change). Its `error` is set only when the retries end.
+- While it waits, a signal stays `loading` (first read) or `refreshing` (re-read after a change). Its `error` is set only when the retries end; a re-read that follows a failed read keeps that earlier `error` until it ends.
 - Waiting queries share one wake-up time, each with its own jitter, so they do not all return at once. Searches share another, because the server counts them separately.
 - Disposing the signal, destroying the client or aborting the read's `signal` cancels the wait, and nothing more is sent. A cancelled query or search rejects with `DFQL_ABORTED`. A batch query is one request, so its wait ends once every query in it is aborted. Disposing a combined signal (such as `resourceCountsSignal`) does the same for each of its reads that nothing else follows.
 - If a sync makes the resource available in storage while its signal waits, the signal reads storage at once instead.

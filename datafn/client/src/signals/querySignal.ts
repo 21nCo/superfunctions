@@ -12,7 +12,7 @@ import {
   relationTargetEndpoint,
 } from "@datafn/core";
 import type { EventBus } from "../events/bus.js";
-import { isRateLimitCode } from "../remote/rate-limit-retry.js";
+import { isRateLimitCode, snapshotReadPayload } from "../remote/rate-limit-retry.js";
 import type { DatafnSignalOptions } from "./options.js";
 
 /** Options the client uses for signals it builds itself. */
@@ -125,12 +125,13 @@ export class SignalRegistry {
       return this.signals.get(key) as DatafnSignal<T>;
     }
 
-    // Create new signal
+    // Create new signal. It keeps its own copy of the query, so every later
+    // read asks for what its key names even if the caller changes the filters.
     const signal = createQuerySignal<T>(
       this.client,
       this.eventBus,
       this.schema,
-      fullQuery,
+      snapshotReadPayload(fullQuery),
       key,
       () => this.removeSignal(key),
       options,

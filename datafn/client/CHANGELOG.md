@@ -11,6 +11,12 @@
   the same fields as `sync.cloneRateLimitRetry`; `maxRetries: 0` restores the
   earlier behaviour (DATA-216).
 
+### Changed
+
+- A signal keeps its own copy of the query it was created with. Changing the
+  query's filters or lists afterwards no longer changes what the signal reads
+  next (DATA-216).
+
 ## 0.2.1
 
 Patch release of `@datafn/client` only; `@datafn/server` stays at 0.10.0.

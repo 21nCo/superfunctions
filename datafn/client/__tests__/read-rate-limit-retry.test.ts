@@ -620,6 +620,52 @@ describe("rate-limited reads", () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 
+  it("reads storage with the filters it was created with when the caller changes them during the wait", async () => {
+    const { client, query } = setup(
+      [refusal(60_000)],
+      {},
+      { storage: new MemoryStorageAdapter(["notes"]) },
+      async () => ({
+        ok: true,
+        result: {
+          ...cloned.result,
+          data: { notes: [{ id: "n1", title: "first" }, { id: "n2", title: "second" }] },
+        },
+      }),
+    );
+    const filters = { title: { $in: ["first"] } };
+    const signal = client.table("notes").signal({ filters });
+    const { errors } = watch(signal);
+    await advance(500);
+    filters.title.$in = ["second"];
+    await client.sync.clone({ clientId: "test-client", tables: ["notes"] });
+    await advance(REFRESH_WINDOW_MS);
+
+    expect(signal.loading).toBe(false);
+    expect(signal.get()).toMatchObject([{ id: "n1", title: "first" }]);
+    expect(errors).toEqual([]);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a re-read", (client: any) => client.mutate({
+      resource: "notes", version: 1, operation: "insert", id: "n2", record: { title: "new" },
+    })],
+    ["a context switch", (client: any) => client.switchContext({ clientId: "other-client" })],
+  ])("asks for the filters it was created with on %s", async (_name, readAgain) => {
+    const { client, query } = setup([]);
+    const filters = { title: { $in: ["first"] } };
+    watch(client.table("notes").signal({ filters }));
+    await advance(0);
+    filters.title.$in = ["second"];
+    await readAgain(client);
+    await advance(REFRESH_WINDOW_MS);
+
+    const sent = (query.mock.calls as unknown[][]).map(([payload]) => (payload as any).filters);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
   it("keeps waiting when a sync leaves the resource on the server", async () => {
     const storage = new MemoryStorageAdapter(["notes"]);
     vi.spyOn(storage, "getHydrationState").mockResolvedValue("hydrating");
