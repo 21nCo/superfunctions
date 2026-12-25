@@ -211,6 +211,13 @@ describe("applyTransportOps", () => {
     expect(setter).not.toHaveBeenCalled();
   });
 
+  it.each([["writable", true], ["read-only", false]])("changes a URL's address and keeps its own %s href property", (_label, writable) => {
+    const url = Object.defineProperty(new URL("https://example.test/old"), "href", { value: "keep", writable });
+    expect(applyTransportOps([url], [["u", 0, "https://example.test/new"]])).toBe(0);
+    expect(url.toString()).toBe("https://example.test/new");
+    expect(Object.getOwnPropertyDescriptor(url, "href")).toMatchObject({ value: "keep", writable });
+  });
+
   const fixedItem = (list: unknown[], index: number) => Object.defineProperty(list, index, { configurable: false });
   it.each<[string, () => unknown[], number]>([
     ["a short array", () => fixedItem([1, 2, 3, 4], 1), 0],

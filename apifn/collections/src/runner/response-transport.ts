@@ -226,10 +226,13 @@ function defineValue(target: object, key: PropKey, value: unknown): boolean {
   return Reflect.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
+/** Changes the address itself, even when the URL has a property of its own called `href`. */
+const writeHref = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.set!;
+
 function setHref(target: URL, href: unknown): boolean {
   if (typeof href !== "string") throw notValid();
   try {
-    target.href = href;
+    writeHref.call(target, href);
     return true;
   } catch {
     return false;
