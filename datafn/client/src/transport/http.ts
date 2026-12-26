@@ -7,6 +7,8 @@ import type {
   HttpTransportErrorEvent
 } from "@superfunctions/http";
 
+let keepaliveBytes = 0;
+
 export type DatafnHttpHeaders =
   | HeadersInit
   | null
@@ -95,6 +97,9 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     return this.post("transact", t);
   }
 
+  sendKeepalive = (payload: unknown, kind: "mutation" | "transact" = "mutation") =>
+    this.post(kind, payload, undefined, true, true, undefined, undefined, true);
+
   async seed(payload: unknown): Promise<unknown> {
     return this.post("seed", payload);
   }
@@ -145,7 +150,9 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     canRetryRoute = true,
     serializedBody = this.serializeBody(body),
     beforeSend = typeof body === "object" && body !== null ? this.outboxGuards.get(body) : undefined,
+    keepalive = false,
   ): Promise<unknown> {
+    let reserved = 0;
     try {
       const headers = await this.resolveHeaders();
       const route = await this.regionalRoutes?.get();
@@ -158,6 +165,9 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
       }
       const credentials = route ? "omit" : await this.resolveCredentials();
       await beforeSend?.();
+      const bytes = keepalive ? new TextEncoder().encode(serializedBody).byteLength : 0;
+      reserved = keepaliveBytes + bytes <= 64 * 1024 ? bytes : 0;
+      keepaliveBytes += reserved;
       const response = await this.customFetch(url, {
         method: "POST",
         headers,
@@ -166,6 +176,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         ...(route ? { cache: "no-store" as const } : {}),
         body: serializedBody,
         signal,
+        ...(reserved ? { keepalive: true } : {}),
       }).catch(error => {
         if (route && error?.name !== "AbortError") throw new DatafnRegionalTransportError("DATAFN_REGIONAL_ENDPOINT_UNAVAILABLE");
         throw error;
@@ -197,7 +208,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
           if (canRetryRoute && result?.error?.details?.executionStarted === false &&
             ((response.status === 401 && routingCode === "DATAFN_ROUTE_TICKET_EXPIRED") ||
               (response.status === 409 && routingCode !== "DATAFN_ROUTE_TICKET_EXPIRED"))) {
-            return this.post(endpoint, body, signal, canRetryAuth, false, serializedBody, beforeSend);
+            return this.post(endpoint, body, signal, canRetryAuth, false, serializedBody, beforeSend, keepalive);
           }
         }
         if (route && typeof routingCode === "string" && routingCode.startsWith("DATAFN_ROUTE_")) {
@@ -212,7 +223,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         ) {
           const decision = await this.options.auth.onUnauthorized(event);
           if (decision === "retry") {
-            return this.post(endpoint, body, signal, false, canRetryRoute, serializedBody, beforeSend);
+            return this.post(endpoint, body, signal, false, canRetryRoute, serializedBody, beforeSend, keepalive);
           }
         }
         this.options.onError?.(event);
@@ -239,6 +250,8 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         };
       }
       throw err;
+    } finally {
+      keepaliveBytes -= reserved;
     }
   }
 

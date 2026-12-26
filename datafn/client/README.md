@@ -422,6 +422,11 @@ await client.mutate({
 - **Optimistic concurrency**: `if` guards prevent conflicts
 - **Context**: pass arbitrary context data to plugins and events
 
+Without offline storage, adjacent merges of the same record with the same `debounceKey` and options share a save after `debounceMs` (1500 ms by default). Edits still preparing when a save starts go out later in order. Each caller waits for the save and rejects on refusal. An intervening write releases the hold and follows its answer. Destroying the client, switching context, or calling `flush()` or `flush(key)` drains the direct queue in order. Clients with client-side mutation hooks continue sending each edit immediately. An encryption provider must not await a write or flush of the client it belongs to. Set `directWriteDebounce: false` when a transport callback awaits writes through the same client.
+
+When the page is hidden or closing, or the client is being destroyed, queued writes send in order with HTTP keepalive. Each save or transaction has its own request. Keepalive also applies to individual retries of a caller-supplied batch. Requests over the browser's 64 KiB budget use ordinary fetch.
+When an HTTP save is already in flight, the client waits for its answer before sending the remaining writes because replay can race the original save. If the page stops running first, those writes may remain unsent.
+
 ### table.signal(fragment)
 
 Create a reactive signal — a live query that auto-refreshes when data changes.

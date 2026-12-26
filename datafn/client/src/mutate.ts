@@ -9,7 +9,7 @@ import type { DatafnStorageAdapter } from "./storage.js";
 import type { EventBus } from "./events/bus.js";
 import type { DatafnPlugin, DatafnSchema, SearchProvider } from "@datafn/core";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
-import { isTransportError } from "./errors.js";
+import { isTransportError, throwClientError } from "./errors.js";
 import { runSearchIndexUpdate } from "./searchIndexQueue.js";
 import {
   applyOptimisticMutationToStorage,
@@ -33,6 +33,8 @@ import {
 
 import type {
   DebouncerMap,
+  DirectWrite,
+  DispatchDirectWrite,
   DfqlMutation as DebouncedMutation,
 } from "./debounce.js";
 
@@ -470,6 +472,8 @@ export async function executeMutation(
   e2ee?: DatafnE2eeConfig,
   withStorageAccess: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
   pushMaxAgeMs = Infinity,
+  dispatch?: DispatchDirectWrite,
+  sendDirectWrite?: (write: DirectWrite) => Promise<unknown>,
 ): Promise<unknown> {
   // Validate clientId is provided when offline functionality is needed
   if ((offlinability || storage) && !clientId) {
@@ -830,8 +834,16 @@ export async function executeMutation(
   }
 
   try {
-    const response = await remote.mutation(mutationForRemote);
-    result = unwrapRemoteSuccess(response);
+    const sent = dispatch && await dispatch({ kind: "mutation", payload: mutationForRemote }, mutationForLocal);
+    if (sent && "joined" in sent) return sent.joined;
+    if (sent?.saved) mutationForLocal = { ...sent.saved };
+    result = unwrapRemoteSuccess(await (sent?.reply ?? remote.mutation(mutationForRemote)));
+    if (sent?.saved) {
+      const outcome = result as { ok: boolean; mutationId?: string; errors?: { code: Parameters<typeof throwClientError>[0]; message: string; path?: string }[] };
+      const refusal = outcome?.errors?.[0];
+      if (!outcome?.ok) throwClientError(refusal?.code ?? "INTERNAL", refusal?.message ?? "Mutation failed", { path: refusal?.path ?? "$" });
+      Object.assign(mutationForLocal as object, { mutationId: outcome.mutationId });
+    }
     try {
       await withStorageAccess(() => applyRemoteSuccessToLocalStorage(
         storage,
@@ -864,8 +876,8 @@ export async function executeMutation(
       const results: any[] = [];
       for (const mutation of mutationForRemote) {
         try {
-          // Retry this mutation individually via remote.mutation
-          const singleMutationResponse = await remote.mutation(mutation);
+          const singleMutationResponse = await (sendDirectWrite
+            ? sendDirectWrite({ kind: "mutation", payload: mutation }) : remote.mutation(mutation));
           const singleResult = unwrapRemoteSuccess(singleMutationResponse);
           results.push({
             mutationId: (mutation as any).mutationId,

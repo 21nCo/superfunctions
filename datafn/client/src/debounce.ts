@@ -1,3 +1,8 @@
+import { KV_RESOURCE_NAME, parseDatafnRequest } from "@datafn/core";
+import { snapshotReadPayload } from "./remote/rate-limit-retry.js";
+import type { DatafnRemoteAdapter } from "./client.js";
+import { unwrapRemoteSuccess } from "./remote/unwrap.js";
+
 /**
  * DebouncerMap for per-record-key mutation debouncing (DEB-001)
  *
@@ -183,5 +188,133 @@ export class DebouncerMap {
       clearTimeout(pending.timer);
     }
     this.pending.clear();
+  }
+}
+
+export type DirectWrite = { kind: "mutation" | "transact"; payload: unknown };
+type Sent = { reply: Promise<unknown>; saved?: DfqlMutation } | { joined: Promise<unknown> };
+export type DispatchDirectWrite = (write: DirectWrite, local?: unknown) => Promise<Sent>;
+const MAX_TIMER_DELAY = 2_147_483_647;
+
+function directEdit(payload: unknown): payload is DfqlMutation {
+  const edit = payload as DfqlMutation | null;
+  return edit?.operation === "merge" && typeof edit.id === "string" && !!edit.record && !Array.isArray(edit.record) &&
+    typeof edit.record === "object" && typeof edit.debounceKey === "string" && !!edit.debounceKey &&
+    edit.resource !== KV_RESOURCE_NAME && edit.if === undefined &&
+    edit.clientId === undefined && edit.mutationId === undefined;
+}
+
+type Save = {
+  write: DirectWrite;
+  local?: DfqlMutation;
+  readyAt: number;
+  due?: number;
+  done: Promise<unknown>;
+  resolve(send: Sent): void;
+};
+
+function compatible(a: DfqlMutation, b: DfqlMutation): boolean {
+  try {
+    return [...Object.keys(a), ...Object.keys(b)].every(
+      (key) => key === "record" || Object.is(a[key], b[key]) ||
+        (typeof a[key] === "object" && typeof b[key] === "object" && JSON.stringify(a[key]) === JSON.stringify(b[key])),
+    );
+  } catch { return false; }
+}
+
+function mergeDirectRecord(held: DfqlMutation, next: DfqlMutation): void {
+  const changes = Object.entries(next.record!).filter(([, value]) => value !== undefined);
+  held.record = { ...held.record, ...Object.fromEntries(changes) };
+}
+
+export class DirectWriteQueue {
+  private jobs: { save?: Save }[] = [];
+  private drains: (() => void)[] = [];
+  private active = 0;
+  private ordered = false;
+  private keepalive = false;
+  private timer?: ReturnType<typeof setTimeout>;
+
+  constructor(private readonly remote: DatafnRemoteAdapter) {}
+
+  sendDirectWrite = (write: DirectWrite, keepalive = false): Promise<unknown> =>
+    (this.keepalive || keepalive) && this.remote.sendKeepalive
+      ? this.remote.sendKeepalive(write.payload, write.kind) : this.remote[write.kind](write.payload);
+
+  async run<T>(write: DirectWrite, work: (payload: unknown, dispatch: DispatchDirectWrite) => Promise<T>): Promise<T> {
+    unwrapRemoteSuccess(parseDatafnRequest(write.kind, write.payload));
+    const queued = this.ordered || this.drains.length || directEdit(write.payload);
+    const payload = queued ? snapshotReadPayload(write.payload) : write.payload;
+    const job: { save?: Save } = {};
+    if (queued) {
+      this.jobs.push(job);
+      this.ordered = true;
+    }
+    const done: Promise<T> = Promise.resolve().then(() => work(payload, async (prepared, local) => {
+      if (!queued) return { reply: this.send(prepared, done) };
+      const readyAt = Date.now();
+      const ms = (prepared.payload as DfqlMutation | null)?.debounceMs;
+      const due = directEdit(prepared.payload) ? readyAt + (Number.isFinite(ms) ? Math.max(1, ms!) : 1500) : undefined;
+      const localEdit = local !== prepared.payload ? local as DfqlMutation | undefined : undefined;
+      return new Promise<Sent>((resolve) => {
+        job.save = { write: prepared, local: localEdit, readyAt, due, done, resolve };
+        this.advance();
+      });
+    })).finally(() => {
+      if (queued && !job.save) {
+        this.jobs.splice(this.jobs.indexOf(job), 1);
+        this.advance();
+      }
+    });
+    return done;
+  }
+
+  flush(): Promise<void> {
+    return new Promise((resolve) => { this.drains.push(resolve); this.advance(); });
+  }
+
+  pageChanged(keepalive: boolean): void {
+    this.keepalive = keepalive;
+    this.advance();
+  }
+
+  private async send(write: DirectWrite, done: Promise<unknown>): Promise<unknown> {
+    this.active++;
+    const release = () => { this.active--; this.advance(); };
+    try { return await this.sendDirectWrite(write); }
+    finally { void done.then(release, release); }
+  }
+
+  private advance(): void {
+    if (this.active) return;
+    clearTimeout(this.timer);
+    if (!this.jobs.length) {
+      this.ordered = false;
+      for (const resolve of this.drains.splice(0)) resolve();
+      return;
+    }
+    const first = this.jobs[0].save;
+    if (!first) return;
+
+    let next = this.jobs[1]?.save;
+    while (first.due !== undefined && next?.due !== undefined && next.readyAt <= first.due &&
+           compatible(first.write.payload as DfqlMutation, next.write.payload as DfqlMutation)) {
+      mergeDirectRecord(first.write.payload as DfqlMutation, next.write.payload as DfqlMutation);
+      if (first.local && next.local) mergeDirectRecord(first.local, next.local);
+      first.due = next.due;
+      next.resolve({ joined: first.done });
+      this.jobs.splice(1, 1);
+      next = this.jobs[1]?.save;
+    }
+    const wait = (first.due ?? 0) - Date.now();
+    if (wait > 0 && !next && !this.drains.length && !this.keepalive) {
+      this.timer = setTimeout(() => this.advance(), Math.min(wait, MAX_TIMER_DELAY));
+      return;
+    }
+    this.jobs.shift();
+    first.resolve({
+      reply: this.send(first.write, first.done),
+      saved: first.due === undefined ? undefined : first.local ?? first.write.payload as DfqlMutation,
+    });
   }
 }
