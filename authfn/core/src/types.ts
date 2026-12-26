@@ -4,6 +4,7 @@ import type { Adapter, RuntimeStores, TableSchema } from '@superfunctions/db';
 import type { Route, Router } from '@superfunctions/http';
 import type { ObservationEvent, ObservabilityInput, SuperfunctionObservability } from '@superfunctions/observability';
 import type { ApiKeyAdmission } from './core/api-keys.js';
+import type { ApiKeyRateLimitConfig } from './core/api-key-rate-limits.js';
 import type { AuthFnErrorCode } from './core/errors.js';
 import type { AuthFnScopeRegistry } from './core/scopes.js';
 import type { AuthFnCredentialPlacementSource } from './core/credential-placement-lifecycle.js';
@@ -172,6 +173,9 @@ export interface AuthFnApiKeyRecord {
   displayPrefix?: string | null;
   /** A key without a stored value (created before schema v5) is enabled. */
   enabled?: boolean | null;
+  /** The key's own request limit; it counts only together with `rateLimitWindowSeconds`. */
+  rateLimit?: number | null;
+  rateLimitWindowSeconds?: number | null;
   name?: string;
   scopes?: string[];
   metadata?: Record<string, unknown>;
@@ -315,6 +319,7 @@ export type AuthFnEventType =
   | 'authfn.api_key.revoked'
   | 'authfn.api_key.verified'
   | 'authfn.api_key.last_used_failed'
+  | 'authfn.api_key.rate_limit_updated'
   | 'authfn.2fa.enabled'
   | 'authfn.2fa.challenged'
   | 'authfn.region.lookup'
@@ -733,6 +738,12 @@ export interface AuthFnServerConfig {
    * The check fails when it throws or its answer is still pending after 3 seconds.
    */
   apiKeyAdmission?: ApiKeyAdmission;
+  /**
+   * Bounds and defaults of the request limit that a key's owner, or the holder
+   * of a root key, can set per key. AuthFn stores and resolves the limits; it
+   * does not enforce them yet. Without it, a key has no limit and none can be set.
+   */
+  apiKeyRateLimit?: ApiKeyRateLimitConfig;
   /** Resolves request-specific authority, base URL, region, cookie, and OAuth environment values. */
   environment?: AuthFnEnvironmentResolver;
   /** Lifecycle hooks for overriding or observing core AuthFn user, session, account, and plugin behavior. */

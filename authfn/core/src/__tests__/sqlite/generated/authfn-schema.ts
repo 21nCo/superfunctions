@@ -75,6 +75,8 @@ export const api_keys = sqliteTable(
   lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' }),
   metadata: text('metadata', { mode: 'json' }),
   name: text('name'),
+  rateLimit: integer('rate_limit'),
+  rateLimitWindowSeconds: integer('rate_limit_window_seconds'),
   revokedAt: integer('revoked_at', { mode: 'timestamp_ms' }),
   scopes: text('scopes', { mode: 'json' }),
   secretHash: text('secret_hash').notNull(),

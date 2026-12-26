@@ -2708,6 +2708,7 @@ interface AuthFnEvent {
 | `authfn.api_key.rotated` | A key was issued to replace an API key. |
 | `authfn.api_key.revoked` | An API key was revoked. |
 | `authfn.api_key.verified` | A key was checked for the holder of a root key. |
+| `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. |
 | `authfn.api_key.last_used_failed` | The time of a key's use could not be stored. |
 | `authfn.2fa.enabled` | A user enrolled in 2FA. |
 | `authfn.2fa.challenged` | A 2FA challenge was issued (`primaryMethod` carried). |
@@ -5300,7 +5301,7 @@ const authApp = authfn({
 | Option | Default | Notes |
 | --- | --- | --- |
 | `secretPrefix` | `'authfn_'` | Prefix for the issued secret string. Useful for vendor-specific keys (`sk_live_`, `prj_`). |
-| `recentAuthenticationSeconds` | unset | When set, creating, updating, enabling or rotating a key needs a cookie session signed in within this many seconds; a session issued by a handoff from another session does not count. Otherwise the request fails with `AUTHFN_REAUTHENTICATION_REQUIRED` (403). |
+| `recentAuthenticationSeconds` | unset | When set, creating, updating, enabling or rotating a key, or setting its rate limit, needs a cookie session signed in within this many seconds; a session issued by a handoff from another session does not count. Otherwise the request fails with `AUTHFN_REAUTHENTICATION_REQUIRED` (403). |
 | `defaultExpiresInSeconds` | unset | Expiry applied when the request omits `expiresAt`. |
 | `maxExpiresInSeconds` | unset | Longest allowed lifetime; a later or missing `expiresAt` fails with `AUTHFN_VALIDATION_ERROR`. An update that sets `expiresAt` counts from the key's creation, a rotation from the rotation. |
 | `now` | `() => new Date()` | Clock injection for tests. |
@@ -5319,6 +5320,8 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 | `PATCH` | `/auth/api-keys/:keyId` | `updateApiKey` | Body: any of `{ name, scopes, metadata, expiresAt }`. Returns `{ key }`. See [Changing, disabling and revoking keys](#changing-disabling-and-revoking-keys). |
 | `POST` | `/auth/api-keys/:keyId/disable` | `disableApiKey` | Stops a key until it is enabled. Returns `{ key }`. |
 | `POST` | `/auth/api-keys/:keyId/enable` | `enableApiKey` | Enables a disabled key. Returns `{ key }`. |
+| `GET`, `PUT` | `/auth/api-keys/:keyId/rate-limit` | `getApiKeyRateLimit`, `setApiKeyRateLimit` | Reads or sets the [rate limit](#rate-limit-per-key) of one of the caller's keys. |
+| `GET`, `PUT` | `/auth/api-keys/managed/:keyId/rate-limit` | `getManagedApiKeyRateLimit`, `setManagedApiKeyRateLimit` | The same for servers, with a root key instead of a session. |
 | `POST` | `/auth/api-keys/:keyId/rotate` | `rotateApiKey` | Issues a key that replaces this one. Body: `{ expiresAt? }`. Returns the new plaintext once. See [Rotating a key](#rotating-a-key). |
 | `DELETE` | `/auth/api-keys/:keyId` | `revokeApiKey` | Revokes a key, and retires a rotated one. |
 
@@ -5326,13 +5329,14 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 
 | Table | Purpose |
 | --- | --- |
-| `authfn_api_keys` | One row per key: `{ id, userId, externalIdentity, secretHash, displayPrefix, enabled, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
+| `authfn_api_keys` | One row per key: `{ id, userId, externalIdentity, secretHash, displayPrefix, enabled, rateLimit, rateLimitWindowSeconds, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
 
-`externalIdentity`, `displayPrefix` and `enabled` were added in AuthFn schema version 5 and are nullable. Add them before deploying the release that declares them; a key created earlier has no value in them, counts as enabled and keeps working. See the [changelog](../reference/changelog).
+`externalIdentity`, `displayPrefix`, `enabled`, `rateLimit` and `rateLimitWindowSeconds` were added in AuthFn schema version 5 and are nullable. Add them before deploying the release that declares them; a key created earlier has no value in them, counts as enabled, has no rate limit of its own and keeps working. See the [changelog](../reference/changelog).
 
 - `externalIdentity` names the customer, organization or tenant a key is for, in your application's own terms (at most 255 characters). Trusted server code sets it with `createApiKey(config, { userId, name, externalIdentity })`. Several keys may share one, and it is scoped to the key's owner: `listApiKeysForUser(config, userId, { externalIdentity })` returns only that owner's keys.
 - `displayPrefix` is the secret prefix and the first six random characters, for telling keys apart in a list. It never authenticates.
 - `enabled` set to `false` stops the key from authenticating without revoking it. A Python cell that shares the database refuses the key only when its database adapter returns this column, which the Python schema does not declare yet. If you are not sure that it does, revoke the key to stop it there too.
+- `rateLimit` and `rateLimitWindowSeconds` are the key's own [rate limit](#rate-limit-per-key), always set or empty together. A row with only one of them, or with a value below 1, counts as a key without a setting. The Python kernel neither reads nor writes them, and its schema does not declare them.
 
 A custom `schema` that already uses one of these column names for another field fails at startup with a duplicate column mapping error. Declare the new field with another `fieldName` to keep both.
 
@@ -5517,6 +5521,76 @@ await client.revokeApiKey({ keyId });
 
 After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API_KEY_REVOKED`. AuthFn's HTTP error handler maps that error to HTTP 401; application-owned endpoints should return HTTP 401 as shown above. Unknown or expired keys instead authenticate to `null`.
 
+## Rate limit per key
+
+Each customer key can have its own request limit: at most `limit` requests in `windowSeconds`. AuthFn stores the setting and tells you which limit is in force. **It does not enforce the limit yet**: your [admission step](#admit-each-request) does.
+
+Set the bounds and defaults when you create the server:
+
+```ts
+const auth = authApp.createServer({
+  database,
+  apiKeyRateLimit: {
+    maxLimit: 1000,        // no key gets more requests than this
+    minWindowSeconds: 60,  // or a shorter window than this
+    default: { limit: 100, windowSeconds: 60 },
+    ownerDefault: async ({ userId }) =>
+      (await planOf(userId)) === 'pro' ? { limit: 500, windowSeconds: 60 } : null
+  }
+});
+```
+
+The first of these that exists applies, as a whole:
+
+1. The key's own setting.
+2. `ownerDefault`, for the user who owns the key. An unowned key has no owner default, also when it has an `externalIdentity`.
+3. `default`.
+4. The bounds themselves: `maxLimit` requests in `minWindowSeconds`.
+
+- **The bounds always hold.** The result is lowered to `maxLimit` and its window raised to `minWindowSeconds`, so bounds that you tighten later apply to every key at once, without a change of its row. `createServer` refuses a `default` outside the bounds with `AUTHFN_CONFIG_INVALID`.
+- **A failing `ownerDefault` never removes the limit.** When it throws or returns anything but a limit or null, `default` applies, or the bounds without one. AuthFn does not report that, so log failures in the function. It is called, and waited for, each time the limit of a key without its own setting is read.
+- **Without `apiKeyRateLimit`** no key has a limit in force, and setting one fails with `AUTHFN_CONFIG_INVALID`.
+
+### Reading and changing it
+
+Both routes answer `{ override, effective }`: the key's own setting as stored, or null, and the limit in force.
+
+```bash
+# The key's owner, signed in; PUT also needs the CSRF token and, where configured, a recent sign-in.
+GET /auth/api-keys/key_1/rate-limit
+PUT /auth/api-keys/key_1/rate-limit          {"limit": 200, "windowSeconds": 60}
+
+# An operator's server, with a root key in the Authorization header.
+PUT /auth/api-keys/managed/key_1/rate-limit  {"limit": 20, "windowSeconds": 60}
+PUT /auth/api-keys/managed/key_1/rate-limit  null
+```
+
+`null` removes the key's own setting. Trusted server code calls `getApiKeyRateLimit(config, scope, keyId)` and `setApiKeyRateLimit(config, scope, keyId, setting)` from `authfn/core/api-keys`, with an owner or operator scope, or with what `authenticateRootApiKey` returned.
+
+- **Who may.** The key's owner, and the holder of a [root key](#root-keys) that covers the key. For a root key, a key outside its scope and any root key, itself included, look like a missing key (`AUTHFN_NOT_FOUND`, 404).
+- **Both change the same setting.** The last write wins, so an owner can raise a limit that an operator lowered, up to the bounds. Only the bounds hold against the owner.
+- **A setting outside the bounds is refused**, never adjusted: `AUTHFN_VALIDATION_ERROR` (400), and nothing is stored. So are fractions, one of the two fields alone, and other fields. `windowSeconds` is at most 2,147,483,647.
+- **A root key has no rate limit**, and the limit of a revoked key cannot be changed (`AUTHFN_CONFLICT`).
+- **[Rotation](#rotating-a-key) carries the setting over.** From then on, the two keys' settings change separately.
+- **Every change emits `authfn.api_key.rate_limit_updated`** with the key's ID, the user or root key that made it, and the new and the previous setting. When two changes overlap, both can name the same previous one.
+
+### Using it in the admission step
+
+`getEffectiveApiKeyRateLimit` takes what the [admission step](#admit-each-request) receives and returns the limit in force. It reads the key, so a changed setting counts from the next request:
+
+```ts
+import { getEffectiveApiKeyRateLimit } from 'authfn/core/api-keys';
+
+apiKeyAdmission: async ({ key }) => {
+  const rateLimit = await getEffectiveApiKeyRateLimit(config, { key });
+  if (!rateLimit) return { code: 'admitted' }; // no apiKeyRateLimit in this config
+  const { allowed } = await limiter.check({ key: key.keyId, ...rateLimit });
+  return { code: allowed ? 'admitted' : 'rate_limited' };
+}
+```
+
+Pass a `config` with the same `apiKeyRateLimit` as the server. `limiter` is one that you create once, such as `createRateLimiter` of `@superfunctions/middleware/rate-limit` with a shared store. The answer of `verifyApiKey` does not contain the limit.
+
 ## Rotating a key
 
 Rotation has two steps, so that a client can move to the new secret without an outage:
@@ -5534,7 +5608,7 @@ await revokeApiKeyById(config, keyId, { userId });
 
 Signed-in users do the same with `POST /auth/api-keys/:keyId/rotate`, which returns `{ keyId, secret, secretReturnedOnce, replacesKeyId }`, and then `DELETE /auth/api-keys/:keyId`.
 
-- **What the new key gets.** Its own ID, secret and display prefix, and the old key's owner, name, scopes, metadata, `externalIdentity` and expiry. Pass `expiresAt` for another expiry, or `null` for none. With `maxExpiresInSeconds` (for `rotateApiKey`, an option of the call), the expiry may be at most that long after the rotation, also when it is the old key's; otherwise the request fails with `AUTHFN_VALIDATION_ERROR` and needs an `expiresAt`. Any other change of the old key that is stored while it is being rotated may miss the new key.
+- **What the new key gets.** Its own ID, secret and display prefix, and the old key's owner, name, scopes, metadata, `externalIdentity`, [rate limit](#rate-limit-per-key) and expiry. Pass `expiresAt` for another expiry, or `null` for none. With `maxExpiresInSeconds` (for `rotateApiKey`, an option of the call), the expiry may be at most that long after the rotation, also when it is the old key's; otherwise the request fails with `AUTHFN_VALIDATION_ERROR` and needs an `expiresAt`. Any other change of the old key that is stored while it is being rotated may miss the new key.
 - **Scopes must still be registered.** If the old key holds a scope that the registry no longer has, rotation fails with `AUTHFN_VALIDATION_ERROR`. Update the key's scopes first.
 - **Nothing retires the old key for you.** It keeps working, unchanged, until you revoke it. Retiring is revoking: the next authentication fails, it cannot be undone, and repeating it keeps the first `revokedAt`.
 - **Only an active key can be rotated.** A revoked, disabled or expired key fails with `AUTHFN_CONFLICT` (409, with its `status` in `details`). Enable a disabled key first; create a new key instead of an expired or revoked one. If the old key is revoked, disabled or expires while it is being rotated, the call fails and its replacement is revoked too; the old key then counts as replaced, so create a new key if you still need one.
@@ -5553,7 +5627,7 @@ A root key is a separate credential for a server that checks other people's keys
 | `{ type: 'tenant', userId, externalIdentity }` | One tenant: the keys that one owner issued for one `externalIdentity` (`userId: null` for unowned service keys) | That owner, or an operator |
 | `{ type: 'installation' }` | The whole installation: every key of the AuthFn `namespace` | An operator of the whole namespace |
 
-A root key has verification authority only: a server [verifies other keys](#verify-a-key-from-your-server) with one over HTTP, and trusted server code can [call the function](#verifying-a-key-with-a-root-key).
+A root key can do two things with the keys it covers: a server [verifies them](#verify-a-key-from-your-server) with it over HTTP, and reads and sets their [rate limit](#rate-limit-per-key), within the host's bounds. Trusted server code can [call the functions](#verifying-a-key-with-a-root-key) instead.
 
 ```ts
 import { authenticateRootApiKey, issueRootApiKey } from 'authfn/core/api-keys';
@@ -5571,7 +5645,7 @@ const principal = await authenticateRootApiKey(config, root.secret);
 A signed-in user does the same for their own tenants with `POST /auth/api-keys/root` and `{ "name": "gateway", "rootScope": { "type": "tenant", "externalIdentity": "org_acme" } }`. No route issues an installation key; trusted server code does, with `{ operator: true }`.
 
 - **It is never a customer key, and no customer key is one.** `auth.provider.authenticate`, `authenticateApiKey` and the placement-context issuer, in TypeScript and in Python, refuse a root key like an unknown one. `authenticateRootApiKey` refuses every customer key. The role is part of the stored hash, which nothing changes, so a key cannot be turned into the other kind.
-- **It manages nothing.** Every key route but `POST /auth/api-keys/verify` needs a signed-in user's cookie session, so a root key cannot list, read, change, rotate or revoke any key, its own included.
+- **It manages nothing but rate limits.** Only `POST /auth/api-keys/verify` and the `/auth/api-keys/managed/:keyId/rate-limit` routes take one. Every other key route needs a signed-in user's cookie session, so a root key cannot list, create, disable, rotate or revoke any key, change its name, scopes, metadata or expiry, or change anything about itself or another root key. Whoever steals a root key can set the limits of the keys it covers, up to the bounds.
 - **Its scope is fixed.** An update can change its name, metadata and expiry. Any other field, `scopes` included, fails with `AUTHFN_VALIDATION_ERROR`: a root key has no scopes.
 - **Another scope looks like a missing key.** Issuing for another owner's tenant, or for the installation without an operator of the whole namespace, fails with `AUTHFN_NOT_FOUND` (404). An operator limited to one owner, or to unowned keys, does not reach installation keys either.
 - **Rotation and revocation are the ones above.** [Rotating](#rotating-a-key) a root key gives a root key of the same scope, and revoking it makes its next check fail with `AUTHFN_API_KEY_REVOKED`. A disabled or expired root key, or one whose owner was deleted or disabled, gives `null`.
@@ -5704,15 +5778,15 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 
 | Code | When |
 | --- | --- |
-| `AUTHFN_VALIDATION_ERROR` | Invalid name, metadata or expiresAt, an update without a field or with one that cannot change, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys, or a malformed body when verifying one. |
+| `AUTHFN_VALIDATION_ERROR` | Invalid name, metadata or expiresAt, an update without a field or with one that cannot change, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys, a malformed body when verifying one, a rate limit that is malformed or outside the bounds, or any rate limit call for a root key by its owner. |
 | `AUTHFN_INSUFFICIENT_SCOPE` | `requireScopes` found a needed scope the session does not grant (`details.missingScopes`). |
-| `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session), or `POST /auth/api-keys/verify` was called without a root key that may act. |
+| `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session), or `POST /auth/api-keys/verify` or a `managed` rate limit route was called without a root key that may act. |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
-| `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, moving a key's expiry later on a cell with credential placement, or rotating a key that is not active or already has a replacement. |
-| `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating, enabling or rotating a key without the recent sign-in `recentAuthenticationSeconds` asks for. |
-| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it, or failed while a key or its owner was looked up to authenticate or verify it, or `apiKeyAdmission` failed or did not answer in time. The message is fixed; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
-| `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. |
-| `AUTHFN_NOT_FOUND` | Reading, changing, rotating or revoking a key that does not exist or belongs to someone else, or issuing a root key for a scope that is not the caller's. |
+| `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, or setting its rate limit, moving a key's expiry later on a cell with credential placement, or rotating a key that is not active or already has a replacement. |
+| `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating, enabling or rotating a key, or setting its rate limit, without the recent sign-in `recentAuthenticationSeconds` asks for. |
+| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it, or failed while a key or its owner was looked up to authenticate or verify it, or while its rate limit was read (as when the table or the ORM model lacks the two columns), or `apiKeyAdmission` failed or did not answer in time. The message is fixed; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
+| `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. Setting a rate limit without `apiKeyRateLimit`, or an invalid `apiKeyRateLimit`. |
+| `AUTHFN_NOT_FOUND` | Reading, changing, rotating or revoking a key that does not exist or belongs to someone else, a rate limit call with a root key that does not cover the key, or issuing a root key for a scope that is not the caller's. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 
 ## Events
@@ -5726,7 +5800,7 @@ The cookie-session HTTP routes emit these events:
 - `authfn.api_key.rotated`
 - `authfn.api_key.revoked`
 
-`verifyApiKey` emits `authfn.api_key.verified`, also when `POST /auth/api-keys/verify` calls it. With the [verification cache](#verification-cache) on, any check of a key, a request made with it included, emits `authfn.api_key.last_used_failed` when the key cannot be marked as used. The other trusted persistence helpers emit no event; direct service-key lifecycle auditing is the application's responsibility.
+`verifyApiKey` emits `authfn.api_key.verified`, also when `POST /auth/api-keys/verify` calls it. With the [verification cache](#verification-cache) on, any check of a key, a request made with it included, emits `authfn.api_key.last_used_failed` when the key cannot be marked as used. `setApiKeyRateLimit` emits `authfn.api_key.rate_limit_updated`, also when a route calls it. The other trusted persistence helpers emit no event; direct service-key lifecycle auditing is the application's responsibility.
 
 ## Quick UI: list and revoke keys
 
@@ -10585,12 +10659,13 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - `GET /auth/api-keys` returns at most 100 keys per page, oldest first, with a `nextCursor`; before, it returned every key. An owner with more keys needs `limit` and `cursor`, which `client.listApiKeys({ limit, cursor })` also takes. The new `GET /auth/api-keys/:keyId` returns one of the caller's keys. Both return each key's `status` and never its secret or hash. Trusted server code has `listApiKeys` and `getApiKey` with an owner or operator scope. The Python kernel still returns every key and has no detail route. See [Listing and reading keys](../plugins/api-keys#listing-and-reading-keys).
 - A signed-in user can change a key's name, scopes, metadata or expiry with `PATCH /auth/api-keys/:keyId`, and turn it off and on with `POST /auth/api-keys/:keyId/disable` and `/enable`. A disabled key fails its next authentication; a revoked key cannot be changed or enabled again (`AUTHFN_CONFLICT`, 409). `recentAuthenticationSeconds` also covers updating and enabling a key, and `maxExpiresInSeconds` counts from the key's creation. Trusted server code has `updateApiKey` and `setApiKeyEnabled` with an owner or operator scope. New events: `authfn.api_key.updated`, `authfn.api_key.disabled` and `authfn.api_key.enabled`. `revokeApiKeyById` with an empty `userId` is refused; before, it revoked the key whoever owned it. The Python kernel refuses a disabled key only when its database adapter returns the `enabled` column. A key that is disabled or revoked while a request is being authenticated with it gets no session or placement context for that request either, when the change is stored before AuthFn reads the key a second time. See [Changing, disabling and revoking keys](../plugins/api-keys#changing-disabling-and-revoking-keys).
 - A signed-in user can rotate a key in two steps: `POST /auth/api-keys/:keyId/rotate` issues a replacement with the same name, scopes, metadata and expiry and returns its secret once, and `DELETE /auth/api-keys/:keyId` retires the old key, which works until then. Key lists and details have two new fields, `replacesKeyId` and `replacedByKeyId`. Only an active key can be rotated, and only once. Rotation needs no schema change. Trusted server code has `rotateApiKey` with an owner or operator scope. New event: `authfn.api_key.rotated`. See [Rotating a key](../plugins/api-keys#rotating-a-key).
-- Root keys: a separate credential bound to one tenant (an owner's `externalIdentity`) or to the installation (the namespace), for a server that will verify other keys. A signed-in user issues one for their own tenants with `POST /auth/api-keys/root`; trusted server code has `issueRootApiKey`, and `authenticateRootApiKey` to authenticate one. A root key authenticates no customer request and manages no key, a customer key is never accepted as a root key, and rotating or updating a key changes neither its role nor its scope. Key lists and details have two new fields, `role` and `rootScope`. No schema change; upgrade every TypeScript server that shares the table before you issue one. See [Root keys](../plugins/api-keys#root-keys).
+- Root keys: a separate credential bound to one tenant (an owner's `externalIdentity`) or to the installation (the namespace), for a server that will verify other keys. A signed-in user issues one for their own tenants with `POST /auth/api-keys/root`; trusted server code has `issueRootApiKey`, and `authenticateRootApiKey` to authenticate one. A root key authenticates no customer request and manages nothing of a key but its rate limit, a customer key is never accepted as a root key, and rotating or updating a key changes neither its role nor its scope. Key lists and details have two new fields, `role` and `rootScope`. No schema change; upgrade every TypeScript server that shares the table before you issue one. See [Root keys](../plugins/api-keys#root-keys).
 - Trusted server code can verify a customer key for the holder of a root key with `verifyApiKey` from `authfn/core/api-keys`. It returns `allowed`, `disabled`, `expired`, `revoked` or `invalid`, and for a key inside the root key's tenant or installation its ID, owner, external identity and expiry, plus its scopes when it is allowed. A key outside that scope is `invalid`, like one that does not exist. An allowed key is marked as used. New event: `authfn.api_key.verified`. No schema change. See [Verifying a key with a root key](../plugins/api-keys#verifying-a-key-with-a-root-key).
 - A server can do the same over HTTP: `POST /auth/api-keys/verify` takes the root key in the `Authorization` header and the key to check as `{ "secret" }` in the body, and answers with the result of `verifyApiKey`. Only a root key can call it; a signed-in browser, a customer key and a root key that may not act get the same `AUTHFN_UNAUTHENTICATED` (401). See [Verify a key from your server](../plugins/api-keys#verify-a-key-from-your-server).
 - `authfn({ apiKeyVerificationCache: true })` makes repeated `verifyApiKey` calls, and `POST /auth/api-keys/verify`, cheaper: while the server remembers an allowed key as marked as used less than 60 seconds ago, a call with the same root key scope asks for the key and its owner (if it has one) at once and, if the key may still act and its stored last use is as recent, writes nothing. Any other call is a full check. The stored key decides on every call, so a disabled, revoked, expired or changed key gets its new answer on the next call, whoever stored the change. Do not turn it on with read replicas or a query cache in front of the database, such as Cloudflare Hyperdrive's default one: a revocation can arrive late there. `lastUsedAt` and `updatedAt` can be up to 60 seconds behind. Off by default. No schema change. See [Verification cache](../plugins/api-keys#verification-cache).
 - An API key's `lastUsedAt` never moves backward when several TypeScript servers write it, except to replace a time 60 seconds or more ahead of the server's clock. A key that is disabled or revoked during a check, or has expired when AuthFn looks at the clock just before the write, is no longer marked as used. With `apiKeyVerificationCache`, every check of a key, a request made with it and the root key's own check included, writes `lastUsedAt` at most about once every 60 seconds, and a failed write no longer fails the check: it emits the new event `authfn.api_key.last_used_failed`, and the next accepted check tries again. Without the option, every accepted check still writes, and a failed write still fails it. No schema change. See [When a key was last used](../plugins/api-keys#when-a-key-was-last-used).
 - `createServer({ apiKeyAdmission })` takes a function that admits or refuses each request with a key that `verifyApiKey`, or `POST /auth/api-keys/verify`, found allowed, so that your own rate limit or quota can decide. It runs on every such check, also with `apiKeyVerificationCache`, and before the key is marked as used. A refusal is the new code `rate_limited` or `usage_exceeded`; a step that throws, or whose answer is still pending after 3 seconds, fails the check with `AUTHFN_INTERNAL_ERROR`. Without the function nothing changes. See [Admit each request](../plugins/api-keys#admit-each-request).
+- An API key can have its own request limit, `{ limit, windowSeconds }`. `createServer({ apiKeyRateLimit })` sets the bounds and the defaults: a key's own setting comes before the owner's default, which comes before the host's, and the result never passes the bounds. The key's owner reads and sets it with `GET` and `PUT /auth/api-keys/:keyId/rate-limit`, and a server with a root key that covers the key with `/auth/api-keys/managed/:keyId/rate-limit`. Both change the same setting, so an owner can raise a limit that an operator lowered, up to the bounds. A setting outside the bounds is refused with `AUTHFN_VALIDATION_ERROR`. Rotating a key carries the setting over; a build from before this change that shares the table drops it when it rotates a key (no earlier release has rotation). AuthFn does not enforce the limit yet: `getEffectiveApiKeyRateLimit` gives it to your `apiKeyAdmission` function. New event: `authfn.api_key.rate_limit_updated`. The setting is stored in two new columns; see Migration. The Python kernel neither reads nor writes them. See [Rate limit per key](../plugins/api-keys#rate-limit-per-key).
 - When the database refuses to store an API key or a change of it, or fails while `authenticateApiKey` looks a key or its owner up, AuthFn no longer passes on the adapter's error text, which could put the hash of the key's secret in an `authfn.request.failed` event. `createApiKey` and the other key functions now throw `AUTHFN_INTERNAL_ERROR` with a fixed message, and the error's class and code as its `cause`, instead of the adapter's own error.
 - The password plugin adds `POST /password/change`: a signed-in user confirms the current password and stores a new one. The other sessions and unfinished two-factor sign-ins end in the same transaction; the current session stays. It needs a database adapter with transactions and answers `AUTHFN_NOT_IMPLEMENTED` (501) without them. Attempts count under the `password` rate limit, together with password sign-ins. With the Prisma adapter, a sign-in that runs beside a password change is not verified yet. See [Password change](../plugins/password#password-change).
 - `POST /sign-in/password` and `POST /2fa/challenge` wait for an open password change of the same user before they answer. Password sign-in can answer a retryable 503 when the database cannot confirm the stored password. A two-factor challenge that a password change or reset removed answers `AUTHFN_NOT_FOUND` (404).
@@ -10602,8 +10677,8 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 
 ### Migration
 
-1. Every host of `@authfn/api-keys` adds three nullable columns to `api_keys` before deploying the release: `external_identity` (at most 255 characters), `display_prefix` (text) and `enabled` (boolean; an integer on SQLite and D1), and the index `idx_authfn_api_keys_external_identity_created_at` on `(external_identity, created_at)`. Regenerate the schema with `@superfunctions/cli generate-schema`, then generate and apply the migration with your migration tool. The AuthFn schema version is now 5. `superfunctions generate-migration` can leave plugin tables out and still record version 5, after which it reports the schema as up to date. Do not apply its output unless it adds the three columns; use your own migration tool instead. Existing keys need no backfill: they count as enabled and keep authenticating.
-2. A custom `schema` passed to `authFnApiKeyPlugin` gets the three columns added where it has none. Add the index to it yourself.
+1. Every host of `@authfn/api-keys` adds five nullable columns to `api_keys` before deploying the release: `external_identity` (at most 255 characters), `display_prefix` (text), `enabled` (boolean; an integer on SQLite and D1), `rate_limit` and `rate_limit_window_seconds` (both integer), and the index `idx_authfn_api_keys_external_identity_created_at` on `(external_identity, created_at)`. Regenerate the schema with `@superfunctions/cli generate-schema`, then generate and apply the migration with your migration tool. The AuthFn schema version is now 5. `superfunctions generate-migration` can leave plugin tables out and still record version 5, after which it reports the schema as up to date. Do not apply its output unless it adds the five columns; use your own migration tool instead. Existing keys need no backfill: they count as enabled and keep authenticating. A database that already ran an unreleased build with schema version 5 is reported as up to date, so add `rate_limit` and `rate_limit_window_seconds` to it with your own migration tool.
+2. A custom `schema` passed to `authFnApiKeyPlugin` gets the five columns added where it has none. Add the index to it yourself.
 
 ## authfn 0.13.1, @authfn/two-factor 0.2.3, @authfn/multi-region 0.4.1 and @authfn/password 0.3.4
 
@@ -10823,6 +10898,10 @@ rateLimit: {
 ### `apiKeyAdmission`
 
 Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, never a secret, and returns `{ code: 'admitted' }`, `{ code: 'rate_limited' }` or `{ code: 'usage_exceeded' }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
+
+### `apiKeyRateLimit`
+
+Optional bounds and defaults of the request limit that can be set per API key: `{ maxLimit, minWindowSeconds, default?, ownerDefault? }`. `createServer` throws `AUTHFN_CONFIG_INVALID` when it is malformed or `default` is outside the bounds. AuthFn stores and resolves the limits; your `apiKeyAdmission` function enforces them. Without it, no key has a limit and none can be set. See [Plugins → API keys → Rate limit per key](../plugins/api-keys#rate-limit-per-key).
 
 ### `environment`
 
@@ -11101,6 +11180,7 @@ type AuthFnEvent = {
 | `authfn.api_key.rotated` | A key was issued to replace an API key, which still works. | success | `keyId` (the old key), `replacedByKeyId` (the new key), `scopes`, `role` (`root`) for a root key |
 | `authfn.api_key.revoked` | An API key was revoked. | success | `apiKeyId`, `cause` |
 | `authfn.api_key.verified` | `verifyApiKey` or `POST /auth/api-keys/verify` checked a key for the holder of a root key. | `allowed` / `disabled` / `expired` / `revoked` / `invalid`, and `rate_limited` / `usage_exceeded` with `apiKeyAdmission` | `rootKeyId`, `keyId` unless the outcome is `invalid` |
+| `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. | `updated` | `keyId`, `rateLimit` and `previousRateLimit` (`{ limit, windowSeconds }` or null), `rootKeyId` when a root key made the change, `operator` (`true`) when trusted server code did; otherwise `actorId` is the owner |
 | `authfn.api_key.last_used_failed` | Storing the time of a key's use failed. Only with `apiKeyVerificationCache`; without it the check fails. It is no proof that the key was accepted: the key is read once more afterwards and can still be refused. | failure | `keyId`, `errorType`, `errorCode` |
 | `authfn.2fa.enabled` | 2FA was enrolled and confirmed. | success | `userId` |
 | `authfn.2fa.challenged` | A 2FA challenge was completed (or failed). | success / failure | `errorCode` |
@@ -11453,6 +11533,8 @@ Tracking tables for consent records and (rare) provider revocation failures. Use
 | `secretHash` | text | SHA-256 of the key. |
 | `displayPrefix` | text | Nullable. Leading characters of the key, for display only. |
 | `enabled` | boolean | Nullable; no value means enabled. |
+| `rateLimit` | integer | Nullable. The key's own request limit; counts only together with the next column. |
+| `rateLimitWindowSeconds` | integer | Nullable. The window of that limit. |
 | `scopes` | json |  |
 | `expiresAt` | timestamp |  |
 | `revokedAt` | timestamp |  |
@@ -12270,6 +12352,7 @@ API-key sessions in the Python SDK (0.2.0 and later) follow the same rules as th
 - A user-owned key acts as its owner: `actor_type` is `'user'`, and `actor_id` and `subject.actor_id` are the owner's user ID. An unowned service key keeps `actor_type` `'api-key'` with the key ID as `actor_id`.
 - Every API-key session carries `credential` (`AuthFnApiKeyCredential`, `type='api-key'` and the key ID as `id`). Check `session.type == "api-key"` or `session.credential is not None` to detect a key.
 - A key disabled in the TypeScript kernel fails authentication when the database adapter returns the `enabled` column of `api_keys`. The Python schema does not declare that column yet, so an adapter that returns only declared fields must include it; otherwise only revoking the key stops it in Python.
+- A key's own rate limit is a TypeScript setting. The Python kernel neither reads nor writes `rate_limit` and `rate_limit_window_seconds` of `api_keys`, and its schema does not declare them.
 - A key whose owner was deleted or is disabled (`metadata["disabled"]` is `True` on the user record) fails authentication: `ApiKeyService.authenticate` returns `None`, no session is issued and the key's `lastUsedAt` is not updated. Through `auth.provider.authenticate` (the example above), a valid cookie session on the same request still takes precedence; otherwise the key raises `InvalidCredentialsError`, as any `Authorization` header that does not authenticate does. The placement-context issuer applies the same check and raises `UnauthorizedError`. Re-enabling the owner restores the key. In a placement context, an owned key's `subject` is its owner and `actor_type` stays `'api-key'`, as in TypeScript; an unowned key gets no placement context.
 - A revoked key raises `ApiKeyRevokedError`, as in TypeScript. An expired key raises `ExpiredCredentialsError`, where TypeScript returns no session.
 - `metadata["ownerUserId"]` (the owner's ID, or `None` for an unowned key) and `metadata["scopes"]` (the key's stored scopes) are written after the metadata stored on the key, so stored metadata cannot override them. Read `actor_id` instead of `ownerUserId`.
