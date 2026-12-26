@@ -180,6 +180,8 @@ export interface CompletionPublication {
   targetAtInit?: true;
   /** Chosen and journaled before the first attempt to insert the file row. */
   createdGenerationId?: string;
+  /** The file insert succeeded, or this publication's own row was read back. */
+  fileCreationConfirmed?: true;
   unusedKeys: string[];
   /** The call that completed the session. */
   finishedBy?: string;
@@ -883,7 +885,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     if (use !== 'unused') return use === 'claimed' ? 'failed' : 'kept';
     try {
       const now = await readSession(session.uploadSessionId);
-      if (now?.completionPublication?.storageKey === key) return 'kept';
+      if (now && recordedPublication(now)?.storageKey === key) return 'kept';
       const version = await db.findOne<{ storageKey: string }>({
         model: 'fileVersions',
         where: [{ field: 'versionId', operator: 'eq', value: session.completionVersionId }],
@@ -1440,8 +1442,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     for (;;) {
       let publication = session.completionPublication!;
       let claim = session.completionClaim ?? null;
-      const { versionId, baseVersionId, baseGenerationId, createdGenerationId } = publication;
-      const findOwnVersion = () => db.findOne<{ storageKey: string }>({
+      const { versionId, baseVersionId, baseGenerationId, createdGenerationId, fileCreationConfirmed } = publication;
+      const findOwnVersion = () => db.findOne<{ storageKey: string; generationId?: string | null }>({
         model: 'fileVersions',
         where: [{ field: 'versionId', operator: 'eq', value: versionId }],
         namespace,
@@ -1463,32 +1465,57 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         completionClaim: revisedClaim(claim),
         completionPublication: record,
       });
+      const savePublication = async (record: CompletionPublication) => {
+        const change = withPublication(record);
+        const next = await revise(change);
+        if (!next.applied) throw new PublicationMoved(next.current);
+        claim = change.completionClaim;
+        publication = record;
+        session = { ...session, ...change };
+      };
       // Returns whether this call's insert created the row.
       const ensureVersion = async (generationId: string): Promise<boolean> => {
-        if (await findOwnVersion()) return false;
-        await assertHeld();
-        try {
-          await db.create({
-            model: 'fileVersions',
-            data: {
-              versionId,
-              fileId,
-              generationId,
-              storageKey: publication.storageKey,
-              mimeType: session.mimeType,
-              size: session.size,
-              checksumSha256Base64: publication.checksumSha256Base64,
-              tenantId: session.tenantId,
-              createdAt: new Date().toISOString(),
-            },
-            namespace,
-          });
-          return true;
-        } catch (err) {
-          // Another call of this session inserted it first.
-          if (!(await findOwnVersion())) throw err;
-          return false;
+        let existing = await findOwnVersion();
+        if (!existing) {
+          await assertHeld();
+          try {
+            await db.create({
+              model: 'fileVersions',
+              data: {
+                versionId,
+                fileId,
+                generationId,
+                storageKey: publication.storageKey,
+                mimeType: session.mimeType,
+                size: session.size,
+                checksumSha256Base64: publication.checksumSha256Base64,
+                tenantId: session.tenantId,
+                createdAt: new Date().toISOString(),
+              },
+              namespace,
+            });
+            return true;
+          } catch (err) {
+            // Another call of this session inserted it first.
+            existing = await findOwnVersion();
+            if (!existing) throw err;
+          }
         }
+        if (fileCreationConfirmed && existing.generationId == null) {
+          // An old worker can also leave the version unmarked. The file and
+          // this upload's unique version ID identify the row to repair.
+          await assertHeld();
+          await db.updateMany({
+            model: 'fileVersions', namespace,
+            where: [
+              { field: 'versionId', operator: 'eq', value: versionId },
+              { field: 'fileId', operator: 'eq', value: fileId },
+              { field: 'generationId', operator: 'eq', value: null },
+            ],
+            data: { generationId },
+          });
+        }
+        return false;
       };
       const createFile = async (generationId: string): Promise<void> => {
         await assertHeld();
@@ -1542,46 +1569,31 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // Older workers left this field absent, including on already-applied
       // publications. An explicit null still fences an unstamped base.
       const baseChanged = baseGenerationId !== undefined && !matchesFileGeneration(baseGenerationId, file?.generationId);
-      if (baseVersionId !== null && (!file || baseChanged)) {
+      const ownFileChanged = fileCreationConfirmed && (!file || file.generationId !== createdGenerationId);
+      if ((baseVersionId !== null && (!file || baseChanged)) || ownFileChanged) {
         // A reused file ID (and possibly reused import version ID) cannot
         // carry a replacement decided for the earlier row.
         rewrite = refuse();
       } else if (!file) {
         const generationId = createdGenerationId ?? generateFileGenerationId();
-        if (!createdGenerationId) {
-          const reserved = withPublication({ ...publication, createdGenerationId: generationId });
-          const next = await revise(reserved);
-          if (!next.applied) throw new PublicationMoved(next.current);
-          claim = reserved.completionClaim;
-          publication = reserved.completionPublication;
-          session = { ...session, ...reserved };
-        }
+        if (!createdGenerationId) await savePublication({ ...publication, createdGenerationId: generationId });
         try {
           await createFile(generationId);
         } catch (error) {
           if (error instanceof PublicationMoved) throw error;
           file = await findFile();
-          if (file?.generationId === generationId) continue;
-          if (!createdGenerationId && file && isDuplicateKeyError(error)) {
-            // This call's first insert lost the unique-key race. The winner's
-            // row can be used only after checking write permission on it.
-            rewrite = await targetRival(file);
-          } else {
-            if (!createdGenerationId && !file) {
-              // Leave a failed insert retryable when the store has no row.
-              await revise(withPublication({ ...publication, createdGenerationId: undefined }));
-            }
+          if (file?.generationId !== generationId) {
+            if (file && isDuplicateKeyError(error)) continue;
             throw error;
           }
         }
-        if (!rewrite) {
-          const undone = await undoAfterDelete(true);
-          if (undone !== undefined) return { kind: 'other', current: undone };
-          continue;
-        }
-      } else if (baseVersionId === null && createdGenerationId && file.generationId !== createdGenerationId) {
-        rewrite = refuse();
-      } else if (baseVersionId === null && !createdGenerationId && file.currentVersionId !== versionId && file.originVersionId !== versionId) {
+        const undone = await undoAfterDelete(true);
+        if (undone !== undefined) return { kind: 'other', current: undone };
+        await savePublication({ ...publication, fileCreationConfirmed: true });
+        continue;
+      } else if (baseVersionId === null && !fileCreationConfirmed && file.currentVersionId !== versionId && file.originVersionId !== versionId) {
+        // A reservation alone does not prove an insert. A rival can win while
+        // this worker is down, and its row still requires write permission.
         rewrite = await targetRival(file);
       } else {
         const { generationId } = file;
@@ -1605,6 +1617,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
               throw new Error(`Conditional generation update of file ${fileId} did not apply`);
             }
           }
+          continue;
+        }
+        if (baseVersionId === null && !fileCreationConfirmed) {
+          // An older worker may have inserted this publication's own row
+          // without its mark. Keep the mark now on that row, including when
+          // another upload already stamped it and moved its current version.
+          await savePublication({ ...publication, createdGenerationId: generationId, fileCreationConfirmed: true });
           continue;
         }
         const undone = await undoAfterDelete(await ensureVersion(generationId));
@@ -1708,7 +1727,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           try {
             return await rollForward(current, ctx);
           } catch (err) {
-            if (!(err instanceof PublicationMoved)) throw err;
+            if (!(err instanceof PublicationMoved)) {
+              // Some database errors include the SQL and its bound values.
+              if (err instanceof Error) {
+                if ('query' in err || 'params' in err) throw new Error('Upload publication database operation failed');
+                const { error } = redactSecrets({ error: err.message });
+                if (typeof error === 'string' && error !== err.message) throw new Error(error);
+              }
+              throw err;
+            }
             if (err.current?.status !== 'publishing') return { kind: 'other', current: err.current };
             current = err.current;
           }

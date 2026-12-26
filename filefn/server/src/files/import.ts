@@ -249,7 +249,10 @@ export function createImportObject(deps: ImportObjectDeps) {
       });
     }
     const file = await findFile(version.fileId);
-    if (!file || !matchesFileGeneration(version.generationId ?? null, file.generationId)) {
+    // An older worker can finish a new worker's import without writing a
+    // version mark. Only accept that when the file still names that version.
+    const unmarkedCurrent = version.generationId == null && file?.currentVersionId === version.versionId;
+    if (!file || (!unmarkedCurrent && !matchesFileGeneration(version.generationId ?? null, file.generationId))) {
       // A delete of the file in progress leaves its version without it, and so
       // does a delete that interleaved an import of this object (a known gap,
       // FILE-14): imports of the object then fail until that row is removed.

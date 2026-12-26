@@ -1,7 +1,7 @@
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { describe, expect, it, vi } from 'vitest';
 import { createEventEmitter } from '../src/events.js';
-import { generateFileGenerationId } from '../src/ids.js';
+import { generateFileFnId, generateFileGenerationId } from '../src/ids.js';
 import { createFileFn, type FileFnConfig } from '../src/index.js';
 import { createPolicyRegistry } from '../src/policies.js';
 import { createUploadSessionService, type CompletionPublication, type UploadSession } from '../src/upload-sessions/service.js';
@@ -68,6 +68,25 @@ async function stageUpload(fileFn: ReturnType<typeof createFileFn>, fileId?: str
   return () => fileFn.completeUploadSession({ uploadSessionId }, owner);
 }
 
+async function reserveUploadBeforeInsert() {
+  const { storage, objects } = createInspectableMemoryStorage();
+  const { database, fileFn } = setup({ storage });
+  const fileId = generateFileFnId('file');
+  const finish = await stageUpload(fileFn, fileId);
+  const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+  const publication = pendingPublication(session.completionVersionId!, {
+    storageKey: session.storageKey, createdGenerationId: generateFileGenerationId(),
+  });
+  // Model a worker that finalized the object and saved its reservation, then
+  // stopped before attempting the files insert.
+  objects.set(session.storageKey, bytes);
+  await database.update({
+    model: 'uploadSessions', where: fileWhere(fileId), namespace,
+    data: { status: 'publishing', completionPublication: publication },
+  });
+  return { database, fileFn, fileId, finish, objects, publication };
+}
+
 describe('stored file generations', () => {
   it.each([owner.principalId, 'another-owner'])('gives a re-import by %s a new mark and preserves its IDs', async (principalId) => {
     const { database, fileFn, importNote } = setup();
@@ -102,6 +121,17 @@ describe('stored file generations', () => {
     const { file: { fileId } } = await importNote();
     expect(await storedFile(database, fileId)).toMatchObject({ generationId: unfinished.generationId });
     expect(await storedVersions(database, fileId)).toMatchObject([{ generationId: unfinished.generationId }]);
+  });
+
+  it('returns the existing import if an older worker finished its current version without a mark', async () => {
+    const { database, importNote } = setup();
+    const first = await importNote();
+    await database.update({
+      model: 'fileVersions', where: fileWhere(first.file.fileId), data: { generationId: null }, namespace,
+    });
+
+    await expect(importNote()).resolves.toMatchObject({ file: first.file, version: first.version, created: false });
+    await expect(importNote('another-owner')).rejects.toMatchObject({ status: 409 });
   });
 
   it('publishes successive uploads with the file mark', async () => {
@@ -213,6 +243,78 @@ describe('stored file generations', () => {
     await expect(finish()).rejects.toMatchObject({ status: 403 });
     expect(await storedFile(database, fileId)).toEqual(current);
     expect(await storedVersions(database, fileId)).toMatchObject([{ versionId: replacement.version.versionId }]);
+  });
+
+  it('retries a reservation that never inserted a file and joins the authorized winner', async () => {
+    const { database, fileFn, fileId, finish, objects, publication } = await reserveUploadBeforeInsert();
+    const winner = await (await stageUpload(fileFn, fileId))();
+    const file = await storedFile(database, fileId);
+    expect(file?.generationId).not.toBe(publication.createdGenerationId);
+
+    await expect(finish()).resolves.toMatchObject({ fileId, versionId: publication.versionId });
+    expect(await storedVersions(database, fileId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ versionId: winner.versionId, generationId: file?.generationId }),
+      expect.objectContaining({ versionId: publication.versionId, generationId: file?.generationId }),
+    ]));
+    expect(Array.from(objects.get(publication.storageKey) ?? [])).toEqual(Array.from(bytes));
+  });
+
+  it.each([
+    'file only', 'version inserted', 'version moved',
+  ])('finishes a reservation when an older worker inserted its unmarked file (%s)', async (phase) => {
+    const { database, fileFn, fileId, finish, objects, publication } = await reserveUploadBeforeInsert();
+    const { versionId } = publication;
+    await database.create({
+      model: 'files', namespace,
+      data: { fileId, currentVersionId: versionId, originVersionId: versionId, ownerId: owner.principalId, tenantId: owner.tenantId, policy: 'note' },
+    });
+    if (phase === 'version inserted') {
+      await database.create({
+        model: 'fileVersions', namespace,
+        data: { fileId, versionId, storageKey: publication.storageKey, size: bytes.length },
+      });
+    }
+    const currentVersionId = phase === 'version moved' ? (await (await stageUpload(fileFn, fileId))()).versionId : versionId;
+
+    await expect(finish()).resolves.toMatchObject({ fileId, versionId });
+    const file = await storedFile(database, fileId);
+    expect(file).toMatchObject({ currentVersionId, generationId: expect.stringMatching(/^gen_legacy_/) });
+    expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({ versionId, generationId: file?.generationId }));
+    expect(Array.from(objects.get(publication.storageKey) ?? [])).toEqual(Array.from(bytes));
+  });
+
+  it('discards a failed replacement stitch even when init recorded its target', async () => {
+    const { storage, objects } = createInspectableMemoryStorage();
+    const { database, fileFn } = setup({ storage });
+    const { fileId } = await (await stageUpload(fileFn))();
+    const finish = await stageUpload(fileFn, fileId);
+    const sessions = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+    const pending = sessions.find((row) => row.status !== 'completed')!;
+    const readStat = storage.statObject.bind(storage);
+    let stitched = false;
+    const stat = vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
+      if (input.key !== pending.storageKey) return readStat(input);
+      stitched = objects.has(input.key);
+      throw new Error('test final object stat failed');
+    });
+
+    await expect(finish()).rejects.toMatchObject({ code: 'FILEFN_STORAGE_STAT_UNAVAILABLE' });
+    expect(stitched).toBe(true);
+    expect(objects.has(pending.storageKey)).toBe(false);
+    stat.mockRestore();
+    await expect(finish()).resolves.toMatchObject({ fileId });
+  });
+
+  it('keeps foreground query parameters out of completion errors and allows a retry', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId } } = await importNote();
+    const finish = await stageUpload(fileFn, fileId);
+    const mark = (await storedFile(database, fileId))!.generationId;
+    const queryError = Object.assign(new Error(`test database failure with params: ${mark}`), { params: [mark] });
+    vi.spyOn(database, 'create').mockRejectedValueOnce(queryError);
+
+    await expect(finish()).rejects.toEqual(new Error('Upload publication database operation failed'));
+    await expect(finish()).resolves.toMatchObject({ fileId });
   });
 
   it.each([false, true])('finishes an older publication with no generation in its journal (already applied: %s)', async (applied) => {
