@@ -1029,7 +1029,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
         const readSpy = vi.spyOn(fs, "readFile").mockImplementation((async (file, options) => {
           const result = await originalRead(file, options);
           // The lock reads its current owner after the duplicate's mkdir fails with EEXIST.
-          if (file === ownerFile) {
+          if (typeof file === "string" && path.normalize(file) === ownerFile) {
             contended = true;
             releaseTask.resolve();
           }

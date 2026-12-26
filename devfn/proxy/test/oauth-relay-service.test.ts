@@ -5,7 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, forwardTargetPortFor, withFileLock } from "@devfn/ports";
@@ -21,7 +21,11 @@ import { stopChild } from "../../test-support/child-processes.mjs";
 const DOMAIN = "dev.example.test";
 const loopback = (async () => [{ address: "127.0.0.1", family: 4 }]) as never;
 // The relay entry runs from source through tsx; the package build runs dist/oauth-relay/serve.js.
-const RELAY_COMMAND = [process.execPath, "--import", createRequire(import.meta.url).resolve("tsx"), fileURLToPath(new URL("../src/oauth-relay/serve.ts", import.meta.url))];
+const RELAY_COMMAND = [
+  process.execPath,
+  "--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href,
+  fileURLToPath(new URL("../src/oauth-relay/serve.ts", import.meta.url)),
+];
 
 /** Route state in memory, with the controller's per-owner replace semantics. */
 function fakeProxy(initial: ProxyRoute[] = []): OAuthRelayProxy & { routes: ProxyRoute[]; removed: string[] } {
@@ -200,7 +204,7 @@ Server.prototype.listen = function (port, host, ready) {
   });
 };
 `);
-  const child = spawn(RELAY_COMMAND[0], ["--import", preload, ...RELAY_COMMAND.slice(1)], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(RELAY_COMMAND[0], ["--import", pathToFileURL(preload).href, ...RELAY_COMMAND.slice(1)], { stdio: ["pipe", "pipe", "pipe"] });
   cleanup.push(async () => { if (child.pid !== undefined) await stopChild(child); });
   let stdout = "";
   let stderr = "";
