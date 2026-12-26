@@ -155,7 +155,8 @@ describe.each(['memory', 'sqlite'] as const)('api key rotation on %s', (kind) =>
     const state = await setup({ database: createDatabase(kind) });
     const old = await state.issue(state.ada.id);
     const failing = aroundNextWrite(state, 'before', () => Promise.reject(new Error('test storage failure')), ['create']);
-    await expect(rotateApiKey(failing, { userId: state.ada.id }, old.keyId, {}, { now })).rejects.toThrow('test storage failure');
+    await expect(rotateApiKey(failing, { userId: state.ada.id }, old.keyId, {}, { now }))
+      .rejects.toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR' });
     await expect(rotateApiKey(state.config, { userId: state.ada.id }, old.keyId, {}, { now })).resolves.toMatchObject({});
   });
 });
@@ -184,6 +185,18 @@ describe('api key rotation rules', () => {
       .rejects.toMatchObject({ ...CONFLICT, details: { keyId: old.keyId, status: 'expired' } });
     const { keys } = await listApiKeys(config, scope, ticking);
     expect(keys.map(({ status }) => status).sort()).toEqual(['expired', 'revoked']);
+  });
+
+  it('stores nothing when the requested expiry passes before the new key is stored', async () => {
+    const { config, ada, issue } = await setup();
+    const scope = { userId: ada.id };
+    const old = await issue(ada.id);
+    let time = NOW.getTime();
+    const ticking = { now: () => new Date(time++) };
+    const expiresAt = new Date(NOW.getTime() + 1);
+    await expect(rotateApiKey(config, scope, old.keyId, { expiresAt }, ticking)).rejects.toMatchObject(INVALID);
+    expect((await listApiKeys(config, scope)).keys).toEqual([expect.objectContaining({ id: old.keyId, replacedByKeyId: null })]);
+    await expect(rotateApiKey(config, scope, old.keyId, {}, { now })).resolves.toMatchObject({ record: { expiresAt: null } });
   });
 
   it('refuses a second replacement, and rotates the new key before the old one is retired', async () => {

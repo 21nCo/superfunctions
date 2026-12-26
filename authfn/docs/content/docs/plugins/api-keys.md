@@ -276,6 +276,7 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
 | `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, moving a key's expiry later on a cell with credential placement, or rotating a key that is not active or already has a replacement. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating, enabling or rotating a key without the recent sign-in `recentAuthenticationSeconds` asks for. |
+| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it. The message is always the same; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
 | `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. |
 | `AUTHFN_NOT_FOUND` | Reading, changing, rotating or revoking a key that does not exist or belongs to someone else. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |

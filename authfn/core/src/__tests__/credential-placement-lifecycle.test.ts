@@ -598,7 +598,7 @@ describe('AuthFn API key credential placements', () => {
       return create(args);
     }) as typeof database.create;
     await expect(bounded(() => createApiKey(us.config, { userId: ada.id, name: 'unstored' }, { now: harness.clock.now })))
-      .rejects.toThrow('api key write failed');
+      .rejects.toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR', message: 'The API key could not be stored' });
     database.create = create;
 
     // One stalled entry does not starve the next: only it is left for a retry.

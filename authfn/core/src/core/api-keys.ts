@@ -19,6 +19,7 @@ import {
   AuthFnApiKeyRevokedError,
   AuthFnConfigError,
   AuthFnConflictError,
+  AuthFnError,
   AuthFnNotFoundError,
   AuthFnValidationError
 } from './errors.js';
@@ -155,7 +156,9 @@ async function issueApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
   keyId: string,
   input: CreateApiKeyInput,
-  options?: CreateApiKeyOptions
+  options?: CreateApiKeyOptions,
+  /** Runs right before the key is stored; throwing stores nothing. */
+  assertStorable?: () => void
 ): Promise<CreatedApiKey> {
   assertValidApiKeyName(input.name);
   assertValidApiKeyExpiry(input.expiresAt);
@@ -206,11 +209,12 @@ async function issueApiKey(
     await indexAuthFnCredentialPlacement(placement, apiKeyCredential(record));
   }
   try {
-    await config.database.create<AuthFnApiKeyRecord>({
+    assertStorable?.();
+    await writeKeyRow(() => config.database.create<AuthFnApiKeyRecord>({
       model: 'api_keys',
       data: record,
       namespace: namespace(config)
-    });
+    }));
   } catch (error) {
     // The secret is never returned, so the key is unusable either way; the
     // retired entry keeps it from routing. The storage error is what is
@@ -267,7 +271,10 @@ export async function rotateApiKey(
     scopes: record.scopes ?? undefined,
     metadata: record.metadata ?? undefined,
     expiresAt: expiresAt ?? undefined
-  }, options).catch(async (error: unknown) => {
+  }, options, () => {
+    // A requested expiry may have passed since it was read; a dead key would use up the one rotation.
+    if (input.expiresAt) assertFutureExpiry(input.expiresAt, options?.now?.() ?? new Date());
+  }).catch(async (error: unknown) => {
     const stored = await findApiKeyById(config, newKeyId).catch(() => null);
     // Another owner's imported key may hold the ID; the caller must not learn of it.
     throw stored && (stored.userId ?? null) === (record.userId ?? null) ? alreadyReplaced() : error;
@@ -534,13 +541,13 @@ async function writeUnrevokedApiKey(
   changes: Partial<AuthFnApiKeyRecord>,
   now: Date
 ): Promise<{ applied: boolean; stored: AuthFnApiKeyRecord }> {
-  const outcome = await updateRowOutcome(
+  const outcome = await writeKeyRow(() => updateRowOutcome(
     config,
     'api_keys',
     keyId,
     [{ field: 'revokedAt', operator: 'eq', value: null }],
     { ...changes, updatedAt: now }
-  );
+  ));
   const stored = await findApiKeyById(config, keyId);
   if (!stored) {
     throw new AuthFnNotFoundError('API key not found', { keyId });
@@ -548,6 +555,32 @@ async function writeUnrevokedApiKey(
   // Revocation is final: a key that is unrevoked now was unrevoked at the
   // write, whatever the adapter reported about it.
   return { applied: outcome === 'applied' || !stored.revokedAt, stored };
+}
+
+/**
+ * Runs one write of a key's row. An adapter's error text can hold the row,
+ * the secret's hash included, and a failed request reports its error in an
+ * event. So only the error's class and code are kept, as the cause.
+ */
+async function writeKeyRow<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    const cause = new Error(readErrorCode(error) ?? 'no error code');
+    if (error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name)) cause.name = error.name;
+    throw new AuthFnError('AUTHFN_INTERNAL_ERROR', 'The API key could not be stored', {
+      status: 500,
+      retryable: true,
+      cause
+    });
+  }
+}
+
+/** The error's code or its cause's, such as `23505`, `P2002` or `SQLITE_BUSY`; never a longer value, such as a hash. */
+function readErrorCode(error: unknown): string | undefined {
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } | null };
+  return [code, cause?.code].find((value): value is string =>
+    typeof value === 'string' && /^[A-Z0-9_]{1,40}$/.test(value));
 }
 
 export async function authenticateApiKey(
@@ -581,7 +614,7 @@ export async function authenticateApiKey(
     }
   }
 
-  const updatedRecord = await config.database.update<AuthFnApiKeyRecord>({
+  const updatedRecord = await writeKeyRow(() => config.database.update<AuthFnApiKeyRecord>({
     model: 'api_keys',
     where: [{ field: 'id', operator: 'eq', value: record.id }],
     data: {
@@ -589,7 +622,7 @@ export async function authenticateApiKey(
       updatedAt: now
     },
     namespace: namespace(config)
-  });
+  }));
   // The key may have been revoked, disabled or expired since it was read above.
   if (!isApiKeyUsable(updatedRecord, now)) {
     return null;
@@ -966,10 +999,14 @@ function readRotationExpiry(input: RotateApiKeyInput, record: AuthFnApiKeyRecord
   if (expiresAt === undefined) return record.expiresAt ?? null;
   if (expiresAt === null) return null;
   assertValidDate(expiresAt);
+  assertFutureExpiry(expiresAt, now);
+  return expiresAt;
+}
+
+function assertFutureExpiry(expiresAt: Date, now: Date): void {
   if (expiresAt.getTime() <= now.getTime()) {
     throw new AuthFnValidationError('API key expiry must be in the future', { field: 'expiresAt' });
   }
-  return expiresAt;
 }
 
 function isPlainObject(value: unknown): boolean {
