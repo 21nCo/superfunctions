@@ -74,12 +74,15 @@ storage keys are what they were before: `keyPrefix` followed by the key.
   tenant id is present before you pass it.
 - A namespaced storage key is `@ns:<length>:<namespace>:` followed by
   `keyPrefix` and the key. In it a capital letter is written as `^` and the
-  small letter, and `^` as `^^`; the length counts the result. Namespaces that
-  differ only in case therefore stay apart even in a database column that
-  ignores case. Keys that differ only in case share a bucket there, as they
-  always have. No key, with or without a namespace, can be written
-  so that it reaches another namespace's bucket. If you build a namespace from
-  several values, join them so that different values never give the same text.
+  small letter, and `^` as `^^`; the length counts the result.
+- The store must compare storage keys exactly, apart from case. No key, with or
+  without a namespace, can then be written so that it reaches another
+  namespace's bucket. Namespaces that differ only in case stay apart even in a
+  database column that ignores case; keys that differ only in case share a
+  bucket there, as they always have. Do not use a column collation that ignores
+  punctuation or other characters.
+- If you build a namespace from several values, join them so that different
+  values never give the same text.
 - A namespace needs a `keyPrefix` that is not empty and that a storage key
   starting with `@ns:` cannot be confused with. Prefixes such as `''`, `'@'` or
   `'@ns:x'` reject with `RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT`. Other limiters
