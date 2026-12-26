@@ -236,3 +236,72 @@ it("copies native Map and Set contents without calling their replaceable iterato
 
   expect(result).toEqual({ edits: [["J", 0, "second", 2], ["A", 1, "second"]], skipped: 0 });
 });
+
+it("replays hidden indexed values added to an existing array", () => {
+  const worker = ["first"];
+  const collect = snapshotGraph([worker]);
+  Object.defineProperty(worker, 2, { value: "hidden" });
+  Object.defineProperty(worker, "label", { value: "private" });
+
+  const live = ["concurrent"];
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(0);
+  expect(applyTransportOps([live], edits)).toBe(0);
+  expect(live).toStrictEqual(["concurrent", , "hidden"]);
+  expect(live).not.toHaveProperty("label");
+});
+
+it.each<PropertyDescriptor>([
+  { value: () => {} },
+  { get() { throw new Error("must not read this accessor"); } },
+])("skips growth that depends on an uncarryable hidden index", (descriptor) => {
+  const worker = ["first"];
+  const collect = snapshotGraph([worker]);
+  Object.defineProperty(worker, 1, descriptor);
+
+  expect(collect()).toEqual({ edits: [], skipped: 2 });
+});
+
+it("collects separate indexed edits when the final array length is unchanged", () => {
+  const worker: unknown[] = ["first", "last"];
+  const collect = snapshotGraph([worker]);
+  worker.unshift(() => {});
+  worker.pop();
+
+  const live = ["concurrent", "last"];
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(1);
+  expect(applyTransportOps([live], edits)).toBe(0);
+  expect(live).toStrictEqual(["concurrent", "first"]);
+});
+
+it("compares Map and Set snapshots without calling replaceable iterators", () => {
+  const map = new Map([["first", 1], ["last", 2]]);
+  const set = new Set(["first", "last"]);
+  const collect = snapshotGraph([map, set]);
+  map.delete("first");
+  map.set("last", 3);
+  set.delete("first");
+  set.add("added");
+
+  const mapKeys = Map.prototype.keys;
+  const mapIterator = Map.prototype[Symbol.iterator];
+  const setIterator = Set.prototype[Symbol.iterator];
+  const unexpected = () => { throw new Error("must use native snapshot traversal"); };
+  let result: CollectedEdits;
+  try {
+    Map.prototype.keys = unexpected;
+    Map.prototype[Symbol.iterator] = unexpected;
+    Set.prototype[Symbol.iterator] = unexpected;
+    result = collect();
+  } finally {
+    Set.prototype[Symbol.iterator] = setIterator;
+    Map.prototype[Symbol.iterator] = mapIterator;
+    Map.prototype.keys = mapKeys;
+  }
+
+  expect(result).toEqual({
+    edits: [["X", 0, "first"], ["M", 0, "last", 3], ["r", 1, "first"], ["A", 1, "added"]],
+    skipped: 0,
+  });
+});

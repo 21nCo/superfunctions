@@ -837,30 +837,40 @@ function snapshot(node: object, kind: NodeKind | "empty" | undefined, scan: Mete
 
   const length = Array.isArray(node) ? node.length : undefined;
   scan.spend(length ?? 0);
-  const keys = Object.keys(node);
-  scan.spend(4 * keys.length);
+  // Indexed data can be hidden. Named properties still follow the enumerable-property policy.
+  const keys = length === undefined ? Object.keys(node) : Object.getOwnPropertyNames(node);
+  scan.spend(4 * (length === undefined ? keys.length : keys.length - 1));
   const firstNamed = length === undefined ? 0 : countItems(keys);
   const props = new Map<PropKey, unknown>();
   for (let index = 0; index < keys.length; index++) {
     const key = index < firstNamed ? Number(keys[index]) : keys[index];
     const property = readOwn(node, key);
-    if (property) props.set(key, "value" in property ? property.value : UNREADABLE);
+    if (property && (index < firstNamed || property.enumerable)) {
+      props.set(key, "value" in property ? property.value : UNREADABLE);
+    }
   }
   return { props, length };
 }
 
+type SnapshotCollection = Map<unknown, unknown> | Set<unknown>;
+
+function eachCollectionKey(collection: SnapshotCollection, visit: (key: unknown) => void): void {
+  if (types.isMap(collection)) eachMapEntry.call(collection, (_, key) => visit(key));
+  else eachSetMember.call(collection, visit);
+}
+
 /** New and reinserted keys follow the longest leading run that keeps its original relative order. */
-function appended(now: Iterable<unknown>, before: Iterable<unknown>): unknown[] {
+function appended(now: SnapshotCollection, before: SnapshotCollection): unknown[] {
   const positions = new Map<unknown, number>();
-  for (const key of before) positions.set(key, positions.size);
-  const order = [...now];
+  eachCollectionKey(before, (key) => positions.set(key, positions.size));
+  const moved: unknown[] = [];
   let previous = -1;
-  for (let index = 0; index < order.length; index++) {
-    const at = positions.get(order[index]);
-    if (at === undefined || at < previous) return order.slice(index);
-    previous = at;
-  }
-  return [];
+  eachCollectionKey(now, (key) => {
+    const at = positions.get(key);
+    if (moved.length || at === undefined || at < previous) moved.push(key);
+    else previous = at;
+  });
+  return moved;
 }
 
 type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => TransportOp) => void;
@@ -871,14 +881,16 @@ const isIndexedArrayEdit = (op: TransportOp) =>
 /** Compares snapshots so that unchanged entries keep their live values and order. */
 function collectChanges(id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit): void {
   if (before.props && now.props) {
-    for (const [key, value] of now.props) {
-      if (!before.props.has(key) || !Object.is(before.props.get(key), value)) emit((encode) => ["p", id, key, encode(value)]);
-    }
-    for (const key of before.props.keys()) {
-      if (now.props.has(key) || (typeof key === "number" && now.length !== undefined && key >= now.length)) continue;
+    const base = before.props;
+    const next = now.props;
+    eachMapEntry.call(next, (value, key: PropKey) => {
+      if (!base.has(key) || !Object.is(base.get(key), value)) emit((encode) => ["p", id, key, encode(value)]);
+    });
+    eachMapEntry.call(base, (_, key: PropKey) => {
+      if (next.has(key) || (typeof key === "number" && now.length !== undefined && key >= now.length)) return;
       if (readOwn(node, key)) emit((encode) => ["p", id, key, encode(UNREADABLE)]);
       else emit(() => ["x", id, key]);
-    }
+    });
     const oldLength = before.length;
     const length = now.length;
     if (oldLength !== undefined && length !== undefined && oldLength !== length) {
@@ -887,20 +899,26 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
   } else if (before.entries && now.entries) {
     const base = before.entries;
     const next = now.entries;
-    const moved = new Set(appended(next.keys(), base.keys()));
-    for (const key of base.keys()) if (!next.has(key)) emit((encode) => ["X", id, encode(key)]);
-    for (const [key, value] of next) {
+    const appendedKeys = appended(next, base);
+    const moved = new Set(appendedKeys);
+    eachMapEntry.call(base, (_, key) => {
+      if (!next.has(key)) emit((encode) => ["X", id, encode(key)]);
+    });
+    eachMapEntry.call(next, (value, key) => {
       if (!moved.has(key) && !Object.is(base.get(key), value)) emit((encode) => ["M", id, encode(key), encode(value)]);
-    }
-    for (const key of moved) {
+    });
+    for (const key of appendedKeys) {
       const value = next.get(key);
       if (base.has(key) && Object.is(base.get(key), value)) emit((encode) => ["K", id, encode(key)]);
       else emit((encode) => ["J", id, encode(key), encode(value)]);
     }
   } else if (before.members && now.members) {
     const base = before.members;
-    for (const item of base) if (!now.members.has(item)) emit((encode) => ["r", id, encode(item)]);
-    for (const item of appended(now.members, base)) emit((encode) => [base.has(item) ? "K" : "A", id, encode(item)]);
+    const next = now.members;
+    eachSetMember.call(base, (item) => {
+      if (!next.has(item)) emit((encode) => ["r", id, encode(item)]);
+    });
+    for (const item of appended(next, base)) emit((encode) => [base.has(item) ? "K" : "A", id, encode(item)]);
   } else if (before.scalar && now.scalar && !Object.is(before.scalar[1], now.scalar[1])) {
     const [kind, value] = now.scalar;
     if (kind === "date") emit(() => ["d", id, value]);
@@ -1002,7 +1020,10 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
         }
       }
     }
-    for (const id of invalid) for (const owner of parents.get(id) ?? []) invalid.add(owner);
+    eachSetMember.call(invalid, (id: number) => {
+      const owners = parents.get(id);
+      if (owners) eachSetMember.call(owners, (owner: number) => invalid.add(owner));
+    });
 
     const usedObjects = new Set<number>();
     const usedTexts = new Set<number>();
@@ -1020,6 +1041,7 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
       return true;
     });
     // A resize can move indexed values. Sending only part of it can leave gaps or duplicate entries.
+    // With an unchanged length, the snapshots represent separate index edits.
     const supported = valid.filter((op) => {
       if (incompleteResizes.has(op[1]) && isIndexedArrayEdit(op)) {
         skipped++;
@@ -1030,12 +1052,12 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
     });
     // Only send new nodes and text pieces reached by a supported change.
     const properties: TransportOp[] = [];
-    for (const id of usedObjects) {
+    eachSetMember.call(usedObjects, (id: number) => {
       for (const op of contents.get(id)!) {
         markReferences(op);
         properties.push(op);
       }
-    }
+    });
     const edits = declarations.filter((op) => op[0] === "n" ? usedObjects.has(op[1]) : op[0] === "t" && usedTexts.has(op[1]));
     for (const op of properties) edits.push(op);
     for (const op of supported) edits.push(op);
