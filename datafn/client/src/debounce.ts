@@ -215,7 +215,8 @@ function editable(payload: unknown): payload is DfqlMutation {
 
 function canJoin(a: unknown, b: unknown): boolean {
   return editable(a) && editable(b) && [...Object.keys(a), ...Object.keys(b)].every(
-    (key) => key === "record" || Object.is(a[key], b[key]),
+    (key) => key === "record" || Object.is(a[key], b[key]) ||
+      (typeof a[key] === "object" && typeof b[key] === "object" && JSON.stringify(a[key]) === JSON.stringify(b[key])),
   );
 }
 
@@ -233,7 +234,10 @@ function namesSameRecord(left: unknown, right: unknown): boolean {
     const steps = (input as { steps?: { mutation?: DfqlMutation }[] } | null)?.steps;
     return (Array.isArray(steps) ? steps.map((step) => step?.mutation ?? step) : Array.isArray(input) ? input : [input]) as DfqlMutation[];
   };
-  return writes(left).some((a) => a?.id && writes(right).some((b) => a.id === b?.id && a.resource === b.resource));
+  const refersTo = (write: DfqlMutation, id: string) => write.targetId === id || Object.values(write.relations ?? {}).flat()
+    .some((value) => value === id || (value as { $ref?: string } | null)?.$ref === id);
+  return writes(left).some((a) => a?.id && writes(right).some((b) => b?.id &&
+    ((a.id === b.id && a.resource === b.resource) || refersTo(a, b.id) || refersTo(b, a.id))));
 }
 type DirectJob = {
   sequence: number;
@@ -274,29 +278,26 @@ export class DirectWriteQueue {
       this.advance();
     }
 
-    const dispatch: DispatchDirectWrite = Object.assign(
-      (write: DirectWrite, complete?: CompleteSave, eventPayload = write.payload, retries?: Promise<void>) => {
-        if (!job) {
-          const reply = this.send(write, false, retries);
-          return complete?.(eventPayload, reply) ?? reply;
-        }
-        job.eventPayload = snapshotReadPayload(eventPayload);
-        job.write = { ...write, payload: snapshotReadPayload(write.payload) };
-        job.complete = complete;
-        job.retries = retries;
-        if (editable(job.original) && editable(write.payload)) {
-          const ms = write.payload.debounceMs;
-          job.preparedAt = Date.now();
-          job.due = job.preparedAt + (typeof ms === "number" && Number.isFinite(ms) ? Math.max(1, ms) : 1500);
-        }
-        return new Promise<unknown>((resolve, reject) => {
-          job.finish = [(reply) => void reply.then(resolve, reject)];
-          this.advance();
-        });
-      },
-      { prepared: () => { if (job) job.preparing = false; } },
-    );
-    return work(dispatch).finally(() => {
+    const dispatch = (write: DirectWrite, complete?: CompleteSave, eventPayload = write.payload, retries?: Promise<void>) => {
+      if (!job) {
+        const reply = this.send(write, false, retries);
+        return complete?.(eventPayload, reply) ?? reply;
+      }
+      job.eventPayload = snapshotReadPayload(eventPayload);
+      job.write = { ...write, payload: snapshotReadPayload(write.payload) };
+      job.complete = complete;
+      job.retries = retries;
+      if (editable(job.original) && editable(write.payload)) {
+        const ms = write.payload.debounceMs;
+        job.preparedAt = Date.now();
+        job.due = job.preparedAt + (typeof ms === "number" && Number.isFinite(ms) ? Math.max(1, ms) : 1500);
+      }
+      return new Promise<unknown>((resolve, reject) => {
+        job.finish = [(reply) => void reply.then(resolve, reject)];
+        this.advance();
+      });
+    };
+    return work(Object.assign(dispatch, { prepared: () => { if (job) job.preparing = false; } })).finally(() => {
       if (job && !job.write) {
         this.jobs.splice(this.jobs.indexOf(job), 1);
         this.advance();
@@ -305,10 +306,7 @@ export class DirectWriteQueue {
   }
 
   flush(): Promise<void> {
-    return new Promise((resolve) => {
-      this.drains.push(resolve);
-      this.advance();
-    });
+    return new Promise((resolve) => { this.drains.push(resolve); this.advance(); });
   }
 
   pageHidden(hidden: boolean): void {
@@ -334,7 +332,8 @@ export class DirectWriteQueue {
       return;
     }
     const index = this.jobs.findIndex((job, i) => job.write && this.jobs.slice(0, i).every((earlier) =>
-      earlier.write || (earlier.preparing && !namesSameRecord(earlier.original, job.original)),
+      (earlier.write || earlier.preparing) &&
+      !namesSameRecord(earlier.write?.payload ?? earlier.original, job.write?.payload),
     ));
     const first = this.jobs[index];
     if (!first?.write) return;
@@ -355,7 +354,7 @@ export class DirectWriteQueue {
     const wait = (first.due ?? 0) - Date.now();
     const preparingMatch = next && !next.write &&
       next.sequence === first.sequence + 1 && canJoin(first.original, next.original);
-    if (first.due !== undefined && this.drains.length && preparingMatch) return;
+    if (first.due !== undefined && this.drains.length && preparingMatch && !next?.preparing) return;
     if (wait > 0 && !this.drains.length && !this.closingPage && (!next || preparingMatch)) {
       this.timer = setTimeout(() => this.advance(), wait);
       return;
@@ -375,10 +374,12 @@ export class DirectWriteQueue {
       recordObject(entry.write.payload) &&
       (!["insert", "merge", "replace"].includes(String(entry.write.payload.operation)) || recordObject(entry.write.payload.record));
     for (let job = this.jobs[0]; job?.write; job = this.jobs[0]) {
+      const barrier = job.write.kind === "mutation" && !batchable(job);
+      if (barrier && this.active) return;
       if (!batchable(job) || !batchable(this.jobs[1])) {
         this.jobs.shift();
         this.complete(job, this.send(job.write, true, job.retries));
-        if (job.retries) return;
+        if (barrier) return;
         continue;
       }
       const jobs = [];

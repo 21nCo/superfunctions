@@ -2,8 +2,6 @@ import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { createDatafnServer } from "@datafn/server";
-import { toHono } from "@superfunctions/http-hono";
-import { Hono } from "hono";
 import { expect, it, vi } from "vitest";
 import { allTables, conformanceSchema, createTableStatements, drizzleSchema } from "../../server/__tests__/drizzle-sqlite/fixture.js";
 import { createDatafnClient } from "../src/index.js";
@@ -22,7 +20,6 @@ it.each([true, false])("applies the guard to the whole joined save (allow=%s)", 
     allowUnknownResources: true,
     plugins: [{ name: "test-guard", runsOn: ["server"], beforeMutation: guard }],
   });
-  const app = new Hono().route("/", toHono(server.router));
   const original = { title: "before", priority: 1 };
   sqlite.prepare("INSERT INTO task (__ns, id, title, priority, done) VALUES (?, ?, ?, ?, ?)")
     .run("datafn", "task:a", original.title, original.priority, JSON.stringify(false));
@@ -31,7 +28,7 @@ it.each([true, false])("applies the guard to the whole joined save (allow=%s)", 
     sync: {
       mode: "sync",
       remote: "https://test.invalid/datafn",
-      http: { fetch: async (url, init) => app.fetch(new Request(url, init)) },
+      http: { fetch: async (url, init) => server.router.handle(new Request(url, init)) },
     },
   });
   try {

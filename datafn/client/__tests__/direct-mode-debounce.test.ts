@@ -88,8 +88,9 @@ describe("direct-mode debounced writes", () => {
     const after = vi.fn();
     create({ plugins: [hook({ beforeMutation: before, afterMutation: after })] });
     const done = vi.fn();
+    const context = { editor: "test-editor" };
     const edits = Array.from({ length: 30 }, (_, index) =>
-      client.mutate(edit(index % 2 ? { title: `title-${index}` } : { status: `status-${index}` })).then(done),
+      client.mutate(edit(index % 2 ? { title: `title-${index}` } : { status: `status-${index}` }, { context })).then(done),
     );
     await vi.advanceTimersByTimeAsync(pauseMs - 1);
     expect(send).not.toHaveBeenCalled();
@@ -152,18 +153,27 @@ describe("direct-mode debounced writes", () => {
     expect(rows.get("task:a")).toEqual({ title: "new", status: "last" });
   });
 
-  it("flushes an edit before relating to its new record", async () => {
+  it("flushes an edit with an async hook before relating to its new record", async () => {
+    const preparing = deferred();
     const ordinary = send.getMockImplementation()!;
     send.mockImplementation(async (write) => {
       if (write.operation === "relate") expect(rows.has("task:a")).toBe(true);
       return ordinary(write);
     });
-    create();
+    create({ plugins: [hook({
+      async beforeMutation(_ctx, write) {
+        if ((write as { operation: string }).operation === "merge") await preparing.wait;
+        return write;
+      },
+    })] });
     const held = client.mutate(edit({ title: "new" }));
     const link = client.mutate(mutation("relate", { id: "task:b", relations: { links: ["task:a"] } }));
     await settle();
-    expect(send.mock.calls.map(([write]) => write.operation)).toEqual(["merge", "relate"]);
+    const callsWhilePreparing = send.mock.calls.length;
+    preparing.release();
     await Promise.all([held, link]);
+    expect(callsWhilePreparing).toBe(0);
+    expect(send.mock.calls.map(([write]) => write.operation)).toEqual(["merge", "relate"]);
   });
 
   it("allows a write to the destination during a move hook, and orders one after preparation", async () => {
@@ -208,6 +218,44 @@ describe("direct-mode debounced writes", () => {
     ]);
   });
 
+  it("flushes a held edit while the next matching hook awaits a prerequisite", async () => {
+    create({ plugins: [hook({
+      async beforeMutation(_ctx, input) {
+        const write = input as { record?: { title?: string } };
+        if (write.record?.title === "needs prerequisite") {
+          await client.mutate(mutation("replace", { id: "task:b", record: { title: "done" } }));
+        }
+        return write;
+      },
+    })] });
+    const held = client.mutate(edit({ title: "first" }));
+    await settle();
+    const waiting = client.mutate(edit({ title: "needs prerequisite" }));
+    await Promise.all([held, waiting, client.flush()]);
+    expect(send.mock.calls.map(([write]) => [write.operation, write.id])).toEqual([
+      ["merge", "task:a"], ["replace", "task:b"], ["merge", "task:a"],
+    ]);
+  });
+
+  it("keeps a later delete behind a prepared batch waiting on an earlier hook", async () => {
+    const preparing = deferred();
+    create({ plugins: [hook({
+      async beforeMutation(_ctx, write) {
+        if ((write as { id: string }).id === "task:a") await preparing.wait;
+        return write;
+      },
+    })] });
+    const first = client.mutate(edit({ title: "earlier" }));
+    const batch = client.mutate([mutation("delete"), mutation("merge", { id: "task:b", record: { title: "new" } })]);
+    const remove = client.task.delete("task:b");
+    await settle();
+    const callsWhilePreparing = send.mock.calls.length;
+    preparing.release();
+    await Promise.all([first, batch, remove]);
+    expect(callsWhilePreparing).toBe(0);
+    expect(rows.has("task:b")).toBe(false);
+  });
+
   it("lets an after-mutation hook flush once the write has its answer", async () => {
     const after = vi.fn(async () => client.flush());
     create({ plugins: [hook({ afterMutation: after })] });
@@ -219,22 +267,27 @@ describe("direct-mode debounced writes", () => {
 
   it("keeps a refused batch ahead of the delete while its individual retries finish", async () => {
     const ordinary = send.getMockImplementation()!;
+    const refused = deferred();
     const refusal = { ok: false, error: { code: "DFQL_INVALID", message: "Invalid record" } };
-    send.mockImplementation(async (write) =>
-      Array.isArray(write) || write.id === "task:invalid" ? refusal : ordinary(write),
-    );
+    send.mockImplementation(async (write) => {
+      if (Array.isArray(write)) await refused.wait;
+      return Array.isArray(write) || write.id === "task:invalid" ? refusal : ordinary(write);
+    });
     create();
     const held = client.mutate(edit({ title: "held" }, { id: "task:held" }));
-    const batch = client.mutate([
-      mutation("merge", { retryIndividual: true, record: { title: "retry" } }),
-      mutation("merge", { id: "task:invalid" }),
-    ]);
+    const entry = mutation("merge", { retryIndividual: true, record: { title: "retry" } });
+    const batch = client.mutate([entry, mutation("merge", { id: "task:invalid" })]);
     const remove = client.task.delete("task:a");
+    await settle();
+    entry.id = "task:changed";
+    refused.release();
     await Promise.all([held, batch, remove]);
     expect(send.mock.calls.map(([write]) => Array.isArray(write) ? "batch" : write.operation)).toEqual([
       "merge", "batch", "merge", "merge", "delete",
     ]);
+    expect(send.mock.calls[2][0].id).toBe("task:a");
     expect(rows.has("task:a")).toBe(false);
+    expect(rows.has("task:changed")).toBe(false);
   });
 
   it("copies nested values while the edit is held", async () => {
@@ -345,13 +398,17 @@ describe("direct-mode debounced writes", () => {
     expect(rows.get("task:a")).toEqual({ title });
   });
 
-  it.each([false, true])("orders writes after a running save on page hide (visible again=%s)", async (visibleAgain) => {
+  it.each([
+    [false, false], [true, false], [false, true],
+  ])("orders writes on page hide (visible again=%s, explicit batch=%s)", async (visibleAgain, explicitBatch) => {
     const { window, document } = stubPage();
     const running = deferred();
+    const heldAnswer = deferred();
     const fetch = vi.fn(async (_url, init: RequestInit) => {
       const writes = JSON.parse(init.body as string);
       if (!Array.isArray(writes)) {
-        await running.wait;
+        if (writes.record?.status === "held" && explicitBatch) await heldAnswer.wait;
+        else await running.wait;
         return Response.json({ ok: true, result: apply(writes) });
       }
       return Response.json({ ok: true, result: Array.isArray(writes) ? writes.map(apply) : apply(writes) });
@@ -360,7 +417,7 @@ describe("direct-mode debounced writes", () => {
     const first = client.mutate(edit({ title: "running" }));
     await advanceWindow();
     const held = client.mutate(edit({ status: "held" }));
-    const remove = client.task.delete("task:a");
+    const remove = explicitBatch ? client.mutate([mutation("delete")]) : client.task.delete("task:a");
     await settle();
     window.dispatchEvent(new Event("pagehide"));
     const callsBeforeAnswer = fetch.mock.calls.length;
@@ -369,13 +426,20 @@ describe("direct-mode debounced writes", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     }
     running.release();
+    await settle();
+    const callsBeforeHeldAnswer = fetch.mock.calls.length;
+    heldAnswer.release();
     await Promise.all([first, held, remove]);
     expect(callsBeforeAnswer).toBe(1);
     const following = fetch.mock.calls.slice(1).map(([, init]) => ({
       body: JSON.parse(init.body as string),
       keepalive: init.keepalive === true,
     }));
-    expect(following).toMatchObject(visibleAgain ? [
+    if (explicitBatch) expect(callsBeforeHeldAnswer).toBe(2);
+    expect(following).toMatchObject(explicitBatch ? [
+      { body: { operation: "merge" }, keepalive: true },
+      { body: [{ operation: "delete" }], keepalive: true },
+    ] : visibleAgain ? [
       { body: { operation: "merge" }, keepalive: false },
       { body: { operation: "delete" }, keepalive: false },
     ] : [{ body: [{ operation: "merge" }, { operation: "delete" }], keepalive: true }]);

@@ -9,6 +9,7 @@ import type { DatafnStorageAdapter } from "./storage.js";
 import type { EventBus } from "./events/bus.js";
 import type { DatafnPlugin, DatafnSchema, SearchProvider } from "@datafn/core";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
+import { snapshotReadPayload } from "./remote/rate-limit-retry.js";
 import { isTransportError, throwClientError } from "./errors.js";
 import { runSearchIndexUpdate } from "./searchIndexQueue.js";
 import {
@@ -829,13 +830,11 @@ export async function executeMutation(
   const write = { kind: "mutation", payload: mutationForRemote } as const;
   if (dispatch && (hasDebounceKey(m) || hasDebounceKey(mutationForRemote)) && !Array.isArray(mutationForRemote)) {
     const reply = await dispatch(write, async (saved, response) => {
-      let outcome: { ok?: boolean; mutationId?: string; errors?: { code: Parameters<typeof throwClientError>[0]; message: string; path?: string }[] };
-      try {
-        outcome = unwrapRemoteSuccess(await response);
-      } catch (error) {
+      type Outcome = { ok?: boolean; mutationId?: string; errors?: { code: Parameters<typeof throwClientError>[0]; message: string; path?: string }[] };
+      const outcome = await response.then(unwrapRemoteSuccess<Outcome>).catch((error) => {
         emitRejectionForError(eventBus, getTimestamp, saved, error ?? {});
         throw error;
-      }
+      });
       const mutation = { ...(saved as DebouncedMutation), mutationId: outcome?.mutationId ?? getMutationId(saved) };
       if (outcome?.ok === true) {
         emitMutationEvents(eventBus, getTimestamp, mutation, outcome);
@@ -858,8 +857,9 @@ export async function executeMutation(
   let finishRetries: (() => void) | undefined;
   const retries = dispatch && retryIndividualBatch && clientId
     ? new Promise<void>((resolve) => { finishRetries = resolve; }) : undefined;
+  if (retries) [mutationForRemote, mutationForLocal] = snapshotReadPayload([mutationForRemote, mutationForLocal]);
   try {
-    const response = await (dispatch ? dispatch(write, undefined, undefined, retries) : remote.mutation(mutationForRemote));
+    const response = await (dispatch ? dispatch({ ...write, payload: mutationForRemote }, undefined, undefined, retries) : remote.mutation(mutationForRemote));
     result = unwrapRemoteSuccess(response);
     finishRetries?.();
     try {

@@ -97,9 +97,8 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     return this.post("transact", t);
   }
 
-  sendKeepalive(payload: unknown, kind: "mutation" | "transact" = "mutation"): Promise<unknown> {
-    return this.post(kind, payload, undefined, true, true, undefined, undefined, true);
-  }
+  sendKeepalive = (payload: unknown, kind: "mutation" | "transact" = "mutation") =>
+    this.post(kind, payload, undefined, true, true, undefined, undefined, true);
 
   async seed(payload: unknown): Promise<unknown> {
     return this.post("seed", payload);
