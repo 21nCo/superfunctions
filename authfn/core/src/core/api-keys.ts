@@ -816,7 +816,7 @@ function wasJustUsed(lastUsedAt: Date, now: Date): boolean {
  * once and writes nothing. A change stored before the call is seen, whoever
  * wrote it, as long as the database answers reads with every stored change: a
  * lagging replica or a query cache in front of it does not, and unlike
- * `checkApiKey` there is no usage write here that would still see the change.
+ * `checkApiKey` there is no usage write here that could still see the change.
  * A change stored while the two reads run counts from the next call on if its
  * row was already read, as for any read. Null for anything but a key that may
  * act and was marked as used lately; `checkApiKey` then decides.
