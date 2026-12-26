@@ -1,5 +1,7 @@
 import { createClientAddressResolver, SecFnConfigError, SecFnValidationError, type ClientAddressRequest } from "@secfn/core";
 import { createMemoryAtomicKVStore } from "@superfunctions/db/adapters";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { AccessService } from "../access.js";
 import { KeyIpPolicyService } from "../key-ip-policy.js";
@@ -73,6 +75,9 @@ describe("verification", () => {
     ["expired", { code: "expired", key }, denied("expired_key")],
     ["revoked", { code: "revoked", key }, denied("revoked_key")],
     ["revoked with scopes", { code: "revoked", key, scopes: ["*"] }, denied("revoked_key")],
+    ["rate limited", { code: "rate_limited", key }, denied("rate_limited", { stage: "request_limit" })],
+    ["over its quota", { code: "usage_exceeded", key }, denied("quota_exceeded", { stage: "quota" })],
+    ["over its quota with scopes", { code: "usage_exceeded", key, scopes: ["*"] }, denied("quota_exceeded")],
     ["an unknown code", { code: "active", key, scopes: ["*"] }, denied("verification_unavailable", { keyId: undefined })],
     ["a code every object has", { code: "toString", key, scopes: ["*"] }, denied("verification_unavailable", { keyId: undefined })],
     ["allowed without a key", { code: "allowed", scopes: ["*"] }, denied("verification_unavailable", { keyId: undefined })],
@@ -99,6 +104,41 @@ describe("verification", () => {
     await ipPolicies.set(API_POLICY, { deny: [ADDRESS] });
     expect(await decide()).toEqual(denied("ip_denied", { scope: "api" }));
   });
+});
+
+describe("AuthFn's verification type", () => {
+  const evaluator = fileURLToPath(new URL("../key-policy-eval.ts", import.meta.url));
+  const authFnKeys = fileURLToPath(new URL("../../../../authfn/core/src/core/api-keys.ts", import.meta.url));
+
+  /** Type-checks only the given lines. With `noResolve`, the dependencies of AuthFn need not be built. */
+  function check(lines: string): string[] {
+    const probe = fileURLToPath(new URL("./authfn-verification-probe.ts", import.meta.url));
+    const source = `import type { ApiKeyVerification } from "../../../../authfn/core/src/core/api-keys.js";
+      import type { KeyPolicyVerification } from "../key-policy-eval.js";
+      declare const verification: ApiKeyVerification;
+      ${lines}`;
+    const options: ts.CompilerOptions = {
+      strict: true, noEmit: true, noResolve: true, types: [], target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+    };
+    const host = ts.createCompilerHost(options);
+    const [read, exists] = [host.getSourceFile.bind(host), host.fileExists.bind(host)];
+    host.fileExists = (file) => file === probe || exists(file);
+    host.getSourceFile = (file, target) =>
+      file === probe ? ts.createSourceFile(file, source, target) : read(file, target);
+    const program = ts.createProgram([probe, evaluator, authFnKeys], options, host);
+    return ts.getPreEmitDiagnostics(program, program.getSourceFile(probe))
+      .map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, " "));
+  }
+
+  it("is accepted as it is, so a new AuthFn code fails here and not in a host", () => {
+    expect(check("export const accepted: KeyPolicyVerification = verification;")).toEqual([]);
+    // The check does see a code that is not accepted.
+    for (const code of ["allowed", "revoked", "usage_exceeded", "invalid"]) {
+      const without = `export const refused: Exclude<KeyPolicyVerification["code"], "${code}"> = verification.code;`;
+      expect(check(without).join()).toContain(`"${code}"`);
+    }
+  }, 60_000);
 });
 
 describe("scopes", () => {

@@ -5,6 +5,7 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/authfn/core/src/core/api-keys.ts",
         "$TURBO_ROOT$/authfn/core/src/core/errors.ts",
         "$TURBO_ROOT$/authfn/core/src/core/scopes.ts"
       ]

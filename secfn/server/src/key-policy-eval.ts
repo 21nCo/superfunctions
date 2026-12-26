@@ -9,7 +9,10 @@ import { readId, type KeyIpPolicyScope, type KeyIpPolicyService } from "./key-ip
 /** What this evaluation reads of an AuthFn `ApiKeyVerification`, which satisfies it as it is. */
 export type KeyPolicyVerification =
   | { readonly code: "allowed"; readonly key: { readonly keyId: string }; readonly scopes: readonly string[] }
-  | { readonly code: "disabled" | "expired" | "revoked"; readonly key: { readonly keyId: string } }
+  | {
+      readonly code: "disabled" | "expired" | "revoked" | "rate_limited" | "usage_exceeded";
+      readonly key: { readonly keyId: string };
+    }
   | { readonly code: "invalid" };
 
 /** The sources of everything a decision rests on. They are connected once, so a call cannot bring its own values. */
@@ -49,6 +52,9 @@ export const KEY_POLICY_DENIAL_STAGES = Object.freeze({
   disabled_key: "verify",
   expired_key: "verify",
   revoked_key: "verify",
+  /** AuthFn's `apiKeyAdmission` step refused the request: too many of them, or a used-up quota (`usage_exceeded`). */
+  rate_limited: "request_limit",
+  quota_exceeded: "quota",
   /** The verification failed or returned something else than AuthFn does. */
   verification_unavailable: "verify",
   /** The key's scopes do not cover the permission, or are not a list of scopes. */
@@ -161,11 +167,15 @@ async function attempt<T>(ask: () => T | Promise<T>): Promise<T | undefined> {
   }
 }
 
+/** AuthFn's codes for a refused key, by the category LogFn has for each. */
 const REFUSED = {
   invalid: "invalid_key",
   disabled: "disabled_key",
   expired: "expired_key",
   revoked: "revoked_key",
+  rate_limited: "rate_limited",
+  // LogFn's name for a used-up quota differs from AuthFn's.
+  usage_exceeded: "quota_exceeded",
 } as const;
 
 type ReadVerification =
