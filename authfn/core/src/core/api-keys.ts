@@ -638,12 +638,14 @@ function rateLimitColumns(setting: ApiKeyRateLimit | null) {
  */
 function readRateLimitRow(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
-  keyId: string
+  keyId: string,
+  /** For the read after a write, which is of a covered key. */
+  more = ['revokedAt']
 ): Promise<AuthFnApiKeyRecord | null> {
   return keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
     where: [{ field: 'id', operator: 'eq', value: keyId }],
-    select: ['id', 'userId', 'externalIdentity', 'secretHash', 'revokedAt', 'rateLimit', 'rateLimitWindowSeconds'],
+    select: ['id', 'userId', 'externalIdentity', 'secretHash', 'rateLimit', 'rateLimitWindowSeconds', ...more],
     namespace: namespace(config)
   }), 'The API key could not be read');
 }
@@ -654,7 +656,7 @@ async function findRateLimitedApiKey(
   keyId: string
 ): Promise<AuthFnApiKeyRecord> {
   if (!isRootAccess(access)) assertValidReadScope(access);
-  const record = isStorableText(keyId) ? await readRateLimitRow(config, keyId) : null;
+  const record = isStorableText(keyId) ? await readRateLimitRow(config, keyId, []) : null;
   const isRootKey = record !== null && readApiKeyRole(record) === 'root';
   if (!record || record.id !== keyId
     || !(isRootAccess(access) ? !isRootKey && coversApiKey(access.rootScope, record) : isInReadScope(record, access))) {
