@@ -305,14 +305,23 @@ export function keywordSpans(
     begin.lastIndex = close;
   }
   const label = /\b(Bearer|Basic)[ \t]+/gi;
+  let [inUrl, element] = [0, 0];
   const authToken = /[A-Za-z0-9\-._~+/]+=*/y;
   for (let match = label.exec(text); match; match = label.exec(text)) {
     const start = authToken.lastIndex = label.lastIndex;
     const token = authToken.exec(text)?.[0];
     // The rejected token may itself be a label. Resume at its start unless it is masked.
     if (!token || !isTokenShaped(token)) continue;
-    label.lastIndex = authToken.lastIndex;
-    spans.push([start, label.lastIndex]);
+    // A label in another spelling than Bearer or Basic steps back where a field name stands directly before its value (my/token=V).
+    const usual = match[1] === "Bearer" || match[1] === "Basic";
+    if (!usual && token.endsWith("=") && isBaseBodyKey(token.slice(0, token.indexOf("="))) && /[^&\s]/.test(text[authToken.lastIndex] ?? " ")) continue;
+    // A token may end in the next label (prefix/Bearer): that label is read as well.
+    label.lastIndex = authToken.lastIndex - (/\b(?:Bearer|Basic)$/i.exec(token)?.[0].length ?? 0);
+    while (inUrl < urls.length && urls[inUrl][1] < authToken.lastIndex) inUrl += 1;
+    const [from, to] = urls[inUrl] ?? [Infinity, 0];
+    while (element < elements.length && elements[element][1] <= from) element += 1;
+    // It also leaves text beside an element in a URL token to that text's own reading, which needs the field names in it.
+    if (usual || from > match.index || element >= elements.length || elements[element][0] >= to) spans.push([start, authToken.lastIndex]);
     capture?.auth?.(match[1], token);
   }
   return spans;

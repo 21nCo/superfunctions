@@ -1237,7 +1237,7 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
   pieces.forEach(([from, to], q) => edits.push([from, to, redactTextIn(masked(text.slice(from, to), local[q]), ctx, depth + 1)]));
   const marked = rest.map(([start, end]): [number, number, string] => [start, end, mask(ctx, undefined, () => [text.slice(start, end)], "text")]);
   const sorted = [...marked, ...edits].sort((a, b) => a[0] - b[0]); if (depth === 0 && ctx.edits?.text === text) ctx.edits.out = sorted; const output = applyEdits(text, sorted);
-  return ctx.registry.scrub(baseKeywordRule(output, ctx));
+  return ctx.registry.scrub(baseKeywordRule(output, ctx, ctx.captureEmittedTextOnly));
 }
 
 /** What ends a value the base rule reads: & or whitespace (a URL or prose delimiter does not). */
@@ -1251,7 +1251,7 @@ const BASE_KEYWORD = /(apikey|api_key|authorization|bearer|handoffcode|code|otp|
  * the base), and captured, unless it is exactly a marker up to & whitespace or the end, so applying the rule to its
  * own output changes nothing.
  */
-function baseKeywordRule(text: string, ctx: Context): string {
+function baseKeywordRule(text: string, ctx: Context, ownOutput = false): string {
   if (!text.includes("=")) return text;
   return text.replace(BASE_KEYWORD, (match: string, key: string, value: string, offset: number) => {
     const start = offset + key.length + 1;
@@ -1260,7 +1260,7 @@ function baseKeywordRule(text: string, ctx: Context): string {
     const marker = MARKERS.find((item) => text.startsWith(item, start));
     if (marker !== undefined && (start + marker.length === text.length || VALUE_BOUNDARY.test(text[start + marker.length]))) return match;
     // After a marker, the value is what follows it past any delimiter (token=[REDACTED]/V#top holds V#top).
-    const capture = ctx.captureEmittedTextOnly && MARKERS.some((item) => value.includes(item)) ? undefined : ctx.capture;
+    const capture = ownOutput && MARKERS.some((item) => value.includes(item)) ? undefined : ctx.capture;
     const own = marker !== undefined && value.startsWith(marker) ? value.slice(marker.length).replace(/^[#?/\\;,]+/, "") : value;
     // The value's head before a URL or prose delimiter (token=V#top, token=V/path) and the value as the rule masks it,
     // each judged on its own by the weak-name gate (a base64 value with a slash looks generated only whole).

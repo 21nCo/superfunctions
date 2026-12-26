@@ -268,6 +268,36 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
   });
 
   it.each([
+    ["bearer prefix/Bearer", marker], ["Bearer prefix/Bearer", marker], ["Bearer prefix/bearer", marker],
+    ["basic prefix/Bearer", marker], ["BEARER prefix.Basic", basic], ["Basic prefix/basic", basic],
+  ])("reads a label at the end of a masked token (%s)", (labels, token) => {
+    const body = `sent ${labels} ${token} upstream\nseen ${token} again`;
+    const output = `sent ${labels.split(" ")[0]} ${REDACTED} ${REDACTED} upstream\nseen ${REDACTED} again`;
+    expect(redactText(body)).toBe(output);
+    expect(redactBody(body, { contentType: "text/plain" })).toBe(output);
+    expectEcho(() => bodyAt(body), `seen ${token} again`, `seen ${REDACTED} again`);
+  });
+
+  it.each(["basic", "BEARER"])("leaves a value to the field name directly before it (%s)", (label) => {
+    const source = `${label} my/token=${marker}`;
+    expect(redactText(source)).toBe(`${label} my/token=${REDACTED}`);
+    expect(redactJsonValue({ note: source })).toEqual({ note: `${label} my/token=${REDACTED}` });
+    expectEcho(() => bodyAt(source), `seen ${marker} again`, `seen ${REDACTED} again`);
+  });
+
+  it.each([
+    ["basic\tpassword=", `basic\tpassword=${REDACTED}`],
+    ["BASIC\tpassword==", `BASIC\tpassword=${REDACTED}`],
+    ["basic\tpassword=\t", `basic\t${REDACTED}\t${REDACTED}`],
+  ])("masks a field value after an element, a label and a tab (%j)", (lead, masked) => {
+    const source = `<password>x</password>${lead}${marker}`;
+    const output = `<password>${REDACTED}</password>${masked}`;
+    expect(redactText(source)).toBe(output);
+    expect(redactJsonValue({ note: source })).toEqual({ note: output });
+    expectEcho(() => bodyAt(source), `seen ${marker} again`, `seen ${REDACTED} again`);
+  });
+
+  it.each([
     ["bearer", "credentials."], ["bearer", "credentials..."],
     ["bearer", "long-term"], ["Basic", "Authentication"],
     ["Bearer", "invalid_token"], ["Bearer", "error.not_found"], ["Bearer", "HTTP_404"],
@@ -431,6 +461,16 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
 
   it("keeps the first of two equals signs before a masked value", () => {
     expect(redactText(`password==${piece}\nseen ${piece} again`)).toBe(`password=${REDACTED}\nseen ${REDACTED} again`);
+  });
+
+  it("masks a copy of a value written directly after a marker", () => {
+    const word = "test-word";
+    const source = `password=${REDACTED}${word}`;
+    // The blank before the copy is masked with it.
+    expect(redactText(`${source}\nseen ${word} again`)).toBe(`password=${REDACTED}\nseen${REDACTED} again`);
+    expect(redactBody(JSON.stringify({ note: source, echo: word }), { contentType: "application/json" }))
+      .toBe(JSON.stringify({ note: `password=${REDACTED}`, echo: REDACTED }, null, 2));
+    expectEcho(() => bodyAt(source), word, REDACTED);
   });
 
   it("derives a piece within standalone text without mutating the supplied registry", () => {
