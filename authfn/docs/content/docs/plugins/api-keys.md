@@ -222,11 +222,11 @@ The routes need a cookie session and its CSRF token, and reach only the caller's
 
 - **Missing and foreign keys look the same.** Every action answers `AUTHFN_NOT_FOUND` (404) for a key that does not exist and for one that belongs to someone else.
 - **The change holds from the next check.** Once a disable or revoke call returns, the next authentication with the key fails. AuthFn does not cache keys. A signed placement context issued earlier stays valid until it expires (at most five minutes).
-- **Disabling needs the `enabled` column.** If the ORM model lacks it, disabling and enabling fail with `AUTHFN_CONFIG_INVALID` instead of reporting a change that was not stored. If only the table lacks it, every read of a key fails, authentication included, so apply the migration before you deploy the new model.
+- **Disabling needs the `enabled` column.** If the ORM model lacks it, disabling and enabling fail with `AUTHFN_CONFIG_INVALID` instead of reporting a change that was not stored. If only the table lacks it, the database refuses the change, and with an adapter that reads the model's columns by name (Drizzle, Prisma) every read of a key fails, authentication included. Apply the migration before you deploy the new model.
 - **Revocation is final.** Changing, disabling or enabling a revoked key fails with `AUTHFN_CONFLICT` (409). Revoking it again succeeds and keeps the first `revokedAt`.
 - **Concurrent changes are kept.** Each update writes only the fields it was given: changes of different fields all last, and the last write of one field wins. `scopes` and `metadata` are replaced as a whole.
 - **The secret, owner and `externalIdentity` are fixed.** An update that names any other field fails with `AUTHFN_VALIDATION_ERROR`. `expiresAt: null` removes the expiry.
-- **Placement cells.** On a cell with [credential placement](#multi-region-credential-placement), a user-owned key's expiry can only move earlier, because its index entry keeps the expiry the key was issued with. A later one fails with `AUTHFN_CONFLICT`.
+- **Placement cells.** On a cell with [credential placement](#multi-region-credential-placement), an update cannot move a user-owned key's expiry later, because its index entry keeps the expiry the key was issued with. A later one fails with `AUTHFN_CONFLICT`. Each update compares with the expiry it read, so of two overlapping updates the last write wins, even when it is the later of the two.
 
 ```ts
 await client.revokeApiKey({ keyId });
