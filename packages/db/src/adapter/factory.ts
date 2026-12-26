@@ -64,9 +64,9 @@ export function wrapDeleteManyReturning(
   execute: (params: DeleteManyParams) => Promise<unknown[]>,
 ): NonNullable<TransactionAdapter['deleteManyReturning']> {
   return async (params) => {
-    logQuery(context, 'deleteManyReturning', params);
     const where: WhereNode[] | undefined = params.where;
     assertNoWhereGroups(where, 'deleteManyReturning');
+    logQuery(context, 'deleteManyReturning', params);
     rejectJsonArrayMembershipInDeleteReturning(where);
     validateExactTextWhere(where);
     for (const { operator, value } of where ?? []) {
@@ -394,21 +394,21 @@ function wrapAdapter(
 
 const noop = () => {};
 
-type LoggedQueryParams = Pick<FindManyParams, 'model' | 'namespace' | 'select' | 'join' | 'orderBy' | 'limit' | 'offset'>
+type LoggedQueryParams = Pick<FindManyParams, 'model' | 'select' | 'join' | 'orderBy' | 'limit' | 'offset'>
   & Pick<UpsertParams, 'conflictTarget'>
   & { where?: WhereNode[]; data?: Record<string, unknown> | Record<string, unknown>[] }
   & Partial<Record<'create' | 'update', Record<string, unknown>>>;
 
 /**
  * Logs the shape of a query. Record and filter values stay out, because they
- * can be secrets such as password hashes and session token hashes.
+ * can be secrets such as password hashes and session token hashes. So does the
+ * namespace, which can name a tenant.
  */
 function logQuery(context: AdapterContext, operation: string, params: LoggedQueryParams): void {
   if (context.log.debug === noop) return;
-  const { model, namespace, select, join, orderBy, limit, offset, conflictTarget, where, data, create, update } = params;
+  const { model, select, join, orderBy, limit, offset, conflictTarget, where, data, create, update } = params;
   const query = {
     model,
-    namespace,
     select,
     join,
     orderBy,

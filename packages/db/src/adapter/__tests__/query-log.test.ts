@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { memoryAdapter } from '../../adapters/memory/index.js';
+import { OperationNotSupportedError } from '../errors.js';
 import { wrapDeleteManyReturning } from '../factory.js';
+import { wrapWithRowLevelNamespace } from '../row-level-namespace.js';
 import type { AdapterContext } from '../types.js';
 
 const HASH = 'test-password-hash';
 const byHash = { field: 'passwordHash', operator: 'eq' as const, value: HASH };
 const model = 'password_credentials';
+
+function deleteReturningWithLog(debug: AdapterContext['log']['debug']) {
+  const context = { schema: {}, log: { debug }, transformOutput: async (row: unknown) => row };
+  return wrapDeleteManyReturning(context as unknown as AdapterContext, async () => []);
+}
 
 describe('adapter query log', () => {
   afterEach(() => {
@@ -69,5 +76,39 @@ describe('adapter query log', () => {
 
     await deleteManyReturning({ model, where: [byHash] });
     expect(debug.mock.calls).toEqual([['deleteManyReturning', { model, where: ['passwordHash eq'] }]]);
+  });
+
+  it('names no namespace, also when it scopes the rows of one table', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const db = wrapWithRowLevelNamespace(memoryAdapter({ debug: true }), { enabled: true });
+    const namespace = 'test-tenant';
+    const where = [{ field: 'id', operator: 'eq' as const, value: 'credential-1' }];
+    const data = { id: 'credential-1', note: 'first' };
+
+    await db.create({ model, data, namespace });
+    await db.createMany({ model, data: [{ ...data, id: 'credential-2' }], namespace });
+    expect(await db.findOne({ model, where, namespace })).toEqual(data);
+    await db.findMany({ model, where, namespace });
+    await db.count({ model, where, namespace });
+    await db.update({ model, where, data: { note: 'second' }, namespace });
+    await db.updateMany({ model, where, data: { note: 'third' }, namespace });
+    await db.upsert({ model, where, create: data, update: { note: 'fourth' }, namespace });
+    await db.delete({ model, where, namespace });
+    await db.deleteMany({ model, where, namespace });
+    await deleteReturningWithLog(debug)({ model, where, namespace });
+
+    expect(new Set(debug.mock.calls.map(([operation]) => operation))).toEqual(new Set([
+      'count', 'create', 'createMany', 'delete', 'deleteMany', 'deleteManyReturning',
+      'findMany', 'findOne', 'update', 'updateMany', 'upsert'
+    ]));
+    expect(debug).toHaveBeenCalledWith('findOne', { model, where: ['id eq', '__ns eq'] });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain(namespace);
+  });
+
+  it('refuses a group in a delete that returns rows before it logs the query', async () => {
+    const debug = vi.fn();
+    await expect(deleteReturningWithLog(debug)({ model, where: [{ group: 'or', clauses: [null] }] as never }))
+      .rejects.toBeInstanceOf(OperationNotSupportedError);
+    expect(debug).not.toHaveBeenCalled();
   });
 });
