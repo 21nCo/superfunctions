@@ -69,14 +69,14 @@ function hasJsonHook(value: object): boolean {
   return hook !== undefined && (!("value" in hook) || typeof hook.value === "function");
 }
 
-/** An array, or an object literal of any realm, whose every member JSON.stringify writes as it is. */
+/** Whether `value` is an array, or an object literal of any realm, without a hook. Its members are checked as they are read. */
 function isPlainObject(value: object): boolean {
   if (types.isProxy(value)) return false;
   const { isRawJSON } = JSON as { isRawJSON?: (value: unknown) => boolean };
   if (types.isBoxedPrimitive(value) || isRawJSON?.(value) || hasJsonHook(value)) return false;
   if (Array.isArray(value)) return true;
   const prototype: object | null = Object.getPrototypeOf(value);
-  return (prototype === null || isLiteralPrototype(prototype)) && Object.getOwnPropertyNames(value).length === Object.keys(value).length;
+  return prototype === null || isLiteralPrototype(prototype);
 }
 
 /**
@@ -94,14 +94,15 @@ function ownMember(value: object, key: string | number): unknown {
   return member?.value;
 }
 
-/** Whether JSON.stringify writes `value` as it is, inside the objects in `parents`: one that contains itself is refused. */
+/** Whether `value`, apart from its members, is plain inside the objects in `parents`: one that contains itself is refused. */
 function isPlain(value: unknown, parents: ReadonlySet<object>): boolean {
   return typeof value === "object" && value !== null ? !parents.has(value) && isPlainObject(value) : !["function", "symbol", "bigint"].includes(typeof value);
 }
 
 /**
  * The pieces of `JSON.stringify(value, null, 2)` for a `value` the caller has checked. Each member is read only when the
- * pieces before it have been taken, and checked before any piece for it. `parents` holds the objects around `value`.
+ * pieces before it have been taken, and checked before any piece for it; its own keys are listed only after its name has
+ * been taken. `parents` holds the objects around `value`.
  */
 function* jsonChunks(value: unknown, indent = "\n", parents = new Set<object>()): Generator<string> {
   if (typeof value === "string") {
@@ -116,6 +117,8 @@ function* jsonChunks(value: unknown, indent = "\n", parents = new Set<object>())
   const inner = `${indent}  `;
   const isArray = Array.isArray(value);
   const keys = isArray ? undefined : Object.keys(value);
+  // JSON.stringify drops a member that is not enumerable.
+  assertPlain(!keys || Object.getOwnPropertyNames(value).length === keys.length);
   const length = isArray ? value.length : keys!.length;
   let empty = true;
   yield isArray ? "[" : "{";

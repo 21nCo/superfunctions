@@ -175,6 +175,28 @@ test("a member that closes a cycle is refused even when its own separator or nam
   }
 });
 
+test("the keys of a member are not listed when its name passes the limit", t => {
+  const limit = assertExact(report(whole => { whole.extra = {}; })).json;
+  const child = { a: 1, b: 2 };
+  const value = report(whole => { whole.extra = { ["k".repeat(1000)]: child }; });
+  const listed = [];
+  const mocks = ["keys", "getOwnPropertyNames"].map(name => {
+    const original = Object[name];
+    return t.mock.method(Object, name, target => {
+      if (target === child) listed.push(name);
+      return original(target);
+    });
+  });
+  const cut = measurePanelReport(value, limit);
+  const listedAtCut = [...listed];
+  const whole = measurePanelReport(value);
+  for (const mock of mocks) mock.mock.restore();
+  assert.equal(cut.json.fits, false);
+  assert.deepEqual(listedAtCut, []);
+  assert.equal(whole.fits, true);
+  assert.deepEqual(listed, ["keys", "getOwnPropertyNames"]);
+});
+
 test("long text is counted exactly wherever it is sliced", () => {
   for (const pad of [0, 1]) {
     assertExact(report((_, finding) => { finding.impact = "x".repeat(pad) + "😀".repeat(70_000) + "\ud83d"; }));
