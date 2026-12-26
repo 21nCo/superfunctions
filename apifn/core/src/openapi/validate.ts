@@ -20,6 +20,8 @@ export interface OpenAPISource {
   readonly refSiblings: readonly string[];
   /** The object with a `$ref` in which the chain takes a name beside that `$ref`. */
   readonly takenIn?: string;
+  /** The place of a `$ref` on the way that does not lead to an object. */
+  readonly notObject?: string;
   member(key: string): OpenAPISource;
 }
 
@@ -55,6 +57,7 @@ interface ReferenceTarget {
   path?: ReferencePath;
   importSite?: ReferenceSite;
   takenIn?: string;
+  notObject?: string;
   inSchema?: boolean;
 }
 
@@ -88,8 +91,6 @@ interface PointerOptions {
   aliases?: Set<object>;
   directAlias?: object;
   importSite?: ReferenceSite;
-  /** Also look into strings, as Swagger Parser does. */
-  inStrings?: boolean;
 }
 
 class ReferencePreparationError extends Error {
@@ -293,6 +294,25 @@ function componentsName([first, map, ...rest]: string[]): string | undefined {
   return map === undefined ? "components" : `components map '${map}'`;
 }
 
+/** Names a place in the documents, for a message. */
+function placeOf({ source, path }: Pick<ReferenceTarget, "source" | "path">): string {
+  return (componentsName(pathKeys(path)) ?? `'${encodePointer(pathKeys(path))}'`) + (source.uri === undefined ? "" : ` of '${source.uri}'`);
+}
+
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value) as object | null;
+  return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
+/**
+ * OpenAPI allows a `$ref` only where an object is expected, so each one must lead to a plain object.
+ * Gives the place of the `$ref` when its target is not one, or of an earlier `$ref` on the way to the target.
+ */
+function notObjectAt(referrer: Pick<ReferenceTarget, "source" | "path">, target: PointerLookup["target"]): string | undefined {
+  return typeof target === "object" && isPlainRecord(target.value) ? target.notObject : placeOf(referrer);
+}
+
 function restoreReferenceCopies(document: object, { field, targets, originals }: ReferenceCopies): void {
   if (!originals.size) return;
   for (const value of objectsOf(document)) {
@@ -359,7 +379,7 @@ function prepareReferences(
 
   function pointerTarget(
     source: ReferenceDocument, tokens: string[],
-    { aliases = new Set<object>(), directAlias, importSite: outerSite, inStrings }: PointerOptions
+    { aliases = new Set<object>(), directAlias, importSite: outerSite }: PointerOptions
   ): PointerLookup {
     let value = source.value;
     let mode: OpenAPIReferenceMode = "node";
@@ -367,8 +387,8 @@ function prepareReferences(
     let importSite: ReferenceSite | undefined;
     let throughLiteralAlias = false;
     let takenIn: string | undefined;
-    const place = () =>
-      (componentsName(pathKeys(path)) ?? `'${encodePointer(pathKeys(path))}'`) + (source.uri === undefined ? "" : ` of '${source.uri}'`);
+    let notObject: string | undefined;
+    const place = () => placeOf({ source, path });
     const matched: string[] = [];
     const unresolved = (index: number, target?: "reference"): PointerLookup =>
       ({ tokens: [...matched, ...tokens.slice(index)], target });
@@ -417,6 +437,7 @@ function prepareReferences(
         // An external document read as an OpenAPI document may not have a `$ref` for its component names either.
         if (source !== root && componentsName(pathKeys(path))) takenIn = beside.takenIn;
         takenIn ??= target.takenIn;
+        notObject ??= notObjectAt({ source, path }, target);
         // A generic alias inherits the target's context. Literal values can
         // also be selected by a schema pointer, so retain that caller context.
         if ((mode === "node" || mode === "literal") && target.mode !== "literal") mode = target.mode;
@@ -426,7 +447,6 @@ function prepareReferences(
         path = target.path;
         value = target.value;
       }
-      if (inStrings && typeof value === "string") value = Object(value);
       if (typeof value !== "object" || value === null) return unresolved(index);
       const parent = overrides.size
         ? { ...value, ...Object.fromEntries([...overrides].map(([key, entry]) => [key, entry.value])) }
@@ -456,7 +476,7 @@ function prepareReferences(
       mode = sibling?.mode ?? referenceChildMode(parent, mode, key, child);
       value = child;
     }
-    return { tokens: matched, target: { value, mode, source, path, importSite, takenIn }, throughLiteralAlias };
+    return { tokens: matched, target: { value, mode, source, path, importSite, takenIn, notObject }, throughLiteralAlias };
   }
 
   function lookupPointer(
@@ -530,24 +550,27 @@ function prepareReferences(
     const chain = new Set<unknown>();
     let current = start;
     let takenIn: string | undefined;
+    let notObject: string | undefined;
     while (start.mode !== "literal" && hasReference(current.value) && (current.value.$ref || current.source !== root) && !chain.has(current.value)) {
       chain.add(current.value);
       refSiblings.push(...Object.keys(current.value).filter((key) => key !== "$ref" && key !== "__proto__"));
       const destination = location(current.source, current.value.$ref);
-      const { target } = lookupPointer(destination.source, destination.fragment, { inStrings: true });
+      const { target } = lookupPointer(destination.source, destination.fragment);
+      notObject ??= notObjectAt(current, target);
       if (!target || target === "reference") break;
       current = target;
       takenIn ??= target.takenIn;
     }
-    const { value, source } = current;
+    const { value, source, path } = current;
     return {
       value,
       refSiblings,
       takenIn,
+      notObject,
       member: (key) => {
         if (typeof value !== "object" || value === null || !Object.hasOwn(value, key)) return sourceOf({ value: undefined, mode: "literal", source });
         const child: unknown = Reflect.get(value, key);
-        return sourceOf({ value: child, mode: referenceChildMode(value, start.mode, key, child), source });
+        return sourceOf({ value: child, mode: referenceChildMode(value, start.mode, key, child), source, path: { key, parent: path } });
       },
     };
   }

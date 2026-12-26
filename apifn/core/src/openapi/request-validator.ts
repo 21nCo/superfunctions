@@ -9,7 +9,7 @@ import type {
 } from "../types.js";
 import { parseOpenAPI } from "./parse.js";
 import { compileBoundedPattern, MAX_PATTERN_VALUE_LENGTH } from "./request-validator-pattern.js";
-import { dereferenceWithSource, findComponentsReference, type OpenAPISource, type OpenAPIValidationOptions } from "./validate.js";
+import { dereferenceWithSource, findComponentsReference, isPlainRecord, type OpenAPISource, type OpenAPIValidationOptions } from "./validate.js";
 
 export type OpenAPIParameterLocation = "path" | "query" | "header" | "cookie";
 
@@ -553,12 +553,6 @@ function matchRoute(
   return null;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value) as object | null;
-  return proto === null || Object.getPrototypeOf(proto) === null;
-}
-
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (month < 1 || month > 12 || day < 1) return false;
   const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
@@ -979,6 +973,7 @@ function refuseRefSiblings(source: OpenAPISource, fields: { has(field: string): 
 
 function refuseTaken(source: OpenAPISource): void {
   if (source.takenIn) throw new OpenAPIRequestValidatorContractError(`Unsupported ${source.takenIn}: a $ref directly inside`);
+  if (source.notObject) throw new OpenAPIRequestValidatorContractError(`Unsupported ${source.notObject}: its $ref does not lead to an object`);
 }
 
 /** The fields of an object, and the items of those that are lists, as the documents state them. Refuses one found beside a `$ref`. */
