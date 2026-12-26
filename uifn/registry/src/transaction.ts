@@ -1,6 +1,6 @@
 import {
-  chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -63,7 +63,8 @@ export function assertContainedPath(rootDir: string, relativePath: string): stri
   return target;
 }
 
-interface FileSnapshot { contents: Buffer; mode: number }
+/** One write to undo. `backup` holds the original file; without it the commit created the path. */
+interface UndoStep { path: string; backup?: string }
 interface CreatedParents { path: string; top: string }
 
 /** Removes the directories a commit created for one path, from the deepest up to `top`, while they are empty. */
@@ -75,28 +76,38 @@ function removeEmptyParents(target: string, top: string): void {
   }
 }
 
-/** Puts a snapshot back by renaming a staged copy over the target, so nothing is ever written through the target. */
-function restoreSnapshot(rootDir: string, stageRoot: string, relativePath: string, snapshot: FileSnapshot): void {
-  if (!lstatSync(stageRoot).isDirectory()) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
-  const staged = path.join(mkdtempSync(path.join(stageRoot, 'restore-')), 'file');
-  writeFileSync(staged, snapshot.contents, { flag: 'wx' });
-  chmodSync(staged, snapshot.mode);
+/**
+ * Secures the original file itself, not a copy, before it is replaced or deleted. Restoring it then needs no new
+ * file or space and keeps its owner and mode. A file on another filesystem than staging throws here, still untouched.
+ */
+function setAside(target: string, backup: string, operation: 'update' | 'delete'): void {
+  if (operation === 'update') {
+    // A hard link keeps the target in place until the new file replaces it. Not every filesystem allows one.
+    try { linkSync(target, backup); return; } catch { /* Move the file instead. */ }
+  }
+  renameSync(target, backup);
+}
+
+/** Puts an original file back by renaming it over the target, so nothing is ever written through the target. */
+function restoreOriginal(rootDir: string, stageRoot: string, relativePath: string, backup: string): void {
+  if (!lstatSync(stageRoot).isDirectory() || !lstatSync(path.dirname(backup)).isDirectory() || !lstatSync(backup).isFile()) {
+    throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
+  }
   const target = assertContainedPath(rootDir, relativePath);
   mkdirSync(path.dirname(target), { recursive: true });
-  renameSync(staged, target);
+  renameSync(backup, target);
 }
 
 /** Undoes a failed commit path by path and returns the paths it had to leave alone. */
-function rollBack(rootDir: string, stageRoot: string, committed: string[], snapshots: Map<string, FileSnapshot | null>, createdParents: CreatedParents[]): string[] {
+function rollBack(rootDir: string, stageRoot: string, steps: UndoStep[], createdParents: CreatedParents[]): string[] {
   const notRestored = new Set<string>();
   const attempt = (relativePath: string, undo: () => void) => {
     try { undo(); } catch { notRestored.add(relativePath); }
   };
-  for (const relativePath of [...committed].reverse()) {
-    attempt(relativePath, () => {
-      const target = assertContainedPath(rootDir, relativePath);
-      const snapshot = snapshots.get(relativePath);
-      if (snapshot) restoreSnapshot(rootDir, stageRoot, relativePath, snapshot);
+  for (const step of [...steps].reverse()) {
+    attempt(step.path, () => {
+      const target = assertContainedPath(rootDir, step.path);
+      if (step.backup) restoreOriginal(rootDir, stageRoot, step.path, step.backup);
       else if (existsSync(target)) unlinkSync(target);
     });
   }
@@ -119,10 +130,13 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
   }
 
   const stageRoot = mkdtempSync(path.join(rootDir, '.uifn-stage-'));
-  const snapshots = new Map<string, FileSnapshot | null>();
+  const incoming = path.join(stageRoot, 'new');
+  const originals = path.join(stageRoot, 'old');
+  const steps: UndoStep[] = [];
   const committed: string[] = [];
   const createdParents: CreatedParents[] = [];
   try {
+    mkdirSync(originals);
     for (const change of plan.changes) {
       const target = assertContainedPath(rootDir, change.path);
       const exists = existsSync(target);
@@ -130,9 +144,8 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
       if ((change.operation === 'update' || change.operation === 'delete') && (!exists || checksumContent(readFileSync(target)) !== change.expectedSha256)) {
         throw error('UIFN_REGISTRY_PRECONDITION_FAILED', `Precondition changed before commit: ${change.path}`);
       }
-      snapshots.set(change.path, exists ? { contents: readFileSync(target), mode: lstatSync(target).mode & 0o7777 } : null);
       if (change.operation !== 'delete') {
-        const staged = path.join(stageRoot, change.path);
+        const staged = path.join(incoming, change.path);
         mkdirSync(path.dirname(staged), { recursive: true });
         writeFileSync(staged, change.contents!);
       }
@@ -143,11 +156,13 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
       const target = assertContainedPath(rootDir, change.path);
       const top = mkdirSync(path.dirname(target), { recursive: true });
       if (top) createdParents.push({ path: change.path, top });
-      if (change.operation === 'delete') {
-        if (existsSync(target)) unlinkSync(target);
-      } else {
-        renameSync(path.join(stageRoot, change.path), target);
+      if (change.operation !== 'create') {
+        const backup = path.join(originals, String(count));
+        setAside(target, backup, change.operation);
+        steps.push({ path: change.path, backup });
       }
+      if (change.operation !== 'delete') renameSync(path.join(incoming, change.path), target);
+      if (change.operation === 'create') steps.push({ path: change.path });
       committed.push(change.path);
       count += 1;
       if (options.faultAfterWrites === count) throw error('UIFN_REGISTRY_TRANSACTION_INTERRUPTED', `Injected interruption after ${count} committed writes.`);
@@ -155,7 +170,7 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
     rmSync(stageRoot, { recursive: true, force: true });
     return { ok: true, committed, rolledBack: false };
   } catch (cause) {
-    const notRestored = rollBack(rootDir, stageRoot, committed, snapshots, createdParents);
+    const notRestored = rollBack(rootDir, stageRoot, steps, createdParents);
     const code = typeof cause === 'object' && cause && 'code' in cause ? String(cause.code) : 'UIFN_REGISTRY_TRANSACTION_FAILED';
     return { ok: false, committed: [], rolledBack: notRestored.length === 0, ...(notRestored.length > 0 ? { notRestored } : {}), error: { code, message: cause instanceof Error ? cause.message : String(cause) } };
   }
