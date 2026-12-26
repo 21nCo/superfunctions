@@ -2,7 +2,32 @@
 
 Tailwind preset and plugin generation for `uifn` semantic tokens, runtime themes, and typed recipes.
 
-Tailwind v3/v4 integration is optional and generated from the CSS-variable token contract. It is not the runtime source of truth.
+## Tailwind v4 token utilities
+
+Generate a top-level `@theme inline` block with `themeToTailwind4Css` during your CSS build:
+
+```ts
+import { getTheme } from '@uifn/theme';
+import { themeToTailwind4Css } from '@uifn/theme-tailwind';
+
+const css = themeToTailwind4Css(getTheme('uifn-light'));
+```
+
+Write `css` to a stylesheet and import it alongside `@import "tailwindcss";`
+before Tailwind compiles the app. The block creates aliases for the supplied
+theme's public colors, font sizes, radii, spacing, shadows, and font families.
+For example, `bg-uifn-surface-raised`, `text-uifn-md`, `rounded-uifn-md`,
+`p-uifn-4`, `shadow-uifn-sm`, and `font-uifn-sans` all read UIfn variables.
+Mount the UIfn theme or include its CSS from `themeToCSS` to define those
+variables. The same compiled utilities follow runtime theme changes when the
+active theme provides the referenced tokens.
+
+Tailwind combines elevation and rings in one `box-shadow` list. UIfn themes
+write a shadow token of `none` as `0 0 transparent` so the list stays valid.
+When setting the CSS variable by hand, use `0 0 transparent` to turn off
+the shadow and keep the ring visible.
+
+## Recipe preset
 
 The preset emits statically discoverable recipe utilities such as `uifn-button`, `uifn-surface`, and `uifn-hover--stripe`; dynamic class fragments are rejected.
 

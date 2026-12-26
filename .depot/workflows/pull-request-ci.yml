@@ -253,6 +253,13 @@ jobs:
           fi
           exit "$status"
 
+      # AGENTS.md, "Function server setup" (SFNS-555). It gets the Build step's filters and loads only what that step
+      # built; without filters (a full run) it loads every function in the list.
+      - name: Load every function's declaration without a database
+        run: |
+          node --test --test-timeout=60000 scripts/architecture/function-declarations.test.mjs
+          node scripts/architecture/function-declarations.mjs --base=${{ needs.plan.outputs.base_ref }} ${{ needs.plan.outputs.js_build_filters }}
+
       - name: Check the packed SvelteKit adapter on Kit 2 and 3
         if: >-
           needs.plan.outputs.full_js == 'true' ||

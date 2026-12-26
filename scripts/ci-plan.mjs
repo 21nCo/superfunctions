@@ -68,6 +68,10 @@ const STANDALONE_SCRIPT_PATTERNS = STANDALONE_SCRIPTS.map(
   (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`)
 );
 
+// The function setup check and its list (SFNS-555). They select no package, so a change to one builds, and only builds,
+// the packages of the functions that follow the rule and of every changed entry; the JavaScript job then loads them.
+const FUNCTION_DECLARATIONS = "scripts/architecture/function-declarations";
+
 const PYTHON_GLOBAL_PATTERNS = [
   /^\.github\/workflows\/ci\.yml$/,
   /^\.depot\/workflows\/pull-request-ci\.yml$/,
@@ -744,6 +748,29 @@ function collectTurboRootInputs(packageDirs) {
   return inputs;
 }
 
+// The packages that function-declarations.json names for the functions that already follow the rule, and for every entry
+// that differs from the base, as it was and as it is: an exception that was added or removed must be tried.
+function collectDeclaredDirs(manifests, base) {
+  const read = (source) => {
+    const { functions, initFunctions = {} } = JSON.parse(source);
+    const packages = Object.entries(initFunctions).map(([name, exception]) => [`package ${name}`, { module: name, exception }]);
+    return new Map([...Object.entries(functions), ...packages]);
+  };
+  const file = `${FUNCTION_DECLARATIONS}.json`;
+  // Fails the plan when the list is gone.
+  const now = read(readFileSync(path.join(repoRoot, file), "utf8"));
+  const before = gitOk(["cat-file", "-e", `${base}:${file}`]) ? read(git(["show", `${base}:${file}`])) : new Map();
+  const entries = [...now.values()].filter((entry) => !entry.exception);
+  for (const key of new Set([...before.keys(), ...now.keys()])) {
+    if (canonicalJson(before.get(key)) !== canonicalJson(now.get(key))) {
+      entries.push(before.get(key), now.get(key));
+    }
+  }
+  const specifiers = JSON.stringify(entries).matchAll(/"(?:module|\$call)":"((?:@[^/"]+\/)?[^/"#]+)/g);
+  const names = new Set([...specifiers].map((match) => match[1]));
+  return manifests.filter((manifest) => names.has(manifest.name)).map((manifest) => manifest.dir);
+}
+
 function writeOutput(name, value) {
   const outputPath = process.env.GITHUB_OUTPUT;
   if (!outputPath) {
@@ -1030,7 +1057,11 @@ const selectionHas = (task) => [...jsSelection].some((dir) => jsByDir.get(dir)?.
 const jsSeedFilters = fullJs
   ? ""
   : [buildTurboFilters(jsAffectedDirs), buildExactTurboFilters(jsConsumerDirs)].filter(Boolean).join(" ");
-const hasJsBuild = selectionHas("build");
+const declaredDirs = !fullJs && changedPaths.some((changedPath) => changedPath.startsWith(FUNCTION_DECLARATIONS))
+  ? collectDeclaredDirs(jsPackages, mergeBaseWith(baseRef) || baseRef).filter((dir) => !jsSelection.has(dir))
+  : [];
+const jsBuildFilters = [jsSeedFilters, buildExactTurboFilters(declaredDirs)].filter(Boolean).join(" ");
+const hasJsBuild = declaredDirs.length > 0 || selectionHas("build");
 const hasJsLint = selectionHas("lint");
 const hasJsTypecheck = selectionHas("typecheck");
 
@@ -1050,7 +1081,7 @@ const pythonMatrix = selectedPythonPackages
   .map((manifest) => ({ name: manifest.name, path: manifest.dir }))
   .sort((left, right) => left.path.localeCompare(right.path));
 
-const runJs = fullJs || jsSelection.size > 0;
+const runJs = fullJs || jsSelection.size > 0 || declaredDirs.length > 0;
 
 const summary = {
   mode: PLAN_MODE,
@@ -1080,6 +1111,7 @@ console.log(JSON.stringify(summary, null, 2));
 const SAFE_FILTER_DIR = /^\.?[A-Za-z0-9_@-]+(?:\.[A-Za-z0-9_@-]+)*(?:\/\.?[A-Za-z0-9_@-]+(?:\.[A-Za-z0-9_@-]+)*)*$/;
 const filterDirs = new Set([
   ...(fullJs ? [] : jsSeedDirs),
+  ...declaredDirs,
   ...devfnTestPackages,
   ...jsPackages.map((manifest) => manifest.dir).filter(isDevfnDir),
 ]);
@@ -1100,7 +1132,7 @@ writeOutput("has_js_build", String(hasJsBuild));
 writeOutput("has_js_test", String(hasJsTest));
 writeOutput("has_js_lint", String(hasJsLint));
 writeOutput("has_js_typecheck", String(hasJsTypecheck));
-writeOutput("js_build_filters", jsSeedFilters);
+writeOutput("js_build_filters", jsBuildFilters);
 writeOutput("js_test_filters", hasJsTest ? jsTestFilters : "");
 writeOutput("js_lint_filters", jsSeedFilters);
 writeOutput("js_typecheck_filters", jsSeedFilters);
