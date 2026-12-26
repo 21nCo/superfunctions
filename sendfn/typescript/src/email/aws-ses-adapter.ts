@@ -1,4 +1,6 @@
 import {
+  requestFailureClass,
+  EmailFailureClass,
   EmailProvider,
   EmailProviderCapabilities,
   SendEmailRequest,
@@ -178,6 +180,7 @@ export class AwsSesAdapter implements EmailProvider {
     let unsubscribe = () => {};
     let timer: ReturnType<typeof setTimeout> | undefined;
     let caller: AbortSignal | undefined;
+    let requested = false;
     try {
       caller = options.signal;
       const abort = () => controller.abort();
@@ -190,6 +193,7 @@ export class AwsSesAdapter implements EmailProvider {
       const command = raw ? this.rawEmailCommand(params) : this.simpleEmailCommand(params);
       if (cancelled()) throw new Error('SES operation aborted');
       const sent = { abortSignal: controller.signal };
+      requested = true;
       const result = command instanceof this.sdk.SendRawEmailCommand ? await this.sesClient.send(command, sent) : await this.sesClient.send(command, sent);
       if (cancelled()) throw new Error('SES operation aborted');
       if (typeof result.MessageId !== 'string' || !result.MessageId.trim()) throw new Error('SES response has no message receipt');
@@ -202,7 +206,8 @@ export class AwsSesAdapter implements EmailProvider {
     } catch (error) {
       // A send cancelled while the SDK was still parsing an error answer reports the abort, never a retryable code.
       if (controller.signal.aborted || caller?.aborted === true) return this.handleError(new Error('SES operation aborted'));
-      return this.handleError(error);
+      // A message that cannot be written as a command was never sent and fails for its content.
+      return this.handleError(error, requested ? undefined : 'never');
     } finally {
       clearTimeout(timer);
       unsubscribe();
@@ -335,7 +340,7 @@ export class AwsSesAdapter implements EmailProvider {
     return this.closeTask;
   }
 
-  private handleError(error: unknown): SendEmailResponse {
+  private handleError(error: unknown, failureClass?: EmailFailureClass): SendEmailResponse {
     let failure: Error;
     try {
       failure = error instanceof Error ? error : new Error('Unknown SES failure');
@@ -366,6 +371,7 @@ export class AwsSesAdapter implements EmailProvider {
         code,
         message: failure.message || 'Unknown error occurred',
         retryable,
+        failureClass: failureClass ?? sesFailureClass(failure, retryable),
       },
     };
   }
@@ -374,6 +380,37 @@ export class AwsSesAdapter implements EmailProvider {
 // Throttling answers mean SES refused the request. Server errors and timeouts are not
 // retried: SES can return them after accepting the message, so delivery is unknown.
 const SES_THROTTLING_ERRORS = new Set(['Throttling', 'TooManyRequestsException']);
+
+/** Names (https://docs.aws.amazon.com/ses/latest/APIReference/CommonErrors.html) for credentials or permissions SES does not accept. */
+const SES_CREDENTIAL_ERRORS: ReadonlySet<string> = new Set([
+  'AccessDenied',
+  'AccessDeniedException',
+  'CredentialsProviderError',
+  'ExpiredToken',
+  'ExpiredTokenException',
+  'IncompleteSignature',
+  'InvalidClientTokenId',
+  'MissingAuthenticationToken',
+  'NotAuthorized',
+  'OptInRequired',
+  'SignatureDoesNotMatch',
+  'UnrecognizedClientException',
+]);
+
+/** `throttled`: SES named a throttling or quota refusal. */
+function sesFailureClass(error: Error, throttled: boolean): EmailFailureClass {
+  try {
+    const { $metadata, $fault } = error as { $metadata?: { httpStatusCode?: unknown }; $fault?: unknown };
+    const status = $metadata?.httpStatusCode;
+    // Every server error, whatever its name, can follow a message that SES already accepted.
+    if (typeof status === 'number' && status >= 500) return 'uncertain';
+    if (throttled || status === 429 || SES_CREDENTIAL_ERRORS.has(error.name)) return 'failover';
+    if ((typeof status === 'number' && status >= 400) || $fault === 'client') return 'never';
+    return requestFailureClass(error);
+  } catch {
+    return 'uncertain'; // An error that cannot be read proves nothing.
+  }
+}
 
 function copyList(list: string[] | undefined): string[] | undefined {
   return list === undefined ? undefined : [...list];

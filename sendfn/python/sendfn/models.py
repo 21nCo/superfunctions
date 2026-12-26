@@ -120,7 +120,8 @@ class CommunicationEvent(BaseModel):
     reference_id: str = Field(alias="referenceId")
     reference_type: Literal["email", "push", "sms"] = Field(alias="referenceType")
     event_type: Literal[
-        "sent", "delivered", "bounced", "complained", "opened", "clicked", "failed"
+        "sent", "delivered", "bounced", "complained", "opened", "clicked", "failed",
+        "failover",
     ] = Field(alias="eventType")
     provider: str
     provider_event_id: Optional[str] = Field(None, alias="providerEventId")
@@ -345,5 +346,7 @@ EmailStatus = Literal["pending", "sent", "delivered", "bounced", "complained", "
 SmsStatus = Literal["pending", "sent", "delivered", "failed"]
 PushStatus = Literal["pending", "sent", "failed"]
 SuppressionReason = Literal["bounce", "complaint", "unsubscribe", "manual"]
-EventType = Literal["sent", "delivered", "bounced", "complained", "opened", "clicked", "failed"]
+EventType = Literal[
+    "sent", "delivered", "bounced", "complained", "opened", "clicked", "failed", "failover"
+]
 ReferenceType = Literal["email", "push", "sms"]

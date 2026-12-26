@@ -162,6 +162,8 @@ After 0.0.8, or built from source, every route accepts request bodies up to `api
 interface SendfnConfig {
   database: Adapter;           // From @superfunctions/db
   emailProvider?: EmailProvider; // e.g., awsSesAdapter()
+  emailProviders?: EmailProvider[]; // Instead of emailProvider: tried in order, see "Email provider failover"; after 0.0.8
+  failoverOnUncertain?: boolean;    // default: false; after 0.0.8
   smsProvider?: SmsProvider;     // e.g., consoleSmsAdapter()
   whatsappProvider?: WhatsAppProvider; // e.g., metaWhatsAppAdapter()
   email?: EmailConfig;         // Default settings (fromEmail, fromName)
@@ -182,6 +184,39 @@ interface SendfnConfig {
   };
 }
 ```
+
+### Email provider failover
+
+After 0.0.8, or built from source, `emailProviders` takes an ordered list instead of `emailProvider`. SendFn sends through the first provider that works. `sendfn` and `sendfn/edge` use the same list rules:
+
+```typescript
+import { createSendFn, resendAdapter } from 'sendfn'; // or 'sendfn/edge', without `database`
+import { cloudflareEmailAdapter } from 'sendfn/adapters/cloudflare-email';
+
+const client = createSendFn({
+  database,
+  emailProviders: [
+    cloudflareEmailAdapter({ binding: env.EMAIL }),
+    resendAdapter({ apiKey: env.RESEND_API_KEY }),
+  ],
+  email: { fromEmail: 'noreply@yourdomain.com' },
+});
+```
+
+- Set either `emailProvider` or `emailProviders`. A list also takes precedence over the legacy `email.awsSes`.
+- The next provider is tried only when the failure shows that the message was not sent, for example rejected credentials, a rate limit or a refused connection. A refused message, such as an invalid recipient, ends the send.
+- When a provider may already have accepted the message, for example after a timeout or any AWS SES server error (5xx, `ServiceUnavailable` included), the send fails and the next provider is not tried. Only a provider that supports idempotency keys can be asked again, with the same key. `failoverOnUncertain: true` tries the next provider then too, and the recipient can get the message twice.
+- A custom provider reports this in `error.failureClass`: `failover`, `never` or `uncertain`. Without one, a failure is `never`.
+- The result has `provider`, which sent the message, and `attempts`, with every provider tried. A failed send throws `EmailProviderError` with the same `attempts`.
+- Addresses and sizes are checked once, against the limits of the first provider.
+
+With the database client (`sendfn`):
+
+- Each provider first gets its own retries (`options.retryAttempts`).
+- The transaction stores the provider that sent, or the last one tried, and its metadata keeps the attempts as `emailAttempts`. Each move to the next provider is recorded as an `email` event of type `failover`.
+- An idempotency key returns the stored result. A send that was interrupted is taken up again only when every listed provider supports keys and only the first one can have sent it. Otherwise it ends as failed with `SENDFN_AMBIGUOUS_PENDING`; with `failoverOnUncertain: true`, a send that another provider may have made is taken up again as well.
+
+`sendfn/edge` stores nothing: it tries each provider once and refuses an idempotency key when the list has more than one provider.
 
 ## Usage Guide
 
