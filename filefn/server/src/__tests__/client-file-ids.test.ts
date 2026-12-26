@@ -184,7 +184,7 @@ function createUniqueEnforcingDb(hooks: {
   afterFindOne?: (model: string, result: unknown) => Promise<void>;
 }): Adapter {
   const base = memoryAdapter();
-  const uniqueColumns: Record<string, string> = { files: 'fileId', fileVersions: 'versionId', uploadSessions: 'idempotencyKey' };
+  const uniqueColumns: Record<string, string> = { files: 'fileId', fileVersions: 'versionId', uploadSessions: 'scopedIdempotencyKey' };
   return {
     ...base,
     async findOne(params) {
@@ -3711,8 +3711,8 @@ describe('idempotency key admission of overlapping inits', () => {
   const bytes = Buffer.from('overlap');
 
   async function keyedSessions(db: Adapter) {
-    const rows = await db.findMany<{ uploadSessionId: string; idempotencyKey: string | null }>({ model: 'uploadSessions', namespace: 'filefn' });
-    return rows.filter((row) => row.idempotencyKey);
+    const rows = await db.findMany<{ uploadSessionId: string; scopedIdempotencyKey: string | null }>({ model: 'uploadSessions', namespace: 'filefn' });
+    return rows.filter((row) => row.scopedIdempotencyKey);
   }
 
   it('admits one session for identical overlapping inits on the memory adapter', async () => {
@@ -3806,9 +3806,9 @@ describe('idempotency key admission of overlapping inits', () => {
     } else {
       // The loser's upload is kept in an unkeyed session row, for the expiry sweep to release.
       expect(storageFixture.uploads.size).toBe(2);
-      const rows = await database.findMany<{ uploadSessionId: string; idempotencyKey: string | null; storageUploadId: string }>({ model: 'uploadSessions', namespace: 'filefn' });
+      const rows = await database.findMany<{ uploadSessionId: string; scopedIdempotencyKey: string | null; storageUploadId: string }>({ model: 'uploadSessions', namespace: 'filefn' });
       expect(rows.map((row) => row.storageUploadId).sort()).toEqual([...storageFixture.uploads.keys()].sort());
-      const unkeyed = rows.find((row) => !row.idempotencyKey)!;
+      const unkeyed = rows.find((row) => !row.scopedIdempotencyKey)!;
       expect(unkeyed).toBeDefined();
       await database.update({
         model: 'uploadSessions',
@@ -3846,7 +3846,7 @@ describe('idempotency key admission of overlapping inits', () => {
       ...base,
       async findMany(params) {
         const rows = (await base.findMany(params)) as unknown[];
-        if (params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey') && rows.length > 0) {
+        if (params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'scopedIdempotencyKey') && rows.length > 0) {
           reach();
           await opened;
         }
@@ -3859,19 +3859,19 @@ describe('idempotency key admission of overlapping inits', () => {
     // A 0.7 server looks the scoped key up and compares the stored payload
     // hash exactly: a match is replayed, a mismatch is a conflict, and no row
     // means it inserts a session of its own.
-    const [pending] = await base.findMany<{ idempotencyKey: string; idempotencyPayloadHash: string }>({ model: 'uploadSessions', namespace: 'filefn' });
+    const [pending] = await base.findMany<{ scopedIdempotencyKey: string; idempotencyPayloadHash: string }>({ model: 'uploadSessions', namespace: 'filefn' });
     expect(pending).toMatchObject({ admission: 'pending' });
-    const scopedKey = pending.idempotencyKey;
+    const scopedKey = pending.scopedIdempotencyKey;
     const seenByOldServer = await base.findOne<{ uploadSessionId: string; idempotencyPayloadHash: string }>({
       model: 'uploadSessions',
-      where: [{ field: 'idempotencyKey', operator: 'eq', value: scopedKey }],
+      where: [{ field: 'scopedIdempotencyKey', operator: 'eq', value: scopedKey }],
       namespace: 'filefn',
     });
     open();
     const admitted = await init;
     expect(admitted.status).toBe(200);
-    const [row] = await keyedSessions(base) as Array<{ idempotencyKey: string; idempotencyPayloadHash: string; admission?: string | null }>;
-    expect(row.idempotencyKey).toBe(scopedKey);
+    const [row] = await keyedSessions(base) as Array<{ scopedIdempotencyKey: string; idempotencyPayloadHash: string; admission?: string | null }>;
+    expect(row.scopedIdempotencyKey).toBe(scopedKey);
     // The old server replays the session this init then admitted.
     expect(seenByOldServer).toMatchObject({ uploadSessionId: admitted.json.data.uploadSessionId, idempotencyPayloadHash: row.idempotencyPayloadHash });
     expect(row).toMatchObject({ admission: null });
@@ -3894,7 +3894,7 @@ describe('idempotency key admission of overlapping inits', () => {
         ...base,
         async findMany(params) {
           const rows = (await base.findMany(params)) as unknown[];
-          if (holding && params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey') && rows.length > 0) {
+          if (holding && params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'scopedIdempotencyKey') && rows.length > 0) {
             holding = false;
             reach();
             await new Promise(() => {});
@@ -4050,7 +4050,7 @@ describe('idempotency key admission of overlapping inits', () => {
         return base.create(params);
       },
       async findMany(params) {
-        const keyed = params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey');
+        const keyed = params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'scopedIdempotencyKey');
         const rows = (await base.findMany(params)) as Array<{ uploadSessionId: string }>;
         if (keyed && rows.length > 0 && admissionReads < 2) {
           const own = ++admissionReads === 1 ? bAdmit : aAdmit;
@@ -4096,9 +4096,9 @@ describe('idempotency key admission of overlapping inits', () => {
       expect(admitted.status).toBe(200);
       // The withdrawn session is aborted, so a completion that read it while
       // pending cannot claim it and publish beside the admitted one.
-      const rows = (await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })) as Array<{ uploadSessionId: string; status: string; idempotencyKey?: string | null }>;
+      const rows = (await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })) as Array<{ uploadSessionId: string; status: string; scopedIdempotencyKey?: string | null }>;
       expect(rows.filter((row) => row.uploadSessionId !== admitted.json.data.uploadSessionId)).toEqual([
-        expect.objectContaining({ status: 'aborted', idempotencyKey: null }),
+        expect.objectContaining({ status: 'aborted', scopedIdempotencyKey: null }),
       ]);
       aAdmit.open();
       bAdmit.open();

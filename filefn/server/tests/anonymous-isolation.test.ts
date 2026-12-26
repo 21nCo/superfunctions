@@ -156,12 +156,12 @@ describe('anonymous uploads and idempotency (FILE-30 F-02, F-11, F-18)', () => {
     const { fileFn, database } = makeFileFn();
     const body = { policy: 'private', fileName: 'a.txt', size: 3, mimeType: 'text/plain' };
     const first = await call(fileFn, 'POST', '/upload/init', { body, headers: { 'x-idempotency-key': 'first-key', 'x-test-user': 'alice' } });
-    const row = await database.findOne<{ idempotencyKey: string }>({
+    const row = await database.findOne<{ scopedIdempotencyKey: string }>({
       model: 'uploadSessions',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: first.json.data.uploadSessionId }],
       namespace: 'filefn',
     });
-    const reused = await call(fileFn, 'POST', '/upload/init', { body, headers: { 'x-idempotency-key': row!.idempotencyKey, 'x-test-user': 'alice' } });
+    const reused = await call(fileFn, 'POST', '/upload/init', { body, headers: { 'x-idempotency-key': row!.scopedIdempotencyKey, 'x-test-user': 'alice' } });
     expect(reused.status).toBe(200);
     expect(reused.json.data.uploadSessionId).not.toBe(first.json.data.uploadSessionId);
   });
