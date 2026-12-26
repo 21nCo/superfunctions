@@ -46,6 +46,7 @@ type AuthFnEvent = {
 | `authfn.api_key.updated` | An API key's name, scopes, metadata or expiry changed. | success | `keyId`, `fields` (the changed field names), `scopes` when they changed |
 | `authfn.api_key.disabled` | An API key was disabled. | success | `keyId` |
 | `authfn.api_key.enabled` | An API key was enabled. | success | `keyId` |
+| `authfn.api_key.rotated` | A key was issued to replace an API key, which still works. | success | `keyId` (the old key), `replacedByKeyId` (the new key), `scopes` |
 | `authfn.api_key.revoked` | An API key was revoked. | success | `apiKeyId`, `cause` |
 | `authfn.2fa.enabled` | 2FA was enrolled and confirmed. | success | `userId` |
 | `authfn.2fa.challenged` | A 2FA challenge was completed (or failed). | success / failure | `errorCode` |
