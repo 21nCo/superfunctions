@@ -290,6 +290,7 @@
     "apifn": "public",
     "authfn": "public",
     "billfn": "public",
+    "catchfn": "public",
     "datafn": "public",
     "filefn": "public",
     "langfn": "public",
