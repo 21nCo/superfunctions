@@ -8,10 +8,9 @@ const AUTHFN_GLOBAL_PATHS = ['/environment', '/discovery', '/regions/lookup'];
 const LITERAL_SEGMENT = /^(?!\.{1,2}$)[a-z0-9._~-]+$/;
 /** Fetch refuses to send the excluded three. */
 const METHOD = /^(?!(?:CONNECT|TRACE|TRACK)$)[A-Z][A-Z-]*$/;
-const HOP_BY_HOP_HEADERS = [
-  'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
-  'te', 'trailer', 'transfer-encoding', 'upgrade'
-];
+const HOP_BY_HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+  'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
+const CONDITIONAL_HEADERS = ['if-match', 'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since'];
 /** Also what the runtime writes itself, and headers some backends route by instead of the URL. */
 const DROPPED_REQUEST_HEADERS = [
   ...HOP_BY_HOP_HEADERS, 'content-length', 'expect', 'host', 'sec-fetch-mode',
@@ -57,13 +56,12 @@ interface CompiledRoute {
   route: Readonly<AuthFnGatewayProtectedRoute>;
   origin: string;
   key: string;
-  segments: string[];
+  /** The segments before a final `**`, which makes the route `open`. */
+  fixed: string[];
+  open: boolean;
 }
 
-/**
- * Returns the handler for declared routes. It answers null for a path no declaration owns.
- * `clientHeaders` come without the headers only the gateway may set.
- */
+/** Returns the handler for declared routes. It answers null for a path no declaration owns. */
 export function createProtectedRouteHandler(
   options: AuthFnGatewayProtectedRoutesOptions,
   gateway: {
@@ -71,7 +69,7 @@ export function createProtectedRouteHandler(
     publicAuthority: string;
     emit(request: Request, type: AuthFnEventInput['type'], metadata: Record<string, unknown>): Promise<void>;
   }
-): (request: Request, pathname: string, clientHeaders: Headers) => Promise<Response> | Response | null {
+): (request: Request, pathname: string) => Promise<Response> | Response | null {
   requireFields(options, ['backends', 'routes', 'admit', 'maxBodyBytes'], 'protectedRoutes');
   const { admit, maxBodyBytes = AUTHFN_MAX_BODY_BYTES } = options;
   if (typeof admit !== 'function') throw invalid('protectedRoutes.admit must be a function');
@@ -84,35 +82,32 @@ export function createProtectedRouteHandler(
     return jsonError(request, error);
   }
 
-  async function serve(request: Request, { route, origin }: CompiledRoute, clientHeaders: Headers): Promise<Response> {
+  async function serve(request: Request, { route, origin }: CompiledRoute): Promise<Response> {
     const { method, signal } = request;
     const { pathname, search } = new URL(request.url);
     const unavailable = async (error: unknown) => {
       const errorType = signal.aborted ? 'CLIENT_ABORTED' : transportErrorCode(error);
-      await gateway.emit(request, 'authfn.routing.backend_unavailable', {
-        outcome: 'unknown', backendId: route.backend, errorType
-      });
+      const metadata = { outcome: 'unknown', backendId: route.backend, errorType };
+      await gateway.emit(request, 'authfn.routing.backend_unavailable', metadata);
       return new AuthFnError('AUTHFN_BACKEND_UNAVAILABLE', 'The backend did not return a usable response', { status: 502 });
     };
     try {
-      const headers = withoutHeaders(clientHeaders, DROPPED_REQUEST_HEADERS);
+      const headers = withoutHeaders(request.headers, DROPPED_REQUEST_HEADERS);
       headers.set('accept-encoding', 'identity');
       headers.set('x-forwarded-host', authority.host);
       headers.set('x-forwarded-proto', authority.protocol.slice(0, -1));
       headers.set('x-request-id', resolveRequestId(request));
       // Node's fetch would add `no-cache` to a conditional request, and a backend then never answers 304.
-      if (!headers.has('cache-control') && /(^|,)if-/.test(headerNames(headers).join())) headers.set('cache-control', 'max-age=0');
+      if (!headers.has('cache-control') && CONDITIONAL_HEADERS.some((name) => headers.has(name))) headers.set('cache-control', 'max-age=0');
       const decision = await admit({ request: new Request(request.url, { method, headers }), route });
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
       await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
       const body = request.body ? await request.arrayBuffer() : undefined;
       let response: Response;
       try {
-        // The origin is configured and a pathname starts with `/`, so the request cannot change where this goes.
-        response = passOn(
-          await fetch(`${origin}${pathname}${search}`, { method, headers, body, signal, redirect: 'manual' }),
-          unavailable
-        );
+        // The origin is configured and a pathname starts with `/`: the request cannot change where this goes.
+        const answer = await fetch(`${origin}${pathname}${search}`, { method, headers, body, signal, redirect: 'manual' });
+        response = passOn(answer, unavailable);
       } catch (error) {
         throw await unavailable(error);
       }
@@ -123,19 +118,19 @@ export function createProtectedRouteHandler(
     }
   }
 
-  return (request, pathname, clientHeaders) => {
+  return (request, pathname) => {
     const { names, ambiguous, fewest } = readPath(pathname);
     // Backends disagree on what an ambiguous path means, so any declaration it could mean refuses it.
     if (ambiguous) {
-      return !names || routes.some(({ segments }) => couldMean(segments, names, fewest))
+      return !names || routes.some((route) => couldMean(route, names, fewest))
         ? refuse(request, new AuthFnValidationError('Request path is ambiguous'))
         : null;
     }
-    const owner = routes.find(({ segments }) => matches(segments, names!));
+    const owner = routes.find((route) => matches(route, names!));
     if (!owner) return null;
     const declared = routes.filter(({ key }) => key === owner.key);
     const matched = declared.find(({ route: { methods } }) => !methods || methods.includes(request.method));
-    if (matched) return serve(request, matched, clientHeaders);
+    if (matched) return serve(request, matched);
     const response = refuse(request, new AuthFnError('AUTHFN_METHOD_NOT_ALLOWED', 'Method not allowed', { status: 405 }));
     response.headers.set('allow', declared.flatMap(({ route: { methods } }) => methods ?? []).join(', '));
     return response;
@@ -173,10 +168,12 @@ function compileRoutes(options: AuthFnGatewayProtectedRoutesOptions, basePath: s
       && (!methods || !other.route.methods || methods.some((method) => other.route.methods!.includes(method))))) {
       throw invalid(`${label} is declared twice for a method`);
     }
-    compiled.push({ route: Object.freeze({ path, methods: methods && Object.freeze(methods), backend }), origin, key, segments });
+    const route = Object.freeze({ path, methods: methods && Object.freeze(methods), backend });
+    const open = segments.at(-1) === '**';
+    compiled.push({ route, origin, key, fixed: open ? segments.slice(0, -1) : segments, open });
   }
   // One digit per segment, so the text order of the ranks is the order of precedence.
-  const rank = ({ segments }: CompiledRoute) => segments.map((s) => ['*', '**'].indexOf(s) + 1).join('');
+  const rank = ({ key }: CompiledRoute) => key.split('/').map((s) => ['*', '**'].indexOf(s) + 1).join('');
   return compiled.sort((a, b) => (rank(a) < rank(b) ? -1 : Number(rank(a) > rank(b))));
 }
 
@@ -228,26 +225,16 @@ function decodeAscii(text: string): string {
   return text.replace(/%([0-7][0-9a-f])/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 }
 
-function matches(segments: readonly string[], names: readonly string[]): boolean {
-  const open = segments.at(-1) === '**';
-  const fixed = open ? segments.slice(0, -1) : segments;
+function matches({ open, fixed }: CompiledRoute, names: readonly string[]): boolean {
   return (open ? names.length >= fixed.length : names.length === fixed.length)
     && fixed.every((segment, index) => segment === '*' || segment === names[index]);
 }
 
 /** Every reading of a path is made of some of its names, in their order. */
-function couldMean(segments: readonly string[], names: readonly string[], fewest: number): boolean {
-  const open = segments.at(-1) === '**';
-  const fixed = open ? segments.slice(0, -1) : segments;
+function couldMean({ open, fixed }: CompiledRoute, names: readonly string[], fewest: number): boolean {
   let found = 0;
   for (const name of names) if (fixed[found] === '*' || fixed[found] === name) found += 1;
   return found === fixed.length && (open || fixed.length >= fewest);
-}
-
-function headerNames(headers: Headers): string[] {
-  const names: string[] = [];
-  headers.forEach((_value, name) => names.push(name));
-  return names;
 }
 
 /** Copies the headers without `dropped`, the gateway's own and those `Connection` names. */
@@ -256,16 +243,13 @@ function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
   const plain = (key: string) => key.trim().toLowerCase().replace(/_/g, '-');
   const all = [...dropped, ...(input.get('connection') ?? '').split(',').map(plain)];
   const headers = new Headers(input);
-  for (const key of headerNames(input)) {
+  input.forEach((_value, key) => {
     if (all.includes(plain(key)) || /^x-authfn-(routing|caller)-/.test(plain(key))) headers.delete(key);
-  }
+  });
   return headers;
 }
 
-/**
- * The backend's response for the client. It throws for one that cannot be passed on. The body is
- * streamed; when the backend breaks off, the stream fails with the gateway's own error.
- */
+/** Streams the response on, or throws. A body the backend breaks off fails with the gateway's own error. */
 function passOn(response: Response, unavailable: (error: unknown) => Promise<AuthFnError>): Response {
   const { status, statusText } = response;
   const headers = withoutHeaders(response.headers, HOP_BY_HOP_HEADERS);
@@ -283,10 +267,7 @@ function passOn(response: Response, unavailable: (error: unknown) => Promise<Aut
         if (!canceled) controller.error(await unavailable(error));
       }
     },
-    cancel(reason) {
-      canceled = true;
-      return reader.cancel(reason);
-    }
+    cancel: (reason) => { canceled = true; return reader.cancel(reason); }
   }, { highWaterMark: 0 });
   try {
     if (encoding !== null) {

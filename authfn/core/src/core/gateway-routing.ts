@@ -212,8 +212,7 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
   /**
    * Host routes the gateway sends to a backend at a configured URL, only when `admit` admits the
    * request. They need no identity placement and carry no routing assertion or caller headers.
-   * AuthFn's own routes come first, then these, then `resourceRoutes`. Any other path is
-   * served as without this option.
+   * AuthFn's own routes come first, then these, then `resourceRoutes`.
    */
   protectedRoutes?: AuthFnGatewayProtectedRoutesOptions;
   /** OAuth provider operations served by the regional cells, for ingress error formatting. */
@@ -523,9 +522,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
     }
     validateMaxBodyBytes(resourceMaxBodyBytes, 'resource');
   }
-  if (options.protectedRoutes?.maxBodyBytes !== undefined) {
-    validateMaxBodyBytes(options.protectedRoutes.maxBodyBytes, 'protected route');
-  }
+  validateMaxBodyBytes(options.protectedRoutes?.maxBodyBytes ?? AUTHFN_MAX_BODY_BYTES, 'protected route');
   const handleProtected = options.protectedRoutes === undefined ? null : createProtectedRouteHandler(
     options.protectedRoutes,
     { basePath, publicAuthority, emit: (request, type, metadata) => emit(options, request, type, metadata) }
@@ -911,7 +908,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         return jsonError(request, new AuthFnValidationError('AuthFn gateway accepts only its public authority'));
       }
       if (handleProtected && !isAuthFnPath(request, url.pathname)) {
-        const response = handleProtected(request, url.pathname, strippedGatewayHeaders(request.headers));
+        const response = handleProtected(request, url.pathname);
         if (response) return response;
       }
       let resource: AuthFnRouteClassification | null;
