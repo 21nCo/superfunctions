@@ -30,7 +30,68 @@ controller.destroy()
 lease.release()
 ```
 
+For Popover, HoverCard and Tooltip, set `sideOffset`, `alignOffset` and `collisionPadding` on the controller; the binding reads them from its state (5, 0 and 8 by default). The binding options of the same name apply only to controllers without these fields, such as dialogs.
+
 Pass `parent` when an overlay is portaled from another overlay. The binding registers document and Shadow DOM branches with the parent layer, focus scope, and modal isolation manager. Touch outside dismissal completes on pointer-up; interrupted presence, removed triggers, abrupt unmount, and nested modal locks all retain deterministic cleanup.
+
+## Sticky header in a plain HTML table
+
+The React, Svelte, and Solid tables install `createUIFnStickyHeaderAdapterBinding` themselves. A table written in plain HTML with the `@uifn/components` stylesheet has to call it. The stylesheet's scroll padding alone is not enough in Firefox, which leaves a focused control where it is when part of it is already in view, even if the sticky header covers the rest.
+
+```html
+<div id="orders" data-uifn-component="table" data-uifn-part="root" style="--uifn-table-max-block-size: 12rem">
+  <table data-uifn-component="table" data-uifn-part="table">
+    <thead data-uifn-component="table" data-uifn-part="header">
+      <tr data-uifn-component="table" data-uifn-part="row">
+        <th data-uifn-component="table" data-uifn-part="head">Order</th>
+        <th data-uifn-component="table" data-uifn-part="head">Action</th>
+      </tr>
+    </thead>
+    <tbody data-uifn-component="table" data-uifn-part="body">
+      <tr data-uifn-component="table" data-uifn-part="row">
+        <td data-uifn-component="table" data-uifn-part="cell">Example order</td>
+        <td data-uifn-component="table" data-uifn-part="cell">
+          <button type="button" data-uifn-component="button" data-uifn-part="root">Open</button>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+```
+
+Run this once the table is in the document:
+
+```ts
+import { acquireUIFnDomPlatform, createUIFnStickyHeaderAdapterBinding } from '@uifn/dom'
+
+const root = document.querySelector<HTMLElement>('#orders')!
+const lease = acquireUIFnDomPlatform({ root: root.ownerDocument })
+const handles: Array<{ destroy(): void }> = []
+
+createUIFnStickyHeaderAdapterBinding({
+  header: 'header',
+  property: '--uifn-table-header-rendered-size',
+})({
+  root,
+  platform: lease.platform,
+  controller: null,
+  portalManagedExternally: false,
+  bridge: {
+    definition: { name: 'table' },
+    getElement: (part) => root.querySelector<HTMLElement>(`[data-uifn-part="${part}"]`),
+    getElementEntries: () => [],
+  },
+  add: (handle) => handles.push(handle),
+})
+
+// Call this when the table is removed.
+export function removeStickyHeader() {
+  handles.forEach((handle) => handle.destroy())
+  lease.release()
+}
+```
+
+The binding scrolls keyboard focus clear of the header. It also measures the header, so you don't have to set `--uifn-table-header-block-size` for a header that is taller than a row.
 
 ## Platform lifecycle
 

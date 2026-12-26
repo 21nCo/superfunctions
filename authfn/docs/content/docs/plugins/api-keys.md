@@ -8,7 +8,7 @@ description: User-owned and server-issued unowned API keys — hashed, scoped, r
 `authFnApiKeyPlugin` lets signed-in users issue user-owned API keys and use them as bearer tokens against your service. Trusted TypeScript server code can also issue unowned service keys with the exported `createApiKey` helper. Keys are:
 
 - **User-owned or unowned** — cookie-session routes bind keys to the signed-in user's `userId`; trusted server code can explicitly pass `userId: null` to issue an unowned service key.
-- **Hashed at rest** — the plaintext is shown once at creation; only `secretHash` is persisted.
+- **Hashed at rest** — the plaintext is shown once at creation. Only its hash (`secretHash`) and a short [display prefix](#schema) that cannot authenticate are stored.
 - **Scoped** — keys carry `<owner>:<action>` scopes from the registry your app declares; `requireScopes` enforces them.
 - **Named** — for a user's UI or a service ("CI", "personal laptop", "retrieval-worker").
 - **Revocable** — cookie-session routes revoke the caller's user-owned keys; trusted server code can revoke unowned keys with `revokeApiKeyById`. Both set `revokedAt`.
@@ -40,14 +40,23 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
 | `POST` | `/auth/api-keys` | `createApiKey` | Body: `{ name?, scopes?, expiresAt?, metadata? }`. Returns plaintext once. A scope outside the registry fails with HTTP 400 and stores nothing. |
-| `GET` | `/auth/api-keys` | `listApiKeys` | Lists the caller's keys. Plaintext is never returned again. |
+| `GET` | `/auth/api-keys` | `listApiKeys` | One page of the caller's keys as [safe metadata](#listing-and-reading-keys). Query: `limit` and `cursor`. |
+| `GET` | `/auth/api-keys/:keyId` | `getApiKey` | One of the caller's keys, as `{ key }` with the same fields. |
 | `DELETE` | `/auth/api-keys/:keyId` | `revokeApiKey` | Revokes a key. |
 
 ## Schema
 
 | Table | Purpose |
 | --- | --- |
-| `authfn_api_keys` | One row per key: `{ id, userId, secretHash, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
+| `authfn_api_keys` | One row per key: `{ id, userId, externalIdentity, secretHash, displayPrefix, enabled, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
+
+`externalIdentity`, `displayPrefix` and `enabled` were added in AuthFn schema version 5 and are nullable. Add them before deploying the release that declares them; a key created earlier has no value in them, counts as enabled and keeps working. See the [changelog](../reference/changelog).
+
+- `externalIdentity` names the customer, organization or tenant a key is for, in your application's own terms (at most 255 characters). Trusted server code sets it with `createApiKey(config, { userId, name, externalIdentity })`. Several keys may share one, and it is scoped to the key's owner: `listApiKeysForUser(config, userId, { externalIdentity })` returns only that owner's keys.
+- `displayPrefix` is the secret prefix and the first six random characters, for telling keys apart in a list. It never authenticates.
+- `enabled` set to `false` stops the key from authenticating in the TypeScript kernel without revoking it. The Python kernel does not read the flag yet: if it shares the database, revoke a key to stop it there too.
+
+A custom `schema` that already uses one of these column names for another field fails at startup with a duplicate column mapping error. Declare the new field with another `fieldName` to keep both.
 
 ## Authentication via API key
 
@@ -55,7 +64,7 @@ When a request carries `Authorization: Bearer <secret>`, the TypeScript `authfn`
 
 1. Looks up the key by `secretHash`; returns `null` if no key matches.
 2. Throws `AUTHFN_API_KEY_REVOKED` if `revokedAt` is set.
-3. Returns `null` if `expiresAt` is at or before the current time.
+3. Returns `null` if `enabled` is `false` or `expiresAt` is at or before the current time.
 4. For a user-owned key, loads the owner; returns `null` if the owner was deleted or is disabled (`metadata.disabled === true` on the user record). Such a key fails authentication (401) and no session is issued, and the key is not marked as used. Session cookies and bearer session tokens of a disabled user are refused the same way while the flag is set (including for placement contexts). The session records are kept, so clearing the flag restores bearer tokens; a browser whose cookies were cleared by a `GET /session` in the meantime signs in again.
 5. Updates `lastUsedAt`.
 6. Synthesizes an `AuthFnSession` with `type: 'api-key'`, `methods: ['api-key']`, `scopes` set to the key's stored scopes that the registry can grant (`[]` when it has none), and `credential: { type: 'api-key', id: <keyId> }`.
@@ -67,6 +76,30 @@ In the TypeScript `authfn` package (0.5.0 and later), a user-owned key acts as i
 > **Python SDK:** the Python `authfn` package (0.2.0 and later) applies the same actor, `credential` and owner rules: an owned key acts as its owner, and a key whose owner was deleted or disabled fails authentication. It has no scope registry or `require_scopes` yet. See [SDKs → Python](../sdk/python#api-key-sessions).
 
 The synthesized session is what `auth.provider.authenticate(request)` returns. To tell a key apart from an interactive sign-in, branch on `session.type` (or `session.credential`), not on `session.actorType`. In TypeScript (`authfn` 0.7.0 and later), `AuthFnSession` is the union `AuthFnUserSession | AuthFnApiKeySession`: checking `session.type === 'api-key'` narrows `session.credential` to a required `{ type: 'api-key', id }`, and `session.type === 'session'` narrows it to `undefined`. A custom authenticator that returns `type: 'api-key'` without `credential` no longer compiles. To authorize a request, call `requireScopes` (below) on any session rather than branching on its type.
+
+## Listing and reading keys
+
+Lists and key detail return safe metadata: `id`, `userId`, `name`, `externalIdentity`, `displayPrefix`, `enabled`, `status`, `scopes`, `metadata`, `expiresAt`, `revokedAt`, `lastUsedAt`, `createdAt` and `updatedAt`. They never contain the secret or its hash; the secret is in the creation response only. `status` is the key's own state: `revoked`, `expired`, `disabled` or `active`, the first that applies.
+
+`GET /auth/api-keys` returns `{ keys, nextCursor }`, oldest key first. A page holds at most 100 keys: that is the default, and a higher `limit` is lowered to it. Pass `nextCursor` back as `cursor` for the next page; it is `null` on the last one. A key that belongs to someone else gets the same `AUTHFN_NOT_FOUND` as a key that does not exist.
+
+The Python kernel has no paging, `status` or key detail route yet: its list route returns every key of the caller as `{ keys }`.
+
+Trusted server code uses the same reads with an explicit scope:
+
+```ts
+import { getApiKey, listApiKeys } from 'authfn/core/api-keys';
+
+// One owner's keys, optionally for one external identity.
+const page = await listApiKeys(config, { userId }, { externalIdentity: 'org_acme', limit: 20 });
+
+// Every key of the namespace, unowned service keys included. AuthFn does not
+// decide who is an operator: authorize the caller first.
+const all = await listApiKeys(config, { operator: true }, { cursor });
+const key = await getApiKey(config, { operator: true }, keyId);
+```
+
+An operator scope can name one owner with `userId`, or only unowned keys with `userId: null`. Reading the whole namespace has no index for the order, so its cost grows with the table. `listApiKeysForUser` still returns all of one owner's keys in one unbounded array; do not answer a request with it.
 
 ## Issued plaintext shape
 
@@ -189,11 +222,11 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 
 | Code | When |
 | --- | --- |
-| `AUTHFN_VALIDATION_ERROR` | Invalid name or expiresAt, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). |
+| `AUTHFN_VALIDATION_ERROR` | Invalid name or expiresAt, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys. |
 | `AUTHFN_INSUFFICIENT_SCOPE` | `requireScopes` found a needed scope the session does not grant (`details.missingScopes`). |
 | `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session). |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
-| `AUTHFN_NOT_FOUND` | `revokeApiKey` for a missing key id. |
+| `AUTHFN_NOT_FOUND` | `getApiKey` or `revokeApiKey` for a key that does not exist or belongs to someone else. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 
 ## Events
@@ -208,8 +241,13 @@ Trusted persistence helpers do not emit them; direct service-key lifecycle audit
 ## Quick UI: list and revoke keys
 
 ```ts
-const { keys } = await client.listApiKeys();
-keys.forEach(({ id, name, lastUsedAt, scopes, createdAt }) => render({ id, name, lastUsedAt, scopes, createdAt }));
+let cursor: string | undefined;
+do {
+  const page = await client.listApiKeys({ cursor });
+  if (!page.ok) throw new Error(page.error.message);
+  page.data.keys.forEach(({ id, name, status, lastUsedAt, scopes }) => render({ id, name, status, lastUsedAt, scopes }));
+  cursor = page.data.nextCursor ?? undefined;
+} while (cursor);
 
 // On user clicks "revoke":
 await client.revokeApiKey({ keyId });

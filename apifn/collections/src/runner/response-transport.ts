@@ -1,7 +1,23 @@
+import { KeyObject } from "node:crypto";
+import { PerformanceEntry } from "node:perf_hooks";
+import { CompressionStream, DecompressionStream, TextDecoderStream, TextEncoderStream } from "node:stream/web";
+import { URL, URLSearchParams } from "node:url";
+import { MIMEParams, MIMEType, types } from "node:util";
+import { serialize, Serializer } from "node:v8";
+import { BroadcastChannel, MessageChannel, MessagePort } from "node:worker_threads";
+
 /** Most bytes one kind of script traffic may carry in total. */
 export const MAX_TRANSPORT_BYTES = 10 * 1024 * 1024;
 /** Most bytes one message between the runner and a script worker may carry. */
 export const TRANSPORT_CHUNK_BYTES = 256 * 1024;
+/**
+ * Most Set and Map entries one script transport frame may hold across all its Sets and Maps together.
+ * The expected and the actual value of an assertion result are each written and read on their own, so
+ * each has this limit to itself. One above it arrives as a text that names the limit.
+ * Known limit for plain objects: a single object with very many keys is listed once before it is
+ * refused, because JavaScript cannot stop listing an object's own keys early.
+ */
+export const MAX_FRAME_ENTRIES = 4_096;
 
 export interface Meter {
   readonly used: number;
@@ -27,4 +43,731 @@ export function createMeter(what: string, limit = MAX_TRANSPORT_BYTES): Meter {
       if (used + bytes > limit) refuse();
     },
   };
+}
+
+/** Room in one message for the envelope around its operations. */
+const MESSAGE_OVERHEAD_BYTES = 64;
+
+const createNode = {
+  object: (): object => ({}),
+  bare: (): object => Object.create(null),
+  array: (): object => [],
+  map: (): object => new Map(),
+  set: (): object => new Set(),
+  date: (): object => new Date(Number.NaN),
+  url: (): object => new URL("about:blank"),
+};
+type NodeKind = keyof typeof createNode;
+/** A primitive, a reference to the object numbered `r`, or one to the long text numbered `s`. */
+export type TransportValue = string | number | boolean | bigint | null | undefined | { r: number } | { s: number };
+type PropKey = string | number;
+
+/** One step that builds or changes the object numbered by its second item, or the text for `t`. */
+export type TransportOp =
+  /** Creates an empty object under a number that is not in use. */
+  | ["n", number, NodeKind]
+  /** Adds the next piece of a long text, until an operation uses that text. */
+  | ["t", number, string]
+  /** Sets or deletes a property or array item. */
+  | ["p", number, PropKey, TransportValue]
+  | ["x", number, PropKey]
+  /** Sets an array's length, or only grows it to at least that length. */
+  | ["l" | "g", number, number]
+  /** Sets a URL's address or a date's time. */
+  | ["u", number, TransportValue]
+  | ["d", number, number]
+  /** Sets a Map entry in place, or at the end. */
+  | ["M" | "J", number, TransportValue, TransportValue]
+  /** Adds a Set member in place, or at the end. */
+  | ["a" | "A", number, TransportValue]
+  /** Deletes a Map entry or a Set member. */
+  | ["X" | "r", number, TransportValue]
+  /** Moves a Map entry or Set member to the end, unless it is gone. */
+  | ["K", number, TransportValue];
+
+/**
+ * What follows each operation's name: an object or text (i)d, an object's kind (o),
+ * (t)ext, a (k)ey, a (l)ength, a (n)umber or a (v)alue.
+ */
+const OP_PARTS = new Map<unknown, string>(Object.entries({
+  n: "io", t: "it", p: "ikv", x: "ik", l: "il", g: "il", u: "iv", d: "in",
+  M: "ivv", J: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
+}));
+
+/** Whether a part can number a slot, so that it is an array index and never the name of another property. */
+const isId = (part: unknown): part is number => typeof part === "number" && part >>> 0 === part && part < 2 ** 32 - 1;
+
+const isLength = (part: unknown): part is number => typeof part === "number" && part >>> 0 === part;
+
+type UrlPart = "href" | "protocol" | "searchParams";
+const urlGetter = (part: UrlPart) => Reflect.getOwnPropertyDescriptor(URL.prototype, part)?.get;
+/** As they were when this module loaded, so that a later replacement is never run. */
+const URL_GETTERS = { href: urlGetter("href"), protocol: urlGetter("protocol"), searchParams: urlGetter("searchParams") };
+
+/** What the engine reads of a URL's search parameters to bring its address up to date. */
+const QUERY_READS = ["size", Symbol.toPrimitive, "toString"];
+
+const inheritedQueryRead = (key: PropertyKey) => Reflect.getOwnPropertyDescriptor(URLSearchParams.prototype, key);
+/** Those that all search parameters inherit, as they were when this module loaded. The engine has no Symbol.toPrimitive there. */
+const LOADED_QUERY_READS = (["size", "toString"] as const).map((key) => [key, inheritedQueryRead(key)] as const);
+
+/**
+ * Whether a function is the platform's own member of a class: its source begins as that member does and is part of
+ * the source of the class. That of a replacement is not, whatever its own toString says. Runs neither.
+ * Known limit: a replacement whose source reads as the platform's cannot be told from it: an exact copy, or any
+ * function once a program has replaced Function.prototype.toString. A program that does this before the module loads
+ * already controls the process.
+ */
+function isNativeMember(owner: object, member: unknown, start: string): boolean {
+  if (typeof member !== "function") return false;
+  const source = Function.prototype.toString.call(member);
+  return source.startsWith(start) && Function.prototype.toString.call(owner).includes(source);
+}
+
+/** Whether all that reading a URL runs was the platform's own when this module loaded. If not, no URL is read. */
+const CAN_READ_URLS = Object.entries(URL_GETTERS).every(([part, getter]) => isNativeMember(URL, getter, `get ${part}(`))
+  && LOADED_QUERY_READS.every(([key, loaded]) => key === "size"
+    ? isNativeMember(URLSearchParams, loaded?.get, "get size(")
+    : isNativeMember(URLSearchParams, loaded?.value, "toString("));
+
+/** Whether the engine keeps a URL's address up to date at every edit, as Node.js does before 20.12, so that reading it runs nothing. */
+const IS_ADDRESS_CURRENT = CAN_READ_URLS && !Function.prototype.toString.call(URL_GETTERS.href).includes("SearchParams");
+
+/** Reads a part of a URL natively, whatever properties of its own the URL has. Throws for anything else. */
+const readUrl = <Part extends UrlPart>(url: object, part: Part): URL[Part] =>
+  Reflect.apply(URL_GETTERS[part] as () => URL[Part], url, []);
+
+function isUrl(value: object): boolean {
+  if (!CAN_READ_URLS) return false;
+  try {
+    // Not the address: reading that can run code of the caller's, see `canReadAddress`.
+    readUrl(value, "protocol");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether an object keeps contents that its own properties do not show, whatever its prototype says. */
+const hasHiddenContents = (value: object) =>
+  types.isMap(value) || types.isSet(value) || types.isAnyArrayBuffer(value) || types.isArrayBufferView(value)
+  || types.isBoxedPrimitive(value) || types.isRegExp(value) || types.isDate(value) || types.isNativeError(value);
+
+/** Reads a primitive, or copies a reference: a plain record with nothing in it but one `r` or `s` number. */
+function readValue(value: unknown): TransportValue {
+  if (typeof value === "symbol" || typeof value === "function") throw notValid();
+  if (typeof value !== "object" || value === null) return value as TransportValue;
+  const prototype = Object.getPrototypeOf(value);
+  // The prototype of a plain object from any realm has none of its own; that of a Map or a Date does.
+  if ((prototype !== null && Object.getPrototypeOf(prototype) !== null) || hasHiddenContents(value)) throw notValid();
+  // Asked only of an unusual record, because each "no" costs an exception.
+  if (prototype !== Object.prototype && isUrl(value)) throw notValid();
+  const [name, ...others] = Object.keys(value);
+  const id = others.length === 0 && (name === "r" || name === "s") ? (value as Record<string, unknown>)[name] : undefined;
+  if (!isId(id)) throw notValid();
+  return name === "r" ? { r: id } : { s: id };
+}
+
+function readPart(kind: string, part: unknown): unknown {
+  const valid = kind === "i" ? isId(part)
+    : kind === "t" ? typeof part === "string"
+    : kind === "k" ? typeof part === "string" || typeof part === "number"
+    : kind === "o" ? typeof part === "string" && Object.hasOwn(createNode, part)
+    : kind === "l" ? isLength(part)
+    : kind !== "n" || typeof part === "number";
+  if (!valid) throw notValid();
+  return kind === "v" ? readValue(part) : part;
+}
+
+/**
+ * Copies an operation, reading each part once by its index, so that what is checked and measured is what
+ * is posted even when the producer uses its array again. Throws unless the operation has exactly the
+ * parts its kind takes: one left out would read as undefined, and an extra one would be lost unseen.
+ */
+function readOp(op: TransportOp): TransportOp {
+  // Every part has to be among the enumerable fields that are counted, or an extra field could take its place.
+  const holds = (index: number) => Object.prototype.propertyIsEnumerable.call(op, index);
+  const name = Array.isArray(op) && holds(0) ? op[0] : undefined;
+  const parts = OP_PARTS.get(name);
+  if (parts === undefined || op.length !== parts.length + 1 || Object.keys(op).length !== op.length) throw notValid();
+  const copy: unknown[] = [name];
+  for (let index = 1; index <= parts.length; index++) {
+    if (!holds(index)) throw notValid();
+    copy.push(readPart(parts[index - 1], op[index]));
+  }
+  return copy as TransportOp;
+}
+
+/**
+ * The first BigInts too large for any message, compared against so that a huge one is never converted.
+ * Both are kept, because negating one for each operation would copy 256 KiB.
+ */
+const BIGINT_LIMIT = 1n << BigInt(TRANSPORT_CHUNK_BYTES * 8);
+const NEGATIVE_BIGINT_LIMIT = -BIGINT_LIMIT;
+
+function bigintBytes(value: bigint): number {
+  if (value >= BIGINT_LIMIT || value <= NEGATIVE_BIGINT_LIMIT) return Infinity;
+  return 16 + Math.ceil(value.toString(16).length / 2);
+}
+
+const opTooLarge = () => new RangeError("An operation exceeds the script transport chunk limit");
+
+/** The most bytes a checked operation, or a list of values, can take once posted, however the engine stores its parts. */
+function partsBytes(parts: readonly TransportValue[]): number {
+  let bytes = 16;
+  for (const part of parts) {
+    if (typeof part === "string") bytes += 8 + part.length * 2;
+    else if (typeof part === "bigint") bytes += bigintBytes(part);
+    else bytes += part !== null && typeof part === "object" ? 16 : 9;
+  }
+  return bytes;
+}
+
+/**
+ * Splits operations, in order, into messages that stay within the chunk limit. Throws on reaching an
+ * operation that is malformed or too large by itself, which may be after earlier messages were handed out.
+ */
+export function* chunkOps(ops: Iterable<TransportOp>): Generator<TransportOp[]> {
+  let chunk: TransportOp[] = [];
+  let bytes = MESSAGE_OVERHEAD_BYTES;
+  for (const given of ops) {
+    const op = readOp(given);
+    const size = partsBytes(op);
+    if (MESSAGE_OVERHEAD_BYTES + size > TRANSPORT_CHUNK_BYTES) {
+      throw opTooLarge();
+    }
+    if (bytes + size > TRANSPORT_CHUNK_BYTES) {
+      yield chunk;
+      chunk = [];
+      bytes = MESSAGE_OVERHEAD_BYTES;
+    }
+    chunk.push(op);
+    bytes += size;
+  }
+  if (chunk.length) yield chunk;
+}
+
+/** Whether search parameters still inherit what the engine reads from the platform. Compares, and runs nothing. */
+const inheritsPlatformReads = () => Object.getPrototypeOf(URLSearchParams.prototype) === Object.prototype
+  && [URLSearchParams.prototype, Object.prototype].every((prototype) => !Object.hasOwn(prototype, Symbol.toPrimitive))
+  && LOADED_QUERY_READS.every(([key, loaded]) => {
+    const now = inheritedQueryRead(key);
+    return now?.get === loaded?.get && now?.value === loaded?.value;
+  });
+
+/**
+ * Whether reading a URL's address runs no code of the caller's. After an edit of the search parameters the engine
+ * brings the address up to date only when it is read, through properties of the parameters that the caller can
+ * replace. A URL whose parameters have one of those of their own, or another prototype, is therefore not carried,
+ * edited or not, because the engine does not tell whether an edit is waiting. Other properties do not matter.
+ * No URL is carried while the host has replaced what all parameters inherit, or at all if it had when this module loaded.
+ *
+ * Known limit: the engine offers no other way to reach the parameters, and none to learn the length of the query first,
+ * so a query not used before is parsed here in one go, before the budget can refuse the address and without a turn for
+ * the caller. A query of 12 MB took about 0.2 to 0.6 seconds and 100 to 180 MB of memory.
+ */
+function canReadAddress(url: object): boolean {
+  // There it is the search parameters whose reading runs code of the caller's: a search getter of the URL's own.
+  if (IS_ADDRESS_CURRENT) return true;
+  const query = readUrl(url, "searchParams");
+  return Object.getPrototypeOf(query) === URLSearchParams.prototype && !QUERY_READS.some((key) => Object.hasOwn(query, key))
+    && inheritsPlatformReads();
+}
+
+/** Longest property name, and longest piece of a text, in one operation. */
+const MAX_PIECE_CHARS = 64 * 1024;
+/** Longer text is sent ahead in pieces. Two texts of this length, or one and a name, fit one operation. */
+const MAX_INLINE_CHARS = 32 * 1024;
+/** Most steps that send nothing, such as gaps in an array, before the caller gets a turn. */
+const MAX_IDLE_STEPS = 16 * 1024;
+
+/** Global classes that Node.js writes in JavaScript. To the engine their objects look like those of a caller's class. */
+const PLATFORM_CLASSES = [
+  "AbortController", "AbortSignal", "Blob", "ByteLengthQueuingStrategy", "CloseEvent",
+  "CountQueuingStrategy", "Crypto", "CryptoKey", "CustomEvent", "DOMException", "ErrorEvent",
+  "Event", "EventSource", "EventTarget", "File", "FormData", "Headers", "MessageEvent", "Navigator", "Performance",
+  "PerformanceObserver", "PerformanceObserverEntryList", "QuotaExceededError", "ReadableByteStreamController",
+  "ReadableStream", "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest", "ReadableStreamDefaultController",
+  "ReadableStreamDefaultReader", "Request", "Response", "SubtleCrypto", "TextDecoder", "TextEncoder",
+  "TransformStream", "TransformStreamDefaultController", "URLPattern", "WebSocket", "WritableStream",
+  "WritableStreamDefaultController", "WritableStreamDefaultWriter",
+];
+
+/**
+ * The whole source, but for its spacing, of the getters with which Node.js loads some of those classes on first use.
+ * No other getter is run here.
+ * Known limit: a replacement whose source reads as the platform's cannot be told from it: an exact copy, or any
+ * function once a program has replaced Function.prototype.toString. A program that does this before the module loads
+ * already controls the process.
+ * Node.js itself looks up URLSearchParams, Event and EventTarget when it loads its fetch classes that way.
+ */
+const NODE_LAZY_GETTERS = new Set([
+  "function get() { mod ??= require(id); if (lazyLoadedValue === undefined) { lazyLoadedValue = mod[key]; set(lazyLoadedValue); } return lazyLoadedValue; }",
+  "get() { return lazyUndici()[name]; }",
+  "() => { const DOMException = lazyDOMExceptionClass(); exposeInterface(globalThis, 'DOMException', DOMException); return DOMException; }",
+]);
+
+/** What the prototype of Navigator has in Node.js 22 and later; Node.js 20 has none. It carries no tag. */
+const NAVIGATOR_GETTERS = ["hardwareConcurrency", "language", "languages", "userAgent", "platform"];
+
+/**
+ * Whether a prototype found under a global name is marked as the platform marks its own, so that an ordinary class
+ * that the host put there is not taken for the platform's. One that copies the mark too stands in for it, and counts.
+ */
+const isMarkedAs = (name: string, prototype: object) => name === "Navigator"
+  ? NAVIGATOR_GETTERS.every((key) => Reflect.getOwnPropertyDescriptor(prototype, key)?.get !== undefined)
+  : Reflect.getOwnPropertyDescriptor(prototype, Symbol.toStringTag)?.value === name;
+
+/** The prototype of the platform's global class, or undefined when there is none or the host put something else there. */
+function globalPrototype(name: string): unknown {
+  const found = Reflect.getOwnPropertyDescriptor(globalThis, name);
+  const isLazy = found?.get !== undefined && NODE_LAZY_GETTERS.has(Function.prototype.toString.call(found.get).replace(/\s+/g, " "));
+  const value: unknown = isLazy ? found.get!.call(globalThis) : found?.value;
+  if (typeof value !== "function" || types.isProxy(value)) return undefined;
+  const prototype: unknown = Reflect.getOwnPropertyDescriptor(value, "prototype")?.value;
+  if (typeof prototype !== "object" || prototype === null || types.isProxy(prototype)) return undefined;
+  return isMarkedAs(name, prototype) ? prototype : undefined;
+}
+
+/**
+ * The prototypes of those classes, and of a few that a module of Node.js gives without looking up a global, among
+ * them the global ones that carry no tag. Read once, so that no global is looked up later.
+ */
+const PLATFORM_PROTOTYPES = new Set<unknown>([
+  ...PLATFORM_CLASSES.map(globalPrototype),
+  URL.prototype, URLSearchParams.prototype, KeyObject.prototype, MIMEType.prototype, MIMEParams.prototype,
+  BroadcastChannel.prototype, MessageChannel.prototype, MessagePort.prototype, PerformanceEntry.prototype,
+  CompressionStream.prototype, DecompressionStream.prototype, TextDecoderStream.prototype, TextEncoderStream.prototype,
+]);
+
+const ITERATOR_PROTOTYPE = Object.getPrototypeOf(Object.getPrototypeOf([].values()));
+const LIST_ITERATOR_TAGS = new Set<unknown>(["Headers Iterator", "FormData Iterator", "URLSearchParams Iterator"]);
+
+/**
+ * Whether a prototype is that of the iterators of Headers, FormData or URLSearchParams. No class leads to it, and
+ * making such an iterator would need the first two, which Node.js can run without and a host can replace.
+ */
+const isListIteratorPrototype = (prototype: object) => Object.getPrototypeOf(prototype) === ITERATOR_PROTOTYPE
+  && LIST_ITERATOR_TAGS.has(Reflect.getOwnPropertyDescriptor(prototype, Symbol.toStringTag)?.value);
+
+/** Whether a prototype is or extends one that matches. Stops at a proxy, whose traps must not run. */
+function extendsOne(prototype: object | null, matches: (at: object) => boolean): boolean {
+  for (let at = prototype; at !== null && !types.isProxy(at); at = Object.getPrototypeOf(at)) {
+    if (matches(at)) return true;
+  }
+  return false;
+}
+
+const isPlatformPrototype = (at: object) => PLATFORM_PROTOTYPES.has(at) || isListIteratorPrototype(at);
+
+/** The byte that the engine's serializer starts an ordinary object with. */
+const ORDINARY_OBJECT = "o".charCodeAt(0);
+
+/**
+ * Whether the engine sees an ordinary object, as those of a caller's class are, and not one of its own kinds, such
+ * as an Intl format or an iterator, from any realm. Asked only of an object without enumerable properties, so that
+ * there is nothing to read or run.
+ */
+function isOrdinary(empty: object): boolean {
+  const serializer = new Serializer();
+  try {
+    serializer.writeValue(empty);
+  } catch {
+    return false;
+  }
+  return serializer.releaseBuffer()[0] === ORDINARY_OBJECT;
+}
+
+/**
+ * How to rebuild an object, or undefined when it cannot be carried. Runs no code of the object's own. An object that
+ * turned out to have no properties is "empty", so that it is not listed again.
+ */
+function kindOf(value: object): NodeKind | "empty" | undefined {
+  if (types.isProxy(value)) return undefined;
+  if (Array.isArray(value)) return "array";
+  if (types.isMap(value)) return "map";
+  if (types.isSet(value)) return "set";
+  if (types.isDate(value)) return "date";
+  if (
+    hasHiddenContents(value) || types.isPromise(value) || types.isWeakMap(value) || types.isWeakSet(value)
+    || types.isGeneratorObject(value) || types.isMapIterator(value) || types.isSetIterator(value)
+  ) return undefined;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype === null) return "bare";
+  if (prototype === Object.prototype) return "object";
+  const isPlatform = extendsOne(prototype, isPlatformPrototype);
+  // Told by its prototype, because telling a URL for certain takes a getter that may not be the platform's.
+  if (isPlatform && !CAN_READ_URLS && extendsOne(prototype, (at) => at === URL.prototype)) return undefined;
+  if (isPlatform && isUrl(value)) return canReadAddress(value) ? "url" : undefined;
+  // With a property to carry it is kept, accessors too, so that a caller's class loses nothing for what it extends.
+  if (Object.keys(value).length > 0) return "object";
+  return isPlatform || !isOrdinary(value) ? undefined : "empty";
+}
+
+/** How many of an array's listed names are items. The engine lists those first, so a few looks find the end. */
+function countItems(names: string[]): number {
+  let [low, high] = [0, names.length];
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const index = Number(names[middle]);
+    if (isId(index) && String(index) === names[middle]) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/** Short texts are copied through this buffer, which is much faster than a new one for each. */
+const scratch = Buffer.alloc(64);
+
+/**
+ * A text as it is posted, and the bytes it is charged: its UTF-8 size, or what the engine posts if that is
+ * more. One character outside Latin-1 makes the engine post two bytes for every character. So does being
+ * cut from such a text, however short the cut, which a copy undoes.
+ */
+function measureText(text: string): [text: string, bytes: number] {
+  const bytes = Buffer.byteLength(text);
+  if (bytes !== text.length && /[^\x00-\xff]/.test(text)) return [text, Math.max(bytes, text.length * 2)];
+  if (text.length > scratch.length) return [Buffer.from(text, "latin1").toString("latin1"), bytes];
+  return [scratch.toString("latin1", 0, scratch.write(text, "latin1")), bytes];
+}
+
+/** Bytes the engine posts for a number that it does not keep as a small integer. */
+const DOUBLE_BYTES = 9;
+
+/** Stands for the number of an object that cannot be carried. */
+const NOT_CARRIED = -1;
+
+/** Whether a value could not be carried, told from its encoding so that no object is looked through again. */
+const isLost = (value: unknown, encoded: TransportValue) => encoded === undefined && value !== undefined;
+
+/** The value of an own property, undefined for an accessor, which is never run, and whether it is enumerable. */
+const readOwn = (node: object, key: PropKey): { value?: unknown; enumerable?: boolean } | undefined => {
+  const found = Reflect.getOwnPropertyDescriptor(node, key);
+  return found && { value: found.value, enumerable: found.enumerable };
+};
+
+/**
+ * The operations that rebuild everything under `roots`, and undefined for a step that sends nothing.
+ * Collects the live objects by number in `live`, and returns the encoded roots.
+ */
+function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generator<TransportOp | undefined, TransportValue[]> {
+  /** The number of every object looked at so far, so that none is looked through again. */
+  const ids = new Map<object, number>();
+  const kinds: (NodeKind | "empty")[] = [];
+  /** What has to arrive before the next operation: the objects and texts that it refers to. */
+  const pending: TransportOp[] = [];
+  let texts = 0;
+
+  const encodeText = (text: string, maxInline = MAX_INLINE_CHARS): TransportValue => {
+    // The length comes first, so that only a text within the budget is read.
+    meter.reserve(text.length);
+    const [posted, bytes] = measureText(text);
+    meter.spend(bytes + 3);
+    if (text.length <= maxInline) return posted;
+    for (let at = 0; at < text.length; at += MAX_PIECE_CHARS) pending.push(["t", texts, posted.slice(at, at + MAX_PIECE_CHARS)]);
+    return { s: texts++ };
+  };
+
+  const register = (object: object): number => {
+    const kind = kindOf(object);
+    const id = kind ? live.push(object) - 1 : NOT_CARRIED;
+    ids.set(object, id);
+    if (!kind) return id;
+    kinds.push(kind);
+    pending.push(["n", id, kind === "empty" ? "object" : kind]);
+    // Read at once: after a turn the caller may have replaced what reading the address would run.
+    if (kind === "url") pending.push(["u", id, encodeText(readUrl(object, "href"))]);
+    return id;
+  };
+
+  /**
+   * Charges the size of the value in compact JSON, or what the engine posts for the text or number if that is
+   * more, so that a response above the budget is refused early. What frames it is charged with each message.
+   */
+  const encode = (value: unknown): TransportValue => {
+    if (typeof value === "string") return encodeText(value);
+    if (typeof value === "bigint") {
+      const bytes = bigintBytes(value);
+      if (bytes > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
+      meter.spend(bytes);
+      return value;
+    }
+    if (typeof value === "object" && value !== null) {
+      const id = ids.get(value) ?? register(value);
+      if (id !== NOT_CARRIED) {
+        meter.spend(2);
+        return { r: id };
+      }
+    } else if (typeof value === "number") {
+      // The engine may keep a whole number as a double, for example beside fractions. This makes it small.
+      const small = value | 0;
+      const isSmall = Object.is(small, value);
+      meter.spend(Math.max(String(value).length + 1, isSmall ? 0 : DOUBLE_BYTES));
+      return isSmall ? small : value;
+    } else if (typeof value !== "function" && typeof value !== "symbol") {
+      meter.spend(value === undefined ? 1 : String(value).length + 1);
+      return value as TransportValue;
+    }
+    meter.spend(1);
+    return undefined;
+  };
+
+  function* describe(id: number, node: object, kind: NodeKind | "empty"): Generator<TransportOp | undefined, void> {
+    if (kind === "date") {
+      meter.spend(DOUBLE_BYTES);
+      return yield ["d", id, Date.prototype.getTime.call(node)];
+    }
+    // A URL's address went with it.
+    if (kind === "url" || kind === "empty") return;
+    // A key or member that cannot be carried is left out: as undefined it could replace a real one.
+    if (kind === "map") {
+      for (const [key, value] of Map.prototype.entries.call(node)) {
+        const encoded = encode(key);
+        yield isLost(key, encoded) ? undefined : ["M", id, encoded, encode(value)];
+      }
+      return;
+    }
+    if (kind === "set") {
+      for (const member of Set.prototype.values.call(node)) {
+        const encoded = encode(member);
+        yield isLost(member, encoded) ? undefined : ["a", id, encoded];
+      }
+      return;
+    }
+    if (Array.isArray(node)) {
+      const { length } = node;
+      // Every item and gap is charged before any is looked at, which refuses a very sparse array at once.
+      meter.spend(length);
+      yield ["l", id, length];
+      for (let index = 0; index < length; index++) {
+        const item = readOwn(node, index);
+        yield item?.enumerable ? ["p", id, index, encode(item.value)] : undefined;
+      }
+    }
+    const names = Object.keys(node);
+    const first = Array.isArray(node) ? countItems(names) : 0;
+    // The shortest property takes four bytes: its name with quotes and a colon, and a value.
+    meter.reserve((names.length - first) * 4);
+    for (let at = first; at < names.length; at++) {
+      const property = readOwn(node, names[at]);
+      if (!property) {
+        yield undefined;
+        continue;
+      }
+      if (names[at].length > MAX_PIECE_CHARS) throw new RangeError(`A property name exceeds ${MAX_PIECE_CHARS} characters`);
+      const [name, bytes] = measureText(names[at]);
+      meter.spend(bytes + 3);
+      yield ["p", id, name, encode(property.value)];
+    }
+  }
+
+  // The roots travel together in one message of the caller's, so their texts are always sent ahead.
+  const encoded = Array.from({ length: roots.length }, (_, index) => {
+    const root = readOwn(roots, index)?.value;
+    return typeof root === "string" ? encodeText(root, 0) : encode(root);
+  });
+  if (MESSAGE_OVERHEAD_BYTES + partsBytes(encoded) > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
+  yield* pending.splice(0);
+  for (let id = 0; id < live.length; id++) {
+    for (const op of describe(id, live[id], kinds[id])) {
+      if (pending.length) yield* pending.splice(0);
+      yield op;
+    }
+  }
+  return encoded;
+}
+
+/**
+ * Sends the live values in `roots` and everything they hold as messages for `applyTransportOps`, without
+ * copying them first. Returns the roots for `resolveTransportValue`, which fit one message, and the live
+ * objects by number. An object that is reached more than once arrives once.
+ *
+ * Waits for `turn` after every message, and after much work with nothing to send, so that the caller can
+ * stop at a deadline by throwing there. Rejects with a RangeError once the values, or the messages as they are
+ * posted, the one for the roots included, exceed the budget, which may be after earlier messages were sent.
+ *
+ * Carried are primitives, arrays, Maps, Sets, dates, URLs, and the enumerable properties of other objects,
+ * whose class is lost. Anything else arrives as undefined: functions, symbols, accessors, proxies, binary data,
+ * regular expressions, errors, promises, URLs whose search parameters were given another prototype or, from
+ * Node.js 20.12, a size or text conversion of their own, and objects without properties of the engine's own kinds,
+ * such as Intl formats, or of the platform classes listed above, such as Headers. The few other classes that
+ * Node.js writes in JavaScript, such as net.BlockList, cannot be told from a caller's class and arrive as an object
+ * with the properties they show. An object is listed in one go, because the engine cannot list only some of its
+ * properties, and at most twice.
+ */
+export async function encodeGraph(
+  roots: unknown[], send: (ops: TransportOp[]) => void, turn: () => Promise<void>,
+): Promise<{ roots: TransportValue[]; live: object[] }> {
+  const live: object[] = [];
+  const steps = describeGraph(roots, live, createMeter("Script input"));
+  const sent = createMeter("Script input");
+  const chargeMessage = (content: unknown) => sent.spend(serialize(content).byteLength + MESSAGE_OVERHEAD_BYTES);
+  let step = steps.next();
+  function* untilIdle(): Generator<TransportOp> {
+    for (let idle = 0; !step.done && idle < MAX_IDLE_STEPS; step = steps.next()) {
+      if (step.value) yield step.value;
+      else idle++;
+    }
+  }
+  while (!step.done) {
+    for (const ops of chunkOps(untilIdle())) {
+      chargeMessage(ops);
+      send(ops);
+      await turn();
+    }
+    await turn();
+  }
+  chargeMessage(step.value);
+  return { roots: step.value, live };
+}
+
+const notValid = () => new TypeError("Script transport operation is not valid");
+
+/** What arrived for a number. Throws for an empty slot, which would otherwise read from the array's prototype. */
+function readSlot<T>(slots: T[], id: number): T {
+  return (Object.hasOwn(slots, id) ? slots[id] : undefined) ?? fail();
+}
+
+/** The value an operation refers to. Throws when the reference is malformed or its object or text never arrived. */
+export function resolveTransportValue(objects: object[], value: TransportValue, texts: string[][] = []): unknown {
+  const checked = readValue(value);
+  if (typeof checked !== "object" || checked === null) return checked;
+  if (Object.hasOwn(checked, "r")) return readSlot(objects, (checked as { r: number }).r);
+  const parts = readSlot(texts, (checked as { s: number }).s);
+  // Joined once, however often the text is used, and complete from then on: a text that kept growing
+  // between uses would leave a copy of every stage behind.
+  if (parts.length > 1) parts.splice(0, parts.length, parts.join(""));
+  Object.freeze(parts);
+  return parts[0];
+}
+
+function fail(): never {
+  throw notValid();
+}
+
+/**
+ * The end of the last item that cannot be deleted, for each array looked through so far. No operation adds
+ * or removes such an item, so one look is enough for all the operations of a message.
+ */
+type FixedEnds = Map<unknown[], number>;
+
+/** Whether every item from `length` up can be deleted. The engine finds out only after deleting those above. */
+function canShrink(target: unknown[], length: number, fixedEnds: FixedEnds): boolean {
+  const isFixed = (key: PropKey) => Reflect.getOwnPropertyDescriptor(target, key)?.configurable === false;
+  let fixedEnd = fixedEnds.get(target);
+  if (fixedEnd === undefined && target.length - length <= 100) {
+    for (let index = length; index < target.length; index++) if (isFixed(index)) return false;
+    return true;
+  }
+  if (fixedEnd === undefined) {
+    fixedEnd = 0;
+    // Lists the names there are, because the length of a sparse array says little about its contents.
+    for (const key of Object.getOwnPropertyNames(target)) {
+      const index = Number(key);
+      if (index >= fixedEnd && isId(index) && String(index) === key && isFixed(key)) fixedEnd = index + 1;
+    }
+    fixedEnds.set(target, fixedEnd);
+  }
+  return fixedEnd <= length;
+}
+
+/** Sets an array's length, or changes nothing when the array refuses. */
+function setLength(target: unknown[], length: unknown, fixedEnds: FixedEnds): boolean {
+  if (!isLength(length)) throw notValid();
+  return canShrink(target, length, fixedEnds) && Reflect.set(target, "length", length);
+}
+
+/** Defines a new property, or assigns an existing writable data property so its attributes stay. */
+function defineValue(target: object, key: PropKey, value: unknown, fixedEnds: FixedEnds): boolean {
+  if (key === "length" && Array.isArray(target)) return setLength(target, value, fixedEnds);
+  const existing = Reflect.getOwnPropertyDescriptor(target, key);
+  if (existing) return "value" in existing && Reflect.set(target, key, value);
+  // The engine reserves memory up to a whole-number key, unless a hidden property is there first. An
+  // array is left alone: its length has to be budgeted by whoever encodes it.
+  if (!Array.isArray(target) && /^\d{2,10}$/.test(String(key))) {
+    if (!Reflect.defineProperty(target, key, { value: undefined, configurable: true })) return false;
+  }
+  return Reflect.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/** Changes the address itself, even when the URL has a property of its own called `href`. */
+const writeHref = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.set!;
+
+function setHref(target: URL, href: unknown): boolean {
+  if (typeof href !== "string") throw notValid();
+  try {
+    writeHref.call(target, href);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function applyToMap(target: Map<unknown, unknown>, op: TransportOp, resolve: (value: TransportValue) => unknown): void {
+  const { get, set, has, delete: remove } = Map.prototype;
+  if (op[0] === "M" || op[0] === "J") {
+    const [key, value] = [resolve(op[2]), resolve(op[3])];
+    if (op[0] === "J") remove.call(target, key);
+    set.call(target, key, value);
+  } else if (op[0] === "X") remove.call(target, resolve(op[2]));
+  else if (op[0] === "K") {
+    const key = resolve(op[2]);
+    if (!has.call(target, key)) return;
+    const value = get.call(target, key);
+    remove.call(target, key);
+    set.call(target, key, value);
+  } else throw notValid();
+}
+
+function applyToSet(target: Set<unknown>, op: TransportOp, resolve: (value: TransportValue) => unknown): void {
+  const { add, delete: remove } = Set.prototype;
+  if (op[0] !== "a" && op[0] !== "A" && op[0] !== "r" && op[0] !== "K") throw notValid();
+  const value = resolve(op[2]);
+  const present = op[0] !== "a" && remove.call(target, value);
+  if (op[0] === "a" || op[0] === "A" || (op[0] === "K" && present)) add.call(target, value);
+}
+
+/**
+ * Builds or updates `objects` in place. `objects` and `texts` carry over from one message to the next.
+ * An operation that a read-only target refuses is counted and passed to `onRefused`, and the rest still
+ * apply; `onRefused` must not change what the objects hold. An operation that is malformed, does not fit its
+ * target, refers to something that never arrived, creates an object twice or adds to a text already used, throws.
+ */
+export function applyTransportOps(
+  objects: object[], ops: TransportOp[], texts: string[][] = [], onRefused?: (target: object, op: TransportOp) => void,
+): number {
+  const resolve = (value: TransportValue) => resolveTransportValue(objects, value, texts);
+  const fixedEnds: FixedEnds = new Map();
+  let refused = 0;
+  for (const given of ops) {
+    const op = readOp(given);
+    if (op[0] === "n") {
+      // A second object here would split what earlier references hold from what later ones find.
+      if (Object.hasOwn(objects, op[1])) throw notValid();
+      objects[op[1]] = createNode[op[2]]();
+      continue;
+    }
+    if (op[0] === "t") {
+      const pieces = Object.hasOwn(texts, op[1]) ? texts[op[1]] : (texts[op[1]] = []);
+      if (Object.isFrozen(pieces)) throw notValid();
+      pieces.push(op[2]);
+      continue;
+    }
+    const target = readSlot(objects, op[1]);
+    let applied = true;
+    if (op[0] === "p") applied = defineValue(target, op[2], resolve(op[3]), fixedEnds);
+    else if (op[0] === "x") applied = Reflect.deleteProperty(target, op[2]);
+    else if ((op[0] === "l" || op[0] === "g") && Array.isArray(target)) {
+      if (op[0] === "l" || target.length < op[2]) applied = setLength(target, op[2], fixedEnds);
+    } else if (op[0] === "u" && target instanceof URL) applied = setHref(target, resolve(op[2]));
+    else if (op[0] === "d" && types.isDate(target)) Date.prototype.setTime.call(target, op[2]);
+    else if (types.isMap(target)) applyToMap(target, op, resolve);
+    else if (types.isSet(target)) applyToSet(target, op, resolve);
+    else throw notValid();
+    if (!applied) {
+      refused += 1;
+      onRefused?.(target, op);
+    }
+  }
+  return refused;
 }

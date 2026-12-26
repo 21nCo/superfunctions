@@ -7,7 +7,7 @@ export const HoverCardDefinition: SveltePrimitiveDefinition<CreateHoverCardProps
   family: 'modal-overlay',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["open","defaultOpen","openDelay","closeDelay","placement"],
+  inputNames: ["open","defaultOpen","openDelay","closeDelay","placement","sideOffset","alignOffset","collisionPadding"],
   contextKey: Symbol('uifn.HoverCard'),
   createController: createHoverCardController as never,
   domBindings: [uifnOverlayAdapterBinding],

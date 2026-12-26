@@ -1,7 +1,12 @@
 import type { Route } from '@superfunctions/http';
-import type { TwoFactorPluginConfig, TwoFactorPluginRuntimeConfig } from 'authfn/plugin-types';
+import type {
+  TwoFactorEnrollmentUser,
+  TwoFactorPluginConfig,
+  TwoFactorPluginRuntimeConfig
+} from 'authfn/plugin-types';
 import {
   AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH,
+  AuthFnTwoFactorEnrollmentForbiddenError,
   type AuthFnPlugin,
   type AuthFnPluginRuntimeContext,
   type AuthFnSchemaDefinition
@@ -15,7 +20,8 @@ import {
   resolveTwoFactorAttemptLimits,
   satisfyTwoFactorChallenge
 } from 'authfn/core/two-factor';
-import { assertValidCsrf, issueSession, requireCookieSession } from 'authfn/core/sessions';
+import { AuthFnNotFoundError } from 'authfn/core/errors';
+import { assertValidCsrf, issueSession, requireCookieSession, revokeSessionById } from 'authfn/core/sessions';
 import { issueSessionCookies } from 'authfn/core/cookies';
 import { createAuthFnRouteMeta } from 'authfn/http/router';
 import { jsonSuccess } from 'authfn/http/envelopes';
@@ -23,6 +29,7 @@ import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
 import { readPluginRuntimeConfig } from 'authfn/core/plugin-runtime';
 
 export type {
+  TwoFactorEnrollmentUser,
   TwoFactorPluginConfig,
   TwoFactorPluginRuntimeConfig
 } from 'authfn/plugin-types';
@@ -143,6 +150,69 @@ function createTwoFactorSchema(): AuthFnSchemaDefinition['schemas'] {
   ];
 }
 
+/**
+ * Ends a session just issued for a challenge that is no longer stored. A
+ * password change or reset removes the user's challenges first and ends their
+ * sessions after that. So either this check sees the challenge gone, or the
+ * session was stored early enough for the change or reset to end it.
+ */
+async function assertChallengeStillStored(
+  ctx: AuthFnPluginRuntimeContext,
+  { id: challengeId, userId }: { id: string; userId: string },
+  sessionId: string
+): Promise<void> {
+  const { database } = ctx.config;
+  const challenge = {
+    model: 'two_factor_challenges',
+    where: [{ field: 'id', operator: 'eq' as const, value: challengeId }],
+    namespace: ctx.namespace
+  };
+  try {
+    // Waits for an open password change that removes this challenge. Stores the
+    // user id that is already there: no column changes.
+    if (database.capabilities?.transactions?.supported === true) {
+      await database.updateMany({ ...challenge, data: { userId } });
+    }
+    const stored = await database.findOne(challenge);
+    if (!stored) {
+      throw new AuthFnNotFoundError('Two-factor challenge not found', { challengeId });
+    }
+  } catch (error) {
+    try {
+      await revokeSessionById(ctx.config, sessionId);
+    } catch (revokeError) {
+      // Already gone, for example removed together with the account.
+      if (!(revokeError instanceof AuthFnNotFoundError)) throw revokeError;
+    }
+    throw error;
+  }
+}
+
+/** Fails closed: only `true` from the app's callback lets the user enroll. */
+async function assertEnrollmentAllowed(
+  config: TwoFactorPluginRuntimeConfig,
+  user: { id: string; primaryEmail?: string | null }
+): Promise<void> {
+  if (config.authorizeEnrollment === undefined) {
+    return;
+  }
+  // SQL adapters return a missing email as null; the callback's contract is that it is absent.
+  const subject: TwoFactorEnrollmentUser = { id: user.id };
+  if (user.primaryEmail != null) {
+    subject.primaryEmail = user.primaryEmail;
+  }
+  let allowed: unknown;
+  try {
+    allowed = await config.authorizeEnrollment(subject);
+  } catch {
+    // The callback's error may name internal policy or services, so it is not passed on.
+    allowed = false;
+  }
+  if (allowed !== true) {
+    throw new AuthFnTwoFactorEnrollmentForbiddenError();
+  }
+}
+
 function createTwoFactorRoutes(ctx: AuthFnPluginRuntimeContext): Route[] {
   const config = readPluginRuntimeConfig<TwoFactorPluginRuntimeConfig>(ctx, 'twoFactor');
 
@@ -157,6 +227,7 @@ function createTwoFactorRoutes(ctx: AuthFnPluginRuntimeContext): Route[] {
       handler: async (request) => {
         const state = await requireCookieSession(ctx.config, request);
         assertValidCsrf(request, state);
+        await assertEnrollmentAllowed(config, state.user);
         const created = await createTwoFactorEnrollment(ctx.config, state.user, config);
         return jsonSuccess(request, {
           enrollmentId: created.enrollment.id,
@@ -176,6 +247,7 @@ function createTwoFactorRoutes(ctx: AuthFnPluginRuntimeContext): Route[] {
       handler: async (request) => {
         const state = await requireCookieSession(ctx.config, request);
         assertValidCsrf(request, state);
+        await assertEnrollmentAllowed(config, state.user);
         const body = await request.json() as { code?: string };
         const enrollment = await confirmTwoFactorEnrollment(ctx.config, state.user.id, body.code ?? '', config);
         const methods = await appendTwoFactorMethodToSession(ctx.config, state.session.id);
@@ -224,12 +296,22 @@ function createTwoFactorRoutes(ctx: AuthFnPluginRuntimeContext): Route[] {
             usedRecoveryCode: satisfied.usedRecoveryCode
           }
         });
-        const issued = await issueSession(ctx.config, ctx.hooks, {
+        const endSessionIfChallengeRemoved = (sessionId: string) =>
+          assertChallengeStillStored(ctx, satisfied.challenge, sessionId);
+        const issued = await issueSession(ctx.config, {
+          ...ctx.hooks,
+          async afterSessionIssue(hookContext, session) {
+            // The host's hook must not hear of a session that is refused here.
+            await endSessionIfChallengeRemoved(session.id);
+            await ctx.hooks.afterSessionIssue?.(hookContext, session);
+          }
+        }, {
           request,
           userId: satisfied.user.id,
           primaryEmail: satisfied.user.primaryEmail,
           methods: satisfied.methods
         });
+        await endSessionIfChallengeRemoved(issued.session.id);
         const cookies = issueSessionCookies(issued.cookiePolicy!, issued.sessionToken, issued.csrfToken);
 
         return jsonSuccess(request, {

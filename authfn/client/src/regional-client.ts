@@ -1,4 +1,5 @@
-import { createAuthFnClient } from './client.js';
+import { createAuthFnClient, createAuthFnClientWithReuse } from './client.js';
+import { createSessionReuse } from './session-reuse.js';
 import type {
   AuthFnCachedRegion,
   AuthFnClient,
@@ -6,6 +7,7 @@ import type {
   AuthFnErrorEnvelope,
   AuthFnRegionStorage,
   AuthFnRegionalClient,
+  AuthFnSessionReuseClient,
   AuthFnSocialHandoffClient,
   AuthFnRegionalEmailAuthPreparation,
   AuthFnRegionalClientOptions
@@ -16,10 +18,12 @@ const DEFAULT_STORAGE_KEY = 'authfn:user-region-map';
 
 export function createAuthFnRegionalClient(
   options: AuthFnRegionalClientOptions
-): AuthFnRegionalClient & AuthFnSocialHandoffClient {
+): AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient {
   const storage = options.storage ?? createLocalStorageRegionStorage();
   const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   const clients = new Map<string, AuthFnClient & AuthFnSocialHandoffClient>();
+  // One state for all regions, so that a change made in one drops an answer from another.
+  const reuse = createSessionReuse(options.clientOptions?.sessionReuse);
   let currentRegionId = options.defaultRegionId;
 
   const clientFor = (regionId: string): AuthFnClient & AuthFnSocialHandoffClient => {
@@ -28,10 +32,10 @@ export function createAuthFnRegionalClient(
       return existing;
     }
 
-    const client = createAuthFnClient({
+    const client = createAuthFnClientWithReuse({
       ...(options.clientOptions ?? {}),
       baseUrl: options.resolveBaseUrl(regionId)
-    });
+    }, reuse);
     clients.set(regionId, client);
     return client;
   };
@@ -216,10 +220,11 @@ export function createAuthFnRegionalClient(
     return operation(clientFor(regionId));
   };
 
-  const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient = {
+  const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnSessionReuseClient = {
     createTransportAuth: (input) =>
       createAuthFnClient(options.clientOptions ?? {}).createTransportAuth(input),
     getSession: (input) => clientFor(currentRegionId).getSession(input),
+    invalidateSession: () => reuse?.invalidate(),
     getAccountDetails: () => clientFor(currentRegionId).getAccountDetails(),
     deleteAccount: () => clientFor(currentRegionId).deleteAccount(),
     signUpWithPassword: async (input) => {
@@ -279,7 +284,7 @@ export function createAuthFnRegionalClient(
     startNativeHandoff: () => clientFor(currentRegionId).startNativeHandoff(),
     startWebHandoff: (input) => clientFor(currentRegionId).startWebHandoff(input),
     createApiKey: (input) => clientFor(currentRegionId).createApiKey(input),
-    listApiKeys: () => clientFor(currentRegionId).listApiKeys(),
+    listApiKeys: (input) => clientFor(currentRegionId).listApiKeys(input),
     revokeApiKey: (input) => clientFor(currentRegionId).revokeApiKey(input),
     enableTwoFactor: () => clientFor(currentRegionId).enableTwoFactor(),
     confirmTwoFactor: (input) => clientFor(currentRegionId).confirmTwoFactor(input),

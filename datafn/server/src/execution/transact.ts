@@ -29,6 +29,7 @@ import {
   runCommitEventTransaction,
   supportsCommitEventTransactions,
 } from "./commit-events.js";
+import { NamespaceEraseFenceError, prepareNamespaceWriteFence } from "../namespace-erase-state.js";
 import {
   drainPermissionDirectorySync,
   enqueuePermissionDirectorySync,
@@ -55,6 +56,13 @@ export interface TransactResult {
     code: DatafnErrorCode;
     message: string;
     details?: any;
+  };
+}
+
+function eraseFenceFailure(error: NamespaceEraseFenceError): TransactResult {
+  return {
+    ok: false,
+    error: { code: error.code, message: error.message, details: { path: "$", retryable: error.retryable } },
   };
 }
 
@@ -125,7 +133,9 @@ export async function executeTransaction(
   const prequeuedUnshareTaskIds: string[] = [];
   const prequeuedUnshareTasks = new Map<DFQLMutation, string>();
   const prequeuedUnshareMutationsByTaskId = new Map<string, DFQLMutation>();
+  let eraseFence: Awaited<ReturnType<typeof prepareNamespaceWriteFence>>;
   try {
+    if (isAtomic && hasTransaction && hasMutations) eraseFence = await prepareNamespaceWriteFence(db, namespace);
     if (needsPermissionDirectoryOutbox) {
       // Sequential steps are marked insideTransaction to avoid nested database
       // transactions, so durable DDL must also be initialized up front there.
@@ -150,6 +160,7 @@ export async function executeTransaction(
       }
     }
   } catch (error: any) {
+    if (error instanceof NamespaceEraseFenceError) return eraseFenceFailure(error);
     if (multiRegionRuntime) {
       // A later enqueue can fail after earlier pending tasks started renewable
       // owner leases. Release every task already created without waiting on an
@@ -252,6 +263,9 @@ export async function executeTransaction(
     } else if (step.mutation) {
       const stepIdempotencyStore =
         idempotencyStore.withDb?.(stepDb) ?? idempotencyStore;
+      if (eraseFence && insideDatabaseTransaction && step.mutation.clientId && step.mutation.mutationId) {
+        await stepIdempotencyStore.verifyWriteTransaction?.();
+      }
       // Execute mutation
       const mutationResult = await executeMutation(
         step.mutation,
@@ -317,7 +331,7 @@ export async function executeTransaction(
         if (useCommitEventFence) await ensureCommitEventTables(db, namespace);
       }
       const fenceNamespace = useCommitEventFence ? namespace : undefined;
-      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (tx) => {
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (tx) => {
         deferredPermissionDirectorySyncs.length = 0;
         for (let i = 0; i < steps.length; i++) {
           const step = steps[i];
@@ -351,6 +365,10 @@ export async function executeTransaction(
       // If we got here, commit happened — TV-REL-006: no rolledBack field
       return { ok: true, result: { ok: true, results } };
     } catch (error: any) {
+      if (error instanceof NamespaceEraseFenceError) {
+        await drainPrequeuedUnshareTasks();
+        return eraseFenceFailure(error);
+      }
       if (error && error.__transactionFailed) {
         // Unshare invalidates the external directory before deleting the
         // database grant. A rollback restores the database row, so reconcile
@@ -404,7 +422,7 @@ export async function executeTransaction(
       // (e.g., memory adapter has transaction() but it throws "not supported")
       // In that case, fall through to sequential execution
       const msg = error?.message || "";
-      if (!captureDeletes && (msg.includes("not supported") || msg.includes("not implemented"))) {
+      if (!eraseFence && !captureDeletes && (msg.includes("not supported") || msg.includes("not implemented"))) {
         results.length = 0; // Clear any partial results
         // Fall through to sequential execution below
       } else {

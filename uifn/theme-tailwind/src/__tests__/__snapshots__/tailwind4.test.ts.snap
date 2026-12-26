@@ -73,26 +73,6 @@ exports[`themeToTailwind4Css > emits aliases for uifn-dark 1`] = `
   --font-uifn-sans: var(--uifn-typography-family-sans);
   --font-uifn-mono: var(--uifn-typography-family-mono);
 }
-@utility shadow-uifn-sm {
-  @container style(--uifn-elevation-shadow-sm: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-md {
-  @container style(--uifn-elevation-shadow-md: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-lg {
-  @container style(--uifn-elevation-shadow-lg: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-overlay {
-  @container style(--uifn-elevation-shadow-overlay: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
 "
 `;
 
@@ -168,26 +148,6 @@ exports[`themeToTailwind4Css > emits aliases for uifn-high-contrast-dark 1`] = `
   --shadow-uifn-overlay: var(--uifn-elevation-shadow-overlay);
   --font-uifn-sans: var(--uifn-typography-family-sans);
   --font-uifn-mono: var(--uifn-typography-family-mono);
-}
-@utility shadow-uifn-sm {
-  @container style(--uifn-elevation-shadow-sm: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-md {
-  @container style(--uifn-elevation-shadow-md: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-lg {
-  @container style(--uifn-elevation-shadow-lg: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-overlay {
-  @container style(--uifn-elevation-shadow-overlay: none) {
-    --tw-shadow: 0 0 #0000;
-  }
 }
 "
 `;
@@ -265,26 +225,6 @@ exports[`themeToTailwind4Css > emits aliases for uifn-high-contrast-light 1`] = 
   --font-uifn-sans: var(--uifn-typography-family-sans);
   --font-uifn-mono: var(--uifn-typography-family-mono);
 }
-@utility shadow-uifn-sm {
-  @container style(--uifn-elevation-shadow-sm: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-md {
-  @container style(--uifn-elevation-shadow-md: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-lg {
-  @container style(--uifn-elevation-shadow-lg: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-overlay {
-  @container style(--uifn-elevation-shadow-overlay: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
 "
 `;
 
@@ -360,26 +300,6 @@ exports[`themeToTailwind4Css > emits aliases for uifn-light 1`] = `
   --shadow-uifn-overlay: var(--uifn-elevation-shadow-overlay);
   --font-uifn-sans: var(--uifn-typography-family-sans);
   --font-uifn-mono: var(--uifn-typography-family-mono);
-}
-@utility shadow-uifn-sm {
-  @container style(--uifn-elevation-shadow-sm: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-md {
-  @container style(--uifn-elevation-shadow-md: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-lg {
-  @container style(--uifn-elevation-shadow-lg: none) {
-    --tw-shadow: 0 0 #0000;
-  }
-}
-@utility shadow-uifn-overlay {
-  @container style(--uifn-elevation-shadow-overlay: none) {
-    --tw-shadow: 0 0 #0000;
-  }
 }
 "
 `;

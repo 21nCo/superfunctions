@@ -4,7 +4,7 @@ Tailwind preset and plugin generation for `uifn` semantic tokens, runtime themes
 
 ## Tailwind v4 token utilities
 
-Generate a top-level `@theme inline` block, plus shadow utilities, with `themeToTailwind4Css` during your CSS build:
+Generate a top-level `@theme inline` block with `themeToTailwind4Css` during your CSS build:
 
 ```ts
 import { getTheme } from '@uifn/theme';
@@ -22,13 +22,10 @@ Mount the UIfn theme or include its CSS from `themeToCSS` to define those
 variables. The same compiled utilities follow runtime theme changes when the
 active theme provides the referenced tokens.
 
-Tailwind combines elevation and rings in one `box-shadow` list, where `none` is
-not valid. The generated CSS also extends each shadow utility with a style
-container query, so rings stay visible when the active theme sets that shadow
-token to `none`. This needs Chrome 111, Safari 18 or Firefox 151, and an ancestor
-of the element that has the theme's variables (in Safari, one other than `<html>`). To support older browsers, or to
-use a shadow utility on the element the theme is mounted on, set the token to
-`0 0 transparent` instead.
+Tailwind combines elevation and rings in one `box-shadow` list. UIfn themes
+write a shadow token of `none` as `0 0 transparent` so the list stays valid.
+When setting the CSS variable by hand, use `0 0 transparent` to turn off
+the shadow and keep the ring visible.
 
 ## Recipe preset
 

@@ -757,6 +757,10 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     return true;
   };
 
+  // Checkbox and RadioGroup keep a native input in their label: a click on the label text, the box, Space and a form
+  // reset all go through the controller, and each change is reported once.
+  const labelledChoice = config.primitive === 'Checkbox' || config.primitive === 'RadioGroup';
+
   const actions: UIFnSelectionActions<TItem> = {
     select(key, modality) {
       const committedInput = config.editable && mode === 'single'
@@ -973,6 +977,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       if (!state.nullable && resetKeys.length === 0 && enabledKeys().length > 0) {
         resetKeys = Object.freeze([enabledKeys()[0]!]);
       }
+      const indeterminate = config.booleanAlias === 'checked' && inputs.defaultChecked === 'indeterminate';
+      const changed = !equalKeys(state.selectedKeys, resetKeys) || state.indeterminate !== indeterminate;
       if (controlled) {
         const requested = selectionValue(resetKeys, mode);
         patch({ requestedValue: requested, pendingSequence: state.pendingSequence + 1 });
@@ -980,7 +986,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         if (torndown) return;
         inputs.onValueChange?.(requested);
       } else {
-        patch({ selectedKeys: resetKeys, requestedValue: undefined });
+        patch({ selectedKeys: resetKeys, requestedValue: undefined, indeterminate });
+        if (labelledChoice && changed && !torndown) inputs.onValueChange?.(selectionValue(resetKeys, mode));
+      }
+      if (labelledChoice && changed && !torndown && config.booleanAlias === 'checked') {
+        inputs.onCheckedChange?.(indeterminate ? 'indeterminate' : resetKeys.length > 0);
       }
       // The app's filter or onValueChange can destroy the controller on that step; the reset then stops.
       if (torndown) return;
@@ -1258,6 +1268,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
           if (config.closeOnSelect && mode === 'single') actions.setOpen(false);
         },
         keydown: (event) => {
+          // The box is a button: without this, the click the browser makes of the key would change it a second time.
+          if (labelledChoice && (event?.key === ' ' || event?.key === 'Enter')) event.preventDefault?.();
           if (!typeaheadEvent(event, key, part)) actions.handleKeyDown(event?.key ?? '', key);
         },
       },
@@ -1276,10 +1288,11 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const nativeChecked = config.primitive === 'Checkbox'
         ? state.selectedKeys.includes('on')
         : selected;
+      const disabledItem = config.primitive === 'RadioGroup' && (item?.disabled ?? false);
       return {
         ...common,
         hidden: true,
-        disabled: state.disabled,
+        disabled: state.disabled || disabledItem,
         attributes: {
           type: nativeChoice
             ? (config.primitive === 'RadioGroup' ? 'radio' : 'checkbox')
@@ -1290,6 +1303,21 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
           checked: nativeChoice ? nativeChecked : undefined,
           required: nativeChoice ? state.required : undefined,
         },
+        on: labelledChoice ? {
+          // Cancelling the click of a read-only control makes the browser put the earlier choice back.
+          click: (event) => {
+            if (disabledItem || store.getState().disabled || store.getState().readOnly) event?.preventDefault?.();
+          },
+          // The browser has already changed the native input for a click on the label text. When a controlled app keeps
+          // its value, the next projection of `checked` puts the input back.
+          change: (event) => {
+            const { checked } = (event?.currentTarget ?? {}) as { checked?: boolean };
+            const choice = config.primitive === 'Checkbox' ? 'on' : key;
+            if (choice === null || disabledItem || checked === store.getState().selectedKeys.includes(choice)) return;
+            if (config.primitive === 'Checkbox') actions.toggle(choice, 'pointer');
+            else actions.select(choice, 'pointer');
+          },
+        } : undefined,
       };
     }
     if (part === 'native') {
