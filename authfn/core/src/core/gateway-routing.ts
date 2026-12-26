@@ -66,8 +66,12 @@ const MAX_RESOURCE_LABEL_LENGTH = 64;
  */
 const KEYED_REQUEST_BINDING_LABEL = 'authfn-routing-request-binding-v2';
 const KEYED_REQUEST_BINDING_VERSION = 2;
-/** Requests the cell middleware verified, while their handler runs. */
-const verifiedRoutingAssertions = new WeakMap<Request, { assertion: RoutingAssertion; verifiedAt: Date }>();
+/** Requests the cell middleware verified, while their handler runs, and when it did. */
+const verifiedRoutingAssertions = new WeakMap<Request, {
+  assertion: RoutingAssertion;
+  checkedAt: Date;
+  claimedAt: Date;
+}>();
 
 export type AuthFnRouteScope = 'global' | 'identity';
 
@@ -1146,8 +1150,9 @@ export function createAuthFnCellPlacementMiddleware(
       if (!token) throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion is required');
       let assertion: SignedRoutingPayload;
       let signingKey: AuthFnRoutingKeyring['active'];
+      const checkedAt = new Date();
       try {
-        ({ payload: assertion, key: signingKey } = verifyPayloadAndKey(token, cell.keyring, () => new Date(), skew));
+        ({ payload: assertion, key: signingKey } = verifyPayloadAndKey(token, cell.keyring, () => checkedAt, skew));
       } catch (error) {
         unclaimed = error instanceof RoutingAssertionOutsideWindowError && error.kind === 'request';
         throw error;
@@ -1155,10 +1160,9 @@ export function createAuthFnCellPlacementMiddleware(
       if (assertion.kind !== 'request') throw new AuthFnRoutingAssertionInvalidError();
       await validateRequestAssertion(assertion, request, cell.audience, signingKey, acceptLegacyRequestBinding);
       unclaimed = true;
-      await claimAssertion(assertion, cell.replayStore, skew);
+      const claimedAt = await claimAssertion(assertion, cell.replayStore, skew);
       unclaimed = false;
       verified = true;
-      const verifiedAt = new Date();
       let placement: AuthFnIdentityPlacement | null;
       try {
         placement = await directory.get(assertion.identityKey);
@@ -1203,7 +1207,7 @@ export function createAuthFnCellPlacementMiddleware(
         outcome: 'validated',
         metadata: { epoch: placement.epoch, requestBinding: requestBindingOf(assertion) }
       });
-      verifiedRoutingAssertions.set(request, { assertion, verifiedAt });
+      verifiedRoutingAssertions.set(request, { assertion, checkedAt, claimedAt });
       handlerStarted = true;
       return next()
         .then(withoutInactiveMarker)
@@ -1264,12 +1268,12 @@ function readCellSettings(cell: AuthFnRoutingCellConfig): { skew: number; accept
   return { skew, acceptLegacyRequestBinding };
 }
 
-/** Claims a verified assertion's nonce, so the assertion is accepted once. */
+/** Claims a verified assertion's nonce, so the assertion is accepted once. Returns when it was claimed. */
 async function claimAssertion(
   assertion: RoutingAssertion,
   replayStore: AuthFnRoutingReplayStore,
   skew: number
-): Promise<void> {
+): Promise<Date> {
   // Retain the claim one second past the last second the cell accepts this assertion, so a
   // store that expires a claim at its expiry second still fences every accepted redelivery.
   if (!await replayStore.claim(assertion.nonce, assertion.expiresAt + skew + 1)) {
@@ -1277,7 +1281,13 @@ async function claimAssertion(
   }
   // The window can close while the body is validated; a claim made after it closed cannot
   // prove an earlier delivery's claim never existed, so the nonce stays unclaimed.
-  if (assertion.expiresAt + skew < Math.floor(Date.now() / 1000)) {
+  const claimedAt = new Date();
+  assertUnexpired(assertion, skew, claimedAt);
+  return claimedAt;
+}
+
+function assertUnexpired(assertion: RoutingAssertion, skew: number, at: Date): void {
+  if (assertion.expiresAt + skew < Math.floor(at.getTime() / 1000)) {
     throw new RoutingAssertionOutsideWindowError('request');
   }
 }
@@ -1364,11 +1374,11 @@ export function createAuthFnVerifiedCallerReader(
       const callerHeaders = readCallerHeaders(request.headers);
       const routed = verifiedRoutingAssertions.get(request);
       // Always checked with this reader's own keys and skew, which can differ from the
-      // middleware's. The handler may run past the window, so the time is the middleware's.
+      // middleware's. The handler may run past the window, so the times are the middleware's.
       const { payload: assertion, key } = verifyPayloadAndKey(
         token,
         cell.keyring,
-        () => routed?.verifiedAt ?? new Date(),
+        () => routed?.checkedAt ?? new Date(),
         skew
       );
       if (
@@ -1381,7 +1391,9 @@ export function createAuthFnVerifiedCallerReader(
       }
       // The middleware already checked this request's body and claimed this nonce.
       const claimed = routed?.assertion.nonce === assertion.nonce;
-      if (!claimed) {
+      if (claimed) {
+        assertUnexpired(assertion, skew, routed.claimedAt);
+      } else {
         await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
         await validateRequestAssertion(assertion, request, cell.audience, key, acceptLegacyRequestBinding);
       }

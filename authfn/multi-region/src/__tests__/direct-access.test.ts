@@ -99,8 +99,8 @@ function resigned(request: Request, change: (payload: Record<string, unknown>) =
 }
 
 /** A cell whose handler returns what `read` finds behind the real cell middleware. */
-function createMiddlewareCell() {
-  const cell = cellConfig();
+function createMiddlewareCell(overrides: Partial<AuthFnRoutingCellConfig> = {}) {
+  const cell = cellConfig(overrides);
   const readWithCell = createAuthFnVerifiedCallerReader(cell);
   const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
     routing: {
@@ -291,6 +291,30 @@ describe('AuthFn direct backend access', () => {
     expect(await handle(await gatewayRequest(late))).toEqual({ status: 'verified', caller: CALLER });
     expect(await handle(await gatewayRequest(late), createAuthFnVerifiedCallerReader(cellConfig({ clockSkewSeconds: 0 }))))
       .toEqual(refused('assertion-invalid'));
+  });
+
+  it.each([
+    ['issued ahead of the first check', 3_000],
+    ['expired when its nonce was claimed', -18_000]
+  ])('applies a stricter clock skew to an assertion %s', async (_label, gatewayOffset) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_798_761_600_000 });
+    try {
+      const { handle, readWithCell } = createMiddlewareCell({
+        replayStore: {
+          claim: async () => {
+            vi.setSystemTime(Date.now() + 4_000);
+            return true;
+          }
+        }
+      });
+      const request = () => gatewayRequest({ caller: CALLER, now: () => new Date(Date.now() + gatewayOffset) });
+
+      expect(await handle(await request(), readWithCell)).toEqual({ status: 'verified', caller: CALLER });
+      expect(await handle(await request(), createAuthFnVerifiedCallerReader(cellConfig({ clockSkewSeconds: 0 }))))
+        .toEqual(refused('assertion-invalid'));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reads the caller again in a handler that outlives the assertion', async () => {
