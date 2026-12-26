@@ -94,11 +94,21 @@ function withNamespaceWhere(
   return appendWhere(where, markScopeClause({ field: col, operator, value: namespace }));
 }
 
+/** Whether a field names the column in any spelling SQL resolves to it: qualified, padded or in another case. */
+function refersToColumn(field: string, col: string): boolean {
+  const normalize = (name: string) => name.split('.').map((part) => part.trim()).join('.').toLowerCase();
+  const [reference, column] = [normalize(field), normalize(col)];
+  return reference === column || reference.endsWith(`.${column}`);
+}
+
 function removeNamespaceWhere(
   where: WhereNode[] | undefined,
   col: string,
 ): WhereNode[] | undefined {
   return where?.filter((clause) => {
+    if (listWhereClauses([clause]).some(({ operator, field }) => operator === 'icontains' && refersToColumn(field, col))) {
+      throw new TypeError('The namespace column cannot be searched; use the namespace parameter');
+    }
     if (isWhereGroup(clause)) {
       // Dropping the clause could widen an update or delete, for example under `not`.
       if (listWhereClauses([clause]).some(({ field }) => field === col)) {

@@ -195,7 +195,7 @@ describe("assertion frames", () => {
   it.each<[string, () => unknown]>([
     ["lists that hold something unsupported", () => [...Array(60_000).fill(0), () => {}]],
     ["text next to something unsupported", () => ["x".repeat(60 * KIB), () => {}]],
-    ["sets that hold something unsupported", () => new Set([...Array(20_000).keys(), () => {}])],
+    ["sets that hold something unsupported", () => new Set([...Array(4_000).keys(), () => {}])],
     ["lists that start with something unsupported", () => [() => {}, ...Array(60_000).fill(0)]],
     ["objects with more properties than fit", () => Object.fromEntries(Array.from({ length: 60_000 }, (_, id) => [`key ${id}`, id]))],
     ["objects with too many properties", () => Object.fromEntries(Array.from({ length: 300_000 }, (_, id) => [`key ${id}`, id]))],

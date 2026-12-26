@@ -1,18 +1,24 @@
 /**
- * `apifn mcp`: the CLI lists the MCP tools of a fixture router (or spec), loading it in a child
- * process whose output it forwards.
+ * `apifn mcp`: the CLI lists the MCP tools of a fixture router (or spec), or serves them over
+ * Streamable HTTP against a local node:http fixture API. It loads the router in a child process
+ * whose output it forwards.
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import { Agent, createServer, IncomingMessage, request as httpRequest, ServerResponse, type IncomingHttpHeaders, Server } from "node:http";
+import { connect, Socket } from "node:net";
+import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { getDefaultHighWaterMark } from "node:stream";
 import { build } from "tsup";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Alias, parseDocument } from "yaml";
+import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
+import { McpFnServer } from "@mcpfn/core";
 import { bindAliasesWithinBudget } from "../src/commands/check-parse.js";
-import { LOADER_KILL_GRACE_MS, parseMcpArgv, runMcpCommand } from "../src/commands/mcp.js";
-import { SERVING_UNAVAILABLE } from "../src/commands/mcp-args.js";
+import { forward, isOwnHost, LOADER_KILL_GRACE_MS, parseMcpArgv, runMcpCommand } from "../src/commands/mcp.js";
+import { NO_MODE } from "../src/commands/mcp-args.js";
 import { assertPlainData } from "../src/commands/mcp-plain-data.js";
 import { runCli } from "../src/index.js";
 import { withSignalAbort } from "../src/signals.js";
@@ -23,7 +29,7 @@ const FIXTURE_DIR = path.join(import.meta.dirname, "fixtures", "mcp");
 // Inside the package (and gitignored) so the build's external imports resolve from node_modules.
 const BUILD_DIR = path.join(PACKAGE_DIR, ".cache", "mcp-test-build");
 const BIN = path.join(BUILD_DIR, "bin.js");
-// Obviously fake upstream credential; it must never reach the output.
+// Obviously fake upstream credential; it must never reach the output or a tool result.
 const UPSTREAM_KEY = "test-upstream-key";
 const KEY_ENV = "APIFN_MCP_TEST_KEY";
 const FIXTURE_ROUTER = path.join(FIXTURE_DIR, "router.ts");
@@ -31,12 +37,29 @@ const ONE_SERVER_SPEC = path.join(FIXTURE_DIR, "one-server.yml");
 // A base URL nothing listens on, for runs that never call the API.
 const BASE = "http://127.0.0.1:9";
 const LIST_ARGV = ["mcp", "--base-url", BASE, "--list"];
+const SAFE_TOOLS = ["getUser", "listUsers"];
 const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 const LOADER_PID = /loader-pid=(\d+)/;
 // Windows has no SIGTERM or SIGHUP delivery to a Node process (only Ctrl-C), as the README says.
 const itWithSignals = it.skipIf(process.platform === "win32");
 
+interface Received {
+  method?: string;
+  url?: string;
+  headers: IncomingHttpHeaders;
+  body: string;
+}
+
+/** The fixture API the served tools call, and what it received in the running test. */
+let api: Server;
+let apiUrl: string;
+const received: Received[] = [];
+const clients: McpFnClient[] = [];
 const children: Array<ReturnType<typeof spawn>> = [];
+
+function sendJson(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+}
 
 beforeAll(async () => {
   // The CLI as published: the package's own bin entry and the loader it runs beside it, bundled
@@ -55,10 +78,37 @@ beforeAll(async () => {
     // is not an ES module package, as at the repository root).
     outExtension: () => ({ js: ".js" }),
   });
+  api = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => (body += chunk.toString()));
+    req.on("end", () => {
+      received.push({ method: req.method, url: req.url, headers: req.headers, body });
+      const url = req.url ?? "";
+      if (req.method === "GET" && url.startsWith("/users/")) sendJson(res, 200, { id: url.slice(7), name: "Ada" });
+      // Echoes the operator header, which the result must withhold.
+      else if (req.method === "GET" && url === "/users") sendJson(res, 200, { echoed: req.headers["x-upstream-key"] });
+      else if (req.method === "POST" && url === "/users") sendJson(res, 201, { id: "2", name: JSON.parse(body).name });
+      else sendJson(res, 404, { error: "not found" });
+    });
+  });
+  await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
+  apiUrl = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
 }, 60_000);
 
-afterEach(() => {
-  for (const child of children.splice(0)) if (child.exitCode === null) child.kill("SIGKILL");
+afterEach(async () => {
+  received.length = 0;
+  await Promise.all(clients.splice(0).map((client) => client.close()));
+  await Promise.all(children.splice(0).map(async (child) => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = exitOf(child);
+    child.kill("SIGKILL");
+    await exited;
+  }));
+});
+
+afterAll(async () => {
+  api.closeAllConnections();
+  await new Promise<void>((resolve) => api.close(() => resolve()));
 });
 
 function childEnv(extra: Record<string, string> = {}): Record<string, string> {
@@ -106,6 +156,49 @@ function untilStderr(child: ReturnType<typeof spawn>, output: { stderr: string }
     if (check()) return;
     child.stderr?.on("data", check);
     child.once("close", closed);
+  });
+}
+
+/**
+ * Starts the built CLI's `apifn mcp ... --http 0` (a free port) with the upstream key set and
+ * resolves once it listens, with the endpoint it logged and what it has printed so far.
+ */
+async function startHttp(args: string[], cwd = FIXTURE_DIR, nodeArgs: string[] = []) {
+  const { child, output } = spawnBin(["mcp", ...args, "--http", "0"], { cwd, nodeArgs, env: childEnv({ [KEY_ENV]: UPSTREAM_KEY }) });
+  // The whole line: a chunk may end inside the URL.
+  const [, url] = await untilStderr(child, output, /listening on (http:\/\/\S+)\n/);
+  return { child, endpoint: new URL(url), output };
+}
+
+async function connectClient(endpoint: URL): Promise<McpFnClient> {
+  const client = createMcpFnClient({ target: streamableHttpTarget(endpoint) });
+  clients.push(client);
+  await client.connect();
+  return client;
+}
+
+const httpClient = async (args: string[], cwd = FIXTURE_DIR) => connectClient((await startHttp(args, cwd)).endpoint);
+
+async function expectTools(client: McpFnClient, names = SAFE_TOOLS): Promise<void> {
+  expect((await client.tools.listAll()).map((tool) => tool.name).sort()).toEqual(names);
+}
+
+/** The upstream got the --header-env header; the tool result does not carry its value. */
+function expectKeySentNotReturned(request: Received, result: unknown): void {
+  expect(request.headers["x-upstream-key"]).toBe(UPSTREAM_KEY);
+  expect(JSON.stringify(result)).not.toContain(UPSTREAM_KEY);
+}
+
+function canConnect(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port, timeout: 2_000 });
+    const settle = (connected: boolean) => {
+      socket.destroy();
+      resolve(connected);
+    };
+    socket.once("connect", () => settle(true));
+    socket.once("timeout", () => settle(false));
+    socket.once("error", () => settle(false));
   });
 }
 
@@ -227,8 +320,328 @@ async function expectEndsBySignal(child: ReturnType<typeof spawn>, signal: NodeJ
   expect({ signal, outcome }).toEqual({ signal, outcome: { code: null, signal } });
 }
 
+/** Records the console's methods and process.stdout.write; the function it returns asserts they are still the same. */
+function consoleState(): (when: string) => void {
+  const methods = ["log", "info", "debug", "dir", "table", "warn", "error", "trace"] as const;
+  const read = () => ({ write: process.stdout.write, ...Object.fromEntries(methods.map((name) => [name, console[name]])) });
+  const before = read();
+  return (when) => {
+    const now = read();
+    for (const [name, value] of Object.entries(before)) expect({ when, name, same: now[name as keyof typeof now] === value }).toEqual({ when, name, same: true });
+  };
+}
+
 /** What the fixture config and router print at import (console, process.stdout and fd 1). */
 const FIXTURE_IMPORT_LINES = ["fixture config loaded", "fixture config banner", "fixture config fd1", "fixture router loaded", "fixture router banner", "fixture router fd1"];
+
+describe("apifn mcp --http (built CLI)", () => {
+  it("lists only safe operations by default and calls one with the --header-env header", async () => {
+    const client = await httpClient(["--base-url", apiUrl, "--header-env", `X-Upstream-Key=${KEY_ENV}`]);
+    expect(client.getServerVersion()).toMatchObject({ name: "Fixture API", version: "2.3.4" });
+    await expectTools(client);
+
+    const result = await client.tools.call("getUser", { path: { id: "42" } });
+    expect(result.structuredContent).toEqual({ id: "42", name: "Ada" });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ method: "GET", url: "/users/42" });
+    expectKeySentNotReturned(received[0], result);
+
+    // An upstream that echoes the header back: the value still never reaches the client.
+    const echoed = await client.tools.call("listUsers", {});
+    expectKeySentNotReturned(received[1], echoed);
+  }, 30_000);
+
+  // Node 18 has no global `crypto` by default; this flag takes it away on the versions that still have the flag.
+  it.skipIf(!process.allowedNodeEnvironmentFlags.has("--no-experimental-global-webcrypto"))("serves where Node has no global crypto", async () => {
+    const { endpoint } = await startHttp(["--base-url", apiUrl], FIXTURE_DIR, ["--no-experimental-global-webcrypto"]);
+    const client = await connectClient(endpoint);
+    await expectTools(client);
+    expect((await client.tools.call("getUser", { path: { id: "42" } })).structuredContent).toEqual({ id: "42", name: "Ada" });
+  }, 30_000);
+
+  it("exposes and calls mutations only with --allow-mutations", async () => {
+    const client = await httpClient(["--base-url", apiUrl, "--allow-mutations"]);
+    await expectTools(client, ["createUser", ...SAFE_TOOLS]);
+    const result = await client.tools.call("createUser", { body: { name: "Grace" } });
+    expect(result.structuredContent).toEqual({ id: "2", name: "Grace" });
+    expect(received[0]).toMatchObject({ method: "POST", url: "/users", body: JSON.stringify({ name: "Grace" }) });
+  }, 30_000);
+
+  it("never serves a route marked internal or hidden, and names no reference URL when it skips an operation", async () => {
+    const dir = await tempDir("apifn-mcp-http-hidden-");
+    await writeFile(
+      path.join(dir, "router.ts"),
+      routerModule(
+        "",
+        route("/users", `{ operationId: "listUsers", responses: { 200: { description: "Users" } } }`),
+        route("/internal", `{ operationId: "getInternal", internal: true }`),
+        route("/hidden", `{ operationId: "getHidden", hidden: true }`),
+        route("/linked", `{ operationId: "getLinked", query: { q: { $ref: "https://files.example.test/api.json?test-reference-text" } }, responses: { 200: { description: "Linked" } } }`)
+      )
+    );
+    const { endpoint, output } = await startHttp(["router.ts", "--base-url", apiUrl], dir);
+    const client = await connectClient(endpoint);
+    await expectTools(client, ["listUsers"]);
+    for (const name of ["getInternal", "getHidden"]) {
+      const outcome = await client.tools.call(name, {}).catch((error: unknown) => ({ isError: true, error }));
+      expect({ name, isError: outcome.isError }).toEqual({ name, isError: true });
+    }
+    expect(received).toEqual([]);
+    expect(output.stderr).toContain("GET /linked (getLinked): [");
+    expect(output.stderr).not.toMatch(/internal|hidden|test-reference-text/i);
+  }, 30_000);
+
+  it("serves --http when the config's mcp block sets list, and on the config's mcp.http without a mode flag", async () => {
+    const flagged = await fixtureRouterConfig("apifn-mcp-flag-mode-", "", { baseUrl: apiUrl, list: true });
+    await expectTools(await httpClient([], flagged));
+
+    const configured = await fixtureRouterConfig("apifn-mcp-config-mode-", "", { baseUrl: apiUrl, http: 0 });
+    const { child, output } = spawnBin(["mcp"], { cwd: configured });
+    const [, url] = await untilStderr(child, output, /listening on (http:\/\/\S+)\n/);
+    await expectTools(await connectClient(new URL(url)));
+  }, 30_000);
+
+  it("serves /mcp on 127.0.0.1 only, to requests whose Host names it", async () => {
+    const { endpoint } = await startHttp(["--base-url", apiUrl]);
+    expect(endpoint.href).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    const port = Number(endpoint.port);
+    await expectTools(await connectClient(new URL("?x=1", endpoint)));
+
+    // Bound to the IPv4 loopback address only: no other interface accepts a connection.
+    const others = Object.values(networkInterfaces())
+      .flat()
+      .filter((entry) => entry !== undefined && !entry.internal && entry.family === "IPv4")
+      .map((entry) => entry!.address);
+    for (const host of [...others, "::1"]) expect({ host, connected: await canConnect(host, port) }).toEqual({ host, connected: false });
+
+    const statusFor = (headers: Record<string, string>, requestPath = "/mcp", method = "GET") =>
+      new Promise<number | undefined>((resolve, reject) => {
+        const req = httpRequest({ host: "127.0.0.1", port, path: requestPath, method, headers, agent: false }, (res) => {
+          res.destroy();
+          resolve(res.statusCode);
+        });
+        req.once("error", reject);
+        req.end();
+      });
+    const own = `127.0.0.1:${port}`;
+    for (const requestPath of ["/", "/other", "/mcp/", "//other.example.test/mcp", "http://other.example.test/mcp"]) {
+      expect(await statusFor({ host: own }, requestPath), requestPath).toBe(404);
+    }
+    for (const headers of [
+      { host: "rebound.example.test" },
+      { host: `rebound.example.test:${port}` },
+      { host: "127.0.0.1" },
+      { host: `localhost.:${port}`, origin: `http://localhost.:${port}` },
+      // This server's own Host, sent by a page of another origin.
+      { host: own, origin: "https://page.example.test" },
+    ]) {
+      for (const method of ["GET", "POST"]) {
+        expect({ headers, method, status: await statusFor(headers, "/mcp", method) }).toEqual({ headers, method, status: 403 });
+      }
+    }
+  }, 30_000);
+
+  it("refuses a second Host however many headers come before it", async () => {
+    const { endpoint } = await startHttp(["--base-url", apiUrl]);
+    const socket = connect({ host: "127.0.0.1", port: Number(endpoint.port) });
+    const status = new Promise<string>((resolve, reject) => {
+      socket.once("data", (chunk: Buffer) => resolve(chunk.toString().split("\r\n", 1)[0]));
+      socket.once("error", reject);
+    });
+    // Past Node's default limit of 2,000 headers, within its limit on their total size.
+    socket.write(`GET /mcp HTTP/1.1\r\nHost: ${endpoint.host}\r\n${"a:1\r\n".repeat(2_100)}Host: other.example.test\r\n\r\n`);
+    expect(await status).toBe("HTTP/1.1 403 Forbidden");
+    socket.destroy();
+  }, 30_000);
+
+  it("keeps serving after clients that go away in the middle of a request", async () => {
+    const { child, endpoint, output } = await startHttp(["--base-url", apiUrl]);
+    const headers = `Host: ${endpoint.host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n`;
+    for (const [request, wait] of [
+      [`POST /mcp HTTP/1.1\r\n${headers}Content-Length: 1000\r\n\r\n{"jsonrpc":`, 50],
+      [`POST /mcp HTTP/1.1\r\n${headers}Content-Length: 1000\r\n\r\n`, 0],
+      [`GET /mcp HTTP/1.1\r\n${headers}\r\n`, 50],
+    ] as const) {
+      const socket = connect({ host: "127.0.0.1", port: Number(endpoint.port) });
+      socket.on("error", () => {});
+      await new Promise<void>((resolve) => socket.write(request, () => setTimeout(resolve, wait)));
+      const closed = new Promise((resolve) => socket.once("close", resolve));
+      socket.destroy();
+      await closed;
+    }
+    await expectTools(await connectClient(endpoint));
+    expect(child.exitCode).toBe(null);
+    expect(output.stderr).not.toMatch(/Error|\n\s+at /);
+  }, 30_000);
+
+  it("answers the next request on a connection whose last request body it did not read", async () => {
+    const { endpoint } = await startHttp(["--base-url", apiUrl]);
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const post = (extra: Record<string, string>, body: string) =>
+      new Promise<{ status?: number; reused: boolean }>((resolve, reject) => {
+        const req = httpRequest(endpoint, { method: "POST", agent, headers: { ...headers, ...extra }, timeout: 5_000 }, (res) => {
+          res.resume();
+          res.once("end", () => resolve({ status: res.statusCode, reused: req.reusedSocket }));
+        });
+        req.once("timeout", () => req.destroy(new Error("no answer")));
+        req.once("error", reject);
+        req.end(body);
+      });
+    const list = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    try {
+      // Refused from its headers, and refused part way through (over the transport's 4 MiB limit).
+      expect(await post({ origin: "https://page.example.test" }, "x".repeat(1_000_000))).toEqual({ status: 403, reused: false });
+      expect(await post({}, list)).toEqual({ status: 200, reused: true });
+      expect((await post({ "transfer-encoding": "chunked" }, "x".repeat(8_000_000))).status).toBe(413);
+      expect((await post({}, list)).status).toBe(200);
+    } finally {
+      agent.destroy();
+    }
+  }, 30_000);
+
+  it("exits 2 with one line and no stack trace when the port is taken", async () => {
+    const { port } = new URL(apiUrl);
+    const result = await runBin(["mcp", "--spec", ONE_SERVER_SPEC, "--http", port], { cwd: await tempDir("apifn-mcp-taken-") });
+    expect(result).toEqual({ code: 2, stdout: "", stderr: `listen EADDRINUSE: address already in use 127.0.0.1:${port}\n` });
+  }, 30_000);
+
+  itWithSignals("writes nothing to stdout, and on SIGTERM, SIGINT or SIGHUP closes the server and ends by that signal", async () => {
+    for (const signal of STOP_SIGNALS) {
+      const { child, endpoint, output } = await startHttp(["--base-url", apiUrl]);
+      await expectTools(await connectClient(endpoint));
+      // A request still open when the signal arrives does not hold the server.
+      const open = connect({ host: "127.0.0.1", port: Number(endpoint.port) });
+      open.on("error", () => {});
+      await new Promise<void>((resolve) => open.write(`POST /mcp HTTP/1.1\r\nHost: ${endpoint.host}\r\nContent-Length: 10\r\n\r\n{`, () => resolve()));
+      await expectEndsBySignal(child, signal, 10_000);
+      open.destroy();
+      expect(await canConnect("127.0.0.1", Number(endpoint.port))).toBe(false);
+      expect(output.stdout).toBe("");
+      // What the config and router print at import goes to stderr, as do the skipped operations.
+      for (const line of [...FIXTURE_IMPORT_LINES, "router dir"]) expect(output.stderr).toContain(line);
+      expect(output.stderr).toContain("POST /users (createUser): [mutation-not-allowed]");
+      // Closed by the signal, not by a failure: nothing uncaught, no stack trace.
+      expect({ signal, stderr: output.stderr }).toEqual({ signal, stderr: expect.not.stringMatching(/Error|\n\s+at /) });
+    }
+  }, 60_000);
+});
+
+describe("apifn mcp --http requests (in process)", () => {
+  it.each([
+    ["localhost", "/mcp", 204],
+    ["127.0.0.1:80", "/mcp?x=1", 204],
+    [["127.0.0.1:80", "other.example.test"], "/mcp", 403],
+    [["other.example.test", "127.0.0.1:80"], "/mcp", 403],
+    [[], "/mcp", 403],
+    ["127.0.0.1:80", "/other/../mcp", 404],
+    ["127.0.0.1:80", "/%2e/mcp", 404],
+    ["127.0.0.1:80", "http://127.0.0.1/mcp", 404],
+    ["127.0.0.1:80", "http://[", 404],
+    ["other.example.test", "/mcp", 403],
+  ] as const)("routes Host %s and target %s on port 80", async (host, target, status) => {
+    const req = new IncomingMessage(new Socket());
+    req.method = "GET";
+    req.url = target;
+    req.headersDistinct = { host: [host].flat() };
+    const res = new ServerResponse(req);
+    const handler = vi.fn(async (_request: Request) => new Response(null, { status: 204 }));
+
+    await forward(handler, req, res, 80);
+
+    expect(res.statusCode).toBe(status);
+    if (status === 204) {
+      expect(handler).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: `http://127.0.0.1${target}` }));
+    } else {
+      expect(handler).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["localhost:8080", 8080, true],
+    ["LOCALHOST:8080", 8080, true],
+    ["127.0.0.1:8080", 8080, true],
+    ["localhost", 80, true],
+    [undefined, 8080, false],
+    ["", 8080, false],
+    ["localhost", 8080, false],
+    ["localhost:8081", 8080, false],
+    ["localhost.:8080", 8080, false],
+    ["localhost.", 80, false],
+    ["localhost.example.test:8080", 8080, false],
+    ["[::1]:8080", 8080, false],
+  ] as const)("accepts only its own loopback Host: %s on port %i is %s", (host, port, own) => {
+    expect(isOwnHost(host, port)).toBe(own);
+  });
+
+  it("resolves 0 and frees the port when the caller aborts, leaving the console and process.stdout alone", async () => {
+    const unchanged = consoleState();
+    const stop = new AbortController();
+    const log = stderrCapture(/listening on http:\/\/127\.0\.0\.1:(\d+)\/mcp\n/);
+    const run = runCli(["mcp", "--base-url", BASE, "--http", "0"], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: log.write, signal: stop.signal });
+    const port = Number((await log.seen)[1]);
+    unchanged("while serving --http");
+    expect(await canConnect("127.0.0.1", port)).toBe(true);
+    stop.abort();
+    expect(await run).toBe(0);
+    unchanged("after --http");
+    expect(await canConnect("127.0.0.1", port)).toBe(false);
+  }, 30_000);
+
+  it.each(["just before", "while"])("resolves 0 when the caller aborts %s the port is opened", async (when) => {
+    const stop = new AbortController();
+    const listen = Server.prototype.listen;
+    const spy = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: unknown[]) {
+      Reflect.apply(listen, this, args);
+      stop.abort();
+      return this;
+    });
+    let stderr = "";
+    try {
+      // The API fixture holds this port, so a failed listen would otherwise exit 2.
+      const code = await runCli(["mcp", "--base-url", BASE, "--http", new URL(apiUrl).port], {
+        cwd: FIXTURE_DIR, stdout: () => {}, signal: stop.signal,
+        stderr: (text) => {
+          stderr += text;
+          if (when === "just before" && text.startsWith("Skipped operations")) stop.abort();
+        },
+      });
+      expect({ code, listens: spy.mock.calls.length }).toEqual({ code: 0, listens: when === "while" ? 1 : 0 });
+      expect(stderr).not.toMatch(/EADDRINUSE|listening on/);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 30_000);
+
+  it("reports nothing as it starts with --quiet, but still serves", async () => {
+    const stop = new AbortController();
+    const forwarded = vi.fn();
+    const createServerHandler = vi.spyOn(McpFnServer.prototype, "createWebStandardHandler");
+    try {
+      const run = runCli(["mcp", "--spec", ONE_SERVER_SPEC, "--http", "0", "--quiet"], {
+        cwd: await tempDir("apifn-mcp-quiet-"), stdout: forwarded, stderr: forwarded, signal: stop.signal,
+      });
+      await vi.waitFor(() => expect(createServerHandler).toHaveBeenCalled(), { timeout: 10_000 });
+      expect(await settleWithin(run, 200)).toBe("still running");
+      stop.abort();
+      expect(await run).toBe(0);
+      expect(forwarded.mock.calls.flat().join("")).toBe("");
+    } finally {
+      stop.abort();
+      createServerHandler.mockRestore();
+    }
+  }, 30_000);
+
+  it("exits 2 and frees the port when writeStderr throws on the listening line", async () => {
+    const log = stderrCapture(/listening on http:\/\/127\.0\.0\.1:(\d+)\/mcp\n/, () => {
+      throw new Error("sink closed");
+    });
+    const run = runCli(["mcp", "--base-url", BASE, "--http", "0"], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: log.write });
+    const port = Number((await log.seen)[1]);
+    expect(await run).toBe(2);
+    expect(await canConnect("127.0.0.1", port)).toBe(false);
+  }, 30_000);
+});
 
 describe("apifn mcp --list and setup errors (built CLI)", () => {
   it("prints the tool table and skipped operations, then exits 0", async () => {
@@ -261,15 +674,15 @@ describe("apifn mcp --list and setup errors (built CLI)", () => {
     expect(result.stderr + result.stdout).not.toContain(UPSTREAM_KEY);
   }, 30_000);
 
-  it("exits 2 with one stderr line, before the router loads and without waiting on stdin, without --list", async () => {
+  it("exits 2 with one stderr line, before the router loads and without waiting on stdin, when neither --list nor --http selects a mode", async () => {
     // No config: the refusal is all it prints. stdin stays an open pipe the command never reads.
     const bare = await runBin(["mcp", "--base-url", BASE], { cwd: await tempDir("apifn-mcp-no-mode-"), stdin: "pipe" });
-    expect(bare).toEqual({ code: 2, stdout: "", stderr: `${SERVING_UNAVAILABLE}\n` });
-    expect(SERVING_UNAVAILABLE).toMatch(/^apifn mcp: serving is not available yet; pass --list /);
+    expect(bare).toEqual({ code: 2, stdout: "", stderr: `${NO_MODE}\n` });
+    expect(NO_MODE).toMatch(/^apifn mcp: stdio serving is not available yet; pass --list .* --http <port> /);
     // The fixture config prints at import (to stderr) and selects no mode: the router never loads.
     const fixture = await runBin(["mcp"], { stdin: "pipe" });
-    expectUsageFailure(fixture, SERVING_UNAVAILABLE);
-    expect(fixture.stderr.endsWith(`fixture config fd1\n${SERVING_UNAVAILABLE}\n`)).toBe(true);
+    expectUsageFailure(fixture, NO_MODE);
+    expect(fixture.stderr.endsWith(`fixture config fd1\n${NO_MODE}\n`)).toBe(true);
     expect(fixture.stderr).not.toContain("fixture router loaded");
   }, 30_000);
 });
@@ -476,8 +889,14 @@ describe("apifn mcp options and config (in process)", () => {
     expect(flagged.stdout).not.toContain("cfg_");
   }, 60_000);
 
-  it("prints the list and exits 0 when the config's mcp block sets list", async () => {
-    const result = await runCaptured(["mcp"], { cwd: await fixtureRouterConfig("apifn-mcp-config-list-", "", { list: true }) });
+  // Port 0 would serve until aborted: in each of these list wins.
+  it.each([
+    [{ list: true }, []],
+    [{ list: true, http: 0 }, []],
+    [{ http: 0 }, ["--list"]],
+    [{}, ["--list", "--http", "0"]],
+  ])("prints the list and exits 0 with the config's mcp block %j and flags %j", async (mcp, argv) => {
+    const result = await runCaptured(["mcp", ...argv], { cwd: await fixtureRouterConfig("apifn-mcp-config-list-", "", mcp) });
     expectToolTable(result, 2);
     expect(result.stdout).toMatch(/^ {2}listUsers +GET \/users /m);
     expect(result.stdout).toMatch(/^ {2}getUser +GET \/users\/\{id\} /m);
@@ -490,11 +909,14 @@ describe("apifn mcp options and config (in process)", () => {
       [["--list", "--frobnicate"], "Unknown option `--frobnicate`"],
       [["--list", "--header-env", "Authorization"], "--header-env expects <Header>=<ENV_VAR>"],
       [["--list", "--timeout", "soon", "--base-url", BASE], "--timeout must be an integer"],
-      [["--list", "--http", "8080", "--base-url", BASE], "Unknown option `--http`"],
+      [["--list", "--http", "65536", "--base-url", BASE], "--http must be an integer from 0 to 65535"],
+      [["--http", "-1", "--base-url", BASE], "--http must be an integer from 0 to 65535"],
+      [["--http", "--base-url", BASE], "--http requires a value"],
+      [["--http", "1", "--http", "2", "--base-url", BASE], "--http takes one value"],
       [["--list", "--timeout", "2147483648", "--base-url", BASE], "--timeout must be an integer from 1 to 2147483647"],
       // Only the environment's own variables count: Object.prototype.toString is not a value.
       [["--list", "--header-env", "X-Odd=toString", "--base-url", BASE], "Environment variable toString is not set"],
-      [["--base-url", BASE], SERVING_UNAVAILABLE],
+      [["--base-url", BASE], NO_MODE],
     ];
     for (const [argv, message] of cases) {
       expectUsageFailure(await runCaptured(["mcp", ...argv]), message, { argv });
@@ -553,7 +975,7 @@ describe("apifn mcp dispatch and process state", () => {
   });
 
   it.each([
-    [["mcp", "--http", "8080", "--help"], "Unknown option `--http`"],
+    [["mcp", "--http", "test-port", "--help"], "--http must be an integer from 0 to 65535"],
     [["mcp", "--timeout", "soon", "--help"], "--timeout must be an integer"],
     [["mcp", "--max-response-bytes", "0", "-h"], "--max-response-bytes must be an integer"],
     [["--unknown", "mcp", "--list"], "Unknown option `--unknown`"],
@@ -563,7 +985,7 @@ describe("apifn mcp dispatch and process state", () => {
     [["--include-deprecated", "mcp", "generate", "--timeout", "bad", "--help"], "--timeout must be an integer"],
     [["--allow-mutations", "mcp", "check", "--timeout", "bad", "-h"], "--timeout must be an integer"],
     [["--prefix=", "mcp", "init", "--help"], "--prefix requires a value"],
-    [["--http=", "mcp", "init", "--help"], "Unknown option `--http`"],
+    [["--http=", "mcp", "init", "--help"], "--http requires a value"],
     [["--allow-mutations=", "mcp", "init", "--help"], "--allow-mutations takes no value"],
     [["--typo", "mcp", "init", "--help"], "Unknown option `--typo`"],
     [["--allow-mutations", "--typo", "mcp", "init", "--help"], "Unknown option `--typo`"],
@@ -582,9 +1004,10 @@ describe("apifn mcp dispatch and process state", () => {
     [`--header-envs=Authorization=${UPSTREAM_KEY}`],
     ["router.ts", UPSTREAM_KEY],
     ["--timeout", UPSTREAM_KEY],
+    ["--http", UPSTREAM_KEY],
   ])("never repeats a credential passed by mistake (%s)", async (...argv) => {
     const result = await runBin([...LIST_ARGV, ...argv]);
-    expectUsageFailure(result, /--header-env expects|Unknown option `--header-envs`|at most one \[routerPath\], got 2|--timeout must be an integer/);
+    expectUsageFailure(result, /--header-env expects|Unknown option `--header-envs`|at most one \[routerPath\], got 2|--(timeout|http) must be an integer/);
     expect(result.stderr).not.toContain(UPSTREAM_KEY);
   });
 
@@ -607,12 +1030,7 @@ describe("apifn mcp dispatch and process state", () => {
   });
 
   it("leaves the console and process.stdout as they were", async () => {
-    const methods = ["log", "info", "debug", "dir", "table", "warn", "error", "trace"] as const;
-    const before = { write: process.stdout.write, ...Object.fromEntries(methods.map((name) => [name, console[name]])) };
-    const unchanged = (when: string) => {
-      const now = { write: process.stdout.write, ...Object.fromEntries(methods.map((name) => [name, console[name]])) };
-      for (const [name, value] of Object.entries(before)) expect({ when, name, same: now[name as keyof typeof now] === value }).toEqual({ when, name, same: true });
-    };
+    const unchanged = consoleState();
     const run = runCli(LIST_ARGV, {
       cwd: FIXTURE_DIR,
       stdout: () => {},

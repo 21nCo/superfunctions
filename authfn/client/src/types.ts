@@ -121,6 +121,11 @@ export interface AuthFnApiKeyRecord {
   id: string;
   userId?: string | null;
   name?: string | null;
+  externalIdentity?: string | null;
+  /** Leading characters of the secret, for telling keys apart; null on older keys. */
+  displayPrefix?: string | null;
+  enabled?: boolean;
+  status?: 'active' | 'disabled' | 'expired' | 'revoked';
   scopes?: string[] | null;
   metadata?: Record<string, unknown> | null;
   expiresAt?: Date | string | null;
@@ -301,8 +306,15 @@ export interface AuthFnClient {
     secret: string;
     secretReturnedOnce: true;
   }> | AuthFnErrorEnvelope>;
-  listApiKeys(): Promise<AuthFnSuccessEnvelope<{
+  /** One page of the user's keys, oldest first: at most 100, also when `limit` is higher. */
+  listApiKeys(input?: {
+    limit?: number;
+    /** The previous page's `nextCursor`. */
+    cursor?: string;
+  }): Promise<AuthFnSuccessEnvelope<{
     keys: AuthFnApiKeyRecord[];
+    /** Null on the last page; absent on servers that return every key at once. */
+    nextCursor?: string | null;
   }> | AuthFnErrorEnvelope>;
   revokeApiKey(input: {
     keyId: string;

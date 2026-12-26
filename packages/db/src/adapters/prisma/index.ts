@@ -24,7 +24,6 @@ import type {
 } from '../../adapter/types.js';
 import { createAdapterFactory } from '../../adapter/factory.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
-import { JSON_ARRAY_CONTAINS_ANY } from '../../adapter/json-array-membership.js';
 import { assertNoWhereGroups } from '../../adapter/where-groups.js';
 import { unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { createPrismaInternalCrud } from './internal.js';
@@ -79,8 +78,9 @@ function buildPrismaWhere(where: WhereNode[]): any {
         return { [field]: { startsWith: value } };
       case 'ends_with':
         return { [field]: { endsWith: value } };
+      case 'icontains':
       case 'json_array_contains_any':
-        throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'prisma');
+        throw new OperationNotSupportedError(operator, 'prisma');
       default:
         throw new Error(`Unsupported operator: ${operator}`);
     }

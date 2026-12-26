@@ -159,11 +159,16 @@ export function createAuthFnClientWithReuse(
         body: input,
         csrf: true
       }),
-    listApiKeys: () =>
-      http.requestJson({
+    listApiKeys: (input) => {
+      const query = new URLSearchParams();
+      if (input?.limit !== undefined) query.set('limit', String(input.limit));
+      if (input?.cursor !== undefined) query.set('cursor', input.cursor);
+      const search = query.toString();
+      return http.requestJson({
         method: 'GET',
-        path: '/api-keys'
-      }),
+        path: search ? `/api-keys?${search}` : '/api-keys'
+      });
+    },
     revokeApiKey: (input) =>
       http.requestJson({
         method: 'DELETE',

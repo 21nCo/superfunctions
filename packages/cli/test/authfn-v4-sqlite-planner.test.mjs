@@ -4,7 +4,7 @@ import { markerColumn, tokenIndex, tokenSchema, tokenTable } from './helpers/pos
 import {
   addVirtualTable, assertForwardAndInverse, assertRefused, auth, drizzleAdapter, indexId, plannerFixture, removeVirtualTable, tracker,
 } from './helpers/sqlite-planner-fixture.mjs';
-import { text } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 /** The library with a changed token schema. */
 const withToken = ({ fields = {}, indexes = tokenSchema.indexes }) =>
@@ -40,6 +40,19 @@ for (const definition of [
     assertForwardAndInverse(f, result, definition.match(/^"?([^"\s]+)/)[1]);
   });
 }
+
+test('refuses a model whose stated namespace key is absent, then plans once it is mapped', async (t) => {
+  const f = plannerFixture(t);
+  // An app-owned table under the conventional name must never stand in for the missing mapping.
+  f.db.exec('CREATE TABLE tenant_auth_users (id TEXT PRIMARY KEY)');
+  const library = { ...auth, tables: [tokenSchema, { modelName: 'users', fields: { id: { type: 'string', required: true }, name: { type: 'string' } } }] };
+  const adapter = drizzleAdapter();
+  adapter.drizzle.namespace = { enabled: false };
+  await assert.rejects(f.plan(library, adapter), /the Drizzle registry \(adapter\.drizzle\.schema\) has no users key/);
+  adapter.drizzle.schema.users = sqliteTable('runtime_users', { id: text('id').primaryKey(), name: text('name') });
+  const { forward } = await f.plan(library, adapter);
+  assert.ok(forward.some((statement) => statement.includes('runtime_users')) && !forward.some((statement) => statement.includes('tenant_auth_users')));
+});
 
 test('accepts SQLite type spellings of existing columns and an explicit NULL marker default', async (t) => {
   const f = plannerFixture(t, { strict: '' });

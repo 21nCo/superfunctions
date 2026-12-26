@@ -12,7 +12,8 @@ import {
 import {
   createApiKey,
   createApiKeyCredentialPlacementSource,
-  listApiKeysForUser,
+  getApiKey,
+  listApiKeys,
   revokeApiKeyById
 } from 'authfn/core/api-keys';
 import { resolveAuthFnCredentialPlacement } from 'authfn/core/credential-placement-lifecycle';
@@ -194,12 +195,28 @@ function createApiKeyRoutes(
       meta: createAuthFnRouteMeta('listApiKeys', 'List API keys for the current user', {
         mode: 'cookie-session'
       }),
-      handler: async (request) => {
+      handler: async (request, context) => {
         const state = await requireCookieSession(ctx.config, request);
-        const keys = await listApiKeysForUser(ctx.config, state.user.id);
-        return jsonSuccess(request, {
-          keys
+        const page = await listApiKeys(ctx.config, { userId: state.user.id }, {
+          limit: readPageLimit(context.query.get('limit')),
+          cursor: context.query.get('cursor') ?? undefined,
+          now: runtimeConfig.now
         });
+        return jsonSuccess(request, page);
+      }
+    },
+    {
+      method: 'GET',
+      path: '/api-keys/:keyId',
+      meta: createAuthFnRouteMeta('getApiKey', 'Get an API key of the current user', {
+        mode: 'cookie-session'
+      }),
+      handler: async (request, context) => {
+        const state = await requireCookieSession(ctx.config, request);
+        const key = await getApiKey(ctx.config, { userId: state.user.id }, context.params.keyId, {
+          now: runtimeConfig.now
+        });
+        return jsonSuccess(request, { key });
       }
     },
     {
@@ -243,6 +260,14 @@ function createApiKeyRoutes(
       }
     }
   ];
+}
+
+/** Anything but digits becomes NaN, which `listApiKeys` rejects with HTTP 400. */
+function readPageLimit(limit: string | null): number | undefined {
+  if (limit === null) {
+    return undefined;
+  }
+  return /^\d+$/.test(limit) ? Number(limit) : Number.NaN;
 }
 
 /**

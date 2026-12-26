@@ -81,6 +81,8 @@ const OPAQUE = "test-opaque-header-val";
 const RAW_KEY = ["sk", "test", "placeholder"].join("_");
 const SIGNED = [base64Url('{"alg":"HS256"}'), base64Url('{"sub":"test-subject"}'), base64Url("test-signature")].join(".");
 const HEADERS = ["Authorization", "Cookie", "WWW-Authenticate", "X-Api-Key", "Api-Key", "X-Auth-Data", "x-authfn-routing-assertion"];
+// Mixed-case letters and digits, as in a random id or secret of that length
+const mixed = (length: number): string => "aB3dE6gH9".repeat(8).slice(0, length);
 const LEAKS: ReadonlyArray<readonly [string, string]> = [
   ...HEADERS.flatMap((name): Array<readonly [string, string]> => [
     [`${name} line`, `${name}: ${OPAQUE}`],
@@ -108,6 +110,7 @@ const LEAKS: ReadonlyArray<readonly [string, string]> = [
   ...["acme_live", "21n", "_acme", ""].map(
     (prefix) => [`AuthFn secret with prefix "${prefix}"`, `${prefix}_${base64Url("test-custom-prefix-key-1")}`] as const
   ),
+  ["AuthFn secret as a scope owner", `acme_${mixed(14)}-${mixed(14)}-ab:read`],
   ["JWT", SIGNED],
   ["JWT after a prefix", `session-${SIGNED}`],
   ["JWT with pretty-printed claims", [base64Url('{\n "alg":"HS256"}'), base64Url('{\n "sub":"test-subject"}'), "sig0"].join(".")],
@@ -116,6 +119,10 @@ const LEAKS: ReadonlyArray<readonly [string, string]> = [
   ["two-part assertion", SIGNED.split(".").slice(1).join(".")],
   ["encrypted JWT", [base64Url('{"alg":"dir"}'), "", "test-iv", "test-ciphertext", "test-tag"].join(".")],
   ["opaque base64", base64Url("test opaque session value 1")],
+  ["opaque base64url with separators", `${mixed(20)}-${mixed(11)}_${mixed(10)}`],
+  ["opaque base64url after readable parts", `acme-prod-${mixed(43)}`],
+  ["Google client secret", ["GOCSPX", mixed(28)].join("-")],
+  ["Slack bot token", ["xoxb", "0".repeat(12), "0".repeat(12), mixed(24)].join("-")],
   ["SHA-256 hex", "0a".repeat(32)],
   ["line break", "req-1\n"],
   ["control character", "req-1\u0000"],
@@ -169,6 +176,16 @@ describe("key-decision event contract", () => {
     expect(() => toKeyDecisionLogEvent(VALID, { name: `Bearer ${OPAQUE}` })).toThrow(KeyDecisionEventError);
     expect(() => toKeyDecisionLogEvent(VALID, { level: "toString" as "info" })).toThrow(KeyDecisionEventError);
   });
+
+  it.each(["name", "level"])("never lets an error from a throwing %s option escape", (option) => {
+    const options = Object.defineProperty({}, option, {
+      get() {
+        throw new Error(OPAQUE);
+      },
+    });
+    expect(() => toKeyDecisionLogEvent(VALID, options)).toThrow(KeyDecisionEventError);
+    expect(() => toKeyDecisionLogEvent(VALID, options)).not.toThrow(OPAQUE);
+  });
 });
 
 describe("credential material", () => {
@@ -210,6 +227,10 @@ describe("credential material", () => {
       "eu-west-1.example.test",
       "eyebrow-studio-downtown.eu",
       "ewok-fan-club-forum.example.test",
+      `user_${mixed(27)}`,
+      `user_${mixed(28)}`,
+      "Acme-00000000-0000-4000-8000-000000000001",
+      "prod-EU-cluster-7-orders-service-main",
     ]) {
       expect(issuesOf({ ...VALID, identity: { tenantId: id } }), id).toEqual([]);
     }
@@ -244,6 +265,8 @@ describe("key-decision event validator", () => {
     ["no correlation", { ...VALID, correlation: undefined }, "correlation"],
     ["no request id", { ...VALID, correlation: {} }, "correlation.requestId"],
     ["an inherited request id", { ...VALID, correlation: Object.create({ requestId: "req-1" }) }, "correlation"],
+    ["fields inherited from a null-prototype object", Object.assign(Object.create(Object.assign(Object.create(null), { metadata: OPAQUE })), VALID), ""],
+    ["a scope inherited by index", { ...VALID, identity: { scopes: Object.setPrototypeOf(["read", ,], Object.assign([], { 1: "write" })) } }, "identity.scopes[1]"],
     ["a map as identity", { ...VALID, identity: new Map([["headers", OPAQUE]]) }, "identity"],
     ["a set as correlation", { ...VALID, correlation: new Set([OPAQUE]) }, "correlation"],
     ["a class instance", new (class { stage = "verify"; })(), ""],
@@ -286,6 +309,31 @@ describe("key-decision event validator", () => {
     const scopes: unknown[] = [1];
     scopes[Symbol.iterator] = () => ["keys:read"][Symbol.iterator]();
     expect(issuesOf({ ...VALID, identity: { scopes } })).toEqual([{ code: "INVALID_FIELD", path: "identity.scopes[0]" }]);
+  });
+
+  it("reads the number of scopes once", () => {
+    let reads = 0;
+    const scopes = new Proxy(Array(101).fill("read"), {
+      get: (target, key) => (key === "length" ? (reads++ === 0 ? 100 : 101) : Reflect.get(target, key)),
+    });
+    const result = validateKeyDecisionEvent({ ...VALID, identity: { scopes } });
+    expect(result.valid && result.event.identity.scopes).toHaveLength(100);
+  });
+
+  it.each([undefined, Number.NaN, -1, 0.5, { valueOf: () => 1 }])("refuses scopes whose length is %s", (length) => {
+    const scopes = new Proxy([null], { get: (target, key) => (key === "length" ? length : Reflect.get(target, key)) });
+    expect(issuesOf({ ...VALID, identity: { scopes } })).toEqual([{ code: "INVALID_FIELD", path: "identity.scopes" }]);
+  });
+
+  it("reads ctx once, so an accessor cannot swap the event after its check", () => {
+    let reads = 0;
+    const logEvent = {
+      ...toKeyDecisionLogEvent(VALID),
+      get ctx() {
+        return { keyDecision: reads++ === 0 ? VALID : FIXTURES.quota };
+      },
+    };
+    expect(fromKeyDecisionLogEvent(logEvent)).toEqual({ valid: true, event: VALID, issues: [] });
   });
 
   it("refuses a LogEvent that is invalid or carries no key decision", () => {

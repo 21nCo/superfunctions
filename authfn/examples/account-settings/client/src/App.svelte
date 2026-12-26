@@ -240,15 +240,21 @@
   }
 
   async function listApiKeysInternal(): Promise<void> {
-    const response = await auth.listApiKeys();
-    if (!response.ok) {
-      authError = response;
-      apiKeys = [];
-      return;
-    }
+    const keys: AuthFnApiKeyRecord[] = [];
+    let cursor: string | undefined;
+    do {
+      const response = await auth.listApiKeys({ cursor });
+      if (!response.ok) {
+        authError = response;
+        apiKeys = [];
+        return;
+      }
+      keys.push(...response.data.keys);
+      cursor = response.data.nextCursor ?? undefined;
+    } while (cursor !== undefined);
 
     authError = null;
-    apiKeys = response.data.keys;
+    apiKeys = keys;
   }
 
   function handleSessionEnvelope(response: SessionEnvelope): void {

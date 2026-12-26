@@ -3,7 +3,7 @@
  */
 
 import type { LogEvent, SerializationResult } from "./types.js";
-import { LOG_LEVEL_VALUES, MAX_EVENT_SIZE, MAX_TAGS } from "./types.js";
+import { LOG_LEVEL_VALUES, MAX_EVENT_SIZE, MAX_TAGS, MAX_TRUSTED_SIZE } from "./types.js";
 import { CIRCULAR, MAX_DEPTH, MAX_REDACTION_DEPTH, MAX_SIZE, UNSERIALIZABLE, dateText, isBinary, isDateValue, isErrorValue, isRecord, setOwn, tagText, unboxPrimitive } from "./pipeline/redact.js";
 
 const TRUNCATED_SUFFIX = "...[truncated]";
@@ -143,12 +143,60 @@ const METADATA_FIELDS = [
   "tenantId",
 ] as const;
 
-function byteLength(event: LogEvent): number {
-  return encoder.encode(JSON.stringify(event)).length;
+function byteLength(value: object): number {
+  return encoder.encode(JSON.stringify(value)).length;
 }
 
-// The schema fields. Walked on their own budget, so no other field can turn ctx, level or an id into MAX_SIZE.
-export const OWN_BUDGET = new Set<string>(["msg", "tags", "ctx", ...METADATA_FIELDS]);
+/** JSON-safe facts before the cut to MAX_TRUSTED_SIZE, each with the bytes of its `"key":value` and comma */
+export type TrustedFacts = Record<string, { value: unknown; size: number }>;
+
+const factSize = (key: string, value: unknown) => byteLength({ [key]: value }) - 1;
+
+/**
+ * A copy of the inherited facts with those of trustedContext laid over them; undefined leaves a key out. A value cut by
+ * its own budget, or too large for the field on its own, never fits: its copy is dropped at once and MAX_SIZE stands for it.
+ */
+export function trustedFacts(inherited: TrustedFacts, context: Record<string, unknown> | undefined): TrustedFacts {
+  // A record, not a Map: its key order is that of the field, with integer keys first.
+  const facts = { ...inherited };
+  for (const key of context ? Object.keys(context) : []) {
+    // Each value has its own budget, and the depth it has in the event.
+    bounded(() => {
+      const value = sanitizeNode(context![key], new Set([context!]), 1);
+      const size = value === undefined || budget < 0 ? Infinity : factSize(key, value);
+      if (value === undefined) delete facts[key];
+      else setOwn(facts, key, size < MAX_TRUSTED_SIZE ? { value, size } : { value: MAX_SIZE, size: Infinity });
+    });
+  }
+  return facts;
+}
+
+/**
+ * The `trusted` field for these facts: at most MAX_TRUSTED_SIZE bytes, or undefined without any fact. Past the limit
+ * `_truncated` is set and the room is given out in key order: a value that no longer fits becomes MAX_SIZE, a name that
+ * does not fit even so is left out.
+ */
+export function trustedField(facts: TrustedFacts): Record<string, unknown> | undefined {
+  const entries = Object.entries(facts);
+  if (entries.length === 0) return undefined;
+
+  const trusted: Record<string, unknown> = {};
+  let room = MAX_TRUSTED_SIZE - 1;
+  const cut = entries.reduce((total, [, { size }]) => total + size, 0) > room;
+  if (cut) room -= factSize("_truncated", true);
+  for (const [key, { value, size }] of entries) {
+    if (cut && key === "_truncated") continue;
+    const kept = size <= room ? { value, size } : { value: MAX_SIZE, size: factSize(key, MAX_SIZE) };
+    if (kept.size > room) continue;
+    room -= kept.size;
+    setOwn(trusted, key, kept.value);
+  }
+  if (cut) trusted._truncated = true;
+  return trusted;
+}
+
+// The schema fields. Walked on their own budget, so no other field can turn ctx, trusted, level or an id into MAX_SIZE.
+export const OWN_BUDGET = new Set<string>(["msg", "tags", "ctx", "trusted", ...METADATA_FIELDS]);
 
 /**
  * Returns a JSON-safe copy of every field of an event: msg becomes a string,
@@ -168,7 +216,9 @@ export function sanitizeEvent(event: LogEvent): LogEvent {
       } else if (key === "tags" && Array.isArray(value)) {
         sanitized.tags = bounded(() => Array.from({ length: Math.min(value.length, MAX_TAGS) }, (_, index) => sanitizeNode(tagText(value[index]), new Set(), 0)));
       } else {
-        setOwn(sanitized, key, own ? sanitizeValue(value) : sanitizeNode(value, new Set(), 0));
+        // Over its own budget trusted would lose fields without a mark, so the marker replaces it (unmeasured, so no _originalSize).
+        const clean = () => { const copied = sanitizeNode(value, new Set(), 0); return key === "trusted" && budget < 0 ? { _truncated: true, _reason: "size_limit" } : copied; };
+        setOwn(sanitized, key, own ? bounded(clean) : clean());
       }
     };
     const keys = Object.keys(event);
@@ -195,10 +245,11 @@ function truncate(text: string, keep: number): string {
   return text.slice(0, end) + TRUNCATED_SUFFIX;
 }
 
-// Schema metadata only, as strings of at most MAX_METADATA_CHARS; fields
+// Schema metadata only, as strings of at most MAX_METADATA_CHARS, beside msg, ctx, trusted and tags; fields
 // outside the schema and non-string metadata are removed.
 function boundMetadata(event: LogEvent): LogEvent {
   const bounded: Record<string, unknown> = { msg: event.msg, ctx: event.ctx };
+  if (event.trusted !== undefined) bounded.trusted = event.trusted;
   if (event.tags !== undefined) bounded.tags = event.tags;
   for (const field of METADATA_FIELDS) {
     const value: unknown = event[field];
@@ -211,13 +262,24 @@ function boundMetadata(event: LogEvent): LogEvent {
   return bounded as unknown as LogEvent;
 }
 
+// Shortens the message by what the event is over the limit; every removed character frees at least one byte.
+// With less room than the suffix takes, only the part of the suffix that fits is left.
+function fitMessage(event: LogEvent): LogEvent {
+  const overflow = byteLength(event) - MAX_EVENT_SIZE;
+  if (overflow <= 0) return event;
+  const room = Math.max(0, MAX_EVENT_SIZE - byteLength({ ...event, msg: "" }));
+  return { ...event, msg: truncate(event.msg, event.msg.length - overflow - TRUNCATED_SUFFIX.length).slice(0, room) };
+}
+
 /**
  * Validates and serializes a log event, enforcing size limits: the result is
  * always at most MAX_EVENT_SIZE bytes of UTF-8 JSON. An event over the limit
  * loses its ctx (replaced by a truncation marker). If the fields other than
  * msg still take more than half the limit, metadata is cut to the schema
  * fields of at most MAX_METADATA_CHARS characters each, then the tags are
- * removed. Finally the message is shortened to fit.
+ * removed. Finally the message is shortened to fit. `trusted` is kept; only
+ * when a stage made it so large that the event still does not fit, the same
+ * marker as for ctx replaces it.
  */
 export function validateAndSerialize(event: LogEvent): SerializationResult {
   let finalEvent = sanitizeEvent(event);
@@ -226,26 +288,17 @@ export function validateAndSerialize(event: LogEvent): SerializationResult {
     return { event: finalEvent, truncated: false };
   }
 
-  finalEvent = {
-    ...finalEvent,
-    ctx: { _truncated: true, _reason: "size_limit", _originalSize: originalSize },
-  };
+  const marker = () => ({ _truncated: true, _reason: "size_limit", _originalSize: originalSize });
+  finalEvent = { ...finalEvent, ctx: marker() };
   const withoutMessage = () => byteLength({ ...finalEvent, msg: "" });
   if (withoutMessage() > MAX_EVENT_SIZE / 2) {
     finalEvent = boundMetadata(finalEvent);
     if (withoutMessage() > MAX_EVENT_SIZE / 2) delete finalEvent.tags;
   }
-  const overflow = byteLength(finalEvent) - MAX_EVENT_SIZE;
-  if (overflow > 0) {
-    // Every removed character frees at least one byte, and the other fields
-    // take at most half the limit, so this fits.
-    finalEvent = {
-      ...finalEvent,
-      msg: truncate(finalEvent.msg, finalEvent.msg.length - overflow - TRUNCATED_SUFFIX.length),
-    };
-  }
-
-  return { event: finalEvent, truncated: true };
+  // The fields other than trusted take at most half the limit, so with the marker the event always fits.
+  const fitted = fitMessage(finalEvent);
+  const fits = byteLength(fitted) <= MAX_EVENT_SIZE;
+  return { event: fits ? fitted : fitMessage({ ...finalEvent, trusted: marker() }), truncated: true };
 }
 
 const OPTIONAL_STRING_FIELDS = ["traceId", "spanId", "requestId", "userId", "tenantId"] as const;
@@ -253,7 +306,8 @@ const OPTIONAL_STRING_FIELDS = ["traceId", "spanId", "requestId", "userId", "ten
 /**
  * Validates a log event schema: non-empty ts, name and version strings, a
  * known level, a string msg (possibly empty), and, when present, string ids,
- * a record ctx (see isRecord) and an array of string tags without holes.
+ * a record ctx (see isRecord), a record trusted or the text that masks it as a whole,
+ * and an array of string tags without holes.
  */
 export function isValidLogEvent(event: unknown): event is LogEvent {
   if (!event || typeof event !== "object") {
@@ -277,6 +331,7 @@ export function isValidLogEvent(event: unknown): event is LogEvent {
     if (e[field] !== undefined && typeof e[field] !== "string") return false;
   }
   if (e.ctx !== undefined && !isRecord(e.ctx)) return false;
+  if (e.trusted !== undefined && typeof e.trusted !== "string" && !isRecord(e.trusted)) return false;
   if (e.tags !== undefined) {
     if (!Array.isArray(e.tags)) return false;
     for (let i = 0; i < e.tags.length; i++) if (typeof e.tags[i] !== "string") return false;

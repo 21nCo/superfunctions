@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { TableSchema } from '@superfunctions/db';
 import type { AdapterConfig } from '../index.js';
-import { sqlitePhysicalModel } from './adapter-helper.js';
+import { drizzleRegistryKey, sqlitePhysicalModel } from './adapter-helper.js';
 import { assertPlacementId, OAUTH_TOKEN_MODEL, type PlacementIndexId } from './authfn-marker-schema.js';
 import { foldSQLite, sqliteQuery, type SQLiteAuthFnTarget } from './authfn-v4-sqlite-target.js';
 import { generateMigrationStatements, SQLITE_GUARD_PREFIX } from './generators.js';
@@ -208,6 +208,10 @@ export async function planSQLiteAuthFnUpgrade(
       return refuse((error as Error).message.replace(/\.?\s*$/, ''));
     }
     if (adapter.type === 'prisma' && !model) refuse(`the Prisma client has no delegate mapped for ${table.modelName}`);
+    // With stated namespace settings an absent key means the runtime has no table, so never assume a conventional one.
+    if (adapter.type === 'drizzle' && adapter.drizzle?.namespace && !model) {
+      refuse(`the Drizzle registry (adapter.drizzle.schema) has no ${drizzleRegistryKey(adapter.drizzle, table.modelName)} key`);
+    }
     // Drizzle's runtime casing option can rename a column whose name it infers from the key.
     const inferred = Object.entries(table.fields).find(([key, field]) => model?.inferred?.has(key) || model?.inferred?.has(field.fieldName ?? key));
     if (inferred) refuse(`the Drizzle column ${inferred[0]} of ${table.modelName} infers its name from the key; give it an explicit column name`);

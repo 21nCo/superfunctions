@@ -1,6 +1,7 @@
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InMemoryTaskStore } from "@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { InitializeRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -8,6 +9,7 @@ import {
   McpFnRegistry,
   createMcpFnServer,
   structuredResult,
+  type McpFnServer,
   type McpFnWebStandardHandlerOptions,
 } from "../src/index.js";
 
@@ -903,6 +905,119 @@ describe("createWebStandardHandler session limits and expiry (MCP-SEC-04)", () =
     await initialize();
     await server.close();
     expect(dispose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createWebStandardHandler session routes after close (MCP-NEW-06)", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  async function setupRoutes(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
+    const dispatched = vi.spyOn(WebStandardStreamableHTTPServerTransport.prototype, "handleRequest");
+    const children: McpFnServer<undefined>[] = [];
+    const onClosed = vi.fn();
+    const context = await setup({
+      maxSessions: 1,
+      onsessionclosed: onClosed,
+      configureRequestServer: (child) => { children.push(child); },
+      ...options,
+    });
+    const remove = (sessionId: string) => context.handler(new Request("http://127.0.0.1:8080/mcp", {
+      method: "DELETE",
+      headers: { "mcp-session-id": sessionId, "mcp-protocol-version": "2025-11-25" },
+    }));
+    return { ...context, children, dispatched, onClosed, remove };
+  }
+  type Routes = Awaited<ReturnType<typeof setupRoutes>>;
+
+  it.each<[string, (routes: Routes, sessionId: string) => Promise<unknown>]>([
+    ["the parent server", ({ server }) => server.close()],
+    ["the request server", ({ children }) => children[0]!.close()],
+    ["the request server's protocol", ({ children }) => children[0]!.protocol.close()],
+    ["DELETE", ({ remove }, sessionId) => remove(sessionId)],
+  ])("drops the route once when closed by %s", async (_path, close) => {
+    const routes = await setupRoutes();
+    const { sessionId } = await routes.initialize();
+    expect((await routes.call(sessionId!)).status).toBe(200);
+    await close(routes, sessionId!);
+    routes.dispatched.mockClear();
+
+    expect((await routes.call(sessionId!)).status).toBe(404);
+    expect((await routes.remove(sessionId!)).status).toBe(404);
+    expect(routes.dispatched).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(routes.onClosed).toHaveBeenCalledExactlyOnceWith(sessionId));
+
+    const fresh = await routes.initialize();
+    expect(fresh.status).toBe(200);
+    expect(fresh.sessionId).not.toBe(sessionId);
+    expect((await routes.call(fresh.sessionId!)).status).toBe(200);
+    expect(routes.onClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not dispatch a request that overlaps a request server's close", async () => {
+    let beforeLookup: (() => void) | undefined;
+    const { initialize, call, children, dispatched, onClosed } = await setupRoutes({
+      // Runs one microtask before the handler looks up the session's route.
+      sessionPrincipal: () => { if (beforeLookup) queueMicrotask(beforeLookup); return undefined; },
+    });
+    const { sessionId } = await initialize();
+    dispatched.mockClear();
+    let closing: Promise<void> | undefined;
+    beforeLookup = () => { closing ??= children[0]!.close(); };
+    expect((await call(sessionId!)).status).toBe(404);
+    expect(closing).toBeDefined();
+    await closing;
+    expect(dispatched).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(onClosed).toHaveBeenCalledExactlyOnceWith(sessionId));
+  });
+
+  it("drops the routes of every handler when the parent closes", async () => {
+    const { server, initialize, call, dispatched } = await setupRoutes();
+    const other = await server.createWebStandardHandler({ enableJsonResponse: true, sessionIdGenerator: () => "test-other-handler" });
+    const send = (body: unknown, headers: Record<string, string> = {}) => other(new Request("http://127.0.0.1:8080/mcp", {
+      method: "POST",
+      headers: { accept: "application/json, text/event-stream", "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    }));
+    const { sessionId } = await initialize();
+    const opened = await send({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "client", version: "1.0.0" } },
+    });
+    expect(opened.status).toBe(200);
+    await server.close();
+    dispatched.mockClear();
+    expect((await call(sessionId!)).status).toBe(404);
+    expect((await send({ jsonrpc: "2.0", id: 2, method: "ping" }, { "mcp-session-id": "test-other-handler" })).status).toBe(404);
+    expect(dispatched).not.toHaveBeenCalled();
+  });
+
+  it.each(["configuration", "acceptance"])("creates no route when the request server closes during %s", async (stage) => {
+    const children: McpFnServer<undefined>[] = [];
+    let closeFirst = true;
+    const closeChild = async () => {
+      if (!closeFirst) return;
+      closeFirst = false;
+      await children[0]!.close();
+    };
+    const { initialize, call, dispatched, onClosed } = await setupRoutes({
+      configureRequestServer: async (child) => {
+        children.push(child);
+        if (stage === "configuration") await closeChild();
+      },
+      onsessioninitialized: async () => { if (stage === "acceptance") await closeChild(); },
+    });
+    expect((await initialize()).status).toBe(503);
+    await vi.waitFor(() => expect(onClosed).toHaveBeenCalledTimes(stage === "acceptance" ? 1 : 0));
+    dispatched.mockClear();
+    expect((await call("session-1")).status).toBe(404);
+    expect(dispatched).not.toHaveBeenCalled();
+    // The slot stays reserved until the interrupted initialization unwinds.
+    const fresh = await vi.waitFor(async () => {
+      const response = await initialize();
+      expect(response.status).toBe(200);
+      return response;
+    });
+    expect((await call(fresh.sessionId!)).status).toBe(200);
   });
 });
 

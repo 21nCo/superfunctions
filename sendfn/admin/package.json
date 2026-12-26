@@ -39,7 +39,7 @@
   },
   "dependencies": {
     "@superfunctions/admin": "0.1.9",
-    "@superfunctions/db": "0.4.5",
+    "@superfunctions/db": "0.5.0",
     "sendfn": "0.0.8",
     "zod": "^4.0.0"
   },

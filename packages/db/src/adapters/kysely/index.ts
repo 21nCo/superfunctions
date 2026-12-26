@@ -28,8 +28,10 @@ import type {
   OrderBy,
 } from '../../adapter/types.js';
 import { exactTextSql } from '../exact-text-sql.js';
+import { icontainsSql } from '../icontains-sql.js';
+import { ICONTAINS, MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
-import { assertNoWhereGroups } from '../../adapter/where-groups.js';
+import { assertNoWhereGroups, listWhereClauses } from '../../adapter/where-groups.js';
 import { getDeleteReturningScopes } from '../../adapter/delete-returning-scope.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
@@ -39,7 +41,7 @@ import { normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
 import { createSqliteModelInspector } from '../sqlite-inspection.js';
 import { foldIdentifier as foldSqliteIdentifier } from '../sqlite-metadata.js';
-import { executeDeleteReturning } from './delete-returning.js';
+import { canDecodeStoredText, executeDeleteReturning } from './delete-returning.js';
 
 export type KyselyDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -67,6 +69,19 @@ function escapeLikeWildcards(value: string): string {
 }
 
 /**
+ * Reference a column inside a raw SQL fragment.
+ */
+function textColumn(eb: any, field: string, dialect: KyselyDialect, table: string): any {
+  if (dialect !== 'sqlite' || field.includes('.')) return eb.ref(field);
+  // An unknown unqualified identifier can be interpreted as a string literal.
+  const sql = getKyselySql();
+  const [tableName, alias] = table.split(' as ');
+  const qualifier = alias === undefined ? sql.table(tableName) : sql.id(alias.trim());
+  // Kysely's dotted reference parser trims its parts. Preserve the bare field's spelling.
+  return sql`${qualifier}.${sql.id(field)}`;
+}
+
+/**
  * Apply where clauses to Kysely query builder
  */
 /**
@@ -76,18 +91,8 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
   const { field, operator, value } = clause;
 
   switch (operator) {
-    case 'eq_exact': {
-      const sql = getKyselySql();
-      let column = eb.ref(field);
-      if (dialect === 'sqlite' && !field.includes('.')) {
-        // An unknown unqualified identifier can be interpreted as a string literal.
-        const [tableName, alias] = table.split(' as ');
-        const qualifier = alias === undefined ? sql.table(tableName) : sql.id(alias.trim());
-        // Kysely's dotted reference parser trims its parts. Preserve the bare field's spelling.
-        column = sql`${qualifier}.${sql.id(field)}`;
-      }
-      return exactTextSql(sql, dialect, column, value);
-    }
+    case 'eq_exact':
+      return exactTextSql(getKyselySql(), dialect, textColumn(eb, field, dialect, table), value);
     case 'eq':
       return value === null ? eb(field, 'is', null) : eb(field, '=', value);
     case 'ne':
@@ -110,6 +115,8 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
       return eb(field, 'like', `${escapeLikeWildcards(String(value))}%`);
     case 'ends_with':
       return eb(field, 'like', `%${escapeLikeWildcards(String(value))}`);
+    case 'icontains':
+      return icontainsSql(getKyselySql(), dialect, textColumn(eb, field, dialect, table), value);
     case 'json_array_contains_any': {
       if (dialect !== 'postgres') throw new OperationNotSupportedError(JSON_ARRAY_CONTAINS_ANY, 'kysely');
       assertJsonArrayMembershipValue(field, value);
@@ -225,6 +232,16 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       return tableName;
     };
 
+    // The SQL filter sees stored text, not what a result plugin turns it into.
+    // Build the query before awaiting this: the caller can change its where or data meanwhile.
+    const refuseDecodedIcontains = async (where: WhereNode[] | undefined) => {
+      const search = listWhereClauses(where)
+        .find((clause) => clause.operator === ICONTAINS && clause.value !== MATCHES_NOTHING);
+      if (search && await canDecodeStoredText(db)) {
+        throw storedFormError(search.field, 'a Kysely plugin can change result values');
+      }
+    };
+
     const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
       const table = resolveTable(model);
       return applyWhere(connection.deleteFrom(table), where ?? [], dialect, table);
@@ -301,6 +318,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         let qb = db.selectFrom(table);
         qb = applyWhere(qb, where, dialect, table);
         qb = applySelect(qb, select);
+        await refuseDecodedIcontains(where);
         const result = await qb.executeTakeFirst();
         return (result as T) ?? null;
       },
@@ -313,6 +331,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         qb = applyOrderBy(qb, orderBy);
         if (typeof limit === 'number') qb = qb.limit(limit);
         if (typeof offset === 'number') qb = qb.offset(offset);
+        await refuseDecodedIcontains(where);
         const results = await qb.execute();
         return results as T[];
       },
@@ -324,6 +343,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         }
         let qb = db.updateTable(table).set(data);
         qb = applyWhere(qb, where, dialect, table);
+        await refuseDecodedIcontains(where);
 
         if (dialect === 'mysql') {
           await qb.execute();
@@ -349,6 +369,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         }
         let qb = db.deleteFrom(table);
         qb = applyWhere(qb, where, dialect, table);
+        await refuseDecodedIcontains(where);
         await qb.execute();
       },
 
@@ -370,6 +391,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         const table = resolveTable(model);
         let qb = db.updateTable(table).set(data);
         qb = applyWhere(qb, where ?? [], dialect, table);
+        await refuseDecodedIcontains(where);
         // execute() resolves to an array of results; the UpdateResult carrying
         // numUpdatedRows (a bigint) is the single result of executeTakeFirst().
         const result = await qb.executeTakeFirst();
@@ -377,7 +399,9 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       },
 
       async deleteMany(params: DeleteManyParams): Promise<number> {
-        const result = await buildDeleteMany(db, params).executeTakeFirst();
+        const qb = buildDeleteMany(db, params);
+        await refuseDecodedIcontains(params.where);
+        const result = await qb.executeTakeFirst();
         return Number(result?.numDeletedRows ?? 0);
       },
 
@@ -482,6 +506,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
         const table = resolveTable(model);
         let qb = db.selectFrom(table).select(db.fn.countAll().as('count'));
         qb = applyWhere(qb, where ?? [], dialect, table);
+        await refuseDecodedIcontains(where);
         const result = await qb.executeTakeFirst();
         return Number((result as any)?.count ?? 0);
       },
@@ -570,7 +595,7 @@ export function kyselyAdapter(config: KyselyAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: config.dialect !== 'sqlite', bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: false, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres' },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: false, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true },
         transactions: {
           supported: true,
           nested: false,
