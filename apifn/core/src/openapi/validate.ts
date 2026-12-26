@@ -91,8 +91,6 @@ interface PointerOptions {
   aliases?: Set<object>;
   directAlias?: object;
   importSite?: ReferenceSite;
-  /** Follow every `$ref` on the way, also one that looks like data here. */
-  resolved?: boolean;
 }
 
 class ReferencePreparationError extends Error {
@@ -340,6 +338,8 @@ function prepareReferences(
   const referenceCopies: ReferenceCopies = { field, targets: [], originals: new Map() };
   const copiedPointers = new Map<ReferenceDocument, Map<string, string>>();
   const aliasTargets = new WeakMap<object, ReferenceTarget>();
+  /** Where preparation found each `$ref` to lead, which is what the parser was given. */
+  const preparedTargets = new Map<object, PointerLookup["target"]>();
 
   function errorAtReference(site: ReferencePath | undefined, error: unknown): ReferencePreparationError {
     if (error instanceof ReferencePreparationError) return error;
@@ -381,7 +381,7 @@ function prepareReferences(
 
   function pointerTarget(
     source: ReferenceDocument, tokens: string[],
-    { aliases = new Set<object>(), directAlias, importSite: outerSite, resolved }: PointerOptions
+    { aliases = new Set<object>(), directAlias, importSite: outerSite }: PointerOptions
   ): PointerLookup {
     let value = source.value;
     let mode: OpenAPIReferenceMode = "node";
@@ -404,7 +404,7 @@ function prepareReferences(
         if (mode === "literal") {
           // An explicit pointer can traverse a local alias used as a schema.
           // Prefer real data fields and leave unused literal refs untouched.
-          if ((!resolved && (source !== root || !value.$ref.startsWith("#"))) || pointerMember(value, tokens, index)) break;
+          if (source !== root || !value.$ref.startsWith("#") || pointerMember(value, tokens, index)) break;
           throughLiteralAlias = true;
         }
         // An alias already being resolved can still supply its own fields.
@@ -420,8 +420,7 @@ function prepareReferences(
           let lookup: PointerLookup;
           try {
             const alias = location(source, value.$ref);
-            const options = { aliases: chain, directAlias: value, importSite: site };
-            lookup = (resolved ? lookupResolved : lookupPointer)(alias.source, alias.fragment, options);
+            lookup = lookupPointer(alias.source, alias.fragment, { aliases: chain, directAlias: value, importSite: site });
           } catch (error) {
             throw errorAtReference(site?.path, error);
           }
@@ -504,24 +503,13 @@ function prepareReferences(
     return pointerTarget(source, tokens, options);
   }
 
-  /**
-   * For documents the parser has resolved. Where preparing them found a target, the parser took that one. Where not,
-   * it was given the tokens of that lookup, and can have followed a `$ref` that looks like data here.
-   */
-  function lookupResolved(source: ReferenceDocument, fragment: string, options: PointerOptions = {}): PointerLookup {
-    try {
-      const prepared = lookupPointer(source, fragment, options);
-      return typeof prepared.target === "object" ? prepared : pointerTarget(source, prepared.tokens, { ...options, resolved: true });
-    } catch {
-      return { tokens: [], target: undefined }; // A circular or unknown reference on the way.
-    }
-  }
-
   function rewriteReference(
     ref: string, { source, mode, value, inSchema }: PreparedReferenceTarget, site?: ReferenceSite
   ): string {
     const destination = location(source, ref);
     const { tokens, target, throughLiteralAlias } = lookupPointer(destination.source, destination.fragment, { importSite: site });
+    // One found nowhere from one place counts as found nowhere.
+    preparedTargets.set(value, preparedTargets.has(value) && !preparedTargets.get(value) ? undefined : target);
     const canonical = encodePointer(tokens);
     const isLocal = destination.source === root;
     if (!target || target === "reference") {
@@ -570,8 +558,7 @@ function prepareReferences(
     while (start.mode !== "literal" && hasReference(current.value) && (current.value.$ref || current.source !== root) && !chain.has(current.value)) {
       chain.add(current.value);
       refSiblings.push(...Object.keys(current.value).filter((key) => key !== "$ref" && key !== "__proto__"));
-      const destination = location(current.source, current.value.$ref);
-      const { target } = lookupResolved(destination.source, destination.fragment);
+      const target = preparedTargets.get(current.value);
       notObject ??= notObjectAt(current, target);
       if (!target || target === "reference") break;
       current = target;

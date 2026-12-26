@@ -613,18 +613,39 @@ describe("a $ref that does not lead to an object", () => {
     }
   });
 
-  it("is judged behind an external $ref that has an extension's name in one place and a schema's in another", async () => {
-    const schemas = { Carrier: { paths: to("#/components/schemas/Container/$defs") }, Container: { $defs: { "x-link": to(url) } } };
-    const at = (name: string) => to(`#/components/schemas/Carrier/paths/x-link/${name}`);
-    const external = { get: ok, list: { get: { parameters: [query(int10)], ...ok } }, title: "r" };
+  describe("behind an external $ref that has an extension's name in one place and a schema's in another", () => {
+    const S = { $ref: "#/B", "a/b": "r" };
+    const B = { N: int10, "a/b": "q", a: { b: { "0": { z: 1 } } } };
+    const external = { get: ok, list: { get: { parameters: [query(int10)], ...ok } }, title: "r", Limit: int10, S, B };
     const externalReferences = new Map([[url, JSON.stringify(external)]]);
-    const item = (value: Json) => createOpenAPIRequestValidator({ ...contract([], { components: { schemas } }), paths: { "/v": value } }, { externalReferences });
-    for (const value of [{ parameters: [query(int10)], get: at("get") }, at("list"), { get: at("list/get") }]) {
-      const validator = await item(value);
+    const schemas = {
+      Carrier: { paths: to("#/components/schemas/Container/$defs") }, Container: { $defs: { "x-link": to(url) } }, V: to("#/components/schemas/Carrier/paths/x-link/S"),
+    };
+    const through = (name: string) => to(`#/components/schemas/Carrier/paths/x-link/${name}`);
+    const make = (paths: Json) => createOpenAPIRequestValidator({ ...contract([], { components: { schemas } }), paths }, { externalReferences });
+    const operation = (parameter: Json) => ({ get: { parameters: [parameter], ...ok } });
+
+    it.each<[string, string, Json]>([
+      ["an operation", "get", { parameters: [query(int10)], get: through("get") }],
+      ["a path item", "", through("list")],
+      ["a schema", "get/parameters/0/schema", operation(query(through("Limit")))],
+      ["a name", "get/parameters/0/name", operation({ ...query(int10), name: through("title") })],
+    ])("is refused for %s, also where it leads to an object", async (_label, place, item) => {
+      expect((await refusal(make({ "/v": item }))).message).toBe(refused(`#/paths/~1v${place && `/${place}`}`));
+    });
+
+    it("is refused for a name read from a string, whatever other paths use and in either order", async () => {
+      const a = { "/a": operation({ ...query(to("#/components/schemas/V/N")), name: "p" }) };
+      const v = { "/v": operation({ ...query(int10), name: to("#/components/schemas/V/a%2Fb/0") }) };
+      for (const [paths, place] of [[v, "~1v/get/parameters/0/name"], [{ ...v, ...a }, "~1v/get/parameters/0/name"], [{ ...a, ...v }, "~1a/get/parameters/0/schema"]] as const) {
+        expect((await refusal(make(paths))).message).toBe(refused(`#/paths/${place}`));
+      }
+    });
+
+    it("is accepted where the operation refers to the external file directly", async () => {
+      const validator = await make({ "/v": { parameters: [query(int10)], get: to(`${url}#/get`) } });
       expect(["/v?q=5", "/v?q=10"].map((path) => get(validator, path).valid)).toEqual([false, true]);
-    }
-    const { message } = await refusal(item({ get: { parameters: [{ ...query(int10), name: at("title") }], ...ok } }));
-    expect(message).toBe(refused("#/paths/~1v/get/parameters/0/name"));
+    });
   });
 
   it.each<[string, string, Json, Json]>([
