@@ -266,9 +266,15 @@ function environmentMissing(scope: SecFnDomainScope): boolean {
   return environmentBound(scope) && !scope.environmentId;
 }
 
+async function listScopedNamespaces(server: SecFnServer, scope: SecFnDomainScope) {
+  // The vault provisions a default namespace for an empty tenant.
+  if (environmentBound(scope) && !namespaceBound(scope)) return [];
+  return (await server.vault.listNamespaces({ tenantId: scope.tenantId }))
+    .filter((entry) => inBoundNamespace(entry, scope));
+}
+
 async function findScopedNamespace(server: SecFnServer, scope: SecFnDomainScope, id: string) {
-  const value = (await server.vault.listNamespaces({ tenantId: scope.tenantId }))
-    .find((entry) => entry.id === id && inBoundNamespace(entry, scope));
+  const value = (await listScopedNamespaces(server, scope)).find((entry) => entry.id === id);
   if (!value) throw new AdminError("not_found", "Namespace was not found in the active SecFn scope.");
   return value;
 }
@@ -366,8 +372,7 @@ export function createSecFnDomainAdminService(options: SecFnDomainAdminServiceOp
 
         switch (request.operationId) {
           case "secfn.namespaces.list": {
-            let values = (await server.vault.listNamespaces({ tenantId: scope.tenantId }))
-              .filter((value) => inBoundNamespace(value, scope));
+            let values = await listScopedNamespaces(server, scope);
             const search = optionalText(input.search, "search")?.toLowerCase();
             if (search) values = values.filter((value) => value.slug.toLowerCase().includes(search) || value.label.toLowerCase().includes(search));
             return paginatedList(values, input, request.context, "namespaces");

@@ -251,6 +251,17 @@ describe("namespaces", () => {
     }
     expect(await server.vault.listNamespaces({ tenantId })).toEqual([own]);
   });
+
+  it.each(["list", "update"])("creates no namespace on %s for a caller bound only to an environment", async (operation) => {
+    const bound = caller({ environment: "production" });
+    if (operation === "list") {
+      expect(await bound.ids("secfn.namespaces.list")).toEqual([]);
+    } else {
+      await expect(bound.run("secfn.namespaces.update", { id: "missing", description: "changed" }))
+        .rejects.toMatchObject({ code: "not_found" });
+    }
+    expect(await db.findMany({ model: "secfn_namespaces", where: [] })).toEqual([]);
+  });
 });
 
 describe("environments", () => {
@@ -353,6 +364,15 @@ describe("environments", () => {
 });
 
 describe("secrets and secret sets", () => {
+  async function createConcurrentSecrets(bound: ReturnType<typeof caller>) {
+    const results = await Promise.allSettled(["FIRST", "SECOND", "THIRD"].map((key) =>
+      bound.run("secfn.secrets.create", { key, value: "test-value" })));
+    return results.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+  }
+
   async function stocked(namespaceId: string, environmentId?: string) {
     const scope = { tenantId, namespaceId, environmentId, createdBy };
     const name = `set-${environmentId ?? "unbound"}`;
@@ -456,7 +476,7 @@ describe("secrets and secret sets", () => {
     await namespace("default");
     await namespace("team-a");
     const bound = caller({ ...scope, environment: "production" });
-    const created = await Promise.all(["FIRST", "SECOND", "THIRD"].map((key) => bound.run("secfn.secrets.create", { key, value: "test-value" })));
+    const created = await createConcurrentSecrets(bound);
     expect(await bound.ids("secfn.secrets.list")).toEqual(created.map(({ item }) => item.id).sort());
     expect(await db.findMany({ model: "secfn_environments", where: [] })).toHaveLength(1);
   });
@@ -477,7 +497,7 @@ describe("secrets and secret sets", () => {
       await caller().run("secfn.environments.update", { id, name });
     }
     const bound = caller({ environment: "production" });
-    const created = await Promise.all(["FIRST", "SECOND", "THIRD"].map((key) => bound.run("secfn.secrets.create", { key, value: "test-value" })));
+    const created = await createConcurrentSecrets(bound);
     expect(await bound.ids("secfn.secrets.list")).toEqual(created.map(({ item }) => item.id).sort());
     expect(await db.findMany({ model: "secfn_environments", where: [] })).toHaveLength(3);
   });
