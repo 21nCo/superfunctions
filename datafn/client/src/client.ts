@@ -1301,6 +1301,14 @@ function _buildRawClient<S extends DatafnSchema>(
   lifecycle.remote = remote;
   const debouncerMap = new DebouncerMap();
   const duringSignalWrite = <T>(write: () => Promise<T>) => signalRegistry.duringWrite(write);
+  const nativeSyncUnsubscribe = nativeSyncController?.onEvent(({ event, payload }) => {
+    if (event !== "sync.status" || typeof payload !== "object" || payload === null) return;
+    const { state, action } = payload as { state?: unknown; action?: unknown };
+    // The native engine sends these after applying its startup or background writes.
+    if (state === "running" && (action === "pullNow" || action === "cloneNow")) {
+      signalRegistry.markAllChanged();
+    }
+  });
 
   // Create SyncEngine (for offline push)
   let syncEngine: SyncEngine | undefined;
@@ -1374,7 +1382,7 @@ function _buildRawClient<S extends DatafnSchema>(
       try {
         if (nativeSyncController) {
           await awaitNativeBridgeReady();
-          await nativeSyncController.start();
+          await duringSignalWrite(() => nativeSyncController.start());
           syncStatusController.markReady();
           return;
         }
@@ -1849,6 +1857,7 @@ function _buildRawClient<S extends DatafnSchema>(
           }
         }
         extensionEventUnsubscribe?.();
+        nativeSyncUnsubscribe?.();
 
         // 6. Clear event bus
         syncStatusUnsubscribe();

@@ -161,7 +161,7 @@ function isGlobalCursorPullResult(result: PullResult): result is PullResultGloba
 }
 
 /** Row changes, excluding empty table entries and cursor-only progress. */
-export function pullChangedResources(result: PullResult, schema?: DatafnSchema): string[] {
+function pullChangedResources(result: PullResult, schema?: DatafnSchema): string[] {
   if (!result.ok) return [];
   const resources = new Set<string>();
   if (isGlobalCursorPullResult(result)) {
@@ -183,6 +183,14 @@ export function pullChangedResources(result: PullResult, schema?: DatafnSchema):
     }
   }
   return [...resources].sort();
+}
+
+/** Include the requested record tables so live relation queries still refresh
+ * when a pull changes data they read through a filter, sort or projection. */
+export function pullRefreshResources(result: PullResult, schema?: DatafnSchema): string[] {
+  const changed = pullChangedResources(result, schema);
+  if (changed.length === 0 || isGlobalCursorPullResult(result)) return changed;
+  return Array.from(new Set([...changed, ...Object.keys(result.records ?? {})])).sort();
 }
 
 /**

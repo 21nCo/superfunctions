@@ -315,7 +315,7 @@ export class LiveSignalRegistry {
     signal = new LiveSignal<T>(
       factory,
       () => this.removeSignal(key),
-      options?.cache,
+      this.withStaleTimeDefault(options?.cache),
       () => this.handleSubscriberChange(key, signal),
     );
     this.trackSignal(key, signal);
@@ -337,7 +337,7 @@ export class LiveSignalRegistry {
     signal = new LiveSignal<T>(
       factory,
       () => this.removeSignal(registryKey),
-      options?.cache,
+      this.withStaleTimeDefault(options?.cache),
       () => this.handleSubscriberChange(registryKey, signal),
     );
     this.trackSignal(registryKey, signal);
@@ -359,17 +359,18 @@ export class LiveSignalRegistry {
     signal = new LiveSignal<T>(
       factory,
       () => this.removeSignal(registryKey),
-      options?.cache,
+      this.withStaleTimeDefault(options?.cache),
       () => this.handleSubscriberChange(registryKey, signal),
     );
     this.trackSignal(registryKey, signal);
     return signal;
   }
 
+  private withStaleTimeDefault(cache?: DatafnSignalCacheOptions): DatafnSignalCacheOptions {
+    return { ...cache, staleTimeMs: cache?.staleTimeMs ?? this.options.defaultStaleTimeMs };
+  }
+
   private trackSignal(key: string, signal: LiveSignal<any>): void {
-    if (signal.staleTimeMs === undefined) {
-      signal.updateCacheOptions({ staleTimeMs: this.options.defaultStaleTimeMs });
-    }
     this.warnIfDroppedWhileFresh(signal);
     this.signals.set(key, signal);
     this.scheduleIdleEviction(key, signal);

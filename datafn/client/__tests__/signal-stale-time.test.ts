@@ -4,7 +4,7 @@
  * local write may have changed it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDatafnClient, type DatafnClientConfig } from "../src/client.js";
+import { createDatafnClient, type DatafnBridgeEventEnvelope, type DatafnClientConfig } from "../src/client.js";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 import { EventBus } from "../src/events/bus.js";
 import { DefaultHttpTransport } from "../src/transport/http.js";
@@ -160,6 +160,17 @@ describe("cache.staleTimeMs", () => {
     expect(client[method](input, { cache: { staleTimeMs: 0 } })).toBe(batch);
     await vi.advanceTimersByTimeAsync(31_000);
     expect((await comeBack(batch)).requests).toBe(0);
+  });
+
+  it("applies the client default when an evicted batch wraps cached source queries again", async () => {
+    const client = createClient({ signals: { staleTimeMs: 30_000 } });
+    const lookup = () => client.resourceCountsSignal({ resources: ["note"] });
+    const original = lookup();
+    await visit(original);
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    const recreated = lookup();
+    expect(recreated).not.toBe(original);
+    expect((await comeBack(recreated)).requests).toBe(1);
   });
 
   it("reuses one relation read when a write already scheduled a refresh", async () => {
@@ -368,8 +379,9 @@ describe("local writes while no one subscribes", () => {
 });
 
 describe("sync write boundaries", () => {
-  it.each(["clone", "push"] as const)("invalidates freshness before the %s hook finishes", async (phase) => {
+  it.each(["clone", "cloneNow", "push"] as const)("invalidates freshness before the %s hook finishes", async (operationName) => {
     const storage = new MemoryStorageAdapter();
+    const phase = operationName === "cloneNow" ? "clone" : operationName;
     let finishHook!: () => void;
     const hookWait = new Promise<void>((resolve) => { finishHook = resolve; });
     const afterSync = vi.fn((_ctx: unknown, syncPhase: string) => syncPhase === phase ? hookWait : undefined);
@@ -382,7 +394,7 @@ describe("sync write boundaries", () => {
           isRemoteOnly: resource.name === "note",
         })),
       },
-      sync: { remote: "http://example.com", offlinability: phase === "push", pushInterval: 1_000 },
+      sync: { remote: "http://example.com", offlinability: operationName !== "clone", pushInterval: 1_000 },
       plugins: [{ name: "hold-sync", runsOn: ["client"], afterSync }],
     });
     const transport = DefaultHttpTransport.prototype;
@@ -405,7 +417,7 @@ describe("sync write boundaries", () => {
         });
         await vi.advanceTimersByTimeAsync(1_000);
       } else {
-        operation = client.sync.clone({});
+        operation = operationName === "cloneNow" ? client.sync.cloneNow() : client.sync.clone({});
         await settle();
       }
       expect(afterSync.mock.calls.some(([, syncPhase]) => syncPhase === phase)).toBe(true);
@@ -420,11 +432,14 @@ describe("sync write boundaries", () => {
     }
   });
 
-  it("invalidates a cached local read after the native controller pulls", async () => {
+  it.each(["pullNow", "start", "background pull"] as const)("invalidates a cached local read after native %s", async (operation) => {
     const storage = Object.assign(new MemoryStorageAdapter(), { __datafnNativeBacked: true as const });
     await storage.setHydrationState("note", "hydrating");
     await storage.setHydrationState("note", "ready");
     await storage.upsertRecord("note", { id: "note:a", label: "before" });
+    const write = () => storage.upsertRecord("note", { id: "note:a", label: "after" });
+    let onNativeEvent: ((event: DatafnBridgeEventEnvelope) => void) | undefined;
+    const unsubscribe = vi.fn();
     const remote = Object.assign(new DefaultHttpTransport("http://example.com"), { __datafnNativeBacked: true as const });
     const client = createClient({
       storage,
@@ -451,13 +466,16 @@ describe("sync write boundaries", () => {
                 capabilities: ["storage", "remote", "sync", "events", "health"],
               },
             }),
-            pullNow: () => storage.upsertRecord("note", { id: "note:a", label: "after" }),
-            start: async () => {},
+            pullNow: write,
+            start: write,
             stop: async () => {},
             cloneNow: async () => {},
             reconcileNow: async () => {},
             schedulePush: async () => {},
-            onEvent: () => () => {},
+            onEvent: (handler) => {
+              onNativeEvent = handler;
+              return unsubscribe;
+            },
           },
         },
       },
@@ -465,9 +483,20 @@ describe("sync write boundaries", () => {
     const list = client.table("note").signal({}, fresh);
     await visit(list);
     expect(list.get()).toEqual([{ id: "note:a", label: "before" }]);
-    await client.sync.pullNow();
+    if (operation === "background pull") {
+      await write();
+      onNativeEvent?.({
+        protocol: "datafn-bridge/v1",
+        event: "sync.status",
+        payload: { state: "running", action: "pullNow", backend: "datafn-server", resources: ["note"] },
+      });
+    } else {
+      await client.sync[operation]();
+    }
     await comeBack(list);
     expect(list.get()).toEqual([{ id: "note:a", label: "after" }]);
+    await client.destroy();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -511,6 +540,28 @@ describe("pulling into storage", () => {
     await settle();
     leave();
     expect(queried).toEqual(["note"]);
+  });
+
+  it.each([
+    ["relation filter", { filters: { "tags.label": "new" } }, "pull"],
+    ["bare relation projection", { select: ["label", "tags"] }, "pullNow"],
+  ] as const)("refreshes an open %s when only its related table changes", async (_name, query, operation) => {
+    const client = createClient({
+      storage: new MemoryStorageAdapter(),
+      sync: { remote: "http://example.com", offlinability: true },
+    });
+    const list = client.table("folder").signal(query);
+    const leave = list.subscribe(() => {});
+    await settle();
+    queried.length = 0;
+    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
+      ok: true,
+      result: { ok: true, records: { folder: [], tag: [{ id: "tag:a", label: "new" }] }, deleted: {}, cursors: { tag: "1" } },
+    });
+    await client.sync[operation]({});
+    await settle();
+    leave();
+    expect(queried).toEqual(["folder"]);
   });
 
   it("invalidates a result after an applied page followed by a failed pull", async () => {

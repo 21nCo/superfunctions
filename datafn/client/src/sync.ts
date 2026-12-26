@@ -10,7 +10,7 @@ import type { DatafnRemoteAdapter } from "./client.js";
 import type { DatafnStorageAdapter } from "./storage.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { createClientError } from "./errors.js";
-import { applyCloneResult, applyPullResult, pullChangedResources } from "./sync/apply.js";
+import { applyCloneResult, applyPullResult, pullRefreshResources } from "./sync/apply.js";
 import type { SyncWriteGuard, CloneResult, PullResult } from "./sync/apply.js";
 import { cloneUp as executeCloneUp } from "./sync/cloneUp.js";
 import type { CloneUpOptions, CloneUpResult, CloneUpDeps } from "./sync/cloneUp.js";
@@ -181,7 +181,7 @@ export function createSyncFacade(
       if (result.cursors) {
         context.cursors = result.cursors;
       }
-      context.resources = pullChangedResources(result, schema);
+      context.resources = pullRefreshResources(result, schema);
       // Calculate cursor delta (difference between new and old cursors)
       if (result.cursors) {
         const cursorDeltas: Record<string, number> = {};
