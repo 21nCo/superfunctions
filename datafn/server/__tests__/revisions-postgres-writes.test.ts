@@ -8,7 +8,7 @@
 import pg from "pg";
 import { Kysely, PostgresDialect } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
-import type { Adapter } from "@superfunctions/db";
+import { wrapWithRowLevelNamespace, type Adapter } from "@superfunctions/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   assignWriteRevisions,
@@ -388,16 +388,25 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
 
   it.each([
     ...["repeatable read", "serializable"].flatMap((isolation) =>
-      (["mutation", "transact", "push"] as const).map((route) => ({ isolation, route, configurable: true })),
+      (["mutation", "transact", "push"] as const).map((route) => ({ isolation, route, isolationSupport: "all" })),
     ),
-    { isolation: "repeatable read", route: "mutation", configurable: false },
-  ])("$route waits at $isolation (configurable isolation: $configurable)", async ({ isolation, route, configurable }) => {
-    const suffix = `${route}-${isolation.replace(" ", "-")}-${configurable}`;
+    { isolation: "repeatable read", route: "mutation", isolationSupport: "none" },
+    { isolation: "repeatable read", route: "mutation", isolationSupport: "serializable-only" },
+  ])("$route waits at $isolation (adapter isolation support: $isolationSupport)", async ({ isolation, route, isolationSupport }) => {
+    const supportsReadCommitted = isolationSupport === "all";
+    const suffix = `${route}-${isolation.replace(" ", "-")}-${isolationSupport}`;
     const firstId = `attachment:first-${suffix}`;
     const secondId = `attachment:second-${suffix}`;
-    const endpointDb: Adapter = configurable ? db : {
+    const endpointDb: Adapter = supportsReadCommitted ? db : {
       ...db,
-      capabilities: { ...db.capabilities, transactions: { ...db.capabilities.transactions, configurableIsolation: false } },
+      capabilities: {
+        ...db.capabilities,
+        transactions: {
+          ...db.capabilities.transactions,
+          configurableIsolation: isolationSupport !== "none",
+          isolation: isolationSupport === "none" ? undefined : ["serializable"],
+        },
+      },
       transaction: (work, options) => {
         expect(options).toBeUndefined();
         return db.transaction(work);
@@ -405,12 +414,16 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     };
     const app = await serveCleanup(endpointDb);
     await ensureCommitEventTables(endpointDb, namespace);
+    const scopedDb = wrapWithRowLevelNamespace(db, { enabled: true });
+    const namespaceRows = (id: string) =>
+      scopedDb.findMany({ model, namespace, where: [{ field: "id", operator: "eq", value: id }] });
 
     await withDefaultIsolation(isolation, async () => {
       const [connection] = await db.rawSql!.query("SELECT pg_backend_pid() AS pid");
       const fenceTaken = deferred();
       const firstWrite = runCommitEventTransaction(toAdapter(writing), { captureDeletes: false, fenceNamespace: namespace }, async (tx) => {
-        await tx.create({ model, namespace, data: { id: firstId, objectId: "first-payload" } });
+        const scopedTx = wrapWithRowLevelNamespace(tx, { enabled: true });
+        await scopedTx.create({ model, namespace, data: { id: firstId, objectId: "first-payload" } });
         fenceTaken.resolve();
         await expect.poll(async () => {
           const [lock] = await tx.rawSql!.query(
@@ -426,10 +439,10 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
         firstWrite,
         route === "push" ? app.push([fields]) : route === "transact" ? app.transact([fields]) : app.send(route, app.mutation(fields)),
       ]);
-      expect(await currentRows(firstId)).toMatchObject([{ id: firstId, objectId: "first-payload" }]);
-      if (configurable) {
+      expect(await namespaceRows(firstId)).toMatchObject([{ id: firstId, objectId: "first-payload" }]);
+      if (supportsReadCommitted) {
         expect(body.result, JSON.stringify(body)).toMatchObject({ ok: true });
-        expect(await currentRows(secondId)).toMatchObject([{ id: secondId, objectId: "second-payload" }]);
+        expect(await namespaceRows(secondId)).toMatchObject([{ id: secondId, objectId: "second-payload" }]);
       } else {
         expect(body.result).toMatchObject({ ok: false, errors: [{ message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, retryable: true }] });
         expect(await currentRows(secondId)).toEqual([]);
