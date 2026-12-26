@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   authenticateApiKey,
   authenticateRootApiKey,
@@ -46,6 +46,8 @@ async function start(kind: 'memory' | 'sqlite', apiKeyVerificationCache: boolean
   events.length = 0;
   return { ...context, config, keyId, secret, root, use, idOf, read, change, code, writes: vi.spyOn(config.database, 'update') };
 }
+afterEach(() => { vi.useRealTimers(); });
+
 type Way = 'request' | 'verify' | 'root';
 const WAYS: Way[] = ['request', 'verify', 'root'];
 
@@ -238,6 +240,8 @@ describe.each(['memory', 'sqlite'] as const)('without the verification cache on 
 it('reports a failed write for the request it belongs to', async () => {
   const { config, secret, root, events, idOf } = await start('memory', true);
   const { using } = withFailingWrites(config, 'test');
+  // The provider reads the real clock, and the key expires.
+  vi.useFakeTimers({ toFake: ['Date'], now: at(1_000) });
   await postApiKeyVerification(using, { authorization: `Bearer ${root.secret}` }, JSON.stringify({ secret }));
   await createTestServer(using).provider.authenticate(new Request('https://account.example.com/demo', {
     headers: { authorization: `Bearer ${secret}`, 'x-request-id': 'test-other-request' }
