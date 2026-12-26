@@ -1206,7 +1206,7 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   }
 
   /** A region with its own database. `failProfileWrites` fails that many profile inserts. */
-  function createRegion(regionId: 'us' | 'eu', lookupStore: ConditionalKVStoreAdapter, failProfileWrites = 0, kv?: KVStoreAdapter) {
+  function createRegion(regionId: 'us' | 'eu', lookupStore: ConditionalKVStoreAdapter, failProfileWrites = 0, kv?: KVStoreAdapter, overrides: Partial<AuthFnRuntimeConfig> = {}) {
     const database = memoryAdapter({ debug: false });
     const create = database.create.bind(database);
     database.create = (async (input: Parameters<typeof create>[0]) => {
@@ -1227,7 +1227,8 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
           providers: { google: { clientId: 'google-client-id', clientSecret: 'google-client-secret' } }
         }
       },
-      ...(kv ? { stores: { kv } } : {})
+      ...(kv ? { stores: { kv } } : {}),
+      ...overrides
     };
     const auth = createTestServer(config);
     return {
@@ -1352,11 +1353,12 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   });
 
   it.each([
-    { mode: 'direct', passState: true, conditional: true },
-    { mode: 'direct', passState: false, conditional: true },
-    { mode: 'direct', passState: false, conditional: false },
-    { mode: 'gateway', passState: true, conditional: true }
-  ] as const)('undoes its own $mode entry when a later critical step fails (hook passes state: $passState, swap: $conditional)', async ({ mode, passState, conditional }) => {
+    { mode: 'direct', passState: true, conditional: true, plugin: true },
+    { mode: 'direct', passState: true, conditional: true, plugin: false },
+    { mode: 'direct', passState: false, conditional: true, plugin: true },
+    { mode: 'direct', passState: false, conditional: false, plugin: true },
+    { mode: 'gateway', passState: true, conditional: true, plugin: true }
+  ] as const)('undoes its own $mode entry when a later critical step fails (hook passes state: $passState, swap: $conditional, plugin: $plugin)', async ({ mode, passState, conditional, plugin }) => {
     const { values, store } = createSharedDirectory();
     const pluginConfig = {
       regions,
@@ -1367,7 +1369,8 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     } as unknown as Parameters<typeof registerUserRegion>[1];
     const config: AuthFnRuntimeConfig = {
       ...createRegion('us', store).config,
-      environment: authFnMultiRegionEnvironment(pluginConfig)
+      environment: authFnMultiRegionEnvironment(pluginConfig),
+      ...(plugin ? {} : { plugins: [authFnPasswordPlugin()] })
     };
 
     await expect(signUpWithPassword(config, {
@@ -1411,6 +1414,88 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     expect(get).toHaveBeenNthCalledWith(2, key);
     expect(values.get(key)).toBe(ownerlessEntry);
     await expect(config.database.count({ model: 'region_profiles', namespace: 'authfn' })).resolves.toBe(0);
+  });
+
+  it('returns a retryable error when reading the entry again after a lost legacy migration fails', async () => {
+    const { values, store } = createSharedDirectory();
+    const { config } = createRegion('us', store);
+    const cause = new Error('test migration read failure');
+    values.set(email, ownerlessEntry);
+    let migrationLost = false;
+    const migrating: ConditionalKVStoreAdapter = {
+      ...store,
+      // As the DynamoDB store does: a lost insert reads the holder, which can fail.
+      setIfAbsent: async (input) => {
+        values.set(input.key, ownerlessEntry);
+        expect((await store.setIfAbsent(input)).inserted).toBe(false);
+        migrationLost = true;
+        throw cause;
+      }
+    };
+
+    await expect(registerOwner(config, migrating)).rejects.toMatchObject({
+      code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', status: 503, retryable: true, cause
+    });
+    expect(migrationLost).toBe(true);
+    expect(values.get(key)).toBe(ownerlessEntry);
+    await expect(config.database.count({ model: 'region_profiles', namespace: 'authfn' })).resolves.toBe(0);
+  });
+
+  /** A region whose server-wide hook, which only observes, registers the user instead of the plugin. */
+  function createHookRegion(lookupStore: ConditionalKVStoreAdapter, afterRegistration?: () => void) {
+    return createRegion('us', lookupStore, 0, undefined, {
+      plugins: [authFnPasswordPlugin()],
+      hooks: {
+        afterUserCreate: async (ctx, user) => {
+          if (!ctx.config || !ctx.environment) throw new Error('Expected the sign-up context');
+          await registerUserRegion(ctx.config, { regions, lookupStore }, {
+            user: { id: String(user.id), primaryEmail: email },
+            environment: ctx.environment,
+            request: ctx.request,
+            operationState: ctx.operationState
+          });
+          afterRegistration?.();
+        }
+      }
+    });
+  }
+
+  it.each([
+    { loss: 'names the winner', unreadable: false, status: 409, code: 'AUTHFN_REGION_MISMATCH' },
+    { loss: 'cannot show the winner', unreadable: true, status: 503, code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE' }
+  ])('fails the sign-up when a claim lost in a server-wide hook $loss', async ({ unreadable, status, code }) => {
+    const { values, store } = createSharedDirectory();
+    const eu = createRegion('eu', store);
+    let winningEntry: string | undefined;
+    const us = createHookRegion({
+      ...store,
+      get: async (id) => (unreadable ? null : store.get(id)),
+      setIfAbsent: async (input) => {
+        expect((await eu.signUp()).status).toBe(200);
+        winningEntry = values.get(key);
+        const result = await store.setIfAbsent(input);
+        return unreadable ? { inserted: result.inserted } : result;
+      }
+    });
+
+    const lost = await us.signUp();
+    expect(lost.status).toBe(status);
+    expect((await lost.json()).error).toMatchObject({ code, retryable: status === 503 });
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+    expect(winningEntry).toBeDefined();
+    expect([...values]).toEqual([[key, winningEntry]]);
+  });
+
+  it('keeps the sign-up when a server-wide hook fails for another reason', async () => {
+    const { values, store } = createSharedDirectory();
+    const afterRegistration = vi.fn(() => { throw new AuthFnConflictError('unrelated hook failure'); });
+    const us = createHookRegion(store, afterRegistration);
+
+    expect((await us.signUp()).status).toBe(200);
+    expect(afterRegistration).toHaveBeenCalledOnce();
+    await expect(us.rowCounts()).resolves.toEqual([1, 1, 1]);
+    const user = await findUserByPrimaryEmail(us.config, email);
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: 'us' });
   });
 
   it.each(['loses', 'wins'] as const)('keeps the entry when a registration that %s the claim fails after its twin committed', async (outcome) => {

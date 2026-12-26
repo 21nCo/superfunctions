@@ -24,6 +24,7 @@ import {
 } from './cache.js';
 import {
   AuthFnConfigError,
+  AuthFnError,
   AuthFnRegionLookupUnavailableError,
   AuthFnRegionMismatchError,
   AuthFnValidationError
@@ -38,6 +39,7 @@ import { findUserById, findUserByPrimaryEmail } from './users.js';
 
 const multiRegionEnvironmentConfig = Symbol.for('authfn.multiRegionEnvironmentConfig');
 const REGION_LOOKUP_RELEASES = Symbol.for('authfn.regionLookupReleases');
+const REGION_CLAIM_FAILURE = Symbol.for('authfn.regionClaimFailure');
 const REGION_CLAIM_ATTEMPTS = 3;
 /** The sign-ups running now, by the id of the user each one created. */
 const runningSignUps = new Map<string, Map<symbol, unknown>>();
@@ -478,10 +480,12 @@ export async function registerUserRegion(
         conflict = await claimRegionLookup(config, store, lookupRecord, (undo) => {
           undoClaim = undo;
         }).catch(async (error: unknown) => {
+          operationState.set(REGION_CLAIM_FAILURE, error);
           // Drop the miss cached before the claim, so the next lookup asks the store.
           await deleteCachedValue(getAuthFnCacheStore(config), cacheKey);
           throw error;
         });
+        if (!conflict) operationState.delete(REGION_CLAIM_FAILURE);
       } else {
         const migratedRecord = await readLookupStoreRecord(store, identifier);
         const result = migratedRecord
@@ -505,6 +509,14 @@ export async function registerUserRegion(
       }
       if (conflict) {
         const existing = lookupFromRecord(conflict);
+        const mismatch = new AuthFnRegionMismatchError('Identifier is already registered in another region authority', {
+          identifier,
+          regionId: existing.regionId,
+          authority: existing.authority,
+          redirectTo: existing.authority,
+          continueLocally: false
+        });
+        operationState?.set(REGION_CLAIM_FAILURE, mismatch);
         await setCachedJson(getAuthFnCacheStore(config), {
           key: cacheKey,
           value: {
@@ -527,13 +539,7 @@ export async function registerUserRegion(
             authority: existing.authority
           }
         });
-        throw new AuthFnRegionMismatchError('Identifier is already registered in another region authority', {
-          identifier,
-          regionId: existing.regionId,
-          authority: existing.authority,
-          redirectTo: existing.authority,
-          continueLocally: false
-        });
+        throw mismatch;
       }
     }
   }
@@ -651,6 +657,11 @@ export async function releaseRegisteredRegionLookup(operationState: Map<symbol, 
   if (failed) throw failed.reason;
 }
 
+/** Throws the error of this sign-up's last claim when that claim failed, also if a hook swallowed it. */
+export function assertRegionLookupClaimed(operationState: Map<symbol, unknown>): void {
+  if (operationState.has(REGION_CLAIM_FAILURE)) throw operationState.get(REGION_CLAIM_FAILURE);
+}
+
 function registeredReleases(operationState: Map<symbol, unknown>): Set<() => Promise<void>> {
   const registered = operationState.get(REGION_LOOKUP_RELEASES);
   if (registered instanceof Set) return registered as Set<() => Promise<void>>;
@@ -683,12 +694,13 @@ async function claimRegionLookup(
   // The claim id makes this value unique, so finding it proves this very write.
   const value = JSON.stringify({ ...record, namespace: namespace(config), claimId: createIdentifier('claim') });
 
-  const known = await readLookupStoreRecord(store, record.identifier);
-  // Only what the key holds now counts: `known` may have been released since.
   let held: string | null;
   try {
+    const known = await readLookupStoreRecord(store, record.identifier);
+    // Only what the key holds now counts: `known` may have been released since.
     held = known ? await store.get(key) : null;
   } catch (cause) {
+    if (cause instanceof AuthFnError) throw cause;
     throw new AuthFnRegionLookupUnavailableError({ cause });
   }
   for (let attempt = 0; attempt < REGION_CLAIM_ATTEMPTS; attempt += 1) {

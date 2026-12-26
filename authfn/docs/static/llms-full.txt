@@ -6413,6 +6413,10 @@ entry already names its user, or claims an eligible entry through
 reads the entry again. An unresolved claim returns the retryable
 `AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503) and rolls back local writes.
 
+A failed claim also fails the sign-up when your own server-wide
+`afterUserCreate` hook made it with `registerUserRegion`. Other errors from
+that hook are still only observed.
+
 If password sign-up fails later, AuthFn uses `compareAndSet` to expire its
 exact claim in place, or restore the previous value when it replaced a legacy
 entry without a user ID. The claim ID makes the write identifiable. A store

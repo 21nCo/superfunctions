@@ -30,6 +30,7 @@ import {
 import { emitAuthEvent, eventRequestId } from './observability.js';
 import { updateRowIfMatches } from './conditional-update.js';
 import {
+  assertRegionLookupClaimed,
   getMultiRegionPluginConfig,
   releaseRegisteredRegionLookup,
   trackSignUpRegionLookups,
@@ -190,6 +191,7 @@ export async function signUpWithPassword(
           throw afterHookError;
         }
       }
+      assertRegionLookupClaimed(operationState);
       return { user, credential };
     } catch (error) {
       await rollbackPasswordSignUp(config, user.id, operationState, user.primaryEmail, credential?.id);
@@ -863,15 +865,14 @@ async function rollbackPasswordSignUp(
 ): Promise<void> {
   const failures: string[] = [];
   const multiRegion = getMultiRegionPluginConfig(config);
-  if (primaryEmail && multiRegion) {
-    // Gateway placement settles ownership before sign-up runs, and without a
-    // store there is only a cached lookup to drop. A direct entry may belong to
-    // another region, so only this sign-up's own claim is undone.
-    await (multiRegion.routing?.mode === 'gateway' || !multiRegion.lookupStore
-      ? unregisterRegionLookupForIdentifier(config, multiRegion, primaryEmail)
-      : releaseRegisteredRegionLookup(operationState))
-      .catch((error) => failures.push(readRollbackFailure('region_lookup.delete', error)));
-  }
+  // Gateway placement settles ownership before sign-up runs, and without a
+  // store there is only a cached lookup to drop. A direct entry may belong to
+  // another region, so only this sign-up's own claim is undone, also when a
+  // custom hook made it without the multi-region plugin.
+  await (primaryEmail && multiRegion && (multiRegion.routing?.mode === 'gateway' || !multiRegion.lookupStore)
+    ? unregisterRegionLookupForIdentifier(config, multiRegion, primaryEmail)
+    : releaseRegisteredRegionLookup(operationState))
+    .catch((error) => failures.push(readRollbackFailure('region_lookup.delete', error)));
 
   if (credentialId) {
     await config.database.delete({
