@@ -2,6 +2,8 @@ import { migrateToVersion } from './migrations';
 import type { DesignCatalog, DesignResult, DesignV1 } from './types';
 import { validateDesign } from './validate';
 
+export { compileReact } from './compile/react';
+export type { CompileResult, DesignCompilerCatalog, DesignCompilerPrimitive, DesignCompilerProp, DesignCompilerSlot } from './compile/types';
 export type {
   DesignAlternative,
   DesignAlternativeGroup,

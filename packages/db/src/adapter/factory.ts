@@ -6,6 +6,7 @@ import type { FindRelatedPageParams, RelatedPageScope } from './related-page.js'
 import { mergeCapabilities } from './capabilities.js';
 import { carryDeleteReturningScopes } from './delete-returning-scope.js';
 import { OperationNotSupportedError } from './errors.js';
+import { assertIcontainsClause, ICONTAINS, rejectIcontainsInDeleteReturning } from './icontains.js';
 import {
   assertJsonArrayMembershipValue,
   JSON_ARRAY_CONTAINS_ANY,
@@ -68,6 +69,7 @@ export function wrapDeleteManyReturning(
     assertNoWhereGroups(where, 'deleteManyReturning');
     logQuery(context, 'deleteManyReturning', params);
     rejectJsonArrayMembershipInDeleteReturning(where);
+    rejectIcontainsInDeleteReturning(where);
     validateExactTextWhere(where);
     for (const { operator, value } of where ?? []) {
       // An empty list would be invalid SQL or match every row, and a gap would bind no value.
@@ -201,6 +203,12 @@ function wrapAdapter(
           );
         }
         assertJsonArrayMembershipValue(clause.field, clause.value);
+        continue;
+      }
+      if (clause.operator === ICONTAINS) {
+        assertIcontainsClause(
+          clause, { id: config.adapterId, supported: capabilities.operations.caseInsensitiveContains }, upsert,
+        );
         continue;
       }
       if (clause.operator !== 'eq_exact') continue;

@@ -41,12 +41,26 @@ export interface AdapterConfig {
   kysely?: KyselyConfig;
 }
 
+/** The namespace settings the runtime Drizzle adapter builds its registry keys from. */
+export interface DrizzleNamespaceConfig {
+  /** Whether the runtime adapter namespaces its keys. */
+  enabled: boolean;
+  /** Global prefix before the library namespace name. */
+  prefix?: string;
+  /** Joins the prefix, name and model. Default: '_'. */
+  separator?: string;
+  /** Library namespace name passed to the adapter factory. Default: 'default', the name `drizzleAdapter` uses. */
+  name?: string;
+}
+
 export interface DrizzleConfig {
   dialect: 'postgres' | 'mysql' | 'sqlite';
   connectionString?: string;
   filename?: string;
   poolConfig?: any;
   schema?: Record<string, any>;
+  /** The runtime adapter's namespace settings. Omitted means disabled, as in `drizzleAdapter`. */
+  namespace?: DrizzleNamespaceConfig;
   schemaVersionsTable?: any;
 }
 

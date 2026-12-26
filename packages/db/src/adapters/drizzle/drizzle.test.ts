@@ -5,10 +5,13 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
+import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
+import { mysqlTable, varchar } from 'drizzle-orm/mysql-core';
+import { drizzle as drizzleMysql } from 'drizzle-orm/mysql-proxy';
+import { sqliteTable, text, integer, withReplicas } from 'drizzle-orm/sqlite-core';
 import Database from 'better-sqlite3';
 import { drizzleAdapter } from './index.js';
-import { NotFoundError } from '../../adapter/errors.js';
+import { NotFoundError, SchemaValidationError } from '../../adapter/errors.js';
 import { wrapWithRowLevelNamespace } from '../../adapter/row-level-namespace.js';
 import type { Adapter } from '../../adapter/types.js';
 import { expectDeleteManyReturningCapability } from '../../testing/transaction-conformance.js';
@@ -697,6 +700,46 @@ describe('DrizzleAdapter - Postgres/MySQL Dialect Support', () => {
     expect(executeCalls.length).toBeGreaterThan(0);
     expect(executeCalls[0].type).toBe('execute');
   });
+});
+
+it('compiles icontains to the guarded lower() form on MySQL', async () => {
+  const books = mysqlTable('books', { title: varchar('title', { length: 255 }) });
+  const query = vi.fn(async (_sql: string, _params: unknown[]) => ({ rows: [] }));
+  const adapter = drizzleAdapter({ db: drizzleMysql(query, { schema: { books } }), dialect: 'mysql' });
+  await adapter.findMany({ model: 'books', where: [{ field: 'title', operator: 'icontains', value: '50%_!\\' }] });
+  expect(query.mock.calls.map(([sql, params]) => ({ sql: sql.replace(/\s+/g, ' '), params }))).toEqual([{
+    sql: "select `title` from `books` where (charset(`books`.`title`) <> 'binary' "
+      + 'AND lower(CONVERT(`books`.`title` USING utf8mb4) COLLATE utf8mb4_bin) '
+      + "LIKE lower(CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!')",
+    params: ['%50!%!_!!!\\%'],
+  }]);
+});
+
+it('rejects an icontains value whose pattern D1 would refuse, before the query runs', async () => {
+  const books = sqliteTable('books', { title: text('title') });
+  const bound = vi.fn((..._params: unknown[]) => ({ raw: async () => [] }));
+  const binding = { prepare: () => ({ bind: bound }) } as unknown as Parameters<typeof drizzleD1>[0];
+  const adapter = drizzleAdapter({ db: drizzleD1(binding, { schema: { books } }), dialect: 'sqlite' });
+  const search = (value: string) =>
+    adapter.findMany({ model: 'books', where: [{ field: 'title', operator: 'icontains', value }] });
+
+  for (const value of ['a'.repeat(49), 'é'.repeat(25), '%'.repeat(25)]) {
+    await expect(search(value)).rejects.toBeInstanceOf(SchemaValidationError);
+  }
+  expect(bound).not.toHaveBeenCalled();
+  expect(await search('a'.repeat(48))).toEqual([]);
+  expect(bound).toHaveBeenCalledWith(`%${'a'.repeat(48)}%`);
+});
+
+it('rejects a value too long for D1 behind withReplicas', async () => {
+  const books = sqliteTable('books', { title: text('title') });
+  const prepare = vi.fn();
+  const connect = () => drizzleD1({ prepare } as unknown as Parameters<typeof drizzleD1>[0], { schema: { books } });
+  const adapter = drizzleAdapter({ db: withReplicas(connect(), [connect()]), dialect: 'sqlite' });
+  const where = [{ field: 'title', operator: 'icontains' as const, value: 'a'.repeat(49) }];
+  await expect(adapter.findMany({ model: 'books', where })).rejects.toBeInstanceOf(SchemaValidationError);
+  await expect(adapter.deleteMany({ model: 'books', where })).rejects.toBeInstanceOf(SchemaValidationError);
+  expect(prepare).not.toHaveBeenCalled();
 });
 
 it('omits delete results in a MySQL transaction', async () => {
