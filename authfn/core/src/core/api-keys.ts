@@ -708,7 +708,7 @@ type ApiKeyCheckConfig = Pick<
 export async function authenticateApiKey(
   config: ApiKeyCheckConfig & Pick<AuthFnRuntimeConfig, 'scopes'>,
   secret: string,
-  options?: { now?: () => Date }
+  options?: { now?: () => Date; /** The request a failed usage write is reported for. */ requestId?: string }
 ): Promise<AuthFnApiKeySession | null> {
   const used = await useApiKey(config, [hashSecret(secret)], options);
   if (!used) {
@@ -758,7 +758,7 @@ export async function authenticateApiKey(
 export async function authenticateRootApiKey(
   config: ApiKeyCheckConfig,
   secret: string,
-  options?: { now?: () => Date }
+  options?: { now?: () => Date; /** The request a failed usage write is reported for. */ requestId?: string }
 ): Promise<RootApiKeyPrincipal | null> {
   const hashes = (['tenant', 'installation'] as const).map((type) => hashRootApiKeySecret(secret, type));
   const used = await useApiKey(config, hashes, options);
@@ -962,7 +962,7 @@ interface RefusedApiKeyCheck {
 async function useApiKey(
   config: ApiKeyCheckConfig,
   secretHashes: string[],
-  options?: { now?: () => Date }
+  options?: { now?: () => Date; requestId?: string }
 ): Promise<Extract<ApiKeyCheck, { code: 'allowed' }> | null> {
   const checked = await checkApiKey(config, secretHashes, options);
   if (checked.code === 'revoked') {

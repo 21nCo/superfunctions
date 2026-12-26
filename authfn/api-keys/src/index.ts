@@ -184,7 +184,8 @@ function createApiKeyRoutes(
   const requireRootKey = async (request: Request): Promise<RootApiKeyPrincipal> => {
     const credential = readAuthorizationCredential(request);
     const root = credential && await authenticateRootApiKey(ctx.config, credential.secret, {
-      now: runtimeConfig.now
+      now: runtimeConfig.now,
+      requestId: eventRequestId(request)
     }).catch((error: unknown) => {
       if (error instanceof AuthFnApiKeyRevokedError) return null;
       throw error;

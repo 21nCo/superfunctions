@@ -14,6 +14,7 @@ import {
 import { hashSecret } from '../core/sessions.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
 import { aroundNextWrite, createDatabase, NOW, postApiKeyVerification, setup } from './api-key-helpers.js';
+import { createTestServer } from './test-server.js';
 
 const OPERATOR = { operator: true } as const;
 const LATER = new Date(NOW.getTime() + 86_400_000);
@@ -232,6 +233,20 @@ describe.each(['memory', 'sqlite'] as const)('without the verification cache on 
     expect(await code(at(elapsed), { ...config, database })).toBe('revoked');
     expect(await read()).toEqual(revoked);
   });
+});
+
+it('reports a failed write for the request it belongs to', async () => {
+  const { config, secret, root, events, idOf } = await start('memory', true);
+  const { using } = withFailingWrites(config, 'test');
+  await postApiKeyVerification(using, { authorization: `Bearer ${root.secret}` }, JSON.stringify({ secret }));
+  await createTestServer(using).provider.authenticate(new Request('https://account.example.com/demo', {
+    headers: { authorization: `Bearer ${secret}`, 'x-request-id': 'test-other-request' }
+  }));
+  expect(events.filter(({ type }) => type === 'authfn.api_key.last_used_failed')).toMatchObject([
+    { requestId: 'test-request', metadata: { keyId: idOf('root') } },
+    { requestId: 'test-request', metadata: { keyId: idOf('verify') } },
+    { requestId: 'test-other-request', metadata: { keyId: idOf('request') } }
+  ]);
 });
 
 it.each([[false, 6], [true, 2]] as const)('counts the root key too on POST /auth/api-keys/verify with the cache %s', async (cache, expected) => {
