@@ -119,6 +119,9 @@ describe("parameter pattern time bound", () => {
     // A long class written by hand costs as much as a property set.
     [`[^${Array.from({ length: 60 }, (_, index) => String.fromCodePoint(0x1f000 + 2 * index)).join("")}]{8}`, "too long"],
     [`${astralClass(12)}{8}`, "too long"],
+    [`${astralClass(4)}{20}`, "too long"],
+    // One alternative without ^ leaves the whole pattern unanchored.
+    ["^\\P{L}{8}a{20}\\S{20}|.{10}$", "too long"],
     [`${astralClass(200).repeat(2)}${astralClass(4).repeat(6)}`, "too long"],
     [`^(?:${"z".repeat(540)})+${"[A-z]{1000}".repeat(16)}$`, "too long"],
     // Capture groups are saved on every round.

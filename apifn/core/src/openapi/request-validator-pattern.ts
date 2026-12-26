@@ -7,11 +7,12 @@ const MAX_PATTERN_LENGTH = 1000;
 const MAX_STEPS = 5_000_000;
 const TOO_SLOW = "can take too long on a long value; anchor it with ^ or shorten it";
 /**
- * A class with more characters than LONG_CLASS, or more beyond U+FFFF than ASTRAL_CLASS, can split into as
- * many ranges as a Unicode property set. A longer class counts once for every LONG_CLASS characters.
+ * A class with more characters than LONG_CLASS can split into as many ranges as a Unicode property set, and
+ * counts as one for every LONG_CLASS characters. Characters beyond U+FFFF split a class much sooner, so every
+ * ASTRAL_CLASS of them count as one.
  */
 const LONG_CLASS = 100;
-const ASTRAL_CLASS = 4;
+const ASTRAL_CLASS = 8;
 /**
  * Steps charged for one such set, which engines compile during the first matches. Without a
  * leading ^ they also build a search table from several sets at once, which costs far more.
@@ -137,8 +138,11 @@ function readSequences(source: string): Item[][] {
     const properties = text.match(/\\p\{/gi)?.length ?? 0;
     const cost = 1 + 10 * properties + Math.floor(text.length / 20);
     const astral = text.match(/[\u{10000}-\u{10ffff}]|\\u\{/gu)?.length ?? 0;
-    const bySize = text.length > LONG_CLASS ? Math.ceil(text.length / LONG_CLASS) : Number(astral > ASTRAL_CLASS);
-    const largeSets = Math.max(properties, bySize);
+    const largeSets = Math.max(
+      properties,
+      text.length > LONG_CLASS ? Math.ceil(text.length / LONG_CLASS) : 0,
+      text.startsWith("[") ? astral / ASTRAL_CLASS : 0,
+    );
     return [[{ matcher: new RegExp(`^${text}$`, "u"), cost, largeSets, members }]];
   };
   const readQuantified = (): Item[][] => {
@@ -187,7 +191,7 @@ function readSequences(source: string): Item[][] {
  * one of those lengths is left, so the steps of two repetitions add up instead of multiplying. The
  * comparisons this check itself needs at creation count too.
  */
-function countSteps(sequence: readonly Item[]): number {
+function countSteps(sequence: readonly Item[], anchored: boolean): number {
   let steps = 1;
   let comparisons = 0;
   let largeSets = 0;
@@ -218,7 +222,6 @@ function countSteps(sequence: readonly Item[]): number {
     else open.passed.add(item);
   }
   // Without a leading ^, the search starts again at every character.
-  const anchored = sequence.find((item) => item !== "(") === "^";
   return (
     comparisons +
     steps * (anchored ? 1 : MAX_PATTERN_VALUE_LENGTH) +
@@ -240,8 +243,11 @@ export function compileBoundedPattern(source: string): RegExp {
     throw new Error("is not a valid Unicode regular expression");
   }
   let steps = 0;
-  for (const sequence of readSequences(source)) {
-    steps += countSteps(sequence);
+  const sequences = readSequences(source);
+  // Engines treat a pattern as anchored only when every alternative is.
+  const anchored = sequences.every((sequence) => sequence.find((item) => item !== "(") === "^");
+  for (const sequence of sequences) {
+    steps += countSteps(sequence, anchored);
     if (steps > MAX_STEPS) throw new Error(TOO_SLOW);
   }
   return pattern;
