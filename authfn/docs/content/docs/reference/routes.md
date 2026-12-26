@@ -64,6 +64,7 @@ The interactive [API reference](../api) renders the same data with request / res
 | `GET` | `/auth/api-keys` | `listApiKeys` | List the current user's API keys, at most 100 per page. Query: `limit`, `cursor`. |
 | `POST` | `/auth/api-keys` | `createApiKey` | Create a new API key — secret returned once. |
 | `POST` | `/auth/api-keys/root` | `issueRootApiKey` | Issue a root key for one of the current user's tenants — secret returned once. |
+| `POST` | `/auth/api-keys/verify` | `verifyApiKey` | Verify a key with a root key, from a server. No session. |
 | `GET` | `/auth/api-keys/{keyId}` | `getApiKey` | Read one of the current user's API keys. |
 | `PATCH` | `/auth/api-keys/{keyId}` | `updateApiKey` | Change a key's name, scopes, metadata or expiry. |
 | `POST` | `/auth/api-keys/{keyId}/disable` | `disableApiKey` | Stop a key from authenticating until it is enabled. |

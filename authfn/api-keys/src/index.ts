@@ -11,6 +11,7 @@ import {
 } from 'authfn';
 import {
   assertApiKeyLifetime,
+  authenticateRootApiKey,
   createApiKey,
   createApiKeyCredentialPlacementSource,
   getApiKey,
@@ -21,19 +22,23 @@ import {
   rotateApiKey,
   setApiKeyEnabled,
   updateApiKey,
+  verifyApiKey,
+  type RootApiKeyPrincipal,
   type RootApiKeyScope,
   type RotateApiKeyInput,
   type UpdateApiKeyInput
 } from 'authfn/core/api-keys';
 import { resolveAuthFnCredentialPlacement } from 'authfn/core/credential-placement-lifecycle';
-import { assertValidCsrf, requireCookieSession } from 'authfn/core/sessions';
+import { assertValidCsrf, readAuthorizationCredential, requireCookieSession } from 'authfn/core/sessions';
 import { createAuthFnRouteMeta, readOptionalJson } from 'authfn/http/router';
 import { jsonSuccess } from 'authfn/http/envelopes';
 import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
 import {
+  AuthFnApiKeyRevokedError,
   AuthFnConfigError,
   AuthFnPlacementDirectoryUnavailableError,
   AuthFnReauthenticationRequiredError,
+  AuthFnUnauthenticatedError,
   AuthFnValidationError
 } from 'authfn/core/errors';
 import type { AuthFnSessionRecord } from 'authfn';
@@ -172,6 +177,22 @@ function createApiKeyRoutes(
     }
   });
 
+  /**
+   * The root key a machine presents. Cookies are never read, and every other
+   * credential, or a root key that may not act, gets the same refusal.
+   */
+  const requireRootKey = async (request: Request): Promise<RootApiKeyPrincipal> => {
+    const credential = readAuthorizationCredential(request);
+    const root = credential && await authenticateRootApiKey(ctx.config, credential.secret, {
+      now: runtimeConfig.now
+    }).catch((error: unknown) => {
+      if (error instanceof AuthFnApiKeyRevokedError) return null;
+      throw error;
+    });
+    if (!root) throw new AuthFnUnauthenticatedError('A valid root key is required');
+    return root;
+  };
+
   return [
     {
       method: 'POST',
@@ -266,6 +287,21 @@ function createApiKeyRoutes(
         }, {
           status: 201
         });
+      }
+    },
+    {
+      method: 'POST',
+      path: '/api-keys/verify',
+      meta: createAuthFnRouteMeta('verifyApiKey', 'Verify an API key with a root key', { mode: 'bearer' }),
+      handler: async (request) => {
+        const root = await requireRootKey(request);
+        const secret = await readCandidateSecret(request);
+        // Emits the event, and answers `invalid` for a key outside the root key's scope.
+        const verification = await verifyApiKey(ctx.config, root, secret, {
+          now: runtimeConfig.now,
+          requestId: eventRequestId(request)
+        });
+        return jsonSuccess(request, verification, { headers: { 'cache-control': 'no-store' } });
       }
     },
     {
@@ -449,6 +485,19 @@ function readRootKeyRequest(body: unknown): {
     throw new AuthFnValidationError('API key expiry must be a valid date', { field: 'expiresAt' });
   }
   return request;
+}
+
+/**
+ * The key to verify, from a body of exactly `{ secret }`. The error is always
+ * the same: the parser's message or an unknown field's name can hold the key.
+ */
+async function readCandidateSecret(request: Request): Promise<string> {
+  const body: unknown = await request.json().catch(() => null);
+  if (typeof body === 'object' && body !== null && Object.keys(body).length === 1
+    && 'secret' in body && typeof body.secret === 'string') {
+    return body.secret;
+  }
+  throw new AuthFnValidationError('The body must be { "secret": "<the API key to verify>" }');
 }
 
 /** Anything but digits becomes NaN, which `listApiKeys` rejects with HTTP 400. */
