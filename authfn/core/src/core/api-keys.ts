@@ -19,6 +19,7 @@ import {
   AuthFnApiKeyRevokedError,
   AuthFnConfigError,
   AuthFnConflictError,
+  AuthFnError,
   AuthFnNotFoundError,
   AuthFnValidationError
 } from './errors.js';
@@ -77,6 +78,10 @@ export interface SanitizedApiKey {
 export interface ApiKeyDetail extends SanitizedApiKey {
   /** The key's own state when it was read; the first that applies of revoked, expired and disabled. */
   status: ApiKeyStatus;
+  /** The key this one was issued to replace by `rotateApiKey`; null for any other key. */
+  replacesKeyId: string | null;
+  /** The key issued to replace this one; this key works until it is revoked. */
+  replacedByKeyId: string | null;
 }
 
 export type ApiKeyStatus = 'active' | 'disabled' | 'expired' | 'revoked';
@@ -102,6 +107,11 @@ export interface UpdateApiKeyInput {
   expiresAt?: Date | null;
 }
 
+export interface RotateApiKeyInput {
+  /** The new key's expiry; the old key's when omitted, none when null. */
+  expiresAt?: Date | null;
+}
+
 export interface ListApiKeysOptions {
   /** Returns only the keys issued for this identity. */
   externalIdentity?: string;
@@ -121,21 +131,34 @@ export interface ApiKeyPage {
 /** The most keys one page holds. A higher requested limit is lowered to it. */
 export const AUTHFN_API_KEY_PAGE_LIMIT = 100;
 
+export interface CreateApiKeyOptions {
+  now?: () => Date;
+  secretPrefix?: string;
+  /**
+   * An opted-in cell's credential placement (`resolveAuthFnCredentialPlacement`).
+   * Defaults to the cell's configured one when `config` is the full AuthFn
+   * runtime config; null turns it off. An owned key is indexed before it is
+   * stored and returned; an index failure stores and returns nothing
+   * (`AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE`).
+   */
+  credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
+}
+
 export async function createApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
   input: CreateApiKeyInput,
-  options?: {
-    now?: () => Date;
-    secretPrefix?: string;
-    /**
-     * An opted-in cell's credential placement (`resolveAuthFnCredentialPlacement`).
-     * Defaults to the cell's configured one when `config` is the full AuthFn
-     * runtime config; null turns it off. An owned key is indexed before it is
-     * stored and returned; an index failure stores and returns nothing
-     * (`AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE`).
-     */
-    credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
-  }
+  options?: CreateApiKeyOptions
+): Promise<CreatedApiKey> {
+  return issueApiKey(config, createIdentifier('key'), input, options);
+}
+
+async function issueApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
+  keyId: string,
+  input: CreateApiKeyInput,
+  options?: CreateApiKeyOptions,
+  /** Runs right before the key is stored; throwing stores nothing. */
+  assertStorable?: () => void
 ): Promise<CreatedApiKey> {
   assertValidApiKeyName(input.name);
   assertValidApiKeyExpiry(input.expiresAt);
@@ -165,7 +188,7 @@ export async function createApiKey(
   const now = options?.now?.() ?? new Date();
   const { secret, displayPrefix } = createApiKeySecret(options?.secretPrefix);
   const record: AuthFnApiKeyRecord = {
-    id: createIdentifier('key'),
+    id: keyId,
     userId,
     name: input.name,
     externalIdentity: input.externalIdentity ?? null,
@@ -186,11 +209,12 @@ export async function createApiKey(
     await indexAuthFnCredentialPlacement(placement, apiKeyCredential(record));
   }
   try {
-    await config.database.create<AuthFnApiKeyRecord>({
+    assertStorable?.();
+    await writeKeyRow(() => config.database.create<AuthFnApiKeyRecord>({
       model: 'api_keys',
       data: record,
       namespace: namespace(config)
-    });
+    }));
   } catch (error) {
     // The secret is never returned, so the key is unusable either way; the
     // retired entry keeps it from routing. The storage error is what is
@@ -207,6 +231,63 @@ export async function createApiKey(
     secret,
     record
   };
+}
+
+/**
+ * Issues a key that replaces one key in `scope`, with the same owner, name,
+ * scopes, metadata and external identity. The old key keeps working until it
+ * is revoked with `revokeApiKeyById`. Only an active key can be rotated, and
+ * only once: a revoked, expired, disabled or already replaced key fails with
+ * `AUTHFN_CONFLICT`, one outside the scope exactly like a missing one.
+ */
+export async function rotateApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
+  scope: ApiKeyReadScope,
+  keyId: string,
+  input: RotateApiKeyInput = {},
+  options?: CreateApiKeyOptions & {
+    /** The longest lifetime of the new key, counted from now; an expiry it inherits counts too. */
+    maxExpiresInSeconds?: number;
+  }
+): Promise<CreatedApiKey> {
+  const now = options?.now?.() ?? new Date();
+  const record = await findApiKeyInScope(config, scope, keyId);
+  const expiresAt = readRotationExpiry(input, record, now);
+  const { status, replacedByKeyId } = await describeApiKey(config, record, now);
+  if (status !== 'active') {
+    throw new AuthFnConflictError('Only an active API key can be rotated', { keyId, status });
+  }
+  assertApiKeyLifetime(expiresAt, options?.maxExpiresInSeconds, now);
+  // The new ID follows from the old one, so the primary key lets one of two
+  // concurrent rotations store its key; the other stores nothing.
+  const newKeyId = assertAuthFnDatabaseKeyLength(nextApiKeyId(keyId), 'keyId');
+  const alreadyReplaced = () =>
+    new AuthFnConflictError('The API key already has a replacement', { keyId, replacedByKeyId: newKeyId });
+  if (replacedByKeyId !== null) throw alreadyReplaced();
+  const created = await issueApiKey(config, newKeyId, {
+    userId: record.userId ?? null,
+    name: record.name ?? 'api-key',
+    externalIdentity: record.externalIdentity ?? undefined,
+    scopes: record.scopes ?? undefined,
+    metadata: record.metadata ?? undefined,
+    expiresAt: expiresAt ?? undefined
+  }, options, () => {
+    // A requested expiry may have passed since it was read; a dead key would use up the one rotation.
+    if (input.expiresAt) assertFutureExpiry(input.expiresAt, options?.now?.() ?? new Date());
+  }).catch(async (error: unknown) => {
+    const stored = await findApiKeyById(config, newKeyId).catch(() => null);
+    // Another owner's imported key may hold the ID; the caller must not learn of it.
+    throw stored && (stored.userId ?? null) === (record.userId ?? null) ? alreadyReplaced() : error;
+  });
+
+  // A key that stopped being active since it was read above must not live on in a replacement.
+  const current = await findApiKeyById(config, keyId);
+  const currentStatus = current ? readApiKeyStatus(current, options?.now?.() ?? new Date()) : 'revoked';
+  if (currentStatus !== 'active') {
+    await revokeApiKeyById(config, newKeyId, options);
+    throw new AuthFnConflictError('Only an active API key can be rotated', { keyId, status: currentStatus });
+  }
+  return created;
 }
 
 /**
@@ -261,7 +342,7 @@ export async function listApiKeys(
       const page = found.slice(0, limit);
       const now = options.now?.() ?? new Date();
       return {
-        keys: page.map((record) => describeApiKey(record, now)),
+        keys: await describeApiKeys(config, page, now),
         nextCursor: found.length > limit ? encodeApiKeyCursor(apiKeyPosition(page[page.length - 1])) : null
       };
     }
@@ -278,7 +359,7 @@ export async function getApiKey(
   keyId: string,
   options?: { now?: () => Date }
 ): Promise<ApiKeyDetail> {
-  return describeApiKey(await findApiKeyInScope(config, scope, keyId), options?.now?.() ?? new Date());
+  return describeApiKey(config, await findApiKeyInScope(config, scope, keyId), options?.now?.() ?? new Date());
 }
 
 /**
@@ -447,7 +528,7 @@ async function changeApiKey(
   if (changes.enabled !== undefined && stored.enabled == null) {
     throw new AuthFnConfigError('The api_keys table does not store enabled; apply AuthFn schema version 5', { keyId });
   }
-  return describeApiKey(stored, now);
+  return describeApiKey(config, stored, now);
 }
 
 /**
@@ -460,13 +541,13 @@ async function writeUnrevokedApiKey(
   changes: Partial<AuthFnApiKeyRecord>,
   now: Date
 ): Promise<{ applied: boolean; stored: AuthFnApiKeyRecord }> {
-  const outcome = await updateRowOutcome(
+  const outcome = await writeKeyRow(() => updateRowOutcome(
     config,
     'api_keys',
     keyId,
     [{ field: 'revokedAt', operator: 'eq', value: null }],
     { ...changes, updatedAt: now }
-  );
+  ));
   const stored = await findApiKeyById(config, keyId);
   if (!stored) {
     throw new AuthFnNotFoundError('API key not found', { keyId });
@@ -474,6 +555,32 @@ async function writeUnrevokedApiKey(
   // Revocation is final: a key that is unrevoked now was unrevoked at the
   // write, whatever the adapter reported about it.
   return { applied: outcome === 'applied' || !stored.revokedAt, stored };
+}
+
+/**
+ * Runs one write of a key's row. An adapter's error text can hold the row,
+ * the secret's hash included, and a failed request reports its error in an
+ * event. So only the error's class and code are kept, as the cause.
+ */
+async function writeKeyRow<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    const cause = new Error(readErrorCode(error) ?? 'no error code');
+    if (error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name)) cause.name = error.name;
+    throw new AuthFnError('AUTHFN_INTERNAL_ERROR', 'The API key could not be stored', {
+      status: 500,
+      retryable: true,
+      cause
+    });
+  }
+}
+
+/** The error's code or its cause's, such as `23505`, `P2002` or `SQLITE_BUSY`; never a longer value, such as a hash. */
+function readErrorCode(error: unknown): string | undefined {
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } | null };
+  return [code, cause?.code].find((value): value is string =>
+    typeof value === 'string' && /^[A-Z0-9_]{1,40}$/.test(value));
 }
 
 export async function authenticateApiKey(
@@ -507,7 +614,7 @@ export async function authenticateApiKey(
     }
   }
 
-  const updatedRecord = await config.database.update<AuthFnApiKeyRecord>({
+  const updatedRecord = await writeKeyRow(() => config.database.update<AuthFnApiKeyRecord>({
     model: 'api_keys',
     where: [{ field: 'id', operator: 'eq', value: record.id }],
     data: {
@@ -515,7 +622,7 @@ export async function authenticateApiKey(
       updatedAt: now
     },
     namespace: namespace(config)
-  });
+  }));
   // The key may have been revoked, disabled or expired since it was read above.
   if (!isApiKeyUsable(updatedRecord, now)) {
     return null;
@@ -676,8 +783,60 @@ export function sanitizeApiKeyRecord(record: AuthFnApiKeyRecord): SanitizedApiKe
   };
 }
 
-function describeApiKey(record: AuthFnApiKeyRecord, now: Date): ApiKeyDetail {
-  return { ...sanitizeApiKeyRecord(record), status: readApiKeyStatus(record, now) };
+async function describeApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  record: AuthFnApiKeyRecord,
+  now: Date
+): Promise<ApiKeyDetail> {
+  return (await describeApiKeys(config, [record], now))[0]!;
+}
+
+async function describeApiKeys(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  records: AuthFnApiKeyRecord[],
+  now: Date
+): Promise<ApiKeyDetail[]> {
+  const owners = new Map<string, string | null>();
+  for (let start = 0; start < records.length; start += REPLACEMENT_CHUNK_SIZE) {
+    const ids = records.slice(start, start + REPLACEMENT_CHUNK_SIZE).map(({ id }) => nextApiKeyId(id));
+    const found = await config.database.findMany<AuthFnApiKeyRecord>({ // NOSONAR S9382: at most two reads a page
+      model: 'api_keys',
+      where: [{ field: 'id', operator: 'in', value: ids }],
+      limit: ids.length,
+      namespace: namespace(config)
+    });
+    for (const { id, userId } of found) owners.set(id, userId ?? null);
+  }
+  return records.map((record) => {
+    const nextId = nextApiKeyId(record.id);
+    return {
+      ...sanitizeApiKeyRecord(record),
+      status: readApiKeyStatus(record, now),
+      replacesKeyId: previousApiKeyId(record.id),
+      // A replacement always has the owner of the key it replaces.
+      replacedByKeyId: owners.get(nextId) === (record.userId ?? null) ? nextId : null
+    };
+  });
+}
+
+/** IDs per read: Cloudflare D1 allows 100 bound parameters per statement. */
+const REPLACEMENT_CHUNK_SIZE = 50;
+
+/**
+ * Rotation is recorded in the key ID: `key_1` is replaced by `key_1_rot2`,
+ * that one by `key_1_rot3`. AuthFn gives no other key an ID of this form.
+ */
+const ROTATED_KEY_ID = /^(.+)_rot([2-9]|[1-9]\d{1,8})$/s;
+
+function nextApiKeyId(keyId: string): string {
+  const [, base = keyId, generation = '1'] = ROTATED_KEY_ID.exec(keyId) ?? [];
+  return `${base}_rot${Number(generation) + 1}`;
+}
+
+function previousApiKeyId(keyId: string): string | null {
+  const [, base, generation] = ROTATED_KEY_ID.exec(keyId) ?? [];
+  if (base === undefined) return null;
+  return generation === '2' ? base : `${base}_rot${Number(generation) - 1}`;
 }
 
 function readApiKeyStatus(record: AuthFnApiKeyRecord, now: Date): ApiKeyStatus {
@@ -827,6 +986,29 @@ function readApiKeyChanges(
   };
 }
 
+/** The new key's expiry, null for none. Any other field is refused, as in an update. */
+function readRotationExpiry(input: RotateApiKeyInput, record: AuthFnApiKeyRecord, now: Date): Date | null {
+  if (!isPlainObject(input)) {
+    throw new AuthFnValidationError('API key rotation must be an object');
+  }
+  const field = Object.keys(input).find((name) => name !== 'expiresAt');
+  if (field !== undefined) {
+    throw new AuthFnValidationError('API key field cannot be set in a rotation', { field });
+  }
+  const { expiresAt } = input;
+  if (expiresAt === undefined) return record.expiresAt ?? null;
+  if (expiresAt === null) return null;
+  assertValidDate(expiresAt);
+  assertFutureExpiry(expiresAt, now);
+  return expiresAt;
+}
+
+function assertFutureExpiry(expiresAt: Date, now: Date): void {
+  if (expiresAt.getTime() <= now.getTime()) {
+    throw new AuthFnValidationError('API key expiry must be in the future', { field: 'expiresAt' });
+  }
+}
+
 function isPlainObject(value: unknown): boolean {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -838,6 +1020,24 @@ function expiryTime(expiresAt: Date | null | undefined): number {
 
 function assertValidApiKeyExpiry(expiresAt: Date | undefined): void {
   if (expiresAt) assertValidDate(expiresAt);
+}
+
+/** `from` is when the key was or is being created. Without a maximum, any expiry and none are allowed. */
+export function assertApiKeyLifetime(
+  expiresAt: Date | null | undefined,
+  maxExpiresInSeconds: number | undefined,
+  from: Date
+): void {
+  if (maxExpiresInSeconds === undefined) {
+    return;
+  }
+  const latest = new Date(from).getTime() + maxExpiresInSeconds * 1000;
+  if (!(expiryTime(expiresAt) <= latest)) {
+    throw new AuthFnValidationError('API key expiry exceeds the allowed lifetime', {
+      field: 'expiresAt',
+      maxExpiresInSeconds
+    });
+  }
 }
 
 function assertValidDate(expiresAt: Date): void {
