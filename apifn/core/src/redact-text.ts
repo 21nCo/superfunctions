@@ -106,7 +106,7 @@ export type UrlRange = [number, number];
 /** A report marker ([REDACTED], [REDACTED: reason]) followed by & whitespace or the end. */
 const MASKED_VALUE = /^\[REDACTED(?:: [a-z ]{1,50})?\](?=[&\s]|$)/;
 
-export function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = [], elements: UrlRange[] = []): Array<[number, number]> {
+export function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = [], elements: UrlRange[] = [], auth?: (scheme: string, token: string) => void): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   let url = 0;
   let startFrom = 0;
@@ -294,8 +294,16 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     if (close < 0) break;
     begin.lastIndex = close;
   }
-  for (const match of text.matchAll(/\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9\-._~+/]+=*)/g)) {
-    if (isTokenShaped(match[1])) spans.push([match.index! + match[0].length - match[1].length, match.index! + match[0].length]);
+  const label = /\b(Bearer|Basic)[ \t]+/gi;
+  const credential = /[A-Za-z0-9\-._~+/]+=*/y;
+  for (let match = label.exec(text); match; match = label.exec(text)) {
+    const start = credential.lastIndex = label.lastIndex;
+    const token = credential.exec(text)?.[0];
+    // The rejected token may itself be a label. Resume at its start unless it is masked.
+    if (!token || !isTokenShaped(token)) continue;
+    label.lastIndex = credential.lastIndex;
+    spans.push([start, label.lastIndex]);
+    auth?.(match[1], token);
   }
   return spans;
 }

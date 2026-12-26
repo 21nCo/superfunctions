@@ -340,6 +340,8 @@ function excludedIn(text: string, key: string | undefined): Uint8Array {
   // The quoted value with its quotes (the opening quote, or the content's last character before a closing one); a
   // generated-looking one is still a value (as any opaque auth-param is).
   for (const match of text.matchAll(DESCRIPTIVE_QUOTED)) if (!isOpaqueValue(match[1])) mark(match.index + match[0].length - match[1].length - 1, match.index + match[0].length);
+  // A closing tag inside a masked XML span can repeat at the span's real boundary. Its slash and name are markup.
+  for (const match of text.matchAll(/<\/[A-Za-z_][\w.:-]*\s*>/g)) mark(match.index, match.index + match[0].length);
   let i = 0;
   while (i < text.length - 1) {
     let authority = -1;
@@ -640,23 +642,46 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 }
 
 /** A container's own slots, snapshotted once at admission (ownSlots): every later read comes from it, never the prototype chain. */
-export type Shape = Slot[] & { drift?: true };
+export type Shape = Slot[] & { drift?: true; unreadable?: true; readEntries?: Array<[string | number, unknown]> };
 
-/** One walk's slot budget: a container's width (an array's length, an object's own key count) is read once and reserved before its slots are snapshotted; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. A width that shifts by the snapshot's end (sameWidth) is marked drift: the caller withholds it from output and reads its admitted slots only for capture. stable() reads every admitted width again (once the walk's getters and traps have run): false when one moved. */
-export function slotBudget(limit: number, lost: () => void): ((value: object) => Shape | undefined) & { stable(): boolean } {
-  const rejected = new Set<object>();
-  let used = 0; const admitted: Array<[object, Shape]> = [];
+/** Reserve the width before snapshotting slots. Reuse the same snapshot (or rejection) under every capture owner. */
+export function slotBudget(limit: number, lost: () => void): ((value: object) => Shape | undefined) & { recheck(drifted: (shape: Shape) => void): void } {
+  const shapes = new Map<object, Shape | undefined>();
+  let used = 0;
   return Object.assign((value: object): Shape | undefined => {
-    const keys = rejected.has(value) ? undefined : safe((): unknown => (Array.isArray(value) ? value.length : Reflect.ownKeys(value)), undefined);
-    const width = typeof keys === "number" ? keys : Array.isArray(keys) && !Array.isArray(value) ? keys.length : NaN;
-    if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void rejected.add(value);
-    const slots = ((used += width), ownSlots(value, keys as number | string[], lost));
-    return sameWidth(value, slots) ? (admitted.push([value, slots]), slots) : Object.assign(slots, { drift: true as const });
-  }, { stable: (): boolean => admitted.every(([value, slots]) => sameWidth(value, slots)) });
+    if (shapes.has(value)) return shapes.get(value);
+    const array = safe(() => Array.isArray(value), undefined);
+    shapes.set(value, undefined);
+    if (array === undefined) return undefined;
+    const keys = safe(() => array ? (value as unknown[]).length : Reflect.ownKeys(value), undefined);
+    const width = typeof keys === "number" ? keys : Array.isArray(keys) && !array ? keys.length : NaN;
+    if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return undefined;
+    used += width;
+    let losses = 0;
+    const slots: Shape = ownSlots(value, keys!, () => { losses += 1; lost(); });
+    // An accessor marks capture incomplete even when it returns normally. Other snapshot losses mean an unreadable slot.
+    for (const [, slot] of slots) if (slot && !("value" in slot)) losses -= 1;
+    if (losses > 0) slots.unreadable = true;
+    if (!sameWidth(value, slots)) slots.drift = true;
+    shapes.set(value, slots);
+    return slots;
+  }, { recheck(drifted: (shape: Shape) => void): void {
+    for (const [value, shape] of shapes) if (shape && !shape.drift && !sameWidth(value, shape)) drifted(shape);
+  } });
 }
 
-/** The admitted slots' values, each from its snapshot (a getter run once; a throwing getter still ends the walk): a hole keeps its position, undefined. */
-export const entriesOf = (value: object, shape: Shape): Array<[string | number, unknown]> => shape.map(([key, slot]) => [key, slotValue(value, slot)]);
+/** Read each admitted getter once. Keep reading the remaining slots when one throws, including after an array hole. */
+export function entriesOf(value: object, shape: Shape, failed: (error: unknown) => void): Array<[string | number, unknown]> {
+  return shape.readEntries ??= shape.map(([key, slot]) => {
+    try {
+      return [key, slotValue(value, slot)];
+    } catch (error) {
+      shape.unreadable = true;
+      failed(error);
+      return [key, undefined];
+    }
+  });
+}
 
 /** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once). */
 export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
