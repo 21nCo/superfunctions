@@ -283,6 +283,13 @@ export function yourLibrary(config: YourLibraryConfig = {}) {
 }
 ```
 
+The app exports the description from a file that its CLI config lists in `libraries`:
+
+```typescript
+// app.ts
+export const app = yourLibrary({ plugins });
+```
+
 Importing the package and calling `yourLibrary()` must not open a connection, load a database driver, start a process or need a secret. Those belong to `createServer({ database, ... })`.
 
 ### Add Package Metadata

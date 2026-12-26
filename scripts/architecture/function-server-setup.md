@@ -9,7 +9,7 @@ How a Superfunction is set up on a server. The short rules are in the repository
 export const auth = authfn({ plugins: [authFnPasswordPlugin(), authFnApiKeyPlugin()] });
 
 // server.ts: the running part.
-const server = auth.createServer({ database, baseUrl });
+const server = auth.createServer({ database, environment });
 ```
 
 **The declaration** is a value made of schema, plugins and config. It has:
