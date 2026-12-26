@@ -455,6 +455,68 @@ A row-level namespace wrapper requires the underlying adapter to provide
 `findRelatedPageInNamespace` before it will read within a namespace.
 Standalone KV and indexed-directory stores have their own interfaces.
 
+### Fenced indexed-directory writes
+
+The Memory, Redis, DynamoDB and Cloudflare Durable Object directory factories
+also return a `FencedIndexedDirectoryStoreAdapter`. Call
+`mutateFenced({ key, scope, stamp: { generation, order }, record })` to upsert or
+pass `record: null` to delete. Both stamp components are non-negative safe
+integers. The mutation is copied and checked when you call, so later changes to
+the object you passed have no effect. A newer generation takes precedence even when its order starts at
+zero. The result is `applied`, `replayed` for the current stamp, or `stale` for
+an older stamp or a different scope. Retries must reuse the original stamp and
+operation.
+
+Pass the exact lookup key and the authoritative ownership scope. The first
+fenced operation claims that key for the scope, including when adopting an
+existing record. Use different lookup keys when different scopes can reuse a
+logical ID. Record expiration and deletion keep the ordering guard. Ordinary
+gets and index queries see only live records.
+
+Coordinate adoption across every writer of the affected keys before relying on
+the fence. The ordinary put, update, and delete methods remain available to
+legacy consumers. Fenced writes need Redis 7 or later (or a compatible
+server with script ACL checks), scripting and hash permissions, and a shared
+hash slot for all directory keys when using a cluster. Redis stores the guard
+and payload in separate fields at the directory record key. TTL on an adopted
+record requires Redis 7.4 or compatible hash field expiration. Ordinary Redis
+writes use string commands for legacy records and preserve the guard on adopted
+records. Drain in-flight ordinary writes before first fencing those keys.
+Keep ordering state in durable, non-evicting storage.
+
+Index entries from before the fence can outlive their record. Upserts never
+search for them. The first fenced delete of a key searches once and removes them:
+Redis scans the keyspace, DynamoDB scans the whole table, and a Durable Object
+lists its index entries. Allow those read commands when granting the fenced
+adapter permissions. Pass `newKey: true` on the first mutation of a key that no
+writer has used before, such as a freshly generated one, and its deletes never
+search. Leave it out when in doubt. If the key already has a record, the option
+is ignored.
+
+On Redis, the search removes memberships it can attribute to the directory.
+When a Redis index key can refer to more than one directory prefix, fenced
+writes that would change its membership are rejected before writing. Legacy
+discovery rejects ambiguous memberships unless it can attribute them to a
+nested directory. A directory whose own prefix contains `dir:index:` cannot
+run the search. Redis queries remove stale memberships from unambiguous sets
+when the client has scripting permission.
+
+In a Redis cluster, a query leaves a stale membership in place when the record
+and the index are in different hash slots, because it cannot check and remove
+them in one step. Results never include it, but each later query of that index
+value reads its record again. Give the directory one hash slot, for example with
+a hash tag in `prefix`, to have stale memberships removed.
+
+DynamoDB uses one transaction for the fence, record, and index edges. It
+rejects a mutation before writing if more than 98 distinct index edges would
+change. An edge changes when it is added or removed, and every edge of a record
+that has or had a TTL changes with each upsert, because its expiration moves
+with the record. Unchanged edges are not written again. A record can therefore
+grow past 98 edges over several upserts, but a delete removes them all: first
+upsert it with fewer indexes until at most 98 remain. The same applies before
+the first fenced delete of a legacy key.
+A Durable Object must expose transactional storage.
+
 The package test suite runs Memory and PGlite conformance checks. Point
 `SUPERFUNCTIONS_DB_TEST_POSTGRES_URL` to an empty disposable PostgreSQL
 database to also exercise node-postgres and postgres-js. The fixture creates

@@ -92,10 +92,18 @@ describe('redisIndexedDirectoryStore', () => {
       ],
     });
     expect(sendCommand).toHaveBeenCalledWith([
-      'SREM',
+      'EVAL',
+      expect.stringContaining(
+        "if (redis.call('GET', KEYS[i]) or '') == ARGV[j + 1] then\n    redis.call('SREM', KEYS[1], ARGV[j])",
+      ),
+      '3',
       'p:dir:index:email:ada@example.com',
+      'p:dir:record:expired',
+      'p:dir:record:moved',
       'expired',
+      '',
       'moved',
+      records.get('p:dir:record:moved'),
     ]);
   });
 });
