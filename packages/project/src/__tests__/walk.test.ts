@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { glob } from 'glob';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { walkFiles } from '../files/walk.js';
 
 const fixtures = fileURLToPath(new URL('../../../cli/src/__tests__/golden/fixtures/', import.meta.url));
@@ -27,6 +28,7 @@ describe('walkFiles', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -99,6 +101,22 @@ describe('walkFiles', () => {
     expect(await walkFiles(root)).toEqual(await legacy(root));
   });
 
+  it('uses the filesystem lookup rules for literal directory prefixes', async () => {
+    await write('Src/init.ts');
+    expect(await walkFiles(root)).toEqual(await legacy(root));
+  });
+
+  it('uses filesystem equivalence for differently cased names in the Git inventory', async () => {
+    git('init', '--quiet');
+    git('config', 'core.ignorecase', 'true');
+    await write('app/SRC/init.ts');
+    git('add', '.');
+    await rename(path.join(root, 'app/SRC'), path.join(root, 'app/renamed'));
+    await rename(path.join(root, 'app/renamed'), path.join(root, 'app/src'));
+    const trackedSpellingExists = lstatSync(path.join(root, 'app/SRC'), { throwIfNoEntry: false });
+    expect(await walkFiles(root)).toEqual(trackedSpellingExists ? [path.join(root, 'app/src/init.ts')] : []);
+  });
+
   it('handles overlapping patterns, ?, braces, and explicit files outside the scan root', async () => {
     await write('app/src/a1.ts', 'app/src/deep/a2.js', 'app/src/a22.ts', 'app/src/b1.ts', 'shared/init.ts');
     const cwd = path.join(root, 'app');
@@ -106,5 +124,48 @@ describe('walkFiles', () => {
     const patterns = ['./src/**/a?.{ts,js}', 'src/a1.ts', explicit];
     expect(await walkFiles(cwd, { patterns })).toEqual(await legacy(cwd, patterns));
     expect(await walkFiles(cwd, { patterns: [] })).toEqual([]);
+  });
+
+  it('expands brace alternatives before resolving their search roots', async () => {
+    await write('app/src/local.ts', 'shared/outside.ts');
+    const cwd = path.join(root, 'app');
+    const patterns = ['{src,../shared}/**/*.ts'];
+    const expected = await legacy(cwd, patterns);
+    expect(expected).toEqual([path.join(cwd, 'src/local.ts'), path.join(root, 'shared/outside.ts')]);
+    expect(await walkFiles(cwd, { patterns })).toEqual(expected);
+  });
+
+  it('preserves symlink matching when a globstar follows a relative or absolute prefix', async () => {
+    await write('app/target/init.ts', 'app/target/deep/init.ts', 'shared/target/init.ts', 'shared/target/deep/init.ts');
+    const cwd = path.join(root, 'app');
+    await symlink('target', path.join(cwd, 'alias'), 'dir');
+    await symlink('target', path.join(root, 'shared/alias'), 'dir');
+    for (const pattern of ['**/*.ts', './**/*.ts', '../shared/**/*.ts', path.join(cwd, '**/*.ts')]) {
+      expect(await walkFiles(cwd, { patterns: [pattern] })).toEqual(await legacy(cwd, [pattern]));
+    }
+  });
+
+  it('matches relative exclusions without treating the working directory as a pattern', async () => {
+    await write('project{old,new}/src/init.ts', 'project{old,new}/src/init.test.ts', 'project{old,new}/src/build/init.ts');
+    const cwd = path.join(root, 'project{old,new}');
+    expect(await walkFiles(cwd)).toEqual([path.join(cwd, 'src/init.ts')]);
+  });
+
+  it('uses the filesystem without Git outside a worktree and reports missing Git inside one', async () => {
+    await write('repo/src/init.ts', 'plain/src/init.ts', 'repo/src/ignored.ts');
+    await writeFile(path.join(root, 'repo/.gitignore'), 'src/ignored.ts\n');
+    git('-C', 'repo', 'init', '--quiet');
+    vi.stubEnv('PATH', root);
+    await expect(walkFiles(path.join(root, 'plain'))).resolves.toEqual([path.join(root, 'plain/src/init.ts')]);
+    await expect(walkFiles(path.join(root, 'repo'))).rejects.toThrow('Install Git and ensure it is on PATH.');
+  });
+
+  it('reports Git inventory failures without falling back to a filesystem scan', async () => {
+    await write('src/init.ts');
+    git('init', '--quiet');
+    const invalidIndex = path.join(root, '.git/index');
+    await writeFile(invalidIndex, 'bad index');
+    vi.stubEnv('GIT_INDEX_FILE', invalidIndex);
+    await expect(walkFiles(root)).rejects.toThrow('Could not read the Git file inventory');
   });
 });
