@@ -284,7 +284,7 @@ export function createAuthFnRegionalClient(
     startNativeHandoff: () => clientFor(currentRegionId).startNativeHandoff(),
     startWebHandoff: (input) => clientFor(currentRegionId).startWebHandoff(input),
     createApiKey: (input) => clientFor(currentRegionId).createApiKey(input),
-    listApiKeys: () => clientFor(currentRegionId).listApiKeys(),
+    listApiKeys: (input) => clientFor(currentRegionId).listApiKeys(input),
     revokeApiKey: (input) => clientFor(currentRegionId).revokeApiKey(input),
     enableTwoFactor: () => clientFor(currentRegionId).enableTwoFactor(),
     confirmTwoFactor: (input) => clientFor(currentRegionId).confirmTwoFactor(input),

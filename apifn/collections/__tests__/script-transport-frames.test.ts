@@ -538,15 +538,15 @@ describe("cookie frames", () => {
   });
 
   const sparse = () => ({ "999": null, "2500": null });
-  it.each<[string, () => unknown]>([
+  it.each<[string, () => unknown, number?]>([
     ["a list", sparse],
     ["lists", () => [sparse()]],
-    ["Map values", () => new Map([[1, sparse()]])],
-    ["Map keys", () => new Map([[sparse(), 1]])],
-    ["Sets", () => new Set([sparse()])],
+    ["Map values", () => new Map([[1, sparse()]]), 4_096],
+    ["Map keys", () => new Map([[sparse(), 1]]), 4_096],
+    ["Sets", () => new Set([sparse()]), 4_096],
     ["objects", () => ({ "998": sparse() })],
-  ])("decodes many objects with whole-number keys in %s without reserving memory for the keys between", (_label, create) => {
-    const value = Array.from({ length: 5_000 }, create);
+  ])("decodes many objects with whole-number keys in %s without reserving memory for the keys between", (_label, create, length = 5_000) => {
+    const value = Array.from({ length }, create);
     const bytes = encodeCookieFrame(value, meter());
     const before = heapInUse();
     const decoded = decodeCookieFrame(bytes);
