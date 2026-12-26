@@ -31,16 +31,16 @@
     "access": "public"
   },
   "dependencies": {
-    "authfn": "0.13.0",
+    "authfn": "0.13.2",
     "@superfunctions/http": "0.2.0"
   },
   "devDependencies": {
     "@authfn/api-keys": "0.3.4",
     "@authfn/email-otp": "0.3.1",
-    "@authfn/multi-region": "0.4.0",
-    "@authfn/password": "0.3.2",
+    "@authfn/multi-region": "0.4.2",
+    "@authfn/password": "0.3.5",
     "@authfn/social-oauth": "0.3.1",
-    "@authfn/two-factor": "0.2.3",
+    "@authfn/two-factor": "0.2.4",
     "@types/node": "^22.0.0",
     "esbuild": "0.21.5",
     "fake-indexeddb": "^6.0.0",

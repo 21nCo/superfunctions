@@ -9,13 +9,16 @@ import type {
   LoggerOptions,
   ChildLoggerOptions,
   ErrorHandler,
+  LoggerSinkStats,
+  LoggerStats,
   PipelineStage,
   Sink,
+  SinkDropReason,
 } from "../types.js";
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
 import { mergeContext, sanitizeEvent, sanitizeValue, trustedFacts, trustedField, type TrustedFacts } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
-import { isErrorValue, isRecord, setOwn, tagText, toError } from "../pipeline/redact.js";
+import { ignoreRejection, isErrorValue, isRecord, setOwn, tagText, toError } from "../pipeline/redact.js";
 
 // The error handlers whose work is running: those on the stack, plus, while
 // an async sink failure is reported, those that were running when that sink
@@ -81,6 +84,17 @@ function copyPlain<T>(value: T): T {
   return copy as T;
 }
 
+// Untyped callers can configure a sink that is not a function. Every call to it
+// fails; all such entries share one set of counts, under this name.
+const invalidSink: Sink = () => {};
+const countable = (sink: Sink): Sink => (typeof sink === "function" ? sink : invalidSink);
+
+/** Loss counters: a fixed set of numbers per sink, so they hold nothing about the events. */
+interface Losses {
+  dropped: number;
+  sinks: WeakMap<Sink, { pending: number; failed: number; failedFlushes: number }>;
+}
+
 interface ResolvedOptions {
   name: string;
   level: LogLevel;
@@ -102,6 +116,8 @@ export class Logger {
   // Unsettled async sink calls, shared with child loggers so flush() on any
   // of them waits for every call made through the shared sinks.
   private pending = new Set<Promise<void>>();
+  // Shared with child loggers too, so stats() on any of them covers all.
+  private losses: Losses = { dropped: 0, sinks: new WeakMap() };
   // Kept uncut for child loggers, which apply the size limit to their own merged facts; never put into an event.
   private facts: TrustedFacts;
   private trusted?: Record<string, unknown>;
@@ -158,7 +174,7 @@ export class Logger {
     const previous = activeHandlers;
     activeHandlers = new Set(provenance).add(handler);
     try {
-      handler(toError(error), context);
+      ignoreRejection(handler(toError(error), context));
     } catch {
       // A failing error handler must not reach the caller either.
     } finally {
@@ -180,6 +196,7 @@ export class Logger {
     try {
       this.emit(level, msg, ctx, tags);
     } catch (error) {
+      this.losses.dropped += 1;
       this.report(error, {});
     }
   }
@@ -223,6 +240,7 @@ export class Logger {
       try {
         result = stage(event);
       } catch (error) {
+        this.losses.dropped += 1;
         this.report(error, { stage: callableName(stage) });
         return;
       }
@@ -243,20 +261,27 @@ export class Logger {
     // event is not called for that rejection.
     const provenance = activeHandlers;
     for (const sink of this.options.sinks) {
+      const counts = this.countsOf(sink);
       try {
         const result = sink([copyPlain(finalEvent)]);
         if (result && typeof (result as Promise<void>).then === "function") {
           // Not awaited here; flush() waits for it.
           const settled = Promise.resolve(result).then(
-            () => undefined,
+            () => {
+              counts.pending -= 1;
+            },
             (error: unknown) => {
+              counts.pending -= 1;
+              counts.failed += 1;
               this.report(error, { sink: callableName(sink) }, provenance);
             }
           );
+          counts.pending += 1;
           this.pending.add(settled);
           void settled.finally(() => this.pending.delete(settled));
         }
       } catch (error) {
+        counts.failed += 1;
         this.report(error, { sink: callableName(sink) });
       }
     }
@@ -320,9 +345,45 @@ export class Logger {
       onError: this.options.onError,
     });
     child.pending = this.pending;
+    child.losses = this.losses;
     child.facts = trustedFacts(this.facts, normalizeContext(overrides.trustedContext));
     child.trusted = trustedField(child.facts);
     return child;
+  }
+
+  private countsOf(sink: Sink) {
+    const key = countable(sink);
+    let counts = this.losses.sinks.get(key);
+    if (!counts) this.losses.sinks.set(key, (counts = { pending: 0, failed: 0, failedFlushes: 0 }));
+    return counts;
+  }
+
+  /**
+   * Snapshot of the events lost by this logger, its parent and its children.
+   * Includes the `droppedByReason` counts a sink's own stats() returns, as
+   * sinkHttp's does; those cover every logger that uses the sink.
+   * A sink whose stats() fails is reported to onError.
+   */
+  stats(): LoggerStats {
+    return { dropped: this.losses.dropped, sinks: Array.from(new Set(Array.from(this.options.sinks, countable)), (sink) => this.sinkStats(sink)) };
+  }
+
+  private sinkStats(sink: Sink): LoggerSinkStats {
+    const { pending, failed, failedFlushes } = this.countsOf(sink);
+    const dropped: Record<SinkDropReason, number> = { queue_full: 0, delivery_failed: 0, closed: 0, redaction_failed: 0, sink_failed: failed };
+    try {
+      const own = (sink as { stats?: unknown }).stats;
+      const result: unknown = typeof own === "function" ? own.call(sink) : undefined;
+      ignoreRejection(result);
+      const reasons = isRecord(result) && isRecord(result.droppedByReason) ? result.droppedByReason : {};
+      for (const reason of ["queue_full", "delivery_failed", "closed", "redaction_failed"] as const) {
+        const count = reasons[reason];
+        if (Number.isSafeInteger(count) && (count as number) >= 0) dropped[reason] = count as number;
+      }
+    } catch (error) {
+      this.report(error, { sink: callableName(sink) });
+    }
+    return { sink: callableName(sink), pending, failedFlushes, dropped };
   }
 
   /**
@@ -344,6 +405,7 @@ export class Logger {
         if (typeof flush !== "function") return;
         await (flush as () => unknown).call(sink);
       } catch (error) {
+        this.countsOf(sink).failedFlushes += 1;
         this.report(error, { sink: callableName(sink) }, provenance);
       }
     });

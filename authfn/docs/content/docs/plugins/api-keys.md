@@ -359,11 +359,33 @@ if (result.code === 'allowed') {
 
 - **The codes are stable**, and the first that applies in the order revoked, expired, disabled is returned.
 - **A key outside the root key's scope is `invalid`**, exactly like a value that is no key: another tenant's key, a root key, a mistyped secret. Such a key is not changed either. A tenant root key covers the keys with its `userId` and its `externalIdentity`, so a key without an `externalIdentity` is verified only by an installation root key.
-- **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time.
+- **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time. The [verification cache](#verification-cache) changes both points for repeated calls.
 - **`scopes` can hold `*` and `<owner>:*`.** Check them with `requireScopes(result, 'repo:read')`. A refused key has none.
 - **The result never contains** the secret, its hash, the display prefix, the name or the metadata. A database failure throws `AUTHFN_INTERNAL_ERROR` with a fixed message.
 
 Each completed call emits `authfn.api_key.verified` with the code as its `outcome`, the root key's ID and, unless the code is `invalid`, the key's ID. Pass `requestId` in the options to link the event to a request. The Python kernel has no such function.
+
+#### Verification cache
+
+Verifying a user's key takes three reads, one after the other, and a write when the answer is `allowed`; a refused key can take fewer reads and is not marked as used. A server that verifies the same keys again and again can turn on `apiKeyVerificationCache`. It is off by default.
+
+```ts
+const authApp = authfn({
+  apiKeyVerificationCache: true,
+  plugins: [authFnApiKeyPlugin()]
+});
+```
+
+It applies to `verifyApiKey` and `POST /auth/api-keys/verify`, and to nothing else.
+
+**Turn it on only when database reads return every stored change.** With read replicas, or with a query cache in front of the database, a revocation can arrive late: a revoked or disabled key can stay `allowed` until the replica or the cache catches up. Cloudflare Hyperdrive caches reads by default, so use a configuration with caching disabled. Without this option the usage write still catches the change when the adapter returns the updated row from the primary database, as on PostgreSQL.
+
+- **What it saves.** After a key is `allowed`, the server remembers which user owns it and when it was last marked as used. If that is less than 60 seconds ago, the next check with the same root key scope asks for the key and its owner at once and writes nothing, as long as the key may still act and its stored last use is as recent. An unowned key takes one read. Every other check is a full one, which marks an allowed key as used: the first on each server and for each root key scope, one whose entry was dropped, and one 60 seconds or more after the time this server remembers.
+- **Changes still apply at once.** Every check reads the stored key, and its owner when the answer depends on one. A key that was disabled, revoked, expired or given other scopes before the call, or whose owner was disabled or deleted, gets its new answer on the very next call, whichever server or program stored the change. No schema change is needed.
+- **A change during the call.** A change stored while the two reads run may count only from the next call on, as with any read. Without the cache, AuthFn reads the key once more when it marks it as used, so it still sees a change that lands before that.
+- **What lags.** A repeated check from memory does not mark the key as used again. So `lastUsedAt` and `updatedAt`, and `authenticatedAt` in a placement context made from the key, can be up to 60 seconds behind.
+- **What is kept.** At most 10,000 entries in memory for each server, the least recently used dropped first. An entry holds the owner's ID and the last-used time under a keyed hash that no other process can compute, never the secret or its stored hash. It is used only for the root key scope it was made for.
+- **Keep the server.** The entries belong to the server that `createServer` returns. Create it once and reuse it: with a new server for every request, as in a Worker that calls `createServer` inside `fetch`, nothing is ever remembered. When you call `verifyApiKey` with a `config` of your own, set the option there and reuse the same `database` object.
 
 ## Multi-region credential placement
 

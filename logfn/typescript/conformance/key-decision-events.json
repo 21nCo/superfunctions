@@ -1,0 +1,70 @@
+{
+  "schema": "logfn.key-decision-events.v1",
+  "eventType": "logfn.key_decision",
+  "versions": ["1"],
+  "notes": {
+    "valid": "A producer that builds `event` and wraps it with toKeyDecisionLogEvent gets `logEvent`, the JSON a sink receives. A consumer that parses `logEvent` with fromKeyDecisionLogEvent gets `event` back, equal by value.",
+    "received": "Only where it differs from `event`: what a consumer reads after sinkHttp, whose redaction rewrites scopes such as `secrets:read`.",
+    "refused": "Events a version 1 consumer refuses, with the `code` and `path` of each issue. The version is one closed string without minor versions, so a newer version or an added field is refused, never read in part."
+  },
+  "valid": [
+    {
+      "name": "verify-allow",
+      "event": {"version":"1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"tenantId":"tenant_00000000-0000-4000-8000-000000000001","keyId":"key_0000000000000001","userId":"user-001","keyRole":"api_key","scopes":["*","read","keys:read","keys:*"]},"stage":"verify","decision":"allow","category":"allowed","correlation":{"requestId":"req-verify-allow","eventId":"evt-verify-allow","traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"b7ad6b7169203331"}},
+      "logEvent": {"ts":"2026-12-21T12:00:00.000Z","level":"info","msg":"logfn.key_decision","name":"logfn.key_decision","version":"0","requestId":"req-verify-allow","traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"b7ad6b7169203331","userId":"user-001","tenantId":"tenant_00000000-0000-4000-8000-000000000001","tags":["key_decision","stage:verify","decision:allow"],"ctx":{"keyDecision":{"version":"1","eventType":"logfn.key_decision","stage":"verify","decision":"allow","category":"allowed","timestamp":"2026-12-21T12:00:00.000Z","correlation":{"requestId":"req-verify-allow","eventId":"evt-verify-allow","traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"b7ad6b7169203331"},"identity":{"tenantId":"tenant_00000000-0000-4000-8000-000000000001","keyId":"key_0000000000000001","userId":"user-001","keyRole":"api_key","scopes":["*","read","keys:read","keys:*"]}}}}
+    },
+    {
+      "name": "verify-deny",
+      "event": {"version":"1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{},"stage":"verify","decision":"deny","category":"invalid_key","correlation":{"requestId":"req-verify-deny","eventId":"evt-verify-deny"}},
+      "logEvent": {"ts":"2026-12-21T12:00:00.000Z","level":"warn","msg":"logfn.key_decision","name":"logfn.key_decision","version":"0","requestId":"req-verify-deny","tags":["key_decision","stage:verify","decision:deny"],"ctx":{"keyDecision":{"version":"1","eventType":"logfn.key_decision","stage":"verify","decision":"deny","category":"invalid_key","timestamp":"2026-12-21T12:00:00.000Z","correlation":{"requestId":"req-verify-deny","eventId":"evt-verify-deny"},"identity":{}}}}
+    },
+    {
+      "name": "request-limit-deny",
+      "event": {"version":"1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"keyId":"key-002","apiId":"api-orders"},"stage":"request_limit","decision":"deny","category":"rate_limited","correlation":{"requestId":"req-request-limit-deny","eventId":"evt-request-limit-deny"}},
+      "logEvent": {"ts":"2026-12-21T12:00:00.000Z","level":"warn","msg":"logfn.key_decision","name":"logfn.key_decision","version":"0","requestId":"req-request-limit-deny","tags":["key_decision","stage:request_limit","decision:deny"],"ctx":{"keyDecision":{"version":"1","eventType":"logfn.key_decision","stage":"request_limit","decision":"deny","category":"rate_limited","timestamp":"2026-12-21T12:00:00.000Z","correlation":{"requestId":"req-request-limit-deny","eventId":"evt-request-limit-deny"},"identity":{"keyId":"key-002","apiId":"api-orders"}}}}
+    },
+    {
+      "name": "quota-deny",
+      "event": {"version":"1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"organizationId":"org-acme","keyId":"key-003"},"stage":"quota","decision":"deny","category":"quota_exceeded","correlation":{"requestId":"req-quota-deny","eventId":"evt-quota-deny"}},
+      "logEvent": {"ts":"2026-12-21T12:00:00.000Z","level":"warn","msg":"logfn.key_decision","name":"logfn.key_decision","version":"0","requestId":"req-quota-deny","tags":["key_decision","stage:quota","decision:deny"],"ctx":{"keyDecision":{"version":"1","eventType":"logfn.key_decision","stage":"quota","decision":"deny","category":"quota_exceeded","timestamp":"2026-12-21T12:00:00.000Z","correlation":{"requestId":"req-quota-deny","eventId":"evt-quota-deny"},"identity":{"organizationId":"org-acme","keyId":"key-003"}}}}
+    },
+    {
+      "name": "permission-deny",
+      "event": {"version":"1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"namespace":"billing","actorId":"actor-001","scopes":["secret:DATABASE_URL","secrets:read","api_keys:write","token:manage"]},"stage":"permission","decision":"deny","category":"permission_denied","correlation":{"requestId":"req-permission-deny","eventId":"evt-permission-deny"}},
+      "logEvent": {"ts":"2026-12-21T12:00:00.000Z","level":"warn","msg":"logfn.key_decision","name":"logfn.key_decision","version":"0","requestId":"req-permission-deny","tags":["key_decision","stage:permission","decision:deny"],"ctx":{"keyDecision":{"version":"1","eventType":"logfn.key_decision","stage":"permission","decision":"deny","category":"permission_denied","timestamp":"2026-12-21T12:00:00.000Z","correlation":{"requestId":"req-permission-deny","eventId":"evt-permission-deny"},"identity":{"namespace":"billing","actorId":"actor-001","scopes":["secret:DATABASE_URL","secrets:read","api_keys:write","token:manage"]}}}},
+      "received": {"version":"1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"namespace":"billing","actorId":"actor-001","scopes":["secret:[redacted]","secrets:[redacted]","api_keys:[redacted]","token:[redacted]"]},"stage":"permission","decision":"deny","category":"permission_denied","correlation":{"requestId":"req-permission-deny","eventId":"evt-permission-deny"}}
+    },
+    {
+      "name": "ip-deny",
+      "event": {"version":"1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"installationId":"inst-001","keyId":"key-005","keyRole":"root_key"},"stage":"ip","decision":"deny","category":"ip_denied","correlation":{"requestId":"req-ip-deny","eventId":"evt-ip-deny"}},
+      "logEvent": {"ts":"2026-12-21T12:00:00.000Z","level":"warn","msg":"logfn.key_decision","name":"logfn.key_decision","version":"0","requestId":"req-ip-deny","tags":["key_decision","stage:ip","decision:deny"],"ctx":{"keyDecision":{"version":"1","eventType":"logfn.key_decision","stage":"ip","decision":"deny","category":"ip_denied","timestamp":"2026-12-21T12:00:00.000Z","correlation":{"requestId":"req-ip-deny","eventId":"evt-ip-deny"},"identity":{"installationId":"inst-001","keyId":"key-005","keyRole":"root_key"}}}}
+    }
+  ],
+  "refused": [
+    {
+      "name": "newer-minor-version",
+      "event": {"version":"1.1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"keyId":"key-002","apiId":"api-orders"},"stage":"request_limit","decision":"deny","category":"rate_limited","correlation":{"requestId":"req-request-limit-deny","eventId":"evt-request-limit-deny"}},
+      "issues": [{"code":"UNSUPPORTED_VERSION","path":"version"}]
+    },
+    {
+      "name": "newer-version-with-a-new-field",
+      "event": {"version":"2","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"keyId":"key-002","apiId":"api-orders"},"stage":"request_limit","decision":"deny","category":"rate_limited","correlation":{"requestId":"req-request-limit-deny","eventId":"evt-request-limit-deny"},"region":"eu"},
+      "issues": [{"code":"UNEXPECTED_FIELD","path":""},{"code":"UNSUPPORTED_VERSION","path":"version"}]
+    },
+    {
+      "name": "no-version",
+      "event": {"eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"keyId":"key-002","apiId":"api-orders"},"stage":"request_limit","decision":"deny","category":"rate_limited","correlation":{"requestId":"req-request-limit-deny","eventId":"evt-request-limit-deny"}},
+      "issues": [{"code":"UNSUPPORTED_VERSION","path":"version"}]
+    },
+    {
+      "name": "unknown-field",
+      "event": {"version":"1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"keyId":"key-002","apiId":"api-orders"},"stage":"request_limit","decision":"deny","category":"rate_limited","correlation":{"requestId":"req-request-limit-deny","eventId":"evt-request-limit-deny"},"region":"eu"},
+      "issues": [{"code":"UNEXPECTED_FIELD","path":""}]
+    },
+    {
+      "name": "unknown-identity-field",
+      "event": {"version":"1","eventType":"logfn.key_decision","timestamp":"2026-12-21T12:00:00.000Z","identity":{"keyId":"key-002","apiId":"api-orders","region":"eu"},"stage":"request_limit","decision":"deny","category":"rate_limited","correlation":{"requestId":"req-request-limit-deny","eventId":"evt-request-limit-deny"}},
+      "issues": [{"code":"UNEXPECTED_FIELD","path":"identity"}]
+    }
+  ]
+}
