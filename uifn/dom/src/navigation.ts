@@ -195,6 +195,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   if (!rootContent) throw new TypeError('Menu DOM binding requires a content element.');
   const contextMenu = controller.getState().primitive === 'ContextMenu';
   rootPresence = createUIFnPresence(scope, { element: content, present: controller.getState().open, initialAnimation: false });
+  // Without a Positioner, positioner() returns Content, which can itself be portaled.
   const portalNode = options.portalNode ?? positioner();
   if (portalNode && !options.portalManagedExternally) portal = createUIFnPortal(scope, { id: `${bindingId}-portal`, node: portalNode, target: options.portalTarget, environment: options.portalEnvironment, disabled: options.portalDisabled });
 

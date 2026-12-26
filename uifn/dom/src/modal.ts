@@ -195,18 +195,24 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     if (record.options.isolate === false) return;
     const protectedElements = activeProtected(record);
     const containers = isolationContainers(scope.root, scope.document, resolveContent(record), record.options.portalNode);
-    for (const child of containers.flatMap((container) => Array.from(container.children))) {
-      if (isProtected(child, protectedElements)) continue;
-      const html = child as HTMLElement;
-      isolation.set(child, {
-        ariaHidden: child.getAttribute('aria-hidden'),
-        hadInertAttribute: child.hasAttribute('inert'),
-        inert: (html as HTMLElement & { inert: boolean }).inert ?? false,
-        pointerEvents: html.style.pointerEvents,
-      });
-      child.setAttribute('aria-hidden', 'true');
-      (html as HTMLElement & { inert: boolean }).inert = true;
-      if (record.options.disableOutsidePointerEvents !== false) html.style.pointerEvents = 'none';
+    const modalContents = records.map(resolveContent);
+    for (const container of containers) {
+      for (const child of container.children) {
+        if (isProtected(child, protectedElements)) continue;
+        // Keep the scope root's isolation as before. Below it, leave mounted popups usable unless they hold a modal.
+        if (container !== containers[0] && child.hasAttribute('data-uifn-portal-id')
+          && !modalContents.some((content) => content && composedContains(child, content))) continue;
+        const html = child as HTMLElement;
+        isolation.set(child, {
+          ariaHidden: child.getAttribute('aria-hidden'),
+          hadInertAttribute: child.hasAttribute('inert'),
+          inert: (html as HTMLElement & { inert: boolean }).inert ?? false,
+          pointerEvents: html.style.pointerEvents,
+        });
+        child.setAttribute('aria-hidden', 'true');
+        (html as HTMLElement & { inert: boolean }).inert = true;
+        if (record.options.disableOutsidePointerEvents !== false) html.style.pointerEvents = 'none';
+      }
     }
   };
 

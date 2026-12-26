@@ -93,18 +93,35 @@ describe('modal isolation around a nested portal container', () => {
   it('isolates the siblings at every level up to the body and keeps the parts of the portal usable', () => {
     const main = append(app, 'main');
     const overlays = append(app, 'overlays');
-    const otherPopup = append(overlays, 'other-popup');
+    const sibling = append(overlays, 'sibling');
+    const popup = append(overlays, 'popup');
+    popup.setAttribute('data-uifn-portal-id', 'test-popup');
     const portal = append(overlays, 'portal');
     const backdrop = append(portal, 'backdrop');
     const content = append(portal, 'content');
     const modal = openModal(content, document, portal);
-    expect(isolated(background, host, main, otherPopup)).toEqual([true, true, true, true]);
+    expect(isolated(background, host, main, sibling)).toEqual([true, true, true, true]);
     expect(main.style.pointerEvents).toBe('none');
-    expect(isolated(app, overlays, portal, backdrop, content)).toEqual([false, false, false, false, false]);
+    expect(isolated(app, overlays, portal, backdrop, content, popup)).toEqual([false, false, false, false, false, false]);
 
     modal.destroy();
-    expect(isolated(background, host, main, otherPopup)).toEqual([false, false, false, false]);
+    expect(isolated(background, host, main, sibling)).toEqual([false, false, false, false]);
     expect(main.style.pointerEvents).toBe('');
+  });
+
+  it('keeps isolating lower modals in a shared container', () => {
+    const overlays = append(app, 'overlays');
+    const scope = createUIFnDomScope({ root: document });
+    scopes.push(scope);
+    const manager = createUIFnModalManager(scope);
+    const lower = append(overlays, 'lower');
+    lower.setAttribute('data-uifn-portal-id', 'test-lower');
+    manager.acquire({ content: append(lower, 'lower-content'), portalNode: lower, lockScroll: false });
+    const upper = append(overlays, 'upper');
+    const modal = manager.acquire({ content: append(upper, 'upper-content'), portalNode: upper, lockScroll: false });
+    expect(isolated(lower, upper)).toEqual([true, false]);
+    modal.destroy();
+    expect(isolated(lower)).toEqual([false]);
   });
 
   it('isolates the siblings on both sides of a shadow root', () => {

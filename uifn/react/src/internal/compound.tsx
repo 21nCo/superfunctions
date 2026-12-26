@@ -652,7 +652,6 @@ export function ReactPrimitivePart({
     bridge.registerElement(part, many ? value : undefined, node);
   }, [bridge, many, part, value]);
   const reactProps = toReactPartProps(coreProps, { ...userProps, ref }) as AnyRecord;
-  if (part === 'portal') reactProps['data-uifn-portal-id'] = coreProps.id;
   // The outermost floating part is the popup's portal. React has to own that portal for its delegated events to reach
   // the popup in a container outside the React root, so it does whenever the app chose the container.
   const automatic = AUTOMATIC_PORTAL_PRIMITIVES.has(definition.name);
@@ -668,6 +667,7 @@ export function ReactPrimitivePart({
     return wantsPortal ? bridge.claimPortal(part) : undefined;
   }, [bridge, part, wantsPortal]);
   const automaticPortal = wantsPortal && portalClaimed;
+  if (part === 'portal' || automaticPortal) reactProps['data-uifn-portal-id'] = coreProps.id;
   const defaultContent = children == null
     ? resolveUIFnDefaultPartContent(definition.name, part, bridge.getSnapshot().state)
     : undefined;

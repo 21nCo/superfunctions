@@ -258,7 +258,11 @@ describe('portal container that is a shadow root', () => {
     vi.useRealTimers();
   });
 
-  const settle = () => vi.advanceTimersByTime(60_000);
+  const advance = async (ms: number) => {
+    await vi.dynamicImportSettled();
+    vi.advanceTimersByTime(ms);
+  };
+  const settle = () => advance(60_000);
   const codes = () => warnings.map(({ code }) => code);
   /** jsdom has no `adoptedStyleSheets`. */
   const adopt = (sheet: object) => Object.defineProperty(shadow, 'adoptedStyleSheets', { configurable: true, value: [sheet] });
@@ -271,9 +275,9 @@ describe('portal container that is a shadow root', () => {
       const capabilities = { [UIFN_PORTAL_CONTAINER_CAPABILITY]: root };
       mount(scopeWith(), { environment: { mode: 'development', warn: (warning) => warnings.push(warning), capabilities } });
     }],
-  ])('warns once about the missing stylesheet when it is given as %s', (_form, open) => {
+  ])('warns once about the missing stylesheet when it is given as %s', async (_form, open) => {
     open(shadow);
-    settle();
+    await settle();
     expect(warnings).toEqual([{
       code: 'UIFN_PORTAL_STYLESHEET_MISSING',
       component: 'Portal',
@@ -282,7 +286,7 @@ describe('portal container that is a shadow root', () => {
     }]);
 
     mount(scopeWith(shadow), { id: 'another-portal', node: appendElement('another', source) });
-    settle();
+    await settle();
     expect(warnings).toHaveLength(1);
     expect(shadow.children).toHaveLength(2);
   });
@@ -294,30 +298,30 @@ describe('portal container that is a shadow root', () => {
     ['the environment is a test', () => { mount(scopeWith(shadow, { mode: 'test' })); }],
     ['the container is a normal element', () => { mount(scopeWith(partContainer)); }],
     ['it is not in the document', () => { defaultContainer.remove(); mount(scopeWith(shadow)); }],
-  ])('does not warn when %s', (_reason, open) => {
+  ])('does not warn when %s', async (_reason, open) => {
     open();
-    settle();
+    await settle();
     expect(warnings).toEqual([]);
   });
 
   it.each<[string, boolean, string[]]>([
     ['does not warn when the app lets one stylesheet variable inherit', true, []],
     ['still warns when the app sets only one stylesheet variable', false, ['UIFN_PORTAL_STYLESHEET_MISSING']],
-  ])('%s', (_name, othersApply, expected) => {
+  ])('%s', async (_name, othersApply, expected) => {
     vi.mocked(window.getComputedStyle).mockImplementation(() => ({
       getPropertyValue: (name: string) => ((name === '--uifn-component-bg') === othersApply ? 'uifn-missing' : 'Canvas'),
     }) as unknown as CSSStyleDeclaration);
     mount(scopeWith(shadow));
-    settle();
+    await settle();
     expect(codes()).toEqual(expected);
   });
 
-  it('leaves the warning to the next environment that can report it', () => {
+  it('leaves the warning to the next environment that can report it', async () => {
     mount(scopeWith(shadow), { environment: { mode: 'development' } });
-    settle();
+    await settle();
     expect(warnings).toEqual([]);
     mount(scopeWith(shadow), { id: 'another-portal', node: appendElement('another', source) });
-    settle();
+    await settle();
     expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
   });
 
@@ -325,62 +329,62 @@ describe('portal container that is a shadow root', () => {
     ['is empty', () => ({ cssRules: [] })],
     ['still loads an import', () => ({ cssRules: [{ styleSheet: null }] })],
     ['still loads in Firefox', () => ({ get cssRules() { throw new DOMException('Loading', 'InvalidAccessError'); } })],
-  ])('waits while a stylesheet in it %s, then reports the result', (_state, pending) => {
+  ])('waits while a stylesheet in it %s, then reports the result', async (_state, pending) => {
     adopt(pending());
     mount(scopeWith(shadow));
-    vi.advanceTimersByTime(2_000);
+    await advance(2_000);
     expect(warnings).toEqual([]);
 
     adopt({ cssRules: [{}] });
-    settle();
+    await settle();
     expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
   });
 
-  it('reports the shadow root when another stylesheet in it has loaded but cannot be read', () => {
+  it('reports the shadow root when another stylesheet in it has loaded but cannot be read', async () => {
     adopt({ get cssRules() { throw new DOMException('Another origin', 'SecurityError'); } });
     mount(scopeWith(shadow));
-    vi.advanceTimersByTime(500);
+    await advance(500);
     expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
-    settle();
+    await settle();
     expect(warnings).toHaveLength(1);
   });
 
-  it('still warns when the app sets every documented variable without the stylesheet', () => {
+  it('still warns when the app sets every documented variable without the stylesheet', async () => {
     vi.mocked(window.getComputedStyle).mockImplementation(() => ({
       getPropertyValue: (name: string) => (name.startsWith('--uifn-component-') ? 'Canvas' : 'uifn-missing'),
     }) as unknown as CSSStyleDeclaration);
     mount(scopeWith(shadow));
-    settle();
+    await settle();
     expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
   });
 
-  it('stops checking a stylesheet that never settles', () => {
+  it('stops checking a stylesheet that never settles', async () => {
     adopt({ cssRules: [] });
     mount(scopeWith(shadow));
-    settle();
-    settle();
+    await settle();
+    await settle();
     expect(vi.getTimerCount()).toBe(0);
     expect(warnings).toEqual([]);
   });
 
-  it('checks again for a later popup, after the stylesheet was removed', () => {
+  it('checks again for a later popup, after the stylesheet was removed', async () => {
     stylesheetApplies = true;
     mount(scopeWith(shadow));
-    settle();
+    await settle();
     stylesheetApplies = false;
     mount(scopeWith(shadow), { id: 'another-portal', node: appendElement('another', source) });
-    settle();
+    await settle();
     expect(codes()).toEqual(['UIFN_PORTAL_STYLESHEET_MISSING']);
   });
 
-  it('stays silent when a link loads the stylesheet late', () => {
+  it('stays silent when a link loads the stylesheet late', async () => {
     const link = document.createElement('link');
     link.setAttribute('rel', 'stylesheet');
     shadow.append(link);
     mount(scopeWith(shadow));
-    vi.advanceTimersByTime(2_000);
+    await advance(2_000);
     stylesheetApplies = true;
-    settle();
+    await settle();
     expect(warnings).toEqual([]);
   });
 });
