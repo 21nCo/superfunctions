@@ -17,6 +17,12 @@ LIKE wildcard in it. `contains` is unchanged.
 
 ## 0.4.5
 
+Accept nested `and`, `or` and `not` groups wherever a where list is accepted,
+reported by `operations.whereGroups`. The memory adapter evaluates them; Drizzle,
+Kysely and Prisma throw `OperationNotSupportedError`. Trees deeper than 8 levels
+or holding more than 256 clauses throw `WhereGroupLimitError` before any read or
+write.
+
 The memory adapter lets two namespaces hold the same record id when rows are
 written through `wrapWithRowLevelNamespace`. Without a namespace, an id stays
 unique per table. `runRowLevelNamespaceContractTests` covers this for adapters

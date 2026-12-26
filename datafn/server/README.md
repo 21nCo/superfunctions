@@ -862,15 +862,63 @@ Behavior:
   and so is a clone during which an erase ran: it would hold a tombstoned
   record past its tombstone. An interrupted erase keeps refusing clones until
   a retry completes; pulls keep working and return the deletes. The erase
-  state lives in reserved `__datafn_meta` rows (`erase:<namespace>`,
-  `erase-start:<generation>:<namespace>`, `erase-scrub:<namespace>`, with
-  `namespace` NULL), outside idempotency retention; the generation and scrub
-  rows stay after the erase, like the sequence counter.
+  state lives in reserved `__datafn_meta` rows with `namespace` NULL, outside
+  idempotency retention. The generation and scrub rows stay after the erase,
+  like the sequence counter. SQL adapters use case-independent encodings of
+  exact namespace keys, the same whichever adapter opens the database, and
+  read matching legacy rows so an interrupted erase can resume after an
+  upgrade. Upgrade every worker that shares the database before you erase a
+  namespace: earlier releases do not read the new rows, so they do not see an
+  erase that a newer worker runs.
+- With a transactional adapter and row-level namespace isolation, mutations,
+  pushes and atomic transacts take the namespace fence before applying changes. A failure to take it (a lock or connection
+  timeout, a lost connection, an exhausted serialization retry) is retryable
+  and leaves no mutation receipt. An erase generation change returns
+  `CONFLICT`. These transactions and the transactional erase require a SQL
+  adapter that exposes its dialect. On MySQL, `__datafn_meta` must use
+  InnoDB, and so must `__datafn_idempotency` for a write with a `clientId` and
+  a `mutationId`, whose receipt it holds. A database that cannot provide the fence refuses writes with
+  `retryable: false`.
+  A push that spans a completed erase gives its later changes sequences above
+  those the erase wrote.
+  A push fails as a whole, with nothing written, when such an adapter's
+  connection fails to start a transaction.
+- **Adapters that cannot take the fence.** The fence does not work with the
+  Prisma adapter, with an adapter that reports no transactions (memory, or
+  Drizzle on SQLite and D1), or with a driver that refuses to start one (its
+  error says "not supported", "not implemented" or "No transactions support in",
+  and has no error code).
+  In this section all of these count as adapters without transactions: their
+  writes are not held back while an erase is unfinished, and overlapping erases
+  are not kept apart. An erase through another adapter does not hold back their
+  writes to the same database. With such an adapter, stop the namespace's
+  requests first and run one erase at a time.
+- With a transactional adapter, an unfinished erase also refuses these writes,
+  with a retryable `CONFLICT`, until a later call completes it. An erase that
+  can never finish is refused before it blocks writes, where DataFn can tell
+  in advance (a legacy grant table without the expected columns, or the SQLite
+  cycle below, a missing internal table that cannot be created, or on MySQL a
+  `__datafn_idempotency` table, which holds the erase's plan, that is not
+  InnoDB). If a call fails later with
+  `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`, or an earlier release left such an
+  erase unfinished, correct the rows or the table directly in the database,
+  not through DataFn, then call the erase again.
 - Each call takes the erase over. Every delete is bounded by the change-log
   sequence the call read after its tombstones: a record (or change) written
   after it stays. A call another one took over fails with
   `DATAFN_NAMESPACE_ERASE_SUPERSEDED` before its next write; calling again
-  completes the erase.
+  completes the erase. With a transactional adapter, a call fails with the same
+  code ("another erase has claimed this namespace") when another one claimed
+  the namespace while its plugin hooks ran, and deletes nothing from DataFn's
+  own tables. Of overlapping calls one goes on, and a call that another one
+  overtook after its first database read fails with that code too, also when
+  the other one has finished by then. A call counts as later, and erases what is
+  there, when its first database read runs after the other one finished. That
+  can be a call made before the other one returned: on a shared connection, a
+  first read that waits behind the other one's last transaction runs after it.
+  Sharing a connection does not otherwise put two calls in order. An erase that
+  stopped after its claim is taken up by the next call. None of this holds for
+  adapters that cannot take the fence.
 - The payload scrub of retained delete changes saves its position after each
   page, so a retry (and a later erase) continues it.
 - Public links and grants go first, so an interrupted erase stops serving
@@ -894,8 +942,10 @@ Behavior:
   way. An adapter without that method (not SQLite) keeps the
   point-at-themselves fallback. An adapter-confirmed rename for this case is
   tracked in DATA-130.
-  At refusal, grants, links, tombstones and join rows are already erased;
-  no record row has been cleared or deleted.
+  The check runs before anything is erased. With an adapter without
+  transactions, a cycle written after it is found later: grants, links and
+  join rows are then erased and tombstones recorded, and no record row has been
+  cleared or deleted.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer
   writing the entry back concurrently cannot revive it, and a task an
@@ -907,8 +957,23 @@ Behavior:
   tombstones written, the pending directory tasks and the pending plan parts.
 - Stop accepting the namespace's requests first (for example by revoking its
   sessions), and run one erase of a namespace at a time: a write that commits
-  during the erase can leave rows that a second call removes, and the
-  adapters have no conditional write that would fence an overlapping call.
+  during the erase can leave rows that a second call removes. A plugin's own
+  tables are not covered by the erase's lock, so for them this rule is the only
+  protection, and rows the app writes after the plugin's `eraseNamespace` hook
+  ran stay until the next erase. With a transactional adapter, a call
+  another one took over deletes nothing written since from DataFn's own tables
+  (no record, revision, public link, grant, membership or edge) and records no
+  delete change for it. Its search-index deletes are outside the database, so
+  they have no such guarantee. Other adapters have no conditional write that
+  would fence the writes of an overlapping call.
+- A plugin's `eraseNamespace` hook gets the namespace-scoped adapter and runs
+  before the erase claims the namespace, outside its lock. DataFn first checks
+  what it can refuse the erase for (the fence, a legacy grant table without the
+  expected columns, the internal tables, the SQLite cycle above), so an erase refused by a check
+  leaves the plugin's rows in place. An error in the hook, or a lost connection
+  after it ran, stops the erase; the next call completes it. The links of
+  `createDatafnPublicLinksPlugin` are DataFn's own: they are deleted after the
+  claim, under the lock. Without the lock all hooks run in the plugins' order.
 - Only a table that does not exist (PostgreSQL, MySQL, SQLite, or a model
   the adapter does not map) counts as empty, and only when a plain read of
   that step's own table fails the same way: a trigger or view that
