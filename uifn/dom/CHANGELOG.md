@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.41
+
+- Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
 ## 0.0.40
 
 - Add `createUIFnStickyHeaderAdapterBinding`, which publishes a sticky header row's rendered height on the scrolling root.
