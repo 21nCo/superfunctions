@@ -1011,6 +1011,26 @@ describe('stored file generations', () => {
       expect(recordUsage).not.toHaveBeenCalled();
     });
 
+    it('removes the version when its file was deleted, so a later import and delete balance', async () => {
+      const { database, fileFn, importNote, objects, fileId, version, recordUsage, usage, storeVersion } = await setupUsage();
+      const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
+      await storeVersion(versionId, storageKey);
+      // A delete that missed the publishing session.
+      await database.delete({ model: 'files', where: fileWhere(fileId), namespace });
+      await database.delete({ model: 'fileVersions', where: [{ field: 'versionId', operator: 'eq', value: version.versionId }], namespace });
+      recordUsage.mockClear();
+
+      await expect(finish()).rejects.toMatchObject({ status: 403 });
+      expect(await storedVersions(database, fileId)).toEqual([]);
+      expect(objects.has(storageKey)).toBe(false);
+      expect(recordUsage).not.toHaveBeenCalled();
+
+      await importNote();
+      expect(usage()).toBe(bytes.length);
+      await fileFn.services.files.deleteFile(fileId, owner);
+      expect(usage()).toBe(0);
+    });
+
     it('does not charge a version again that its completion charged', async () => {
       const { fileFn, fileId, recordUsage, usage } = await setupUsage();
       const finish = await stageUpload(fileFn, fileId);

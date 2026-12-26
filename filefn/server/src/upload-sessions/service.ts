@@ -1427,8 +1427,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   async function deletePublicationRows(fileId: string, publication: CompletionPublication): Promise<void> {
     const { versionId, createdGenerationId, priorCreationGenerationIds, fileDeleted } = publication;
     // A replacement without a recorded mark may have been the file's current
-    // version before a later upload, so its version stays with its file.
-    if (!fileDeleted && publication.baseVersionId !== null && !publication.baseGenerationId) return;
+    // version before a later upload, so its version stays while its file exists.
+    if (!fileDeleted && publication.baseVersionId !== null && !publication.baseGenerationId && await findStoredFile(fileId)) return;
     const currentVersionWhere: WhereClause[] = [
       { field: 'fileId', operator: 'eq', value: fileId },
       { field: 'currentVersionId', operator: 'eq', value: versionId },
