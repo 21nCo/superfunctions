@@ -455,9 +455,9 @@ def create_cell_routing_middleware(
                 signing_key,
                 accept_legacy=routing.accept_legacy_request_binding,
             )
-            # As in the TypeScript cell: keep the claim one second past the last second any cell
-            # accepts this assertion, so a store that drops a claim at its deadline still fences
-            # every accepted redelivery.
+            # As in the TypeScript cell: keep the claim one second past the last second this cell
+            # accepts the assertion, so a store that drops a claim at its deadline still fences
+            # every accepted redelivery. Cells sharing the store must use the same clock skew.
             last_accepted = payload["expiresAt"] + routing.clock_skew_seconds
             if not await replay_store.claim(payload["nonce"], last_accepted + 1):
                 raise RoutingAssertionInvalidError("Gateway routing assertion was replayed")
