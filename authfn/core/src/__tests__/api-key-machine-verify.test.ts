@@ -275,16 +275,30 @@ describe('verifyApiKey', () => {
     }
   });
 
-  it('answers invalid for a key that leaves the scope during the call', async () => {
-    const context = await setup();
-    const { config, ada, bob } = context;
+  it.each([
+    ['the full read', 'findOne'], ['the usage write', 'update']
+  ] as const)('answers invalid for a key that leaves the scope before %s, and does not touch it', async (_when, method) => {
+    const context = await setup({ database: createDatabase('sqlite') });
+    const { config, ada, bob, events } = context;
     const root = await verifierOf(context, tenantOf(ada.id));
     const { keyId, secret } = await issueCustomer(context, { userId: ada.id });
-    // No AuthFn function moves a key; this is an edit made in the database.
-    const racing = aroundNextWrite(context, 'before', () => config.database.update({
-      model: 'api_keys', where: [{ field: 'id', operator: 'eq', value: keyId }], data: { userId: bob.id }, namespace: 'authfn'
-    }));
-    await expect(root.verify(secret, { config: racing })).resolves.toEqual({ code: 'invalid' });
+    const readRow = () => openSqlite().prepare('SELECT * FROM authfn_api_keys WHERE id = ?').get(keyId);
+    let moved: unknown;
+    const database = new Proxy(config.database, {
+      get: (target, property) => property !== method ? Reflect.get(target, property) : async (params: { model: string; select?: string[] }) => {
+        if (params.model === 'api_keys' && !params.select && !moved) {
+          // No AuthFn function moves a key; this is an edit made in the database, with metadata no adapter can decode.
+          openSqlite().prepare('UPDATE authfn_api_keys SET user_id = ?, metadata = ? WHERE id = ?').run(bob.id, 'test-not-json', keyId);
+          moved = readRow();
+        }
+        return target[method](params as never);
+      }
+    });
+    events.length = 0;
+    await expect(root.verify(secret, { config: { ...config, database } })).resolves.toEqual({ code: 'invalid' });
+    expect(events).toEqual([event('invalid', root.keyId)]);
+    expect(moved).toMatchObject({ user_id: bob.id });
+    expect(readRow()).toEqual(moved);
   });
 
   it.each([

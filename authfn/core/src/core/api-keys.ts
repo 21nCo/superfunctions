@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { WhereClause } from '@superfunctions/db';
 import type {
   AuthFnApiKeyRecord,
   AuthFnApiKeySession,
@@ -751,8 +752,15 @@ export async function verifyApiKey(
   secret: string,
   options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string }
 ): Promise<ApiKeyVerification> {
+  const { rootScope } = root;
+  const within = rootScope?.type === 'tenant'
+    ? [
+        { field: 'userId', operator: 'eq' as const, value: rootScope.userId },
+        { field: 'externalIdentity', operator: 'eq' as const, value: rootScope.externalIdentity }
+      ]
+    : [];
   const checked: ApiKeyCheck = typeof secret === 'string'
-    ? await checkApiKey(config, [hashSecret(secret)], options, (key) => coversApiKey(root.rootScope, key))
+    ? await checkApiKey(config, [hashSecret(secret)], options, (key) => coversApiKey(rootScope, key), within)
     : { code: 'invalid' };
   const verification = describeVerification(config, checked);
   await emitAuthEvent(config, {
@@ -802,19 +810,21 @@ async function useApiKey(
 /**
  * Finds the key stored under one of the hashes, checks that it and its owner
  * may act, and marks it as used. With `covers`, a key it refuses is a missing
- * one: nothing more is read or written for it.
+ * one: nothing more is read or written for it. `within` is the same limit as
+ * conditions, for the queries after the first, in case the key is moved meanwhile.
  */
 async function checkApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   secretHashes: string[],
   options?: { now?: () => Date },
-  covers?: (key: ApiKeyScopeColumns) => boolean
+  covers?: (key: ApiKeyScopeColumns) => boolean,
+  within: WhereClause[] = []
 ): Promise<ApiKeyCheck> {
   const find = (select?: string[]) => keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
     where: [secretHashes.length === 1
       ? { field: 'secretHash', operator: 'eq', value: secretHashes[0] }
-      : { field: 'secretHash', operator: 'in', value: secretHashes }],
+      : { field: 'secretHash', operator: 'in', value: secretHashes }, ...(select ? [] : within)],
     select,
     namespace: namespace(config)
   }), 'The API key could not be read');
@@ -836,8 +846,6 @@ async function checkApiKey(
     return { code: status, record };
   }
 
-  const readAgain = () => keepRowOutOfErrors(() => findApiKeyById(config, record.id), 'The API key could not be read');
-
   // An owned key acts as its owner, so the owner must still be able to act:
   // with a deleted or disabled owner the key fails authentication, no session
   // is issued and the key is not touched.
@@ -847,7 +855,7 @@ async function checkApiKey(
     owner = await keepRowOutOfErrors(() => findActiveApiKeyOwner(config, userId), 'The API key owner could not be read');
     if (!owner) {
       // An account deletion revokes or deletes the key before its owner.
-      const current = await readAgain();
+      const current = await find();
       if (!isCovered(current)) return { code: 'invalid' };
       const currentStatus = readApiKeyStatus(current, now);
       return { code: currentStatus === 'active' ? 'disabled' : currentStatus, record: current };
@@ -856,15 +864,15 @@ async function checkApiKey(
 
   const updatedRecord = await keepRowOutOfErrors(() => config.database.update<AuthFnApiKeyRecord>({
     model: 'api_keys',
-    where: [{ field: 'id', operator: 'eq', value: record.id }],
+    where: [{ field: 'id', operator: 'eq', value: record.id }, ...within],
     data: {
       lastUsedAt: now,
       updatedAt: now
     },
     namespace: namespace(config)
   })).catch(async (error: unknown) => {
-    // A key deleted since it was read cannot be marked.
-    if (await readAgain()) throw error;
+    // A key deleted or moved since it was read cannot be marked.
+    if (await find()) throw error;
     return null;
   });
   if (!isCovered(updatedRecord)) return { code: 'invalid' };
