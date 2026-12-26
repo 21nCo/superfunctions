@@ -25,7 +25,28 @@ The cell returns a signed mismatch only when it can prove `executionStarted: fal
 
 Only a gateway may set request headers that start with `x-authfn-routing-` or `x-authfn-caller-`. The TypeScript and Python gateways remove every such header a client sends, in any letter case and with `_` in place of any `-` (`x_authfn_caller_key_id`), before the identity resolver, the global handler or a cell sees the request. There is no setting to turn this off. If your clients or an ingress proxy already send a header of your own under either prefix, rename it, or it will not reach the cell. This removal touches no other header: `authorization`, `x-api-key`, cookies and `x-authfn-csrf` still reach the cell.
 
-The two gateways differ in what they set: when its identity resolver returns a verified caller, the TypeScript gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, while the Python gateway only removes these headers and never sets them.
+The two gateways differ in what they set: when its identity resolver returns a verified caller and the cell's region is [trusted](#trusted-backends), the TypeScript gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, while the Python gateway only removes these headers and never sets them.
+
+### Trusted backends
+
+By default the TypeScript gateway sends the caller headers to no backend. Name the regions whose backends may trust them in `callerIdentity`:
+
+```ts
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup below
+  callerIdentity: {
+    regions, // every region, as given to authFnMultiRegionEnvironment
+    trustedRegionIds: ['us-east-1'],
+  },
+});
+```
+
+- A region covers everything `dispatch` can reach in it. If `dispatch` picks between several services in one region, trust the region only when all of them may see the caller.
+- A backend in any other region receives the request without the three headers. The gateway decides for each dispatch, so a stale-placement retry that moves from a trusted region to another one carries no caller header.
+- Without `callerIdentity`, or with an empty `trustedRegionIds`, no backend receives them, even when the resolver returns a verified caller.
+- `createAuthFnCanonicalGateway` throws `AuthFnConfigError` when either list is not an array, when it holds an empty, non-string or repeated region ID, or when a trusted region is not in `regions`.
+
+The routing assertion does not cover the caller headers. A backend may trust them only when it can be reached solely through the gateway.
 
 ## TypeScript setup
 

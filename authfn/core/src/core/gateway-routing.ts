@@ -5,6 +5,7 @@ import type {
   AuthFnIdentityPlacement,
   AuthFnIdentityPlacementDirectoryAdapter,
   AuthFnIdentityPlacementState,
+  AuthFnMultiRegionRegionConfig,
   AuthFnRoutingKeyring,
   AuthFnRoutingReplayStore,
   MultiRegionPluginRuntimeConfig
@@ -93,7 +94,7 @@ export interface AuthFnGatewayIdentity {
   allowInitialPlacement?: boolean;
   /**
    * The caller, only when the resolver verified the request's credential. The gateway sends it
-   * to the cell as `x-authfn-caller-*` headers. Omit it when nothing was verified: the request
+   * as `x-authfn-caller-*` headers to the regions `callerIdentity` trusts. Omit it when nothing was verified: the request
    * is routed without those headers. Null means verification failed: the request is refused.
    */
   verifiedCaller?: AuthFnGatewayVerifiedCaller | null;
@@ -127,6 +128,21 @@ export interface AuthFnGatewayCell<TTarget> {
   target: TTarget;
 }
 
+/** Which regions' backends receive the verified caller. */
+export interface AuthFnGatewayCallerIdentityOptions {
+  /**
+   * Every region the gateway routes to, such as the `regions` given to
+   * `authFnMultiRegionEnvironment`. A trusted region missing from this list is refused at
+   * startup, so a misspelled name cannot go unnoticed. Listing a region here does not trust it.
+   */
+  regions: readonly Pick<AuthFnMultiRegionRegionConfig, 'regionId'>[];
+  /**
+   * The regions whose backends receive the `x-authfn-caller-*` headers. It covers everything
+   * `dispatch` can reach in the region. An empty list forwards the caller nowhere.
+   */
+  trustedRegionIds: readonly string[];
+}
+
 export interface AuthFnCanonicalGatewayOptions<TTarget> {
   publicAuthority: string;
   /** Public AuthFn route prefix. Defaults to `/auth`. */
@@ -148,7 +164,8 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
    * other client header is removed, including a host's own identity header, so a backend must
    * not trust one. `x-request-id` is replaced when it is missing or invalid.
    *
-   * When the resolver returned a `verifiedCaller`, the request carries:
+   * When the resolver returned a `verifiedCaller` and `callerIdentity.trustedRegionIds` names
+   * the cell's region, the request carries:
    * - `x-authfn-caller-identity`: the session's `actorId`, percent-encoded (`encodeURIComponent`);
    * - `x-authfn-caller-key-id`: the API key ID, percent-encoded; absent without an API key;
    * - `x-authfn-caller-scopes`: the granted scopes separated by spaces; absent when there are none.
@@ -157,6 +174,11 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
    * can reach the backend without passing through the gateway.
    */
   dispatch(target: TTarget, request: Request): Promise<Response>;
+  /**
+   * Names the regions whose backends may trust the verified caller. Without it, no backend
+   * receives an `x-authfn-caller-*` header, whatever the resolver returns.
+   */
+  callerIdentity?: AuthFnGatewayCallerIdentityOptions;
   /**
    * Global discovery/lookup routes terminate at the gateway and never reveal placement. The
    * request has the same client headers removed as one passed to `dispatch`.
@@ -464,6 +486,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
   if (!Number.isSafeInteger(clockSkewSeconds) || clockSkewSeconds < 0 || clockSkewSeconds > 60) {
     throw new AuthFnConfigError('AuthFn clockSkewSeconds must be between 0 and 60');
   }
+  const trustedCallerRegionIds = readTrustedCallerRegionIds(options.callerIdentity);
   const resourceRoutes = options.resourceRoutes;
   const resourceMaxBodyBytes = resourceRoutes?.maxBodyBytes ?? AUTHFN_MAX_BODY_BYTES;
   if (resourceRoutes) {
@@ -746,7 +769,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
       request,
       signPayload(assertion, options.keyring),
       requestId,
-      identity.callerHeaders
+      // Decided per dispatch: a stale-placement retry can reach a region that is not trusted.
+      trustedCallerRegionIds.has(placement.regionId) ? identity.callerHeaders : []
     );
     let response: Response;
     try {
@@ -980,6 +1004,45 @@ export function createAuthFnCanonicalGateway<TTarget>(
       cache.delete(identityKey);
     }
   };
+}
+
+/** Copies the trusted regions, so a later change to the options cannot widen them. */
+function readTrustedCallerRegionIds(
+  callerIdentity: AuthFnGatewayCallerIdentityOptions | undefined
+): ReadonlySet<string> {
+  if (callerIdentity === undefined) return new Set();
+  const { regions, trustedRegionIds } = callerIdentity ?? {};
+  if (!Array.isArray(regions)) {
+    throw new AuthFnConfigError('AuthFn callerIdentity.regions must be an array of regions');
+  }
+  const known = readUniqueRegionIds(
+    Array.from(regions, (region) => region?.regionId),
+    'callerIdentity.regions'
+  );
+  const trusted = readUniqueRegionIds(trustedRegionIds, 'callerIdentity.trustedRegionIds');
+  for (const regionId of trusted) {
+    if (!known.has(regionId)) {
+      throw new AuthFnConfigError(
+        `AuthFn callerIdentity.trustedRegionIds names a region missing from callerIdentity.regions: ${JSON.stringify(regionId)}`
+      );
+    }
+  }
+  return trusted;
+}
+
+function readUniqueRegionIds(value: unknown, field: string): Set<string> {
+  if (!Array.isArray(value)) throw new AuthFnConfigError(`AuthFn ${field} must be an array of region IDs`);
+  const regionIds = new Set<string>();
+  for (const regionId of value) {
+    if (typeof regionId !== 'string' || !regionId.trim()) {
+      throw new AuthFnConfigError(`AuthFn ${field} must contain only non-empty region IDs`);
+    }
+    if (regionIds.has(regionId)) {
+      throw new AuthFnConfigError(`AuthFn ${field} names a region twice: ${JSON.stringify(regionId)}`);
+    }
+    regionIds.add(regionId);
+  }
+  return regionIds;
 }
 
 async function checkGatewayBody(
