@@ -42,7 +42,7 @@
               <Select.Content aria-label="Dialog choices"><Select.Item value="alpha">Alpha</Select.Item></Select.Content>
             </Select.Positioner>
           </Select.Root>
-          <Menu.Root {environment}>
+          <Menu.Root items={[{ id: 'alpha' }]} {environment}>
             <Menu.Trigger>Dialog menu</Menu.Trigger>
             <Menu.Content data-portaled="dialog-menu"><Menu.Item value="alpha">Act</Menu.Item></Menu.Content>
           </Menu.Root>

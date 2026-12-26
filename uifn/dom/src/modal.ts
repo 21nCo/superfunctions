@@ -77,15 +77,12 @@ function resolveContent(record: ModalRecord): HTMLElement | null {
     : record.options.content;
 }
 
-function enclosingShadowRoot(node: Node): ShadowRoot | null {
-  const root = node.getRootNode();
-  return root.nodeType === 11 && 'host' in root ? root as ShadowRoot : null;
-}
-
 /** `Node.contains()` that also reaches into the shadow trees below `ancestor`. */
-function composedContains(ancestor: Node, node: Node): boolean {
-  for (let current: Node | undefined = node; current; current = enclosingShadowRoot(current)?.host) {
-    if (ancestor.contains(current)) return true;
+function composedContains(ancestor: Node, node: Node | undefined): boolean {
+  while (node) {
+    if (ancestor.contains(node)) return true;
+    const root = node.getRootNode();
+    node = root.nodeType === 11 ? (root as ShadowRoot).host : undefined;
   }
   return false;
 }
@@ -109,7 +106,7 @@ function isolationContainers(
   while (parent && parent !== top) {
     const isShadowRoot = parent.nodeType === 11;
     if (portalNode || isShadowRoot) containers.push(parent);
-    parent = isShadowRoot ? (parent as ShadowRoot).host.parentNode : parent.parentNode;
+    parent = (isShadowRoot ? (parent as ShadowRoot).host : parent).parentNode;
   }
   return containers;
 }
