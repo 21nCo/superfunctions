@@ -23,6 +23,8 @@ import {
 import { getLatestOtpChallenge } from '../core/verifications.js';
 import { signUpWithPassword } from '../core/passwords.js';
 import { AuthFnConflictError } from '../core/errors.js';
+import { deleteAccountForUser } from '../core/account.js';
+import { createAuthFnCacheKey } from '../core/cache.js';
 
 function createLookupStore(
   records: Map<string, AuthFnRegionLookupRecord>,
@@ -1714,6 +1716,63 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     const config: Pick<AuthFnRuntimeConfig, 'stores' | 'namespace'> = { namespace: 'authfn' };
     await unregisterRegionLookupForIdentifier(config, { regions, lookupStore: store }, email);
     expect(values.size).toBe(0);
+  });
+
+  it.each([
+    { operation: 'user read', model: 'users' },
+    { operation: 'profile read', model: 'region_profiles' },
+    { operation: 'lookup read', method: 'get' as const },
+    { operation: 'lookup swap', method: 'compareAndSet' as const }
+  ])('finishes account deletion when the signup ownership $operation fails', async ({ model, method }) => {
+    const { values, store } = createSharedDirectory();
+    const us = createRegion('us', store);
+    expect((await us.signUp()).status).toBe(200);
+    const user = await findUserByPrimaryEmail(us.config, email);
+    const entry = values.get(key);
+    if (!user || !entry) throw new Error('Expected the registered user and lookup');
+    values.set(email, entry);
+
+    const { database, namespace } = us.config;
+    const fail = vi.fn(() => { throw new Error('test ownership check failed'); });
+    if (method) {
+      await database.deleteMany({
+        model: 'region_profiles',
+        namespace,
+        where: [{ field: 'userId', operator: 'eq', value: user.id }]
+      });
+      vi.spyOn(store, method).mockImplementation(async () => fail());
+    } else {
+      const findOne = database.findOne.bind(database);
+      database.findOne = async <T>(query: Parameters<typeof findOne>[0]) => {
+        if (query.model === model) fail();
+        return findOne<T>(query);
+      };
+    }
+
+    await expect(deleteAccountForUser(us.config, authFnMultiRegionPlugin().hooks ?? {}, { user }))
+      .resolves.toMatchObject({ deleted: true, counts: { passwordCredentials: 1, users: 1 } });
+
+    expect(fail).toHaveBeenCalledTimes(1);
+    expect(values.size).toBe(0);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+  });
+
+  it('evicts the cached lookup but keeps both winning keys when a signup ownership check fails', async () => {
+    const { values, store } = createSharedDirectory();
+    const kv = createMemoryAtomicKVStore();
+    const us = createRegion('us', store, 0, kv);
+    await createUser(us.config, { primaryEmail: email });
+    const winner = JSON.stringify({ ...JSON.parse(ownerlessEntry), userId: 'user_elsewhere', regionId: 'eu' });
+    values.set(key, winner);
+    values.set(email, winner);
+    const cacheKey = createAuthFnCacheKey(us.config, 'region', email);
+    await kv.set({ key: cacheKey, value: winner });
+    vi.spyOn(store, 'get').mockRejectedValue(new Error('test ownership read failed'));
+
+    await unregisterRegionLookupForIdentifier(us.config, { regions, lookupStore: store }, email);
+
+    expect([...values]).toEqual([[key, winner], [email, winner]]);
+    await expect(kv.get(cacheKey)).resolves.toBeNull();
   });
 
   it.each([false, true])('keeps a replacement safe from an older region (ignores TTL: %s)', async (ignoreTtl) => {

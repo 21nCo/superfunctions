@@ -820,7 +820,9 @@ function findRegionPeerForRequest(
 /**
  * Removes both directory keys for an identifier. In direct mode, a local user
  * without a region profile may be rolling back a failed signup. In that case
- * only an atomic swap of an entry naming that user can remove it.
+ * only an atomic swap of an entry naming that user can remove it. If the
+ * ownership check or swap fails, drop the cache and skip further directory
+ * changes. The account-deletion hook removes both keys after local deletion.
  */
 export async function unregisterRegionLookupForIdentifier(
   config: Pick<AuthFnRuntimeConfig, 'stores' | 'namespace'> & Partial<Pick<AuthFnRuntimeConfig, 'database'>>,
@@ -829,20 +831,26 @@ export async function unregisterRegionLookupForIdentifier(
 ): Promise<void> {
   const normalized = normalizeIdentifier(identifier);
   const store = pluginConfig.lookupStore;
+  // Clear the legacy bare key as well so it cannot revive a removed lookup.
+  const keys = [regionLookupStoreKey(normalized), normalized];
   const { database } = config;
-  let signupUserId: string | undefined;
+  let signupRollback = false;
   if (store && database && pluginConfig.routing?.mode !== 'gateway') {
-    const localConfig = { ...config, database };
-    const user = await findUserByPrimaryEmail(localConfig, normalized);
-    if (user && !await findRegionProfileByUserId(localConfig, user.id)) signupUserId = user.id;
-  }
-  // Keep the legacy bare-key namespace from resurrecting a lookup after the
-  // prefixed record is removed during a rolling migration.
-  if (store) {
-    for (const key of [regionLookupStoreKey(normalized), normalized]) {
-      if (signupUserId) await releaseLookupOfUser(store, key, signupUserId);
-      else await store.delete(key);
+    try {
+      const localConfig = { ...config, database };
+      const user = await findUserByPrimaryEmail(localConfig, normalized);
+      if (user && !await findRegionProfileByUserId(localConfig, user.id)) {
+        signupRollback = true;
+        for (const key of keys) await releaseLookupOfUser(store, key, user.id);
+      }
+    } catch {
+      // Ownership is uncertain. Let local cleanup continue without a blind delete.
+      await deleteCachedValue(getAuthFnCacheStore(config), createAuthFnCacheKey(config, 'region', normalized));
+      return;
     }
+  }
+  if (store && !signupRollback) {
+    for (const key of keys) await store.delete(key);
   }
   await getAuthFnCacheStore(config)?.delete(createAuthFnCacheKey(config, 'region', normalized));
 }
