@@ -89,6 +89,18 @@ test("next: only .depot/workflows/next-*.yml is next-owned inside the public-own
   }
 });
 
+test("next: a literal backslash in a .depot/workflows/next-*.yml file name keeps it next-owned (SFNS-522)", () => {
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  const oracle = owners(pub);
+  for (const file of [".depot/workflows/next-a\\b.yml", "./.depot/workflows/next-a\\b.yml", ".depot\\workflows\\next-ci.yml"]) {
+    assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "next", file);
+  }
+  for (const file of [".depot/workflows/a\\next-b.yml", ".depot/workflows/next\\ci.yml", ".depot\\workflows\\next\\ci.yml"]) {
+    assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "public", file);
+  }
+});
+
 test("an entry listed in both manifests is a duplicate-owner error", () => {
   const both = (mutate) => {
     const next = nextData();

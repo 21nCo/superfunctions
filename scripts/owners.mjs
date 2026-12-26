@@ -21,7 +21,7 @@ export const DEFAULT_RELEASE_CI = Object.freeze({ kind: "workflow", name: "ci.ym
 /** Next's own Depot workflows (SFNS-522): the one next-owned file name inside a public-owned directory. */
 const NEXT_WORKFLOW = /^\.depot\/workflows\/next-[^/]*\.yml$/;
 
-/** Whether the normalised path `file` is `.depot/workflows/next-*.yml`: next-owned on `next` and refused on public. */
+/** Whether the repository-relative path `file` is `.depot/workflows/next-*.yml`: next-owned on `next` and refused on public. */
 export function isNextWorkflow(file) {
   return NEXT_WORKFLOW.test(file);
 }
@@ -281,7 +281,8 @@ export function createOwners(publicManifest, nextManifest = null) {
     repo = resolveRepo(repo);
     const top = topLevelName(target);
     const isRootFile = !normalizePath(target).includes("/");
-    if (repo === "next" && isNextWorkflow(normalizePath(target))) return "next";
+    // Git keeps a literal backslash in a file name, so the path is also matched before backslashes count as separators.
+    if (repo === "next" && (isNextWorkflow(normalizePath(target)) || isNextWorkflow(path.posix.normalize(target)))) return "next";
     if (publicManifest.paths.has(top)) return "public";
     if (isRootFile && publicManifest.rootFiles.has(top)) {
       return publicManifest.rootFiles.get(top) === "generated" ? "generated" : "public";
