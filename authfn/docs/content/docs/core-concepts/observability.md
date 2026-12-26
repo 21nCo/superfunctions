@@ -68,6 +68,9 @@ interface AuthFnEvent {
 | `authfn.oauth.completed` | OAuth callback succeeded; identity resolved. |
 | `authfn.oauth.failed` | OAuth callback failed (provider error, callback mismatch, state replay). |
 | `authfn.api_key.created` | An API key was issued. |
+| `authfn.api_key.updated` | An API key's name, scopes, metadata or expiry changed. |
+| `authfn.api_key.disabled` | An API key was disabled. |
+| `authfn.api_key.enabled` | An API key was enabled. |
 | `authfn.api_key.revoked` | An API key was revoked. |
 | `authfn.2fa.enabled` | A user enrolled in 2FA. |
 | `authfn.2fa.challenged` | A 2FA challenge was issued (`primaryMethod` carried). |
