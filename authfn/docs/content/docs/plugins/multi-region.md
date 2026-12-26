@@ -157,40 +157,49 @@ The losing region also rolls back any local writes it had begun. Implement
 `lookupStore.setIfAbsent` *before* you do any irreversible write in custom
 flows.
 
-A password sign-up completes only when it inserted the entry or the entry
-already belongs to its user. An entry in the same region that has no `userId`
-(written before user ids were stored) gets one through `compareAndSet`; without
-`compareAndSet` it stays as it is.
+A password sign-up completes only when it inserted the entry, the entry already
+belongs to its user, or the entry was left by a rolled-back sign-up of the same
+region (see below).
 
 If the sign-up fails later, it undoes only its own write. Every claim stores a
 unique `claimId` (and the AuthFn `namespace`) next to the record, so
-`compareAndSet` changes the entry only while it still holds that claim: an
-inserted entry becomes `{"released":true}` for 60 seconds, which counts as no
-entry, and a completed entry gets its old value back. A store without
-`compareAndSet` can only delete, so the plugin deletes an entry once, and only
-after the store confirmed that this sign-up inserted it. Implement
-`compareAndSet` when your backend can; both bundled stores have it.
+`compareAndSet` changes the entry only while it still holds that claim. An
+inserted entry is marked `"released": true` for 60 seconds, which counts as no
+entry; a region on an older version answers `AUTHFN_REGION_MISMATCH` until it
+expires. An entry that had no `userId` (written before user ids were stored)
+gets its old value back.
 
 A store may report `inserted: false` without `existing`, or fail while it
 writes. The plugin then reads the entry once more. If that does not show the
-owner either, the sign-up fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503)
-and rolls back its local writes. A winner's entry is never touched. If the claim
-did land and could not be undone either, the entry names a user that no longer
-exists. The next sign-up in the same region replaces such an entry through
-`compareAndSet` when it has a `claimId`, the same namespace, region and
-authority, and its user is not in the region's database.
+owner either, the password sign-up fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE`
+(503) and rolls back its local writes. A winner's entry is never touched.
 
-Without `compareAndSet` such an entry cannot be replaced safely. The error then
-has `retryable: false` when the write itself failed, and you have to check the
-entry: if its `userId` does not exist, delete it. Otherwise the error is
-retryable.
+A claim that could not be undone names a user that no longer exists. The next
+sign-up in the same region takes over such an entry when it has a `claimId`, the
+same namespace, region and authority, and its user is not in the region's
+database.
+
+### Stores without `compareAndSet`
+
+Such a store cannot change an entry safely, so a sign-up never deletes or
+overwrites one there:
+
+- The entry of a failed sign-up stays and reserves the identifier for its
+  region. Other regions answer `AUTHFN_REGION_MISMATCH` and redirect there. The
+  next sign-up in that region completes, and the entry keeps routing to the right
+  region, but its `userId` stays the one of the failed sign-up.
+- A sign-up over an entry without a `userId` fails with
+  `AUTHFN_REGION_LOOKUP_UNAVAILABLE` until you add the `userId` or delete the
+  entry.
+
+Implement `compareAndSet` when your backend can; both bundled stores have it.
 
 ## Errors
 
 | Code | When |
 | --- | --- |
 | `AUTHFN_REGION_MISMATCH` | This authority is not the right one for this user. `details.redirectTo` says where. |
-| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | The lookup store did not show who owns the identifier after a claim. Retry the sign-up when `retryable` is true. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | The lookup store did not show who owns the identifier after a claim. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | The identifier has no region pinning yet. Typically not user-visible — the kernel uses the current region. |
 | `AUTHFN_VALIDATION_ERROR` | `lookupRegion` called with a bad identifier. |
 

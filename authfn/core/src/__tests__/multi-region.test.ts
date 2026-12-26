@@ -1273,13 +1273,12 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   });
 
   it.each([
-    { entry: 'no entry', before: undefined, conditional: true },
-    { entry: 'an entry without a user id', before: ownerlessEntry, conditional: true },
-    { entry: 'an entry without a user id and no compareAndSet', before: ownerlessEntry, conditional: false }
-  ])('restores $entry after a failed profile write and converges on retry', async ({ before, conditional }) => {
+    { entry: 'no entry', before: undefined },
+    { entry: 'an entry without a user id', before: ownerlessEntry }
+  ])('restores $entry after a failed profile write and converges on retry', async ({ before }) => {
     const { values, store } = createSharedDirectory();
     if (before) values.set(key, before);
-    const us = createRegion('us', { ...store, compareAndSet: conditional ? store.compareAndSet : undefined }, 1);
+    const us = createRegion('us', store, 1);
 
     expect((await us.signUp()).status).toBe(500);
     expect(values.get(key)).toBe(before);
@@ -1288,12 +1287,19 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     expect((await us.signUp()).status).toBe(200);
     await expect(us.rowCounts()).resolves.toEqual([1, 1, 1]);
     const user = await findUserByPrimaryEmail(us.config, email);
-    if (before && !conditional) {
-      // Without an atomic swap the older entry stays exactly as it was.
-      expect(values.get(key)).toBe(before);
-    } else {
-      expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: 'us' });
-    }
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: 'us' });
+  });
+
+  it('refuses a sign-up over an entry without a user id when the store cannot swap', async () => {
+    const { values, store } = createSharedDirectory();
+    values.set(key, ownerlessEntry);
+    const us = createRegion('us', { ...store, compareAndSet: undefined });
+
+    const refused = await us.signUp();
+    expect(refused.status).toBe(503);
+    expect((await refused.json()).error).toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', retryable: true });
+    expect(values.get(key)).toBe(ownerlessEntry);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
   });
 
   it('keeps the entry of the same owner when a repeated registration fails, then completes it', async () => {
@@ -1332,7 +1338,7 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     { mode: 'direct', passState: false, conditional: true },
     { mode: 'direct', passState: false, conditional: false },
     { mode: 'gateway', passState: true, conditional: true }
-  ] as const)('removes its own $mode entry when a later critical step fails (hook passes state: $passState, swap: $conditional)', async ({ mode, passState, conditional }) => {
+  ] as const)('undoes its own $mode entry when a later critical step fails (hook passes state: $passState, swap: $conditional)', async ({ mode, passState, conditional }) => {
     const { values, store } = createSharedDirectory();
     const pluginConfig = {
       regions,
@@ -1358,7 +1364,8 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
       }
     }, { email, password: 'Sup3rSecurePassphrase!' })).rejects.toThrow('later step failed');
 
-    expect(values.size).toBe(0);
+    // Without a swap the claim stays, as this region's reservation.
+    expect(values.size).toBe(conditional ? 0 : 1);
     await expect(findUserByPrimaryEmail(config, email)).resolves.toBeNull();
   });
 
@@ -1439,24 +1446,68 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: 'us' });
   });
 
-  it('does not promise a retry when an unseen claim cannot be undone', async () => {
+  it.each([
+    { failure: 'an unseen claim landed', unseen: true, status: 503 },
+    { failure: 'the profile write failed', unseen: false, status: 500 }
+  ])('never deletes without a swap and converges on retry after $failure', async ({ unseen, status }) => {
     const { values, store } = createSharedDirectory();
-    let landed = false;
-    const us = createRegion('us', {
+    let down = false;
+    const conditionalOnly = {
       ...store,
       compareAndSet: undefined,
-      get: async (id) => (landed ? null : store.get(id)),
+      delete: async () => {
+        throw new Error('a delete could remove a later owner');
+      },
+      set: async () => {
+        throw new Error('a plain write could replace a later owner');
+      }
+    };
+    const us = createRegion('us', {
+      ...conditionalOnly,
+      get: async (id) => (down ? null : store.get(id)),
       setIfAbsent: async (input) => {
-        await store.setIfAbsent(input);
-        landed = true;
+        const result = await store.setIfAbsent(input);
+        if (!unseen) return result;
+        down = true;
         throw new Error('response lost');
+      }
+    }, unseen ? 0 : 1);
+
+    expect((await us.signUp()).status).toBe(status);
+    const reservation = values.get(key);
+    expect(JSON.parse(reservation ?? '{}')).toMatchObject({ regionId: 'us' });
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+
+    down = false;
+    // Another region is sent to the one that holds the reservation.
+    expect((await createRegion('eu', conditionalOnly).signUp()).status).toBe(409);
+    expect((await us.signUp()).status).toBe(200);
+    expect(values.get(key)).toBe(reservation);
+    await expect(us.rowCounts()).resolves.toEqual([1, 1, 1]);
+  });
+
+  it.each([
+    { outcome: 'omits the winner', fails: false },
+    { outcome: 'fails', fails: true }
+  ])('raises no lookup error for a caller without undo state when the claim $outcome', async ({ fails }) => {
+    // Social sign-up passes no state and rolls back an AuthFn error by deleting
+    // the entry by identifier, which would remove the winner.
+    const { values, store } = createSharedDirectory();
+    const eu = createRegion('eu', store);
+    const us = createRegion('us', store);
+    const registered = registerOwner(us.config, {
+      ...store,
+      setIfAbsent: async (input) => {
+        expect((await eu.signUp()).status).toBe(200);
+        await store.setIfAbsent(input);
+        if (fails) throw new Error('response lost');
+        return { inserted: false };
       }
     });
 
-    const failed = await us.signUp();
-    expect(failed.status).toBe(503);
-    expect((await failed.json()).error).toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', retryable: false });
-    expect(values.has(key)).toBe(true);
+    if (fails) await expect(registered).rejects.toThrow('response lost');
+    else await expect(registered).resolves.toMatchObject({ userId: 'user_owner', regionId: 'us' });
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ regionId: 'eu' });
   });
 
   it.each([
@@ -1493,11 +1544,9 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   });
 
   it.each([
-    { failure: 'the swap reports an error', conditional: true, failing: 'store' },
-    { failure: 'the delete reports an error', conditional: false, failing: 'store' },
-    { failure: 'the cache cannot be cleared', conditional: true, failing: 'cache' },
-    { failure: 'the cache cannot be cleared, without a swap', conditional: false, failing: 'cache' }
-  ])('keeps an entry claimed by another region right after the undo when $failure', async ({ conditional, failing }) => {
+    { failure: 'the swap reports an error', failing: 'store' },
+    { failure: 'the cache cannot be cleared', failing: 'cache' }
+  ])('keeps an entry claimed by another region right after the undo when $failure', async ({ failing }) => {
     const { values, store } = createSharedDirectory();
     const eu = createRegion('eu', store);
     let winningEntry: string | undefined;
@@ -1516,15 +1565,11 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     };
     const us = createRegion('us', {
       ...store,
-      delete: async (id) => {
-        await store.delete(id);
-        if (failing === 'store') await claimElsewhereAndFail();
-      },
-      compareAndSet: conditional ? async (input) => {
+      compareAndSet: async (input) => {
         const result = await store.compareAndSet(input);
         if (failing === 'store') await claimElsewhereAndFail();
         return result;
-      } : undefined
+      }
     }, 1, failing === 'cache' ? kv : undefined);
 
     expect((await us.signUp()).status).toBe(500);
@@ -1536,7 +1581,17 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   it.each(['us', 'eu'] as const)('lets region %s claim an entry that was released but has not expired', async (next) => {
     const { values, store } = createSharedDirectory(true);
     expect((await createRegion('us', store, 1).signUp()).status).toBe(500);
-    expect(values.has(key)).toBe(true);
+    // A region on an older version must be able to read the entry: it signs up
+    // without a route when it cannot, and reports a mismatch when it can.
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({
+      released: true,
+      identifier: email,
+      userId: expect.any(String),
+      regionId: 'us',
+      authority: regions[0].authority,
+      createdAt: expect.any(String),
+      updatedAt: expect.any(String)
+    });
 
     const region = createRegion(next, store);
     expect((await region.signUp()).status).toBe(200);
