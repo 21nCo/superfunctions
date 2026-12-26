@@ -255,7 +255,7 @@ describe('stored file generations', () => {
     await expect(finish()).rejects.toMatchObject({ status: 403 });
     expect(insert).toHaveBeenCalledOnce();
     expect(await storedFile(database, fileId)).toMatchObject({ generationId: replacement.generationId, currentVersionId: versionId });
-    await expectListed(fileFn, fileId, [versionId]);
+    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId, generationId: replacement.generationId }]);
   });
 
   it('reads unstamped rows and marks the file at the next upload', async () => {
@@ -957,36 +957,70 @@ describe('stored file generations', () => {
     expect(await storedFile(database, fileId)).toMatchObject({ currentVersionId: versionId });
   });
 
-  it.each(['imported again', 'deleted'])('keeps the version of a refused replacement only while a file has its ID (%s)', async (state) => {
-    const { database, fileFn, importNote, objects } = setup();
-    const { file: { fileId } } = await importNote();
-    const finish = await stageUpload(fileFn, fileId);
-    // The call stores its version and stops before it moves the file.
-    const update = database.update.bind(database);
-    const interrupted = vi.spyOn(database, 'update').mockImplementation(async (params) => {
-      if (params.model === 'files') throw new Error('test file update interrupted');
-      return update(params);
-    });
-    await expect(finish()).rejects.toThrow('test file update interrupted');
-    interrupted.mockRestore();
-    const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
-    const { versionId, storageKey } = session.completionPublication!;
-    const versionWhere = [{ field: 'versionId', operator: 'eq' as const, value: versionId }];
-    expect(await database.findOne({ model: 'fileVersions', where: versionWhere, namespace })).not.toBeNull();
-    expect(objects.has(storageKey)).toBe(true);
-    // A delete that read the sessions before this one was publishing.
-    await database.delete({ model: 'files', where: fileWhere(fileId), namespace });
-    if (state === 'imported again') await importNote();
+  describe('storage usage of a refused replacement', () => {
+    async function setupUsage() {
+      const recordUsage = vi.fn(async (_usage: { principalId?: string; tenantId?: string; bytes: number }) => {});
+      const context = setup({ quota: { checkQuota: async () => ({ allowed: true, current: 0, limit: 1000 }), recordUsage } });
+      const imported = await context.importNote();
+      const usage = () => recordUsage.mock.calls.reduce((total, [{ bytes: change }]) => total + change, 0);
+      const { file: { fileId }, version } = imported;
+      const storeVersion = async (versionId: string, storageKey: string) => {
+        const [{ id: _id, ...row }] = await storedVersions(context.database, fileId);
+        context.objects.set(storageKey, bytes);
+        await context.database.create({
+          model: 'fileVersions', namespace, data: { ...row, versionId, storageKey, size: 5, generationId: null },
+        });
+      };
+      return { ...context, fileId, version, recordUsage, usage, storeVersion };
+    }
 
-    await expect(finish()).rejects.toMatchObject({ status: 403 });
-    const kept = state === 'imported again';
-    expect(await database.findOne({ model: 'fileVersions', where: versionWhere, namespace }) !== null).toBe(kept);
-    expect(objects.has(storageKey)).toBe(kept);
-    if (!kept) return;
-    // Deleting the file removes what the refusal kept.
-    await fileFn.services.files.deleteFile(fileId, owner);
-    expect(await storedVersions(database, fileId)).toEqual([]);
-    expect(objects.has(storageKey)).toBe(false);
+    it('charges a kept version once to the owner of its file and refunds it with the file', async () => {
+      const { database, fileFn, fileId, version, recordUsage, usage, storeVersion } = await setupUsage();
+      await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { ownerId: 'another-owner' } });
+      vi.spyOn(fileFn.services.files, 'canWriteFile').mockResolvedValue(true);
+      const before = usage();
+      const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
+      await storeVersion(versionId, storageKey);
+      recordUsage.mockClear();
+
+      const results = await Promise.allSettled([finish(), finish()]);
+      expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
+      await expect(finish()).rejects.toThrow();
+      expect(recordUsage.mock.calls).toEqual([[{ principalId: 'another-owner', tenantId: owner.tenantId, bytes: 5 }]]);
+
+      await fileFn.services.files.deleteFile(fileId, { ...owner, principalId: 'another-owner' });
+      expect(recordUsage).toHaveBeenLastCalledWith({ principalId: 'another-owner', tenantId: owner.tenantId, bytes: -(before + 5) });
+      expect(before + usage()).toBe(0);
+    });
+
+    it.each(['no version row', 'a removed version row'])('charges nothing for %s', async (kind) => {
+      const { database, fileFn, fileId, version, recordUsage } = await setupUsage();
+      const { finish } = kind === 'no version row'
+        ? await stageLegacyReplacement(database, fileFn, fileId, version.versionId)
+        : { finish: await stageUpload(fileFn, fileId) };
+      if (kind === 'a removed version row') {
+        const create = database.create.bind(database);
+        vi.spyOn(database, 'create').mockImplementationOnce(async (params) => {
+          await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { generationId: 'gen_test_second' } });
+          return create(params);
+        });
+      }
+      recordUsage.mockClear();
+      await expect(finish()).rejects.toMatchObject({ status: 403 });
+      expect(await storedVersions(database, fileId)).toHaveLength(1);
+      expect(recordUsage).not.toHaveBeenCalled();
+    });
+
+    it('does not charge a version again that its completion charged', async () => {
+      const { fileFn, fileId, recordUsage, usage } = await setupUsage();
+      const finish = await stageUpload(fileFn, fileId);
+      await finish();
+      await (await stageUpload(fileFn, fileId))();
+      recordUsage.mockClear();
+      await finish();
+      await fileFn.services.uploads.cleanupExpiredSessions();
+      expect(usage()).toBe(0);
+    });
   });
 
   it('keeps the artifacts of a stored version that a processing job cannot match to its file', async () => {

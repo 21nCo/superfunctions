@@ -1426,6 +1426,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // version it points at (including when an older worker already applied it).
   async function deletePublicationRows(fileId: string, publication: CompletionPublication): Promise<void> {
     const { versionId, createdGenerationId, priorCreationGenerationIds, fileDeleted } = publication;
+    // A replacement without a recorded mark may have been the file's current
+    // version before a later upload, so its version stays with its file.
+    if (!fileDeleted && publication.baseVersionId !== null && !publication.baseGenerationId) return;
     const currentVersionWhere: WhereClause[] = [
       { field: 'fileId', operator: 'eq', value: fileId },
       { field: 'currentVersionId', operator: 'eq', value: versionId },
@@ -1449,10 +1452,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       if (!fileDeleted) where.push({ field: 'originVersionId', operator: 'eq', value: versionId });
       await db.deleteMany({ model: 'files', where, namespace });
     }
-    // The version of a refused replacement may be in its file's history, so it
-    // stays while a file has this ID; deleting that file removes it.
-    const keptBy = !fileDeleted && publication.baseVersionId !== null ? currentVersionWhere.slice(0, 1) : currentVersionWhere;
-    if (await db.findOne({ model: 'files', where: keptBy, namespace })) return;
+    if (await db.findOne({ model: 'files', where: currentVersionWhere, namespace })) return;
     await db.deleteMany({
       model: 'fileVersions',
       where: [{ field: 'versionId', operator: 'eq', value: versionId }],
@@ -1824,6 +1824,18 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const next = await revise(target);
         if (next.applied && target.status === 'refused') {
           await deletePublicationRows(fileId, publication);
+          // The version of a replacement without a mark stays, and deleting
+          // its file refunds it. Only a completed upload is charged, so charge
+          // it here, once: this call stored the refusal.
+          if (quota && baseVersionId !== null && !baseGenerationId) {
+            const kept = await db.findOne<{ size: number }>({
+              model: 'fileVersions',
+              where: [{ field: 'fileId', operator: 'eq', value: fileId }, { field: 'versionId', operator: 'eq', value: versionId }],
+              namespace,
+            });
+            const holder = kept && await findFile();
+            if (holder) await quota.recordUsage({ ...quotaAccountOf(holder.ownerId, holder.tenantId), bytes: kept.size });
+          }
           return { kind: 'refused', session };
         }
         const current = next.applied ? await readNow() : next.current;
