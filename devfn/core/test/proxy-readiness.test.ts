@@ -140,7 +140,7 @@ it("removes routes only for instances with conclusive no-lifecycle evidence", as
     expect(await tryListen(running, 0)).toBe(true);
     const ports: Record<string, number> = { orphan: (orphan.address() as AddressInfo).port, running: (running.address() as AddressInfo).port };
     for (const [instanceId, owner] of [["dead", exited], ["live", { pid: process.pid, birthSignature }]] as const) {
-      const [allocation] = await registry.reserve({ projectId: "app", instanceId, invocationId: instanceId, profile: "default", requests: [{ name: "api", spec: {} }] });
+      const [allocation] = await registry.reserve({ projectId: "app", instanceId, invocationId: instanceId, profile: "default", requests: [{ name: "api", spec: { ephemeral: true } }] });
       ports[instanceId] = allocation.port;
       await registry.markActive(instanceId, { api: { process: owner } });
     }

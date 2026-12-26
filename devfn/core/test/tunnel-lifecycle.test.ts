@@ -97,6 +97,12 @@ it("publishes the pre-start public URL after readiness and withdraws only its ow
   await stubLifecycleHost();
   const hostname = new URL(planned.urls.web).hostname;
   const routesFile = path.join(stateDir, "proxy-routes.json");
+  let originReady = false;
+  const ensureDns = provider.ensureDns.bind(provider);
+  vi.spyOn(provider, "ensureDns").mockImplementation(async (binding, name) => {
+    if (name === hostname) expect(originReady, "Public DNS published before the web upstream was ready").toBe(true);
+    return await ensureDns(binding, name);
+  });
   const orchestrator = new DevFnOrchestrator({ ...overrides, probeOrigin: async (name) => {
     if (name !== hostname) return;
     // The proxy is a stub. Verify its configured upstream answers before the public name is published.
@@ -106,6 +112,7 @@ it("publishes the pre-start public URL after readiness and withdraws only its ow
     const response = await fetch(`http://127.0.0.1:${route.targetPort}`, { signal: AbortSignal.timeout(5_000) });
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("ready");
+    originReady = true;
   } });
   const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true }).catch(async (error: unknown) => {
     const receipt = await resolveInstanceIdentity("fixture", root)
