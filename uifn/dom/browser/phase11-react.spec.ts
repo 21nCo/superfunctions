@@ -181,6 +181,62 @@ for (const composition of ['render', 'asChild'] as const) {
   });
 }
 
+// Fourteen 30px rows are taller than the viewport, but they can shrink enough to fit without scrolling.
+for (const composition of ['render', 'asChild'] as const) {
+  test(`a long flex-column React ContextMenu with ${composition} content shrinks into a short viewport`, async ({ page }) => {
+    await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+      const sheet = document.createElement('style');
+      sheet.textContent = '[aria-label="Project actions"] > [role="menuitem"] { block-size: 30px; min-block-size: 14px; padding-block: 0; }';
+      document.head.append(sheet);
+    }));
+    const menu = await openLongContextMenu(page, composition, { display: 'flex', flexDirection: 'column' });
+    const box = () => menu.evaluate((element: HTMLElement) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return { inside: top >= 0 && bottom <= innerHeight, scrolls: element.scrollHeight > element.clientHeight };
+    });
+    await expect.poll(box).toEqual({ inside: true, scrolls: false });
+    const pageScroll = await page.evaluate(() => window.scrollY);
+    for (const [key, name] of [['End', 'action-12'], ['Home', 'action-1'], ['End', 'action-12']] as const) {
+      await page.keyboard.press(key);
+      const row = menu.getByRole('menuitem', { name, exact: true });
+      await expect(row).toBeFocused();
+      await expect(row).toBeInViewport({ ratio: 0.99 });
+      expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+    }
+    // Every measurement keeps the menu at the same height.
+    const heights = await menu.evaluate(async (element) => {
+      const seen = new Set<number>();
+      for (let frame = 0; frame < 20; frame += 1) {
+        window.dispatchEvent(new Event('resize'));
+        await new Promise(requestAnimationFrame);
+        seen.add(element.getBoundingClientRect().height);
+      }
+      return seen.size;
+    });
+    expect(heights).toBe(1);
+    await page.keyboard.press('ArrowRight');
+    const archive = page.getByRole('menuitem', { name: 'Archive' });
+    await expect(archive).toBeFocused();
+    await archive.click();
+    await expect(page.locator('body')).toHaveAttribute('data-archived', 'true');
+  });
+}
+
+test('a long React ContextMenu finishes a smooth reveal while it is measured again', async ({ page }) => {
+  const menu = await openLongContextMenu(page, 'render', { scrollBehavior: 'smooth' });
+  await expect(menu).toHaveAttribute('data-uifn-context-menu-viewport');
+  await page.evaluate(() => {
+    const measure = () => { window.dispatchEvent(new Event('resize')); requestAnimationFrame(measure); };
+    measure();
+  });
+  for (const [key, name] of [['End', 'action-12'], ['Home', 'action-1']] as const) {
+    await page.keyboard.press(key);
+    const row = menu.getByRole('menuitem', { name, exact: true });
+    await expect(row).toBeFocused();
+    await expect(row).toBeInViewport({ ratio: 0.99 });
+  }
+});
+
 // The transform origin decides which side of the menu grows out of the viewport.
 for (const style of [
   { transform: 'scaleY(1.25)', transformOrigin: 'top' },

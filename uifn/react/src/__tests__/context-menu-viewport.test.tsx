@@ -32,6 +32,8 @@ let menuScale = 1;
 let triggerWidth = 200;
 /** How much of the mocked menu's sides its padding takes. */
 let menuPadding = 0;
+/** How low the mocked rows can shrink, as in a flex column; ROW when they keep their height. */
+let minRow = ROW;
 
 const content = () => document.querySelector<HTMLElement>('[aria-label="Project actions"]')!;
 const row = (id: string) => content().querySelector<HTMLElement>(`[data-value="${id}"]`)!;
@@ -60,7 +62,7 @@ function mockLayout() {
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) { return height(this); });
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) { return width(this); });
   vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
-    return isRoot(this) ? naturalHeight(this) : height(this);
+    return isRoot(this) ? Math.max(height(this), naturalHeight(this) * minRow / ROW) : height(this);
   });
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     // The page starts at the origin, so fixed coordinates are viewport coordinates.
@@ -164,6 +166,7 @@ beforeEach(() => {
   menuScale = 1;
   triggerWidth = 200;
   menuPadding = 0;
+  minRow = ROW;
   mockLayout();
   const style = document.createElement('style');
   style.textContent = SHEET;
@@ -432,4 +435,49 @@ it('keeps percentage sizes of a flyout relative to the menu while it is fixed', 
   expect([flyout().style.width, flyout().style.maxWidth, flyout().style.minWidth]).toEqual(['200px', '150px', '']);
   expect(flyout().childElementCount).toBe(1);
   expect(flyout().nextElementSibling).toBeNull();
+});
+
+describe.each(['render', 'asChild'] as const)('%s content whose rows shrink', (composition) => {
+  it('stays capped when the rows fit, and through later measurements', async () => {
+    minRow = 30;
+    await renderMenu(composition, { rows: 10 });
+    expect(content().scrollHeight).toBe(content().clientHeight);
+    expect(content().offsetHeight).toBe(CAPPED);
+    for (let count = 0; count < 3; count += 1) {
+      await act(async () => { window.dispatchEvent(new Event('resize')); });
+      await settle();
+      expect(content().hasAttribute(MARKER)).toBe(true);
+    }
+    await press('End');
+    expect(document.activeElement).toBe(row('action-8'));
+    expect(content().scrollTop).toBe(0);
+    await press('ArrowRight');
+    expect(document.activeElement).toBe(row('nested'));
+    expect(flyout().style.position).toBe('fixed');
+  });
+});
+
+it('does not take the cap off a scrolled menu when it is measured again', async () => {
+  await renderMenu('render');
+  await press('End');
+  // Without its cap the menu has nothing to scroll, so a browser moves it back to the start.
+  const { removeAttribute } = Element.prototype;
+  vi.spyOn(Element.prototype, 'removeAttribute').mockImplementation(function (this: Element, name) {
+    removeAttribute.call(this, name);
+    if (name === MARKER) this.scrollTop = 0;
+  });
+  await act(async () => { window.dispatchEvent(new Event('resize')); });
+  await settle();
+  expect(content().hasAttribute(MARKER)).toBe(true);
+  expect(content().scrollTop).toBe(11 * ROW - CAPPED);
+});
+
+it('gives a menu back to the application once its rows fit', async () => {
+  await renderMenu('render');
+  expect(content().hasAttribute(MARKER)).toBe(true);
+  await act(async () => root!.render(menuTree('render', { rows: 4 })));
+  await act(async () => { window.dispatchEvent(new Event('resize')); });
+  await settle();
+  expect(content().hasAttribute(MARKER)).toBe(false);
+  expect(content().offsetHeight).toBe(4 * ROW);
 });

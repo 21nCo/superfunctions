@@ -109,8 +109,8 @@ interface Handoff { readonly scrollTop: number; readonly reveal: boolean }
 const handoffs = new WeakMap<HTMLElement, Handoff>();
 
 /**
- * Scrolls context menu content whose markup the application owns, only while it is taller than
- * the viewport. Until then the application's layout is untouched. While it scrolls, the open
+ * Caps and scrolls context menu content whose markup the application owns, only while it is taller than
+ * the viewport. Until then the application's layout is untouched. While it is capped, the open
  * absolutely positioned flyout is placed in viewport coordinates so the scrollport cannot clip it,
  * and in the browser's top layer when an element in between (a transformed list) would still trap it.
  */
@@ -146,14 +146,20 @@ export function createUIFnContextMenuViewport(
   const canPlaceFlyouts = () => typeof content.showPopover === 'function'
     || [...content.querySelectorAll<HTMLElement>('[role="menu"]')].every((menu) => canLeave(flyoutOf(menu)));
 
-  const isScrollport = () => /auto|scroll/.test(scope.window.getComputedStyle(content).overflowY)
-    && content.scrollHeight > content.clientHeight;
+  const canScroll = () => /auto|scroll/.test(scope.window.getComputedStyle(content).overflowY);
 
-  /** Marks the content and reports whether that made it a scrollport; an application's own overflow or height can win. */
-  const cap = () => {
+  /**
+   * Marks the content while that makes it lower than its natural height; an application's own overflow or
+   * height can win. Rows that shrink to fit need the cap as much as rows that scroll.
+   */
+  const cap = (availableHeight: number) => {
+    // Content that fills its cap is naturally no lower. Measuring it would interrupt a running scroll.
+    if (active && canScroll() && content.offsetHeight * scale >= availableHeight - scale) return true;
+    content.removeAttribute(VIEWPORT_ATTRIBUTE);
     const height = content.offsetHeight;
+    if (height * scale <= availableHeight) return false;
     content.setAttribute(VIEWPORT_ATTRIBUTE, '');
-    if (isScrollport() && content.offsetHeight < height) return true;
+    if (canScroll() && content.offsetHeight < height) return true;
     content.removeAttribute(VIEWPORT_ATTRIBUTE);
     return false;
   };
@@ -328,22 +334,19 @@ export function createUIFnContextMenuViewport(
     fit(availableHeight) {
       // Without a box (still hidden) or viewport geometry there is nothing to measure.
       if (!availableHeight || content.offsetHeight === 0) return;
-      const height = active
-        ? content.scrollHeight + content.offsetHeight - content.clientHeight
-        : content.offsetHeight;
       const measured = Math.max(1, getUIFnRenderedScale(content.getBoundingClientRect().height, content.offsetHeight));
       // Layout heights are whole pixels: following every small difference would resize the menu without end.
       if (Math.abs(measured - scale) > 0.01) {
         scale = measured;
         content.style.setProperty(SCALE_VARIABLE, String(scale));
       }
-      const scrolls = height * scale > availableHeight && canPlaceFlyouts() && (active ? isScrollport() : cap());
-      if (scrolls) keepInViewport();
-      if (scrolls && !active) {
+      const capped = canPlaceFlyouts() && cap(availableHeight);
+      if (capped) keepInViewport();
+      if (capped && !active) {
         active = true;
         if (handoff) content.scrollTop = handoff.scrollTop;
         placeFlyout();
-      } else if (!scrolls) release();
+      } else if (!capped) release();
       if (revealOnFit || handoff?.reveal) reveal();
       revealOnFit = false;
       handoff = null;
