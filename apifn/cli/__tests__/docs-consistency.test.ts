@@ -482,13 +482,18 @@ function loadFixtureFiles(): Map<string, string> {
   return contents;
 }
 
+// A file at a full commit SHA never changes, so Git is asked for each one only once.
+const revisionFiles = new Map<string, string | null>();
+
 function readWorkflowFileAtRevision(ref: string, relativePath: string): string | null {
-  const result = spawnSync("git", ["show", `${ref}:${relativePath}`], {
-    cwd: REPO_ROOT,
-    encoding: "utf8",
-  });
+  const object = `${ref}:${relativePath}`;
+  const known = revisionFiles.get(object);
+  if (known !== undefined) return known;
+  const result = spawnSync("git", ["show", object], { cwd: REPO_ROOT, encoding: "utf8" });
   if (result.error) throw result.error;
-  return result.status === 0 ? result.stdout : null;
+  const content = result.status === 0 ? result.stdout : null;
+  revisionFiles.set(object, content);
+  return content;
 }
 
 describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-07 / N-08)", () => {
