@@ -97,11 +97,9 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     return this.post("transact", t);
   }
 
-  mutationKeepalive = (payload: unknown) =>
-    this.post("mutation", payload, undefined, false, false, undefined, undefined, true);
-
-  transactKeepalive = (payload: unknown) =>
-    this.post("transact", payload, undefined, false, false, undefined, undefined, true);
+  sendKeepalive(payload: unknown, kind: "mutation" | "transact" = "mutation"): Promise<unknown> {
+    return this.post(kind, payload, undefined, true, true, undefined, undefined, true);
+  }
 
   async seed(payload: unknown): Promise<unknown> {
     return this.post("seed", payload);
@@ -213,7 +211,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
           if (canRetryRoute && result?.error?.details?.executionStarted === false &&
             ((response.status === 401 && routingCode === "DATAFN_ROUTE_TICKET_EXPIRED") ||
               (response.status === 409 && routingCode !== "DATAFN_ROUTE_TICKET_EXPIRED"))) {
-            return this.post(endpoint, body, signal, canRetryAuth, false, serializedBody, beforeSend);
+            return this.post(endpoint, body, signal, canRetryAuth, false, serializedBody, beforeSend, keepalive);
           }
         }
         if (route && typeof routingCode === "string" && routingCode.startsWith("DATAFN_ROUTE_")) {
@@ -228,7 +226,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         ) {
           const decision = await this.options.auth.onUnauthorized(event);
           if (decision === "retry") {
-            return this.post(endpoint, body, signal, false, canRetryRoute, serializedBody, beforeSend);
+            return this.post(endpoint, body, signal, false, canRetryRoute, serializedBody, beforeSend, keepalive);
           }
         }
         this.options.onError?.(event);

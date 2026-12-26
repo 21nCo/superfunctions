@@ -117,8 +117,7 @@ export interface DatafnRemoteAdapter {
   query(q: unknown): Promise<unknown>;
   mutation(m: unknown): Promise<unknown>;
   transact(t: unknown): Promise<unknown>;
-  mutationKeepalive?(payload: unknown): Promise<unknown>;
-  transactKeepalive?(payload: unknown): Promise<unknown>;
+  sendKeepalive?(payload: unknown, kind?: "mutation" | "transact"): Promise<unknown>;
   seed(payload: unknown): Promise<unknown>;
   clone(payload: unknown): Promise<unknown>;
   pull(payload: unknown): Promise<unknown>;
@@ -1293,13 +1292,6 @@ function _buildRawClient<S extends DatafnSchema>(
   lifecycle.remote = remote;
   const debouncerMap = new DebouncerMap();
   const directWrites = lifecycle.directWrites = resolvedStorage ? undefined : new DirectWriteQueue(remote);
-  const pageHide = (event: Event) => {
-    if (event.type === "pagehide" || document.visibilityState === "hidden") directWrites?.pageHide();
-  };
-  if (directWrites && typeof window !== "undefined" && typeof document !== "undefined") {
-    window.addEventListener("pagehide", pageHide);
-    document.addEventListener("visibilitychange", pageHide);
-  }
 
   // Create SyncEngine (for offline push)
   let syncEngine: SyncEngine | undefined;
@@ -1486,6 +1478,12 @@ function _buildRawClient<S extends DatafnSchema>(
   let destroying = false;
   // Aborted by destroy(), so reads waiting out a rate limit are not sent again.
   const lifetime = new AbortController();
+  const pageHide = (event: Event) => directWrites?.pageHidden(event.type === "pagehide" || document.visibilityState === "hidden");
+  if (directWrites && typeof window !== "undefined" && typeof document !== "undefined") {
+    window.addEventListener("pagehide", pageHide, { signal: lifetime.signal });
+    document.addEventListener("visibilitychange", pageHide, { signal: lifetime.signal });
+  }
+
   const retryQuery = createReadRetry(config.sync?.readRateLimitRetry);
   const retrySearch = createReadRetry(config.sync?.readRateLimitRetry);
 
@@ -1692,6 +1690,12 @@ function _buildRawClient<S extends DatafnSchema>(
     );
   };
 
+  const orderedWrite = (run: (payload: unknown, dispatch?: DispatchDirectWrite) => Promise<unknown>) =>
+    async (payload: unknown) => {
+      guardDestroyed();
+      return directWrites ? directWrites.run(payload, (dispatch) => run(payload, dispatch)) : run(payload);
+    };
+
   // Create the client object first (will add table() method after registry is created)
   // We cast to any initially because the mapped types are handled by Proxy
   const client: any = {
@@ -1717,48 +1721,41 @@ function _buildRawClient<S extends DatafnSchema>(
     /**
      * Execute a transaction (CLIENT-TX-001)
      */
-    async transact(payload: unknown) {
-      guardDestroyed();
-      const run = async (dispatch?: DispatchDirectWrite) => {
-        await awaitNativeBridgeReady();
-        const prepared = await prepareTransactPayloadForE2ee(schema, config.e2ee, payload);
-        return dispatch ? unwrapRemoteSuccess(await dispatch({ kind: "transact", payload: prepared })) :
-          executeTransact(remote, prepared);
-      };
-      return directWrites ? directWrites.run(undefined, run) : run();
-    },
+    transact: orderedWrite(async (payload, dispatch) => {
+      dispatch?.prepared();
+      await awaitNativeBridgeReady();
+      const prepared = await prepareTransactPayloadForE2ee(schema, config.e2ee, payload);
+      return dispatch ? unwrapRemoteSuccess(await dispatch({ kind: "transact", payload: prepared })) :
+        executeTransact(remote, prepared);
+    }),
 
     /**
      * Execute a mutation (CLIENT-MUT-001, CLIENT-OFFLINE-MUT-001)
      */
-    async mutate(mutation: unknown | unknown[]) {
-      guardDestroyed();
-      const run = async (dispatch?: DispatchDirectWrite) => {
-        await awaitNativeBridgeReady();
-        await searchProviderInitPromise;
-        await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
-        await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
-        return executeMutation(
-          remote,
-          eventBus,
-          getTimestamp,
-          mutation,
-          resolvedStorage,
-          config.plugins || [],
-          schema,
-          schedulePush,
-          config.sync?.offlinability,
-          config.clientId,
-          debouncerMap,
-          config.searchProvider,
-          config.e2ee,
-          syncEngine?.withLocalWrite.bind(syncEngine),
-          syncEngine?.maxPushAgeMs,
-          dispatch,
-        );
-      };
-      return directWrites ? directWrites.run(mutation, run) : run();
-    },
+    mutate: orderedWrite(async (mutation, dispatch) => {
+      await awaitNativeBridgeReady();
+      await searchProviderInitPromise;
+      await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
+      await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
+      return executeMutation(
+        remote,
+        eventBus,
+        getTimestamp,
+        mutation,
+        resolvedStorage,
+        config.plugins || [],
+        schema,
+        schedulePush,
+        config.sync?.offlinability,
+        config.clientId,
+        debouncerMap,
+        config.searchProvider,
+        config.e2ee,
+        syncEngine?.withLocalWrite.bind(syncEngine),
+        syncEngine?.maxPushAgeMs,
+        dispatch,
+      );
+    }),
 
     /**
      * Subscribe to events
@@ -1877,10 +1874,6 @@ function _buildRawClient<S extends DatafnSchema>(
           }
         }
       } finally {
-        if (directWrites && typeof window !== "undefined" && typeof document !== "undefined") {
-          window.removeEventListener("pagehide", pageHide);
-          document.removeEventListener("visibilitychange", pageHide);
-        }
         syncEngine?.stop();
         if (remote instanceof DefaultHttpTransport && lifecycle.retainedBy?.remote !== remote) remote.dispose();
         // Mark the client unusable even if a cleanup step throws.

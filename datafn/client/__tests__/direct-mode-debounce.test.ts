@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DatafnPlugin } from "@datafn/core";
+import { KV_RESOURCE_NAME, type DatafnPlugin } from "@datafn/core";
 import { createDatafnClient, MemoryStorageAdapter, type DatafnClientConfig } from "../src/index.js";
 
 const schema = {
@@ -166,7 +166,7 @@ describe("direct-mode debounced writes", () => {
     await Promise.all([held, link]);
   });
 
-  it("keeps a delete behind a keyed edit that an async hook moves", async () => {
+  it("allows a write to the destination during a move hook, and orders one after preparation", async () => {
     const moved = deferred();
     create({ plugins: [hook({
       async beforeMutation(_ctx, input) {
@@ -177,13 +177,84 @@ describe("direct-mode debounced writes", () => {
       },
     })] });
     const held = client.mutate(edit({ title: "moved" }));
-    const remove = client.mutate(mutation("delete", { id: "task:b" }));
-    await settle();
-    expect(send).not.toHaveBeenCalled();
+    await client.mutate(mutation("delete", { id: "task:b" }));
+    expect(send.mock.calls.map(([write]) => write.operation)).toEqual(["delete"]);
     moved.release();
+    await settle();
+    const remove = client.mutate(mutation("delete", { id: "task:b" }));
     await Promise.all([held, remove]);
-    expect(send.mock.calls.map(([write]) => [write.operation, write.id])).toEqual([["merge", "task:b"], ["delete", "task:b"]]);
+    expect(send.mock.calls.map(([write]) => [write.operation, write.id])).toEqual([
+      ["delete", "task:b"], ["merge", "task:b"], ["delete", "task:b"],
+    ]);
     expect(rows.has("task:b")).toBe(false);
+  });
+
+  it("lets an async hook await a write to another record while its own record waits", async () => {
+    create({ plugins: [hook({
+      async beforeMutation(_ctx, input) {
+        const write = input as { operation: string; id: string };
+        if (write.operation === "merge" && write.id === "task:a") {
+          await Promise.resolve();
+          await client.mutate(mutation("replace", { id: "task:b", record: { title: "prerequisite" } }));
+        }
+        return write;
+      },
+    })] });
+    const held = client.mutate(edit({ title: "outer" }));
+    const remove = client.task.delete("task:a");
+    await Promise.all([held, remove]);
+    expect(send.mock.calls.map(([write]) => [write.operation, write.id])).toEqual([
+      ["replace", "task:b"], ["merge", "task:a"], ["delete", "task:a"],
+    ]);
+  });
+
+  it("lets an after-mutation hook flush once the write has its answer", async () => {
+    const after = vi.fn(async () => client.flush());
+    create({ plugins: [hook({ afterMutation: after })] });
+    const held = client.mutate(edit({ title: "last" }));
+    await client.flush();
+    await held;
+    expect(after).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a refused batch ahead of the delete while its individual retries finish", async () => {
+    const ordinary = send.getMockImplementation()!;
+    const refusal = { ok: false, error: { code: "DFQL_INVALID", message: "Invalid record" } };
+    send.mockImplementation(async (write) =>
+      Array.isArray(write) || write.id === "task:invalid" ? refusal : ordinary(write),
+    );
+    create();
+    const held = client.mutate(edit({ title: "held" }, { id: "task:held" }));
+    const batch = client.mutate([
+      mutation("merge", { retryIndividual: true, record: { title: "retry" } }),
+      mutation("merge", { id: "task:invalid" }),
+    ]);
+    const remove = client.task.delete("task:a");
+    await Promise.all([held, batch, remove]);
+    expect(send.mock.calls.map(([write]) => Array.isArray(write) ? "batch" : write.operation)).toEqual([
+      "merge", "batch", "merge", "merge", "delete",
+    ]);
+    expect(rows.has("task:a")).toBe(false);
+  });
+
+  it("copies nested values while the edit is held", async () => {
+    create();
+    const doc = { text: "saved" };
+    const held = client.mutate(edit({ doc }));
+    await settle();
+    doc.text = "unsaved";
+    await client.flush();
+    await held;
+    expect(rows.get("task:a")).toEqual({ doc: { text: "saved" } });
+  });
+
+  it("sends raw KV value patches separately", async () => {
+    create();
+    await Promise.all([
+      client.mutate(edit({ value: { a: 1 } }, { resource: KV_RESOURCE_NAME })),
+      client.mutate(edit({ value: { b: 2 } }, { resource: KV_RESOURCE_NAME })),
+    ]);
+    expect(send.mock.calls.map(([write]) => write.record)).toEqual([{ value: { a: 1 } }, { value: { b: 2 } }]);
   });
 
   it("drains a running save and accepts more writes while switching to offline storage", async () => {
@@ -261,7 +332,7 @@ describe("direct-mode debounced writes", () => {
     const { window, document } = stubPage();
     const fetch = vi.fn(async (_url, init: RequestInit) => {
       const writes = JSON.parse(init.body as string);
-      return Response.json({ ok: true, result: writes.map(apply) });
+      return Response.json({ ok: true, result: Array.isArray(writes) ? writes.map(apply) : apply(writes) });
     });
     create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
     const held = client.mutate(edit({ title }));
@@ -270,11 +341,12 @@ describe("direct-mode debounced writes", () => {
     await held;
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0][1].keepalive === true).toBe(keepalive);
+    expect(JSON.parse(fetch.mock.calls[0][1].body as string).operation).toBe("merge");
     expect(rows.get("task:a")).toEqual({ title });
   });
 
-  it("batches the held edit and delete after the running save answers on page hide", async () => {
-    const { window } = stubPage();
+  it.each([false, true])("orders writes after a running save on page hide (visible again=%s)", async (visibleAgain) => {
+    const { window, document } = stubPage();
     const running = deferred();
     const fetch = vi.fn(async (_url, init: RequestInit) => {
       const writes = JSON.parse(init.body as string);
@@ -282,7 +354,7 @@ describe("direct-mode debounced writes", () => {
         await running.wait;
         return Response.json({ ok: true, result: apply(writes) });
       }
-      return Response.json({ ok: true, result: writes.map(apply) });
+      return Response.json({ ok: true, result: Array.isArray(writes) ? writes.map(apply) : apply(writes) });
     });
     create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
     const first = client.mutate(edit({ title: "running" }));
@@ -292,13 +364,93 @@ describe("direct-mode debounced writes", () => {
     await settle();
     window.dispatchEvent(new Event("pagehide"));
     const callsBeforeAnswer = fetch.mock.calls.length;
+    if (visibleAgain) {
+      document.visibilityState = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
     running.release();
     await Promise.all([first, held, remove]);
     expect(callsBeforeAnswer).toBe(1);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    const [, options] = fetch.mock.calls[1];
-    expect(options.keepalive).toBe(true);
-    expect(JSON.parse(options.body as string).map((write: any) => write.operation)).toEqual(["merge", "delete"]);
+    const following = fetch.mock.calls.slice(1).map(([, init]) => ({
+      body: JSON.parse(init.body as string),
+      keepalive: init.keepalive === true,
+    }));
+    expect(following).toMatchObject(visibleAgain ? [
+      { body: { operation: "merge" }, keepalive: false },
+      { body: { operation: "delete" }, keepalive: false },
+    ] : [{ body: [{ operation: "merge" }, { operation: "delete" }], keepalive: true }]);
     expect(rows.has("task:a")).toBe(false);
+  });
+
+  it("refreshes an expired login and retries the held save when the tab is hidden", async () => {
+    const { document } = stubPage();
+    const fetch = vi.fn(async (_url, _init: RequestInit) => Response.json(succeeded));
+    fetch.mockResolvedValueOnce(Response.json({
+      ok: false, error: { code: "UNAUTHORIZED", message: "Expired login" },
+    }, { status: 401 }));
+    const onUnauthorized = vi.fn(async () => "retry" as const);
+    create({ sync: {
+      mode: "sync", remote: "https://test.invalid/datafn",
+      http: { fetch: fetch as typeof globalThis.fetch, auth: { onUnauthorized } },
+    } });
+    const held = client.mutate(edit({ title: "after refresh" }));
+    await settle();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await held;
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls.map(([, init]) => init.keepalive)).toEqual([true, true]);
+  });
+
+  it("reports a valid write's refused answer when the hidden tab sends it in a batch", async () => {
+    const { window } = stubPage();
+    const running = deferred();
+    const fetch = vi.fn(async (_url, init: RequestInit) => {
+      const writes = JSON.parse(init.body as string);
+      if (!Array.isArray(writes)) {
+        await running.wait;
+        return Response.json({ ok: true, result: apply(writes) });
+      }
+      return Response.json({ ok: true, result: writes.map((write) => write.operation === "delete"
+        ? { ok: false, errors: [{ code: "CONFLICT", message: "Guard failed", path: "if" }] }
+        : apply(write)) });
+    });
+    create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
+    const first = client.mutate(edit({ title: "running" }));
+    await advanceWindow();
+    const held = client.mutate(edit({ status: "held" }));
+    const refused = expect(client.task.delete("task:a")).rejects.toMatchObject({ code: "CONFLICT", details: { path: "if" } });
+    await settle();
+    window.dispatchEvent(new Event("pagehide"));
+    running.release();
+    await Promise.all([first, held, refused]);
+    expect(rows.get("task:a")).toMatchObject({ title: "running", status: "held" });
+  });
+
+  it("sends recordless writes alone and caps the remaining HTTP batches at 500", async () => {
+    const { window } = stubPage();
+    const running = deferred();
+    const fetch = vi.fn(async (_url, init: RequestInit) => {
+      const writes = JSON.parse(init.body as string);
+      if (Array.isArray(writes)) return Response.json({ ok: true, result: writes.map(apply) });
+      if (writes.record?.title === "running") await running.wait;
+      if (writes.operation === "insert" || writes.operation === "replace") {
+        return Response.json({ ok: false, error: { code: "DFQL_INVALID", message: "Record required" } }, { status: 400 });
+      }
+      return Response.json({ ok: true, result: apply(writes) });
+    });
+    create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
+    const first = client.mutate(edit({ title: "running" }));
+    await advanceWindow();
+    const held = client.mutate(edit({ status: "held" }));
+    const invalid = Promise.allSettled([client.mutate(mutation("replace")), client.mutate(mutation("insert"))]);
+    const deletes = Promise.all(Array.from({ length: 501 }, (_, index) => client.task.delete(`task:${index}`)));
+    await settle();
+    window.dispatchEvent(new Event("pagehide"));
+    running.release();
+    await Promise.all([first, held, deletes]);
+    expect((await invalid).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    expect(fetch.mock.calls.map(([, options]) => JSON.parse(options.body as string)).map((body) =>
+      Array.isArray(body) ? body.length : body.operation,
+    )).toEqual(["merge", "merge", "replace", "insert", 500, "delete"]);
   });
 });

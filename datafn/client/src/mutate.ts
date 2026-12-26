@@ -699,6 +699,7 @@ export async function executeMutation(
   const transformedMutation = schema
     ? await runBeforeMutation(plugins, schema, m)
     : m;
+  dispatch?.prepared();
 
   // Apply outbound date codec (CODEC-001)
   // Serialize Date fields to ISO strings before any processing
@@ -854,9 +855,13 @@ export async function executeMutation(
     retryIndividualBatch = firstMut.retryIndividual === true;
   }
 
+  let finishRetries: (() => void) | undefined;
+  const retries = dispatch && retryIndividualBatch && clientId
+    ? new Promise<void>((resolve) => { finishRetries = resolve; }) : undefined;
   try {
-    const response = await (dispatch ? dispatch(write) : remote.mutation(mutationForRemote));
+    const response = await (dispatch ? dispatch(write, undefined, undefined, retries) : remote.mutation(mutationForRemote));
     result = unwrapRemoteSuccess(response);
+    finishRetries?.();
     try {
       await withStorageAccess(() => applyRemoteSuccessToLocalStorage(
         storage,
@@ -906,6 +911,7 @@ export async function executeMutation(
         }
       }
 
+      finishRetries?.();
       // Aggregate results: ok only if ALL succeeded
       const allSucceeded = results.every((r) => r.ok);
       const errors = results.filter((r) => !r.ok).map((r) => r.error);
