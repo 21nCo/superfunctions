@@ -222,10 +222,11 @@ The routes need a cookie session and its CSRF token, and reach only the caller's
 
 - **Missing and foreign keys look the same.** Every action answers `AUTHFN_NOT_FOUND` (404) for a key that does not exist and for one that belongs to someone else.
 - **The change holds from the next check.** Once a disable or revoke call returns, the next authentication with the key fails. AuthFn does not cache keys. A signed placement context issued earlier stays valid until it expires (at most five minutes).
+- **Disabling needs the `enabled` column.** If the table or ORM model lacks it, disabling and enabling fail with `AUTHFN_CONFIG_INVALID` instead of reporting a change that was not stored.
 - **Revocation is final.** Changing, disabling or enabling a revoked key fails with `AUTHFN_CONFLICT` (409). Revoking it again succeeds and keeps the first `revokedAt`.
 - **Concurrent changes are kept.** Each update writes only the fields it was given: changes of different fields all last, and the last write of one field wins. `scopes` and `metadata` are replaced as a whole.
 - **The secret, owner and `externalIdentity` are fixed.** An update that names any other field fails with `AUTHFN_VALIDATION_ERROR`. `expiresAt: null` removes the expiry.
-- **Placement cells.** On a cell with [credential placement](#multi-region-credential-placement), a user-owned key's expiry can only move earlier, because its index entry keeps the expiry the key was issued with. A later one fails with `AUTHFN_CONFLICT`. A backfill counts a key whose expiry was moved under `conflicts`; it keeps routing.
+- **Placement cells.** On a cell with [credential placement](#multi-region-credential-placement), a user-owned key's expiry can only move earlier, because its index entry keeps the expiry the key was issued with. A later one fails with `AUTHFN_CONFLICT`.
 
 ```ts
 await client.revokeApiKey({ keyId });
@@ -247,6 +248,7 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
 | `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, or moving a key's expiry later on a cell with credential placement. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating or enabling a key without the recent sign-in `recentAuthenticationSeconds` asks for. |
+| `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the table or ORM model has no `enabled` column. |
 | `AUTHFN_NOT_FOUND` | Reading, changing or revoking a key that does not exist or belongs to someone else. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 

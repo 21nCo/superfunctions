@@ -99,18 +99,19 @@ const requests: Array<[string, string, RequestInit]> = [
   ['revoke', '', { method: 'DELETE' }]
 ];
 
-/** Runs `effect` right before the next conditional write, as a concurrent request could. */
-function beforeNextWrite({ config }: Setup, effect: () => Promise<unknown>): AuthFnRuntimeConfig {
+/** Runs `effect` right before or after the next write, as a concurrent request could. */
+function aroundNextWrite({ config }: Setup, when: 'before' | 'after', effect: () => Promise<unknown>): AuthFnRuntimeConfig {
   let pending = true;
   const database = new Proxy(config.database, {
     get(target, property) {
-      if (property !== 'updateMany') return Reflect.get(target, property);
-      return async (params: Parameters<TestDatabase['updateMany']>[0]) => {
-        if (pending) {
-          pending = false;
-          await effect();
-        }
-        return target.updateMany(params);
+      if (property !== 'update' && property !== 'updateMany') return Reflect.get(target, property);
+      return async (params: Parameters<TestDatabase['update']>[0]) => {
+        const run = pending;
+        pending = false;
+        if (run && when === 'before') await effect();
+        const result = await target[property](params);
+        if (run && when === 'after') await effect();
+        return result;
       };
     }
   });
@@ -247,6 +248,14 @@ describe('api key update', () => {
     expect(await findApiKeyById(config, key.keyId)).toEqual(key.record);
   });
 
+  it.each(['', '{', 'null'])('answers 400 to the body %j', async (body) => {
+    const { config, ada, issue } = await setup();
+    const key = await issue(ada.id);
+    const request = await signInToApiKeys(config, ada);
+    const answer = await request(`/${key.keyId}`, { method: 'PATCH', body });
+    expect(answer).toMatchObject({ status: 400, body: { error: { code: 'AUTHFN_VALIDATION_ERROR' } } });
+  });
+
   it('keeps the maximum lifetime counted from the creation of the key', async () => {
     const { config, clock, ada, issue } = await setup({ plugin: { maxExpiresInSeconds: DAY / 1000 } });
     const key = await issue(ada.id, new Date(NOW.getTime() + DAY / 2));
@@ -278,6 +287,26 @@ describe('api key update', () => {
     clock.value += 601_000;
     expect(await statuses()).toEqual({ update: 403, disable: 200, enable: 403 });
     expect((await request(`/${key.keyId}`, { method: 'DELETE' })).status).toBe(200);
+  });
+});
+
+describe('api key enabled column', () => {
+  it('refuses to report a key disabled when the database does not store the flag', async () => {
+    const database = createDatabase('memory');
+    // Like Drizzle with a model from before schema v5: an unknown field is dropped without an error.
+    const withoutColumn = new Proxy(database, {
+      get(target, property) {
+        if (property !== 'create' && property !== 'update' && property !== 'updateMany') return Reflect.get(target, property);
+        return ({ data: { enabled: _dropped, ...data }, ...params }: Parameters<TestDatabase['update']>[0]) =>
+          target[property]({ ...params, data });
+      }
+    });
+    const { config, events, ada, issue } = await setup({ database: withoutColumn });
+    const key = await issue(ada.id);
+    await expect(setApiKeyEnabled(config, { userId: ada.id }, key.keyId, false)).rejects.toMatchObject({ code: 'AUTHFN_CONFIG_INVALID' });
+    const request = await signInToApiKeys(config, ada);
+    expect((await request(`/${key.keyId}/disable`, { method: 'POST' })).body.error.code).toBe('AUTHFN_CONFIG_INVALID');
+    expect(events.filter(({ type }) => type === 'authfn.api_key.disabled')).toEqual([]);
   });
 });
 
@@ -333,8 +362,17 @@ describe.each(['memory', 'sqlite'] as const)('api key state on %s', (kind) => {
     const { config, ada, issue } = state;
     const key = await issue(ada.id);
     const revoke = () => revokeApiKeyById(config, key.keyId, { now: () => NOW });
-    await expect(act(beforeNextWrite(state, revoke), { userId: ada.id }, key.keyId)).rejects.toMatchObject(CONFLICT);
+    await expect(act(aroundNextWrite(state, 'before', revoke), { userId: ada.id }, key.keyId)).rejects.toMatchObject(CONFLICT);
     expect(await findApiKeyById(config, key.keyId)).toEqual({ ...key.record, revokedAt: NOW });
+  });
+
+  it('reports a change that was stored before the key was revoked', async () => {
+    const state = await setup({ database: createDatabase(kind) });
+    const { config, ada, issue } = state;
+    const key = await issue(ada.id);
+    const revoke = () => revokeApiKeyById(config, key.keyId);
+    await expect(updateApiKey(aroundNextWrite(state, 'after', revoke), { userId: ada.id }, key.keyId, { name: 'changed' }))
+      .resolves.toMatchObject({ name: 'changed', status: 'revoked' });
   });
 
   it('keeps every field of concurrent updates, disabling and use', async () => {
@@ -365,10 +403,10 @@ describe.each(['memory', 'sqlite'] as const)('api key state on %s', (kind) => {
     const scope = { userId: ada.id };
     const key = await issue(ada.id);
     // Each call reads the key before the other one writes, and writes after it.
-    const later = beforeNextWrite(state, () => updateApiKey(config, scope, key.keyId, { name: 'first', scopes: ['docs:write'] }));
+    const later = aroundNextWrite(state, 'before', () => updateApiKey(config, scope, key.keyId, { name: 'first', scopes: ['docs:write'] }));
     await expect(updateApiKey(later, scope, key.keyId, { name: 'last' }))
       .resolves.toMatchObject({ name: 'last', scopes: ['docs:write'] });
-    const disabling = beforeNextWrite(state, () => setApiKeyEnabled(config, scope, key.keyId, false));
+    const disabling = aroundNextWrite(state, 'before', () => setApiKeyEnabled(config, scope, key.keyId, false));
     await expect(updateApiKey(disabling, scope, key.keyId, { name: 'after' }))
       .resolves.toMatchObject({ name: 'after', enabled: false, status: 'disabled' });
   });

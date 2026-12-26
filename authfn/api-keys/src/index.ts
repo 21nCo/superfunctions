@@ -21,7 +21,7 @@ import {
 } from 'authfn/core/api-keys';
 import { resolveAuthFnCredentialPlacement } from 'authfn/core/credential-placement-lifecycle';
 import { assertValidCsrf, requireCookieSession } from 'authfn/core/sessions';
-import { createAuthFnRouteMeta } from 'authfn/http/router';
+import { createAuthFnRouteMeta, readOptionalJson } from 'authfn/http/router';
 import { jsonSuccess } from 'authfn/http/envelopes';
 import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
 import {
@@ -268,7 +268,7 @@ function createApiKeyRoutes(
         const scope = { userId: state.user.id };
         const { keyId } = context.params;
         const { createdAt } = await getApiKey(ctx.config, scope, keyId);
-        const changes = readApiKeyUpdate(await request.json(), config, createdAt);
+        const changes = readApiKeyUpdate(await readOptionalJson(request), config, createdAt);
         const key = await updateApiKey(ctx.config, scope, keyId, changes, {
           now: runtimeConfig.now,
           credentialPlacement

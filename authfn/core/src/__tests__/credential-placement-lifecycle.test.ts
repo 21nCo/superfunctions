@@ -469,6 +469,8 @@ describe('AuthFn API key credential placements', () => {
     for (const later of [null, inHours(3)]) await expect(expire(later)).rejects.toBeInstanceOf(AuthFnConflictError);
     await expect(expire(inHours(1))).resolves.toMatchObject({ expiresAt: inHours(1) });
     expect((await harness.call(key.secret)).status).toBe(200);
+    expect(await backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now }))
+      .toMatchObject({ unchanged: 1, conflicts: 0 });
     // Unowned keys are never routed, so their expiry is free.
     const service = await createApiKey(us.config, { userId: null, name: 'service', expiresAt: inHours(1) }, { now: harness.clock.now });
     await expect(updateApiKey(us.config, { operator: true }, service.keyId, { expiresAt: null })).resolves.toMatchObject({ expiresAt: null });

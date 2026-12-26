@@ -5,6 +5,7 @@ import type {
   AuthFnRuntimeConfig,
   AuthFnUserRecord
 } from '../types.js';
+import { updateRowOutcome } from './conditional-update.js';
 import {
   indexAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacements,
@@ -16,6 +17,7 @@ import {
 } from './credential-placement-lifecycle.js';
 import {
   AuthFnApiKeyRevokedError,
+  AuthFnConfigError,
   AuthFnConflictError,
   AuthFnNotFoundError,
   AuthFnValidationError
@@ -295,7 +297,8 @@ export async function updateApiKey(
     /**
      * An opted-in cell's credential placement; defaults as for `createApiKey`.
      * An owned key's index entry keeps the expiry it was issued with, so with
-     * a placement the expiry can only be moved earlier.
+     * a placement an expiry later than the current one is refused. Of two
+     * concurrent updates the last one still wins; neither can pass the entry's.
      */
     credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
   }
@@ -406,7 +409,9 @@ export async function revokeApiKeyById(
   const record = await findApiKeyInScope(config, userId === undefined ? { operator: true } : { userId }, keyId);
 
   const now = options?.now?.() ?? new Date();
-  const revoked = record.revokedAt ? record : await writeUnrevokedApiKey(config, keyId, { revokedAt: now }, now);
+  const revoked = record.revokedAt
+    ? record
+    : (await writeUnrevokedApiKey(config, keyId, { revokedAt: now }, now)).stored;
   const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
   if (placement) {
     await retireAuthFnCredentialPlacements(placement, [apiKeyCredential(revoked)], options?.now ?? now);
@@ -434,39 +439,41 @@ async function changeApiKey(
   changes: Partial<AuthFnApiKeyRecord>,
   now: Date
 ): Promise<ApiKeyDetail> {
-  const stored = await writeUnrevokedApiKey(config, keyId, changes, now);
-  // Revocation is final, so a key that is unrevoked now was unrevoked at the write.
-  if (stored.revokedAt) {
+  const { applied, stored } = await writeUnrevokedApiKey(config, keyId, changes, now);
+  if (!applied) {
     throw new AuthFnConflictError('A revoked API key cannot be changed', { keyId });
+  }
+  // An ORM model without the column drops the field silently, and the key would stay enabled.
+  if (changes.enabled !== undefined && stored.enabled == null) {
+    throw new AuthFnConfigError('The api_keys table does not store enabled; apply AuthFn schema version 5', { keyId });
   }
   return describeApiKey(stored, now);
 }
 
 /**
  * Writes only the given fields, and only while the key is not revoked, in one
- * statement; then reads the key back. The affected-row count is not used,
- * because adapters do not all report it reliably.
+ * statement; then reads the key back.
  */
 async function writeUnrevokedApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   keyId: string,
   changes: Partial<AuthFnApiKeyRecord>,
   now: Date
-): Promise<AuthFnApiKeyRecord> {
-  await config.database.updateMany({
-    model: 'api_keys',
-    where: [
-      { field: 'id', operator: 'eq', value: keyId },
-      { field: 'revokedAt', operator: 'eq', value: null }
-    ],
-    data: { ...changes, updatedAt: now },
-    namespace: namespace(config)
-  });
+): Promise<{ applied: boolean; stored: AuthFnApiKeyRecord }> {
+  const outcome = await updateRowOutcome(
+    config,
+    'api_keys',
+    keyId,
+    [{ field: 'revokedAt', operator: 'eq', value: null }],
+    { ...changes, updatedAt: now }
+  );
   const stored = await findApiKeyById(config, keyId);
   if (!stored) {
     throw new AuthFnNotFoundError('API key not found', { keyId });
   }
-  return stored;
+  // Revocation is final: a key that is unrevoked now was unrevoked at the
+  // write, whatever the adapter reported about it.
+  return { applied: outcome === 'applied' || !stored.revokedAt, stored };
 }
 
 export async function authenticateApiKey(
