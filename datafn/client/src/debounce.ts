@@ -1,4 +1,4 @@
-import { KV_RESOURCE_NAME } from "@datafn/core";
+import { KV_RESOURCE_NAME, parseDatafnRequest } from "@datafn/core";
 import { snapshotReadPayload } from "./remote/rate-limit-retry.js";
 import type { DatafnRemoteAdapter } from "./client.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
@@ -195,7 +195,7 @@ export type DirectWrite = { kind: "mutation" | "transact"; payload: unknown };
 type CompleteSave = (payload: unknown, reply: Promise<unknown>) => Promise<unknown>;
 export type DispatchDirectWrite = ((
   write: DirectWrite, complete?: CompleteSave, eventPayload?: unknown, retries?: Promise<void>,
-) => Promise<unknown>) & { prepared(): void };
+) => Promise<unknown>) & { preparing(active: boolean): void };
 
 export function hasDebounceKey(payload: unknown): boolean {
   const key = (payload as DfqlMutation | null)?.debounceKey;
@@ -214,12 +214,13 @@ function editable(payload: unknown): payload is DfqlMutation {
 }
 
 function canJoin(a: unknown, b: unknown): boolean {
-  return editable(a) && editable(b) && [...Object.keys(a), ...Object.keys(b)].every(
-    (key) => key === "record" || Object.is(a[key], b[key]) ||
-      (typeof a[key] === "object" && typeof b[key] === "object" && JSON.stringify(a[key]) === JSON.stringify(b[key])),
-  );
+  try {
+    return editable(a) && editable(b) && [...Object.keys(a), ...Object.keys(b)].every(
+      (key) => key === "record" || Object.is(a[key], b[key]) ||
+        (typeof a[key] === "object" && typeof b[key] === "object" && JSON.stringify(a[key]) === JSON.stringify(b[key])),
+    );
+  } catch { return false; }
 }
-
 function mergeEditRecords(earlier: unknown, later: unknown): DfqlMutation {
   const edit = earlier as DfqlMutation;
   const changes = Object.entries((later as DfqlMutation).record!).filter(([, value]) => value !== undefined);
@@ -228,16 +229,17 @@ function mergeEditRecords(earlier: unknown, later: unknown): DfqlMutation {
 
 const maxBatchSize = 500;
 const singleErrorCodes = ["CONFLICT", "NOT_FOUND", "DFQL_INVALID", "RELATION_RESTRICTED"];
-
 function namesSameRecord(left: unknown, right: unknown): boolean {
   const writes = (input: unknown): DfqlMutation[] => {
-    const steps = (input as { steps?: { mutation?: DfqlMutation }[] } | null)?.steps;
-    return (Array.isArray(steps) ? steps.map((step) => step?.mutation ?? step) : Array.isArray(input) ? input : [input]) as DfqlMutation[];
+    const steps = (input as { steps?: { mutation?: DfqlMutation; query?: DfqlMutation }[] } | null)?.steps;
+    return (Array.isArray(steps) ? steps.map((step) => step?.mutation ?? step?.query ?? step) : Array.isArray(input) ? input : [input]) as DfqlMutation[];
   };
-  const refersTo = (write: DfqlMutation, id: string) => write.targetId === id || Object.values(write.relations ?? {}).flat()
-    .some((value) => value === id || (value as { $ref?: string } | null)?.$ref === id);
-  return writes(left).some((a) => a?.id && writes(right).some((b) => b?.id &&
-    ((a.id === b.id && a.resource === b.resource) || refersTo(a, b.id) || refersTo(b, a.id))));
+  const id = (write: DfqlMutation) => write.id ?? (write.filters as { id?: unknown } | undefined)?.id;
+  const targets = (write: DfqlMutation) => [write.targetId, ...Object.values(write.relations ?? {}).flat()]
+    .map((item) => typeof item === "string" ? item : (item as { $ref?: string } | null)?.$ref).filter(Boolean);
+  return writes(left).some((a) => a && writes(right).some((b) => b &&
+    ((a.resource === b.resource && (id(a) === id(b) || !a.operation && typeof id(a) !== "string" || !b.operation && typeof id(b) !== "string")) ||
+      targets(a).includes(id(b) as string) || targets(b).some((target) => target === id(a) || targets(a).includes(target)))));
 }
 type DirectJob = {
   sequence: number;
@@ -254,11 +256,12 @@ type DirectJob = {
 
 export class DirectWriteQueue {
   private jobs: DirectJob[] = [];
-  private drains: (() => void)[] = [];
+  private drains: { resolve: () => void; includeHooks: boolean }[] = [];
   private sequence = 0;
+  private flushThrough = 0;
   private active = 0;
   private ordered = false;
-  private closingPage = false;
+  private pageState?: "hidden" | "closing";
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly remote: DatafnRemoteAdapter) {}
@@ -271,13 +274,12 @@ export class DirectWriteQueue {
   run<T>(original: unknown, work: (dispatch: DispatchDirectWrite) => Promise<T>): Promise<T> {
     const sequence = ++this.sequence;
     const job: DirectJob | undefined = this.ordered || this.drains.length || editable(original)
-      ? { original: recordObject(original) ? { ...original } : original, sequence, preparing: true } : undefined;
+      ? { original: recordObject(original) ? { ...original } : original, sequence, preparing: false } : undefined;
     if (job) {
       this.jobs.push(job);
       this.ordered = true;
       this.advance();
     }
-
     const dispatch = (write: DirectWrite, complete?: CompleteSave, eventPayload = write.payload, retries?: Promise<void>) => {
       if (!job) {
         const reply = this.send(write, false, retries);
@@ -297,7 +299,7 @@ export class DirectWriteQueue {
         this.advance();
       });
     };
-    return work(Object.assign(dispatch, { prepared: () => { if (job) job.preparing = false; } })).finally(() => {
+    return work(Object.assign(dispatch, { preparing: (active: boolean) => { if (job) { job.preparing = active; if (active && this.drains.length) this.advance(); } } })).finally(() => {
       if (job && !job.write) {
         this.jobs.splice(this.jobs.indexOf(job), 1);
         this.advance();
@@ -305,38 +307,39 @@ export class DirectWriteQueue {
     });
   }
 
-  flush(): Promise<void> {
-    return new Promise((resolve) => { this.drains.push(resolve); this.advance(); });
+  flush(includeHooks = false): Promise<void> {
+    this.flushThrough = this.sequence;
+    return new Promise((resolve) => { this.drains.push({ resolve, includeHooks }); this.advance(); });
   }
 
-  pageHidden(hidden: boolean): void {
-    this.closingPage = hidden && this.jobs.length > 0;
+  pageChanged(state?: "hidden" | "closing"): void {
+    this.pageState = this.jobs.length ? state : undefined;
     this.advance();
   }
-
   private async send(write: DirectWrite, keepalive = false, retries = Promise.resolve()): Promise<unknown> {
     this.active++;
-    try {
-      return await this.sendDirectWrite(write, keepalive);
-    } finally {
-      void retries.then(() => { this.active--; this.advance(); });
-    }
+    try { return await this.sendDirectWrite(write, keepalive); }
+    finally { void retries.then(() => { this.active--; this.advance(); }); }
   }
 
   private advance(): void {
     if (this.active) return;
     clearTimeout(this.timer);
-    if (!this.jobs.length) {
-      this.ordered = this.closingPage = false;
-      for (const resolve of this.drains.splice(0)) resolve();
-      return;
-    }
+    if (!this.jobs.length) { this.ordered = false; this.pageState = undefined; }
     const index = this.jobs.findIndex((job, i) => job.write && this.jobs.slice(0, i).every((earlier) =>
       (earlier.write || earlier.preparing) &&
       !namesSameRecord(earlier.write?.payload ?? earlier.original, job.write?.payload),
     ));
     const first = this.jobs[index];
-    if (!first?.write) return;
+    if (!first?.write) {
+      this.drains = this.drains.filter(({ resolve, includeHooks }) => {
+        if (this.jobs.length && (includeHooks || !this.jobs.some((job) => job.preparing))) return true;
+        resolve();
+        return false;
+      });
+      return;
+    }
+    const force = first.sequence <= this.flushThrough;
     while (first.due !== undefined) {
       const next = this.jobs[index + 1];
       if (!next?.write || next.due === undefined || next.preparedAt! > first.due ||
@@ -355,23 +358,21 @@ export class DirectWriteQueue {
     const preparingMatch = next && !next.write &&
       next.sequence === first.sequence + 1 && canJoin(first.original, next.original);
     if (first.due !== undefined && this.drains.length && preparingMatch && !next?.preparing) return;
-    if (wait > 0 && !this.drains.length && !this.closingPage && (!next || preparingMatch)) {
+    if (wait > 0 && !force && !this.drains.length && !this.pageState && (!next || preparingMatch)) {
       this.timer = setTimeout(() => this.advance(), wait);
       return;
     }
-    if (this.closingPage && index === 0 && this.remote.sendKeepalive) return this.sendClosingWrites();
+    if (this.pageState === "closing" && index === 0 && this.remote.sendKeepalive) return this.sendClosingWrites();
     this.jobs.splice(index, 1);
-    this.complete(first, this.send(first.write, this.closingPage, first.retries));
+    this.complete(first, this.send(first.write, !!this.pageState, first.retries));
   }
-
   private complete(job: DirectJob, reply: Promise<unknown>): void {
     const result = job.complete?.(job.eventPayload, reply) ?? reply;
     for (const finish of job.finish!) finish(result);
   }
-
   private sendClosingWrites(): void {
     const batchable = (entry?: DirectJob) => entry?.write?.kind === "mutation" &&
-      recordObject(entry.write.payload) &&
+      recordObject(entry.write.payload) && parseDatafnRequest("mutation", entry.write.payload).ok &&
       (!["insert", "merge", "replace"].includes(String(entry.write.payload.operation)) || recordObject(entry.write.payload.record));
     for (let job = this.jobs[0]; job?.write; job = this.jobs[0]) {
       const barrier = job.write.kind === "mutation" && !batchable(job);

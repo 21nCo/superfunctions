@@ -697,10 +697,11 @@ export async function executeMutation(
   }
 
   // Run beforeMutation hooks (fail-closed)
+  dispatch?.preparing(plugins.some((plugin) => plugin.runsOn.includes("client") && !!plugin.beforeMutation));
   const transformedMutation = schema
     ? await runBeforeMutation(plugins, schema, m)
     : m;
-  dispatch?.prepared();
+  dispatch?.preparing(false);
 
   // Apply outbound date codec (CODEC-001)
   // Serialize Date fields to ISO strings before any processing

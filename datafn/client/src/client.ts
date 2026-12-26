@@ -1478,7 +1478,7 @@ function _buildRawClient<S extends DatafnSchema>(
   let destroying = false;
   // Aborted by destroy(), so reads waiting out a rate limit are not sent again.
   const lifetime = new AbortController();
-  const pageHide = (event: Event) => directWrites?.pageHidden(event.type === "pagehide" || document.visibilityState === "hidden");
+  const pageHide = (event: Event) => directWrites?.pageChanged(event.type === "pagehide" ? "closing" : document.visibilityState === "hidden" ? "hidden" : undefined);
   if (directWrites && typeof window !== "undefined" && typeof document !== "undefined") {
     window.addEventListener("pagehide", pageHide, { signal: lifetime.signal });
     document.addEventListener("visibilitychange", pageHide, { signal: lifetime.signal });
@@ -1722,7 +1722,6 @@ function _buildRawClient<S extends DatafnSchema>(
      * Execute a transaction (CLIENT-TX-001)
      */
     transact: orderedWrite(async (payload, dispatch) => {
-      dispatch?.prepared();
       await awaitNativeBridgeReady();
       const prepared = await prepareTransactPayloadForE2ee(schema, config.e2ee, payload);
       return dispatch ? unwrapRemoteSuccess(await dispatch({ kind: "transact", payload: prepared })) :
@@ -1817,7 +1816,7 @@ function _buildRawClient<S extends DatafnSchema>(
 
       try {
         // 1. Flush all pending debounced mutations (DEB-001)
-        if (directWrites) await directWrites.flush();
+        if (directWrites) await directWrites.flush(true);
         await debouncerMap.flushAll();
 
         // 2. Stop sync engine
@@ -2716,7 +2715,7 @@ export function createDatafnClient<S extends DatafnSchema>(
     overrides: SwitchContextOverride,
   ): Promise<void> {
     const previousClient = realClient;
-    if (lifecycle.directWrites) await lifecycle.directWrites.flush();
+    if (lifecycle.directWrites) await lifecycle.directWrites.flush(true);
     const resumePreviousOutbox = lifecycle.suspendOutbox?.();
     const nextLifecycle: typeof lifecycle = {};
     const storageOverride =
@@ -2762,7 +2761,7 @@ export function createDatafnClient<S extends DatafnSchema>(
       throw error;
     }
 
-    if (lifecycle.directWrites) await lifecycle.directWrites.flush();
+    if (lifecycle.directWrites) await lifecycle.directWrites.flush(true);
     currentConfig = newConfig;
     realClient = nextClient;
     lifecycle.retainedBy = nextLifecycle;

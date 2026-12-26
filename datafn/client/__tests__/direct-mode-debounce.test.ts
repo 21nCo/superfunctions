@@ -199,7 +199,7 @@ describe("direct-mode debounced writes", () => {
     expect(rows.has("task:b")).toBe(false);
   });
 
-  it("lets an async hook await a write to another record while its own record waits", async () => {
+  it("lets a prerequisite after-hook flush while the outer hook is waiting", async () => {
     create({ plugins: [hook({
       async beforeMutation(_ctx, input) {
         const write = input as { operation: string; id: string };
@@ -208,6 +208,9 @@ describe("direct-mode debounced writes", () => {
           await client.mutate(mutation("replace", { id: "task:b", record: { title: "prerequisite" } }));
         }
         return write;
+      },
+      async afterMutation(_ctx, input) {
+        if ((input as { id: string }).id === "task:b") await client.flush();
       },
     })] });
     const held = client.mutate(edit({ title: "outer" }));
@@ -254,6 +257,38 @@ describe("direct-mode debounced writes", () => {
     await Promise.all([first, batch, remove]);
     expect(callsWhilePreparing).toBe(0);
     expect(rows.has("task:b")).toBe(false);
+  });
+
+  it("keeps a shared relation target and a transactional read behind a preparing edit", async () => {
+    const preparing = deferred();
+    create({ plugins: [hook({
+      async beforeMutation(_ctx, write) {
+        if ((write as { operation: string }).operation === "merge") await preparing.wait;
+        return write;
+      },
+    })] });
+    const held = client.mutate(edit({ title: "parent" }));
+    const link = (id: string) => client.mutate(mutation("relate", { id, relations: { links: [{ $ref: "task:child" }] } }));
+    const first = link("task:a");
+    const second = link("task:b");
+    const read = client.transact({ steps: [{ query: { resource: "task", version: 1, filters: { id: "task:a" } } }] });
+    await settle();
+    const beforeParent = [send.mock.calls.length, transact.mock.calls.length];
+    preparing.release();
+    await Promise.all([held, first, second, read]);
+    expect(beforeParent).toEqual([0, 0]);
+    expect(send.mock.calls.map(([write]) => write.id)).toEqual(["task:a", "task:a", "task:b"]);
+  });
+
+  it("keeps draining when a compatible-looking edit has invalid context", async () => {
+    create();
+    const held = client.mutate(edit({ title: "valid" }, { context: { editor: "test" } }));
+    await settle();
+    const invalid = expect(client.mutate(edit({ title: "invalid" }, { context: { value: BigInt(1) } })))
+      .rejects.toMatchObject({ code: "DFQL_INVALID" });
+    await Promise.all([held, invalid, client.flush()]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(rows.get("task:a")).toEqual({ title: "valid" });
   });
 
   it("lets an after-mutation hook flush once the write has its answer", async () => {
@@ -399,8 +434,8 @@ describe("direct-mode debounced writes", () => {
   });
 
   it.each([
-    [false, false], [true, false], [false, true],
-  ])("orders writes on page hide (visible again=%s, explicit batch=%s)", async (visibleAgain, explicitBatch) => {
+    [false, false, false], [true, false, false], [false, true, false], [false, false, true],
+  ])("orders writes on page hide (visible again=%s, explicit batch=%s, stays open=%s)", async (visibleAgain, explicitBatch, staysOpen) => {
     const { window, document } = stubPage();
     const running = deferred();
     const heldAnswer = deferred();
@@ -419,7 +454,7 @@ describe("direct-mode debounced writes", () => {
     const held = client.mutate(edit({ status: "held" }));
     const remove = explicitBatch ? client.mutate([mutation("delete")]) : client.task.delete("task:a");
     await settle();
-    window.dispatchEvent(new Event("pagehide"));
+    (staysOpen ? document : window).dispatchEvent(new Event(staysOpen ? "visibilitychange" : "pagehide"));
     const callsBeforeAnswer = fetch.mock.calls.length;
     if (visibleAgain) {
       document.visibilityState = "visible";
@@ -439,9 +474,9 @@ describe("direct-mode debounced writes", () => {
     expect(following).toMatchObject(explicitBatch ? [
       { body: { operation: "merge" }, keepalive: true },
       { body: [{ operation: "delete" }], keepalive: true },
-    ] : visibleAgain ? [
-      { body: { operation: "merge" }, keepalive: false },
-      { body: { operation: "delete" }, keepalive: false },
+    ] : visibleAgain || staysOpen ? [
+      { body: { operation: "merge" }, keepalive: staysOpen },
+      { body: { operation: "delete" }, keepalive: staysOpen },
     ] : [{ body: [{ operation: "merge" }, { operation: "delete" }], keepalive: true }]);
     expect(rows.has("task:a")).toBe(false);
   });
@@ -497,7 +532,7 @@ describe("direct-mode debounced writes", () => {
       const writes = JSON.parse(init.body as string);
       if (Array.isArray(writes)) return Response.json({ ok: true, result: writes.map(apply) });
       if (writes.record?.title === "running") await running.wait;
-      if (writes.operation === "insert" || writes.operation === "replace") {
+      if (!writes.resource || writes.operation === "insert" || writes.operation === "replace") {
         return Response.json({ ok: false, error: { code: "DFQL_INVALID", message: "Record required" } }, { status: 400 });
       }
       return Response.json({ ok: true, result: apply(writes) });
@@ -506,15 +541,18 @@ describe("direct-mode debounced writes", () => {
     const first = client.mutate(edit({ title: "running" }));
     await advanceWindow();
     const held = client.mutate(edit({ status: "held" }));
-    const invalid = Promise.allSettled([client.mutate(mutation("replace")), client.mutate(mutation("insert"))]);
+    const invalid = Promise.allSettled([
+      client.mutate(mutation("replace")), client.mutate(mutation("insert")),
+      client.mutate({ operation: "delete", version: 1, id: "task:malformed" }),
+    ]);
     const deletes = Promise.all(Array.from({ length: 501 }, (_, index) => client.task.delete(`task:${index}`)));
     await settle();
     window.dispatchEvent(new Event("pagehide"));
     running.release();
     await Promise.all([first, held, deletes]);
-    expect((await invalid).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    expect((await invalid).map((result) => result.status)).toEqual(["rejected", "rejected", "rejected"]);
     expect(fetch.mock.calls.map(([, options]) => JSON.parse(options.body as string)).map((body) =>
       Array.isArray(body) ? body.length : body.operation,
-    )).toEqual(["merge", "merge", "replace", "insert", 500, "delete"]);
+    )).toEqual(["merge", "merge", "replace", "insert", "delete", 500, "delete"]);
   });
 });
