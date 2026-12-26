@@ -448,7 +448,8 @@ export async function registerUserRegion(
     updatedAt: now
   };
 
-  let releaseLookup = async (): Promise<void> => {};
+  let insertedLookup = false;
+  let releaseLookup: (() => Promise<void>) | undefined;
   const operationState = input.operationState ?? runningSignUps.get(input.user.id);
   if (input.user.primaryEmail) {
     const identifier = normalizeIdentifier(input.user.primaryEmail);
@@ -463,21 +464,45 @@ export async function registerUserRegion(
       updatedAt: record.updatedAt
     };
 
-    if (pluginConfig.lookupStore && pluginConfig.routing?.mode !== 'gateway') {
-      let undoClaim: (() => Promise<void>) | undefined;
-      releaseLookup = async () => {
-        if (!undoClaim) return;
-        await undoClaim();
-        await deleteCachedValue(getAuthFnCacheStore(config), cacheKey);
-      };
-      if (operationState) registeredReleases(operationState).add(releaseLookup);
-      const conflict = await claimRegionLookup(config, pluginConfig.lookupStore, lookupRecord, (undo) => {
-        undoClaim = undo;
-      }).catch(async (error: unknown) => {
-        // Drop the miss cached before the claim, so the next lookup asks the store.
-        await deleteCachedValue(getAuthFnCacheStore(config), cacheKey);
-        throw error;
-      });
+    const store = pluginConfig.lookupStore;
+    if (store && pluginConfig.routing?.mode !== 'gateway') {
+      let conflict: AuthFnRegionLookupRecord | undefined;
+      if (operationState) {
+        let undoClaim: (() => Promise<void>) | undefined;
+        releaseLookup = async () => {
+          if (!undoClaim) return;
+          await undoClaim();
+          await deleteCachedValue(getAuthFnCacheStore(config), cacheKey);
+        };
+        registeredReleases(operationState).add(releaseLookup);
+        conflict = await claimRegionLookup(config, store, lookupRecord, (undo) => {
+          undoClaim = undo;
+        }).catch(async (error: unknown) => {
+          // Drop the miss cached before the claim, so the next lookup asks the store.
+          await deleteCachedValue(getAuthFnCacheStore(config), cacheKey);
+          throw error;
+        });
+      } else {
+        const migratedRecord = await readLookupStoreRecord(store, identifier);
+        const result = migratedRecord
+          ? { inserted: false, existing: serializeLookupRecord(migratedRecord) }
+          : await store.setIfAbsent({
+              key: regionLookupStoreKey(identifier),
+              value: serializeLookupRecord(lookupRecord)
+            });
+        const existingRecord = parseLookupRecord(result.existing);
+        insertedLookup = result.inserted;
+        if (!result.inserted && existingRecord) {
+          if (!recordsReferToSameRegionUser(existingRecord, lookupRecord)) {
+            conflict = existingRecord;
+          } else if (shouldRefreshExistingLookup(existingRecord, lookupRecord)) {
+            await store.set({
+              key: regionLookupStoreKey(identifier),
+              value: serializeLookupRecord(lookupRecord)
+            });
+          }
+        }
+      }
       if (conflict) {
         const existing = lookupFromRecord(conflict);
         await setCachedJson(getAuthFnCacheStore(config), {
@@ -534,19 +559,25 @@ export async function registerUserRegion(
       });
     }
   } catch (error) {
-    // Another registration of this user may have stored the profile that this
-    // entry belongs to. A sign-up that rolls the user back still releases it.
-    const committed = existing ? null : await findRegionProfileByUserId(config, userId).catch(() => null);
-    if (committed?.regionId !== record.regionId) {
-      // Keep the profile failure as the reported error.
-      await releaseLookup().catch((releaseError: unknown) => emitAuthEvent(config, {
-        type: 'authfn.region.lookup',
-        requestId: eventRequestId(input.request),
-        userId,
-        regionId: record.regionId,
-        outcome: 'release-failed',
-        metadata: { errorCode: readErrorCode(releaseError) }
-      }));
+    if (insertedLookup && input.user.primaryEmail) {
+      const identifier = normalizeIdentifier(input.user.primaryEmail);
+      await pluginConfig.lookupStore?.delete(regionLookupStoreKey(identifier));
+      await getAuthFnCacheStore(config)?.delete(createAuthFnCacheKey(config, 'region', identifier));
+    } else if (releaseLookup) {
+      // Another registration of this user may have stored the profile that this
+      // entry belongs to. A sign-up that rolls the user back still releases it.
+      const committed = existing ? null : await findRegionProfileByUserId(config, userId).catch(() => null);
+      if (committed?.regionId !== record.regionId) {
+        // Keep the profile failure as the reported error.
+        await releaseLookup().catch((releaseError: unknown) => emitAuthEvent(config, {
+          type: 'authfn.region.lookup',
+          requestId: eventRequestId(input.request),
+          userId,
+          regionId: record.regionId,
+          outcome: 'release-failed',
+          metadata: { errorCode: readErrorCode(releaseError) }
+        }));
+      }
     }
     throw error;
   }
@@ -817,55 +848,24 @@ function findRegionPeerForRequest(
   return sameProduct ?? findConfiguredRegion(pluginConfig, targetRegionId);
 }
 
-/**
- * Removes both directory keys for an identifier. In direct mode, a local user
- * without a region profile may be rolling back a failed signup. In that case
- * only an atomic swap of an entry naming that user can remove it. If the
- * ownership check or swap fails, drop the cache and skip further directory
- * changes. The account-deletion hook removes both keys after local deletion.
- */
+function shouldRefreshExistingLookup(
+  existing: AuthFnRegionLookupRecord,
+  expected: AuthFnRegionLookupRecord
+): boolean {
+  return !existing.userId && Boolean(expected.userId);
+}
+
 export async function unregisterRegionLookupForIdentifier(
-  config: Pick<AuthFnRuntimeConfig, 'stores' | 'namespace'> & Partial<Pick<AuthFnRuntimeConfig, 'database'>>,
+  config: Pick<AuthFnRuntimeConfig, 'stores' | 'namespace'>,
   pluginConfig: MultiRegionPluginRuntimeConfig,
   identifier: string
 ): Promise<void> {
   const normalized = normalizeIdentifier(identifier);
-  const store = pluginConfig.lookupStore;
-  // Clear the legacy bare key as well so it cannot revive a removed lookup.
-  const keys = [regionLookupStoreKey(normalized), normalized];
-  const { database } = config;
-  let signupRollback = false;
-  if (store && database && pluginConfig.routing?.mode !== 'gateway') {
-    try {
-      const localConfig = { ...config, database };
-      const user = await findUserByPrimaryEmail(localConfig, normalized);
-      if (user && !await findRegionProfileByUserId(localConfig, user.id)) {
-        signupRollback = true;
-        for (const key of keys) await releaseLookupOfUser(store, key, user.id);
-      }
-    } catch {
-      // Ownership is uncertain. Let local cleanup continue without a blind delete.
-      await deleteCachedValue(getAuthFnCacheStore(config), createAuthFnCacheKey(config, 'region', normalized));
-      return;
-    }
-  }
-  if (store && !signupRollback) {
-    for (const key of keys) await store.delete(key);
-  }
+  await pluginConfig.lookupStore?.delete(regionLookupStoreKey(normalized));
+  // Keep the legacy bare-key namespace from resurrecting a lookup after the
+  // prefixed record is removed during a rolling migration.
+  await pluginConfig.lookupStore?.delete(normalized);
   await getAuthFnCacheStore(config)?.delete(createAuthFnCacheKey(config, 'region', normalized));
-}
-
-async function releaseLookupOfUser(store: RegionLookupStore, key: string, userId: string): Promise<void> {
-  const swap = store.compareAndSet?.bind(store);
-  if (!swap) return;
-  let held = await store.get(key);
-  // A read may be stale; the swap then changes nothing and shows a newer value.
-  for (let attempt = 0; attempt < REGION_CLAIM_ATTEMPTS; attempt += 1) {
-    if (!held || parseLookupRecord(held)?.userId !== userId) return;
-    const result = await expireRegionLookup(swap, key, held);
-    if (result.updated) return;
-    held = result.existing ?? null;
-  }
 }
 
 export async function findRegionProfileByUserId(

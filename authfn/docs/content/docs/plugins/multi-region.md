@@ -157,57 +157,30 @@ The losing region also rolls back any local writes it had begun. Implement
 `lookupStore.setIfAbsent` *before* you do any irreversible write in custom
 flows.
 
-A sign-up completes only when it inserted the entry, the entry already names its
-user, or it replaced an entry that nobody owns (see below) through
-`compareAndSet`.
+A password sign-up completes its claim when it inserts the entry, confirms the
+entry already names its user, or claims an eligible entry through
+`compareAndSet`. If the store omits the holder or the write fails, AuthFn
+reads the entry again. An unresolved claim returns the retryable
+`AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503) and rolls back local writes.
 
-If a password sign-up fails later, it undoes only its own write. Every claim stores a
-unique `claimId` (and the AuthFn `namespace`) next to the record, so
-`compareAndSet` expires that exact value in place. It tries a negative
-`ttlSeconds`, then one just above zero for stores that ignore the first. Once
-the entry expires, any region can claim the identifier again. An entry that had
-no `userId` (written before user ids were stored) gets its old value back.
+If password sign-up fails later, AuthFn uses `compareAndSet` to expire its
+exact claim in place, or restore the previous value when it replaced a legacy
+entry without a user ID. The claim ID makes the write identifiable. A store
+that ignores TTL keeps the named claim. A retry can take it over when the
+namespace, region and authority match and its user is gone. Other regions
+return `AUTHFN_REGION_MISMATCH`.
 
-A store that ignores `ttlSeconds`, such as the DynamoDB store with
-`ttlAttributeName: false`, keeps the named claim. An older region sees the
-`userId` and skips its legacy refresh write. An upgraded instance in the same region
-can take over the abandoned claim. Other regions return `AUTHFN_REGION_MISMATCH`
-and direct the sign-up to that region.
-
-A social sign-up that fails before its region profile is created can expire an
-entry only when it names its own user. Explicit unregistration of a registered
-account, including during account deletion, deletes both the current and legacy
-lookup keys even if the store lacks `compareAndSet`.
-
-A store may report `inserted: false` without `existing`, or fail while it
-writes. The plugin then reads the entry once more. If that does not show the
-owner either, the sign-up fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE`
-(503) and rolls back its local writes. A winner's entry is never touched.
-
-A claim that could not be undone names a user that no longer exists. The next
-sign-up in the same region takes over such an entry when it has a `claimId`, the
-same namespace, region and authority, and its user is not in the region's
-database.
-
-### Stores without `compareAndSet`
-
-Such a store cannot change an entry safely, so a sign-up never deletes or
-overwrites one there:
-
-- The entry of a failed password or social sign-up stays. Other regions answer
-  `AUTHFN_REGION_MISMATCH` and redirect to its region, where a sign-up fails with
-  `AUTHFN_REGION_LOOKUP_UNAVAILABLE` until you delete the entry.
-- A sign-up over an entry without a `userId` fails the same way until you add the
-  `userId` or delete the entry.
-
-Implement `compareAndSet` when your backend can; both bundled stores have it.
+Both bundled stores support `compareAndSet`. With a custom store that omits
+it, password sign-up cannot safely undo an insert or claim an entry without
+a user ID. A same-region retry can return 503 until an operator verifies
+and clears the abandoned or ownerless entry.
 
 ## Errors
 
 | Code | When |
 | --- | --- |
 | `AUTHFN_REGION_MISMATCH` | This authority is not the right one for this user. `details.redirectTo` says where. |
-| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | The lookup store did not show who owns the identifier after a claim. Retry the sign-up. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | AuthFn could not confirm the identifier's claim during password sign-up. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | The identifier has no region pinning yet. Typically not user-visible — the kernel uses the current region. |
 | `AUTHFN_VALIDATION_ERROR` | `lookupRegion` called with a bad identifier. |
 
@@ -215,7 +188,7 @@ Implement `compareAndSet` when your backend can; both bundled stores have it.
 
 - `authfn.region.lookup` — successful lookup (every privileged route).
 - `authfn.region.lookup.conflict` — registration race lost.
-- `authfn.region.lookup` with outcome `release-failed` — a failed registration could not undo its own entry.
+- `authfn.region.lookup` with outcome `release-failed` — a failed password sign-up could not undo its own entry.
 
 ## Client integration
 

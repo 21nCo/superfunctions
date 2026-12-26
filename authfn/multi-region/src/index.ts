@@ -283,8 +283,7 @@ export function authFnMultiRegionPlugin(
         }
 
         if (primaryEmail) {
-          const { stores, namespace } = authConfig;
-          await unregisterRegionLookupForIdentifier({ stores, namespace }, pluginConfig, primaryEmail);
+          await unregisterRegionLookupForIdentifier(authConfig, pluginConfig, primaryEmail);
         }
       },
       afterAccountDeleteFailure: async (ctx) => {
