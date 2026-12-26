@@ -515,6 +515,37 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
+    it.each([4, 2])('plans the other library when plugin discovery fails for a fresh v%i AuthFn over an existing table', async (targetVersion) => {
+      const { db } = sqliteFixture({ version: 0 });
+      authFnTargetVersion = targetVersion;
+      try {
+        db.exec(`CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY)`);
+        const { stdout, stderr } = await runCli({ mixed: true, extraAuthConfig: ['plugins: [passwordPlugin]'], args: ['--dry-run'] });
+        expect(stderr).toMatch(/Error processing authfn:\s+Cannot read plugin schema/);
+        expect(stderr).not.toContain('already exists');
+        expect(process.exitCode).toBeUndefined();
+        expect(stdout).toMatch(/File: \d+_plugfn_v2\.sql/);
+        expect(stdout).not.toMatch(/File: \d+_authfn/);
+      } finally {
+        db.close();
+      }
+    });
+
+    it.each([
+      { scenario: 'an upgrade', adapterSeesTracker: true, diagnostic: /Cannot resolve AuthFn plugin declarations \(passwordPlugin\)/ },
+      { scenario: 'a v3 tracker row hidden from the adapter', adapterSeesTracker: false, diagnostic: /records v3, but the adapter reads v0/ },
+    ])('still refuses $scenario when plugin discovery fails', async ({ adapterSeesTracker, diagnostic }) => {
+      const { db } = sqliteFixture({ adapterSeesTracker });
+      try {
+        const { stdout, stderr } = await runCli({ mixed: true, extraAuthConfig: ['plugins: [passwordPlugin]'], args: ['--dry-run'] });
+        expect(process.exitCode).toBe(1);
+        expect(stderr).toMatch(diagnostic);
+        expect(stdout).not.toMatch(/File:|From version|Introspecting/);
+      } finally {
+        db.close();
+      }
+    });
+
     it('still plans an upgrade of a target below v4 from its recorded version', async () => {
       const { db } = sqliteFixture({ version: 1 });
       authFnTargetVersion = 2;
