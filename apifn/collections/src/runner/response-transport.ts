@@ -101,6 +101,7 @@ const isLength = (part: unknown): part is number => typeof part === "number" && 
 
 type UrlPart = "href" | "protocol" | "searchParams";
 const urlGetter = (part: UrlPart) => Reflect.getOwnPropertyDescriptor(URL.prototype, part)?.get;
+const readTime = Date.prototype.getTime;
 /** As they were when this module loaded, so that a later replacement is never run. */
 const URL_GETTERS = { href: urlGetter("href"), protocol: urlGetter("protocol"), searchParams: urlGetter("searchParams") };
 
@@ -440,19 +441,14 @@ const NOT_CARRIED = -1;
 /** Whether a value could not be carried, told from its encoding so that no object is looked through again. */
 const isLost = (value: unknown, encoded: TransportValue) => encoded === undefined && value !== undefined;
 
-/** The value of an own property, undefined for an accessor, which is never run, and whether it is enumerable. */
-const readOwn = (node: object, key: PropKey): { value?: unknown; enumerable?: boolean } | undefined => {
-  const found = Reflect.getOwnPropertyDescriptor(node, key);
-  return found && { value: found.value, enumerable: found.enumerable };
-};
+const readOwn = Reflect.getOwnPropertyDescriptor;
 
-/**
- * The operations that rebuild everything under `roots`, and undefined for a step that sends nothing.
- * Collects the live objects by number in `live`, and returns the encoded roots.
- */
-function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generator<TransportOp | undefined, TransportValue[]> {
+/** Encodes graph values and their new nodes, keeping the numbers already assigned to live objects. */
+function createGraphEncoder(live: object[], meter: Meter, collectingEdits = false) {
   /** The number of every object looked at so far, so that none is looked through again. */
   const ids = new Map<object, number>();
+  const firstNew = live.length;
+  for (let id = 0; id < firstNew; id++) ids.set(live[id], id);
   const kinds: (NodeKind | "empty")[] = [];
   /** What has to arrive before the next operation: the objects and texts that it refers to. */
   const pending: TransportOp[] = [];
@@ -476,7 +472,7 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
     kinds.push(kind);
     pending.push(["n", id, kind === "empty" ? "object" : kind]);
     // Read at once: after a turn the caller may have replaced what reading the address would run.
-    if (kind === "url") pending.push(["u", id, encodeText(readUrl(object, "href"))]);
+    if (kind === "url" && !collectingEdits) pending.push(["u", id, encodeText(readUrl(object, "href"))]);
     return id;
   };
 
@@ -488,7 +484,10 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
     if (typeof value === "string") return encodeText(value);
     if (typeof value === "bigint") {
       const bytes = bigintBytes(value);
-      if (bytes > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
+      if (bytes > TRANSPORT_CHUNK_BYTES) {
+        if (collectingEdits) return undefined;
+        throw opTooLarge();
+      }
       meter.spend(bytes);
       return value;
     }
@@ -512,24 +511,35 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
     return undefined;
   };
 
-  function* describe(id: number, node: object, kind: NodeKind | "empty"): Generator<TransportOp | undefined, void> {
+  function* describe(id: number, onLost?: () => void): Generator<TransportOp | undefined, void> {
+    const node = live[id];
+    const kind = kinds[id - firstNew];
+    const encodeMember = onLost ? (value: unknown) => {
+      const encoded = encode(value);
+      if (isLost(value, encoded)) onLost();
+      return encoded;
+    } : encode;
     if (kind === "date") {
       meter.spend(DOUBLE_BYTES);
-      return yield ["d", id, Date.prototype.getTime.call(node)];
+      return yield ["d", id, readTime.call(node)];
     }
-    // A URL's address went with it.
-    if (kind === "url" || kind === "empty") return;
+    if (kind === "url") {
+      // In the input stream the address already went with the declaration.
+      if (collectingEdits) yield ["u", id, encodeText(readUrl(node, "href"))];
+      return;
+    }
+    if (kind === "empty") return;
     // A key or member that cannot be carried is left out: as undefined it could replace a real one.
     if (kind === "map") {
       for (const [key, value] of Map.prototype.entries.call(node)) {
-        const encoded = encode(key);
-        yield isLost(key, encoded) ? undefined : ["M", id, encoded, encode(value)];
+        const encoded = encodeMember(key);
+        yield isLost(key, encoded) ? undefined : ["M", id, encoded, encodeMember(value)];
       }
       return;
     }
     if (kind === "set") {
       for (const member of Set.prototype.values.call(node)) {
-        const encoded = encode(member);
+        const encoded = encodeMember(member);
         yield isLost(member, encoded) ? undefined : ["a", id, encoded];
       }
       return;
@@ -541,7 +551,8 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
       yield ["l", id, length];
       for (let index = 0; index < length; index++) {
         const item = readOwn(node, index);
-        yield item?.enumerable ? ["p", id, index, encode(item.value)] : undefined;
+        if (onLost && item?.enumerable && !("value" in item)) onLost();
+        yield item?.enumerable ? ["p", id, index, encodeMember(item.value)] : undefined;
       }
     }
     const names = Object.keys(node);
@@ -554,13 +565,27 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
         yield undefined;
         continue;
       }
-      if (names[at].length > MAX_PIECE_CHARS) throw new RangeError(`A property name exceeds ${MAX_PIECE_CHARS} characters`);
+      if (names[at].length > MAX_PIECE_CHARS) {
+        if (!onLost) throw new RangeError(`A property name exceeds ${MAX_PIECE_CHARS} characters`);
+        onLost();
+        return;
+      }
+      if (onLost && !("value" in property)) onLost();
       const [name, bytes] = measureText(names[at]);
       meter.spend(bytes + 3);
-      yield ["p", id, name, encode(property.value)];
+      yield ["p", id, name, encodeMember(property.value)];
     }
   }
 
+  return { encode, encodeText, describe, pending };
+}
+
+/**
+ * The operations that rebuild everything under `roots`, and undefined for a step that sends nothing.
+ * Collects the live objects by number in `live`, and returns the encoded roots.
+ */
+function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generator<TransportOp | undefined, TransportValue[]> {
+  const { encode, encodeText, describe, pending } = createGraphEncoder(live, meter);
   // The roots travel together in one message of the caller's, so their texts are always sent ahead.
   const encoded = Array.from({ length: roots.length }, (_, index) => {
     const root = readOwn(roots, index)?.value;
@@ -569,7 +594,7 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
   if (MESSAGE_OVERHEAD_BYTES + partsBytes(encoded) > TRANSPORT_CHUNK_BYTES) throw opTooLarge();
   yield* pending.splice(0);
   for (let id = 0; id < live.length; id++) {
-    for (const op of describe(id, live[id], kinds[id])) {
+    for (const op of describe(id)) {
       if (pending.length) yield* pending.splice(0);
       yield op;
     }
@@ -770,4 +795,221 @@ export function applyTransportOps(
     }
   }
   return refused;
+}
+
+const UNREADABLE = Symbol("value cannot be carried back");
+const mapSize = readOwn(Map.prototype, "size")!.get!;
+const setSize = readOwn(Set.prototype, "size")!.get!;
+
+interface Snapshot {
+  props?: Map<PropKey, unknown>;
+  length?: number;
+  entries?: Map<unknown, unknown>;
+  members?: Set<unknown>;
+  scalar?: ["url", string | typeof UNREADABLE] | ["date", number];
+}
+
+function snapshot(node: object, kind: NodeKind | "empty" | undefined, scan: Meter): Snapshot {
+  if (kind === "map") {
+    scan.spend(8 * mapSize.call(node));
+    return { entries: new Map(Map.prototype.entries.call(node)) };
+  }
+  if (kind === "set") {
+    scan.spend(8 * setSize.call(node));
+    return { members: new Set(Set.prototype.values.call(node)) };
+  }
+  if (kind === "date") return { scalar: ["date", readTime.call(node)] };
+  if (kind === "url") return { scalar: ["url", canReadAddress(node) ? readUrl(node, "href") : UNREADABLE] };
+  if (!kind) return {};
+
+  const length = Array.isArray(node) ? node.length : undefined;
+  scan.spend(length ?? 0);
+  const keys = Object.keys(node);
+  scan.spend(4 * keys.length);
+  const firstNamed = length === undefined ? 0 : countItems(keys);
+  const props = new Map<PropKey, unknown>();
+  for (let index = 0; index < keys.length; index++) {
+    const key = index < firstNamed ? Number(keys[index]) : keys[index];
+    const property = readOwn(node, key);
+    if (property) props.set(key, "value" in property ? property.value : UNREADABLE);
+  }
+  return { props, length };
+}
+
+/** New and reinserted keys follow the longest leading run that keeps its original relative order. */
+function appended(now: Iterable<unknown>, before: Iterable<unknown>): unknown[] {
+  const positions = new Map<unknown, number>();
+  for (const key of before) positions.set(key, positions.size);
+  const order = [...now];
+  let previous = -1;
+  for (let index = 0; index < order.length; index++) {
+    const at = positions.get(order[index]);
+    if (at === undefined || at < previous) return order.slice(index);
+    previous = at;
+  }
+  return [];
+}
+
+type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => TransportOp) => void;
+
+/** Compares snapshots so that unchanged entries keep their live values and order. */
+function collectChanges(id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit): void {
+  if (before.props && now.props) {
+    for (const [key, value] of now.props) {
+      if (!before.props.has(key) || !Object.is(before.props.get(key), value)) emit((encode) => ["p", id, key, encode(value)]);
+    }
+    for (const key of before.props.keys()) {
+      if (now.props.has(key) || (typeof key === "number" && now.length !== undefined && key >= now.length)) continue;
+      if (readOwn(node, key)) emit((encode) => ["p", id, key, encode(UNREADABLE)]);
+      else emit(() => ["x", id, key]);
+    }
+    const oldLength = before.length;
+    const length = now.length;
+    if (oldLength !== undefined && length !== undefined && oldLength !== length) {
+      emit(() => [length < oldLength ? "l" : "g", id, length]);
+    }
+  } else if (before.entries && now.entries) {
+    const base = before.entries;
+    const next = now.entries;
+    const moved = new Set(appended(next.keys(), base.keys()));
+    for (const key of base.keys()) if (!next.has(key)) emit((encode) => ["X", id, encode(key)]);
+    for (const [key, value] of next) {
+      if (!moved.has(key) && !Object.is(base.get(key), value)) emit((encode) => ["M", id, encode(key), encode(value)]);
+    }
+    for (const key of moved) {
+      const value = next.get(key);
+      if (base.has(key) && Object.is(base.get(key), value)) emit((encode) => ["K", id, encode(key)]);
+      else emit((encode) => ["J", id, encode(key), encode(value)]);
+    }
+  } else if (before.members && now.members) {
+    const base = before.members;
+    for (const item of base) if (!now.members.has(item)) emit((encode) => ["r", id, encode(item)]);
+    for (const item of appended(now.members, base)) emit((encode) => [base.has(item) ? "K" : "A", id, encode(item)]);
+  } else if (before.scalar && now.scalar && !Object.is(before.scalar[1], now.scalar[1])) {
+    const [kind, value] = now.scalar;
+    if (kind === "date") emit(() => ["d", id, value]);
+    else emit((encode) => ["u", id, encode(value)]);
+  }
+}
+
+export interface CollectedEdits {
+  edits: TransportOp[];
+  /** Edits left out because a value could not be carried back. */
+  skipped: number;
+}
+
+/**
+ * Records what a worker received and returns a collector for the edits it makes to those objects.
+ * Throws a RangeError when the snapshot, scan, staged operations or outgoing messages exceed their budget.
+ */
+export function snapshotGraph(objects: object[], only?: object): () => CollectedEdits {
+  const firstNew = objects.length;
+  const initialScan = createMeter("Script edit snapshot");
+  initialScan.spend(8 * firstNew);
+  const kinds = objects.map((node) => !only || node === only ? kindOf(node) : undefined);
+  const before = objects.map((node, id) => snapshot(node, kinds[id], initialScan));
+
+  return () => {
+    const live = objects.slice(0, firstNew);
+    const meter = createMeter("Script edit data");
+    const scan = createMeter("Script edit scan");
+    // Charge staging even when some of its operations will be left out.
+    const storage = createMeter("Script edit operation storage", 3 * MAX_TRANSPORT_BYTES);
+    const graph = createGraphEncoder(live, meter, true);
+    const declarations: TransportOp[] = [];
+    const changes: TransportOp[] = [];
+    const drainDeclarations = () => {
+      for (const op of graph.pending) {
+        storage.spend(partsBytes(op));
+        declarations.push(op);
+      }
+      graph.pending.length = 0;
+    };
+    const stage = (op: TransportOp): boolean => {
+      const size = partsBytes(op);
+      if (size + MESSAGE_OVERHEAD_BYTES > TRANSPORT_CHUNK_BYTES) return false;
+      storage.spend(size);
+      return true;
+    };
+
+    let skipped = 0;
+    const emit: EmitEdit = (build) => {
+      let lost = false;
+      const op = build((value) => {
+        const encoded = graph.encode(value);
+        if (isLost(value, encoded)) lost = true;
+        return encoded;
+      });
+      drainDeclarations();
+      if (lost || !stage(op)) skipped++;
+      else changes.push(op);
+    };
+    for (let id = 0; id < firstNew; id++) {
+      if (kinds[id]) {
+        scan.spend(8);
+        const node = live[id];
+        collectChanges(id, node, before[id], snapshot(node, kinds[id], scan), emit);
+      }
+    }
+
+    // A new node can reach an unsupported value through several owners or a cycle.
+    const invalid = new Set<number>();
+    const parents = new Map<number, Set<number>>();
+    const contents = new Map<number, TransportOp[]>();
+    const newReference = (part: TransportValue): part is { r: number } =>
+      part !== null && typeof part === "object" && "r" in part && part.r >= firstNew;
+    for (let id = firstNew; id < live.length; id++) {
+      const ops: TransportOp[] = [];
+      contents.set(id, ops);
+      for (const op of graph.describe(id, () => invalid.add(id))) {
+        drainDeclarations();
+        if (invalid.has(id)) break;
+        if (!op) continue;
+        if (!stage(op)) {
+          invalid.add(id);
+          break;
+        }
+        ops.push(op);
+        for (const part of op) {
+          if (!newReference(part)) continue;
+          const owners = parents.get(part.r);
+          if (owners) owners.add(id);
+          else parents.set(part.r, new Set([id]));
+        }
+      }
+    }
+    for (const id of invalid) for (const owner of parents.get(id) ?? []) invalid.add(owner);
+
+    const usedObjects = new Set<number>();
+    const usedTexts = new Set<number>();
+    const markReferences = (op: TransportOp) => {
+      for (const part of op) {
+        if (newReference(part)) usedObjects.add(part.r);
+        else if (part !== null && typeof part === "object" && "s" in part) usedTexts.add(part.s);
+      }
+    };
+    const supported = changes.filter((op) => {
+      if (op.some((part) => newReference(part) && invalid.has(part.r))) {
+        skipped++;
+        return false;
+      }
+      markReferences(op);
+      return true;
+    });
+    // Only send new nodes and text pieces reached by a supported change.
+    const properties: TransportOp[] = [];
+    for (const id of usedObjects) {
+      for (const op of contents.get(id)!) {
+        markReferences(op);
+        properties.push(op);
+      }
+    }
+    const edits = declarations.filter((op) => op[0] === "n" ? usedObjects.has(op[1]) : op[0] === "t" && usedTexts.has(op[1]));
+    for (const op of properties) edits.push(op);
+    for (const op of supported) edits.push(op);
+
+    const sent = createMeter("Script edit data");
+    for (const ops of chunkOps(edits)) sent.spend(serialize(ops).byteLength + MESSAGE_OVERHEAD_BYTES);
+    return { edits, skipped };
+  };
 }
