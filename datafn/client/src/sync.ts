@@ -11,7 +11,7 @@ import type { DatafnStorageAdapter } from "./storage.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { createClientError } from "./errors.js";
 import { applyCloneResult, applyPullResult, pullChangedResources } from "./sync/apply.js";
-import type { ApplyPullWrite, CloneResult, PullResult } from "./sync/apply.js";
+import type { SyncWriteGuard, CloneResult, PullResult } from "./sync/apply.js";
 import { cloneUp as executeCloneUp } from "./sync/cloneUp.js";
 import type { CloneUpOptions, CloneUpResult, CloneUpDeps } from "./sync/cloneUp.js";
 import type { DatafnPlugin, DatafnSchema, DatafnSignal } from "@datafn/core";
@@ -65,7 +65,7 @@ export function createSyncFacade(
   e2ee?: DatafnE2eeConfig,
   withLocalWrite: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
   repairEpoch: () => Promise<string> = async () => "0",
-  duringPullWrite?: ApplyPullWrite,
+  duringSyncWrite: SyncWriteGuard = (write) => write(),
 ): SyncFacade {
   // Helper to get current timestamp
   const timestamp = getTimestamp || (() => Date.now());
@@ -181,7 +181,7 @@ export function createSyncFacade(
       if (result.cursors) {
         context.cursors = result.cursors;
       }
-      context.resources = pullChangedResources(result);
+      context.resources = pullChangedResources(result, schema);
       // Calculate cursor delta (difference between new and old cursors)
       if (result.cursors) {
         const cursorDeltas: Record<string, number> = {};
@@ -234,7 +234,8 @@ export function createSyncFacade(
       return wrapSyncMethod("clone", "clone", payload, async (result) => {
         if (storage) {
           // Applying a snapshot excludes an offline repair that is applying its own.
-          await withLocalWrite(() => applyUnlessRepaired(epoch, () => applyCloneResult(storage, result as CloneResult)));
+          await withLocalWrite(() => applyUnlessRepaired(epoch, () =>
+            duringSyncWrite(() => applyCloneResult(storage, result as CloneResult))));
         }
       });
     },
@@ -244,7 +245,7 @@ export function createSyncFacade(
       return wrapSyncMethod("pull", "pull", payload, async (result) => {
         if (storage) {
           await withLocalWrite(() => applyUnlessRepaired(epoch, () =>
-            applyPullResult(storage, result as PullResult, duringPullWrite)));
+            applyPullResult(storage, result as PullResult, duringSyncWrite)));
         }
       });
     },

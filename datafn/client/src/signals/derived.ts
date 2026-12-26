@@ -11,6 +11,14 @@ export function cancelIdleWait(signal: DatafnSignal<any> | null): void {
   (signal as { cancelIdleWait?: () => void } | null)?.cancelIdleWait?.();
 }
 
+/** Internal subscription option forwarded to the queries behind a batch signal. */
+export interface BatchSignal<T> extends IdleCancellableSignal<T> {
+  readonly forwardsStaleTime: true;
+  subscribe(handler: (value: T) => void, staleTimeMs?: number): () => void;
+}
+
+type QuerySubscription<T> = Pick<BatchSignal<T>, "subscribe">;
+
 export function mapSignal<TSource, TValue>(
   source: DatafnSignal<TSource>,
   mapper: (value: TSource) => TValue,
@@ -18,14 +26,15 @@ export function mapSignal<TSource, TValue>(
   let lastValue: TValue | undefined;
   let currentError: DatafnError | null = null;
 
-  const signal: IdleCancellableSignal<TValue> = {
+  const signal: BatchSignal<TValue> = {
+    forwardsStaleTime: true,
     get(): TValue {
       const value = source.get();
       lastValue = mapper(value);
       return lastValue;
     },
-    subscribe(handler: (value: TValue) => void): () => void {
-      return source.subscribe((value) => {
+    subscribe(handler: (value: TValue) => void, staleTimeMs?: number): () => void {
+      return (source as QuerySubscription<TSource>).subscribe((value) => {
         try {
           lastValue = mapper(value);
           currentError = null;
@@ -37,7 +46,7 @@ export function mapSignal<TSource, TValue>(
             details: error,
           };
         }
-      });
+      }, staleTimeMs);
     },
     get loading(): boolean {
       return source.loading;
@@ -100,12 +109,13 @@ export function combineSignals<TValue>(
   let allUnsubs: Array<() => void> = [];
   let disposed = false;
 
-  const signal: IdleCancellableSignal<TValue> = {
+  const signal: BatchSignal<TValue> = {
+    forwardsStaleTime: true,
     get(): TValue {
       lastValue = compute();
       return lastValue;
     },
-    subscribe(handler: (value: TValue) => void): () => void {
+    subscribe(handler: (value: TValue) => void, staleTimeMs?: number): () => void {
       if (disposed) return () => {};
       let subscriptionActive = true;
       let pending = false;
@@ -138,7 +148,9 @@ export function combineSignals<TValue>(
         pending = true;
         queueMicrotask(flush);
       };
-      const unsubs = sources.map((source) => source.subscribe(scheduleEmit));
+      const unsubs = sources.map((source) =>
+        (source as QuerySubscription<unknown>).subscribe(scheduleEmit, staleTimeMs),
+      );
       subscribing = false;
       allUnsubs.push(...unsubs);
       // Emit now, during subscribe, like other signals replay theirs (a

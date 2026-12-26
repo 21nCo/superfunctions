@@ -21,7 +21,7 @@ import {
   applyCloneResult,
   applyPullResult,
   pullChangedResources,
-  type ApplyPullWrite,
+  type SyncWriteGuard,
   setCursorMonotonically,
   GLOBAL_CURSOR_KEY,
   type CloneResult,
@@ -503,7 +503,7 @@ export class SyncEngine {
     searchProvider?: SearchProvider,
     searchIndexVersion?: string,
     private e2ee?: DatafnE2eeConfig,
-    private duringPullWrite?: ApplyPullWrite,
+    private duringSyncWrite: SyncWriteGuard = (write) => write(),
   ) {
     this.config = config;
     this.pushBatchSize = config?.pushBatchSize ?? 100;
@@ -1626,8 +1626,8 @@ export class SyncEngine {
           const applying = this.withLocalWrite(async () => {
             // A repair applied since this response was read would be overwritten with older rows.
             if (await this.repairEpoch() !== repairsBefore) return false;
-            await applyPullResult(this.storage, lastResult, this.duringPullWrite);
-            for (const resource of pullChangedResources(lastResult)) changedResources.add(resource);
+            await applyPullResult(this.storage, lastResult, this.duringSyncWrite);
+            for (const resource of pullChangedResources(lastResult, this.schema)) changedResources.add(resource);
             return true;
           });
           const applied = applying.then(
@@ -2665,7 +2665,7 @@ export class SyncEngine {
     record: (response: any) => Promise<void>,
   ): Promise<any> {
     beforeSend();
-    const attempt = (async () => {
+    const attempt = this.duringSyncWrite(async () => {
       // The sent mark is stored just before the request leaves, after any header, route and credential
       // setup that can still fail without sending anything.
       const response = await (this.remote instanceof DefaultHttpTransport
@@ -2673,7 +2673,7 @@ export class SyncEngine {
         : markSent().then(() => this.remote.push(payload)));
       await record(response);
       return response;
-    })();
+    });
     this.pushAttempt = attempt;
     try { return await attempt; } finally { this.pushAttempt = undefined; }
   }

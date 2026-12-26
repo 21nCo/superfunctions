@@ -474,7 +474,7 @@ const client = createDatafnClient({ schema, clientId: "device-1", signals: { sta
 - Changes made on another device are not seen until the time passes, unless sync brings them in first.
 - An unsubscribed signal is dropped after `cache.idleTtlMs` (default 5 minutes), so keep that at least as long as `staleTimeMs`. The client warns once in development when it is not.
 - A relation signal from `table.relation(name).signal(id, query, options)` re-reads on return once a positive stale time expires. With zero or no stale time, it keeps its usual write-driven refresh behavior. Relation signals do not use the idle TTL.
-- KV and batch signals (such as `resourceCountsSignal`) already re-read on return only after a write, so the option changes nothing for them.
+- With a positive stale time, batch signals such as `resourceCountsSignal` re-read their source queries when those results expire or a write invalidates them. With the option unset or set to 0, they keep their existing write-driven refresh behavior. KV signals refresh on writes.
 
 ### table.subscribe(handler, filter?)
 

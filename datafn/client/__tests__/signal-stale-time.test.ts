@@ -143,6 +143,33 @@ describe("cache.staleTimeMs", () => {
     expect((await comeBack(list)).requests).toBe(requests);
   });
 
+  it.each([
+    ["resourceCountsSignal", { resources: ["note"] }],
+    ["relationCountsSignal", { resource: "note", relation: "tags", ids: ["note:a"] }],
+    ["recordsByIdsSignal", { ids: ["note:a"] }],
+  ] as const)("applies freshness to %s and its existing handle", async (method, input) => {
+    const client = createClient({ signals: { staleTimeMs: 30_000 } });
+    const batch = client[method](input);
+    await visit(batch);
+    expect((await comeBack(batch)).requests).toBe(0);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect((await comeBack(batch)).requests).toBe(1);
+    expect((await comeBack(batch)).requests).toBe(0);
+    await client.table("other").mutate(insert());
+    expect((await comeBack(batch)).requests).toBe(1);
+    expect(client[method](input, { cache: { staleTimeMs: 0 } })).toBe(batch);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect((await comeBack(batch)).requests).toBe(0);
+  });
+
+  it("reuses one relation read when a write already scheduled a refresh", async () => {
+    const client = createClient();
+    const list = client.table("note").relation("tags").signal("note:a", {}, fresh);
+    await visit(list);
+    await client.table("tag").mutate(insert());
+    expect((await comeBack(list)).requests).toBe(1);
+  });
+
   it("re-reads after a failed refresh", async () => {
     const list = createClient().table("note").signal({ sort: ["label"] }, fresh);
     await visit(list);
@@ -340,6 +367,110 @@ describe("local writes while no one subscribes", () => {
   });
 });
 
+describe("sync write boundaries", () => {
+  it.each(["clone", "push"] as const)("invalidates freshness before the %s hook finishes", async (phase) => {
+    const storage = new MemoryStorageAdapter();
+    let finishHook!: () => void;
+    const hookWait = new Promise<void>((resolve) => { finishHook = resolve; });
+    const afterSync = vi.fn((_ctx: unknown, syncPhase: string) => syncPhase === phase ? hookWait : undefined);
+    const client = createClient({
+      storage,
+      schema: {
+        ...schema,
+        resources: schema.resources.map((resource) => ({
+          ...resource,
+          isRemoteOnly: resource.name === "note",
+        })),
+      },
+      sync: { remote: "http://example.com", offlinability: phase === "push", pushInterval: 1_000 },
+      plugins: [{ name: "hold-sync", runsOn: ["client"], afterSync }],
+    });
+    const transport = DefaultHttpTransport.prototype;
+    vi.spyOn(transport, "clone").mockResolvedValue({
+      ok: true,
+      result: { ok: true, data: { other: [{ id: "other:a", label: "new" }] }, cursors: { other: "1" } },
+    });
+
+    if (phase === "push") await client.sync.start();
+    const list = client.table("note").signal({}, fresh);
+    await visit(list);
+    let operation: Promise<unknown> | undefined;
+    try {
+      if (phase === "push") {
+        await storage.changelogAppend({
+          clientId: "test-client",
+          mutationId: "test-outbox-mutation",
+          timestampMs: Date.now(),
+          mutation: { resource: "other", version: 1, ...insert() },
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+      } else {
+        operation = client.sync.clone({});
+        await settle();
+      }
+      expect(afterSync.mock.calls.some(([, syncPhase]) => syncPhase === phase)).toBe(true);
+      if (phase === "clone") {
+        expect(await storage.getRecord("other", "other:a")).toMatchObject({ label: "new" });
+      }
+      expect((await comeBack(list)).requests).toBe(1);
+    } finally {
+      finishHook();
+      await operation;
+      await settle();
+    }
+  });
+
+  it("invalidates a cached local read after the native controller pulls", async () => {
+    const storage = Object.assign(new MemoryStorageAdapter(), { __datafnNativeBacked: true as const });
+    await storage.setHydrationState("note", "hydrating");
+    await storage.setHydrationState("note", "ready");
+    await storage.upsertRecord("note", { id: "note:a", label: "before" });
+    const remote = Object.assign(new DefaultHttpTransport("http://example.com"), { __datafnNativeBacked: true as const });
+    const client = createClient({
+      storage,
+      sync: {
+        owner: "native",
+        mode: "sync",
+        offlinability: true,
+        remoteAdapter: remote,
+        native: {
+          remoteMode: "datafn-server",
+          expectedSchemaHash: "test-schema",
+          syncController: {
+            __datafnNativeBacked: true,
+            handshake: async () => ({
+              ok: true,
+              result: {
+                bridgeVersion: 1,
+                schemaHash: "test-schema",
+                namespace: "default",
+                storageBackend: "coredata",
+                syncOwner: "native",
+                remoteMode: "datafn-server",
+                indexedDbDisabled: true,
+                capabilities: ["storage", "remote", "sync", "events", "health"],
+              },
+            }),
+            pullNow: () => storage.upsertRecord("note", { id: "note:a", label: "after" }),
+            start: async () => {},
+            stop: async () => {},
+            cloneNow: async () => {},
+            reconcileNow: async () => {},
+            schedulePush: async () => {},
+            onEvent: () => () => {},
+          },
+        },
+      },
+    });
+    const list = client.table("note").signal({}, fresh);
+    await visit(list);
+    expect(list.get()).toEqual([{ id: "note:a", label: "before" }]);
+    await client.sync.pullNow();
+    await comeBack(list);
+    expect(list.get()).toEqual([{ id: "note:a", label: "after" }]);
+  });
+});
+
 describe("pulling into storage", () => {
   it.each([
     ["an empty per-table pull", { records: { note: [], other: [] }, deleted: {}, cursors: { note: "1" } }, 0],
@@ -358,6 +489,28 @@ describe("pulling into storage", () => {
     await client.sync.pull({});
     expect((await comeBack(list)).requests).toBe(requests);
     expect((await comeBack(list)).requests).toBe(0);
+  });
+
+  it.each([
+    ["a join-only change", {
+      records: { note: [], tag: [] },
+      joins: { join_note_tags_tag: { upsert: [], delete: [{ from: "note:a", to: "tag:a" }] } },
+    }],
+    ["a change to the target record", {
+      records: { note: [], tag: [{ id: "tag:a", label: "new" }] },
+    }],
+  ] as const)("refreshes an open relation after %s", async (_name, result) => {
+    const client = createClient({ storage: new MemoryStorageAdapter() });
+    const list = client.table("note").relation("tags").signal("note:a");
+    const leave = list.subscribe(() => {});
+    await settle();
+    queried.length = 0;
+    const response = { ...result, deleted: {}, cursors: { tag: "1" }, ok: true } as const;
+    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({ ok: true, result: response });
+    await client.sync.pull({});
+    await settle();
+    leave();
+    expect(queried).toEqual(["note"]);
   });
 
   it("invalidates a result after an applied page followed by a failed pull", async () => {

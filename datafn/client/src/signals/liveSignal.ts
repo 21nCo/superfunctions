@@ -9,7 +9,7 @@
 
 import type { DatafnSignal, DatafnError } from "@datafn/core";
 import { dfqlKey } from "@datafn/core";
-import { cancelIdleWait } from "./derived.js";
+import { cancelIdleWait, type BatchSignal } from "./derived.js";
 import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./options.js";
 
 type SignalFactory<T> = () => DatafnSignal<T>;
@@ -74,7 +74,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     if (!this.raw || this.rawUnsub) return;
     let attaching = true;
     let detachOnceAttached = false;
-    const unsub = this.raw.subscribe((value) => {
+    const onValue = (value: T) => {
       if (attaching && absorbReplay) {
         this.lastValue = value;
       } else if (!(attaching && value === this.lastValue)) {
@@ -87,7 +87,11 @@ export class LiveSignal<T> implements DatafnSignal<T> {
         if (attaching) detachOnceAttached = true;
         else this.detachRaw();
       }
-    });
+    };
+    const raw = this.raw as DatafnSignal<T> & Partial<BatchSignal<T>>;
+    const unsub = raw.forwardsStaleTime
+      ? raw.subscribe(onValue, this.staleTimeMs ?? 0)
+      : raw.subscribe(onValue);
     attaching = false;
     this.rawUnsub = unsub;
     if (detachOnceAttached && this.canDetachIdle()) this.detachRaw();
@@ -234,7 +238,8 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   }
 
   get supportsStaleTime(): boolean {
-    return typeof (this.raw as { isFresh?: unknown } | null)?.isFresh === "function";
+    const raw = this.raw as (Partial<BatchSignal<T>> & { isFresh?: unknown }) | null;
+    return raw?.forwardsStaleTime === true || typeof raw?.isFresh === "function";
   }
 
   get loading(): boolean {

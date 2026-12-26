@@ -224,6 +224,15 @@ function deriveQueryFootprint(query: any, schema: DatafnSchema): Set<string> {
     footprint.add(query.resource);
   }
 
+  if (typeof query.relation === "string" && schema.relations) {
+    const match = findRelationMatch(schema, query.resource, query.relation);
+    if (match) {
+      for (const resource of endpointList(relationTargetEndpoint(match.relation, match.direction))) {
+        footprint.add(resource);
+      }
+    }
+  }
+
   // Parse select array for relation expansion tokens
   if (Array.isArray(query.select) && schema.relations) {
     for (const token of query.select) {
@@ -743,6 +752,9 @@ function createQuerySignal<T>(
     inFlight = true;
     isRefresh = refresh;
     queuedRefresh = false;
+    // This read covers all refreshes scheduled before it started.
+    pendingFullRefresh = false;
+    pendingRecordIds.clear();
     staleWhileIdle = false;
     changedSinceRead = false;
     // A full read supersedes any per-record re-read still running, the only
@@ -935,6 +947,7 @@ function createQuerySignal<T>(
       pendingRecordIds.clear();
       return;
     }
+    if (!pendingFullRefresh && pendingRecordIds.size === 0) return;
     if (recordsInFlight) {
       // Keep what is pending and flush once the re-read settles.
       flushAfterRecords = true;
@@ -1244,7 +1257,7 @@ function createQuerySignal<T>(
   });
 
   const signal = {
-    subscribe(fn: (value: T) => void): () => void {
+    subscribe(fn: (value: T) => void, batchStaleTimeMs?: number): () => void {
       const returning = subscribers.size === 0;
       subscribers.add(fn);
 
@@ -1257,8 +1270,9 @@ function createQuerySignal<T>(
         // A write arrived while no one subscribed: re-read once. Decided
         // before delivering, since the handler may subscribe others. Queues
         // behind a read already in flight, which may predate the write.
-        const returnNeedsRead = returning && returnStaleTimeMs !== undefined && returnStaleTimeMs > 0 &&
-          (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(returnStaleTimeMs);
+        const staleTimeMs = batchStaleTimeMs ?? returnStaleTimeMs ?? 0;
+        const returnNeedsRead = (returning || batchStaleTimeMs !== undefined) && staleTimeMs > 0 &&
+          (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(staleTimeMs);
         if (!disposed && (staleWhileIdle || returnNeedsRead)) {
           staleWhileIdle = false;
           fetchQuery(true).catch(() => {});

@@ -4,6 +4,7 @@
  * Apply clone/pull results into local storage with hydration state management.
  */
 
+import { resolveJoinStoreResources, type DatafnSchema } from "@datafn/core";
 import type { DatafnStorageAdapter } from "../storage.js";
 
 export const GLOBAL_CURSOR_KEY = "__global_cursor__";
@@ -55,7 +56,7 @@ export type PullResultCanonical = {
 };
 
 export type PullResult = PullResultGlobalCursor | PullResultCanonical;
-export type ApplyPullWrite = (write: () => Promise<void>) => Promise<void>;
+export type SyncWriteGuard = <T>(write: () => Promise<T>) => Promise<T>;
 
 /**
  * Apply clone result to local storage.
@@ -160,7 +161,7 @@ function isGlobalCursorPullResult(result: PullResult): result is PullResultGloba
 }
 
 /** Row changes, excluding empty table entries and cursor-only progress. */
-export function pullChangedResources(result: PullResult): string[] {
+export function pullChangedResources(result: PullResult, schema?: DatafnSchema): string[] {
   if (!result.ok) return [];
   const resources = new Set<string>();
   if (isGlobalCursorPullResult(result)) {
@@ -171,6 +172,13 @@ export function pullChangedResources(result: PullResult): string[] {
     for (const rows of [result.records, result.merged, result.deleted]) {
       for (const [resource, changes] of Object.entries(rows ?? {})) {
         if (changes.length > 0) resources.add(resource);
+      }
+    }
+    if (result.joins && schema?.relations) {
+      const endpoints = resolveJoinStoreResources(schema.relations);
+      for (const [key, delta] of Object.entries(result.joins)) {
+        if (delta.upsert.length === 0 && delta.delete.length === 0) continue;
+        for (const resource of endpoints.get(key) ?? []) resources.add(resource);
       }
     }
   }
@@ -184,7 +192,7 @@ export function pullChangedResources(result: PullResult): string[] {
 export async function applyPullResult(
   storage: DatafnStorageAdapter,
   result: PullResult,
-  duringWrite?: ApplyPullWrite,
+  duringWrite?: SyncWriteGuard,
 ): Promise<void> {
   if (!result.ok) {
     return; // Don't apply failed results

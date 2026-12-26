@@ -1405,7 +1405,7 @@ function _buildRawClient<S extends DatafnSchema>(
       try {
         if (nativeSyncController) {
           await awaitNativeBridgeReady();
-          await nativeSyncController.pullNow();
+          await duringSignalWrite(() => nativeSyncController.pullNow());
           syncStatusController.markReady();
           return;
         }
@@ -1425,7 +1425,7 @@ function _buildRawClient<S extends DatafnSchema>(
       try {
         if (nativeSyncController) {
           await awaitNativeBridgeReady();
-          await nativeSyncController.cloneNow();
+          await duringSignalWrite(() => nativeSyncController.cloneNow());
           syncStatusController.markReady();
           return;
         }
@@ -1445,7 +1445,7 @@ function _buildRawClient<S extends DatafnSchema>(
       try {
         if (nativeSyncController) {
           await awaitNativeBridgeReady();
-          await nativeSyncController.reconcileNow();
+          await duringSignalWrite(() => nativeSyncController.reconcileNow());
           syncStatusController.markReady();
           return;
         }
