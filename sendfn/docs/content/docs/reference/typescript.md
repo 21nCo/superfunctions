@@ -5,14 +5,19 @@ description: Configuration, channel calls, the HTTP router and SES webhooks for 
 
 Reference for `sendfn` 0.0.8, the TypeScript SDK. It sends email, WhatsApp and push through
 providers you configure, stores records through a `@superfunctions/db` adapter, and can expose
-an HTTP router. SMS has only a console adapter for development.
-
-Parts marked "after 0.0.8" describe the current source. They are not in the npm release yet.
+an HTTP router. SMS has only a console adapter for development. Exported schemas such as
+`EmailTransactionSchema` use Zod 3. **In 0.0.8:** the schemas come from SendFn's own zod 3.
+Use `parse` or `safeParse` and SendFn's exported types. Check `error.name === 'ZodError'`
+instead of using `instanceof` with your project's Zod, and keep the schemas separate from your own.
+**After 0.0.8, or built from source:** the schemas come from `zod/v3` in your installed Zod
+(3.25 or later, including Zod 4). Use `ZodError` for `instanceof`, `z` to compose schemas,
+and `z.infer` for types, all from `zod/v3`. Zod 4 schemas and helpers such as
+`z.toJSONSchema` expect Zod 4 schemas.
 
 ## Features
 
 - **Unified API**: Send emails, SMS, WhatsApp messages, and push notifications through a single interface.
-- **Adapter-Based Providers**: Inject your preferred providers (for example AWS SES for email, Meta WhatsApp Cloud API for WhatsApp, APNS/FCM for push, and the shipped console SMS adapter for development).
+- **Adapter-Based Providers**: Inject your preferred providers (for example AWS SES for email, Meta WhatsApp Cloud API for WhatsApp, APNs or FCM for push, and the console SMS adapter for development). SendFn 0.0.8 uses its own SES SDK 3, `apns2` 11 and Firebase Admin 12. After 0.0.8 or in source builds, these SDKs are optional peers. `firebase-admin@^14` needs Node.js 22 or later and a SendFn release after 0.0.8 or a source build. Use `firebase-admin@^12` on Node.js 20 or with SendFn 0.0.8.
 - **Built-in API Router**: Optional REST API endpoints for remote management.
 - **Template Engine**: Lightweight engine with default templates (Welcome, Password Reset, etc.).
 - **Suppression Management**: Built-in handling for email bounces and complaints.
@@ -24,33 +29,6 @@ Parts marked "after 0.0.8" describe the current source. They are not in the npm 
 npm install sendfn @superfunctions/db@0.4.3 zod@4 @superfunctions/http-express@0.2.2 express
 npm install @aws-sdk/client-ses@^3.400.0 apns2@^11 firebase-admin@^12
 ```
-
-`sendfn` 0.0.8 on npm installs its own `@aws-sdk/client-ses` 3, `apns2` 11, `firebase-admin` 12 and
-zod 3, and always uses those major versions. After 0.0.8, or built from source, they are optional
-peer dependencies: SendFn uses the versions you install, and you can leave out the SDK of any provider
-you don't use.
-
-`firebase-admin@^12` works with 0.0.8 and later. `firebase-admin@^14` needs Node.js 22 or later and a
-`sendfn` release after 0.0.8 (or a source build); on Node.js 20, use `firebase-admin@^12`.
-
-### Zod schemas
-
-The schemas `sendfn` exports (such as `EmailTransactionSchema`) are zod v3 schemas in every release.
-What that means in a zod 4 project depends on the release.
-
-**After 0.0.8, or built from source:** the schemas come from `zod/v3` in the zod you install. zod 3.25
-and later, including zod 4, ship that API.
-
-- Call `parse` and `safeParse` on them as usual. A failure is a v3 `ZodError`: for `instanceof`,
-  import `ZodError` from `zod/v3`, not from `zod`.
-- Don't nest them in zod 4 schemas (for example in `z.object` from `zod`) or pass them to zod 4
-  helpers such as `z.toJSONSchema`. Compose them with `z` from `zod/v3` instead.
-- For types, use `z.infer` from `zod/v3`, or the types `sendfn` exports.
-
-**In 0.0.8:** the schemas come from SendFn's own zod 3, not from the zod 4 you install. `parse` and
-`safeParse` work, but a failure is not an instance of the `ZodError` class in your `zod` or `zod/v3`:
-use `safeParse`, or check `error.name === 'ZodError'`. Don't combine these schemas with your own, and
-use the types `sendfn` exports.
 
 ## Quick Start
 
