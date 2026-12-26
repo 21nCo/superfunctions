@@ -19,8 +19,7 @@ export type OpenAPIValidationIssueCode =
   | "method_not_allowed"
   | "missing_parameter"
   | "invalid_parameter"
-  | "invalid_request"
-  | OpenAPIBodyIssueCode;
+  | "invalid_request";
 
 export type OpenAPIBodyIssueCode =
   | "missing_body"
@@ -31,10 +30,17 @@ export type OpenAPIBodyIssueCode =
 
 export interface OpenAPIRequestValidationIssue {
   code: OpenAPIValidationIssueCode;
-  location: OpenAPIParameterLocation | "route" | "method" | "request" | "body";
+  location: OpenAPIParameterLocation | "route" | "method" | "request";
   name?: string;
-  /** Where in the value the issue lies: `[0]` for a list parameter, a JSON Pointer for a body ("" is the whole body). */
   path?: string;
+  message: string;
+}
+
+/** An issue in a request body. `path` is a JSON Pointer; "" is the whole body. */
+export interface OpenAPIBodyValidationIssue {
+  code: OpenAPIBodyIssueCode;
+  location: "body";
+  path: string;
   message: string;
 }
 
@@ -119,7 +125,7 @@ export interface OpenAPIInvalidBodyResult {
   code: OpenAPIBodyIssueCode;
   status: 400 | 413 | 415;
   matched: OpenAPIMatchedOperation;
-  issues: readonly OpenAPIRequestValidationIssue[];
+  issues: readonly OpenAPIBodyValidationIssue[];
 }
 
 export type OpenAPIRequestWithBodyValidationResult =
@@ -1273,25 +1279,17 @@ interface BodyPlace {
   declared: boolean;
 }
 
-/** An issue in a JSON body. `path` is a JSON Pointer; "" is the whole body. */
-export interface BodyIssue {
-  code: "malformed_body" | "invalid_body";
-  location: "body";
-  path: string;
-  message: string;
-}
-
 /**
  * Reads a JSON text against a rule in one pass, so that a number is judged by its digits and a repeated name is seen.
  * A number that JavaScript cannot hold exactly is an issue in undeclared properties too. `value` is the parsed body when
  * there are no issues.
  */
-export function readJsonBody(text: string, root: BodyRule): { value: unknown; issues: BodyIssue[] } {
-  const refused = (code: BodyIssue["code"], path: string, message: string) =>
+export function readJsonBody(text: string, root: BodyRule): { value: unknown; issues: OpenAPIBodyValidationIssue[] } {
+  const refused = (code: OpenAPIBodyIssueCode, path: string, message: string) =>
     ({ value: undefined, issues: [{ code, location: "body" as const, path, message }] });
   // The reading below relies on a valid syntax. The parser's own message can quote the body.
   if (!isJson(text)) return refused("malformed_body", "", "Body must be valid JSON");
-  const issues: BodyIssue[] = [];
+  const issues: OpenAPIBodyValidationIssue[] = [];
   let at = 0;
   const report = ({ pointer }: BodyPlace, ...messages: string[]) => {
     for (const message of messages) {
@@ -1426,7 +1424,7 @@ function compileRequestBody(
   const content = new Map<string, BodyRule | "unread">();
   for (const name of Object.keys(declared.value)) {
     const mediaType = name.toLowerCase();
-    const kind = bodyKindOf(mediaType);
+    const kind = bodyKindOf(name);
     if (!kind || content.has(mediaType)) throw refuse(`content type '${name}'`);
     const media = declared.member(name);
     refuseRefSiblings(media, new Set(["schema"]), `content type '${name}' for ${where}`);
@@ -1448,35 +1446,40 @@ function compileRequestBody(
 
 type BodyOutcome =
   | { ok: true; body: OpenAPIValidatedBody }
-  | { ok: false; code: OpenAPIBodyIssueCode | "invalid_request"; issues: OpenAPIRequestValidationIssue[] };
+  | { ok: false; code: OpenAPIBodyIssueCode; issues: OpenAPIBodyValidationIssue[] };
 
 const BODY_STATUS = {
   missing_body: 400, malformed_body: 400, invalid_body: 400, body_too_large: 413, unsupported_content_type: 415,
 } as const;
 
-const bodyFailure = (code: OpenAPIBodyIssueCode | "invalid_request", message: string): BodyOutcome =>
+const bodyFailure = (code: OpenAPIBodyIssueCode, message: string): BodyOutcome =>
   ({ ok: false, code, issues: [{ code, location: "body", path: "", message }] });
 
-/** Reads and checks the body of a request whose parameters are valid. */
+/** Reads and checks the body of a request whose parameters are valid; undefined when it cannot be read. */
 async function readRequestBody(
   request: Request | OpenAPIRequestInput,
   headers: ParameterSource,
   { required, content }: CompiledBody,
   maxBodyBytes: number,
-): Promise<BodyOutcome> {
-  const header = (name: string) => (headers.byKey.get(name) ?? []).map(({ value }) => value).join(", ");
+): Promise<BodyOutcome | undefined> {
+  const header = (name: string) => {
+    const own = headers.byKey.get(name) ?? [];
+    return own.length === 1 ? own[0]!.value : "";
+  };
   const { body, bodyUsed } = request as { body?: unknown; bodyUsed?: unknown };
   if (bodyUsed === true || (body as { locked?: unknown } | null | undefined)?.locked === true) {
-    return bodyFailure("invalid_request", "Request body was already read or is locked");
+    return undefined;
   }
+  // Only a Request tells whether its body was read. A Response refuses a stream that was, and does not read it itself.
+  if (bodyUsed === undefined && body instanceof ReadableStream) new Response(body as ReadableStream<Uint8Array>);
 
   const contentType = readContentType(header("content-type"));
   const rule = contentType === undefined ? undefined : content.get(contentType);
   if (rule === "unread" && body !== undefined && body !== null) return { ok: true, body: { kind: "unread", contentType: contentType! } };
   // Without a supported type, one byte is enough to tell a body from none.
   const length = header("content-length");
-  const bytes = await readBodyBytes(body, rule ? maxBodyBytes : 0, /^\d+$/.test(length) ? Number(length) : 0);
-  if (bytes === "unreadable") return bodyFailure("invalid_request", "Request body could not be read");
+  const bytes = await readBodyBytes(body, rule ? maxBodyBytes : 0, /^\d+$/.test(length) && Number(length) > maxBodyBytes);
+  if (bytes === "unreadable") return undefined;
   if (bytes === "too_large") {
     return rule
       ? bodyFailure("body_too_large", `Request body must be at most ${maxBodyBytes} bytes`)
@@ -1985,10 +1988,13 @@ export async function createOpenAPIRequestValidator(
       if (!result.valid) return result;
       const { operation, headers } = match!;
       if (!operation.body) return { ...result, body: { kind: "undeclared" } };
-      const read = await readRequestBody(request, headers, operation.body, maxBodyBytes).catch(() => bodyFailure("invalid_request", "Request body could not be read"));
+      const read = await readRequestBody(request, headers, operation.body, maxBodyBytes).catch(() => undefined);
+      if (!read) {
+        const message = "Request body was already read, is locked or could not be read";
+        return { valid: false, code: "invalid_request", status: 400, issues: [{ code: "invalid_request", location: "request", message }] };
+      }
       if (read.ok) return { ...result, body: read.body };
       const { code, issues } = read;
-      if (code === "invalid_request") return { valid: false, code, status: 400, issues };
       return { valid: false, code, status: BODY_STATUS[code], matched: result.matched, issues };
     },
   };

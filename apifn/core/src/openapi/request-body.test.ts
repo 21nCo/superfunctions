@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { createOpenAPIRequestValidator, OpenAPIRequestValidatorContractError, type OpenAPIRequestValidatorOptions } from "../index.js";
 
@@ -65,7 +66,7 @@ describe("content types", () => {
 
   it.each([
     "text/plain", "application/xml", "application/problem+json", "application/json; charset=utf-16", "application/json; broken",
-    "application/json, application/json", "application/json\u00a0", 'application/json; a="; charset=utf-16"', null,
+    "application/json, application/json", "application/json\u00a0", 'application/json; a="b', 'application/json; charset="utf-1\\6"', "application/json; =", null,
   ])("refuses a request of type %s after one chunk", async (type) => {
     const { stream, seen } = countedStream(100);
     const result = await (await create(jsonBody(USER))).validateRequest(send(stream, type));
@@ -74,10 +75,19 @@ describe("content types", () => {
   });
 
   it.each([
-    "*/*", "application/*", "application/*+json", "application/json; charset=utf-8", "text/plain", "multipart/form-data",
+    "*/*", "application/*", "application/*+json", "application/json; charset=utf-8", "text/plain", "multipart/form-data", "application/\u212a+json",
     "application/x-www-form-urlencoded", "image/png",
   ])("refuses a description that declares %s", async (type) => {
     await expect(create(jsonBody({ type: "string" }, type))).rejects.toThrow(`content type '${type}'`);
+  });
+
+  it.each([";", "; ;", " ; charset=UTF-8 ;", '; a="b;c, \\"d"; charset="utf\\-8"', "; charset=utf-8; v=1"])("ignores the parameters%s", async (parameters) => {
+    expect(await (await create(jsonBody(USER))).validateRequest(send('{"name":"Ann"}', `Application/JSON${parameters}`))).toMatchObject({ valid: true });
+  });
+
+  it("refuses a repeated Content-Type header", async () => {
+    const headers = [["content-type", 'application/json; a="b'], ["Content-Type", 'c"']] as const;
+    expect(await (await create(jsonBody(USER))).validateRequest({ ...send("{}"), headers })).toMatchObject({ code: "unsupported_content_type" });
   });
 
   it("tells a missing, optional and undeclared body apart", async () => {
@@ -88,13 +98,15 @@ describe("content types", () => {
       expect(await required.validateRequest(send(body, type))).toMatchObject({ code: "missing_body", status: 400 });
     }
     expect(await optional.validateRequest(send(countedStream(0).stream, null))).toMatchObject({ valid: true, body: { kind: "absent" } });
+    const lying = send(countedStream(0).stream, null, { "content-length": "2" });
+    expect(await optional.validateRequest(lying)).toMatchObject({ valid: true, body: { kind: "absent" } });
     const none = await create(undefined);
     expect(await none.validateRequest(send("x", "text/plain"))).toMatchObject({ valid: true, body: { kind: "undeclared" } });
   });
 });
 
 describe("size bound", () => {
-  it.each([[{}, 40], [{ "content-length": "5" }, 40], [{ "content-length": "1000" }, 0]])("stops a longer stream (%j)", async (headers, pulled) => {
+  it.each([[{}, 40], [{ "content-length": "5" }, 40], [{ "content-length": "1000" }, 0], [{ "content-length": "1000, 1000" }, 40]])("stops a longer stream (%j)", async (headers, pulled) => {
     const { stream, seen } = countedStream(100);
     const result = await (await create(jsonBody(USER), { maxBodyBytes: 35 })).validateRequest(send(stream, "application/json", headers));
     expect(result).toMatchObject({ valid: false, code: "body_too_large", status: 413 });
@@ -171,6 +183,29 @@ describe("results", () => {
     expect(await validator.validateRequest({ method: "GET", url: "/items" })).toMatchObject({ code: "method_not_allowed" });
   });
 
+  it("refuses a stream that was read before, in full or in part", async () => {
+    const json = await create({ ...jsonBody({ type: "integer" }), required: false });
+    const binary = await create({ content: { "application/octet-stream": {} } });
+    for (const reads of [1, 3]) {
+      const stream = new Blob(["1"]).stream().pipeThrough(new TransformStream({ flush: (controller) => controller.enqueue(new Uint8Array([0x32])) }));
+      const reader = stream.getReader();
+      for (let i = 0; i < reads; i += 1) await reader.read();
+      reader.releaseLock();
+      expect(await json.validateRequest(send(stream))).toMatchObject({ valid: false, code: "invalid_request" });
+      expect(await binary.validateRequest(send(stream, "application/octet-stream"))).toMatchObject({ valid: false, code: "invalid_request" });
+    }
+  });
+
+  it("reads bytes of another realm and keeps its own copy", async () => {
+    const validator = await create(jsonBody({ type: "string" }), { maxBodyBytes: 8 });
+    const foreign = runInNewContext("new Uint8Array([34, 97, 34])") as Uint8Array;
+    const chunks = new ReadableStream({ start(controller) { controller.enqueue(foreign); controller.close(); } });
+    expect(await validator.validateRequest(send(chunks))).toMatchObject({ valid: true, body: { value: "a" } });
+    const pending = validator.validateRequest(send(foreign));
+    foreign.fill(0);
+    expect(await pending).toMatchObject({ valid: true, body: { value: "a", bytes: new Uint8Array([34, 97, 34]) } });
+  });
+
   it("answers a body it cannot read without rejecting", async () => {
     const validator = await create({ ...jsonBody(USER), required: false });
     const locked = countedStream(1).stream;
@@ -178,7 +213,7 @@ describe("results", () => {
     const textChunks = new ReadableStream({ start(controller) { controller.enqueue("{}"); } });
     const throwing = Object.defineProperty(send(""), "body", { get() { throw new Error("test-detail"); } });
     for (const request of [send(locked), send(textChunks), send({ name: "Ann" }), throwing]) {
-      expect(await validator.validateRequest(request)).toMatchObject({ valid: false, code: "invalid_request", status: 400, issues: [{ location: "body" }] });
+      expect(await validator.validateRequest(request)).toMatchObject({ valid: false, code: "invalid_request", status: 400, issues: [{ location: "request" }] });
     }
   });
 

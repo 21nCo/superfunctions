@@ -94,6 +94,7 @@ export {
 } from "./openapi/request-validator.js";
 export type {
   OpenAPIBodyIssueCode,
+  OpenAPIBodyValidationIssue,
   OpenAPIInvalidBodyResult,
   OpenAPIInvalidMethodResult,
   OpenAPIInvalidParametersResult,
