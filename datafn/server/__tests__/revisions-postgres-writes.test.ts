@@ -435,10 +435,13 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
 
       await Promise.race([fenceTaken.promise, firstWrite]);
       const fields = { resource: model, operation: "insert", id: secondId, record: { objectId: "second-payload" } };
-      const [, { body }] = await Promise.all([
+      const [firstResult, endpointResult] = await Promise.allSettled([
         firstWrite,
         route === "push" ? app.push([fields]) : route === "transact" ? app.transact([fields]) : app.send(route, app.mutation(fields)),
       ]);
+      if (endpointResult.status === "rejected") throw endpointResult.reason;
+      if (firstResult.status === "rejected") throw firstResult.reason;
+      const { body } = endpointResult.value;
       expect(await namespaceRows(firstId)).toMatchObject([{ id: firstId, objectId: "first-payload" }]);
       if (supportsReadCommitted) {
         expect(body.result, JSON.stringify(body)).toMatchObject({ ok: true });
