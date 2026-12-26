@@ -73,8 +73,8 @@ export interface RedactionOptions {
 
   /**
    * Paths in the `trusted` field that skip redaction, such as `trusted.region`.
-   * A path names nested fields only: a fact whose own key contains `.` or `[`
-   * is always redacted, with all that is inside it.
+   * A path names nested fields only: none exempts a fact whose own key contains
+   * `.` or `[`, nor anything inside it, and the usual rules apply there.
    * Apart from allowlist, so an exemption for a checked fact never covers what
    * a caller put into `ctx.trusted`, nor the other way round.
    */
