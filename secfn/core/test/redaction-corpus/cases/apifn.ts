@@ -188,7 +188,7 @@ const repairCases = [
     { body: `sent bAsIc ${basic} upstream`, headers: { "content-type": "text/plain" } },
     [basic, { text: SV, exact: true }], ["upstream"]),
   apifn("api80/text-copy", { ...API80, test: "standalone-redact-body-derived-pieces-not-registered" }, "apifn.redactText",
-    `echo ${SV}\n<password>${SV}</password>\nsafe note`, [{ text: SV, exact: true }], ["safe note"]),
+    `echo ${SV}\npassword: ${SV}\nsafe note`, [{ text: SV, exact: true }], ["safe note"]),
 ];
 
 export const apifnCases: RedactionCase[] = [
