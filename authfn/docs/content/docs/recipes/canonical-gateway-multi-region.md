@@ -16,10 +16,16 @@ The gateway:
 1. Classifies the route and derives a stable identity key from trusted request material. Email/password and OTP flows may use a normalized, keyed email digest; session, refresh, revoke, API-key, OAuth-callback, handoff, deletion, and email-change flows should use a verified opaque routing handle.
 2. Reads or atomically claims `{ identityKey, regionId, epoch, state }` in the placement directory.
 3. Resolves the region through a private cell registry. The registry owns the destination handle; placement never contains a URL or service binding.
-4. Removes every incoming `x-authfn-routing-*` header and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, audience, and nonce. The path, query, and body are bound by a keyed request MAC instead of appearing in the assertion (see [Request binding](#request-binding)).
+4. Removes every incoming `x-authfn-routing-*` and `x-authfn-caller-*` header (see [Reserved headers](#reserved-headers)) and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, audience, and nonce. The path, query, and body are bound by a keyed request MAC instead of appearing in the assertion (see [Request binding](#request-binding)).
 5. Dispatches internally. A cell verifies the assertion, atomically claims its nonce, and rereads placement before rate limiting, authentication hooks, database reads/writes, OTP delivery, token issuance, or any other auth side effect.
 
 The cell returns a signed mismatch only when it can prove `executionStarted: false`. The gateway refreshes placement and retries exactly once. Other failures, an unsigned mismatch, a second mismatch, or any response after execution began are returned without retry.
+
+### Reserved headers
+
+Only a gateway may set request headers that start with `x-authfn-routing-` or `x-authfn-caller-`. The TypeScript and Python gateways remove every such header a client sends, in any letter case and with `_` in place of any `-` (`x_authfn_caller_key_id`), before the identity resolver, the global handler or a cell sees the request. There is no setting to turn this off. If your clients or an ingress proxy already send a header of your own under either prefix, rename it, or it will not reach the cell. This removal touches no other header: `authorization`, `x-api-key`, cookies and `x-authfn-csrf` still reach the cell.
+
+The two gateways differ in what they set: when its identity resolver returns a verified caller, the TypeScript gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, while the Python gateway only removes these headers and never sets them.
 
 ## TypeScript setup
 
