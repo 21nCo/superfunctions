@@ -211,6 +211,26 @@ it('keeps Memory index values isolated from both the writer and readers', async 
   await expect(directory.query({ index: 'status', value: 'test-uncommitted' })).resolves.toEqual({ records: [] });
 });
 
+it.each([
+  ['Redis', redisDirectoryFixture],
+  ['Cloudflare Durable Object', durableObjectDirectoryFixture],
+] as const)('%s preserves live memberships when logical index pairs share a key', async (_name, create) => {
+  const fixture = create();
+  const directory = fixture.open();
+  const first = write(1, 0, 'region:eu');
+  const second = write(1, 0, 'test-other', 'test-scope-b');
+  second.record!.indexes = { 'status:region': ['eu'] };
+  await expect(directory.mutateFenced(first)).resolves.toBe('applied');
+  await expect(directory.mutateFenced(second)).resolves.toBe('applied');
+
+  const firstQuery = { index: 'status', value: 'region:eu' };
+  const secondQuery = { index: 'status:region', value: 'eu' };
+  await expect(directory.query(firstQuery)).resolves.toEqual({ records: [first.record] });
+  await expect(directory.query(secondQuery)).resolves.toEqual({ records: [second.record] });
+  await expect(directory.query(firstQuery)).resolves.toEqual({ records: [first.record] });
+  expect(fixture.indexMembers(firstQuery.index, firstQuery.value)).toEqual([first.key, second.key]);
+});
+
 it('keeps the index entries of a Redis directory with a nested prefix', async () => {
   const fixture = redisDirectoryFixture();
   const outer = fixture.open();
@@ -269,6 +289,20 @@ it('uses the legacy Redis command set for ordinary directory writes', async () =
   expect(fixture.indexMembers('status', next.value)).toEqual([]);
   await expect(directory.putIfAbsent(next)).resolves.toEqual({ inserted: true });
   await expect(directory.get(next.key)).resolves.toEqual(next);
+});
+
+it('claims a fresh Redis key with insert-only permissions', async () => {
+  const fixture = redisDirectoryFixture();
+  const allowed = new Set(['SET', 'EXPIRE', 'SADD']);
+  const directory = fixture.open(undefined, undefined, '', (args, send) => {
+    if (!allowed.has(args[0]!)) throw new Error('Redis command unavailable');
+    return send();
+  });
+  const record = { ...write(0, 0, 'test-claimed').record!, ttlSeconds: 30 };
+
+  await expect(directory.putIfAbsent(record)).resolves.toEqual({ inserted: true });
+  await expect(fixture.open().get(record.key)).resolves.toEqual(record);
+  expect(fixture.indexMembers('status', record.value)).toEqual([record.key]);
 });
 
 it.each(['delete', 'update'] as const)('keeps the membership of a write after a Redis %s commits', async (operation) => {

@@ -337,10 +337,13 @@ async function queryDirectory(
   const liveRecords: IndexedDirectoryRecord[] = [];
   const liveKeys: string[] = [];
   for (const { key, record } of candidates) {
-    if (record && normalizeIndexValues(record.indexes?.[index]).includes(value)) {
-      liveKeys.push(key);
-      liveRecords.push(record);
-    }
+    if (!record) continue;
+    const matches = normalizeIndexValues(record.indexes?.[index]).includes(value);
+    if (matches) liveRecords.push(record);
+    // Distinct logical indexes can share a physical key.
+    if (matches || Object.entries(record.indexes ?? {}).some(([name, values]) =>
+      normalizeIndexValues(values).some((entry) => indexKey(name, entry) === queriedIndexKey),
+    )) liveKeys.push(key);
   }
   if (liveKeys.length !== keys.length) {
     await writeIndexMembers(storage, queriedIndexKey, liveKeys);

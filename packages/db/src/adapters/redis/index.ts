@@ -184,13 +184,19 @@ export function redisIndexedDirectoryStore(
   const prefix = options.prefix ?? '';
   const read = (key: string) => readDirectoryEntry(client, recordKey(prefix, key));
 
-  async function mutateUnfenced(key: string, record: IndexedDirectoryRecord | null, insertOnly = false) {
+  async function indexLegacyRecord(storageKey: string, record: IndexedDirectoryRecord) {
+    if (record.ttlSeconds && record.ttlSeconds > 0) {
+      await command(client, ['EXPIRE', storageKey, String(Math.floor(record.ttlSeconds))]);
+    }
+    await addIndexEntries(client, prefix, record);
+  }
+
+  async function mutateUnfenced(key: string, record: IndexedDirectoryRecord | null) {
     const storageKey = recordKey(prefix, key);
     for (let attempt = 0; attempt < 8; attempt++) {
       const entry = await read(key);
-      if (insertOnly && entry.record) return { inserted: false, existing: entry.record };
       if (entry.fence) {
-        if (await writeFencedEntry(client, prefix, key, entry, entry.fence, record)) return { inserted: true };
+        if (await writeFencedEntry(client, prefix, key, entry, entry.fence, record)) return;
         continue;
       }
       // Keep legacy cleanup before the record write, so a later writer
@@ -199,20 +205,10 @@ export function redisIndexedDirectoryStore(
       if (record === null) {
         await command(client, ['DEL', storageKey]);
       } else {
-        const args = ['SET', storageKey, JSON.stringify(record)];
-        if (insertOnly) args.push('NX');
-        const result = await command(client, args);
-        if (insertOnly && result !== 'OK') {
-          const after = await read(key);
-          if (after.fence && !after.record) continue;
-          return { inserted: false, ...(after.record ? { existing: after.record } : {}) };
-        }
-        if (record.ttlSeconds && record.ttlSeconds > 0) {
-          await command(client, ['EXPIRE', storageKey, String(Math.floor(record.ttlSeconds))]);
-        }
-        await addIndexEntries(client, prefix, record);
+        await command(client, ['SET', storageKey, JSON.stringify(record)]);
+        await indexLegacyRecord(storageKey, record);
       }
-      return { inserted: true };
+      return;
     }
     throw new Error('Redis unfenced directory mutation did not settle after concurrent writes');
   }
@@ -228,7 +224,22 @@ export function redisIndexedDirectoryStore(
       await mutateUnfenced(record.key, record);
     },
     async putIfAbsent(record) {
-      return mutateUnfenced(record.key, record, true);
+      const storageKey = recordKey(prefix, record.key);
+      const claim = ['SET', storageKey, JSON.stringify(record), 'NX'];
+      for (let attempt = 0; attempt < 8; attempt++) {
+        // A fresh claim also works for clients that have no read permission.
+        if (await command(client, claim) === 'OK') {
+          await indexLegacyRecord(storageKey, record);
+          return { inserted: true };
+        }
+        const entry = await read(record.key);
+        if (entry.record) return { inserted: false, existing: entry.record };
+        if (!entry.fence) return { inserted: false };
+        if (await writeFencedEntry(client, prefix, record.key, entry, entry.fence, record)) {
+          return { inserted: true };
+        }
+      }
+      throw new Error('Redis directory claim did not settle after concurrent writes');
     },
     async update(record) {
       await this.put(record);
@@ -268,7 +279,7 @@ export function redisIndexedDirectoryStore(
           && normalizeIndexValues(record.indexes?.[input.index]).includes(input.value)
         ) {
           liveRecords.push(record);
-        } else {
+        } else if (!directoryIndexKeys(prefix, record).includes(queriedIndexKey)) {
           stale.push(entry);
         }
       }
