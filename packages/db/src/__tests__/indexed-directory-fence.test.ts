@@ -228,6 +228,78 @@ it('keeps the index entries of a Redis directory with a nested prefix', async ()
   await expect(nested.get(legacy.key)).resolves.toEqual(legacy.record);
 });
 
+it.each(['outer', 'nested'] as const)('rejects ambiguous fenced index writes from the %s Redis directory', async (side) => {
+  const fixture = redisDirectoryFixture();
+  const outer = fixture.open();
+  const nested = fixture.open(undefined, undefined, 'dir:index:status:');
+  const regularValue = 'test-active';
+  const outerValue = `dir:index:status:${regularValue}`;
+  const [writer, value, neighbor, neighborValue] = side === 'outer'
+    ? [outer, outerValue, nested, regularValue] as const
+    : [nested, regularValue, outer, outerValue] as const;
+  const previous = write(0, 0, neighborValue);
+  await neighbor.put(previous.record!);
+
+  // Querying the other prefix must also leave the legacy membership in place.
+  await expect(writer.query({ index: 'status', value })).resolves.toEqual({ records: [] });
+  const mutation = write(2, 0, value);
+  await expect(writer.mutateFenced({ ...mutation, newKey: true })).rejects.toThrow('overlapping prefixes');
+  await expect(writer.get(mutation.key)).resolves.toBeNull();
+  await expect(writer.mutateFenced({ ...write(1, 0, null), newKey: true })).resolves.toBe('applied');
+  await expect(neighbor.query({ index: 'status', value: neighborValue })).resolves.toEqual({ records: [previous.record] });
+  expect(fixture.searches()).toBe(0);
+});
+
+it('uses the legacy Redis command set for ordinary directory writes', async () => {
+  const fixture = redisDirectoryFixture();
+  const allowed = new Set(['GET', 'SET', 'EXPIRE', 'DEL', 'SADD', 'SREM']);
+  const directory = fixture.open(undefined, undefined, '', (args, send) => {
+    if (!allowed.has(args[0]!) || (args[0] === 'SET' && args.slice(3).some((option) => option !== 'NX'))) {
+      throw new Error('Redis command unavailable');
+    }
+    return send();
+  });
+  const initial = write(0, 0, 'test-previous').record!;
+  const next = { ...write(0, 0, 'test-current').record!, ttlSeconds: 30 };
+
+  await directory.put(initial);
+  await expect(directory.update(next)).resolves.toEqual(next);
+  expect(fixture.indexMembers('status', initial.value)).toEqual([]);
+  await directory.delete(next.key);
+  expect(fixture.indexMembers('status', next.value)).toEqual([]);
+  await expect(directory.putIfAbsent(next)).resolves.toEqual({ inserted: true });
+  await expect(directory.get(next.key)).resolves.toEqual(next);
+});
+
+it.each(['delete', 'update'] as const)('keeps the membership of a write after a Redis %s commits', async (operation) => {
+  const fixture = redisDirectoryFixture();
+  const live = fixture.open();
+  const gate = pauseOnce();
+  const delayed = fixture.open(undefined, undefined, '', async (args, send) => {
+    const result = send();
+    if (['DEL', 'GETDEL', 'SET'].includes(args[0]!)) await gate.send(async () => result);
+    return result;
+  });
+  const original = write(0, 0, 'test-indexed').record!;
+  await live.put(original);
+  const pending = operation === 'delete'
+    ? delayed.delete(original.key)
+    : delayed.update(write(0, 0, 'test-replaced').record!);
+  const latest = { ...original, value: 'test-latest' };
+  try {
+    await gate.started;
+    if (operation === 'delete') {
+      await expect(live.putIfAbsent(latest)).resolves.toEqual({ inserted: true });
+    } else {
+      await live.put(latest);
+    }
+  } finally {
+    gate.resume();
+    await pending;
+  }
+  await expect(live.query({ index: 'status', value: original.value })).resolves.toEqual({ records: [latest] });
+});
+
 it('preserves a Redis fence through ordinary writes, ordinary deletes and payload expiry', async () => {
   const fixture = redisDirectoryFixture();
   const directory = fixture.open();

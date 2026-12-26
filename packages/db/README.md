@@ -480,7 +480,8 @@ hash slot for all directory keys when using a cluster. Redis stores the guard
 and payload in separate fields at the directory record key. TTL on an adopted
 record requires Redis 7.4 or compatible hash field expiration. Ordinary Redis
 writes use string commands for legacy records and preserve the guard on adopted
-records. Keep ordering state in durable, non-evicting storage.
+records. Drain in-flight ordinary writes before first fencing those keys.
+Keep ordering state in durable, non-evicting storage.
 
 Index entries from before the fence can outlive their record. Upserts never
 search for them. The first fenced delete of a key searches once and removes them:
@@ -492,11 +493,12 @@ search. Leave it out when in doubt. If the key already has a record, the option
 is ignored.
 
 On Redis, the search removes memberships it can attribute to the directory.
-When an index name can also identify a nested directory's set and ownership
-is unclear, the adapter rejects the delete before writing its guard or index
-changes. A directory whose own prefix contains `dir:index:` cannot run
-the search. Queries on Redis also remove stale memberships. A client without
-scripting permission skips that cleanup.
+When a Redis index key can refer to more than one directory prefix, fenced
+writes that would change its membership are rejected before writing. Legacy
+discovery rejects ambiguous memberships unless it can attribute them to a
+nested directory. A directory whose own prefix contains `dir:index:` cannot
+run the search. Redis queries remove stale memberships from unambiguous sets
+when the client has scripting permission.
 
 DynamoDB uses one transaction for the fence, record, and index edges. It
 rejects a mutation before writing if more than 98 distinct index edges would

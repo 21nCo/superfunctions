@@ -83,6 +83,7 @@ return 1
 `;
 
 // A keyed script routes every scan page to the shard that holds the directory's hash slot.
+const INDEX_MARKER = 'dir:index:';
 const SCAN_DIRECTORY_INDEXES = "return redis.call('SCAN', ARGV[1], 'MATCH', ARGV[2], 'COUNT', 1000, 'TYPE', 'set')";
 
 export function redisStoreProvisioningPlan(options: RedisStoreOptions = {}): StoreProvisioningPlan {
@@ -192,25 +193,25 @@ export function redisIndexedDirectoryStore(
         if (await writeFencedEntry(client, prefix, key, entry, entry.fence, record)) return { inserted: true };
         continue;
       }
-      try {
-        // These string commands leave a hash alone if a fenced writer adopts
-        // the key after the read. Retry with the now-visible fence in that case.
-        const seconds = record?.ttlSeconds && record.ttlSeconds > 0 ? Math.floor(record.ttlSeconds) : undefined;
-        const expiration = seconds === undefined ? [] : seconds === 0 ? ['PXAT', '1'] : ['EX', String(seconds)];
-        const result = record === null
-          ? await command(client, ['GETDEL', storageKey])
-          : await command(client, ['SET', storageKey, JSON.stringify(record), insertOnly ? 'NX' : 'GET', ...expiration]);
+      // Keep legacy cleanup before the record write, so a later writer
+      // cannot commit and then lose its membership to this cleanup.
+      if (entry.record) await removeIndexEntries(client, prefix, entry.record);
+      if (record === null) {
+        await command(client, ['DEL', storageKey]);
+      } else {
+        const args = ['SET', storageKey, JSON.stringify(record)];
+        if (insertOnly) args.push('NX');
+        const result = await command(client, args);
         if (insertOnly && result !== 'OK') {
           const after = await read(key);
           if (after.fence && !after.record) continue;
           return { inserted: false, ...(after.record ? { existing: after.record } : {}) };
         }
-      } catch (error) {
-        if (isWrongType(error)) continue;
-        throw error;
+        if (record.ttlSeconds && record.ttlSeconds > 0) {
+          await command(client, ['EXPIRE', storageKey, String(Math.floor(record.ttlSeconds))]);
+        }
+        await addIndexEntries(client, prefix, record);
       }
-      if (entry.record) await removeIndexEntries(client, prefix, entry.record);
-      if (record) await addIndexEntries(client, prefix, record);
       return { inserted: true };
     }
     throw new Error('Redis unfenced directory mutation did not settle after concurrent writes');
@@ -271,7 +272,7 @@ export function redisIndexedDirectoryStore(
           stale.push(entry);
         }
       }
-      if (stale.length > 0) {
+      if (stale.length > 0 && !hasOtherIndexPrefix(queriedIndexKey, prefix.length)) {
         // Cleanup is optional: the results are already known.
         await pruneDirectoryIndex(client, prefix, queriedIndexKey, stale).catch(() => undefined);
       }
@@ -371,6 +372,11 @@ async function writeFencedEntry(
     ...discovered,
   ]);
   const removed = [...oldIndexes].filter((index) => !newIndexes.includes(index));
+  // The legacy set's relative member cannot distinguish different prefixes.
+  // Refuse all ambiguous writes, even when the key skips legacy discovery.
+  if ([...removed, ...newIndexes].some((index) => hasOtherIndexPrefix(index, prefix.length))) {
+    throw new Error('Redis cannot mutate ambiguous directory indexes with overlapping prefixes');
+  }
   const stored: RedisDirectoryFence = { ...fence, indexKeys: newIndexes };
   const keys = [recordKey(prefix, key), ...removed, ...newIndexes];
   const result = await command(client, [
@@ -389,11 +395,10 @@ async function findLegacyDirectoryIndexes(
   key: string,
   record: IndexedDirectoryRecord | null,
 ): Promise<string[]> {
-  const marker = 'dir:index:';
-  const ownPrefix = `${prefix}${marker}`;
+  const ownPrefix = `${prefix}${INDEX_MARKER}`;
   // Under a nested prefix, a set can equally belong to the enclosing directory.
-  if (prefix.includes(marker)) {
-    throw new Error(`Redis cannot attribute legacy directory indexes under a prefix containing "${marker}"`);
+  if (prefix.includes(INDEX_MARKER)) {
+    throw new Error(`Redis cannot attribute legacy directory indexes under a prefix containing "${INDEX_MARKER}"`);
   }
   const pattern = `${ownPrefix.replace(/[\\*?\[\]]/g, '\\$&')}*`;
   const indexes = new Set<string>();
@@ -407,7 +412,7 @@ async function findLegacyDirectoryIndexes(
     cursor = page[0];
     await Promise.all((page[1] as string[]).map(async (index) => {
       if (await command(client, ['SISMEMBER', index, key]) !== 1) return;
-      const nested = await nestedIndexOwner(client, index, marker, ownPrefix.length, key);
+      const nested = await nestedIndexOwner(client, index, ownPrefix.length, key);
       if (!nested.possible) {
         indexes.add(index);
       } else if (!record || !nested.confirmed || currentIndexes.includes(index)) {
@@ -418,13 +423,25 @@ async function findLegacyDirectoryIndexes(
   return [...indexes];
 }
 
+function* indexPrefixOffsets(index: string, offset = 0) {
+  for (let split = index.indexOf(INDEX_MARKER, offset); split !== -1; split = index.indexOf(INDEX_MARKER, split + INDEX_MARKER.length)) {
+    const separator = index.indexOf(':', split + INDEX_MARKER.length);
+    if (separator !== -1 && separator < index.length - 1) yield split;
+  }
+}
+
+function hasOtherIndexPrefix(index: string, ownOffset: number): boolean {
+  for (const offset of indexPrefixOffsets(index)) {
+    if (offset !== ownOffset) return true;
+  }
+  return false;
+}
+
 async function nestedIndexOwner(
-  client: RedisCommandClient, index: string, marker: string, offset: number, key: string,
+  client: RedisCommandClient, index: string, offset: number, key: string,
 ): Promise<{ possible: boolean; confirmed: boolean }> {
   let possible = false;
-  for (let split = index.indexOf(marker, offset); split !== -1; split = index.indexOf(marker, split + marker.length)) {
-    const separator = index.indexOf(':', split + marker.length);
-    if (separator === -1 || separator === index.length - 1) continue;
+  for (const split of indexPrefixOffsets(index, offset)) {
     possible = true;
     const nestedPrefix = index.slice(0, split);
     const entry = await readDirectoryEntry(client, recordKey(nestedPrefix, key));
@@ -486,5 +503,5 @@ function recordKey(prefix: string, key: string): string {
 }
 
 function indexKey(prefix: string, index: string, value: string): string {
-  return `${prefix}dir:index:${index}:${value}`;
+  return `${prefix}${INDEX_MARKER}${index}:${value}`;
 }

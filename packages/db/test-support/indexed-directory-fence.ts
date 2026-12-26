@@ -73,9 +73,12 @@ export function redisDirectoryFixture() {
         const previous = values.get(key) ?? null;
         if (args.includes('NX') && (previous !== null || hashes.has(key))) return null;
         if (args.includes('GET') && hashes.has(key)) throw new Error('WRONGTYPE Redis hash');
+        hashes.delete(key);
         values.set(key, args[1]!);
         return args.includes('GET') ? previous : 'OK';
       }
+      case 'DEL': return Number(values.delete(key) || hashes.delete(key));
+      case 'EXPIRE': return Number(values.has(key) || hashes.has(key));
       case 'SMEMBERS': return [...members(key)];
       case 'SISMEMBER': return Number(members(key).has(args[1]!));
       case 'SADD': members(key).add(args[1]!); return 1;
@@ -109,9 +112,15 @@ export function redisDirectoryFixture() {
       default: throw new Error(`Unexpected Redis command: ${op}`);
     }
   }
-  const open = (boundary = sendDirectly, prune = sendDirectly, prefix = '') => redisIndexedDirectoryStore({
+  const open = (
+    boundary = sendDirectly,
+    prune = sendDirectly,
+    prefix = '',
+    legacy: (args: string[], send: () => unknown) => unknown = (_args, send) => send(),
+  ) => redisIndexedDirectoryStore({
     async sendCommand(args) {
-      if (args[0] !== 'EVAL' || args[1]?.includes("redis.call('SCAN'")) return execute(args);
+      if (args[0] !== 'EVAL') return legacy(args, () => execute(args));
+      if (args[1]?.includes("redis.call('SCAN'")) return execute(args);
       const intercept = args[1]?.includes('local lastOldIndex') ? boundary : prune;
       return intercept(async () => execute(args));
     },
