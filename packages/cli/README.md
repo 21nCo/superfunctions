@@ -682,8 +682,9 @@ Git is not needed.
 
 Custom `patterns` and `exclude` entries support `**`, `*`, `?` and comma-separated braces such as
 `{ts,js}`. Other glob forms, such as character classes (`[ab]`), extglobs (`!(b)`) and brace ranges
-(`{1..3}`), are matched as literal text. Write them out with braces instead, for example `{a,b}` or
-`{1,2,3}`.
+(`{1..3}`), are matched as literal text. Write character classes and ranges out with braces instead,
+for example `{a,b}` or `{1,2,3}`. Braces cannot express a negated form such as `!(b)`: match more
+broadly in `patterns` and list what to leave out in `exclude`.
 
 **Performance note:** Auto-discovery scans your codebase which can be slow in large projects. Explicit paths are always faster.
 

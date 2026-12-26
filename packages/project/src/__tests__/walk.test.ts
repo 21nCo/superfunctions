@@ -26,6 +26,11 @@ const libraryIgnore = ['node_modules/**', 'dist/**', 'build/**'];
 for (const name of Object.keys(process.env)) {
   if (name.startsWith('GIT_')) delete process.env[name];
 }
+// Personal and system Git settings can ignore fixture files. Git also reads
+// an ignore file below XDG_CONFIG_HOME when no configuration names one.
+process.env.GIT_CONFIG_GLOBAL = os.devNull;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+process.env.XDG_CONFIG_HOME = path.join(os.devNull, 'config');
 
 describe('walkFiles', () => {
   let root: string;
@@ -266,6 +271,21 @@ describe('walkFiles', () => {
     for (const pattern of ['src/{a,{b,c}}.{ts,js}', 'src/{d}.{ts,js}', 'src/{a.ts', 'src/}{e,a}.ts', 'src/{{a,e}.ts']) {
       expect(await walkSorted(root, { patterns: [pattern] })).toEqual(await legacy(root, [pattern]));
     }
+  });
+
+  it('searches nested brace alternatives in written order', async () => {
+    await write('server/init.ts', 'app/init.ts');
+    const patterns = ['{src,{lib,server},app}/**/*.ts'];
+    const expected = globSync(patterns, { cwd: root, absolute: true, nodir: true });
+    expect(expected).toEqual(['server/init.ts', 'app/init.ts'].map(file => path.join(root, file)));
+    expect(await walkFiles(root, { patterns })).toEqual(expected);
+  });
+
+  it('expands repeated brace alternatives once and limits the total', async () => {
+    expect(expandBraces('{a,a}'.repeat(30))).toEqual(['a'.repeat(30)]);
+    expect(expandBraces('{b,a,b}{c,{c,d}}')).toEqual(['bc', 'bd', 'ac', 'ad']);
+    expect(expandBraces('{a,{b},c}')).toEqual(['a', '{b}', 'c']);
+    await expect(walkFiles(root, { patterns: ['{a,b}'.repeat(30)] })).rejects.toThrow('expands to more than 10000 paths');
   });
 
   it('reads a long unclosed brace group in linear time', () => {

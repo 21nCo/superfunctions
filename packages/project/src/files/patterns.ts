@@ -7,35 +7,56 @@ export interface PatternCursor {
   index: number;
 }
 
-/** Find the first innermost brace group with a comma, in one pass over the pattern. */
-function findAlternatives(pattern: string): { start: number; end: number } | undefined {
-  let start = -1;
-  let comma = false;
-  for (let index = 0; index < pattern.length; index++) {
-    const character = pattern[index];
-    if (character === '{') {
-      start = index;
-      comma = false;
-    } else if (character === ',') {
-      comma = true;
-    } else if (character === '}') {
-      if (start !== -1 && comma) return { start, end: index };
-      start = -1;
+const MAX_EXPANSIONS = 10_000;
+
+/**
+ * Expand comma-separated brace groups in written order, in one pass over the
+ * pattern. Equal results are kept once, so repeated groups cannot multiply.
+ */
+export function expandBraces(pattern: string): string[] {
+  const join = (heads: readonly string[], tails: readonly string[]): string[] => {
+    if (heads.length === 1 && tails.length === 1) return [heads[0] + tails[0]];
+    const joined = new Set<string>();
+    for (const head of heads) {
+      for (const tail of tails) {
+        joined.add(head + tail);
+        if (joined.size > MAX_EXPANSIONS) {
+          throw new Error(`Glob pattern expands to more than ${MAX_EXPANSIONS} paths. Use fewer brace groups: ${pattern}`);
+        }
+      }
+    }
+    return [...joined];
+  };
+
+  // Each open group holds its finished alternatives and the text before it.
+  const open: { before: string[]; alternatives: string[][] }[] = [];
+  let current = [''];
+  for (const token of pattern.split(/([{},])/)) {
+    const group = open.at(-1);
+    if (token === '{') {
+      open.push({ before: current, alternatives: [] });
+      current = [''];
+    } else if (token === ',' && group) {
+      group.alternatives.push(current);
+      current = [''];
+    } else if (token === '}' && group) {
+      open.pop();
+      // A group without a comma stays literal.
+      const values = group.alternatives.length > 0
+        ? [...new Set([...group.alternatives, current].flat())]
+        : join(join(['{'], current), ['}']);
+      current = join(group.before, values);
+    } else if (token !== '') {
+      current = join(current, [token]);
     }
   }
-  return undefined;
-}
-
-export function* expandBraces(pattern: string): Generator<string> {
-  const alternatives = findAlternatives(pattern);
-  if (!alternatives) {
-    yield pattern;
-    return;
+  // The braces and commas of unclosed groups are literal.
+  for (let group = open.pop(); group; group = open.pop()) {
+    let text = join(group.before, ['{']);
+    for (const alternative of group.alternatives) text = join(join(text, alternative), [',']);
+    current = join(text, current);
   }
-  const { start, end } = alternatives;
-  for (const value of pattern.slice(start + 1, end).split(',')) {
-    yield* expandBraces(pattern.slice(0, start) + value + pattern.slice(end + 1));
-  }
+  return current;
 }
 
 export function compilePattern(pattern: string, dot: boolean, followLeadingGlobstar = false): PatternCursor {

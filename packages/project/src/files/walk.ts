@@ -181,7 +181,7 @@ export async function walkFiles(cwd: string, {
   const root = path.resolve(cwd);
   const relativeIgnore: PatternCursor[] = [];
   const absoluteIgnore: PatternCursor[] = [];
-  for (const pattern of exclude.flatMap(pattern => [...expandBraces(pattern)])) {
+  for (const pattern of exclude.flatMap(expandBraces)) {
     const group = path.isAbsolute(pattern) ? absoluteIgnore : relativeIgnore;
     group.push(compilePattern(slash(path.normalize(pattern)), true));
   }
@@ -308,7 +308,7 @@ export async function walkFiles(cwd: string, {
   // Walk the literal directories first, keeping their Git and exclusion checks.
   // Prefix depth must not change which search root emits its direct matches first.
   let pending: DirectoryScan[] = [];
-  for (const { directory, candidates, literalDepth } of searchRoots(root, patterns.flatMap(pattern => [...expandBraces(pattern)]))) {
+  for (const { directory, candidates, literalDepth } of searchRoots(root, patterns.flatMap(expandBraces))) {
     let scan: DirectoryScan | undefined = { directory, candidates, inventoryRoot: directory };
     for (let depth = 0; scan && depth < literalDepth; depth++) {
       // All candidates in this group have the same literal directory at this depth.
