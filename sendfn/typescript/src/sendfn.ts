@@ -414,7 +414,10 @@ export class Sendfn implements SendfnClient {
           this.initializeRouter();
       }
     } catch (error) {
-      void fcmProvider?.close().catch(() => undefined);
+      const provider = fcmProvider;
+      if (provider) {
+        void provider.close().catch(() => provider.close()).catch(() => undefined);
+      }
       throw error;
     }
   }

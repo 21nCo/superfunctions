@@ -13,6 +13,6 @@ In an actual deployment, also configure the providers those routes need. Keep th
 
 ## Request size limit
 
-After `sendfn` 0.0.8, or built from source, all routes share one limit for the size of a request body: 16 MiB (16,777,216 bytes) by default, enough for 10 MiB of attachments as base64 with the message text. Set `apiConfig.maxBodyBytes` to a positive whole number of bytes to change it; any other value fails when the client is created.
+After `sendfn` 0.0.8, or built from source, all routes share one limit for the size of a request body: 16 MiB (16,777,216 bytes) by default, enough for 10 MiB of attachments as base64 with the message text. To change it, set `apiConfig.maxBodyBytes` to a positive safe integer in bytes (at most `Number.MAX_SAFE_INTEGER`). The client rejects values outside that range at creation.
 
 A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`, `retryable: false` and the request ID. A body parser in front of the router, such as `express.json`, has its own limit: set both, and parse every content type, because SendFn cannot limit a body that no parser reads.

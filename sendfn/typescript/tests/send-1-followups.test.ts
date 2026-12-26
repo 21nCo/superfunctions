@@ -50,6 +50,20 @@ describe('FCM close', () => {
     })).toThrow('test-initialize-failure');
     expect(deleteApp).toHaveBeenCalledTimes(1);
   });
+
+  it('retries a failed Firebase rollback and preserves the constructor error', async () => {
+    const { sendfn } = await import('../src/sendfn');
+    const original = new Error('test-initialize-failure');
+    deleteApp.mockRejectedValueOnce(new Error('test-stop-failure'));
+
+    expect(() => sendfn({
+      database: new StrongMockAdapter() as any,
+      pushProviders: { ios: { initialize: () => { throw original; } } as any },
+      push: { providers: { fcm } } as any,
+    })).toThrow(original);
+    await vi.waitFor(() => expect(app.delete).toHaveBeenCalledTimes(1));
+    expect(deleteApp).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('provider SDK errors', () => {
@@ -80,6 +94,14 @@ describe('provider SDK errors', () => {
     expect(error.message).toContain('npm install firebase-admin');
     expect(error.cause).toBe(original);
   });
+
+  it('names a missing CommonJS entry point and says to install or upgrade', () => {
+    const original = Object.assign(new Error("Cannot find module 'firebase-admin/messaging'"), { code: 'MODULE_NOT_FOUND' });
+    const error = report(original);
+    expect(error.message).toContain('firebase-admin/messaging entry point');
+    expect(error.message).toContain('Install or upgrade');
+    expect(error.cause).toBe(original);
+  });
 });
 
 describe('package metadata and documentation', () => {
@@ -97,7 +119,7 @@ describe('package metadata and documentation', () => {
   it.each(Object.entries(documents))('pins every firebase-admin install in %s', (_name, text) => {
     const installs = text.match(/npm install [^\n`]*firebase-admin\S*/g) ?? [];
     expect(installs.length).toBeGreaterThan(0);
-    for (const install of installs) expect(install).toMatch(/firebase-admin@\^1[24]/);
+    for (const install of installs) expect(install).toMatch(/firebase-admin@\^1[24](?=\s|`|$)/);
   });
 
   it.each([['readme', documents.readme], ['reference', documents.reference]])('names the installed Express adapter version in %s', (_name, text) => {
