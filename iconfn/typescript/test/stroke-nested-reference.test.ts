@@ -49,16 +49,19 @@ describe("stroke tokens for a nested use copy", () => {
     expectNoToken(artwork + inheriting + inheriting);
   });
 
+  const shared = definitions.replace("<defs>", '<defs><path id="q" stroke="red"/>');
   it.each([
-    ["fixed-colour shapes", definitions + '<path stroke="red"/><path stroke="red"/>'],
-    ["use copies of one shape", definitions.replace("<defs>", '<defs><path id="q" stroke="red"/>')
-      + '<use href="#q"/><use href="#q"/>'],
-  ])("are absent when the inherited widths come from %s", (_name, artwork) => {
-    expectNoToken(artwork);
+    ["fixed-colour shapes", definitions, '<path stroke="red"/>'],
+    ["use copies of one shape", shared, '<use href="#q"/>'],
+    ["hidden use copies of one shape", shared, '<use href="#q" display="none"/>'],
+  ])("reach the copy beside one and are absent beside two %s", (_name, artwork, inheritor) => {
+    expect(prepare(artwork + inheritor).component.scopedStroke).toBe(true);
+    expectNoToken(artwork + inheritor + inheritor);
   });
 
   it.each([
     ["shapes in a mask", definitions + '<mask id="m"><path stroke="white"/><path stroke="black"/></mask>'],
+    ["shapes in a clip path", definitions + '<clipPath id="c"><path stroke="red"/><path stroke="red"/></clipPath>'],
     ["unused definitions", definitions.replace("<defs>", '<defs><path stroke="red"/><path stroke="red"/>')],
   ])("do not count inherited widths of %s", (_name, artwork) => {
     expect(prepare(artwork).component.scopedStroke).toBe(true);
@@ -67,6 +70,8 @@ describe("stroke tokens for a nested use copy", () => {
   it.each([
     ["a displayed path", definitions + inheriting + inheriting + '<path stroke="currentColor"/>'],
     ["a copy hidden only by visibility", definitions.replace('display="none"', 'visibility="hidden"') + inheriting + inheriting],
+    ["a copy hidden only by opacity", definitions.replace('display="none"', 'opacity="0"') + inheriting + inheriting],
+    ["a copy hidden only by host CSS", definitions.replace('display="none"', 'class="hidden"') + inheriting + inheriting],
   ])("reach the copy beside two inheriting paths with %s", (_name, artwork) => {
     expect(prepare(artwork).component.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"/>');
   });

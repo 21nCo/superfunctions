@@ -214,19 +214,20 @@ element. Fixed-colour copies, mask geometry, and inherited width expressions
 keep their widths. A caller-supplied `style` disables the revealed stroke token.
 
 Some icons get no stroke token at all. Every width stays as authored, and
-`stroke="regular"` and `stroke="strong"` do not change it. This happens when no
-`currentColor` stroke is displayed before host CSS reveals one, two or more
-stroked shapes inherit their width, and the artwork has any of these:
+`stroke="regular"` and `stroke="strong"` do not change it. This happens when the
+SVG's own markup displays no `currentColor` stroke, two or more stroked shapes
+inherit their width, and the artwork has any of these:
 
 - A `use` that does not point directly at a shape in `defs`, such as one that
   reaches its shape through a group, a symbol or another `use`.
 - A mask, clip path, gradient or symbol.
 - A group inside `defs`.
 
-Other complex artwork can also lose the token. For this check, only
-`display: none` hides a stroke; `visibility` and `opacity` do not. Fixed-colour
-shapes count towards the two, and so does each `use` copy of a shape. Shapes
-inside masks or clip paths, and definitions that no `use` shows, do not count.
+Other complex artwork can also lose the token. For this check, a stroke is hidden
+only by `display: none` in the SVG itself, as an attribute or an inline style.
+`visibility`, `opacity` and host CSS do not hide it. Hidden shapes and
+fixed-colour shapes count towards the two, and so does each `use` copy of a
+shape. Shapes inside masks or clip paths, and unused definitions, do not count.
 
 Style variants and sprites determine token eligibility from visible artwork.
 
