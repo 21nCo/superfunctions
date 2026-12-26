@@ -67,8 +67,25 @@ export interface TemporalApiDeps {
   detectTimezone?: () => string | undefined;
 }
 
-export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi {
+/** Longest time a query waits for the timezone changes. */
+const CHANGES_WAIT_MS = 3_000;
+
+export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
+  /**
+   * The timezone changes for a query to the server: those in storage once it
+   * has the table. Until then, and without storage, loads them from the server
+   * once, and gives those known so far when that fails or takes too long.
+   */
+  timezoneChangesForQuery(): Promise<readonly DatafnTimezoneChangeRecord[]>;
+} {
   let cachedChanges: DatafnTimezoneChangeRecord[] = [];
+  let serverChanges: DatafnTimezoneChangeRecord[] = [];
+  let startedLoads = 0;
+  // The load whose answer is kept; 0 while none has succeeded.
+  let keptLoad = 0;
+  let changesWait: Promise<void> | undefined;
+  // Changes this client has recorded.
+  const writtenChanges: DatafnTimezoneChangeRecord[] = [];
 
   const detectTimezone =
     deps.detectTimezone ??
@@ -110,19 +127,63 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi {
   };
 
   const loadChanges = async (): Promise<DatafnTimezoneChangeRecord[]> => {
-    let changes: DatafnTimezoneChangeRecord[];
-    if (deps.storage) {
-      const records = await deps.storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
-      changes = normalizeChanges(records);
-    } else {
-      const result = (await deps.temporalTable.query({
-        select: ["id", "timezone", "effectiveFrom", "recordedAt", "source"],
-        sort: ["effectiveFrom:asc"],
-      } as any)) as { data?: Record<string, unknown>[] };
-      changes = normalizeChanges(result.data ?? []);
+    if (!deps.storage) return loadServerChanges();
+    const records = await deps.storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
+    cachedChanges = normalizeChanges(records);
+    return cachedChanges;
+  };
+
+  const loadServerChanges = async (): Promise<DatafnTimezoneChangeRecord[]> => {
+    const writtenBefore = writtenChanges.length;
+    const load = ++startedLoads;
+    const result = (await deps.temporalTable.query({
+      select: ["id", "timezone", "effectiveFrom", "recordedAt", "source"],
+      sort: ["effectiveFrom:asc"],
+    } as any)) as { data?: Record<string, unknown>[] };
+    // The answer may be older than a change written meanwhile.
+    const changes = mergeChanges(normalizeChanges(result.data ?? []), writtenChanges.slice(writtenBefore));
+    if (load > keptLoad) {
+      keptLoad = load;
+      keepServerChanges(changes);
     }
-    cachedChanges = changes;
     return changes;
+  };
+
+  const keepServerChanges = (changes: DatafnTimezoneChangeRecord[]): void => {
+    serverChanges = changes;
+    if (!deps.storage) cachedChanges = changes;
+  };
+
+  const readStoredChanges = async () => {
+    try {
+      // The state first: once it is "ready", the records are complete.
+      const state = await deps.storage?.getHydrationState(TIMEZONE_CHANGE_RESOURCE_NAME);
+      const records = await deps.storage?.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
+      return { isComplete: state === "ready", changes: normalizeChanges(records ?? []) };
+    } catch {
+      return { isComplete: false, changes: [] };
+    }
+  };
+
+  const loadWithinLimit = async (): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, CHANGES_WAIT_MS);
+    });
+    const settle = () => {
+      clearTimeout(timer);
+      changesWait = undefined;
+    };
+    await Promise.race([loadServerChanges().then(settle, settle), limit]);
+  };
+
+  const timezoneChangesForQuery = async (): Promise<readonly DatafnTimezoneChangeRecord[]> => {
+    let stored = await readStoredChanges();
+    if (!stored.isComplete && !keptLoad) {
+      await (changesWait ??= loadWithinLimit());
+      stored = await readStoredChanges();
+    }
+    return stored.isComplete ? stored.changes : mergeChanges(serverChanges, stored.changes);
   };
 
   const resolverForChanges = (changes: readonly DatafnTimezoneChangeRecord[]) =>
@@ -188,6 +249,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi {
 
   return {
     detectTimezone,
+
+    timezoneChangesForQuery,
 
     async listTimezoneChanges(): Promise<DatafnTimezoneChangeRecord[]> {
       return loadChanges();
@@ -264,6 +327,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi {
           return { ok: false as const, error: result };
         }
 
+        writtenChanges.push(record);
+        keepServerChanges(mergeChanges(serverChanges, [record]));
         return { ok: true as const, record };
       } catch (error) {
         return { ok: false as const, error };
@@ -318,6 +383,16 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi {
 }
 
 export { time };
+
+function mergeChanges(
+  changes: readonly DatafnTimezoneChangeRecord[],
+  written: readonly DatafnTimezoneChangeRecord[],
+): DatafnTimezoneChangeRecord[] {
+  return normalizeChanges([
+    ...changes.filter((change) => !written.some(({ id }) => id === change.id)),
+    ...written,
+  ]);
+}
 
 function normalizeChanges(records: readonly Record<string, unknown>[]): DatafnTimezoneChangeRecord[] {
   return records
