@@ -4,6 +4,7 @@ import type { BillFnClient, BillFnClientOptions } from './types.js';
 export type * from './types.js';
 export * from './checkout.js';
 export * from './plan-selection.js';
+export * from './subscription-summary.js';
 
 export function createBillFnClient(options: BillFnClientOptions = {}): BillFnClient {
   const http = createBillFnHttpClient(options);
