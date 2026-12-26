@@ -14,6 +14,7 @@ const WORKFLOW_USE_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(\.github\/workflo
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 const WORKFLOW_INSTALL_MANIFEST = ".github/apifn-cli-install/package.json";
 const WORKFLOW_INSTALL_LOCK = ".github/apifn-cli-install/package-lock.json";
+const WORKFLOW_LOCK_LINK_RE = /\]\(([^)\s]*\.github\/apifn-cli-install\/package-lock\.json)\)/g;
 const WORKFLOW_DOCS = ["apifn/README.md", "apifn/docs/content/docs/reference/overview.md"];
 
 type ReadWorkflowFile = (ref: string, relativePath: string) => string | null;
@@ -193,8 +194,13 @@ function checkCanonicalExample(
       errors.push(`${exampleRel} job ${jobId} names missing workflow ${workflowPath} at @${ref}`);
       continue;
     }
-    foundRef = ref!;
-    foundWorkflow = workflowPath!;
+    // Every job must share one pin: the docs are compared with this one.
+    if (foundRef === null) {
+      foundRef = ref!;
+      foundWorkflow = workflowPath!;
+    } else if (ref !== foundRef || workflowPath !== foundWorkflow) {
+      errors.push(`${exampleRel} job ${jobId} pins ${workflowPath}@${ref} but an earlier job pins ${foundWorkflow}@${foundRef}`);
+    }
 
     const targetWorkflow = parseYaml(workflowText) as WorkflowDoc;
     const declaredInputs = targetWorkflow.on?.workflow_call?.inputs;
@@ -219,6 +225,35 @@ function checkCanonicalExample(
   }
 
   return { ref: foundRef, workflowPath: foundWorkflow, errors };
+}
+
+/** Lists each `@apifn/*` name in the text with the bold version that follows it. */
+function readPackageVersions(text: string): Array<[name: string, version: string]> {
+  const packageVersion = /(`@apifn\/[^`\s]+`(?:\s+and\s+`@apifn\/[^`\s]+`)*)\s+\*\*([^*\s]+)\*\*/g;
+  return [...text.matchAll(packageVersion)].flatMap(([, names, version]) =>
+    [...names!.matchAll(/`([^`]+)`/g)].map(([, name]): [string, string] => [name!, version!]),
+  );
+}
+
+/** Checks that the release notes give every prepared version its own, correct publication status. */
+function checkReleaseStatus(releaseText: string, manifests: Map<string, PackageManifest>): string[] {
+  const errors: string[] = [];
+  if (!releaseText.includes("These prepared workspace builds are **unreleased**.")) {
+    errors.push("release notes must distinguish prepared (unreleased) workspace versions from published npm availability");
+  }
+  const status = /latest versions published on npm were (.*?)\.\s(?:(.*?) (?:is|are) already published)?/.exec(releaseText);
+  const latest = new Map(readPackageVersions(status?.[1] ?? ""));
+  const alreadyPublished = new Map(readPackageVersions(status?.[2] ?? ""));
+  for (const [name, { version }] of manifests) {
+    if (latest.get(name) === version) {
+      errors.push(`release notes list prepared ${name} **${version}** as the latest published version`);
+    } else if (latest.has(name) && alreadyPublished.has(name)) {
+      errors.push(`release notes call ${name} already published but list another latest version`);
+    } else if (!latest.has(name) && alreadyPublished.get(name) !== version) {
+      errors.push(`release notes do not state the published npm version of ${name}`);
+    }
+  }
+  return errors;
 }
 
 function checkPackageMetadata(rootDir: string): { manifests: Map<string, PackageManifest>; errors: string[] } {
@@ -318,6 +353,16 @@ function checkDocsConsistency(
         errors.push(`${docPath} workflow path ${wfPath} disagrees with example path ${example.workflowPath}`);
       }
     }
+    if (example.ref) {
+      const lockUrl = `${CANONICAL_HTTP_URL}/blob/${example.ref}/${WORKFLOW_INSTALL_LOCK}`;
+      const docText = readUtf8(rootDir, docPath);
+      for (const [, link] of docText.matchAll(WORKFLOW_LOCK_LINK_RE)) {
+        if (link !== lockUrl) errors.push(`${docPath} links to CLI lockfile ${link} (expected ${lockUrl})`);
+      }
+      if (!docText.split("\n").some((line) => line.startsWith("- `cli_version`") && line.includes(`](${lockUrl})`))) {
+        errors.push(`${docPath} cli_version input does not link to the pinned CLI lockfile`);
+      }
+    }
   }
 
   // Only package rows count. Release notes also name the packages.
@@ -339,18 +384,19 @@ function checkDocsConsistency(
     errors.push(`${readmeRel} is missing "### npm release dependency order" section`);
   } else {
     // The first sentence of a numbered item names the packages it releases. Later sentences name dependencies.
-    const packageVersion = /(`@apifn\/[^`\s]+`(?:\s+and\s+`@apifn\/[^`\s]+`)*)\s+\*\*([^*\s]+)\*\*/g;
     const releaseItem = /^\d+\.[ \t]+([\s\S]*?)\.(?=\s|$)/gm;
     const releaseVersions = new Map<string, string>();
     const releaseText = releaseSection.replace(/\s+/g, " ");
     for (const [, released] of releaseSection.matchAll(releaseItem)) {
-      for (const [, names, version] of released!.matchAll(packageVersion)) {
-        for (const [, pkgName] of names!.matchAll(/`([^`]+)`/g)) {
-          if (releaseVersions.has(pkgName!)) {
-            errors.push(`${readmeRel} release notes have multiple entries for ${pkgName}`);
-          }
-          releaseVersions.set(pkgName!, version!);
+      // Only a package from outside ApiFn may be called published here.
+      if (/published(?!\s+`@(?!apifn\/))/i.test(released!)) {
+        errors.push(`${readmeRel} release list calls a prepared entry published: ${released!.replace(/\s+/g, " ")}`);
+      }
+      for (const [pkgName, version] of readPackageVersions(released!)) {
+        if (releaseVersions.has(pkgName)) {
+          errors.push(`${readmeRel} release notes have multiple entries for ${pkgName}`);
         }
+        releaseVersions.set(pkgName, version);
       }
     }
     for (const [pkgName, manifest] of metadata.manifests.entries()) {
@@ -366,9 +412,7 @@ function checkDocsConsistency(
     if (coreVersion && !releaseText.includes(`These packages pin \`@apifn/core\` **${coreVersion}**`)) {
       errors.push(`${readmeRel} release notes do not record the @apifn/core **${coreVersion}** pin group`);
     }
-    if (!/prepared/i.test(releaseSection) || !/published/i.test(releaseSection) || !/unreleased/i.test(releaseSection)) {
-      errors.push(`${readmeRel} release notes must distinguish prepared (unreleased) workspace versions from published npm availability`);
-    }
+    errors.push(...checkReleaseStatus(releaseText, metadata.manifests).map((error) => `${readmeRel} ${error}`));
     if (workflowPin.pin && !releaseSection.includes(`\`${workflowPin.pin}\``)) {
       errors.push(`${readmeRel} release notes do not record workflow pinned CLI version ${workflowPin.pin}`);
     }
@@ -418,8 +462,13 @@ function loadFixtureFiles(): Map<string, string> {
     ...discoverPublishablePackages(REPO_ROOT).map((dir) => `apifn/${dir}/package.json`),
   ];
   const contents = new Map(files.map((rel) => [rel, readUtf8(REPO_ROOT, rel)]));
-  const { ref, workflowPath } = checkCanonicalExample(REPO_ROOT, readWorkflowFileAtRevision);
-  if (!ref || !workflowPath) throw new Error("The canonical CI example has no resolvable workflow pin");
+  const { ref, workflowPath, errors } = checkCanonicalExample(REPO_ROOT, readWorkflowFileAtRevision);
+  if (!ref || !workflowPath) {
+    throw new Error(
+      "These tests read the workflow revision pinned by the CI example from local Git history. " +
+        `In a shallow clone, run "git fetch --unshallow" first.\n${errors.join("\n")}`,
+    );
+  }
   for (const rel of [workflowPath, WORKFLOW_INSTALL_MANIFEST, WORKFLOW_INSTALL_LOCK]) {
     const content = readWorkflowFileAtRevision(ref, rel);
     if (content === null) throw new Error(`Missing fixture source ${rel} at @${ref}`);
@@ -487,6 +536,23 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       expected: /40-character commit SHA/,
     },
     {
+      name: "rejects CI example jobs that pin different workflow revisions",
+      mutate: (rootDir) => {
+        const rel = "apifn/examples/ci-cd/github-actions.yml";
+        const other = `  other:\n    uses: ${CANONICAL_REPO}/.github/workflows/apifn-api-check.yml@${"0".repeat(40)}\n`;
+        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace(/^jobs:\n/m, `jobs:\n${other}`));
+      },
+      expected: /job api-check pins .* but an earlier job pins .*@0{40}/,
+    },
+    ...WORKFLOW_DOCS.map((rel) => ({
+      name: `rejects a cli_version input in ${rel} that links to a moving lockfile`,
+      mutate: (rootDir: string) => {
+        const text = readUtf8(rootDir, rel).replace(/^(- `cli_version`.*\/blob\/)[0-9a-f]{40}/m, "$1dev");
+        writeFixtureFile(rootDir, rel, text);
+      },
+      expected: /cli_version input does not link to the pinned CLI lockfile/,
+    })),
+    {
       name: "rejects missing workflow path in CI example",
       mutate: (rootDir) => {
         const rel = "apifn/examples/ci-cd/github-actions.yml";
@@ -498,9 +564,9 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       name: "rejects mismatched explicit cli_version in CI example",
       mutate: (rootDir) => {
         const rel = "apifn/examples/ci-cd/github-actions.yml";
-        writeFixtureFile(rootDir, rel, `${readUtf8(rootDir, rel)}      cli_version: "0.9.9"\n`);
+        writeFixtureFile(rootDir, rel, `${readUtf8(rootDir, rel)}      cli_version: "0.0.0-test"\n`);
       },
-      expected: /cli_version=0\.9\.9 disagrees with workflow default/,
+      expected: /cli_version=0\.0\.0-test disagrees with workflow default/,
     },
     {
       name: "rejects README workflow SHA diverging from CI example",
@@ -555,10 +621,10 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       mutate: (rootDir) => {
         const rel = "apifn/core/package.json";
         const pkg = JSON.parse(readUtf8(rootDir, rel)) as PackageManifest;
-        pkg.version = "0.9.9";
+        pkg.version = "0.0.0-test";
         writeFixtureFile(rootDir, rel, `${JSON.stringify(pkg, null, 2)}\n`);
       },
-      expected: /@apifn\/core \*\*0\.9\.9\*\*/,
+      expected: /@apifn\/core \*\*0\.0\.0-test\*\*/,
     },
     {
       name: "rejects a missing Core release entry even when dependents still mention its version",
@@ -584,9 +650,9 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       name: "rejects Python version drift against README",
       mutate: (rootDir) => {
         const rel = "apifn/python/pyproject.toml";
-        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace('version = "0.1.0"', 'version = "0.9.9"'));
+        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace(/(^\[project\][\s\S]*?^version\s*=\s*")[^"]+/m, (_match, head: string) => `${head}0.0.0-test`));
       },
-      expected: /pyproject\.toml version 0\.9\.9/,
+      expected: /pyproject\.toml version 0\.0\.0-test/,
     },
     {
       name: "rejects a public reference that omits the Python publication status",
@@ -614,6 +680,34 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
         writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace(/unreleased/gi, "staged"));
       },
       expected: /distinguish prepared \(unreleased\)/,
+    },
+    {
+      name: "rejects a prepared version described as the latest published one",
+      mutate: (rootDir) => {
+        const rel = "apifn/README.md";
+        const { version } = JSON.parse(readUtf8(rootDir, "apifn/sdk/package.json")) as PackageManifest;
+        const text = readUtf8(rootDir, rel).replace(/(published on npm were[\s\S]*?`@apifn\/sdk` \*\*)[^*]+/, `$1${version}`);
+        writeFixtureFile(rootDir, rel, text);
+      },
+      expected: /list prepared @apifn\/sdk .* as the latest published version/,
+    },
+    {
+      name: "rejects a prepared version added to the already published ones",
+      mutate: (rootDir) => {
+        const rel = "apifn/README.md";
+        const { version } = JSON.parse(readUtf8(rootDir, "apifn/sdk/package.json")) as PackageManifest;
+        const text = readUtf8(rootDir, rel).replace("are already published", `and \`@apifn/sdk\` **${version}** are already published`);
+        writeFixtureFile(rootDir, rel, text);
+      },
+      expected: /call @apifn\/sdk already published but list another latest version/,
+    },
+    {
+      name: "rejects a release list entry described as published",
+      mutate: (rootDir) => {
+        const rel = "apifn/README.md";
+        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace(/^3\. /m, "3. The published "));
+      },
+      expected: /release list calls a prepared entry published: The published `@apifn\/sdk`/,
     },
     {
       name: "rejects stale Not yet in the CLI note in apifn/cli/README.md",
