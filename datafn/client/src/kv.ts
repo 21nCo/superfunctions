@@ -281,7 +281,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
           const pendingSet = pending?.pendingKvSet as PendingKvSet | undefined;
           if (pending && pendingSet) {
             const asSerialized = (value: unknown): unknown => {
-              if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+              if (storage || value === null || typeof value !== "object" || Array.isArray(value)) return value;
               return (Object.getPrototypeOf(value) ?? Object.prototype) !== Object.prototype ||
                 ("toJSON" in value && typeof value.toJSON === "function")
                 ? JSON.parse(JSON.stringify({ value })).value

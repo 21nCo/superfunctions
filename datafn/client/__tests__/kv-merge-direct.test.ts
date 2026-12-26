@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDatafnClient, type DatafnRemoteAdapter } from "../src/client.js";
+import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 
 const mergeError = {
   code: "DFQL_INVALID",
@@ -176,6 +177,38 @@ it("folds two merges into the same pending set in call order", async () => {
     await client.kv.flush("prefs");
     expectSetSave(remote, { first: true, name: "second", a: 1, b: 2 });
     await expect(Promise.all([set, first, second])).resolves.toEqual([savedPrefs, savedPrefs, savedPrefs]);
+  } finally {
+    await client.destroy();
+  }
+});
+
+class DatedPatch {
+  [key: string]: unknown;
+
+  constructor(readonly updatedAt: Date) {}
+}
+
+const updatedAt = new Date(1);
+
+it.each([
+  { kind: "a class instance", patch: new DatedPatch(updatedAt) },
+  { kind: "a plain object", patch: { updatedAt } },
+])("preserves stored Dates when folding $kind", async ({ patch }) => {
+  const storage = new MemoryStorageAdapter();
+  const client = createDatafnClient({
+    schema: { version: 1, resources: [] },
+    storage,
+    clientId: "test-client",
+    sync: { mode: "local-only", offlinability: true },
+  });
+  try {
+    const createdAt = new Date(0);
+    const set = client.kv.set("prefs", { createdAt }, debounce);
+    const merge = client.kv.merge("prefs", patch, debounce);
+    await client.kv.flush("prefs");
+    await expect(Promise.all([set, merge])).resolves.toEqual([savedPrefs, savedPrefs]);
+    const stored = await storage.getRecord("kv", "kv:prefs");
+    expect(stored?.value).toEqual({ createdAt, updatedAt });
   } finally {
     await client.destroy();
   }
