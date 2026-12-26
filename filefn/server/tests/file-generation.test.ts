@@ -165,8 +165,8 @@ describe('stored file generations', () => {
     await expect(importNote('another-owner')).rejects.toMatchObject({ status: 409 });
   });
 
-  it.each(['insert', 'lost response', 'rerun'])('stamps a resumed import version after a concurrent legacy file stamp (%s)', async (path) => {
-    const { database, importNote } = setup();
+  it.each(['insert', 'lost response', 'rerun'])('keeps a resumed import version readable after a concurrent legacy file stamp (%s)', async (path) => {
+    const { database, fileFn, importNote } = setup();
     const create = database.create.bind(database);
     // Stop before the version write, leaving the file as an older worker did.
     const interrupted = vi.spyOn(database, 'create').mockImplementation(async (params) => {
@@ -195,7 +195,9 @@ describe('stored file generations', () => {
     }
 
     await expect(importNote()).resolves.toMatchObject({ created: path !== 'rerun' });
-    expect(await storedVersions(database, legacy.fileId)).toMatchObject([{ generationId }]);
+    const [version] = await storedVersions(database, legacy.fileId);
+    expect(version.generationId).toBeNull();
+    await expectListed(fileFn, legacy.fileId, [version.versionId as string]);
   });
 
   it('publishes successive uploads with the file mark', async () => {
@@ -631,6 +633,52 @@ describe('stored file generations', () => {
     expect(objects.get(storageKey)).toEqual(bytes);
   });
 
+  it('keeps a version an older server published without a mark in the history of its file', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId }, version } = await importNote();
+    const older = await (await stageUpload(fileFn, fileId))();
+    await database.update({
+      model: 'fileVersions', namespace, data: { generationId: null },
+      where: [{ field: 'versionId', operator: 'eq', value: older.versionId }],
+    });
+
+    const next = await (await stageUpload(fileFn, fileId))();
+    const { versions } = await fileFn.services.files.listVersions(fileId, owner);
+    expect(versions.map(({ versionId }) => versionId).sort()).toEqual([version.versionId, older.versionId, next.versionId].sort());
+  });
+
+  it('confirms a replayed upload only while its version belongs to the file', async () => {
+    const { database, fileFn } = setup();
+    const { policy, fileName, size, mimeType } = importInput;
+    const fileId = generateFileFnId('file');
+    const init = () => fileFn.createUploadSession({ policy, fileName, size, mimeType, fileId, idempotencyKey: 'test-replay' }, owner);
+    const { uploadSessionId } = await init();
+    const part = await fileFn.services.uploads.uploadPartBytes(uploadSessionId, 1, bytes, size, owner);
+    await fileFn.completeUploadPart({ uploadSessionId, partNumber: 1, etag: part.etag, size: part.size }, owner);
+    await fileFn.completeUploadSession({ uploadSessionId }, owner);
+    expect(await init()).toMatchObject({ versionConfirmed: true });
+
+    await database.update({
+      model: 'fileVersions', where: fileWhere(fileId), namespace, data: { generationId: generateFileGenerationId() },
+    });
+    expect(await init()).not.toMatchObject({ versionConfirmed: true });
+  });
+
+  it('refuses a replacement on a store that takes no plain null in a JSON column', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId } } = await importNote();
+    const finish = await stageUpload(fileFn, fileId);
+    await database.update({
+      model: 'files', where: fileWhere(fileId), namespace, data: { generationId: generateFileGenerationId() },
+    });
+    const update = database.update.bind(database);
+    vi.spyOn(database, 'update').mockImplementation(async (params) => {
+      if (params.data.completionPublication === null) throw new Error('test JSON column rejects null');
+      return update(params);
+    });
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+  });
+
   it.each(['no file id', 'a new file id', 'a file id from an older server'])('finishes a first upload with %s', async (kind) => {
     const { database, fileFn } = setup();
     const requestedFileId = kind === 'no file id' ? undefined : generateFileFnId('file');
@@ -711,12 +759,19 @@ describe('stored file generations', () => {
       data: { expiresAt: '2026-01-01T00:00:00Z', ...(path === 'already refused' ? { status: 'refused' } : {}) },
     });
 
-    if (path === 'retry') await expect(finish()).rejects.toMatchObject({ status: 403 });
+    if (path === 'retry') {
+      await expect(finish()).rejects.toMatchObject({ status: 403 });
+      // An older server's sweep deletes the version a refused record names.
+      const refused = await database.findOne<UploadSession>({
+        model: 'uploadSessions', namespace, where: [{ field: 'completionVersionId', operator: 'eq', value: versionId }],
+      });
+      expect(refused).toMatchObject({ status: 'refused', completionPublication: { versionId: '', storageKey } });
+    }
     await fileFn.services.uploads.cleanupExpiredSessions();
     const file = await storedFile(database, fileId);
     expect(file?.currentVersionId).toBe(later.versionId);
     expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({
-      versionId, storageKey, generationId: null,
+      versionId, storageKey, generationId: file?.generationId,
     }));
     expect(objects.get(storageKey)).toEqual(bytes);
   });

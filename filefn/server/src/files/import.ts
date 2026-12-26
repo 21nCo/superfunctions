@@ -238,26 +238,6 @@ export function createImportObject(deps: ImportObjectDeps) {
     return !(file && isVersionOfFile(file, version));
   }
 
-  async function stampLegacyImportVersion(file: ImportedFileRow, versionId: string): Promise<void> {
-    const { fileId, generationId } = file;
-    if (!generationId || !matchesFileGeneration(null, generationId)) return;
-    await db.updateMany({
-      model: 'fileVersions',
-      where: [
-        { field: 'versionId', operator: 'eq', value: versionId },
-        { field: 'fileId', operator: 'eq', value: fileId },
-        { field: 'generationId', operator: 'eq', value: null },
-      ],
-      data: { generationId },
-      namespace,
-    });
-    const version = await findVersion(versionId);
-    const current = await findFile(fileId);
-    if (version?.fileId !== fileId || version.generationId !== generationId || current?.generationId !== generationId) {
-      throw errors.notFound('File');
-    }
-  }
-
   /**
    * The file this object was already imported as. A `files` row of the caller's
    * file ID that points at the import version but lost it to another file
@@ -302,7 +282,6 @@ export function createImportObject(deps: ImportObjectDeps) {
         throw reservedUploadKey(request.storageKey);
       }
     }
-    if (version.generationId == null) await stampLegacyImportVersion(file, version.versionId);
     return { file: withoutFileGeneration(file), version: withoutFileGeneration(version), created: false };
   }
 
@@ -354,9 +333,6 @@ export function createImportObject(deps: ImportObjectDeps) {
         const current = await findFile(fileId);
         if (current && matchesFileGeneration(generationId, current.generationId)
           && (!resumeOnly || isOwnClaim(current, request, versionId))) {
-          // An upload can stamp this legacy file while the import's unmarked
-          // version insert is in flight.
-          if (generationId === null) await stampLegacyImportVersion(current, versionId);
           return;
         }
         failure = undefined;

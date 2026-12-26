@@ -17,11 +17,12 @@ import type { DeduplicationService } from '../dedup/service.js';
 import type { ProcessingService } from '../processing/service.js';
 import * as errors from '../errors.js';
 import { createHash, randomBytes } from 'crypto';
-import { generateClaimNonce, generateFileFnId, generateFileGenerationId, isUploadKey, stitchKey } from '../ids.js';
+import { generateClaimNonce, generateFileFnId, generateFileGenerationId, isUploadKey, matchesFileGeneration, stitchKey } from '../ids.js';
 import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
 import { isDuplicateKeyError } from '../files/import.js';
+import { isVersionOfFile } from '../files/versions.js';
 import { isAnonymousContext } from '../authz/ownership.js';
 import { findImportedKeys, findStorageRefUse, isObjectAbsent, isUploadAbsent, storageRef, type StorageRefUse } from '../storage-references.js';
 import {
@@ -223,6 +224,7 @@ type CompletedUpload = { uploadSessionId?: string; fileId: string; versionId: st
 
 /** The `files` row fields a publication reads. */
 interface StoredFile {
+  fileId: string;
   currentVersionId: string;
   generationId?: string | null;
   originVersionId?: string | null;
@@ -1066,22 +1068,18 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   async function recordedVersionStored(session: UploadSession): Promise<'confirmed' | 'deleted' | 'unknown'> {
     if (isFileDeletedSession(session)) return 'deleted';
     try {
-      const version = await db.findOne<{ versionId: string; fileId: string }>({
+      const version = await db.findOne<{ versionId: string; fileId: string; generationId?: string | null }>({
         model: 'fileVersions',
         where: [{ field: 'versionId', operator: 'eq', value: session.completionVersionId! }],
         namespace,
       });
       const file =
         version && version.versionId === session.completionVersionId && version.fileId === session.fileId
-          ? await db.findOne<{ fileId: string }>({
-              model: 'files',
-              where: [{ field: 'fileId', operator: 'eq', value: session.fileId! }],
-              namespace,
-            })
+          ? await findStoredFile(session.fileId!)
           : null;
       const now = await readSession(session.uploadSessionId);
       if (now && isFileDeletedSession(now)) return 'deleted';
-      return now?.status === 'completed' && file?.fileId === session.fileId ? 'confirmed' : 'unknown';
+      return now?.status === 'completed' && version && file && isVersionOfFile(file, version) ? 'confirmed' : 'unknown';
     } catch {
       // Unknown: the client falls back to reading the version back.
       return 'unknown';
@@ -1199,7 +1197,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     const fenced = await updateSessionIf(
       uploadSessionId,
       { status: 'completing', completionClaim: claim },
-      { status: 'refused', completionPublication: null },
+      { status: 'refused' },
       (row) => row.status === 'refused' && !isRecordedExpiry(row),
     );
     return fenced.applied;
@@ -1613,7 +1611,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       };
 
       let file = await findFile();
-      const refuse = () => ({ status: 'refused', completionClaim: revisedClaim(claim) } as const);
+      const refuse = (): Partial<UploadSession> => ({
+        status: 'refused',
+        completionClaim: revisedClaim(claim),
+        // The version of a replacement without a mark stays (see
+        // deletePublicationRows), so the record an older server's sweep would
+        // delete it by no longer names it.
+        ...(baseVersionId !== null && !baseGenerationId && { completionPublication: { ...publication, versionId: '' } }),
+      });
       const targetRival = async () => {
         const rival = await requireMarkedFile(fileId);
         if (rival && !(await canWriteFileNow(fileId, ctx))) return refuse();
@@ -1750,6 +1755,20 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         if (undone !== undefined) return { kind: 'other', current: undone };
         if (!rewrite && file.currentVersionId === baseVersionId && file.currentVersionId !== versionId) {
           await assertHeld();
+          if (!matchesFileGeneration(null, generationId)) {
+            // An older server published the current version without a mark. It
+            // belongs to this file only while current, so mark it first.
+            await db.updateMany({
+              model: 'fileVersions',
+              where: [
+                { field: 'versionId', operator: 'eq', value: baseVersionId },
+                { field: 'fileId', operator: 'eq', value: fileId },
+                { field: 'generationId', operator: 'eq', value: null },
+              ],
+              data: { generationId },
+              namespace,
+            });
+          }
           // Compare-and-set. A write that matched nothing (another writer
           // moved the file first) throws or returns nothing on some adapters:
           // the row read back decides, and a failed write of an unchanged row
