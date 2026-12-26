@@ -1,5 +1,5 @@
 import type { AuthFnCredentialPlacementConfig } from '../plugin-types.js';
-import type { AuthFnRuntimeConfig } from '../types.js';
+import type { AuthFnApiKeyRecord, AuthFnRuntimeConfig } from '../types.js';
 import type { AuthFnCredentialPlacementIndex } from './credential-placement.js';
 import {
   AuthFnConfigError,
@@ -8,6 +8,7 @@ import {
   AuthFnValidationError
 } from './errors.js';
 import { getMultiRegionPluginConfig } from './regions.js';
+import { readApiKeyRole } from './root-keys.js';
 
 /**
  * Routing expiry indexed for a credential that never expires (a legacy API
@@ -33,6 +34,17 @@ export interface AuthFnStoredCredential {
   userId: string | null;
   /** Null for a credential that never expires. */
   expiresAt: Date | null;
+}
+
+/** A stored API key as a credential. A root key authenticates no customer request, so it names no user and is never indexed. */
+export function storedApiKey(
+  record: Pick<AuthFnApiKeyRecord, 'secretHash' | 'userId' | 'expiresAt'>
+): AuthFnStoredCredential {
+  return {
+    credentialHash: record.secretHash,
+    userId: readApiKeyRole(record) === 'root' ? null : record.userId ?? null,
+    expiresAt: record.expiresAt ?? null
+  };
 }
 
 /**
@@ -442,10 +454,10 @@ export async function revokeAuthFnUserApiKeys(
   }
   return {
     deleted: 0,
-    pending: keys.map((key) => ({
-      id: key.id,
-      credential: { credentialHash: key.secretHash, userId: key.userId ?? null, expiresAt: key.expiresAt ?? null }
-    }))
+    pending: keys.map((key) => {
+      const credential = storedApiKey(key);
+      return { id: key.id, credential };
+    })
   };
 }
 
