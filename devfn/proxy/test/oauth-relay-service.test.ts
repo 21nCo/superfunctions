@@ -183,8 +183,24 @@ it("follows the listener claim contract: a sibling lease refuses the start, and 
 it("writes nothing but its readiness line, whatever callbacks it serves", async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "devfn-oauth-relay-silent-"));
   cleanup.push(async () => await rm(stateDir, { recursive: true, force: true }));
-  const leased = await allocateEphemeralPort();
-  const child = spawn(RELAY_COMMAND[0], RELAY_COMMAND.slice(1), { stdio: ["pipe", "pipe", "pipe"] });
+  const requestedPort = 1;
+  const boundPortFile = path.join(stateDir, "bound-port");
+  const preload = path.join(stateDir, "bind-relay.mjs");
+  // Keep the real relay entry and let its own listener acquire an OS-assigned port.
+  // Report the bound port independently without writing to the streams under test.
+  await writeFile(preload, `import { writeFileSync } from "node:fs";
+import { Server } from "node:http";
+const listen = Server.prototype.listen;
+Server.prototype.listen = function (port, host, ready) {
+  if (port !== ${requestedPort} || host !== "127.0.0.1") return listen.apply(this, arguments);
+  Server.prototype.listen = listen;
+  return listen.call(this, 0, host, () => {
+    writeFileSync(${JSON.stringify(boundPortFile)}, String(this.address().port));
+    ready();
+  });
+};
+`);
+  const child = spawn(RELAY_COMMAND[0], ["--import", preload, ...RELAY_COMMAND.slice(1)], { stdio: ["pipe", "pipe", "pipe"] });
   cleanup.push(async () => { if (child.pid !== undefined) await stopChild(child); });
   let stdout = "";
   let stderr = "";
@@ -195,14 +211,14 @@ it("writes nothing but its readiness line, whatever callbacks it serves", async 
   let launchError: unknown;
   void closed.then(() => { finished = true; }, (error: unknown) => { launchError = error; });
   child.stdin.on("error", (error) => { launchError ??= error; });
-  child.stdin.write(`${JSON.stringify({ stateDir, origin: "https://auth.dev.example.test", nonce: "n", port: leased })}\n`);
+  child.stdin.write(`${JSON.stringify({ stateDir, origin: "https://auth.dev.example.test", nonce: "n", port: requestedPort })}\n`);
   await expect.poll(() => stdout.includes("\n") || launchError !== undefined || finished,
     { timeout: 20_000, message: "Relay did not emit a complete readiness line" }).toBe(true);
   if (!stdout.includes("\n")) {
     throw new Error(`Relay stopped before readiness (code ${child.exitCode}, signal ${child.signalCode}): ${stderr}`, { cause: launchError });
   }
   const { port } = JSON.parse(stdout.slice(0, stdout.indexOf("\n"))) as { port: number };
-  expect(port).toBe(leased);
+  expect(port).toBe(Number(await readFile(boundPortFile, "utf8")));
   child.stdin.end("commit\n");
   const secret = "st_secretsecretsecretsecretsecret";
   for (const query of [`code=CODE-${secret}&state=${secret}`, `state=${secret}`, "x", `code=a&state=${secret}%0a`]) {

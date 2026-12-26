@@ -87,13 +87,12 @@ it("requires --allow-public before tunnel state or the provider is touched; sele
 it("publishes the pre-start public URL after readiness and withdraws only its own routes on down", async () => {
   provider = new FakeTunnelProvider(await useFixtureTunnelConnector(root, ProcessSupervisor.prototype));
   overrides = { ...overrides, provider };
-  const shareConfig = validateDevFnConfig({ ...config, ports: { web: { ephemeral: true } } });
   const tunnel = await registerPreview();
   await publishTunnelRoutes(tunnel, "other-worktree", [OTHER]);
-  const planned = await planPublicUrls({ config: shareConfig, root, profile: "share", stateDir });
-  expect(planned).toEqual(await planPublicUrls({ config: shareConfig, root, profile: "share", stateDir }));
+  const planned = await planPublicUrls({ config, root, profile: "share", stateDir });
+  expect(planned).toEqual(await planPublicUrls({ config, root, profile: "share", stateDir }));
   expect(planned.urls.web).toMatch(/^https:\/\/web-devfn-tunnel-lifecycle-[a-z0-9-]+-[a-f0-9]{20}\.tunnel\.example\.test$/);
-  expect(await planPublicUrls({ config: shareConfig, root, stateDir })).toEqual({ urls: {} });
+  expect(await planPublicUrls({ config, root, stateDir })).toEqual({ urls: {} });
 
   await stubLifecycleHost();
   const hostname = new URL(planned.urls.web).hostname;
@@ -108,9 +107,9 @@ it("publishes the pre-start public URL after readiness and withdraws only its ow
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("ready");
   } });
-  const started = await orchestrator.up({ config: shareConfig, root, stateDir, profile: "share", allowPublic: true }).catch(async (error: unknown) => {
+  const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true }).catch(async (error: unknown) => {
     const { instanceId } = await resolveInstanceIdentity("fixture", root);
-    const receipt = await readReceipt(shareConfig, root, instanceId).catch(() => undefined);
+    const receipt = await readReceipt(config, root, instanceId).catch(() => undefined);
     const app = receipt?.processes.find((process) => process.name === "web");
     const log = app && await readFile(app.logPath, "utf8").catch(() => undefined);
     if (!log) throw error;
@@ -123,7 +122,7 @@ it("publishes the pre-start public URL after readiness and withdraws only its ow
   expect(routes.filter((route) => route.exposure === "public")).toEqual([expect.objectContaining({ hostname, publicDomain: "tunnel.example.test", tls: "internal" })]);
   expect([...provider.records.keys()].sort()).toEqual([OTHER, hostname].sort());
 
-  const stopped = await orchestrator.down({ config: shareConfig, root, stateDir });
+  const stopped = await orchestrator.down({ config, root, stateDir });
   expect(stopped.cleanup).toMatchObject({ withdrawnPublicHostnames: [hostname], errors: [] });
   expect([...provider.records.keys()]).toEqual([OTHER]);
   const state = await readTunnelState(stateDir, "preview");

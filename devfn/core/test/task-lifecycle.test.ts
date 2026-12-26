@@ -1017,17 +1017,32 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
     try {
       const start = { config: env.config, root: env.root, stateDir: env.stateDir };
       const releaseTask = Promise.withResolvers<void>();
+      const ownerFile = path.join(await realpath(env.root), ".devfn", "receipts", "outputs", `lifecycle-${env.identity.instanceId}.lock`, "owner.json");
+      let contended = false;
       const first = env.orchestrator.up({ ...start, whileTaskRuns: async (run) => {
         const [result] = await Promise.all([run(), releaseTask.promise]);
         return result;
       } });
       const duplicate = (async () => {
+        await expect.poll(() => exists(path.join(env.root, "task.pid")), { timeout: 20_000 }).toBe(true);
+        const originalRead = fs.readFile;
+        const readSpy = vi.spyOn(fs, "readFile").mockImplementation((async (file, options) => {
+          const result = await originalRead(file, options);
+          // The lock reads its current owner after the duplicate's mkdir fails with EEXIST.
+          if (file === ownerFile) {
+            contended = true;
+            releaseTask.resolve();
+          }
+          return result;
+        }) as typeof fs.readFile);
         try {
-          await expect.poll(() => exists(path.join(env.root, "task.pid")), { timeout: 20_000 }).toBe(true);
-          // Start while the first invocation still holds the lifecycle lock.
-          return env.orchestrator.up(start);
-        } finally { releaseTask.resolve(); }
-      })();
+          syncBuiltinESMExports();
+          return await env.orchestrator.up(start);
+        } finally {
+          readSpy.mockRestore();
+          syncBuiltinESMExports();
+        }
+      })().finally(releaseTask.resolve);
       const outcomes = await Promise.allSettled([first, duplicate]);
       // Both return the one lifecycle; only one of them started it.
       const receipts = outcomes.map((item) => {
@@ -1036,6 +1051,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
         if (!(error instanceof DevFnError) || error.details?.causeCode === undefined) throw error;
         throw new Error(`${error.code} (causeCode: ${error.details.causeCode}): ${error.message}`, { cause: error });
       });
+      expect(contended, "Duplicate start did not encounter the held lifecycle lock").toBe(true);
       expect(new Set(receipts.map((item) => item.invocationId)).size).toBe(1);
       expect(receipts.filter((item) => item.alreadyRunning)).toHaveLength(1);
       expect(await env.runs()).toHaveLength(1);
