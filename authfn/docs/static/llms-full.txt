@@ -2255,6 +2255,7 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_PLUGIN_ABORTED` | 500 | no | A plugin's `before*` hook threw / aborted. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | The request was rate-limited (by an external limiter or by an authfn-internal counter). |
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or OAuth `redirect_uri`) is not in `allowlistedReturnTo` / `allowlistedRedirectUris`. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. |
 | `AUTHFN_REGION_MISMATCH` | 409 | no | This request must continue against a different region authority. The response `details.redirectTo` says where. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | The region lookup yielded no record for the given identifier. |
 | `AUTHFN_ROUTING_ASSERTION_INVALID` | 401 | no | A cell rejected a missing, expired, replayed, or request-mismatched gateway assertion. |
@@ -2300,6 +2301,7 @@ The first-party SDKs throw a typed `AuthFnError` so you can `try`/`catch` and br
 - `AUTHFN_RATE_LIMITED` — wait and retry; the response should carry `details.retryAfterMs` if known.
 - `AUTHFN_INTERNAL_ERROR` — kernel-side glitch; safe to retry once with backoff.
 - `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` — retry after the canonical placement coordinator recovers.
+- `AUTHFN_REGION_LOOKUP_UNAVAILABLE` — retry the sign-up. AuthFn tries to roll back its writes, and `authfn.password.signup.rollback_failed` reports what it could not undo.
 - `AUTHFN_PLACEMENT_MOVING` — retry after the fenced identity move completes or rolls back.
 
 `AUTHFN_ROUTING_CELL_UNAVAILABLE` is deliberately not retryable: an internal transport failure can happen after the cell starts executing. Retry only when a signed mismatch proves `executionStarted: false`, or when the operation has its own idempotency guarantee.
@@ -3500,7 +3502,9 @@ When a user signs up in direct mode, authfn writes a `region_profiles` row with 
 
 ## Conflicts and races
 
-If two regions both attempt to register the same email at the same time, the lookup store's `putIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+If two regions both attempt to register the same email at the same time, the lookup store's `setIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+
+A password sign-up that fails undoes only its own claim, so the winner's entry stays. When the store does not show who holds the entry after a claim, the sign-up fails with the retryable `AUTHFN_REGION_LOOKUP_UNAVAILABLE`. See [Conflicts and races](../plugins/multi-region#conflicts-and-races).
 
 ## Caching
 
@@ -6440,11 +6444,34 @@ The losing region also rolls back any local writes it had begun. Implement
 `lookupStore.setIfAbsent` *before* you do any irreversible write in custom
 flows.
 
+A password sign-up completes its claim when it inserts the entry, confirms the
+entry already names its user, or claims an eligible entry through
+`compareAndSet`. If the store omits the holder or the write fails, AuthFn
+reads the entry again. An unresolved claim returns the retryable
+`AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503) and rolls back local writes.
+
+A failed claim also fails the sign-up when your own server-wide
+`afterUserCreate` hook made it with `registerUserRegion`. Other errors from
+that hook are still only observed.
+
+If password sign-up fails later, AuthFn uses `compareAndSet` to expire its
+exact claim in place, or restore the previous value when it replaced a legacy
+entry without a user ID. The claim ID makes the write identifiable. A store
+that ignores TTL keeps the named claim. A retry can take it over when the
+namespace, region and authority match and its user is gone. Other regions
+return `AUTHFN_REGION_MISMATCH`.
+
+Both bundled stores support `compareAndSet`. With a custom store that omits
+it, password sign-up cannot safely undo an insert or claim an entry without
+a user ID. A same-region retry can return 503 until an operator verifies
+and clears the abandoned or ownerless entry.
+
 ## Errors
 
 | Code | When |
 | --- | --- |
 | `AUTHFN_REGION_MISMATCH` | This authority is not the right one for this user. `details.redirectTo` says where. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | AuthFn could not confirm the identifier's claim during password sign-up. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | The identifier has no region pinning yet. Typically not user-visible — the kernel uses the current region. |
 | `AUTHFN_VALIDATION_ERROR` | `lookupRegion` called with a bad identifier. |
 
@@ -6452,6 +6479,8 @@ flows.
 
 - `authfn.region.lookup` — successful lookup (every privileged route).
 - `authfn.region.lookup.conflict` — registration race lost.
+- `authfn.region.lookup` with outcome `release-failed` — writing the region profile failed during a password sign-up and its claim could not be undone then.
+- `authfn.password.signup.rollback_failed` — a failed password sign-up could not undo its claim or remove its local rows. `failures` names what is left.
 
 ## Client integration
 
@@ -10434,6 +10463,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - `POST /sign-in/password` and `POST /2fa/challenge` wait for an open password change of the same user before they answer. Password sign-in can answer a retryable 503 when the database cannot confirm the stored password. A two-factor challenge that a password change or reset removed answers `AUTHFN_NOT_FOUND` (404).
 - With query debugging on, the `@superfunctions/db` adapters log model names, field names and operators, and no record or filter values.
 - Every request the built-in rate limiter refuses now emits one `authfn.rate_limited` event with the route category, the limit that refused it (`ip` or `identifier`) and a hashed key, never the raw IP or identifier. See [Rate limiting](../core-concepts/rate-limiting#observability).
+- When a direct multi-region password sign-up fails, it uses the lookup store's `compareAndSet` to undo only its own write. An indeterminate claim now returns `AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503). With `compareAndSet`, a retry in the same region can take over an abandoned claim. Without it, a failed password sign-up can leave a claim that an operator must remove before the next sign-up. Upgrade `authfn` and `@authfn/multi-region` together. See [Conflicts and races](../plugins/multi-region#conflicts-and-races).
 - The TypeScript canonical gateway can pass the caller it verified to a backend. When the identity resolver returns a `verifiedCaller`, the gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, but only to the regions named in the new `callerIdentity.trustedRegionIds` option. The default is to forward nowhere: without the option, no backend receives these headers. **This changes earlier unreleased builds**, which sent them on every dispatch as soon as the resolver returned a `verifiedCaller`; name the trusted regions to keep receiving them. An invalid or unknown region is refused with `AuthFnConfigError` when the gateway is created. See [Trusted backends](../recipes/canonical-gateway-multi-region#trusted-backends).
 - A backend that can be reached without the gateway can tell the caller headers the gateway sent from forged ones. `createAuthFnVerifiedCallerReader` in `@authfn/multi-region` returns the verified caller only when the routing assertion is valid for the request and the headers are the ones the gateway signed; it refuses everything else with a typed reason and never throws for a request. The TypeScript gateway adds the field `callerSha256` to the assertion when it sends caller headers. Every earlier TypeScript and Python cell ignores the field, so deployed cells keep working. Upgrade the gateways before backends use the reader: it refuses caller headers that are not signed. See [Direct backend access](../recipes/canonical-gateway-multi-region#direct-backend-access).
 - The Python cell keeps a used routing assertion's nonce claimed until `expiresAt` plus the clock skew plus one second, as the TypeScript cell does, so cells of both languages can share a replay store without a gap at the end of the window. It also refuses an assertion whose window closed while the replay store answered.
@@ -10821,6 +10851,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or `state.returnTo`) wasn't on the allowlist. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | A limit refused the request, such as the HTTP rate limiter or the two-factor enrollment lock (`details.reason: 'enrollment-locked'`). `details.resetAt`, when present, is when to try again; some refusals (for example a compromised-password provider that is rate limiting) carry none. |
 | `AUTHFN_REGION_MISMATCH` | 409 | yes | Request landed on the wrong region. `details.redirectTo`. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. AuthFn tries to roll the sign-up back, and `authfn.password.signup.rollback_failed` reports what it could not undo. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | Identifier isn't registered to any region (anti-enumeration friendly: usually 200 with a fake answer is preferred — see plugin config). |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | 503 | yes | Canonical identity placement could not be read or atomically updated. Gateway mode fails closed. |
 | `AUTHFN_PLACEMENT_MOVING` | 503 | yes | The identity is fenced during a cell move. No auth side effect started. |
