@@ -33,7 +33,7 @@ import {
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
 import { withoutFileGeneration } from '../ids.js';
-import { findFileVersion, isVersionOfFile } from '../files/versions.js';
+import { findFileVersion } from '../files/versions.js';
 
 export interface Processor {
   name: string;
@@ -1635,7 +1635,8 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       where: [{ field: 'fileId', operator: 'eq', value: fileId }],
       namespace,
     });
-    return file && isVersionOfFile(file, version) ? { file, version } : null;
+    // Not compared by mark: callers delete the version's artifacts when it is gone.
+    return file ? { file, version } : null;
   }
 
   async function processValidJob(

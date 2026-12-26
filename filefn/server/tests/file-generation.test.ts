@@ -6,6 +6,7 @@ import { generateFileFnId, generateFileGenerationId } from '../src/ids.js';
 import { createFileFn, type FileFnConfig } from '../src/index.js';
 import { createPolicyRegistry } from '../src/policies.js';
 import { createUploadSessionService, type CompletionPublication, type UploadSession } from '../src/upload-sessions/service.js';
+import { createProcessingJobHandler } from '../src/processing/job-handler.js';
 import { nextProcessingSettled } from './helpers/processing-settled.js';
 import { createInspectableMemoryStorage } from './workers/memory-storage.js';
 
@@ -923,6 +924,24 @@ describe('stored file generations', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('publication not finished'), expect.objectContaining({
       error: 'test query error: [REDACTED]',
     }));
+  });
+
+  it('keeps the artifacts of a stored version that a processing job cannot match to its file', async () => {
+    const { database, fileFn, importNote } = setup({
+      processing: { enabled: true, processors: [{ name: 'test-reader', supportedMimeTypes: ['text/plain'], process: async () => ({ success: true, artifacts: [] }) }] },
+    });
+    const { file: { fileId }, version: { versionId } } = await importNote();
+    await (await stageUpload(fileFn, fileId))();
+    // As an older server leaves it: published without a mark, then replaced.
+    const versionWhere = [{ field: 'versionId', operator: 'eq' as const, value: versionId }];
+    await database.update({ model: 'fileVersions', where: versionWhere, data: { generationId: null }, namespace });
+    await database.create({
+      model: 'fileArtifacts', namespace,
+      data: { artifactId: 'test-artifact', fileId, versionId, kind: 'preview', storageKey: 'test/preview', mimeType: 'text/plain', size: 1, metadata: { processing: { source: 'client' } }, createdAt: '2026-01-01T00:00:00Z' },
+    });
+
+    await createProcessingJobHandler(fileFn).handle({ fileId, versionId });
+    expect(await database.findOne({ model: 'fileArtifacts', where: [{ field: 'artifactId', operator: 'eq', value: 'test-artifact' }], namespace })).not.toBeNull();
   });
 
   it('keeps the mark out of service results, HTTP, events, logs and processor input', async () => {
