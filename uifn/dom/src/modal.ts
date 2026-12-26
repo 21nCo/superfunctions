@@ -97,7 +97,7 @@ function isolationContainers(
   content: Element | null,
   portalNode?: Element | null,
 ): ParentNode[] {
-  const top = root.nodeType === 9 ? (root as Document).body ?? (root as Document).documentElement : root;
+  const top: ParentNode = root.nodeType === 9 ? (root as Document).body ?? (root as Document).documentElement : root;
   const containers = [top];
   const start = portalNode ?? content;
   if (!start || !composedContains(top, start)) return containers;
