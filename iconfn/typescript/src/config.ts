@@ -25,6 +25,31 @@ type IconTarget = {
   extensionlessImports?: boolean;
 };
 
+export type ReactIconTarget = {
+  framework: "react";
+  outDir: string;
+  importPath?: string;
+  /** Supported on React targets. Omit to emit .js module specifiers. */
+  extensionlessImports?: boolean;
+};
+
+export type NonReactIconTarget = {
+  framework: "svg" | "svelte" | "sprite";
+  outDir: string;
+  importPath?: string;
+  extensionlessImports?: never;
+};
+
+export type StrictIconTarget = ReactIconTarget | NonReactIconTarget;
+
+/** Return a target configuration typed against framework-specific options. */
+export function defineIconTarget(target: ReactIconTarget): ReactIconTarget;
+export function defineIconTarget(target: NonReactIconTarget): NonReactIconTarget;
+export function defineIconTarget(target: StrictIconTarget): StrictIconTarget;
+export function defineIconTarget(target: StrictIconTarget): StrictIconTarget {
+  return target;
+}
+
 export function isIconStyleFamily(item: DeclaredIconEntry): item is IconStyleFamily {
   return typeof item === "object" && "variants" in item;
 }

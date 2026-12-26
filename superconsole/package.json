@@ -24,7 +24,7 @@
     "verify:function-agnostic": "node scripts/verify-function-agnostic.mjs"
   },
   "dependencies": {
-    "@mcpfn/core": "0.4.0",
+    "@mcpfn/core": "0.4.1",
     "@superfunctions/admin": "0.1.9",
     "@sveltejs/kit": "2.70.4",
     "@uifn/components": "0.0.29",
