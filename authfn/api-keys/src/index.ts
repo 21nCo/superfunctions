@@ -14,11 +14,14 @@ import {
   createApiKey,
   createApiKeyCredentialPlacementSource,
   getApiKey,
+  issueRootApiKey,
   listApiKeys,
+  readApiKeyRole,
   revokeApiKeyById,
   rotateApiKey,
   setApiKeyEnabled,
   updateApiKey,
+  type RootApiKeyScope,
   type RotateApiKeyInput,
   type UpdateApiKeyInput
 } from 'authfn/core/api-keys';
@@ -226,6 +229,46 @@ function createApiKeyRoutes(
       }
     },
     {
+      method: 'POST',
+      path: '/api-keys/root',
+      meta: createAuthFnRouteMeta('issueRootApiKey', 'Issue a root key for one tenant of the current user', {
+        mode: 'cookie-session',
+        csrf: true
+      }),
+      handler: async (request) => {
+        const state = await requireCookieSession(ctx.config, request);
+        assertValidCsrf(request, state);
+        const now = runtimeConfig.now?.() ?? new Date();
+        assertRecentAuthentication(state.sessionRecord, config, now);
+        const { name, rootScope, metadata, expiresAt } = readRootKeyRequest(await readOptionalJson(request));
+        // The owner scope refuses the installation and another user's tenant.
+        const created = await issueRootApiKey(ctx.config, { userId: state.user.id }, {
+          name: name ?? 'root-key',
+          rootScope: rootScope?.type === 'tenant' ? { userId: state.user.id, ...rootScope } : rootScope,
+          metadata,
+          expiresAt: resolveApiKeyExpiry(expiresAt, config, now)
+        }, {
+          now: runtimeConfig.now,
+          secretPrefix: config.secretPrefix
+        });
+        await emitAuthEvent(ctx.config, {
+          type: 'authfn.api_key.created',
+          requestId: eventRequestId(request),
+          actorId: state.user.id,
+          userId: state.user.id,
+          outcome: 'created',
+          metadata: { keyId: created.keyId, scopes: [], role: 'root' }
+        });
+        return jsonSuccess(request, {
+          keyId: created.keyId,
+          secret: created.secret,
+          secretReturnedOnce: true
+        }, {
+          status: 201
+        });
+      }
+    },
+    {
       method: 'GET',
       path: '/api-keys',
       meta: createAuthFnRouteMeta('listApiKeys', 'List API keys for the current user', {
@@ -320,7 +363,12 @@ function createApiKeyRoutes(
           actorId: state.user.id,
           userId: state.user.id,
           outcome: 'rotated',
-          metadata: { keyId, replacedByKeyId: created.keyId, scopes: created.record.scopes ?? [] }
+          metadata: {
+            keyId,
+            replacedByKeyId: created.keyId,
+            scopes: created.record.scopes ?? [],
+            ...(readApiKeyRole(created.record) === 'root' ? { role: 'root' } : {})
+          }
         });
         return jsonSuccess(request, {
           keyId: created.keyId,
@@ -373,6 +421,34 @@ function createApiKeyRoutes(
       }
     }
   ];
+}
+
+const ROOT_KEY_FIELDS: ReadonlySet<string> = new Set(['name', 'rootScope', 'metadata', 'expiresAt']);
+
+/** The body of a root key request. An unknown field, such as `scopes`, is refused; the core call checks the scope. */
+function readRootKeyRequest(body: unknown): {
+  name?: string;
+  /** A tenant without a `userId` is one of the signed-in user. */
+  rootScope: Extract<RootApiKeyScope, { type: 'installation' }> | {
+    type: 'tenant';
+    userId?: string | null;
+    externalIdentity: string;
+  };
+  metadata?: Record<string, unknown>;
+  expiresAt?: string;
+} {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new AuthFnValidationError('A root key request must be an object');
+  }
+  const field = Object.keys(body).find((name) => !ROOT_KEY_FIELDS.has(name));
+  if (field !== undefined) {
+    throw new AuthFnValidationError('Unknown root key field', { field });
+  }
+  const request = body as ReturnType<typeof readRootKeyRequest>;
+  if (request.expiresAt !== undefined && typeof request.expiresAt !== 'string') {
+    throw new AuthFnValidationError('API key expiry must be a valid date', { field: 'expiresAt' });
+  }
+  return request;
 }
 
 /** Anything but digits becomes NaN, which `listApiKeys` rejects with HTTP 400. */

@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, forwardTargetPortFor, withFileLock } from "@devfn/ports";
@@ -15,11 +16,16 @@ import {
 } from "../src/oauth-relay/index.js";
 import { createFakeProvider, createOAuthClientApp, FixtureBrowser } from "./fixtures/oauth.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
+import { stopChild } from "../../test-support/child-processes.mjs";
 
 const DOMAIN = "dev.example.test";
 const loopback = (async () => [{ address: "127.0.0.1", family: 4 }]) as never;
 // The relay entry runs from source through tsx; the package build runs dist/oauth-relay/serve.js.
-const RELAY_COMMAND = [process.execPath, "--import", createRequire(import.meta.url).resolve("tsx"), fileURLToPath(new URL("../src/oauth-relay/serve.ts", import.meta.url))];
+const RELAY_COMMAND = [
+  process.execPath,
+  "--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href,
+  fileURLToPath(new URL("../src/oauth-relay/serve.ts", import.meta.url)),
+];
 
 /** Route state in memory, with the controller's per-owner replace semantics. */
 function fakeProxy(initial: ProxyRoute[] = []): OAuthRelayProxy & { routes: ProxyRoute[]; removed: string[] } {
@@ -181,17 +187,42 @@ it("follows the listener claim contract: a sibling lease refuses the start, and 
 it("writes nothing but its readiness line, whatever callbacks it serves", async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "devfn-oauth-relay-silent-"));
   cleanup.push(async () => await rm(stateDir, { recursive: true, force: true }));
-  const child = spawn(RELAY_COMMAND[0], RELAY_COMMAND.slice(1), { stdio: ["pipe", "pipe", "pipe"] });
+  const requestedPort = 1;
+  const boundPortFile = path.join(stateDir, "bound-port");
+  const preload = path.join(stateDir, "bind-relay.mjs");
+  // Keep the real relay entry and let its own listener acquire an OS-assigned port.
+  // Report the bound port independently without writing to the streams under test.
+  await writeFile(preload, `import { writeFileSync } from "node:fs";
+import { Server } from "node:http";
+const listen = Server.prototype.listen;
+Server.prototype.listen = function (port, host, ready) {
+  if (port !== ${requestedPort} || host !== "127.0.0.1") return listen.apply(this, arguments);
+  Server.prototype.listen = listen;
+  return listen.call(this, 0, host, () => {
+    writeFileSync(${JSON.stringify(boundPortFile)}, String(this.address().port));
+    ready();
+  });
+};
+`);
+  const child = spawn(RELAY_COMMAND[0], ["--import", pathToFileURL(preload).href, ...RELAY_COMMAND.slice(1)], { stdio: ["pipe", "pipe", "pipe"] });
+  cleanup.push(async () => { if (child.pid !== undefined) await stopChild(child); });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => { stdout += String(chunk); });
   child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-  const exited = new Promise((resolve) => child.once("exit", resolve));
-  const leased = await allocateEphemeralPort();
-  child.stdin.write(`${JSON.stringify({ stateDir, origin: "https://auth.dev.example.test", nonce: "n", port: leased })}\n`);
-  for (let attempt = 0; attempt < 200 && !stdout.includes("\n"); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 25));
-  const { port } = JSON.parse(stdout) as { port: number };
-  expect(port).toBe(leased);
+  const closed = once(child, "close");
+  let finished = false;
+  let launchError: unknown;
+  void closed.then(() => { finished = true; }, (error: unknown) => { launchError = error; });
+  child.stdin.on("error", (error) => { launchError ??= error; });
+  child.stdin.write(`${JSON.stringify({ stateDir, origin: "https://auth.dev.example.test", nonce: "n", port: requestedPort })}\n`);
+  await expect.poll(() => stdout.includes("\n") || launchError !== undefined || finished,
+    { timeout: 20_000, message: "Relay did not emit a complete readiness line" }).toBe(true);
+  if (!stdout.includes("\n")) {
+    throw new Error(`Relay stopped before readiness (code ${child.exitCode}, signal ${child.signalCode}): ${stderr}`, { cause: launchError });
+  }
+  const { port } = JSON.parse(stdout.slice(0, stdout.indexOf("\n"))) as { port: number };
+  expect(port).toBe(Number(await readFile(boundPortFile, "utf8")));
   child.stdin.end("commit\n");
   const secret = "st_secretsecretsecretsecretsecret";
   for (const query of [`code=CODE-${secret}&state=${secret}`, `state=${secret}`, "x", `code=a&state=${secret}%0a`]) {
@@ -204,7 +235,7 @@ it("writes nothing but its readiness line, whatever callbacks it serves", async 
     response.resume(); response.once("end", resolve);
   }));
   child.kill("SIGTERM");
-  await exited;
+  await closed;
   expect(stdout).toBe(`${JSON.stringify({ nonce: "n", port })}\n`);
   expect(stderr).toBe("");
 }, 30_000);

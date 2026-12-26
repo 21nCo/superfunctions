@@ -312,6 +312,7 @@ export type AuthFnEventType =
   | 'authfn.api_key.enabled'
   | 'authfn.api_key.rotated'
   | 'authfn.api_key.revoked'
+  | 'authfn.api_key.verified'
   | 'authfn.2fa.enabled'
   | 'authfn.2fa.challenged'
   | 'authfn.region.lookup'
