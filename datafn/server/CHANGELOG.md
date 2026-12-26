@@ -55,6 +55,9 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
 
 ### Fixed
 
+- A merge through `/mutation` or `/transact` that creates a record now sets its
+  creation timestamp and actor, matching `/push`. Merging into an existing
+  record preserves its creation fields (DATA-256).
 - Closed legacy grant classifier edge cases: exact SQLite `REAL` timestamp
   compare-and-set guards, memory field-presence and `Object.is` compare-and-set
   semantics, physical-locator quarantine for malformed SQLite grant IDs, lossy

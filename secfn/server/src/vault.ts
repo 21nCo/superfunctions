@@ -160,6 +160,11 @@ export class VaultService {
     private readonly audit: AuditService,
   ) {}
 
+  /** Whether the storage has the transactions that creating a secret or secret set needs. */
+  get supportsTransactions(): boolean {
+    return this.db.capabilities.transactions.supported;
+  }
+
   async listNamespaces(input: { tenantId?: string } = {}): Promise<NamespaceRecord[]> {
     const rows = await this.db.findMany<NamespaceRecord>({
       model: "secfn_namespaces",

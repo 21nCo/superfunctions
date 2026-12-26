@@ -255,6 +255,42 @@ function* objectsOf(root: object): Generator<object> {
   }
 }
 
+const COMPONENT_MAPS = [
+  "schemas", "responses", "parameters", "examples", "requestBodies", "headers", "securitySchemes", "links", "callbacks", "pathItems",
+];
+
+function hasReference(value: unknown): value is { $ref: string } {
+  return typeof value === "object" && value !== null && typeof Reflect.get(value, "$ref") === "string";
+}
+
+/**
+ * For callers inside this package: where a document, or an external document supplied with it, has a `$ref` in place of
+ * component names, in its own `components` or in one of their maps. Names beside it would replace definitions of its
+ * target. Reads the documents as written and follows no reference.
+ */
+export function findComponentsReference(document: OpenAPIDocument, externalReferences?: ReadonlyMap<string, string>): string | undefined {
+  function find(root: unknown): string | undefined {
+    const components: unknown = typeof root === "object" && root !== null ? Reflect.get(root, "components") : undefined;
+    if (typeof components !== "object" || components === null) return undefined;
+    const map = COMPONENT_MAPS.find((name) => hasReference(Reflect.get(components, name)));
+    if (map) return `components map '${map}'`;
+    return hasReference(components) ? "components" : undefined;
+  }
+  const found = find(document);
+  if (found) return found;
+  for (const [uri, contents] of externalReferences ?? []) {
+    let external: unknown;
+    try {
+      external = parsePreloadedDocument(contents);
+    } catch {
+      continue; // Dereferencing reports it if a document refers to it.
+    }
+    const foundIn = find(external);
+    if (foundIn) return `${foundIn} of '${uri}'`;
+  }
+  return undefined;
+}
+
 /**
  * Carries the fields found beside a `$ref` through dereferencing, which merges the siblings into a new object. Each one
  * is marked by a field of its own, so the marks along a reference chain add up. Their prefix gets a number that no name

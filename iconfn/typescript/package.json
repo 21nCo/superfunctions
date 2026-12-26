@@ -1,6 +1,6 @@
 {
   "name": "@iconfn/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Build-time icon tooling over installed Iconify sets",
   "type": "module",
   "main": "./dist/index.cjs",
