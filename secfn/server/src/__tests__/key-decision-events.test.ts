@@ -175,6 +175,7 @@ describe("a failing sink", () => {
     ["rejects", async () => fail()],
     ["never settles", () => new Promise(() => {})],
     ["returns a thenable that throws", () => ({ then: fail })],
+    ["returns a callable thenable that throws", () => Object.assign(() => {}, { then: fail })],
     ["changes the event", (event) => Object.assign(event, { decision: "allow", category: "allowed", identity: {} })],
   ];
 
@@ -196,7 +197,36 @@ describe("a failing sink", () => {
   });
 });
 
+describe("a shared promise", () => {
+  it("that a sink returns every time is watched once", async () => {
+    const pending = new Promise<void>(() => {});
+    const then = vi.spyOn(pending, "then");
+    // Without this, `await` takes a native promise as it is and never calls `then`.
+    Object.defineProperty(pending, "constructor", { value: undefined });
+    const evaluate = createKeyPolicyEvaluator<TestRequest>({ ...sources, events: { ...collect, emit: () => pending } });
+    for (let call = 0; call < 5; call++) await evaluate(REQUEST, ACTION);
+    await settle();
+    expect(then).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("configuration", () => {
+  it("calls the methods of an instance as methods", async () => {
+    class Reporter implements KeyPolicyEvents<TestRequest> {
+      readonly prefix = "own-";
+      readonly events: KeyPolicyEvent[] = [];
+      requestId({ id }: TestRequest) {
+        return this.prefix + id;
+      }
+      emit(event: KeyPolicyEvent) {
+        this.events.push(event);
+      }
+    }
+    const events = new Reporter();
+    await createKeyPolicyEvaluator<TestRequest>({ ...sources, events })(REQUEST, ACTION);
+    expect(events.events.map(({ correlation }) => correlation.requestId)).toEqual(["own-req-1"]);
+  });
+
   it("does nothing without events, and decides the same", async () => {
     const clock = vi.spyOn(Date.prototype, "toISOString");
     const silent: KeyPolicyDecision[] = [];

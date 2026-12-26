@@ -160,17 +160,11 @@ export function createKeyPolicyEvaluator<TRequest>(
   const checkIp = ipPolicies.check.bind(ipPolicies);
   const report = events && createReporter(events);
 
-  return async (request, action) => {
+  const evaluate = async (request: TRequest, action: KeyPolicyAction): Promise<KeyPolicyDecision> => {
     const { permission } = action;
     const apiId = readId("id", action.apiId);
     if (typeof permission !== "string") throw new SecFnValidationError("Key policy permission must be a string");
 
-    const decision = await decide(request, permission, apiId);
-    report?.(request, apiId, decision);
-    return decision;
-  };
-
-  async function decide(request: TRequest, permission: string, apiId: string): Promise<KeyPolicyDecision> {
     const verified = await attempt(async () => readVerification(await verify(request)));
     if (!verified) return deny("verification_unavailable");
     const { refused, keyId, scopes } = verified;
@@ -193,25 +187,41 @@ export function createKeyPolicyEvaluator<TRequest>(
     if (ip?.allowed !== false) return deny("policy_unavailable", keyId);
     if (ip.reason === "client-unknown") return deny("client_address_unknown", keyId);
     return deny("ip_denied", keyId, ip.scope);
-  }
+  };
+  if (!report) return evaluate;
+
+  return async (request, { permission, apiId }) => {
+    const decision = await evaluate(request, { permission, apiId });
+    report(request, apiId, decision);
+    return decision;
+  };
 }
 
 /** Returns the function that hands a decision to `emit`. It never throws and leaves no rejection unhandled. */
 function createReporter<TRequest>(events: KeyPolicyEvents<TRequest>) {
-  const { requestId, emit } = events;
-  if (typeof requestId !== "function" || typeof emit !== "function") {
+  if (typeof events.requestId !== "function" || typeof events.emit !== "function") {
     throw new SecFnConfigError("Key policy events need the functions requestId and emit");
   }
+  const requestId = events.requestId.bind(events);
+  const emit = events.emit.bind(events);
+
+  // Each promise is watched once: a sink may return the same one every time, and it may never settle.
+  const watched = new WeakSet<object>();
+  const contain = (call: () => unknown): unknown => {
+    try {
+      const result = call();
+      if (((typeof result === "object" && result) || typeof result === "function") && !watched.has(result)) {
+        watched.add(result);
+        void attempt(() => result);
+      }
+      return result;
+    } catch {
+      return undefined;
+    }
+  };
 
   return (request: TRequest, apiId: string, decision: KeyPolicyDecision): void => {
-    let id: unknown;
-    try {
-      id = requestId(request);
-    } catch {
-      // Reported without an ID, so that the loss shows up where LogFn refuses the event.
-    }
-    // For an async `requestId`, whose rejection would otherwise go unhandled.
-    if (typeof id !== "string") void attempt(() => id);
+    const id = contain(() => requestId(request));
     const { keyId } = decision;
     const event: KeyPolicyEvent = {
       version: "1",
@@ -223,8 +233,7 @@ function createReporter<TRequest>(events: KeyPolicyEvents<TRequest>) {
       correlation: { requestId: typeof id === "string" ? id : "" },
       identity: { ...(keyId !== undefined && { keyId }), apiId },
     };
-    // Calls `emit` right away, and settles whatever it returns.
-    void attempt(() => emit(event));
+    contain(() => emit(event));
   };
 }
 
