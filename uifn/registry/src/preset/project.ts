@@ -52,6 +52,7 @@ export interface PresetMutationResult {
   unchanged: string[];
   rolledBack?: boolean;
   notRestored?: string[];
+  stagingLeft?: string;
   requiredActions?: RequiredProjectAction[];
   plan?: {
     code: string;
@@ -511,6 +512,7 @@ function mutate(options: PresetMutationOptions, mode: 'init' | 'apply'): PresetM
       written: committed.committed,
       unchanged: summary.filter((file) => file.operation === 'unchanged').map((file) => file.path),
       plan: resultPlan,
+      stagingLeft: committed.stagingLeft,
     };
   } catch (cause) {
     return mutationFailure(cause, Boolean(options.dryRun));

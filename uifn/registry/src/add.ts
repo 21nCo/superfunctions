@@ -22,6 +22,7 @@ export interface AddResult {
   plan?: Omit<RegistryInstallPlan, 'rootDir' | 'changes'>;
   rolledBack?: boolean;
   notRestored?: string[];
+  stagingLeft?: string;
   error?: { code: string; message: string; path?: string; conflicts?: unknown[] };
 }
 
@@ -32,5 +33,5 @@ export function addArtifact(options: AddOptions): AddResult {
   if (options.dryRun) return { ok: true, dryRun: true, written: [], unchanged: planned.plan.files.filter((file) => file.operation === 'unchanged').map((file) => file.path), lockUpdated: false, lockKey: planned.plan.lockKeys[0], plan: publicPlan };
   const committed = commitTransaction({ rootDir: planned.plan.rootDir, changes }, { faultAfterWrites: options.faultAfterWrites });
   if (!committed.ok) return { ok: false, dryRun: false, written: [], unchanged: [], lockUpdated: false, rolledBack: committed.rolledBack, notRestored: committed.notRestored, error: committed.error };
-  return { ok: true, dryRun: false, written: committed.committed.filter((file) => !file.startsWith('.uifn/')), unchanged: planned.plan.files.filter((file) => file.operation === 'unchanged').map((file) => file.path), lockUpdated: planned.plan.files.some((file) => file.path === '.uifn/registry.lock' && file.operation !== 'unchanged'), lockKey: planned.plan.lockKeys[0], plan: publicPlan };
+  return { ok: true, dryRun: false, written: committed.committed.filter((file) => !file.startsWith('.uifn/')), unchanged: planned.plan.files.filter((file) => file.operation === 'unchanged').map((file) => file.path), lockUpdated: planned.plan.files.some((file) => file.path === '.uifn/registry.lock' && file.operation !== 'unchanged'), lockKey: planned.plan.lockKeys[0], plan: publicPlan, stagingLeft: committed.stagingLeft };
 }

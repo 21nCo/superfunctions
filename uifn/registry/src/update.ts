@@ -21,6 +21,7 @@ export interface UpdateResult {
   plan?: Omit<RegistryInstallPlan<RegistryFramework | 'mixed'>, 'rootDir' | 'changes'>;
   rolledBack?: boolean;
   notRestored?: string[];
+  stagingLeft?: string;
   errors: Array<{ code: string; message: string; path?: string; conflicts?: DiffEntry[] | unknown[] }>;
 }
 
@@ -54,7 +55,7 @@ function runUpdate(options: UpdateOptions): UpdateResult {
   if (options.dryRun) return { ok: true, dryRun: true, updated: [], plan: publicPlan, errors: [] };
   const committed = commitTransaction({ rootDir: planned.plan.rootDir, changes }, { faultAfterWrites: options.faultAfterWrites });
   return committed.ok
-    ? { ok: true, dryRun: false, updated: planned.plan.resolved, plan: publicPlan, errors: [] }
+    ? { ok: true, dryRun: false, updated: planned.plan.resolved, plan: publicPlan, stagingLeft: committed.stagingLeft, errors: [] }
     : { ok: false, dryRun: false, updated: [], rolledBack: committed.rolledBack, notRestored: committed.notRestored, errors: [committed.error!] };
 }
 

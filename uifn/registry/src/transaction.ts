@@ -1,4 +1,7 @@
 import {
+  chmodSync,
+  chownSync,
+  copyFileSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -39,6 +42,8 @@ export interface TransactionResult {
   rolledBack: boolean;
   /** Project-relative paths that rollback skipped or could not restore. Set only when there are any. */
   notRestored?: string[];
+  /** Set only when the commit succeeded but its staging directory could not be removed: the directory's name. */
+  stagingLeft?: string;
   error?: { code: string; message: string };
 }
 
@@ -67,25 +72,34 @@ export function assertContainedPath(rootDir: string, relativePath: string): stri
 interface UndoStep { path: string; backup?: string }
 interface CreatedParents { path: string; top: string }
 
-/** Removes the directories a commit created for one path, from the deepest up to `top`, while they are empty. */
-function removeEmptyParents(target: string, top: string): void {
+/**
+ * Removes the directories a commit created for one path, from the deepest up to `top`, while they are empty.
+ * Returns the directory it could not remove, if any.
+ */
+function removeEmptyParents(target: string, top: string): string | undefined {
   for (let cursor = path.dirname(target); cursor === top || cursor.startsWith(`${top}${path.sep}`); cursor = path.dirname(cursor)) {
-    if (!existsSync(cursor)) continue;
-    if (readdirSync(cursor).length > 0) break;
-    rmdirSync(cursor);
+    try {
+      if (!existsSync(cursor)) continue;
+      if (readdirSync(cursor).length > 0) return undefined;
+      rmdirSync(cursor);
+    } catch {
+      return cursor;
+    }
   }
+  return undefined;
 }
 
 /**
- * Secures the original file itself, not a copy, before it is replaced or deleted. Restoring it then needs no new
- * file or space and keeps its owner and mode. A file on another filesystem than staging throws here, still untouched.
+ * Secures the original of an update while it stays in place, so that restoring it needs no new file or space and
+ * keeps its owner and mode. When that is not possible it throws, with the original still untouched.
  */
-function setAside(target: string, backup: string, operation: 'update' | 'delete'): void {
-  if (operation === 'update') {
-    // A hard link keeps the target in place until the new file replaces it. Not every filesystem allows one.
-    try { linkSync(target, backup); return; } catch { /* Move the file instead. */ }
-  }
-  renameSync(target, backup);
+function keepOriginal(target: string, backup: string): void {
+  try { linkSync(target, backup); return; } catch { /* Not every filesystem allows hard links: copy the file instead. */ }
+  copyFileSync(target, backup);
+  const original = lstatSync(target);
+  const copy = lstatSync(backup);
+  if (copy.uid !== original.uid || copy.gid !== original.gid) chownSync(backup, original.uid, original.gid);
+  chmodSync(backup, original.mode & 0o7777);
 }
 
 /** Puts an original file back by renaming it over the target, so nothing is ever written through the target. */
@@ -112,7 +126,10 @@ function rollBack(rootDir: string, stageRoot: string, steps: UndoStep[], created
     });
   }
   for (const created of [...createdParents].reverse()) {
-    attempt(created.path, () => removeEmptyParents(assertContainedPath(rootDir, created.path), created.top));
+    attempt(created.path, () => {
+      const left = removeEmptyParents(assertContainedPath(rootDir, created.path), created.top);
+      if (left) notRestored.add(path.relative(rootDir, left).split(path.sep).join('/'));
+    });
   }
   attempt(path.basename(stageRoot), () => rmSync(stageRoot, { recursive: true, force: true }));
   return [...notRestored];
@@ -156,22 +173,29 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
       const target = assertContainedPath(rootDir, change.path);
       const top = mkdirSync(path.dirname(target), { recursive: true });
       if (top) createdParents.push({ path: change.path, top });
-      if (change.operation !== 'create') {
-        const backup = path.join(originals, String(count));
-        setAside(target, backup, change.operation);
-        steps.push({ path: change.path, backup });
+      const backup = path.join(originals, String(count));
+      if (change.operation === 'delete') {
+        renameSync(target, backup);
+      } else {
+        if (change.operation === 'update') keepOriginal(target, backup);
+        renameSync(path.join(incoming, change.path), target);
       }
-      if (change.operation !== 'delete') renameSync(path.join(incoming, change.path), target);
-      if (change.operation === 'create') steps.push({ path: change.path });
+      // Recorded only now: a rename that throws has left its target as it was.
+      steps.push(change.operation === 'create' ? { path: change.path } : { path: change.path, backup });
       committed.push(change.path);
       count += 1;
       if (options.faultAfterWrites === count) throw error('UIFN_REGISTRY_TRANSACTION_INTERRUPTED', `Injected interruption after ${count} committed writes.`);
     }
-    rmSync(stageRoot, { recursive: true, force: true });
-    return { ok: true, committed, rolledBack: false };
   } catch (cause) {
     const notRestored = rollBack(rootDir, stageRoot, steps, createdParents);
     const code = typeof cause === 'object' && cause && 'code' in cause ? String(cause.code) : 'UIFN_REGISTRY_TRANSACTION_FAILED';
     return { ok: false, committed: [], rolledBack: notRestored.length === 0, ...(notRestored.length > 0 ? { notRestored } : {}), error: { code, message: cause instanceof Error ? cause.message : String(cause) } };
   }
+  // The commit is final here. Removing staging deletes the originals, so a failure must not start a rollback.
+  try {
+    rmSync(stageRoot, { recursive: true, force: true });
+  } catch {
+    return { ok: true, committed, rolledBack: false, stagingLeft: path.basename(stageRoot) };
+  }
+  return { ok: true, committed, rolledBack: false };
 }

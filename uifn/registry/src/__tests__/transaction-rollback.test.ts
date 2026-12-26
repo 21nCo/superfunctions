@@ -1,4 +1,4 @@
-import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -179,12 +179,13 @@ describe('transaction rollback', () => {
     expect(tree()).toEqual(before);
   });
 
-  it.each([true, false])('restores the original files themselves without writing anything (hard links: %s)', (hardLinks) => {
+  it.each([true, false])('restores the originals without writing anything (hard links: %s)', (hardLinks) => {
     seed('src/keep.ts', 'old keep\n');
     seed('src/drop.ts', 'old drop\n');
     chmodSync(inProject('src/keep.ts'), 0o4750);
     const before = tree();
-    const inodes = () => ['src/keep.ts', 'src/drop.ts'].map((name) => lstatSync(inProject(name)).ino);
+    // Without hard links an update keeps a copy, so only the deleted file is the same inode again.
+    const inodes = () => ['src/drop.ts', ...(hardLinks ? ['src/keep.ts'] : [])].map((name) => lstatSync(inProject(name)).ino);
     const originals = inodes();
     const noSpace = () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); };
     afterWriting('src/keep.ts', () => {
@@ -217,6 +218,55 @@ describe('transaction rollback', () => {
     const result = commitTransaction({ rootDir, changes: [change('update', 'src/keep.ts', 'old keep\n')] });
     expect(result).toMatchObject({ ok: false, rolledBack: true, error: { code: 'EIO' } });
     expect(tree()).toEqual(before);
+  });
+
+  it('keeps every committed change when removing staging fails part-way', () => {
+    seed('src/keep.ts', 'old keep\n');
+    seed('src/drop.ts', 'old drop\n');
+    const remove = rmSync.bind(fs);
+    vi.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+      if (!path.basename(String(target)).startsWith('.uifn-stage-')) return remove(target, options);
+      remove(path.join(String(target), 'old'), { recursive: true });
+      throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+    });
+    syncBuiltinESMExports();
+    const result = commitTransaction({ rootDir, changes: [
+      change('update', 'src/keep.ts', 'old keep\n'),
+      change('delete', 'src/drop.ts', 'old drop\n'),
+      change('create', 'src/made.ts'),
+    ] });
+    expect(result).toEqual({ ok: true, committed: ['src/keep.ts', 'src/drop.ts', 'src/made.ts'], rolledBack: false, stagingLeft: stagingLeft()[0] });
+    expect(readFileSync(inProject('src/keep.ts'), 'utf8')).toBe('new src/keep.ts\n');
+    expect(existsSync(inProject('src/drop.ts'))).toBe(false);
+    expect(readFileSync(inProject('src/made.ts'), 'utf8')).toBe('new src/made.ts\n');
+  });
+
+  it.each(['no file may enter the directory', 'the original cannot be copied'])('never moves the original of an update without hard links when %s', (reason) => {
+    seed('src/keep.ts', 'old keep\n');
+    const before = tree();
+    const refuse = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
+    vi.spyOn(fs, 'linkSync').mockImplementation(refuse);
+    if (reason === 'the original cannot be copied') vi.spyOn(fs, 'copyFileSync').mockImplementation(refuse);
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (path.dirname(String(to)) === inProject('src')) refuse();
+      renameOriginal(from, to);
+    });
+    syncBuiltinESMExports();
+    const result = commitTransaction({ rootDir, changes: [change('update', 'src/keep.ts', 'old keep\n')] });
+    expect(result).toMatchObject({ ok: false, committed: [], rolledBack: true, error: { code: 'EACCES' } });
+    expect(tree()).toEqual(before);
+  });
+
+  it('names the directory when a created directory cannot be removed', () => {
+    const removeDirectory = rmdirSync.bind(fs);
+    vi.spyOn(fs, 'rmdirSync').mockImplementation((target, options) => {
+      if (String(target).startsWith(inProject('lib'))) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      removeDirectory(target, options);
+    });
+    syncBuiltinESMExports();
+    const result = commitTransaction({ rootDir, changes: [change('create', 'lib/nested/one.ts')] }, { faultAfterWrites: 1 });
+    expect(result).toMatchObject({ ok: false, rolledBack: false, notRestored: ['lib/nested'], error: INTERRUPTED });
+    expect(existsSync(inProject('lib/nested/one.ts'))).toBe(false);
   });
 
   it('passes the paths that were not restored on to the add result', () => {

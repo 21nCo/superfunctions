@@ -33,5 +33,5 @@ export function removeInstalled(options: RemoveOptions) {
   }
   if (options.dryRun) return { ok: true, dryRun: true, removed: [], plan: changes.map(({ contents: _contents, ...change }) => change) };
   const committed = commitTransaction({ rootDir: options.rootDir, changes }, { faultAfterWrites: options.faultAfterWrites });
-  return committed.ok ? { ok: true, dryRun: false, removed: requested } : { ok: false, dryRun: false, removed: [], rolledBack: committed.rolledBack, notRestored: committed.notRestored, error: committed.error };
+  return committed.ok ? { ok: true, dryRun: false, removed: requested, stagingLeft: committed.stagingLeft } : { ok: false, dryRun: false, removed: [], rolledBack: committed.rolledBack, notRestored: committed.notRestored, error: committed.error };
 }
