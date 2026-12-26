@@ -38,8 +38,6 @@ import { findUserById, findUserByPrimaryEmail } from './users.js';
 
 const multiRegionEnvironmentConfig = Symbol.for('authfn.multiRegionEnvironmentConfig');
 const REGION_LOOKUP_RELEASES = Symbol.for('authfn.regionLookupReleases');
-/** How long another region leaves a released entry alone that its store did not expire. */
-const RELEASED_LOOKUP_WAIT_SECONDS = 60;
 const REGION_CLAIM_ATTEMPTS = 3;
 /** The sign-ups running now, by the id of the user each one created. */
 const runningSignUps = new Map<string, Map<symbol, unknown>>();
@@ -660,15 +658,13 @@ async function claimRegionLookup(
   for (let attempt = 0; attempt < REGION_CLAIM_ATTEMPTS; attempt += 1) {
     if (held !== null) {
       const existing = parseLookupRecord(held);
-      if (existing) {
-        const sameOwner = recordsReferToSameRegionUser(existing, record);
-        // Another registration of this user can still undo its claim, so a claim
-        // is replaced by this one. Without a swap no entry is ever undone.
-        if (sameOwner && existing.userId && !(store.compareAndSet && readClaim(held).claimId)) return undefined;
-        if (!sameOwner && !await isAbandonedLookup(config, held, existing, record)) return existing;
-      } else if (!canReplaceReleasedLookup(held, record.regionId)) {
-        throw new AuthFnRegionLookupUnavailableError();
-      }
+      if (!existing) throw new AuthFnRegionLookupUnavailableError();
+      const sameOwner = recordsReferToSameRegionUser(existing, record);
+      // A concurrent registration can undo its own claim. Replace it only
+      // when the claim was made in this namespace at this authority.
+      if (sameOwner && existing.userId
+        && !(store.compareAndSet && matchesClaimScope(config, held, existing, record))) return undefined;
+      if (!sameOwner && !await isAbandonedLookup(config, held, existing, record)) return existing;
       if (!store.compareAndSet) throw new AuthFnRegionLookupUnavailableError();
     }
     held = await writeRegionLookup(store, { key, expected: held, value }, onUndo);
@@ -677,8 +673,16 @@ async function claimRegionLookup(
   throw new AuthFnRegionLookupUnavailableError();
 }
 
-function readClaim(stored: string): { namespace?: unknown; claimId?: unknown } {
-  return JSON.parse(stored) as { namespace?: unknown; claimId?: unknown };
+function matchesClaimScope(
+  config: Pick<AuthFnRuntimeConfig, 'namespace'>,
+  stored: string,
+  existing: AuthFnRegionLookupRecord,
+  record: AuthFnRegionLookupRecord
+): boolean {
+  const claim = JSON.parse(stored) as { namespace?: unknown; claimId?: unknown };
+  return typeof claim.claimId === 'string'
+    && claim.namespace === namespace(config)
+    && normalizeAuthority(existing.authority) === normalizeAuthority(record.authority);
 }
 
 /**
@@ -695,10 +699,7 @@ async function isAbandonedLookup(
   if (!existing.userId
     || normalizeIdentifier(existing.identifier) !== record.identifier
     || existing.regionId !== record.regionId
-    || normalizeAuthority(existing.authority) !== normalizeAuthority(record.authority)) return false;
-  // Entries without a claim, or of another namespace, may name users kept elsewhere.
-  const claim = readClaim(stored);
-  if (typeof claim.claimId !== 'string' || claim.namespace !== namespace(config)) return false;
+    || !matchesClaimScope(config, stored, existing, record)) return false;
   return !await findUserById(config, existing.userId);
 }
 
@@ -750,59 +751,22 @@ async function writeRegionLookup(
 }
 
 /**
- * Removes the entry only while the key still holds `current`: a swap to a value
- * that has expired already. The key then reads as empty, so also a region on an
- * older version claims it with `setIfAbsent`.
+ * Expires the entry only while the key still holds `current`. A store that
+ * ignores TTL keeps the named claim, which older regions never refresh over.
  */
 async function expireRegionLookup(
   swap: NonNullable<RegionLookupStore['compareAndSet']>,
   key: string,
   current: string
 ): Promise<{ updated: boolean; existing?: string }> {
-  const released = releasedLookup(current);
   // In the past, so that a region whose clock is behind sees it expired too.
-  const result = await swap({ key, expected: current, value: released, ttlSeconds: -RELEASED_LOOKUP_WAIT_SECONDS });
+  const result = await swap({ key, expected: current, value: current, ttlSeconds: -60 });
   if (result.updated) {
     // Some stores keep a value whose lifetime is not positive. Where the first
     // swap expired the entry, this one finds nothing to change.
-    await swap({ key, expected: released, value: released, ttlSeconds: 0.001 }).catch(() => undefined);
+    await swap({ key, expected: current, value: current, ttlSeconds: 0.001 }).catch(() => undefined);
   }
   return result;
-}
-
-/**
- * What a released entry holds in a store that does not expire it. It names no
- * user: a region on an older version would take a named one for a conflict,
- * whose rollback deletes the key.
- */
-function releasedLookup(current: string): string {
-  const { userId: _userId, claimId: _claimId, ...entry } = JSON.parse(current) as Record<string, unknown>;
-  return JSON.stringify({
-    ...entry,
-    released: true,
-    releasedUntil: new Date(Date.now() + RELEASED_LOOKUP_WAIT_SECONDS * 1000).toISOString()
-  });
-}
-
-function readReleasedLookup(value: string | null): { regionId?: unknown; releasedUntil?: unknown } | null {
-  if (!value) return null;
-  try {
-    const parsed = JSON.parse(value) as { released?: unknown; regionId?: unknown; releasedUntil?: unknown } | null;
-    return parsed?.released === true ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The region that released an entry may replace it at once. Another region
- * waits, because the releasing region may still run an older version that
- * writes into it.
- */
-function canReplaceReleasedLookup(value: string | null, regionId: string): boolean {
-  const released = readReleasedLookup(value);
-  return released !== null
-    && (released.regionId === regionId || !(Date.parse(String(released.releasedUntil)) > Date.now()));
 }
 
 function recordsReferToSameRegionUser(
@@ -849,12 +813,9 @@ function findRegionPeerForRequest(
 }
 
 /**
- * Removes the directory entry of an identifier. In direct mode, while a local
- * user still has the identifier, the entry is removed only by an atomic swap
- * and only when it names that user: a sign-up that lost its claim rolls back
- * through here too, and the entry may be the winner's. A store without
- * `compareAndSet` keeps it. This check needs `database`; without it the entry
- * is deleted.
+ * Removes both directory keys for an identifier. In direct mode, a local user
+ * without a region profile may be rolling back a failed signup. In that case
+ * only an atomic swap of an entry naming that user can remove it.
  */
 export async function unregisterRegionLookupForIdentifier(
   config: Pick<AuthFnRuntimeConfig, 'stores' | 'namespace'> & Partial<Pick<AuthFnRuntimeConfig, 'database'>>,
@@ -864,14 +825,17 @@ export async function unregisterRegionLookupForIdentifier(
   const normalized = normalizeIdentifier(identifier);
   const store = pluginConfig.lookupStore;
   const { database } = config;
-  const user = store && database && pluginConfig.routing?.mode !== 'gateway'
-    ? await findUserByPrimaryEmail({ ...config, database }, normalized)
-    : null;
+  let signupUserId: string | undefined;
+  if (store && database && pluginConfig.routing?.mode !== 'gateway') {
+    const localConfig = { ...config, database };
+    const user = await findUserByPrimaryEmail(localConfig, normalized);
+    if (user && !await findRegionProfileByUserId(localConfig, user.id)) signupUserId = user.id;
+  }
   // Keep the legacy bare-key namespace from resurrecting a lookup after the
   // prefixed record is removed during a rolling migration.
   if (store) {
     for (const key of [regionLookupStoreKey(normalized), normalized]) {
-      if (user) await releaseLookupOfUser(store, key, user.id);
+      if (signupUserId) await releaseLookupOfUser(store, key, signupUserId);
       else await store.delete(key);
     }
   }
@@ -1059,7 +1023,7 @@ function serializeLookupRecord(record: AuthFnRegionLookupRecord): string {
 }
 
 function parseLookupRecord(value: string | undefined | null): AuthFnRegionLookupRecord | null {
-  if (!value || readReleasedLookup(value)) return null;
+  if (!value) return null;
   try {
     const parsed = JSON.parse(value) as Partial<AuthFnRegionLookupRecord>;
     return typeof parsed.identifier === 'string'

@@ -163,20 +163,21 @@ user, or it replaced an entry that nobody owns (see below) through
 
 If a password sign-up fails later, it undoes only its own write. Every claim stores a
 unique `claimId` (and the AuthFn `namespace`) next to the record, so
-`compareAndSet` changes the entry only while it still holds that claim. An
-inserted entry is swapped for one that has already expired (a `ttlSeconds` that is
-negative, then one just above zero for stores that ignore the first), so every
-region can claim the identifier again at once. An entry that had no `userId`
-(written before user ids were stored) gets its old value back.
+`compareAndSet` expires that exact value in place. It tries a negative
+`ttlSeconds`, then one just above zero for stores that ignore the first. Once
+the entry expires, any region can claim the identifier again. An entry that had
+no `userId` (written before user ids were stored) gets its old value back.
 
 A store that ignores `ttlSeconds`, such as the DynamoDB store with
-`ttlAttributeName: false`, keeps the entry, marked `"released": true` and without a
-`userId`. The same region can then sign the identifier up again at once; a sign-up
-in another region fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE` for 60 seconds (on
-an older version: with `AUTHFN_REGION_MISMATCH` until the entry is replaced).
+`ttlAttributeName: false`, keeps the named claim. An older region sees the
+`userId` and skips its legacy refresh write. An upgraded instance in the same region
+can take over the abandoned claim. Other regions return `AUTHFN_REGION_MISMATCH`
+and direct the sign-up to that region.
 
-A social sign-up that fails removes the entry in the same way, and only when it
-names its own user.
+A social sign-up that fails before its region profile is created can expire an
+entry only when it names its own user. Explicit unregistration of a registered
+account, including during account deletion, deletes both the current and legacy
+lookup keys even if the store lacks `compareAndSet`.
 
 A store may report `inserted: false` without `existing`, or fail while it
 writes. The plugin then reads the entry once more. If that does not show the
