@@ -73,6 +73,7 @@ function hasJsonHook(value: object): boolean {
 
 /** An array, or an object literal of any realm, whose every member JSON.stringify writes as it is. */
 function isPlainObject(value: object): boolean {
+  if (types.isProxy(value)) return false;
   const { isRawJSON } = JSON as { isRawJSON?: (value: unknown) => boolean };
   if (types.isBoxedPrimitive(value) || isRawJSON?.(value) || hasJsonHook(value)) return false;
   if (Array.isArray(value)) return true;

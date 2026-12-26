@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
+import { types } from "node:util";
 import { runInNewContext } from "node:vm";
 
 register("./fixtures/rev37-source-loader.mjs", import.meta.url);
@@ -97,6 +98,33 @@ test("an inherited toJSON getter is refused without running it", () => {
   assert.equal(reads, 0);
 });
 
+test("a Proxy with reads that differ from its descriptors is refused before its traps run", () => {
+  const traps = [];
+  const value = report((whole, finding) => {
+    whole.findings[0] = new Proxy(finding, {
+      get(target, key) {
+        traps.push("get");
+        return key === "impact" ? target.impact.repeat(1000) : Reflect.get(target, key);
+      },
+      getOwnPropertyDescriptor(target, key) {
+        traps.push("getOwnPropertyDescriptor");
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+      getPrototypeOf(target) {
+        traps.push("getPrototypeOf");
+        return Reflect.getPrototypeOf(target);
+      },
+      ownKeys(target) {
+        traps.push("ownKeys");
+        return Reflect.ownKeys(target);
+      },
+    });
+  });
+
+  assert.throws(() => measurePanelReport(value), { name: "TypeError", message: /plain JSON data/ });
+  assert.deepEqual(traps, []);
+});
+
 test("a report that contains itself is refused, and a shared object counts each time", () => {
   const cyclic = report(value => { value.extra = { list: [{ parent: value }] }; });
   assert.throws(() => JSON.stringify(cyclic), TypeError);
@@ -160,7 +188,7 @@ test("evidence that Markdown repeats for every finding is counted each time", ()
   assert.equal(measurePanelReport(repeated, json).fits, false);
 });
 
-test("measurement stops soon after the limit instead of walking the whole report", () => {
+test("measurement stops soon after the limit instead of walking the whole report", t => {
   const maxBytes = 100_000;
   let read = 0;
   const seen = new Set();
@@ -184,10 +212,18 @@ test("measurement stops soon after the limit instead of walking the whole report
       return Reflect.get(target, key);
     }
   };
+  const fixtures = new WeakSet();
   const large = report((value, finding) => {
-    value.findings = Array.from({ length: 1000 }, () => new Proxy({ ...finding, impact: "x".repeat(10_000) }, counted));
+    value.findings = Array.from({ length: 1000 }, () => {
+      const item = new Proxy({ ...finding, impact: "x".repeat(10_000) }, counted);
+      fixtures.add(item);
+      return item;
+    });
   });
+  const { isProxy } = types;
+  const guard = t.mock.method(types, "isProxy", item => !fixtures.has(item) && isProxy(item));
   const size = measurePanelReport(large, maxBytes);
+  guard.mock.restore();
   assert.equal(size.fits, false);
   assert.ok(size.json.bytes > maxBytes && size.json.bytes <= maxBytes + 10_000);
   assert.ok(read < 20, `read ${read} findings`);
