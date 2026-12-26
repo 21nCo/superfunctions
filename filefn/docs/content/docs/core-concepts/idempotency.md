@@ -21,10 +21,10 @@ x-idempotency-key: f9f1e51a-9a76-4c0a-9f96-3a5e1cdd2a8b
 The server:
 
 1. Computes a stable hash of the canonical request payload (`policy + fileName + size + mimeType + fileId + metadata`, plus the caller's owner and tenant).
-2. Looks up `uploadSessions` by `(idempotencyKey, ownerId, tenantId)`.
+2. Hashes the key with the caller's owner and tenant and looks the result up in `uploadSessions.scopedIdempotencyKey`, then among the caller's own sessions stored by [earlier servers](#sessions-stored-by-earlier-servers).
 3. If a row exists with the **same** payload hash → return the existing session.
 4. If a row exists with a **different** payload hash → fail with `FILEFN_IDEMPOTENCY_CONFLICT`.
-5. Otherwise → create a new session and store the key + hash.
+5. Otherwise → create a new session and store the hashed key + payload hash.
 
 A replayed session also reports its `status`. A `completed` one carries the stored `fileId` and `versionId` (a session completed by a server before 0.8 may carry neither; such a replay confirms nothing), and `versionConfirmed: true` while that version is still stored under its file, so the client confirms the file instead of uploading again, without needing read permission on it (when a file delete already marked the session, the replay gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED` instead, and a direct `fileFn.createUploadSession` call reports `versionConfirmed: false`); `expired` (past its TTL) and `aborted` are final: a direct `uploadFile` rejects with `FILEFN_UPLOAD_SESSION_ENDED` (`details.status`), so start again with a new key, while the offline queue moves to a new key on its own.
 
@@ -35,6 +35,12 @@ An offline replay (`@filefn/client`'s queue) also sends `x-filefn-replay-scope` 
 Servers before 0.8 read the key only from the header. 0.8 also honors an `idempotencyKey` in the JSON body (what `@filefn/client` 0.4 and earlier sent) for one minor version, with a deprecation warning; a request giving both must give the same value. A body-only key (no header and no `x-filefn-replay-scope`, the pre-0.5 form) returns its session while parts can still be uploaded (`pending`, or `in_progress` with no completion started): such a client ignores the replay fields and signs parts `1..totalParts`, then completes. A session that completed or whose completion started is returned with `totalParts: 0`, so the client signs no part and its completion call returns (or finishes) the one publication (a completed session that recorded no version of its own gets `409 FILEFN_UPLOAD_ALREADY_COMPLETED`). For an aborted or expired session, which published nothing, or a different payload under the key, it gets a fresh session without the key, as servers before 0.8 did. The header form replays every outcome.
 
 Unauthenticated (anonymous) callers get no idempotency: they all share one scope, and only the caller that created a session holds its `uploadSessionToken`, so a retry always creates a fresh session with its own token. The abandoned session expires on its own.
+
+## Sessions stored by earlier servers
+
+Before 0.9.0, `idempotencyKey` held the key: raw in 0.6 and earlier, hashed in 0.7 and 0.8. 0.9.0 stores new keys in `scopedIdempotencyKey` and only reads the old column, always requiring the session's owner and tenant to match the caller's. A raw key is matched whatever its shape, so one that looks like `idem_<sha256>` also replays its original session, unless a 0.7 or 0.8 server already started another session for a retry with it: that later session is then the one replayed. Another caller's old key never blocks or answers yours.
+
+The expiry sweep clears the old key of a completed session once the session expires, up to 900 sessions per sweep; the session itself stays, and a later retry with that key starts a new upload. The new column needs a migration before 0.9.0 serves traffic: see [Schema](../reference/schema#upgrade-to-schema-version-3).
 
 ## What's in the payload hash
 

@@ -24,3 +24,6 @@
   accept their `customer` object by setting `checkout.allowClientCustomer`.
 - An Apple refund of an older charge no longer undoes access restored while
   StoreKit was being read.
+- A request whose path has broken percent-encoding, such as
+  `/webhooks/%E0%A4%A`, gets a 400 with code `BILLFN_VALIDATION_ERROR` instead of
+  a 500.
