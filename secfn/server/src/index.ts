@@ -22,6 +22,17 @@ export type {
   KeyIpPolicyScope,
   KeyIpPolicyTarget,
 } from "./key-ip-policy.js";
+export { createKeyPolicyEvaluator, describeKeyPolicyDenial, KEY_POLICY_DENIAL_STAGES } from "./key-policy-eval.js";
+export type {
+  KeyPolicyAction,
+  KeyPolicyDecision,
+  KeyPolicyDenial,
+  KeyPolicyDenialCategory,
+  KeyPolicyDenialView,
+  KeyPolicyEvaluatorConfig,
+  KeyPolicyStage,
+  KeyPolicyVerification,
+} from "./key-policy-eval.js";
 export { SecFnRateLimiter } from "./rate-limit.js";
 export { VaultService } from "./vault.js";
 export { createSecFnRouter } from "./router.js";
