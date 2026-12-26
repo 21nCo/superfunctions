@@ -8382,7 +8382,10 @@ async function resolveProviderEventPriceReference(
   const schedulingOnly = normalizedType.includes('change_renewal_pref');
   const state = event.billingState;
   if (!schedulingOnly && state?.verifiedPriceId !== undefined) {
-    return findCatalogPriceReference(deps.catalog, provider, [state.verifiedPriceId], undefined, { match: 'price' });
+    return findCatalogPriceReference(deps.catalog, provider, [state.verifiedPriceId], undefined, {
+      match: 'price',
+      verifiedProductId: state.verifiedProviderProductId
+    });
   }
   const productId = schedulingOnly ? undefined : state?.verifiedProviderProductId;
   const raw = asRecord(state?.raw);
@@ -8492,23 +8495,27 @@ function selectPaidPriceById(
  * a provider product id. A product several prices share names the current
  * price if it is one of them, else the first of them when they are all in one
  * plan; across plans it names none, so the caller keeps its stored selection.
- * With `match`, only the specified ID is matched.
+ * With `match`, only the specified ID is matched. A verified product can
+ * narrow multiple exact price matches to the entries that sell that product.
  */
 function findCatalogPriceReference(
   catalog: BillFnCatalog,
   provider: BillingProviderName,
   references: Array<string | null | undefined>,
   currentPriceId?: string,
-  options: { match?: 'price' | 'product' } = {}
+  options: { match?: 'price' | 'product'; verifiedProductId?: string } = {}
 ): CatalogSelection | null {
   const prices = catalog.plans.flatMap((plan) =>
     plan.prices.filter((price) => price.provider === provider).map((price) => ({ plan, price }))
   );
   const named = references.filter((reference): reference is string => Boolean(reference));
   for (const reference of options.match === 'product' ? [] : named) {
-    const exact = prices.find((candidate) => candidate.price.priceId === reference);
-    if (exact) {
-      return exact;
+    const exact = prices.filter((candidate) => candidate.price.priceId === reference);
+    if (exact.length > 0) {
+      if (exact.length === 1 || options.verifiedProductId === undefined) {
+        return exact[0]!;
+      }
+      return exact.find((candidate) => candidate.price.providerProductId === options.verifiedProductId) ?? null;
     }
   }
   for (const reference of options.match === 'price' ? [] : named) {

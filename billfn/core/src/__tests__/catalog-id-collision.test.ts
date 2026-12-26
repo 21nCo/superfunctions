@@ -32,8 +32,8 @@ const catalog: BillFnCatalog = {
   }))
 };
 
-async function deliverState(ids: Partial<BillFnVerifiedBillingState>, priceId?: string) {
-  const env = await setupRefundTest([], { catalog });
+async function deliverState(ids: Partial<BillFnVerifiedBillingState>, priceId?: string, eventCatalog = catalog) {
+  const env = await setupRefundTest([], { catalog: eventCatalog });
   await env.billfn.quotaProvider.recordUsage({ ...SUBJECT, bytes: 0 });
   await env.deliver([{
     type: 'subscription.active',
@@ -61,6 +61,21 @@ describe('verified billing IDs in a catalog with a collision', () => {
     { verifiedPriceId: sharedId, verifiedProviderProductId: sharedId }
   ])('selects the catalog price from %j', async (ids) => {
     expect(await deliverState(ids)).toMatchObject({ planKey: 'price-plan', priceId: sharedId });
+  });
+
+  it.each([
+    { productId: 'test-duplicate-price-product', expectedPlan: 'duplicate-price-plan' },
+    { productId: sharedId, expectedPlan: undefined }
+  ])('uses $productId to disambiguate only entries with the verified price ID', async ({ productId, expectedPlan }) => {
+    const pricePlan = catalog.plans[0]!;
+    const duplicatePricePlan = {
+      ...pricePlan,
+      planKey: 'duplicate-price-plan',
+      prices: [{ ...pricePlan.prices[0]!, providerProductId: 'test-duplicate-price-product' }]
+    };
+    const eventCatalog = { plans: [...catalog.plans, duplicatePricePlan] };
+    const subscription = await deliverState({ verifiedPriceId: sharedId, verifiedProviderProductId: productId }, undefined, eventCatalog);
+    expect(subscription?.planKey).toBe(expectedPlan);
   });
 
   it.each([
