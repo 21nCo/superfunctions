@@ -1,6 +1,6 @@
 {
   "product": "apifn",
-  "implementation": "@apifn/core 0.4.0 (apifn/core/src/redact.ts on dev = linear/api-60@93b96d34b, unreleased) and @apifn/collections 0.0.8 (runner)",
+  "implementation": "@apifn/core 0.4.1 (apifn/core/src/redact.ts on dev = linear/api-60@93b96d34b with API-80, unreleased) and @apifn/collections 0.0.8 (runner)",
   "cases": {
     "apifn/vectors/shape-000": {"hidden":["15-32"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
     "apifn/vectors/shape-001": {"hidden":["10-27"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
@@ -320,6 +320,9 @@
     "apifn/capture/weak-header-ratelimit": {"hidden":["31-37"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
     "apifn/capture/weak-names": {"hidden":[],"missed":[],"kept":["68-75","109-115"],"lost":[],"details":{"unchanged":true}},
     "apifn/runner/redact-headers": {"hidden":["95-107"],"missed":[],"kept":[],"lost":[],"details":{"authorization":"[REDACTED]","requestBodyMarked":false}},
-    "apifn/runner/redact-bodies": {"hidden":["124-137","148-166","258-277"],"missed":[],"kept":["92-110"],"lost":[],"details":{"requestBodyMarked":true}}
+    "apifn/runner/redact-bodies": {"hidden":["124-137","148-166","258-277"],"missed":[],"kept":["92-110"],"lost":[],"details":{"requestBodyMarked":true}},
+    "apifn/api80/header-join": {"hidden":["exact:left field, right field","[REDACTED]:masked"],"missed":[],"kept":["77-86"],"lost":[],"details":{"provenance":true}},
+    "apifn/api80/basic-password": {"hidden":["18-50","exact:test-shape-value"],"missed":[],"kept":["51-59"],"lost":[],"details":{"unchanged":false}},
+    "apifn/api80/text-copy": {"hidden":["exact:test-shape-value"],"missed":[],"kept":["49-58"],"lost":[],"details":{"provenance":true}}
   }
 }
