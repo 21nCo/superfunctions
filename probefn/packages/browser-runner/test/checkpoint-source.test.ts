@@ -534,9 +534,8 @@ describe('browser checkpoint source', () => {
           expect(data.html).toContain('<button>71</button>');
           expect(data.html).toContain('<button>73</button>');
         } else if (artifact.kind === 'ax') {
-          expect(data.snapshot).not.toMatch(/7[2-7]"?$|textbox "7\d"|(?:text|generic)[^\n]*: "?7\d/m);
-          expect(data.snapshot).toMatch(/button "71"/);
-          expect(data.snapshot).toMatch(/button "73"/);
+          const rows = data.snapshot.split('\n').filter((row: string) => /\b7\d\b/.test(row));
+          expect(rows.map((row: string) => row.trim().replace(/ \[[^\]]+\]/g, ''))).toEqual(['- button "71"', '- button "73"']);
         } else {
           const rows: Array<{ role: string; name: string; text: string }> = data.elements;
           expect(rows.filter(row => /^7\d$/.test(row.name) || /^7\d$/.test(row.text)).map(row => [row.role, row.text]))
