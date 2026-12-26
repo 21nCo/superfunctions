@@ -379,16 +379,23 @@ export function validateEvidence(evidence, options = {}) {
   const policy = options.policy ?? readJson(contractPath('defect-policy.json'));
   const policyKeys = evidenceClassPolicyKeys.get(evidence.evidenceClass);
   const classExpiryHours = policyKeys?.map((key) => policy.evidenceExpiryHours?.[key]) ?? [];
-  const maximumExpiry = completedAt + Math.min(...classExpiryHours) * 60 * 60 * 1000;
-  if (!policyKeys) failures.push(issue('UIFN_EVIDENCE_MALFORMED', { reason: 'evidence-class-unknown' }));
-  else if (!classExpiryHours.every(Number.isFinite)) failures.push(issue('UIFN_EVIDENCE_MALFORMED', { reason: 'evidence-class-expiry-policy-missing' }));
-  else if (!Number.isFinite(expiresAt) || !Number.isFinite(completedAt)) failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
-  else if (expiresAt <= now) failures.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
-  else if (expiresAt > maximumExpiry) failures.push(issue('UIFN_EVIDENCE_STALE', {
-    expiresAt: evidence.expiresAt,
-    maximumExpiresAt: new Date(maximumExpiry).toISOString(),
-    reason: 'evidence-class-expiry-policy',
-  }));
+  if (!policyKeys || !classExpiryHours.every(Number.isFinite)) {
+    const reason = policyKeys ? 'evidence-class-expiry-policy-missing' : 'evidence-class-unknown';
+    const malformed = failures.find((entry) => entry.code === 'UIFN_EVIDENCE_MALFORMED');
+    if (malformed) malformed.reason = reason;
+    else failures.push(issue('UIFN_EVIDENCE_MALFORMED', { reason }));
+  } else if (!Number.isFinite(expiresAt) || !Number.isFinite(completedAt)) {
+    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  } else if (expiresAt <= now) {
+    failures.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
+  } else {
+    const maximumExpiry = completedAt + Math.min(...classExpiryHours) * 60 * 60 * 1000;
+    if (expiresAt > maximumExpiry) failures.push(issue('UIFN_EVIDENCE_STALE', {
+      expiresAt: evidence.expiresAt,
+      maximumExpiresAt: new Date(maximumExpiry).toISOString(),
+      reason: 'evidence-class-expiry-policy',
+    }));
+  }
   if (evidence.source?.dirty === true) failures.push(issue('UIFN_EVIDENCE_DIRTY'));
   if (evidence.status === 'blocked') failures.push(issue('UIFN_EVIDENCE_BLOCKED'));
   if (evidence.status === 'skipped') failures.push(issue('UIFN_EVIDENCE_SKIPPED'));

@@ -98,6 +98,31 @@ test('a known evidence class without a finite policy window is malformed', () =>
   }
 });
 
+test('an object without a callable toString is rejected as a policy window', () => {
+  const policy = readJson(`${contracts}/defect-policy.json`);
+  policy.evidenceExpiryHours.browserCompatibility = { toString: null };
+  assert.deepEqual(validateEvidence(evidenceOfClass('browser-compatibility'), { now: evidenceNow, policy }), [
+    { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-class-expiry-policy-missing' },
+  ]);
+});
+
+test('class diagnostics survive another malformed field without duplicating the code', () => {
+  const policy = readJson(`${contracts}/defect-policy.json`);
+  delete policy.evidenceExpiryHours.browserCompatibility;
+  for (const [evidenceClass, reason] of [
+    ['browserCompatibility', 'evidence-class-unknown'],
+    ['browser-compatibility', 'evidence-class-expiry-policy-missing'],
+  ]) {
+    const evidence = evidenceOfClass(evidenceClass);
+    evidence.schemaVersion = 99;
+    evidence.signatures = [];
+    assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, policy }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason },
+      { code: 'UIFN_EVIDENCE_UNSIGNED' },
+    ]);
+  }
+});
+
 test('combined manual and independent review evidence uses the smaller window', () => {
   for (const key of ['manualAssistiveTechnology', 'independentAccessibilityReview']) {
     const policy = readJson(`${contracts}/defect-policy.json`);
