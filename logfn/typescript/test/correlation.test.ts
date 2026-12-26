@@ -48,6 +48,49 @@ describe("correlation", () => {
     expect(events[0]).not.toHaveProperty("tenantId");
   });
 
+  it("reads a class getter for both root and child correlation", () => {
+    class RequestScope {
+      constructor(private readonly id: string) {}
+
+      get requestId() {
+        return this.id;
+      }
+    }
+    const { events, sinks } = capture();
+    const logger = new Logger({ name: "app", sinks, correlation: new RequestScope("root") });
+    logger.info("root");
+    logger.child({ correlation: new RequestScope("child") }).info("child");
+    expect(events.map((event) => event.requestId)).toEqual(["root", "child"]);
+  });
+
+  it("keeps logging when a correlation getter throws", () => {
+    const { events, sinks } = capture();
+    const faulty = {
+      get requestId(): string {
+        throw new Error("unavailable");
+      },
+    };
+    new Logger({ name: "app", sinks, correlation: faulty }).info("root");
+    const logger = new Logger({ name: "app", sinks, correlation: { requestId: "parent" } });
+    logger.child({ correlation: faulty }).info("child");
+    expect(events).toMatchObject([{ msg: "root" }, { msg: "child", requestId: "parent" }]);
+    expect(events[0]).not.toHaveProperty("requestId");
+  });
+
+  it("does not read correlation from Object.prototype", () => {
+    const { events, sinks } = capture();
+    Object.defineProperty(Object.prototype, "requestId", { value: "prototype", writable: true, configurable: true });
+    try {
+      const logger = new Logger({ name: "app", sinks, correlation: {} });
+      logger.info("root");
+      logger.child({ correlation: {} }).info("child");
+    } finally {
+      Reflect.deleteProperty(Object.prototype, "requestId");
+    }
+    expect(events).toHaveLength(2);
+    expect(events.every((event) => !Object.hasOwn(event, "requestId"))).toBe(true);
+  });
+
   it("ignores keys that are not correlation fields and values that are not records", () => {
     const { events, sinks } = capture();
     const extra = { level: "fatal", msg: "spoofed", other: 1, requestId: "request" } as LogCorrelation;

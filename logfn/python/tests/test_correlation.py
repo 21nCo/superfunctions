@@ -1,6 +1,7 @@
 import asyncio
 import pickle
 import re
+import sys
 from typing import Any, cast
 from unittest.mock import Mock
 
@@ -139,6 +140,21 @@ def test_an_id_that_is_not_a_string_is_written_as_text() -> None:
     logger.child(correlation=ids).info("child")
     assert events[0]["userId"] == "42"
     assert events[0]["tenantId"] == events[0]["requestId"] == "[unserializable]"
+
+
+@pytest.mark.parametrize("use_child", [False, True], ids=["root", "child"])
+def test_an_integer_id_beyond_the_string_conversion_limit(use_child: bool) -> None:
+    if not 0 < getattr(sys, "get_int_max_str_digits", lambda: 0)() <= 5000:
+        pytest.skip("integer conversion limit must be enabled and at most 5000 digits")
+    events: list[LogEvent] = []
+    ids = cast(LogCorrelation, {"requestId": 10**5000})
+    if use_child:
+        logger = Logger("app", [events.extend]).child(correlation=ids)
+    else:
+        logger = Logger("app", [events.extend], correlation=ids)
+    logger.info("kept")
+
+    assert events[0]["requestId"] == "[unserializable]"
 
 
 def test_a_long_id_reaches_the_pipeline_in_full_and_is_bounded_after_it() -> None:

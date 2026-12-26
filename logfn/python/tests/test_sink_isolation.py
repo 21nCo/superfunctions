@@ -4,8 +4,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from logfn import Logger
+from logfn import Logger, redact_event
 from logfn.types import LogEvent
+from logfn.validation import MAX_TRAVERSAL
 
 
 def test_every_sink_is_isolated_from_nested_changes_by_the_others() -> None:
@@ -49,6 +50,25 @@ def test_schema_key_subclass_keeps_the_canonical_message() -> None:
 
     assert [event["msg"] for event in events] == ["kept", "kept"]
     assert all("MSG" not in event for event in events)
+
+
+@pytest.mark.parametrize("past_budget", [False, True])
+def test_redaction_uses_the_real_text_of_a_schema_alias(past_budget: bool) -> None:
+    class SchemaAlias(str):
+        def __hash__(self) -> int:
+            return hash("userId")
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, str) and str.__str__(other) == "userId"
+
+    extra = {"extra": "x" * MAX_TRAVERSAL} if past_budget else {}
+    event = cast(LogEvent, {**extra, SchemaAlias("password"): "test-password", "requestId": "kept"})
+    redacted = {str.__str__(key): value for key, value in redact_event(event).items()}
+
+    assert "userId" not in redacted
+    assert redacted["requestId"] == "kept"
+    if not past_budget:
+        assert redacted["password"] == "[redacted]"
 
 
 def test_scalar_subclasses_reach_every_sink_as_plain_values() -> None:
