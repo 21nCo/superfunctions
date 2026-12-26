@@ -63,7 +63,7 @@ type AuthFnEvent = {
 | `authfn.handoff.started` | A handoff code was issued. | success | `kind` (`native` / `web`) |
 | `authfn.handoff.exchanged` | A handoff code was exchanged for a session. | success | `kind` |
 | `authfn.handoff.failed` | Handoff exchange failed. | failure | `kind`, `errorCode` |
-| `authfn.rate_limited` | A rate limiter rejected a request. | failure | `route`, `key`, `retryAfter` |
+| `authfn.rate_limited` | The built-in rate limiter refused a request. | rejected | `scope`, `dimension` (`ip` or `identifier`), hashed `key` |
 | `authfn.request.failed` | A request failed with a non-domain error (e.g., AUTHFN_INTERNAL_ERROR). | failure | `route`, `errorCode` |
 | `authfn.plugin.failed` | A plugin or config hook threw outside the domain envelope. Operator alarm. | failure | `pluginName`, `hookName`, `metadata.errorCode` |
 

@@ -9,7 +9,7 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 
 **Status: not published yet.** The API on these pages is not on npm yet. `@watchfn/core` 0.0.4 on npm is an older monitoring API with alerts and anomaly detectors, and it has no `createWatch` and no `./sqlite` or `./http` entry points, so the examples here won't run against it. Once the new version is released, install it with `npm install @watchfn/core`. The [source is on GitHub](https://github.com/21nCo/superfunctions/tree/dev/watchfn/typescript).
 
-Its dependency `@superfunctions/http` installs from npm. The SQLite storage (`@watchfn/core/sqlite`) also needs `@superfunctions/db` (`^0.3.2 || ^0.4.0`) and a SQLite adapter; the [quick start](/docs/quick-start) uses `drizzle-orm` and `better-sqlite3`.
+Its dependency `@superfunctions/http` installs from npm. The SQLite storage (`@watchfn/core/sqlite`) also needs `@superfunctions/db` (`^0.3.2 || ^0.4.0 || ^0.5.0`) and a SQLite adapter; the [quick start](/docs/quick-start) uses `drizzle-orm` and `better-sqlite3`.
 
 ## Pages
 

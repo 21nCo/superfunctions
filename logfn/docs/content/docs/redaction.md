@@ -44,7 +44,11 @@ Options: `keys` (extra sensitive key names), `allowlist` (exact exempt paths
 such as `user.email`, `items[0]`, `userId`; ctx paths start at the ctx root
 and other fields, `msg` included, are named by their field name, in one namespace, so
 `userId` exempts both the `userId` field and `ctx.userId`, but not
-`ctx.user.userId`), `patterns`, `replacement`
+`ctx.user.userId`), `trustedAllowlist` (the same for the checked facts in the
+`trusted` field, such as `trusted.region`; a path names nested fields only, so none exempts
+a fact whose own key contains `.` or `[`, and the usual rules apply to it; `allowlist` does not apply there, but naming `trusted` in it
+keeps the field from being masked as a whole: the names and values of a record are still
+redacted, a text is kept as it is), `patterns`, `replacement`
 (default `"[redacted]"`; it must not be empty or read as a sensitive key name
 such as `SECRET`, which throws; it is inserted
 literally, `$&` or `$1` are not expanded). Cycles become `"[circular]"` and
@@ -57,8 +61,12 @@ become `"[unserializable]"`, so serializing it runs no caller code. Own `__proto
 sanitization. Distinct keys that redact
 to the same text (two email keys) keep every value: later ones are stored
 under `"<key>#2"`, `"#3"` and so on, in key order (an allowlisted top-level name too). Schema field names (`msg`, `level`,
-`ctx`, `tags`, the ids) are never renamed or taken: an extra field whose name
-redacts to one is kept under `"<name>#2"`.
+`ctx`, `trusted`, `tags`, the ids) are never renamed or taken: an extra field whose name
+redacts to one is kept under `"<name>#2"`, for `trusted` with its value masked unless it had
+that name before. When a rule would rename the field `trusted`, or gives another
+field the name `trusted` or the name it would give `trusted`, the name written
+can differ from the one the rule gives, so to hide such a field list its
+original name in the `keys` of that same redactor.
 
 Every value kind is handled alike by redaction and sanitization: `NaN` and
 `Infinity` become text; `new String`, `new Number` and `new Boolean` (JS only) become
