@@ -18,8 +18,8 @@ import type { BillFnClient, BillFnClientErrorEnvelope } from './types.js';
  * - `granted`: access through a trial or comp grant, without a subscription.
  * - `pending`: the first payment is not confirmed yet.
  * - `trialing`, `active`: running; a one-time purchase is `active`.
- * - `payment_due`: a renewal payment failed; access continues for now.
- * - `paused`: on hold; `billing.endsAt` is set when it was also canceled.
+ * - `payment_due`: a renewal payment failed; access continues for now, also when the renewal was turned off.
+ * - `paused`: on hold, also when it was canceled during the hold.
  * - `canceled`: runs until `billing.endsAt` and does not renew.
  * - `ended`: the account had a plan and has no access now.
  */
@@ -44,7 +44,10 @@ export interface BillFnBillingSummary {
   price: BillFnPriceDefinition | null;
   /** The next renewal of an `active` or `trialing` subscription. */
   renewsAt: string | null;
-  /** When a `canceled` subscription ends, or a `paused` one that was canceled during its hold. */
+  /**
+   * When a `canceled` subscription ends. Also set for a `payment_due` or `paused` one whose renewal is off, unless its
+   * only known end is a paid period that is already over.
+   */
   endsAt: string | null;
 }
 
@@ -60,7 +63,8 @@ export interface BillFnSubscriptionSummaryData {
  * - `succeeded`: the account is on the new price.
  * - `scheduled`: accepted for the next renewal; the current price stays until then.
  * - `requires_action`: the host runs the `clientAction` of `change`, such as a payment page, and then refreshes.
- * - `unconfirmed`: `change` holds an error envelope that leaves open whether the change was applied.
+ * - `unconfirmed`: the change may have been applied, but nothing shows it yet. `change` holds an error envelope that
+ *   leaves this open, or an accepted reply whose subscription is not on the new price.
  * - `failed`: the change was refused; `change` holds the error envelope.
  */
 export type BillFnPlanChangeStatus =
@@ -119,6 +123,7 @@ interface ChangeTarget {
   subscriptionId: string;
   planKey: string;
   priceId: string;
+  provider: BillFnSubscription['provider'];
 }
 
 /** The change that blocks another one. */
@@ -182,7 +187,7 @@ export function createBillFnSubscriptionSummary(
       const { subscription } = next.entitlements;
       // A replacement subscription can be on the target price before it is paid, so it must also be running.
       const confirmed = held !== null && held.reason !== 'change_running'
-        && subscription?.priceId === held.target.priceId && subscription.planKey === held.target.planKey
+        && subscription && isOnTarget(subscription, held.target)
         && subscription.status !== 'pending' && subscription.status !== 'paused';
       if (confirmed) held = null;
       update({
@@ -238,7 +243,7 @@ export function createBillFnSubscriptionSummary(
       const change = reply.ok && !(reply.data?.subscription && reply.data.operationStatus)
         ? invalidResponse('subscription change')
         : reply;
-      const changeStatus = toChangeStatus(change);
+      const changeStatus = toChangeStatus(change, target);
       held = changeStatus === 'requires_action'
         ? { reason: 'action_required', target }
         : changeStatus === 'unconfirmed' ? { reason: 'outcome_unknown', target } : null;
@@ -278,8 +283,10 @@ function toSummary({ plans, entitlements: { entitlements: snapshot, subscription
   const billedPlan = findPlan(subscription.planKey);
   const { priceId, provider, currentPeriodEnd, trialEnd, cancelAt } = subscription;
   const renews = !oneTime && (status === 'active' || status === 'trialing');
-  // A cancellation during a hold keeps the hold. A `pending` one never started, so it has no end, only no renewal yet.
-  const ends = status === 'canceled' || (status === 'paused' && !oneTime && subscription.autoRenew === false);
+  // A failed renewal or a hold keeps its status when the renewal is off. The paid period can be over by then, and its end
+  // is not the subscription's. A `pending` one never started, so it has no end, only no renewal yet.
+  const stopsLater = (status === 'payment_due' || status === 'paused') && !oneTime && subscription.autoRenew === false;
+  const periodIsEnd = status === 'canceled' || (stopsLater && Date.parse(currentPeriodEnd ?? '') > Date.now());
   return {
     status,
     plan,
@@ -288,7 +295,7 @@ function toSummary({ plans, entitlements: { entitlements: snapshot, subscription
       plan: billedPlan,
       price: billedPlan?.prices.find((price) => price.priceId === priceId && price.provider === provider) ?? null,
       renewsAt: (renews && ((status === 'trialing' && trialEnd) || currentPeriodEnd)) || null,
-      endsAt: (ends && (cancelAt || currentPeriodEnd)) || null
+      endsAt: ((status === 'canceled' || stopsLater) && cancelAt) || (periodIsEnd && currentPeriodEnd) || null
     }
   };
 }
@@ -296,9 +303,9 @@ function toSummary({ plans, entitlements: { entitlements: snapshot, subscription
 function toSubscriptionStatus({ status, autoRenew }: BillFnSubscription, oneTime: boolean): BillFnSubscriptionSummaryStatus {
   if (status === 'pending' || status === 'paused') return status;
   if (status === 'canceled' || status === 'expired' || status === 'failed') return 'ended';
+  if (status === 'grace' || status === 'past_due') return 'payment_due';
   // A cancellation at the period end keeps the subscription's status; only its renewal is off.
-  if (!oneTime && autoRenew === false) return 'canceled';
-  return status === 'grace' || status === 'past_due' ? 'payment_due' : status;
+  return !oneTime && autoRenew === false ? 'canceled' : status;
 }
 
 /** The plan and price a change reaches, found as BillFn core does, or the reason it cannot be sent. */
@@ -322,13 +329,23 @@ function findChangeTarget(
   if (blockedBy) {
     return changeError('BILLFN_PRICE_NOT_ELIGIBLE', 403, 'The subscription cannot change to this price', { priceId, blockedBy });
   }
-  return { subscriptionId: subscription.id, planKey: plan.planKey, priceId };
+  return { subscriptionId: subscription.id, planKey: plan.planKey, priceId, provider: price.provider };
 }
 
-function toChangeStatus(change: BillFnChangeSubscriptionResponse | BillFnClientErrorEnvelope): BillFnPlanChangeStatus {
+/** Not by subscription id: a change can replace the subscription. */
+function isOnTarget({ planKey, priceId, provider }: BillFnSubscription, target: ChangeTarget): boolean {
+  return planKey === target.planKey && priceId === target.priceId && provider === target.provider;
+}
+
+function toChangeStatus(
+  change: BillFnChangeSubscriptionResponse | BillFnClientErrorEnvelope,
+  target: ChangeTarget
+): BillFnPlanChangeStatus {
   if (!change.ok) return isRefusal(change) ? 'failed' : 'unconfirmed';
   if (change.data.operationStatus === 'requires_action') return 'requires_action';
-  return change.data.changeRequest?.effectiveAt === 'next_renewal' ? 'scheduled' : 'succeeded';
+  if (change.data.changeRequest?.effectiveAt === 'next_renewal') return 'scheduled';
+  // Without a state from the provider, the reply has the stored subscription, still on the old price.
+  return isOnTarget(change.data.subscription, target) ? 'succeeded' : 'unconfirmed';
 }
 
 /** Whether an error proves that the change was not applied; any other one may have followed an applied change. */

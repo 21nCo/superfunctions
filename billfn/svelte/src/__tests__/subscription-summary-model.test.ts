@@ -5,6 +5,7 @@ import { createBillFnSubscriptionSummaryStore } from '../index.js';
 
 const meta = { timestamp: '2026-01-01T00:00:00.000Z' };
 const periodEnd = '2026-02-01T00:00:00.000Z';
+const futureEnd = '2999-02-01T00:00:00.000Z';
 const success = <T>(data: T) => ({ ok: true, data, meta });
 const failure = (code: string, status: number, details?: Record<string, unknown>) => ({
   ok: false, error: { code, message: 'Example failure', status, retryable: status >= 500, ...(details ? { details } : {}) }, meta
@@ -78,7 +79,7 @@ describe('BillFn subscription summary', () => {
 
   describe('current plan and billing', () => {
     const grant = { id: 'grant_example', kind: 'comp', expiresAt: periodEnd };
-    it.each([
+    it.each<{ name: string; reply: ReturnType<typeof account>; status: string; renewsAt?: string; endsAt?: string | null }>([
       { name: 'an active subscription', reply: account(), status: 'active', renewsAt: periodEnd },
       { name: 'a trial', reply: account(subscription({ status: 'trialing', trialEnd: meta.timestamp })), status: 'trialing', renewsAt: meta.timestamp },
       { name: 'a subscription canceled at the period end', reply: account(subscription({ autoRenew: false })), status: 'canceled', endsAt: periodEnd },
@@ -87,7 +88,17 @@ describe('BillFn subscription summary', () => {
       { name: 'a failed renewal', reply: account(subscription({ status: 'grace' }), snapshot('starter', 'grace')), status: 'payment_due' },
       { name: 'an overdue renewal', reply: account(subscription({ status: 'past_due' }), snapshot('starter', 'grace')), status: 'payment_due' },
       { name: 'a hold', reply: account(subscription({ status: 'paused' }), snapshot('starter', 'inactive')), status: 'paused' },
-      { name: 'a hold that was canceled', reply: account(subscription({ status: 'paused', autoRenew: false }), snapshot('starter', 'inactive')), status: 'paused', endsAt: periodEnd },
+      ...[
+        { state: 'grace', status: 'payment_due' }, { state: 'past_due', status: 'payment_due' }, { state: 'paused', status: 'paused' }
+      ].flatMap(({ state, status }) => [
+        { end: 'a period that is over', dates: { currentPeriodEnd: periodEnd }, endsAt: null },
+        { end: 'no period end', dates: { currentPeriodEnd: undefined }, endsAt: null },
+        { end: 'a period end ahead', dates: { currentPeriodEnd: futureEnd }, endsAt: futureEnd },
+        { end: 'its own end', dates: { cancelAt: meta.timestamp }, endsAt: meta.timestamp }
+      ].map(({ end, dates, endsAt }) => ({
+        name: `${state} without renewal and with ${end}`,
+        reply: account(subscription({ status: state, autoRenew: false, ...dates }), snapshot('starter', 'grace')), status, endsAt
+      }))),
       {
         name: 'a one-time purchase, which is not canceled',
         reply: account(subscription({ planKey: 'lifetime', priceId: 'lifetime_once', autoRenew: false, currentPeriodEnd: undefined }), snapshot('lifetime')),
@@ -301,6 +312,33 @@ describe('BillFn subscription summary', () => {
       replies['/entitlements'] = onPro;
       await store.refresh();
       expect(get(store)).toMatchObject({ changeStatus: 'succeeded', change: null });
+    });
+
+    it('does not take the same price of another provider for a finished change', async () => {
+      const { store, replies } = context;
+      replies['/subscriptions/change'] = needsPayment;
+      await store.change(toPro);
+      replies['/entitlements'] = account(
+        subscription({ id: 'sub_other', planKey: 'pro', priceId: 'pro_month', provider: 'apple' }), snapshot('pro')
+      );
+      await store.refresh();
+      expect(get(store)).toMatchObject({ changeStatus: 'requires_action', change: needsPayment });
+      replies['/entitlements'] = account(subscription({ id: 'sub_replacement', planKey: 'pro', priceId: 'pro_month' }), snapshot('pro'));
+      await store.refresh();
+      expect(get(store)).toMatchObject({ changeStatus: 'succeeded', change: null });
+    });
+
+    it('holds an accepted change until the subscription is on the new price', async () => {
+      const { store, replies, changes } = context;
+      const accepted = changed({ subscription: subscription(), entitlements: snapshot() });
+      replies['/subscriptions/change'] = accepted;
+      await expect(store.change(toPro)).resolves.toEqual(accepted);
+      expect(get(store)).toMatchObject({ changeStatus: 'unconfirmed', change: accepted, plan: { planKey: 'starter' } });
+      await expect(store.change(toPro)).resolves.toMatchObject({ ok: false, error: { details: { reason: 'outcome_unknown' } } });
+      expect(changes).toHaveLength(1);
+      replies['/entitlements'] = onPro;
+      await store.refresh();
+      expect(get(store)).toMatchObject({ changeStatus: 'succeeded', change: null, plan: { planKey: 'pro' } });
     });
 
     it('allows another change after the required action is dismissed', async () => {
