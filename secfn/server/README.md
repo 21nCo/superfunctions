@@ -182,6 +182,54 @@ The policy of the key and the policy of the API apply together, in this order:
 - The store must keep its entries: a policy lost to eviction or expiry no longer denies anyone. Use durable storage that returns the latest write to every instance, such as `createSqlAtomicKVStore` from `@superfunctions/db/adapters`, not a cache. If the store fails or a stored policy cannot be read, `check` rejects; treat that as a refusal. The error leaves out the store's own message, which can quote the policy, so log store failures in the store adapter.
 - To move an entry between the policy of a key and the policy of its API, add it to one before you remove it from the other. A check that runs during the move then still applies it.
 
+## Deciding whether a key may call
+
+`createKeyPolicyEvaluator` puts AuthFn's key verification, the key's scopes and the IP policies above together into one decision. Connect its sources once, when the service starts:
+
+```ts
+import type { IncomingMessage } from "node:http";
+import { hasScopes } from "authfn";
+import { verifyApiKey } from "authfn/core/api-keys";
+import { createClientAddressResolver } from "@secfn/core";
+import { createKeyPolicyEvaluator, describeKeyPolicyDenial, KeyIpPolicyService } from "@secfn/server";
+
+// authConfig, rootKey (what authenticateRootApiKey returned), store and readKey (the request's key, or "") are yours.
+const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
+  installation: "installation_main",
+  verify: (request) => verifyApiKey(authConfig, rootKey, readKey(request)),
+  hasScopes,
+  clientAddress: createClientAddressResolver({ trustedProxies: ["10.0.0.0/8"] }),
+  connection: (request) => ({ peerAddress: request.socket.remoteAddress, headers: request.headers }),
+  ipPolicies: new KeyIpPolicyService(store),
+});
+
+const decision = await evaluate(request, { permission: "orders:read", apiId: "api_orders" });
+if (!decision.allowed) {
+  telemetry(decision); // stage, category, keyId and scope
+  return respond(403, describeKeyPolicyDenial(decision)); // { allowed: false, code: "denied" }
+}
+```
+
+The first refusal ends the evaluation:
+
+| Stage | Category | Meaning |
+| --- | --- | --- |
+| `verify` | `invalid_key`, `disabled_key`, `expired_key`, `revoked_key` | What AuthFn found. No policy is read. |
+| `verify` | `verification_unavailable` | The verification failed, or returned something else than AuthFn does. |
+| `permission` | `permission_denied` | The key's scopes do not cover the permission. A missing, empty or malformed list covers nothing. |
+| `permission` | `permission_unavailable` | The scope check failed, as AuthFn's does for a permission that is not one `<owner>:<action>`. |
+| `ip` | `client_address_unknown` | The client address could not be determined, also when there is no IP policy. |
+| `ip` | `ip_denied` | An IP policy refuses the address. `scope` says whether it is the key's or the API's. |
+| `ip` | `policy_unavailable` | An IP policy could not be read. |
+
+- **Permissions are the key's AuthFn scopes** and mean what they mean in AuthFn: `*` covers everything and `orders:*` every action of `orders`. SecFn stores no permissions for a key. To change them, change the scopes in AuthFn; the next verification sees it.
+- **Only the connected sources count.** A call takes the request and the service's own names for the permission and the API. It has no input for a key ID, scopes, an owner or an address. SecFn cannot tell whether a function you connect verifies anything, so connect AuthFn's own, and return what `verifyApiKey` returned unchanged.
+- **One owner for all policies.** Store the policies under the same `owner` as `installation`. An API's deny list then applies to the keys of every tenant. The owner therefore does not keep tenants apart: code that lets a tenant read or write the policy of a key must first check that the key is that tenant's.
+- **Answer every denial alike**, with the same status and the result of `describeKeyPolicyDenial`. Which stage refused, and why, describes a protected policy. Pass `{ mayReadPolicy: true }` only when your own admin check allows this reader to see it; the view then adds `category` and `scope`, never a list entry or an address.
+- **Changes count from the next call on, on every instance**, because nothing is remembered between calls. This needs a policy store and an AuthFn database that answer with the latest write: a lagging replica, or a query cache in front of the database, can still give the old answer.
+- **A source that fails denies.** Its error is left out of the decision, so log it in the source. Only a mistake in `apiId`, or a `permission` that is not a string, rejects.
+- **Behind the AuthFn gateway**, a backend sees the gateway as its client. The gateway does not sign the client's address and passes on forwarding headers as the client sent them. Do not use IP policies in such a backend unless the ingress in front of the gateway sets the header `createClientAddressResolver` is configured to read, replacing what the client sent. The gateway itself, which the client or a trusted proxy connects to, can use them.
+
 ## Security defaults
 
 - **Admin routes fail closed.** Every `/admin/*` route requires the `authorize`
