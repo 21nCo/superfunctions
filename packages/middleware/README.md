@@ -64,7 +64,9 @@ const result = await limiter.check({ key: 'account-123', cost: 10 });
 ```
 
 The request is allowed when its whole cost still fits in the window. Otherwise
-it is denied and nothing is charged.
+it is denied and nothing is charged. The exception is a fractional
+limit: a request at cost 1 is allowed while the count is below it, so 2.5 admits
+three such requests. Use integer limits for an exact cap.
 
 - `remaining` is what is left in the window, so it can be above 0 on a denial.
   A request that costs no more than `remaining` still fits. `resetAt` is the end
