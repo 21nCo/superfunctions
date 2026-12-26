@@ -157,21 +157,24 @@ The losing region also rolls back any local writes it had begun. Implement
 `lookupStore.setIfAbsent` *before* you do any irreversible write in custom
 flows.
 
-A password sign-up completes only when it inserted the entry, the entry already
-belongs to its user, or the entry was left by a rolled-back sign-up of the same
-region (see below).
+A sign-up completes only when it inserted the entry, the entry already names its
+user, or it replaced an entry that nobody owns (see below) through
+`compareAndSet`.
 
-If the sign-up fails later, it undoes only its own write. Every claim stores a
+If a password sign-up fails later, it undoes only its own write. Every claim stores a
 unique `claimId` (and the AuthFn `namespace`) next to the record, so
 `compareAndSet` changes the entry only while it still holds that claim. An
-inserted entry is marked `"released": true` for 60 seconds, which counts as no
-entry; a region on an older version answers `AUTHFN_REGION_MISMATCH` until it
-expires. An entry that had no `userId` (written before user ids were stored)
-gets its old value back.
+inserted entry is marked `"released": true` without a `userId` for 5 seconds. The
+same region can sign the identifier up again at once; a sign-up in another region
+fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE` until the mark has expired (on an
+older version: `AUTHFN_REGION_MISMATCH`). An entry that had no `userId` (written
+before user ids were stored) gets its old value back.
+
+A social sign-up that fails removes the entry only when it names its own user.
 
 A store may report `inserted: false` without `existing`, or fail while it
 writes. The plugin then reads the entry once more. If that does not show the
-owner either, the password sign-up fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE`
+owner either, the sign-up fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE`
 (503) and rolls back its local writes. A winner's entry is never touched.
 
 A claim that could not be undone names a user that no longer exists. The next
@@ -184,13 +187,11 @@ database.
 Such a store cannot change an entry safely, so a sign-up never deletes or
 overwrites one there:
 
-- The entry of a failed sign-up stays and reserves the identifier for its
-  region. Other regions answer `AUTHFN_REGION_MISMATCH` and redirect there. The
-  next sign-up in that region completes, and the entry keeps routing to the right
-  region, but its `userId` stays the one of the failed sign-up.
-- A sign-up over an entry without a `userId` fails with
-  `AUTHFN_REGION_LOOKUP_UNAVAILABLE` until you add the `userId` or delete the
-  entry.
+- The entry of a failed password sign-up stays. Other regions answer
+  `AUTHFN_REGION_MISMATCH` and redirect to its region, where a sign-up fails with
+  `AUTHFN_REGION_LOOKUP_UNAVAILABLE` until you delete the entry.
+- A sign-up over an entry without a `userId` fails the same way until you add the
+  `userId` or delete the entry.
 
 Implement `compareAndSet` when your backend can; both bundled stores have it.
 

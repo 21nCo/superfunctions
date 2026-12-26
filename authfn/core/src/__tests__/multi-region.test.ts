@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestServer } from './test-server.js';
+import { cookieHeaderFromSetCookies, createGoogleFetcher } from './social-test-fixtures.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { authFnEmailOtpPlugin } from '@authfn/email-otp';
 import {
@@ -8,10 +9,16 @@ import {
   type AuthFnRegionLookupRecord
 } from '@authfn/multi-region';
 import { authFnPasswordPlugin } from '@authfn/password';
+import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 import type { ConditionalKVStoreAdapter, KVStoreAdapter } from '@superfunctions/db';
 import type { AuthFnDeliveryRequest, AuthFnPlugin, AuthFnRuntimeConfig } from '../index.js';
 import { findUserByPrimaryEmail } from '../core/users.js';
-import { buildLookupResult, lookupRegionByIdentifier, registerUserRegion } from '../core/regions.js';
+import {
+  buildLookupResult,
+  lookupRegionByIdentifier,
+  registerUserRegion,
+  unregisterRegionLookupForIdentifier
+} from '../core/regions.js';
 import { getLatestOtpChallenge } from '../core/verifications.js';
 import { signUpWithPassword } from '../core/passwords.js';
 import { AuthFnConflictError } from '../core/errors.js';
@@ -1216,8 +1223,13 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
       database,
       namespace: 'authfn',
       environment: authFnMultiRegionEnvironment({ regions, lookupStore }),
-      plugins: [authFnPasswordPlugin(), authFnMultiRegionPlugin()],
-      pluginRuntime: {},
+      plugins: [authFnPasswordPlugin(), authFnSocialOAuthPlugin(), authFnMultiRegionPlugin()],
+      pluginRuntime: {
+        socialOAuth: {
+          fetcher: createGoogleFetcher(),
+          providers: { google: { clientId: 'google-client-id', clientSecret: 'google-client-secret' } }
+        }
+      },
       ...(kv ? { stores: { kv } } : {})
     };
     const auth = createTestServer(config);
@@ -1228,6 +1240,18 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ email, password: 'Sup3rSecurePassphrase!' })
       })),
+      signUpWithGoogle: async () => {
+        const start = await auth.router.handle(new Request(`https://${regionId}.account.example.com/auth/social/start`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ provider: 'google', callbackMode: 'json' })
+        }));
+        const { data: { stateId } } = await start.clone().json();
+        return auth.router.handle(new Request(
+          `https://${regionId}.account.example.com/auth/social/callback/google?code=abc123&state=${encodeURIComponent(stateId)}`,
+          { headers: { cookie: cookieHeaderFromSetCookies(start.headers.getSetCookie()) } }
+        ));
+      },
       rowCounts: () => Promise.all(['users', 'password_credentials', 'region_profiles'].map(
         (model) => database.count({ model, namespace: 'authfn' })
       ))
@@ -1298,6 +1322,10 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     const refused = await us.signUp();
     expect(refused.status).toBe(503);
     expect((await refused.json()).error).toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', retryable: true });
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+    // A caller without undo state gets the same answer.
+    await expect(registerOwner(us.config, { ...store, compareAndSet: undefined }))
+      .rejects.toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE' });
     expect(values.get(key)).toBe(ownerlessEntry);
     await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
   });
@@ -1449,7 +1477,7 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   it.each([
     { failure: 'an unseen claim landed', unseen: true, status: 503 },
     { failure: 'the profile write failed', unseen: false, status: 500 }
-  ])('never deletes without a swap and converges on retry after $failure', async ({ unseen, status }) => {
+  ])('never deletes, or signs up over, an unproven entry without a swap after $failure', async ({ unseen, status }) => {
     const { values, store } = createSharedDirectory();
     let down = false;
     const conditionalOnly = {
@@ -1481,33 +1509,78 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     down = false;
     // Another region is sent to the one that holds the reservation.
     expect((await createRegion('eu', conditionalOnly).signUp()).status).toBe(409);
-    expect((await us.signUp()).status).toBe(200);
+    // The entry names a user that is gone, and nothing can replace it safely.
+    const retry = await us.signUp();
+    expect(retry.status).toBe(503);
+    expect((await retry.json()).error).toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', retryable: true });
     expect(values.get(key)).toBe(reservation);
-    await expect(us.rowCounts()).resolves.toEqual([1, 1, 1]);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
   });
 
   it.each([
-    { outcome: 'omits the winner', fails: false },
-    { outcome: 'fails', fails: true }
-  ])('raises no lookup error for a caller without undo state when the claim $outcome', async ({ fails }) => {
-    // Social sign-up passes no state and rolls back an AuthFn error by deleting
-    // the entry by identifier, which would remove the winner.
+    { loss: 'names the winner', released: false, status: 409 },
+    { loss: 'cannot show the winner', released: false, status: 503 },
+    { loss: 'swaps a released entry too late and cannot read the winner', released: true, status: 503 }
+  ])('keeps the winning entry when a social sign-up $loss', async ({ loss, released, status }) => {
     const { values, store } = createSharedDirectory();
+    const socialKey = 'authfn:region:ada@example.com';
+    if (released) {
+      values.set(socialKey, JSON.stringify({
+        ...JSON.parse(ownerlessEntry),
+        identifier: 'ada@example.com',
+        released: true,
+        releasedUntil: '2026-01-01T00:00:05.000Z'
+      }));
+    }
     const eu = createRegion('eu', store);
-    const us = createRegion('us', store);
-    const registered = registerOwner(us.config, {
+    let winningEntry: string | undefined;
+    const winElsewhere = async () => {
+      expect((await eu.signUpWithGoogle()).status).toBe(200);
+      winningEntry = values.get(socialKey);
+    };
+    const us = createRegion('us', {
       ...store,
+      get: async (id) => {
+        if (!winningEntry || status === 409) return store.get(id);
+        if (released) throw new Error('read failed');
+        return null;
+      },
       setIfAbsent: async (input) => {
-        expect((await eu.signUp()).status).toBe(200);
-        await store.setIfAbsent(input);
-        if (fails) throw new Error('response lost');
-        return { inserted: false };
+        if (released) return store.setIfAbsent(input);
+        await winElsewhere();
+        const result = await store.setIfAbsent(input);
+        return loss === 'names the winner' ? result : { inserted: result.inserted };
+      },
+      compareAndSet: async (input) => {
+        if (!winningEntry) await winElsewhere();
+        const result = await store.compareAndSet(input);
+        if (!result.updated) throw new Error('read failed');
+        return result;
       }
     });
 
-    if (fails) await expect(registered).rejects.toThrow('response lost');
-    else await expect(registered).resolves.toMatchObject({ userId: 'user_owner', regionId: 'us' });
-    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ regionId: 'eu' });
+    expect((await us.signUpWithGoogle()).status).toBe(status);
+    expect(winningEntry).toBeDefined();
+    expect([...values]).toEqual([[socialKey, winningEntry]]);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+    await expect(eu.rowCounts()).resolves.toEqual([1, 0, 1]);
+  });
+
+  it('unregisters the entry of a local user only when it names that user', async () => {
+    const { values, store } = createSharedDirectory();
+    const us = createRegion('us', store);
+    expect((await us.signUp()).status).toBe(200);
+    const unregister = () => unregisterRegionLookupForIdentifier(us.config, { regions, lookupStore: store }, email);
+    const own = values.get(key) ?? '';
+
+    for (const other of [ownerlessEntry, JSON.stringify({ ...JSON.parse(own), userId: 'user_elsewhere' })]) {
+      values.set(key, other);
+      await unregister();
+      expect(values.get(key)).toBe(other);
+    }
+    values.set(key, own);
+    await unregister();
+    expect(values.size).toBe(0);
   });
 
   it.each([
@@ -1578,22 +1651,36 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
   });
 
-  it.each(['us', 'eu'] as const)('lets region %s claim an entry that was released but has not expired', async (next) => {
+  it.each([
+    { next: 'us', waits: false },
+    { next: 'eu', waits: true }
+  ] as const)('lets region $next claim an entry released by region us (after it expired: $waits)', async ({ next, waits }) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T00:00:00.000Z') });
+    // The store never expires an entry, so the claim itself has to check the time.
     const { values, store } = createSharedDirectory(true);
     expect((await createRegion('us', store, 1).signUp()).status).toBe(500);
-    // A region on an older version must be able to read the entry: it signs up
-    // without a route when it cannot, and reports a mismatch when it can.
-    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({
+    const marker = values.get(key);
+    const entry = JSON.parse(marker ?? '{}');
+    // A region on an older version must read this as an entry of region us that
+    // names no user: it then writes its own user, instead of signing up without
+    // a route, or hitting a conflict and deleting the key.
+    expect(entry).toMatchObject({
       released: true,
       identifier: email,
-      userId: expect.any(String),
       regionId: 'us',
       authority: regions[0].authority,
       createdAt: expect.any(String),
       updatedAt: expect.any(String)
     });
+    expect(entry).not.toHaveProperty('userId');
 
     const region = createRegion(next, store);
+    if (waits) {
+      expect((await region.signUp()).status).toBe(503);
+      expect(values.get(key)).toBe(marker);
+      await expect(region.rowCounts()).resolves.toEqual([0, 0, 0]);
+      vi.setSystemTime(new Date('2026-01-01T00:00:05.000Z'));
+    }
     expect((await region.signUp()).status).toBe(200);
     const user = await findUserByPrimaryEmail(region.config, email);
     expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: user?.id, regionId: next });
