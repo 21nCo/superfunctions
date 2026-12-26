@@ -9,7 +9,7 @@ const meta = {
   title: "Stable/Splitter",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"splitter","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"f9f797b6510778fdb676dde0cff40d5b40d6ffc5003d78f5deb20b338fa09b6e","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"splitter","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"e26351353d172e9ee31cd5dffda85570e1ccb78a36ac7aade44ddae0399cb6b5","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 
