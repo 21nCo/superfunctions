@@ -3,6 +3,7 @@ import type { DeliveryProvider, DeliveryResult, EmailDeliveryRequest } from '@su
 import type { Adapter, RuntimeStores, TableSchema } from '@superfunctions/db';
 import type { Route, Router } from '@superfunctions/http';
 import type { ObservationEvent, ObservabilityInput, SuperfunctionObservability } from '@superfunctions/observability';
+import type { ApiKeyAdmission } from './core/api-keys.js';
 import type { AuthFnErrorCode } from './core/errors.js';
 import type { AuthFnScopeRegistry } from './core/scopes.js';
 import type { AuthFnCredentialPlacementSource } from './core/credential-placement-lifecycle.js';
@@ -722,6 +723,13 @@ export interface AuthFnServerConfig {
   stores?: RuntimeStores;
   /** Rate-limit policy for AuthFn routes; omit to disable rate limiting. */
   rateLimit?: AuthFnRateLimitConfig;
+  /**
+   * Admits or refuses each request with a key that `verifyApiKey` found allowed,
+   * such as by a per-key rate limit or a quota. It runs on every such check,
+   * also with `apiKeyVerificationCache`, and before the key is marked as used.
+   * The check fails when it throws or takes longer than 3 seconds.
+   */
+  apiKeyAdmission?: ApiKeyAdmission;
   /** Resolves request-specific authority, base URL, region, cookie, and OAuth environment values. */
   environment?: AuthFnEnvironmentResolver;
   /** Lifecycle hooks for overriding or observing core AuthFn user, session, account, and plugin behavior. */
