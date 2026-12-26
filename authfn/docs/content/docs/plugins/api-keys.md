@@ -376,13 +376,16 @@ const authApp = authfn({
 });
 ```
 
-It applies to `verifyApiKey` and `POST /auth/api-keys/verify`, and to nothing else. When you call `verifyApiKey` with a `config` of your own, set the option there and reuse the same `database` object: each one has its own cache.
+It applies to `verifyApiKey` and `POST /auth/api-keys/verify`, and to nothing else.
 
-- **What it saves.** The server remembers which user owns an allowed key. The next check with the same root key scope reads the key and its owner at the same time and writes nothing. An unowned key takes one read.
+**Turn it on only when database reads return every stored change.** With read replicas, or with a query cache in front of the database, a revoked or disabled key could stay `allowed` until the replica or the cache catches up. Cloudflare Hyperdrive caches reads by default, so use a configuration with caching disabled. Without this option the usage write reaches the primary database and still catches the change.
+
+- **What it saves.** After a key is `allowed`, the server remembers which user owns it. While the key was marked as used less than 60 seconds ago, the next check with the same root key scope asks for the key and its owner at once and writes nothing. An unowned key takes one read. The first check on each server and for each root key scope is a full one.
 - **Changes still apply at once.** Every check reads the stored key and its owner. A key that was disabled, revoked, expired or given other scopes before the call, or whose owner was disabled or deleted, gets its new answer on the very next call, whichever server or program stored the change. No schema change is needed.
 - **A change during the call.** A change stored while the two reads run may count only from the next call on, as with any read. Without the cache, AuthFn reads the key once more when it marks it as used, so it still sees a change that lands before that.
-- **What lags.** A key is marked as used only when its stored `lastUsedAt` is at least 60 seconds old. So `lastUsedAt` and `updatedAt`, and `authenticatedAt` in a placement context made from the key, can be up to 60 seconds behind.
-- **What is kept.** At most 10,000 entries in the memory of the process, the least recently used dropped first. An entry holds the owner's ID under a keyed hash that no other process can compute, never the secret or its stored hash. It is used only for the root key scope it was made for.
+- **What lags.** A repeated check does not mark the key as used again within those 60 seconds. So `lastUsedAt` and `updatedAt`, and `authenticatedAt` in a placement context made from the key, can be up to 60 seconds behind.
+- **What is kept.** At most 10,000 entries in memory for each server, the least recently used dropped first. An entry holds the owner's ID and the last-used time under a keyed hash that no other process can compute, never the secret or its stored hash. It is used only for the root key scope it was made for.
+- **Keep the server.** The entries belong to the server that `createServer` returns. Create it once and reuse it: with a new server for every request, as in a Worker that calls `createServer` inside `fetch`, nothing is ever remembered. When you call `verifyApiKey` with a `config` of your own, set the option there and reuse the same `database` object.
 
 ## Multi-region credential placement
 

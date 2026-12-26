@@ -6,7 +6,7 @@ import type {
   AuthFnRuntimeConfig,
   AuthFnUserRecord
 } from '../types.js';
-import { apiKeyOwnerCacheOf } from './api-key-owner-cache.js';
+import { apiKeyOwnerCacheOf, type KnownApiKey } from './api-key-owner-cache.js';
 import { updateRowOutcome } from './conditional-update.js';
 import {
   indexAuthFnCredentialPlacement,
@@ -744,9 +744,10 @@ export async function authenticateRootApiKey(
  * Verifies a customer key for the holder of a root key. `root` is what
  * `authenticateRootApiKey` returned for the caller with the same `config`. The
  * checks are those of `authenticateApiKey`, and an allowed key is marked as
- * used; with `apiKeyVerificationCache`, at most once in 60 seconds. A key
- * outside `root.rootScope`, a root key, and any value that is no key give the
- * same `invalid`. Emits `authfn.api_key.verified`.
+ * used, except by a repeated check with `apiKeyVerificationCache` that finds it
+ * marked less than 60 seconds ago. A key outside `root.rootScope`, a root key,
+ * and any value that is no key give the same `invalid`. Emits
+ * `authfn.api_key.verified`.
  */
 export async function verifyApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes' | 'observability' | 'apiKeyVerificationCache'>,
@@ -788,31 +789,42 @@ async function checkApiKeyInRootScope(
 
   const cache = apiKeyOwnerCacheOf(config.database);
   const entryKey = cache.entryKey(namespace(config), rootScope, secretHash);
-  const userId = cache.get(entryKey);
-  const warm = userId === undefined ? null : await checkKnownApiKey(config, secretHash, userId, options, covers, within);
-  if (warm) return warm;
-  const checked = await check();
-  if (checked.code === 'allowed') cache.set(entryKey, checked.record.userId ?? null);
-  else cache.entries.delete(entryKey);
+  const known = cache.entries.get(entryKey);
+  // A failed read decides nothing: the full check may not need that row, or reports the failure itself.
+  const warm = known && wasJustUsed(known.lastUsedAt, options?.now?.() ?? new Date())
+    ? await checkKnownApiKey(config, secretHash, known, options, covers, within).catch(() => null)
+    : null;
+  const checked = warm ?? await check();
+  if (checked.code === 'allowed' && checked.record.lastUsedAt) {
+    cache.set(entryKey, { userId: checked.record.userId ?? null, lastUsedAt: new Date(checked.record.lastUsedAt) });
+  } else {
+    cache.entries.delete(entryKey);
+  }
   return checked;
 }
 
 /** A key used less than this long ago is not marked as used again by a check that knows its owner. */
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
 
+/** A time ahead of this clock, from another server, counts by its distance too. */
+function wasJustUsed(lastUsedAt: Date, now: Date): boolean {
+  return Math.abs(now.getTime() - new Date(lastUsedAt).getTime()) < LAST_USED_WRITE_INTERVAL_MS;
+}
+
 /**
- * Checks a key whose owner is remembered: reads the key and that owner
- * together and writes nothing. Both rows are live, so a change stored before
- * the call is always seen, whoever wrote it. A change stored while the two
- * reads run counts from the next call on if its row was already read: as for
- * any read, but `checkApiKey` would still see one that lands before its usage
- * write. Null for anything but a key that may act and was marked as used
- * lately; `checkApiKey` then decides.
+ * Checks a key whose owner is remembered: asks for the key and that owner at
+ * once and writes nothing. A change stored before the call is seen, whoever
+ * wrote it, as long as the database answers reads with every stored change: a
+ * lagging replica or a query cache in front of it does not, and unlike
+ * `checkApiKey` there is no usage write here that would still see the change.
+ * A change stored while the two reads run counts from the next call on if its
+ * row was already read, as for any read. Null for anything but a key that may
+ * act and was marked as used lately; `checkApiKey` then decides.
  */
 async function checkKnownApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   secretHash: string,
-  userId: string | null,
+  { userId }: KnownApiKey,
   options: { now?: () => Date } | undefined,
   covers: (key: ApiKeyScopeColumns) => boolean,
   within: WhereClause[]
@@ -823,10 +835,9 @@ async function checkKnownApiKey(
   ]);
   if (!record || !covers(record) || (record.userId ?? null) !== userId || (userId !== null && !owner)) return null;
   const now = options?.now?.() ?? new Date();
-  if (readApiKeyStatus(record, now) !== 'active' || record.lastUsedAt == null) return null;
-  // A time ahead of this clock, from another server, counts by its distance too.
-  const age = Math.abs(now.getTime() - new Date(record.lastUsedAt).getTime());
-  return age < LAST_USED_WRITE_INTERVAL_MS ? { code: 'allowed', record, owner } : null;
+  return readApiKeyStatus(record, now) === 'active' && record.lastUsedAt && wasJustUsed(record.lastUsedAt, now)
+    ? { code: 'allowed', record, owner }
+    : null;
 }
 
 /** Fields are listed one by one so a new column stays private. */

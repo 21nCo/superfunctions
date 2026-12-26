@@ -94,7 +94,7 @@ The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its
 
 ### `apiKeyVerificationCache`
 
-Boolean, `false` by default. With `true`, repeated `verifyApiKey` calls for the same key take one round trip of reads and no write, and `lastUsedAt` can be up to 60 seconds behind. See [Plugins → API keys → Verification cache](../plugins/api-keys#verification-cache).
+Boolean, `false` by default. With `true`, a `verifyApiKey` call for a key that the same server verified for the same root key scope, and that was marked as used less than 60 seconds ago, asks for the key and its owner at once and writes nothing. `lastUsedAt` can then be up to 60 seconds behind. Do not turn it on with read replicas or a query cache in front of the database. See [Plugins → API keys → Verification cache](../plugins/api-keys#verification-cache).
 
 ## `app.createServer(config)` — runtime
 

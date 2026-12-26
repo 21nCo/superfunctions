@@ -117,6 +117,38 @@ describe.each(['memory', 'sqlite'] as const)('the verification cache on %s', (ki
     expect(await verify(secret)).toEqual({ result: cold.result, calls: ['findOne api_keys'], together: 1 });
   });
 
+  it('does not trust the time it remembers: the stored one decides', async () => {
+    const { ada, there, issue, verifierOf } = context;
+    const verify = await verifierOf(tenantOf(ada.id));
+    const { keyId, secret } = await issue(ada.id);
+    await verify(secret);
+    await there.database.update({ model: 'api_keys', where: where(keyId), data: { lastUsedAt: null }, namespace: 'authfn' });
+    expect((await verify(secret)).calls).toEqual([...WARM, ...COLD]);
+    expect((await findApiKeyById(there, keyId))!.lastUsedAt).toEqual(at(1_000)());
+  });
+
+  it('leaves a failed read to the full check', async () => {
+    const { ada, here, there, issue, verifierOf } = context;
+    const verify = await verifierOf(tenantOf(ada.id));
+    const { keyId, secret } = await issue(ada.id);
+    await verify(secret);
+    const { findOne } = here.database;
+    const fail = (model: string, times: number) => {
+      here.database.findOne = (async (params: { model: string }) => {
+        if (params.model === model && times-- > 0) throw new Error('test-failed-read');
+        return findOne(params as never);
+      }) as never;
+    };
+    fail('api_keys', 1);
+    expect((await verify(secret)).result.code).toBe('allowed');
+    fail('users', 2);
+    await expect(verify(secret)).rejects.toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR' });
+    // A revoked key needs no owner, so its answer does not depend on that read.
+    await revokeApiKeyById(there, keyId);
+    fail('users', 1);
+    expect((await verify(secret)).result.code).toBe('revoked');
+  });
+
   it('marks the key as used again once the stored time is 60 seconds old', async () => {
     const { ada, there, issue, verifierOf } = context;
     const verify = await verifierOf(tenantOf(ada.id));
@@ -124,12 +156,13 @@ describe.each(['memory', 'sqlite'] as const)('the verification cache on %s', (ki
     await verify(secret);
     const late = await verify(secret, at(61_000));
     expect(late.result.code).toBe('allowed');
-    expect(late.calls).toEqual([...WARM, ...COLD]);
+    expect(late.calls).toEqual(COLD);
     expect(await findApiKeyById(there, keyId)).toMatchObject({ lastUsedAt: at(61_000)(), updatedAt: at(61_000)() });
     expect((await verify(secret, at(62_000))).calls).toEqual(WARM);
     // Marked by a server whose clock is far ahead.
     await there.database.update({ model: 'api_keys', where: where(keyId), data: { lastUsedAt: LATER }, namespace: 'authfn' });
     expect((await verify(secret, at(63_000))).calls).toEqual([...WARM, ...COLD]);
+    expect((await verify(secret, at(64_000))).calls).toEqual(WARM);
   });
 
   it.each([
@@ -214,7 +247,7 @@ describe.each(['memory', 'sqlite'] as const)('the verification cache on %s', (ki
     for (const secret of [disabled.secret, 'ak_test-unknown-key']) await verify(secret);
     expect(entries.size).toBe(0);
     for (const { secret } of [owned, unowned]) await verify(secret);
-    expect([...entries.values()]).toEqual([ada.id, null]);
+    expect([...entries.values()]).toEqual([ada.id, null].map((userId) => ({ userId, lastUsedAt: at(1_000)() })));
     const held = JSON.stringify([...entries]);
     for (const { secret, keyId } of [owned, unowned]) {
       const hash = hashSecret(secret);
@@ -223,7 +256,7 @@ describe.each(['memory', 'sqlite'] as const)('the verification cache on %s', (ki
     // A refused key is forgotten.
     await revokeApiKeyById(there, owned.keyId);
     await verify(owned.secret);
-    expect([...entries.values()]).toEqual([null]);
+    expect([...entries.values()].map(({ userId }) => userId)).toEqual([null]);
   });
 
   it('changes nothing while it is off', async () => {
@@ -241,14 +274,14 @@ describe.each(['memory', 'sqlite'] as const)('the verification cache on %s', (ki
 describe('ApiKeyOwnerCache', () => {
   it('drops the least recently used entry at its bound', () => {
     const cache = new ApiKeyOwnerCache();
-    for (let index = 0; index < API_KEY_OWNER_CACHE_MAX_ENTRIES; index += 1) cache.set(`entry-${index}`, null);
-    expect(cache.get('entry-0')).toBeNull();
+    const known = { userId: null, lastUsedAt: NOW };
+    for (let index = 0; index < API_KEY_OWNER_CACHE_MAX_ENTRIES; index += 1) cache.set(`entry-${index}`, known);
+    cache.set('entry-0', known);
     for (const key of ['new-1', 'new-2', 'new-2']) {
-      cache.set(key, 'test-user');
+      cache.set(key, known);
       expect(cache.entries.size).toBe(10_000);
     }
     expect(['entry-0', 'entry-1', 'entry-2', 'entry-3'].map((key) => cache.entries.has(key))).toEqual([true, false, false, true]);
-    expect(cache.get('entry-1')).toBeUndefined();
   });
 
   it('keys an entry by namespace, whole scope and secret, differently in every process', () => {
