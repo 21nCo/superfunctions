@@ -22,6 +22,7 @@ import type {
   AuthFnSession
 } from './types.js';
 import { AuthFnConfigError, AuthFnUnauthenticatedError } from './types.js';
+import { assertValidApiKeyRateLimitConfig } from './core/api-key-rate-limits.js';
 import { assertValidScopeRegistry } from './core/scopes.js';
 import { pruneExpiredAuthRecords } from './core/pruning.js';
 
@@ -171,6 +172,9 @@ function createServer(
   }
   if (config.scopes !== undefined) {
     assertValidScopeRegistry(config.scopes);
+  }
+  if (server.apiKeyRateLimit !== undefined) {
+    assertValidApiKeyRateLimitConfig(server.apiKeyRateLimit);
   }
 
   const schema = getSchema(config);
