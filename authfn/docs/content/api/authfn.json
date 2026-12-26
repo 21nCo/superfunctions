@@ -254,6 +254,34 @@
         }
       }
     },
+    "/auth/api-keys/root": {
+      "post": {
+        "operationId": "issueRootApiKey",
+        "summary": "Issue a root key for one tenant of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/verify": {
+      "post": {
+        "operationId": "verifyApiKey",
+        "summary": "Verify an API key with a root key",
+        "tags": [
+          "authfn"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
     "/auth/environment": {
       "get": {
         "operationId": "getEnvironment",

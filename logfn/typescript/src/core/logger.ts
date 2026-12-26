@@ -3,6 +3,7 @@
  */
 
 import type {
+  LogCorrelation,
   LogEvent,
   LogLevel,
   LoggerOptions,
@@ -14,7 +15,7 @@ import type {
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
 import { mergeContext, sanitizeEvent, sanitizeValue, trustedFacts, trustedField, type TrustedFacts } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
-import { isErrorValue, isRecord, toError } from "../pipeline/redact.js";
+import { isErrorValue, isRecord, setOwn, tagText, toError } from "../pipeline/redact.js";
 
 // The error handlers whose work is running: those on the stack, plus, while
 // an async sink failure is reported, those that were running when that sink
@@ -46,6 +47,40 @@ function normalizeContext(ctx: unknown): Record<string, unknown> | undefined {
 // Tags that are not an array are ignored, never split into characters.
 const normalizeTags = (tags: unknown): string[] => (Array.isArray(tags) ? [...(tags as string[])] : []);
 
+const CORRELATION_FIELDS = ["traceId", "spanId", "requestId", "userId", "tenantId"] as const;
+
+// A copy of the correlation fields only, later layers winning, so no other
+// key of a caller's object can reach the top level of an event. A field set to
+// null or undefined clears the inherited value. Ids are text: any other value
+// is written the way a tag is, so a sink never gets a number for a string.
+function mergeCorrelation(...layers: Array<ChildLoggerOptions["correlation"]>): LogCorrelation {
+  const merged: LogCorrelation = {};
+  for (const layer of layers) {
+    if (layer === null || typeof layer !== "object" || layer === Object.prototype) continue;
+    for (const field of CORRELATION_FIELDS) {
+      try {
+        if (!Object.hasOwn(layer, field)) continue;
+        const value = layer[field];
+        if (value === undefined || value === null) delete merged[field];
+        else merged[field] = tagText(value);
+      } catch {
+        // An unreadable field leaves the inherited value in place.
+      }
+    }
+  }
+  return merged;
+}
+
+// A sanitized event is a tree of plain objects, arrays and primitives, at most
+// MAX_REDACTION_DEPTH deep. Not a JSON round trip, which turns -0 into 0.
+function copyPlain<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(copyPlain) as T;
+  if (typeof value !== "object" || value === null) return value;
+  const copy: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) setOwn(copy, key, copyPlain(item));
+  return copy as T;
+}
+
 interface ResolvedOptions {
   name: string;
   level: LogLevel;
@@ -54,6 +89,7 @@ interface ResolvedOptions {
   now: () => Date;
   baseContext?: Record<string, unknown>;
   baseTags?: string[];
+  correlation: LogCorrelation;
   onError: ErrorHandler;
 }
 
@@ -91,6 +127,7 @@ export class Logger {
       now: options.now ?? (() => new Date()),
       baseContext: normalizeContext(options.baseContext),
       baseTags: normalizeTags(options.baseTags),
+      correlation: mergeCorrelation(options.correlation),
       onError: options.onError ?? defaultErrorHandler,
     };
     this.facts = trustedFacts({}, normalizeContext(options.trustedContext));
@@ -159,6 +196,7 @@ export class Logger {
       msg: String(msg),
       name: this.options.name,
       version: DEFAULT_VERSION,
+      ...this.options.correlation,
     };
 
     // Merge context and tags
@@ -206,7 +244,7 @@ export class Logger {
     const provenance = activeHandlers;
     for (const sink of this.options.sinks) {
       try {
-        const result = sink([finalEvent]);
+        const result = sink([copyPlain(finalEvent)]);
         if (result && typeof (result as Promise<void>).then === "function") {
           // Not awaited here; flush() waits for it.
           const settled = Promise.resolve(result).then(
@@ -278,6 +316,7 @@ export class Logger {
       now: this.options.now,
       baseContext: overrides.ctx == null ? this.options.baseContext : { ...this.options.baseContext, ...normalizeContext(overrides.ctx) },
       baseTags: [...(this.options.baseTags ?? []), ...normalizeTags(overrides.tags)],
+      correlation: mergeCorrelation(this.options.correlation, overrides.correlation),
       onError: this.options.onError,
     });
     child.pending = this.pending;
