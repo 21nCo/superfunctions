@@ -2,6 +2,8 @@
  * Core type definitions for LogFn
  */
 
+import type { HttpSinkDropReason } from "./sinks/http.js";
+
 // ============================================================================
 // Log Levels
 // ============================================================================
@@ -103,6 +105,9 @@ export interface Sink {
 // Logger Configuration
 // ============================================================================
 
+/** Correlation ids, written as top-level fields of every event */
+export type LogCorrelation = Pick<LogEvent, "traceId" | "spanId" | "requestId" | "userId" | "tenantId">;
+
 /**
  * Logger configuration options
  */
@@ -138,6 +143,9 @@ export interface LoggerOptions {
   /** Base tags to include in all events */
   baseTags?: string[];
 
+  /** Correlation ids to include in all events; copied, and inherited by children */
+  correlation?: LogCorrelation;
+
   /** Receives pipeline and sink failures (default: console.error) */
   onError?: ErrorHandler;
 }
@@ -160,6 +168,32 @@ export interface ChildLoggerOptions {
 
   /** Additional tags to merge */
   tags?: string[];
+
+  /** Correlation ids to merge over the parent's; undefined clears an inherited one */
+  correlation?: { [Field in keyof LogCorrelation]?: LogCorrelation[Field] | undefined };
+}
+
+/** Why a sink lost an event: a reason of sinkHttp, or `sink_failed` when the sink call threw or rejected */
+export type SinkDropReason = HttpSinkDropReason | "sink_failed";
+
+/** What one sink of a logger lost */
+export interface LoggerSinkStats {
+  /** Function name of the sink, as in the onError context */
+  sink: string;
+  /** Async calls that have not settled; it keeps rising when a sink never settles */
+  pending: number;
+  /** flush() calls of the sink that threw or rejected */
+  failedFlushes: number;
+  /** Events lost, by reason; every reason is always present */
+  dropped: Record<SinkDropReason, number>;
+}
+
+/** Loss counters of a logger, its parent and its children together */
+export interface LoggerStats {
+  /** Events lost before any sink: a pipeline stage or the logger failed. Sampled events are not counted. */
+  dropped: number;
+  /** One entry per distinct sink, in the order of the `sinks` option; entries that are not functions share `invalidSink` */
+  sinks: LoggerSinkStats[];
 }
 
 // ============================================================================
