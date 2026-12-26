@@ -176,7 +176,7 @@ function opening(): RedactionCase[] {
       { ...post(JSON.stringify({ [SECRET]: [val("x!y"), number] })), diagnostics: [`got ${number}`], echo: `echo ${number}` }, [String(number)]),
     report(335, "pairs-after-malformed", "round 2: reads the readable pairs after a malformed one", two,
       [{ request: { url: GET, headers: {} }, response: { headers: [[], [AUTH, `Bearer ${two}`]], body: "" } }]),
-    row(343, "fragment-hops-work", "round 2: resolves fragment-only hops without a URL in linear work", "apifn.collectThenScrub", manyHops, [], { work: [2000, 16_000], options: { withheld: ["request.url"] } }),
+    row(343, "fragment-hops-work", "round 2: resolves fragment-only hops without a URL in linear work", "apifn.collectThenScrub", manyHops, ["h.example.test"], { work: [2000, 16_000], options: { withheld: ["request.url"] } }),
   ];
 }
 

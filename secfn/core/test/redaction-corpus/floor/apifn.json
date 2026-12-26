@@ -342,7 +342,7 @@
     "apifn/families/0322-dropped-grant": {"hidden":["147-172"],"missed":[],"kept":[],"lost":[],"details":{"echoed":true}},
     "apifn/families/0328-number-leaf": {"hidden":["129-137"],"missed":[],"kept":[],"lost":[],"details":{}},
     "apifn/families/0335-pairs-after-malformed": {"hidden":["116-141"],"missed":[],"kept":[],"lost":[],"details":{"echoed":true}},
-    "apifn/families/0343-fragment-hops-work": {"hidden":[],"missed":[],"kept":[],"lost":[],"details":{"withheld":true,"linear":true}},
+    "apifn/families/0343-fragment-hops-work": {"hidden":["28-42"],"missed":[],"kept":[],"lost":[],"details":{"withheld":true,"linear":true}},
     "apifn/families/0386-nested-url": {"hidden":["106-133"],"missed":[],"kept":["67-84"],"lost":[],"details":{"keeps":true,"echoed":true}},
     "apifn/families/0393-spanning-url-kept": {"hidden":[],"missed":[],"kept":["20-81"],"lost":[],"details":{"expected":true}},
     "apifn/families/0398-non-special-path-kept": {"hidden":["117-144"],"missed":[],"kept":[],"lost":[],"details":{"expected":true}},
