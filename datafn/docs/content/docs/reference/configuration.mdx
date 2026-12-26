@@ -53,7 +53,7 @@ const server = await createDatafnServer({ /* options below */ });
 | `limits.maxSortFields` | `number` | `10` | Max sort fields per query. |
 | `limits.maxAggregations` | `number` | `20` | Max aggregations per query. |
 | `limits.maxIdLength` | `number` | `255` | Max characters in a record id. |
-| `limits.maxBatchSize` | `number` | `500` | Max items in batch `/datafn/push` or `/datafn/mutation`. |
+| `limits.maxBatchSize` | `number` | `500` | Max items in batch `/datafn/query`, `/datafn/push`, or `/datafn/mutation`. |
 | `limits.maxBatchQueryConcurrency` | `number` | `20` | Max concurrent in-flight queries for batch `/datafn/query`. |
 
 ### Features

@@ -115,11 +115,12 @@ interface DatafnServerConfig<TContext = any> {
   /** Database adapter (e.g. drizzleAdapter, memoryAdapter) */
   database?: Adapter;
 
-  /** Server-side plugins */
-  plugins?: DatafnPlugin[];
+  /** Server-side plugins. Import DatafnServerComposablePlugin from @datafn/server. */
+  plugins?: DatafnServerComposablePlugin[];
 
   /**
-   * Authorization callback. Called on every request after JSON parsing.
+   * Authorization callback. Called after JSON parsing, once per read for
+   * a nonempty combined query and once per request elsewhere.
    * Return true to allow, false to reject with 403 FORBIDDEN.
    */
   authorize?: (
@@ -185,6 +186,23 @@ interface DatafnServerConfig<TContext = any> {
   dbMapping?: DbMapping;
 }
 ```
+
+Server rules run for each read of a combined request (an array sent to
+`POST /datafn/query`). Plugin authorization runs for all reads, then the host
+`authorize` callback runs for all reads, then `beforeQuery` runs for all reads.
+Each pass runs in request order, one read at a time, and exposes that read as
+`parsedBody` on the shared context. Assigning a query object to `parsedBody`
+during authorization replaces the read for subsequent rules and execution.
+A slow authorization rule adds its cost for each read. A refusal stops the
+whole request before any read executes.
+When the host returns a `kvKeys` policy, it applies only to that read.
+
+`afterQuery` receives the transformed read and its own result. Use
+`afterQueryList` to transform the full result list after the per-read hooks.
+A list of one still returns a list by default. An empty list is authorized
+once by the plugins and host and returns an empty list without query hooks.
+Rate limiting and route response hooks still run once for the request.
+Successful query envelopes include `rulesPerRead: true` beside `ok` and `result`.
 
 ### DbMapping
 
