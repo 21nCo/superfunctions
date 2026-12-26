@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,6 +100,17 @@ describe('walkFiles', () => {
     expect(await walkSorted(cwd)).toEqual(expected);
   });
 
+  it('returns matching symlinks to executable files in a Git worktree', async () => {
+    await write('src/init.ts', 'bin/tool');
+    await chmod(path.join(root, 'bin/tool'), 0o755);
+    await symlink('../bin/tool', path.join(root, 'src/tool.ts'), 'file');
+    git('init', '--quiet');
+
+    const expected = await legacy(root);
+    expect(expected).toContain(path.join(root, 'src/tool.ts'));
+    expect(await walkSorted(root)).toEqual(expected);
+  });
+
   it('matches legacy filename and exclude casing on this platform', async () => {
     await write('src/UPPER.TS', 'src/Build/generated.ts', 'src/entry.ts');
     expect(await walkSorted(root)).toEqual(await legacy(root));
@@ -131,6 +142,16 @@ describe('walkFiles', () => {
     const expected = globSync(patterns ? [...patterns] : legacySourcePatterns, {
       cwd: root, ignore: legacySourceIgnore, absolute: true, nodir: true,
     });
+    expect(await walkFiles(root, { patterns })).toEqual(expected);
+    git('init', '--quiet');
+    expect(await walkFiles(root, { patterns })).toEqual(expected);
+  });
+
+  it('starts literal source roots in pattern order regardless of prefix depth', async () => {
+    await write('packages/web/src/init.ts', 'lib/init.ts');
+    const patterns = ['packages/web/src/**/*.ts', 'lib/**/*.ts'];
+    const expected = globSync(patterns, { cwd: root, absolute: true, nodir: true });
+    expect(expected).toEqual(['packages/web/src/init.ts', 'lib/init.ts'].map(file => path.join(root, file)));
     expect(await walkFiles(root, { patterns })).toEqual(expected);
     git('init', '--quiet');
     expect(await walkFiles(root, { patterns })).toEqual(expected);

@@ -123,9 +123,9 @@ async function hasAlternateGitPath(visible: GitInventory, relative: string): Pro
   return false;
 }
 
-/** Start explicit paths outside cwd at their nearest literal directory, including absolute patterns. */
-function searchRoots(cwd: string, patterns: readonly string[]): Map<string, PatternCursor[]> {
-  const roots = new Map<string, PatternCursor[]>();
+/** Group patterns by their full literal directory prefix, in first occurrence order. */
+function searchRoots(cwd: string, patterns: readonly string[]) {
+  const roots = new Map<string, { directory: string; candidates: PatternCursor[]; literalDepth: number }>();
   for (const pattern of patterns) {
     if (pattern === '' || pattern.endsWith('/')) continue;
     const absolute = path.resolve(cwd, pattern);
@@ -141,11 +141,14 @@ function searchRoots(cwd: string, patterns: readonly string[]): Map<string, Patt
     const member = slash(path.relative(root, absolute));
     const first = slash(pattern).split('/')[0];
     const cursor = compilePattern(member, false, first !== '**');
-    const group = roots.get(root);
-    if (group) group.push(cursor);
-    else roots.set(root, [cursor]);
+    const wildcard = cursor.literals.indexOf(undefined);
+    const literalDepth = wildcard === -1 ? Math.max(0, cursor.literals.length - 1) : wildcard;
+    const prefix = path.join(root, ...member.split('/').slice(0, literalDepth));
+    const group = roots.get(prefix);
+    if (group) group.candidates.push(cursor);
+    else roots.set(prefix, { directory: root, candidates: [cursor], literalDepth });
   }
-  return roots;
+  return roots.values();
 }
 
 async function literalAliases(
@@ -284,6 +287,7 @@ export async function walkFiles(cwd: string, {
         // Git lists the link itself. Ask Git about its target before scanning the alias.
         const target = await realpath(file)
           .then(async resolved => {
+            if (!(await lstat(resolved)).isDirectory()) return null;
             await access(resolved, constants.X_OK);
             return resolved;
           })
@@ -301,10 +305,22 @@ export async function walkFiles(cwd: string, {
     }
   }
 
+  // Walk the literal directories first, keeping their Git and exclusion checks.
+  // Prefix depth must not change which search root emits its direct matches first.
+  let pending: DirectoryScan[] = [];
+  for (const { directory, candidates, literalDepth } of searchRoots(root, patterns.flatMap(pattern => [...expandBraces(pattern)]))) {
+    let scan: DirectoryScan | undefined = { directory, candidates, inventoryRoot: directory };
+    for (let depth = 0; scan && depth < literalDepth; depth++) {
+      // All candidates in this group have the same literal directory at this depth.
+      const children: DirectoryScan[] = [];
+      await visit(scan, children);
+      [scan] = children;
+    }
+    if (scan) pending.push(scan);
+  }
+
   // Emit direct matches before descending. The CLI uses the first match
   // when multiple initializations generate the same output filename.
-  let pending: DirectoryScan[] = Array.from(searchRoots(root, patterns.flatMap(pattern => [...expandBraces(pattern)])),
-    ([directory, candidates]) => ({ directory, candidates, inventoryRoot: directory }));
   while (pending.length > 0) {
     const children: DirectoryScan[] = [];
     for (const scan of pending) await visit(scan, children);
