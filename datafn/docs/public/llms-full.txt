@@ -9298,7 +9298,7 @@ const todos = toSvelteStore(
 );
 ```
 
-If the store is unsubscribed before the deferral fires, the signal is never created.
+If the store is unsubscribed before the deferral fires, the signal is never created. A store that is opened again starts at once.
 
 ### Lifecycle
 
