@@ -460,6 +460,32 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     });
   });
 
+  it("keeps the watched row when the adapter cannot set isolation for delivery", async () => {
+    const id = "attachment:cannot-deliver";
+    const adapter: Adapter = {
+      ...db,
+      capabilities: {
+        ...db.capabilities,
+        transactions: { ...db.capabilities.transactions, configurableIsolation: false, isolation: undefined },
+      },
+      transaction: (work, options) => {
+        if (options) throw new Error("This test adapter cannot set transaction isolation");
+        return db.transaction(work);
+      },
+    };
+    const app = await serveCleanup(adapter);
+    await app.attach(id, "kept");
+
+    const removed = await app.remove(id);
+
+    expect(removed.body.result).toMatchObject({
+      ok: false,
+      errors: [{ message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, retryable: true }],
+    });
+    expect(await currentRows(id)).toMatchObject([{ objectId: "kept" }]);
+    expect((await commitEvents(db)).some((row) => row.record_id === id)).toBe(false);
+  });
+
   it("refuses a transaction adapter that hides the deleted-row operation before any write", async () => {
     const id = "attachment:unprotected";
     const hidden = new Proxy(db, {

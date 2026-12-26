@@ -392,9 +392,16 @@ export async function runCommitEventTransaction<T>(
 ): Promise<T> {
   if (captureDeletes) assertCommitEventDeleteSupport(db);
   const transactions = db.capabilities?.transactions;
-  const useReadCommitted = fenceNamespace !== undefined && db.rawSql?.dialect === "postgres" &&
+  const postgres = db.rawSql?.dialect === "postgres";
+  const supportsReadCommitted =
     transactions?.configurableIsolation && transactions.isolation?.includes("read_committed");
-  const options = useReadCommitted ? { isolationLevel: "read_committed" as const } : undefined;
+  // The PostgreSQL drainer requires READ COMMITTED to process captured deletes.
+  if (captureDeletes && postgres && !supportsReadCommitted) {
+    throw commitEventsUnavailable(new Error("PostgreSQL commit-event delivery requires READ COMMITTED"));
+  }
+  const options = fenceNamespace !== undefined && postgres && supportsReadCommitted
+    ? { isolationLevel: "read_committed" as const }
+    : undefined;
   return runNamespaceWriteTransaction(db, eraseFence, async (tx) => {
     if (captureDeletes) verifyCommitEventDeleteTransaction(db, tx);
     if (fenceNamespace !== undefined) await takeCommitEventFence(tx, fenceNamespace);
