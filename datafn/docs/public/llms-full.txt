@@ -13413,6 +13413,24 @@ await client.switchContext({
 });
 ```
 
+Live queries follow the client to the new namespace. When the namespace changes:
+
+- Every signal lets go of its value: `get()` returns `undefined`, and each subscriber is called with `undefined` once. `loading` is `true` until the first read of the new namespace settles. This includes relation signals, count signals and KV signals with a `defaultValue`. A signal that needs no read, such as `recordsByIdsSignal` without ids, goes straight to its new value.
+- After that, a signal gives only values of the new namespace. If the first read fails, subscribers are called once more and `error` reports it; a KV signal then gives its default and a count signal gives `0`.
+- `mapSignal` and `combineSignals` give `undefined` as well, without calling your function, until every signal they read has an answer again.
+- A disposed signal gives `undefined` too.
+- Stores made with `toSvelteStore` and `toSvelteDataStore` show `initialData`, or `undefined` without it.
+
+Handle `undefined` in your subscribers, for example by showing a loading state:
+
+```typescript
+client.tasks.signal({}).subscribe((tasks) => {
+  render(tasks ?? []);
+});
+```
+
+The sync status signal gives the status of the new context right away. A switch that keeps the namespace, such as one that changes only `sync` or `e2ee`, keeps the values on screen until the new read settles.
+
 ## Storage Factory
 
 When `storage` is a factory function, DataFn calls it with the namespace string to create an isolated storage adapter:
