@@ -80,7 +80,7 @@ describe("trusted field", () => {
     for (const trustedContext of [undefined, {}, { region: undefined }]) {
       const { logger, events } = collect({ trustedContext });
       logger.info("m", { a: 1 }, ["t"]);
-      expect(events).toEqual([{ ts: "2026-01-14T12:00:00.000Z", level: "info", msg: "m", name: "svc", version: "0", ctx: { a: 1 }, tags: ["t"] }]);
+      expect(events).toStrictEqual([{ ts: "2026-01-14T12:00:00.000Z", level: "info", msg: "m", name: "svc", version: "0", ctx: { a: 1 }, tags: ["t"] }]);
     }
   });
 
@@ -278,6 +278,20 @@ describe("trusted field redaction", () => {
       expect(events[0].trusted).toEqual(inTrusted);
       expect(events[0].ctx).toEqual({ trusted: inCtx });
     }
+  });
+
+  const mail = "ops@example.com";
+  it.each<[string, string, Fields, Fields]>([
+    ["exempts the nested field a path names", "trusted.actor.email", { actor: { email: mail } }, { actor: { email: mail } }],
+    ["exempts the list item a path names", "trusted.actors[0]", { actors: [mail, mail] }, { actors: [mail, "[redacted]"] }],
+    ["masks a fact whose own key is written like a nested path", "trusted.actor.email", { "actor.email": mail }, { "actor.email": "[redacted]" }],
+    ["masks a fact whose own key is written like a list item", "trusted.actors[0]", { "actors[0]": mail }, { "actors[0]": "[redacted]" }],
+    ["masks what is inside a fact whose own key is written like a path", "trusted.actor.contact.email", { "actor.contact": { email: mail } }, { "actor.contact": { email: "[redacted]" } }],
+    ["masks a sensitive key inside such a fact", "trusted.actor.contact.token", { "actor.contact": { token: "t1" } }, { "actor.contact": { token: "[redacted]" } }],
+  ])("%s", (_name, path, trustedContext, expected) => {
+    const { logger, events } = collect({ trustedContext, pipeline: [redactSecFn({ trustedAllowlist: [path] })] });
+    logger.info("m");
+    expect(events[0].trusted).toEqual(expected);
   });
 
   it("masks a stage's own field of that name as a whole when it is no record", () => {

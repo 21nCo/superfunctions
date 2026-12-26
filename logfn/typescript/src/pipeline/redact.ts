@@ -73,6 +73,8 @@ export interface RedactionOptions {
 
   /**
    * Paths in the `trusted` field that skip redaction, such as `trusted.region`.
+   * A path names nested fields only: a fact whose own key contains `.` or `[`
+   * is always redacted, with all that is inside it.
    * Apart from allowlist, so an exemption for a checked fact never covers what
    * a caller put into `ctx.trusted`, nor the other way round.
    */
@@ -203,6 +205,8 @@ interface CompiledRedactor {
   allowlist: Set<string>;
   trustedAllowlist: Set<string>;
   isSensitive(key: string): boolean;
+  /** Whether no path exempts a key that itself reads as a path, nor anything inside it */
+  nestedPathsOnly?: boolean;
   /** Whether the rules keep the replacement itself */
   settled?: boolean;
 }
@@ -615,7 +619,8 @@ function redactNode(
     const used = new Map<string, number>();
     for (const [key, item] of Object.entries(value)) {
       const itemPath = childPath(path, key);
-      const allowed = redactor.allowlist.has(itemPath);
+      const rules = redactor.nestedPathsOnly && /[.[]/.test(key) ? { ...redactor, allowlist: new Set<string>() } : redactor;
+      const allowed = rules.allowlist.has(itemPath);
       // Keys are text too: a map keyed by URL or email must not leak them.
       const outputKey = uniqueKey(result, allowed ? key : redactText(key, redactor), used);
       setOwn(
@@ -623,7 +628,7 @@ function redactNode(
         outputKey,
         !allowed && (redactor.isSensitive(key) || redactor.isSensitive(outputKey))
           ? redactor.replacement
-          : redactNode(item, redactor, itemPath, ancestors, depth + 1)
+          : redactNode(item, rules, itemPath, ancestors, depth + 1)
       );
     }
     return result;
@@ -638,7 +643,7 @@ function redactTrusted(value: Record<string, unknown>, redactor: CompiledRedacto
   const allowlist = new Set(redactor.trustedAllowlist);
   if (value._truncated === true) allowlist.add("trusted._truncated");
   if (value._reason === "size_limit") allowlist.add("trusted._reason");
-  return redactNode(value, { ...redactor, allowlist }, "trusted", new Set(), 0);
+  return redactNode(value, { ...redactor, allowlist, nestedPathsOnly: true }, "trusted", new Set(), 0);
 }
 
 // Every top-level field is redacted, including fields outside the LogEvent
