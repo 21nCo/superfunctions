@@ -1029,6 +1029,25 @@ paths:
     });
 
     it.each([
+      ["plain characters", "!".repeat(100_000)],
+      ["escaped quotes and backslashes", '"!\\'.repeat(35_000)],
+      ["digits", "9".repeat(100_000)],
+    ])("reads past a contract string of 100,000 %s in linear time", async (_label, note) => {
+      const text = contract(int64('"maximum":9007199254740995'), `,"x-note":${JSON.stringify(note)},"x-last":-1.5e3`);
+      const started = performance.now();
+      const validator = await createOpenAPIRequestValidator(text);
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(validator.validate({ method: "GET", url: "/v?id=9007199254740995" }).valid).toBe(true);
+      expect(validator.validate({ method: "GET", url: "/v?id=9007199254740996" }).valid).toBe(false);
+    });
+
+    it("refuses a contract text with a long unclosed string in linear time", async () => {
+      const started = performance.now();
+      await expect(createOpenAPIRequestValidator(`"${"!".repeat(100_000)}`)).rejects.toThrow(OpenAPIRequestValidatorContractError);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    });
+
+    it.each([
       ["minLength", "{ type: string, minLength: 012 }"],
       ["maxLength", "{ type: string, maxLength: 0777 }"],
       ["minItems", "{ type: array, items: { type: string }, minItems: 012 }"],
@@ -1238,6 +1257,22 @@ paths:
       valid: true,
       parameters: { path: { id: "\ufffd" } },
     });
+  });
+
+  it("reads a base path or request path of 100,000 slashes in linear time", async () => {
+    const slashes = "/".repeat(100_000);
+    const options = { openapi: "3.1.0", info: { title: "Slash API", version: "1.0.0" }, paths: { "/v": { get: { responses: {} } } } };
+    const started = performance.now();
+    const long = await createOpenAPIRequestValidator(options, { basePath: `${slashes}a` });
+    const trimmed = await createOpenAPIRequestValidator(options, { basePath: `/api${slashes}` });
+    const root = await createOpenAPIRequestValidator(options, { basePath: slashes });
+    expect(long.validate({ method: "GET", url: `${slashes}a/v` }).valid).toBe(true);
+    expect(trimmed.validate({ method: "GET", url: "/api/v" }).valid).toBe(true);
+    expect(root.validate({ method: "GET", url: "/v" }).valid).toBe(true);
+    for (const url of [`${slashes}a`, `https:${slashes}a`, `https://example.invalid${slashes}a`]) {
+      expect(root.validate({ method: "GET", url }).valid).toBe(false);
+    }
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it("upper-cases only the methods Fetch does", async () => {

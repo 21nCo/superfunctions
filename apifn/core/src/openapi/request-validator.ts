@@ -281,9 +281,10 @@ function normalizeBasePath(basePath?: string): string {
   if (CONTROL_CHAR_RE.test(basePath) || !basePath.startsWith("/")) {
     throw new OpenAPIRequestValidatorContractError(`Invalid basePath '${basePath}': must start with '/'`);
   }
-  const trimmed = basePath.length > 1 ? basePath.replace(/\/+$/, "") : basePath;
-  if (trimmed === "/") return "";
-  return `/${splitPathSegments(trimmed).map(normalizePathSegment).join("/")}`;
+  let end = basePath.length;
+  while (end > 1 && basePath[end - 1] === "/") end -= 1;
+  if (end === 1) return "";
+  return `/${splitPathSegments(basePath.slice(0, end)).map(normalizePathSegment).join("/")}`;
 }
 
 function splitPathSegments(pathname: string): string[] {
@@ -695,7 +696,24 @@ interface ContractNumber {
 /** Contract numbers by parsed value; null when the contract text does not settle which decimal that value stands for. */
 type ContractNumbers = ReadonlyMap<number, ContractNumber | null>;
 
-const JSON_STRING_OR_NUMBER_RE = /"(?:[^"\\]+|\\.)*"|-?\d[\d.eE+-]*/g;
+/** The number literals of a JSON text, in one pass that never goes back: strings are skipped, not matched. */
+function jsonNumberLiterals(text: string): string[] {
+  const literals: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const start = i;
+    const char = text[i]!;
+    i += 1;
+    if (char === '"') {
+      while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+      i += 1;
+    } else if (char === "-" || (char >= "0" && char <= "9")) {
+      while (i < text.length && "0123456789.eE+-".includes(text[i]!)) i += 1;
+      literals.push(text.slice(start, i));
+    }
+  }
+  return literals;
+}
 
 function isJson(text: string): boolean {
   try {
@@ -731,9 +749,7 @@ function collectContractNumbers(
   };
   const addText = (text: string) => {
     if (isJson(text)) {
-      for (const [token] of text.matchAll(JSON_STRING_OR_NUMBER_RE)) {
-        if (!token.startsWith('"')) addLiteral(Number(token), token);
-      }
+      for (const literal of jsonNumberLiterals(text)) addLiteral(Number(literal), literal);
       return;
     }
     visit(parseDocument(text), {
