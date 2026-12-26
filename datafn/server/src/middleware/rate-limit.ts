@@ -22,13 +22,17 @@ export interface RateLimiter {
 
 const sharedDefaults = { windowMs: 60_000, maxRequests: 0, keyPrefix: "ratelimit:" };
 
+function epochCounterKey(key: string, windowSeconds: number): string {
+  return `${key}:${Math.floor(Date.now() / (windowSeconds * 1000))}`;
+}
+
 function createEpochLimiter(windowSeconds: number, increment: (key: string) => Promise<{ value: number }>) {
   // DataFn only calls check(), which needs just incr in epoch mode.
   const counter: Pick<AtomicKVStoreAdapter, "incr"> = {
-    incr: ({ key }) => increment(key.replace(/:epoch:\d+:(-?\d+)$/, ":$1")),
+    incr: ({ key }) => increment(key.slice(0, key.lastIndexOf(":epoch:"))),
   };
-  // Keep the original counter keys so a rolling upgrade continues charging
-  // the same quota across old and new instances.
+  // The input carries DataFn's original window index for both the local lock
+  // and the stored counter. Strip the shared limiter's additional suffix.
   return createRateLimiter({
     ...sharedDefaults,
     windowMs: windowSeconds * 1000,
@@ -57,12 +61,13 @@ export class AtomicRateLimiter implements RateLimiter {
   constructor(private atomicStore: AtomicStoreAdapter) {}
 
   check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
+    const counterKey = epochCounterKey(key, windowSeconds);
     // The store serializes increments across instances. A request doesn't
     // need to wait for a different request's I/O before using it.
     const limiter = createEpochLimiter(windowSeconds, (key) =>
       this.atomicStore.incr({ key, by: 1, ttlSeconds: windowSeconds }),
     );
-    return checkLimit(limiter, key, maxRequests, windowSeconds);
+    return checkLimit(limiter, counterKey, maxRequests, windowSeconds);
   }
 }
 
@@ -84,7 +89,7 @@ export class CacheRateLimiter implements RateLimiter {
       });
       this.limiters.set(windowSeconds, limiter);
     }
-    return checkLimit(limiter, key, maxRequests, windowSeconds);
+    return checkLimit(limiter, epochCounterKey(key, windowSeconds), maxRequests, windowSeconds);
   }
 }
 

@@ -37,6 +37,35 @@ describe("DataFn shared rate limiter", () => {
     expect(await store.get(`ratelimit:${key}:2`)).toBe("1");
   });
 
+  it("lets a cache check in the new window proceed while the previous window is still waiting", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(119_999);
+    const store = createMemoryAtomicKVStore();
+    let release!: () => void;
+    const pendingRead = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const limiter = new CacheRateLimiter({
+      ...store,
+      async get(key) {
+        if (key.endsWith(":1")) await pendingRead;
+        return store.get(key);
+      },
+    });
+    const previousWindow = limiter.check("query:test-client", 1, 60);
+
+    try {
+      clock.mockReturnValue(120_000);
+      const result = await Promise.race([
+        limiter.check("query:test-client", 1, 60),
+        new Promise<void>((resolve) => setImmediate(() => resolve())),
+      ]);
+      expect(result).toEqual({ allowed: true, remaining: 0 });
+    } finally {
+      release();
+      await previousWindow;
+    }
+  });
+
   it("keeps the local budget until a full window has elapsed since the first hit", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(59_999);
     const limiter = new MemoryRateLimiter();
