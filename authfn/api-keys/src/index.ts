@@ -15,8 +15,10 @@ import {
   getApiKey,
   listApiKeys,
   revokeApiKeyById,
+  rotateApiKey,
   setApiKeyEnabled,
   updateApiKey,
+  type RotateApiKeyInput,
   type UpdateApiKeyInput
 } from 'authfn/core/api-keys';
 import { resolveAuthFnCredentialPlacement } from 'authfn/core/credential-placement-lifecycle';
@@ -291,6 +293,47 @@ function createApiKeyRoutes(
     enabledRoute(false),
     enabledRoute(true),
     {
+      method: 'POST',
+      path: '/api-keys/:keyId/rotate',
+      meta: createAuthFnRouteMeta('rotateApiKey', 'Issue a replacement for an API key of the current user', {
+        mode: 'cookie-session',
+        csrf: true
+      }),
+      handler: async (request, context) => {
+        const state = await requireCookieSession(ctx.config, request);
+        assertValidCsrf(request, state);
+        const now = runtimeConfig.now?.() ?? new Date();
+        assertRecentAuthentication(state.sessionRecord, config, now);
+        const scope = { userId: state.user.id };
+        const { keyId } = context.params;
+        const { expiresAt } = await getApiKey(ctx.config, scope, keyId);
+        const input: RotateApiKeyInput = readApiKeyUpdate(await readOptionalJson(request), config, now);
+        // The new key's lifetime starts now, also when it keeps the old key's expiry.
+        if (input?.expiresAt === undefined) assertWithinMaxLifetime(expiresAt, config, now);
+        const created = await rotateApiKey(ctx.config, scope, keyId, input, {
+          now: runtimeConfig.now,
+          secretPrefix: config.secretPrefix,
+          credentialPlacement
+        });
+        await emitAuthEvent(ctx.config, {
+          type: 'authfn.api_key.rotated',
+          requestId: eventRequestId(request),
+          actorId: state.user.id,
+          userId: state.user.id,
+          outcome: 'rotated',
+          metadata: { keyId, replacedByKeyId: created.keyId, scopes: created.record.scopes ?? [] }
+        });
+        return jsonSuccess(request, {
+          keyId: created.keyId,
+          secret: created.secret,
+          secretReturnedOnce: true,
+          replacesKeyId: keyId
+        }, {
+          status: 201
+        });
+      }
+    },
+    {
       method: 'DELETE',
       path: '/api-keys/:keyId',
       meta: createAuthFnRouteMeta('revokeApiKey', 'Revoke an API key for the current user', {
@@ -342,7 +385,7 @@ function readPageLimit(limit: string | null): number | undefined {
 }
 
 /**
- * Refuses key creation, update and enabling from a session that was not signed in recently. The
+ * Refuses key creation, update, enabling and rotation from a session that was not signed in recently. The
  * session's creation time is its sign-in time; a session issued by a handoff
  * from another session is never treated as a fresh sign-in.
  */
@@ -397,7 +440,7 @@ function assertWithinMaxLifetime(expiresAt: Date | null | undefined, config: Api
   }
 }
 
-/** The body of an update with its expiry as a date; `updateApiKey` validates the fields. */
+/** The body of an update or rotation with its expiry as a date; the core call validates the fields. */
 function readApiKeyUpdate(body: unknown, config: ApiKeyPluginConfig, createdAt: Date): UpdateApiKeyInput {
   if (typeof body !== 'object' || body === null || !('expiresAt' in body)) {
     return body as UpdateApiKeyInput;

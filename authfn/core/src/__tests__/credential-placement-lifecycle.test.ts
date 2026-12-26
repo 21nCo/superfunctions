@@ -3,7 +3,7 @@ import { createRouter, type Router } from '@superfunctions/http';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import type { AuthFnPlugin, AuthFnRuntimeConfig } from '../index.js';
-import { authenticateApiKey, createApiKey, listApiKeysForUser, revokeApiKeyById, setApiKeyEnabled, updateApiKey } from '../core/api-keys.js';
+import { authenticateApiKey, createApiKey, listApiKeysForUser, revokeApiKeyById, rotateApiKey, setApiKeyEnabled, updateApiKey } from '../core/api-keys.js';
 import { deleteAccountForUser } from '../core/account.js';
 import { removePreVerificationAccess } from '../core/account-claim.js';
 import { issueSessionCookies } from '../core/cookies.js';
@@ -477,6 +477,33 @@ describe('AuthFn API key credential placements', () => {
 
     harness.clock.advance(3601);
     expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+  });
+
+  it('routes a rotated key next to the old one until the old one is retired', async () => {
+    const harness = createHarness();
+    const { config } = harness.cell('us-east-1');
+    const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+    const scope = { userId: ada.id };
+    const now = harness.clock.now;
+    const old = await createApiKey(config, { userId: ada.id, name: 'routed' }, { now });
+    const put = vi.spyOn(harness.index, 'put');
+    const settled = await Promise.allSettled([1, 2].map(() => rotateApiKey(config, scope, old.keyId, {}, { now })));
+    const [rotated] = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+    expect(settled.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+
+    expect((await harness.call(old.secret)).body.keyId).toBe(old.keyId);
+    expect((await harness.call(rotated!.secret)).body.keyId).toBe(rotated!.keyId);
+    // Of the entries both rotations wrote, only the stored key's still routes.
+    const routed = [];
+    for (const [entry] of put.mock.calls) {
+      if (await harness.index.resolve(entry.credentialHash)) routed.push(entry.credentialHash);
+    }
+    expect(put.mock.calls.length).toBe(2);
+    expect(routed).toEqual([hashAuthFnCredential(rotated!.secret)]);
+
+    await revokeApiKeyById(config, old.keyId, { userId: ada.id, now });
+    expect(await harness.call(old.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+    expect((await harness.call(rotated!.secret)).status).toBe(200);
   });
 
   it('reports a failed retirement as retryable once the revocation has committed', async () => {
