@@ -74,7 +74,9 @@ storage keys are what they were before: `keyPrefix` followed by the key.
   tenant id is present before you pass it.
 - A namespaced storage key is `@ns:<length>:<namespace>:` followed by
   `keyPrefix` and the key. In it a capital letter is written as `^` and the
-  small letter, and `^` as `^^`; the length counts the result.
+  small letter, and `^` as `^^`; the length counts the result. All of this and
+  the epoch ending count toward a store's key length limit, such as 512 bytes in
+  Cloudflare KV, so keep the namespace short or hash long keys.
 - The store must compare storage keys exactly, apart from case. No key, with or
   without a namespace, can then be written so that it reaches another
   namespace's bucket. Namespaces that differ only in case stay apart even in a
