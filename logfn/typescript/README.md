@@ -154,23 +154,40 @@ const parsed = fromKeyDecisionLogEvent(logEvent); // { valid: true, event, issue
 
 There is no free text. Ids are 1 to 255 letters, digits, `_`, `.` or `-`;
 `category` is a lowercase code of at most 64 characters; a scope is `*`, a name,
-`owner:action` or `owner:*`. Anything else (unknown fields and versions, spaces,
-quotes, header text, URLs, emails) is refused, and so is a value shaped like a
-credential: `ak_`, `rk_` and `sk_` keys, AuthFn secrets with any prefix, JWTs,
-and long opaque base64 (32 characters or more) or hex (40 or more).
+`owner:action` or `owner:*`, and an event holds at most 100 scopes: AuthFn does
+not limit the scopes of a key, so shorten a longer list. Anything else (unknown
+fields and versions, spaces, quotes, header text, URLs, emails) is refused, and
+so is a value shaped like a credential: `ak_`, `rk_` and `sk_` keys, AuthFn
+secrets with any prefix, Google client secrets, Slack tokens, JWTs, hex of 40
+characters or more, and long opaque values. A long opaque value is 32 or more
+letters, digits, `_` or `-`, with a capital, a lowercase letter and a digit,
+that has more than 28 characters left without its separators and readable parts
+(words, numbers and hex groups between separators). So `user_` with a
+27-character mixed-case id and `Acme-` with a UUID are accepted.
 `createKeyDecisionEvent` and `toKeyDecisionLogEvent` then throw
 `KeyDecisionEventError`, so catch it where an event must not affect a decision;
-`validateKeyDecisionEvent` returns the issues. Neither repeats the refused input.
+`validateKeyDecisionEvent` returns the issues. Neither repeats the refused
+input.
 
 A scope whose owner is an HTTP auth header name (`authorization`, `cookie`,
 `apikey`, `x-…`, or a name ending in `-key`, `-token`, `-secret`, `-session` and the
 like) is refused, because `cookie:value` could be a header. Leave such a scope
 out of the event; `api_key:read` is fine.
 
-Limits: a short secret that looks like a plain id or scope name cannot be
-recognized, so never pass one. Use your own request id, not a caller's header.
-`sinkHttp` always runs the general redaction below, which writes a scope such as
-`secrets:read` as `secrets:[redacted]`; that form is still valid.
+Limits: these rules go by shape, so they miss some secrets and refuse some ids;
+never pass a secret. Apart from the fixed forms above (key prefixes, AuthFn,
+Google and Slack secrets, JWTs, long hex), they cannot recognize a secret with
+at most 28 opaque characters, with or without a readable prefix, or one in only
+lowercase letters and digits; 32-character hex trace ids must pass. Separators
+and readable parts inside a random value count too, so about one in ten random
+32-character base64url values passes, and under 0.1% of 43-character ones. In a
+run of 32 or more characters, an id with more than 28 opaque characters is
+refused, and so is an id that ends in `_` and 32 mixed-case characters, the form
+of an AuthFn secret.
+
+Use your own request id, not a caller's header. `sinkHttp` always runs the
+general redaction below, which writes a scope such as `secrets:read` as
+`secrets:[redacted]`; that form is still valid.
 
 ## Redaction
 
