@@ -15,7 +15,7 @@ SendFn (`sendfn`) is a unified communications platform that provides email, SMS,
 
 ## Installation
 
-For Cloudflare Workers and the edge client:
+For Cloudflare Workers and the edge client (the Cloudflare Email Service provider needs `sendfn` 0.0.8 or later):
 
 ```bash
 npm install sendfn
@@ -38,10 +38,36 @@ versions for Node provider calls.
 | --- | --- | --- |
 | AWS SES | `npm install @aws-sdk/client-ses@^3.400.0` | 3.1121.0 |
 | Apple Push (APNs) | `npm install apns2@^11` | 11.8.0 |
-| Firebase Cloud Messaging (FCM) | `npm install firebase-admin` (12 or 14, modular API) | 12.7.0, packed 14.6.0 |
+| Firebase Cloud Messaging (FCM) | `npm install firebase-admin@^12` (or `@^14`, see below) | 12.7.0, packed 14.6.0 |
+
+`firebase-admin@^14` needs Node.js 22 or later and a `sendfn` release after 0.0.8 (or a source build).
+On Node.js 20, or with `sendfn` 0.0.8, use `firebase-admin@^12`.
+
+`sendfn` 0.0.8 on npm installs its own `@aws-sdk/client-ses` 3, `apns2` 11, `firebase-admin` 12 and
+zod 3, and always uses those major versions. After 0.0.8, or built from source, they are optional
+peer dependencies: SendFn uses the versions you install.
 
 The Node quick start below uses SES, APNs and Express. For that example, also
 install `@superfunctions/http-express@0.2.2` and `express`.
+
+### Zod schemas
+
+The schemas `sendfn` exports (such as `EmailTransactionSchema`) are zod v3 schemas in every release.
+What that means in a zod 4 project depends on the release.
+
+**After 0.0.8, or built from source:** the schemas come from `zod/v3` in the zod you install. zod 3.25
+and later, including zod 4, ship that API.
+
+- Call `parse` and `safeParse` on them as usual. A failure is a v3 `ZodError`: for `instanceof`,
+  import `ZodError` from `zod/v3`, not from `zod`.
+- Don't nest them in zod 4 schemas (for example in `z.object` from `zod`) or pass them to zod 4
+  helpers such as `z.toJSONSchema`. Compose them with `z` from `zod/v3` instead.
+- For types, use `z.infer` from `zod/v3`, or the types `sendfn` exports.
+
+**In 0.0.8:** the schemas come from SendFn's own zod 3, not from the zod 4 you install. `parse` and
+`safeParse` work, but a failure is not an instance of the `ZodError` class in your `zod` or `zod/v3`:
+use `safeParse`, or check `error.name === 'ZodError'`. Don't combine these schemas with your own, and
+use the types `sendfn` exports.
 
 ## Quick Start
 
@@ -108,7 +134,7 @@ import express from 'express';
 import { toExpress } from '@superfunctions/http-express';
 
 const app = express();
-// Adapter 0.1.2 serializes req.body: parse JSON, including SNS text/plain.
+// Adapter 0.2.2 builds the request from req.body: parse JSON, including SNS text/plain.
 app.use(express.json({ type: ['application/json', 'text/plain'], limit: '2mb' }));
 // Limit and forward bodies of every other type too: SendFn cannot limit a body that no parser reads.
 app.use(express.text({ type: () => true, limit: '2mb' }));
@@ -130,7 +156,7 @@ app.listen(3000);
 // POST /webhooks/aws-ses - Present only when awsSns.topicArns is configured
 ```
 
-Every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
+After 0.0.8, or built from source, every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
 
 ## Configuration
 
@@ -154,7 +180,7 @@ interface SendfnConfig {
   enableApi?: boolean;            // default: false
   apiConfig?: {
     adminKey?: string;           // Required if enableApi is true
-    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB)
+    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB); after 0.0.8
   };
 }
 ```
@@ -174,7 +200,7 @@ await client.email({
 
 ### Sending email from a Cloudflare Worker
 
-`sendfn/edge` ships a provider for Cloudflare Email Service that sends through a Workers `send_email` binding, so a Worker needs no third-party provider or API key. Add the binding to `wrangler.jsonc` (onboard a sending domain first; see the Cloudflare Email Service docs):
+From `sendfn` 0.0.8, `sendfn/edge` ships a provider for Cloudflare Email Service that sends through a Workers `send_email` binding, so a Worker needs no third-party provider or API key. Add the binding to `wrangler.jsonc` (onboard a sending domain first; see the Cloudflare Email Service docs):
 
 ```jsonc
 {
@@ -262,8 +288,8 @@ For an HTTP host, include this `awsSns` option in the client configured with
 The JSON middleware above accepts both API `application/json` and SNS
 `text/plain` JSON notifications. Malformed JSON and bodies over 2 MB are rejected
 by Express before reaching SendFn. Keep it before `toExpress`: the pinned adapter
-0.1.2 serializes `req.body`, so `express.raw()` would serialize a Buffer wrapper
-instead of the notification. The built-in `POST /webhooks/aws-ses` route verifies
+0.2.2 builds the request from `req.body`, so without a body parser SendFn receives
+an empty body. The built-in `POST /webhooks/aws-ses` route verifies
 the complete SNS envelope before mutating delivery, bounce, or complaint state.
 Do not register a second handler that passes a Buffer directly to
 `handleSnsNotification`, which expects an SNS message object.

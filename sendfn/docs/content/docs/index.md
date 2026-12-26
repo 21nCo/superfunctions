@@ -8,7 +8,7 @@ choose (AWS SES, Resend, Meta WhatsApp, APNS and FCM). It records each send and 
 events in your database, keeps an email suppression list, and can expose an HTTP API. SMS has
 only a console adapter for development.
 
-**Status:** `sendfn` 0.0.6 on npm and `sendfn` 0.0.1 on PyPI. Both are early, pre-1.0 releases:
+**Status:** `sendfn` 0.0.8 on npm and `sendfn` 0.0.1 on PyPI. Both are early, pre-1.0 releases:
 the API can change between versions. The Python package is older than the TypeScript one and has
 fewer features; see [Python SDK](/docs/python).
 
