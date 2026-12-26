@@ -384,13 +384,10 @@ describe("direct-mode debounced writes", () => {
       keepalive: init.keepalive === true,
     }));
     if (explicitBatch) expect(callsBeforeHeldAnswer).toBe(2);
-    expect(following).toMatchObject(explicitBatch ? [
-      { body: { operation: "merge" }, keepalive: true },
-      { body: [{ operation: "delete" }], keepalive: true },
-    ] : visibleAgain || staysOpen ? [
-      { body: { operation: "merge" }, keepalive: staysOpen },
-      { body: { operation: "delete" }, keepalive: staysOpen },
-    ] : [{ body: [{ operation: "merge" }, { operation: "delete" }], keepalive: true }]);
+    expect(following).toMatchObject([
+      { body: { operation: "merge" }, keepalive: !visibleAgain },
+      { body: explicitBatch ? [{ operation: "delete" }] : { operation: "delete" }, keepalive: !visibleAgain },
+    ]);
     expect(rows.has("task:a")).toBe(false);
   });
 
@@ -425,7 +422,7 @@ describe("direct-mode debounced writes", () => {
     expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ keepalive: true }));
   });
 
-  it("uses keepalive to retry the individual writes of a refused closing batch", async () => {
+  it("uses keepalive to retry individual writes of a refused caller batch on pagehide", async () => {
     const { window, hide } = stubPage();
     const running = deferred();
     const batchAnswer = deferred();
@@ -478,7 +475,7 @@ describe("direct-mode debounced writes", () => {
     expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ keepalive: true }));
   });
 
-  it("joins adjacent edits after the first write in a page-close batch", async () => {
+  it("joins adjacent compatible edits after an earlier write during page close", async () => {
     const { window } = stubPage();
     const running = deferred();
     const fetch = vi.fn(async (_url, init: RequestInit) => {
@@ -496,12 +493,11 @@ describe("direct-mode debounced writes", () => {
     window.dispatchEvent(new Event("pagehide"));
     running.release();
     await Promise.all([first, remove, left, right]);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    const [, close] = fetch.mock.calls;
-    expect(close[1].keepalive).toBe(true);
-    expect(JSON.parse(close[1].body as string)).toMatchObject([
-      { operation: "delete", id: "task:a" },
-      { operation: "merge", id: "task:b", record: { title: "new", status: "open" } },
+    expect(fetch.mock.calls.slice(1).map(([, init]) => [
+      JSON.parse(String(init.body)), init.keepalive === true,
+    ])).toMatchObject([
+      [{ operation: "delete", id: "task:a" }, true],
+      [{ operation: "merge", id: "task:b", record: { title: "new", status: "open" } }, true],
     ]);
     expect(rows.get("task:b")).toEqual({ title: "new", status: "open" });
   });
@@ -533,61 +529,5 @@ describe("direct-mode debounced writes", () => {
     ])).toEqual(callbackWrites
       ? [["merge", false], ["delete", false], ["merge", false]]
       : [["merge", true], ["merge", true]]);
-  });
-
-  it("reports a valid write's refused answer when the hidden tab sends it in a batch", async () => {
-    const { window } = stubPage();
-    const running = deferred();
-    const fetch = vi.fn(async (_url, init: RequestInit) => {
-      const writes = JSON.parse(init.body as string);
-      if (!Array.isArray(writes)) {
-        await running.wait;
-        return Response.json({ ok: true, result: apply(writes) });
-      }
-      return Response.json({ ok: true, result: writes.map((write) => write.operation === "delete"
-        ? { ok: false, errors: [{ code: "CONFLICT", message: "Guard failed", path: "if" }] }
-        : apply(write)) });
-    });
-    create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
-    const first = client.mutate(edit({ title: "running" }));
-    await advanceWindow();
-    const held = client.mutate(edit({ status: "held" }));
-    const refused = expect(client.task.delete("task:a")).rejects.toMatchObject({ code: "CONFLICT", details: { path: "if" } });
-    await settle();
-    window.dispatchEvent(new Event("pagehide"));
-    running.release();
-    await Promise.all([first, held, refused]);
-    expect(rows.get("task:a")).toMatchObject({ title: "running", status: "held" });
-  });
-
-  it("sends recordless writes alone and caps the remaining HTTP batches at 500", async () => {
-    const { window } = stubPage();
-    const running = deferred();
-    const fetch = vi.fn(async (_url, init: RequestInit) => {
-      const writes = JSON.parse(init.body as string);
-      if (Array.isArray(writes)) return Response.json({ ok: true, result: writes.map(apply) });
-      if (writes.record?.title === "running") await running.wait;
-      if (!writes.resource || writes.operation === "insert" || writes.operation === "replace") {
-        return Response.json({ ok: false, error: { code: "DFQL_INVALID", message: "Record required" } }, { status: 400 });
-      }
-      return Response.json({ ok: true, result: apply(writes) });
-    });
-    create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
-    const first = client.mutate(edit({ title: "running" }));
-    await advanceWindow();
-    const held = client.mutate(edit({ status: "held" }));
-    const invalid = Promise.allSettled([
-      client.mutate(mutation("replace")), client.mutate(mutation("insert")),
-      client.mutate({ operation: "delete", version: 1, id: "task:malformed" }),
-    ]);
-    const deletes = Promise.all(Array.from({ length: 501 }, (_, index) => client.task.delete(`task:${index}`)));
-    await settle();
-    window.dispatchEvent(new Event("pagehide"));
-    running.release();
-    await Promise.all([first, held, deletes]);
-    expect((await invalid).map((result) => result.status)).toEqual(["rejected", "rejected", "rejected"]);
-    expect(fetch.mock.calls.map(([, options]) => JSON.parse(options.body as string)).map((body) =>
-      Array.isArray(body) ? body.length : body.operation,
-    )).toEqual(["merge", "merge", "replace", "insert", 500, "delete"]);
   });
 });

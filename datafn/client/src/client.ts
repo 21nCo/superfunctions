@@ -1482,7 +1482,7 @@ function _buildRawClient<S extends DatafnSchema>(
   let destroying = false;
   // Aborted by destroy(), so reads waiting out a rate limit are not sent again.
   const lifetime = new AbortController();
-  const pageChanged = (event?: Event) => directWrites?.pageChanged(event?.type === "pagehide" ? "closing" : document.visibilityState === "hidden" ? "hidden" : undefined);
+  const pageChanged = (event?: Event) => directWrites?.pageChanged(event?.type === "pagehide" || document.visibilityState === "hidden");
   if (directWrites && typeof window !== "undefined" && typeof document !== "undefined") {
     window.addEventListener("pagehide", pageChanged, { signal: lifetime.signal });
     document.addEventListener("visibilitychange", pageChanged, { signal: lifetime.signal });
@@ -1816,7 +1816,7 @@ function _buildRawClient<S extends DatafnSchema>(
     async destroy() {
       if (destroyed || destroying) return;
       destroying = true;
-      directWrites?.pageChanged("closing");
+      directWrites?.pageChanged(true);
       lifetime.abort();
       // Prevent new sends while pending debounced writes are flushed to storage.
       syncEngine?.stop();
