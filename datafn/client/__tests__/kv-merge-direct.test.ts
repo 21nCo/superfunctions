@@ -81,17 +81,38 @@ it.each([
   const { client, remote } = createDirectClient();
   try {
     const setAt = Date.now();
-    const set = client.kv.set("prefs", value, debounce);
+    const set = client.kv.set("prefs", value, { ...debounce, context: { source: "import" } });
     vi.setSystemTime(setAt + debounce.debounceMs + 1);
-    const merge = client.kv.merge("prefs", { theme: "dark" }, debounce);
+    const merge = client.kv.merge("prefs", { theme: "dark" }, { ...debounce, context: { source: "editor" } });
     await vi.advanceTimersByTimeAsync(debounce.debounceMs);
     await expect(Promise.all([set, merge])).resolves.toEqual([savedPrefs, savedPrefs]);
     expectSetSave(remote, expected);
     expect(remote.mutation.mock.calls[0][0].mutationId).toMatch(new RegExp(`^kv-set-${setAt}-`));
+    expect(remote.mutation.mock.calls[0][0].context).toEqual({ source: "editor" });
     expect(remote.query).not.toHaveBeenCalled();
   } finally {
     await client.destroy();
     vi.useRealTimers();
+  }
+});
+
+it("folds the serialized fields of a patch into a pending set", async () => {
+  const { client, remote } = createDirectClient();
+  const wirePayload = vi.fn();
+  remote.mutation.mockImplementation(async (payload) => {
+    wirePayload(JSON.parse(JSON.stringify(payload)));
+    return saved;
+  });
+  try {
+    const set = client.kv.set("prefs", { order: 1 }, debounce);
+    const merge = client.kv.merge("prefs", { toJSON: () => ({ theme: "dark" }) }, debounce);
+    await client.kv.flush("prefs");
+    expect(wirePayload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      record: { value: { order: 1, theme: "dark" } },
+    }));
+    await expect(Promise.all([set, merge])).resolves.toEqual([savedPrefs, savedPrefs]);
+  } finally {
+    await client.destroy();
   }
 });
 

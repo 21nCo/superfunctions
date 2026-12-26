@@ -8,7 +8,6 @@ import type { DatafnStorageAdapter } from "./storage.js";
 import { EventBus } from "./events/bus.js";
 import type { DatafnTable } from "./tables/table.js";
 import { DebouncerMap } from "./debounce.js";
-import { throwClientError } from "./errors.js";
 import { cancelIdleWait, type IdleCancellableSignal } from "./signals/derived.js";
 import type { DatafnSignalCacheOptions } from "./signals/options.js";
 
@@ -235,19 +234,28 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
 
       const id = kvId(key);
 
-      function validateMergeValue(existing: unknown): asserts existing is Record<string, unknown> | null {
+      function invalidMergeValue(existing: unknown) {
         // Validate existing value is an object
         if (
           existing !== null &&
           (typeof existing !== "object" ||
             Array.isArray(existing))
         ) {
-          throwClientError("DFQL_INVALID", "Invalid KV merge: existing value is not an object", { path: "value" });
+          return {
+            ok: false as const,
+            error: {
+              code: "DFQL_INVALID",
+              message:
+                "Invalid KV merge: existing value is not an object",
+              details: { path: "value" },
+            },
+          };
         }
       }
 
       const executeMutation = async () => {
-        if (storage) validateMergeValue(await this.get(key));
+        const invalid = storage && invalidMergeValue(await this.get(key));
+        if (invalid) return invalid;
         // Send patch as { value: patch } and let the deep merge logic handle it
         // The storage adapter's mergeRecord will do one-level deep merge:
         // existing: { id: "kv:k", value: { a: 1, b: 2 } }
@@ -271,15 +279,24 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
           const debounceKey = `kv:${key}`;
           const pending = debouncerMap.pendingMutation(debounceKey, -Infinity);
           const pendingSet = pending?.pendingKvSet as PendingKvSet | undefined;
-          if (pendingSet) {
-            const value = pendingSet.value ?? null;
-            validateMergeValue(value);
-            // For example, a Date is sent as text.
-            const stored: unknown = typeof value?.toJSON === "function"
-              ? JSON.parse(JSON.stringify({ value })).value
-              : value;
-            validateMergeValue(stored);
-            pendingSet.value = { ...stored, ...patch };
+          if (pending && pendingSet) {
+            const asSerialized = (value: unknown): unknown => {
+              if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+              return (Object.getPrototypeOf(value) ?? Object.prototype) !== Object.prototype ||
+                ("toJSON" in value && typeof value.toJSON === "function")
+                ? JSON.parse(JSON.stringify({ value })).value
+                : value;
+            };
+            const stored = asSerialized(pendingSet.value ?? null);
+            const invalid = invalidMergeValue(stored);
+            if (invalid) return invalid;
+            const fields = asSerialized(patch) ?? undefined;
+            if (invalidMergeValue(fields)) return {
+              ok: false,
+              error: { code: "DFQL_INVALID", message: "Invalid KV merge: patch must be a plain object", details: { path: "patch" } },
+            };
+            pendingSet.value = { ...stored as Record<string, unknown>, ...fields as Record<string, unknown> };
+            pending.context = params?.context;
             await pendingSet.completion;
             return { ok: true, key };
           }
@@ -298,7 +315,8 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
             },
             params.debounceMs,
             async (mutation) => {
-              if (storage) validateMergeValue(await this.get(key));
+              const invalid = storage && invalidMergeValue(await this.get(key));
+              if (invalid) throw invalid.error;
 
               // mutation.record now contains the accumulated patch fields
               // Wrap it in { value: patch } and let deep merge handle it
