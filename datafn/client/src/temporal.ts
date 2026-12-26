@@ -84,7 +84,7 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   // The load whose answer is kept; 0 while none has succeeded.
   let keptLoad = 0;
   let changesWait: Promise<void> | undefined;
-  // Changes this client has recorded; not every client with storage keeps them there.
+  // Changes this client has recorded.
   const writtenChanges: DatafnTimezoneChangeRecord[] = [];
 
   const detectTimezone =

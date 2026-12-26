@@ -529,14 +529,14 @@ describe("the timezone changes while storage does not have them yet", () => {
     expect(server.load).toHaveBeenCalledOnce();
   });
 
-  it.each([true, false])("include one recorded after the load (kept in storage: %s)", async (offlinability) => {
+  it.each([true, false])("include one recorded after the load (offlinability: %s)", async (offlinability) => {
     const server = fakeServer();
     const storage = await storageWith([], "hydrating");
     const client = setup(server, inZone("Asia/Kolkata"), { storage, sync: { ...server.sync, offlinability } });
     await client.query(today);
     await expect(client.temporal.setTimezone("Asia/Tokyo")).resolves.toMatchObject({ changed: true });
     await client.query(today);
-    expect(await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME)).toHaveLength(offlinability ? 1 : 0);
+    expect(await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME)).toHaveLength(1);
     expect(server.zones()).toEqual(["Asia/Kolkata", "Asia/Tokyo"]);
     expect(server.load).toHaveBeenCalledOnce();
   });
@@ -577,6 +577,48 @@ describe("the timezone changes while storage does not have them yet", () => {
 
     await expect(outcome).resolves.toMatchObject({ message: "Test device is offline" });
     expect(server.zones()).toEqual(["Asia/Kolkata"]);
+  });
+});
+
+describe("a timezone recorded by a client whose storage does not hold its own writes", () => {
+  const today = tasks(time.day("due"));
+
+  async function setupWithStoredChanges() {
+    setNow(KOLKATA.now);
+    const rows = rowsAround(KOLKATA);
+    const server = fakeServer(rows);
+    const storage = await storageWith(rows, "hydrating");
+    await storeChanges(storage, []);
+    const client = setup(server, inZone("Asia/Kolkata"), { storage, sync: { ...server.sync, offlinability: false } });
+    return { client, rows, server, storage };
+  }
+
+  it("counts in a query to the server and in a read from storage", async () => {
+    const { client, rows, server, storage } = await setupWithStoredChanges();
+    let storedAtEvent: Promise<unknown[]> | undefined;
+    client.subscribe((event) => {
+      if (event.type === "mutation_applied") storedAtEvent = storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
+    });
+    await expect(client.temporal.setTimezone("Asia/Tokyo")).resolves.toMatchObject({ changed: true });
+    const remote: any = await client.query(today);
+    await storage.setHydrationState("task", "ready");
+    const local: any = await client.query(today);
+
+    const start = Date.parse("2026-05-17T15:00:00.000Z");
+    expect(remote.data).toEqual(rows.filter(({ due }) => due >= start && due < start + 24 * HOUR));
+    expect(local.data).toEqual(remote.data);
+    expect(await storedAtEvent).toHaveLength(1);
+    expect(server.zones()).toEqual(["Asia/Tokyo"]);
+    expect(server.load).not.toHaveBeenCalled();
+  });
+
+  it("does not count when the server refuses it", async () => {
+    const { client, server, storage } = await setupWithStoredChanges();
+    server.mutation.mockResolvedValueOnce({ ok: false, error: { code: "FORBIDDEN", message: "Test refusal" } } as any);
+    await expect(client.temporal.setTimezone("Asia/Tokyo")).resolves.toMatchObject({ ok: false });
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Kolkata"]);
+    expect(await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME)).toEqual([]);
   });
 });
 
