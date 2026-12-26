@@ -4,7 +4,8 @@
 
 ### Changed
 
-- Direct KV merges send the save without reading the value first. The server now
+- When no storage is configured, a standalone KV merge or a debounced batch
+  of merges sends the save without reading the value first. The server now
   validates partial KV saves. A direct partial KV save into stored text, a
   number, or a list returns `DFQL_INVALID` at `value`, including requests from
   programs that do not use the DataFn client. Update `@datafn/server` before or

@@ -59,6 +59,9 @@ Merge also supports debouncing:
 await client.kv.merge("preferences", { fontSize: 16 }, { debounceMs: 500 });
 ```
 
+When no storage is configured, a standalone KV merge or a debounced batch of
+merges sends the save without reading the value first.
+
 Update `@datafn/server` before or together with `@datafn/client`. The server now
 validates partial KV saves. A direct partial KV save into stored text, a number,
 or a list returns `DFQL_INVALID` at `value`, including requests from programs
