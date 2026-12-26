@@ -9,7 +9,7 @@ import type {
 } from "../types.js";
 import { parseOpenAPI } from "./parse.js";
 import { compileBoundedPattern, MAX_PATTERN_VALUE_LENGTH } from "./request-validator-pattern.js";
-import { dereferenceWithRefSiblings, type OpenAPIRefSiblings, type OpenAPIValidationOptions } from "./validate.js";
+import { dereferenceWithRefSiblings, findComponentsReference, type OpenAPIRefSiblings, type OpenAPIValidationOptions } from "./validate.js";
 
 export type OpenAPIParameterLocation = "path" | "query" | "header" | "cookie";
 
@@ -408,6 +408,7 @@ function mergeParameters(
   pathParams: PathItemObject["parameters"],
   opParams: OperationObject["parameters"],
   pathTemplate: string,
+  facts: ContractFacts,
 ): SupportedParameterObject[] {
   const merged = new Map<string, SupportedParameterObject>();
   const add = (list?: Array<ParameterObject | { $ref: string }>) => {
@@ -416,6 +417,7 @@ function mergeParameters(
       if (!entry || "$ref" in entry || (entry.in !== "path" && entry.in !== "query" && entry.in !== "header" && entry.in !== "cookie")) {
         throw new OpenAPIRequestValidatorContractError(`Unsupported parameter declaration in '${pathTemplate}'`);
       }
+      refuseRefSiblings(entry, PARAMETER_FIELDS, `${entry.in} parameter '${entry.name}' of '${pathTemplate}'`, facts);
       if (entry.in === "header" && isIgnoredHeaderParameter(entry.name)) continue;
       const supported: SupportedParameterObject = { ...entry, in: entry.in };
       const key = `${supported.in}:${supported.in === "header" ? supported.name.toLowerCase() : supported.name}`;
@@ -431,6 +433,8 @@ function compileRoutes(document: OpenAPIDocument, facts: ContractFacts): Compile
   const routes: CompiledRoute[] = [];
   let order = 0;
 
+  refuseRefSiblings(document, DOCUMENT_FIELDS, "document", facts);
+  if (document.paths) refuseRefSiblings(document.paths, PATHS_FIELDS, "paths", facts);
   for (const [pathTemplate, pathItem] of Object.entries(document.paths ?? {})) {
     if (pathTemplate.startsWith("x-") || !pathItem || typeof pathItem !== "object") continue;
     if (!pathTemplate.startsWith("/")) {
@@ -438,6 +442,7 @@ function compileRoutes(document: OpenAPIDocument, facts: ContractFacts): Compile
         `Invalid OpenAPI path '${pathTemplate}': paths must start with '/'`,
       );
     }
+    refuseRefSiblings(pathItem, PATH_ITEM_FIELDS, `path item '${pathTemplate}'`, facts);
     const seenParams = new Set<string>();
     const segments = splitPathSegments(pathTemplate).map((segment) =>
       compileSegment(segment, pathTemplate, seenParams),
@@ -447,7 +452,8 @@ function compileRoutes(document: OpenAPIDocument, facts: ContractFacts): Compile
       const operation = pathItem[methodKey];
       if (!operation || typeof operation !== "object") continue;
       const method = methodKey.toUpperCase();
-      const parameters = mergeParameters(pathItem.parameters, operation.parameters, pathTemplate).map((param) => {
+      refuseRefSiblings(operation, OPERATION_FIELDS, `operation ${method} '${pathTemplate}'`, facts);
+      const parameters = mergeParameters(pathItem.parameters, operation.parameters, pathTemplate, facts).map((param) => {
         if (param.in === "path" && !seenParams.has(param.name)) {
           throw new OpenAPIRequestValidatorContractError(
             `Path parameter '${param.name}' does not appear in the path template '${pathTemplate}'`,
@@ -690,7 +696,7 @@ function parseYaml11Literal(text: string, value: number): Decimal | null {
   const body = digits.replace(/^[+-]/, "");
   let read: Decimal | null;
   if (/^0[0-7]+$/.test(body)) {
-    read = parseLiteral(`0o${body}`);
+    read = parseLiteral(`0o${body.replace(/^0+(?=[0-7])/, "")}`);
   } else if (/^\d+(?::\d+)+(?:\.\d*)?$/.test(body)) {
     const [whole = "", fraction = ""] = body.split(".");
     read = parseDecimal(`${whole.split(":").reduce((sum, part) => sum * 60n + BigInt(part), 0n)}.${fraction}`);
@@ -732,7 +738,7 @@ type ContractNumbers = ReadonlyMap<number, ContractNumber | null>;
 /** What the contract as written states and its dereferenced document no longer shows. */
 interface ContractFacts {
   numbers: ContractNumbers;
-  /** The validation keywords beside a `$ref` that a schema was merged from. */
+  /** The fields this validator reads that stood beside a `$ref` an object was merged from. */
   refSiblings: OpenAPIRefSiblings;
 }
 
@@ -934,7 +940,28 @@ const VALIDATION_KEYWORDS = new Map<string, (value: unknown) => boolean>([
   ["uniqueItems", (value) => typeof value === "boolean"],
   ...["type", "const", "items"].map((key) => [key, isAnyValue] as const),
 ]);
-const REF_SIBLING_KEYWORDS: ReadonlySet<string> = new Set(VALIDATION_KEYWORDS.keys());
+
+/** The fields this validator reads from each object between the document and a parameter schema. */
+const PARAMETER_FIELDS: ReadonlySet<string> = new Set([
+  "name", "in", "required", "schema", "content", "style", "explode", "allowReserved", "allowEmptyValue",
+]);
+const OPERATION_FIELDS: ReadonlySet<string> = new Set(["parameters"]);
+const PATH_ITEM_FIELDS: ReadonlySet<string> = new Set([...HTTP_METHODS, "parameters"]);
+const DOCUMENT_FIELDS: ReadonlySet<string> = new Set(["paths"]);
+const PATHS_FIELDS = { has: (field: string) => field.startsWith("/") };
+
+/** A `required` that is a list is the schema keyword, which this validator does not read. */
+const isRefSibling = (field: string, value: unknown) =>
+  !(field === "required" && Array.isArray(value)) && [VALIDATION_KEYWORDS, PARAMETER_FIELDS, PATH_ITEM_FIELDS, DOCUMENT_FIELDS, PATHS_FIELDS].some((fields) => fields.has(field));
+
+/** Dereferencing let a field beside a `$ref` replace the same field of the referenced object, so its limits may be gone. */
+function refuseRefSiblings(value: object, fields: { has(field: string): boolean }, what: string, facts: ContractFacts): void {
+  const siblings = facts.refSiblings.get(value)?.filter((field) => fields.has(field));
+  if (!siblings?.length) return;
+  throw new OpenAPIRequestValidatorContractError(
+    `Unsupported ${what}: ${siblings.map((field) => `'${field}'`).join(", ")} beside a $ref`,
+  );
+}
 
 /** The schema keywords a parameter may use: those above and annotations. Every other keyword is refused. */
 const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
@@ -950,13 +977,7 @@ function readSchema(schema: unknown, where: string, facts: ContractFacts): Recor
   if (!isPlainRecord(schema)) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: declare a schema object with a type`);
   }
-  // Dereferencing let these replace the same keywords of the referenced schema, so its limits may be gone.
-  const siblings = facts.refSiblings.get(schema);
-  if (siblings) {
-    throw new OpenAPIRequestValidatorContractError(
-      `Unsupported schema for ${where}: ${siblings.map((key) => `'${key}'`).join(", ")} beside a $ref`,
-    );
-  }
+  refuseRefSiblings(schema, VALIDATION_KEYWORDS, `schema for ${where}`, facts);
   if ([schema.type].flat().includes("object")) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported object schema for ${where}`);
   }
@@ -1383,9 +1404,11 @@ function copyMatched({ operation, ...rest }: OpenAPIMatchedOperation): OpenAPIMa
   const copy = { ...rest } as OpenAPIMatchedOperation;
   return Object.defineProperty(copy, "operation", {
     get: () => (own ??= structuredClone(operation)),
-    set: (value: OperationObject) => {
+    set(this: OpenAPIMatchedOperation, value: OperationObject) {
       if (Object.isFrozen(copy)) throw new TypeError("Cannot assign to 'operation' of a frozen matched operation");
-      own = value;
+      // An object derived from this one gets its own property, as it would from an ordinary one.
+      if (this === copy) own = value;
+      else Object.defineProperty(this, "operation", { value, writable: true, enumerable: true, configurable: true });
     },
     enumerable: true,
     configurable: true,
@@ -1413,9 +1436,11 @@ async function loadContract(
   try {
     // The caller can change its map and document while this waits, so everything is read before the first await.
     const externalReferences = options?.externalReferences && new Map(options.externalReferences);
-    const parsed = parseOpenAPI(input as string | Record<string, unknown>);
+    const parsed = structuredClone(parseOpenAPI(input as string | Record<string, unknown>));
+    const reference = findComponentsReference(parsed, externalReferences);
+    if (reference) throw new OpenAPIRequestValidatorContractError(`Unsupported ${reference}: a $ref directly inside`);
     numbers = collectContractNumbers(input, externalReferences);
-    validation = await dereferenceWithRefSiblings(parsed, { externalReferences }, REF_SIBLING_KEYWORDS);
+    validation = await dereferenceWithRefSiblings(parsed, { externalReferences }, isRefSibling);
   } catch (error) {
     if (error instanceof OpenAPIRequestValidatorContractError) throw error;
     throw new OpenAPIRequestValidatorContractError(error instanceof Error ? error.message : String(error));
