@@ -114,6 +114,17 @@ test("unlisted root files, stale entries and a next manifest on public fail", (t
   assert.doesNotMatch(result.stderr, /Package\.resolved/);
 });
 
+test("a tracked .depot/workflows/next-*.yml fails on public and passes on next (SFNS-522)", (t) => {
+  const owners = manifest();
+  owners.paths[".depot"] = "public";
+  const files = { ".depot/workflows/ci.yml": "name: CI\n", ".depot/workflows/next-ci.yml": "name: Next CI\n" };
+  const root = fixture(t, { owners, files });
+  assert.deepEqual(verifyOwners({ root, repo: "public" }), [
+    ".depot/workflows/next-ci.yml: next-*.yml Depot workflows are next-owned and must not be tracked in the public repository",
+  ]);
+  assert.deepEqual(verifyOwners({ root, repo: "next" }), []);
+});
+
 test("a release whose path belongs to another owner fails", (t) => {
   const owners = manifest();
   owners.releases["docs-site"] = "public";

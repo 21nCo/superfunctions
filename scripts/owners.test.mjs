@@ -63,6 +63,32 @@ test("next: an unlisted path is public-owned and a next-listed path is next-owne
   throwsCode(() => oracle.ownerOfPath("datafn/x", { repo: "main" }), "invalid-repo");
 });
 
+test("next: only .depot/workflows/next-*.yml is next-owned inside the public-owned .depot (SFNS-522)", () => {
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  // The rule needs no next manifest, so it also answers in a public checkout.
+  for (const oracle of [owners(pub), owners(pub, null)]) {
+    for (const file of [".depot/workflows/next-ci.yml", "./.depot/workflows/next-ci.yml"]) {
+      assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "next", file);
+      assert.equal(oracle.ownerOfPath(file, { repo: "public" }), "public", file);
+    }
+    for (const file of [
+      ".depot/workflows/ci.yml",
+      ".depot/workflows/next.yml",
+      ".depot/workflows/my-next-ci.yml",
+      ".depot/workflows/next-ci.yaml",
+      ".depot/workflows/next-ci.yml.md",
+      ".depot/workflows/next/ci.yml",
+      ".depot/workflows/next-ci/ci.yml",
+      ".depot/next-ci.yml",
+      ".github/workflows/next-ci.yml",
+      "datafn/.depot/workflows/next-ci.yml",
+    ]) {
+      assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "public", file);
+    }
+  }
+});
+
 test("an entry listed in both manifests is a duplicate-owner error", () => {
   const both = (mutate) => {
     const next = nextData();

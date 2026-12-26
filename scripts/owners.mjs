@@ -1,7 +1,8 @@
 // Ownership manifests (SFNS-121 D1, D2, D8): which repository owns each top-level path and publishes each
 // release slug and Python project. `superfunctions.owners.json` is the public allow-list and exists in both
 // repositories; `superfunctions.owners.next.json` exists only on `next` and lists the next-owned entries.
-// On public an unlisted path or package is an error; on `next` an unlisted path is public-owned.
+// On public an unlisted path or package is an error; on `next` an unlisted path is public-owned. One rule is not in
+// the manifests: on `next`, `.depot/workflows/next-*.yml` is next-owned (SFNS-522).
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -16,6 +17,14 @@ const REAL_MODULE_FILE = realPathOr(MODULE_FILE);
 export const REPO_ROOT = path.resolve(path.dirname(REAL_MODULE_FILE), "..");
 /** CI a public release tag's commit must pass when the public manifest has no `ci` section (SFNS-124): .github/workflows/ci.yml. */
 export const DEFAULT_RELEASE_CI = Object.freeze({ kind: "workflow", name: "ci.yml", app: null });
+
+/** Next's own Depot workflows (SFNS-522): the one next-owned file name inside a public-owned directory. */
+const NEXT_WORKFLOW = /^\.depot\/workflows\/next-[^/]*\.yml$/;
+
+/** Whether the normalised path `file` is `.depot/workflows/next-*.yml`: next-owned on `next` and refused on public. */
+export function isNextWorkflow(file) {
+  return NEXT_WORKFLOW.test(file);
+}
 
 export class OwnersError extends Error {
   /**
@@ -272,6 +281,7 @@ export function createOwners(publicManifest, nextManifest = null) {
     repo = resolveRepo(repo);
     const top = topLevelName(target);
     const isRootFile = !normalizePath(target).includes("/");
+    if (repo === "next" && isNextWorkflow(normalizePath(target))) return "next";
     if (publicManifest.paths.has(top)) return "public";
     if (isRootFile && publicManifest.rootFiles.has(top)) {
       return publicManifest.rootFiles.get(top) === "generated" ? "generated" : "public";
