@@ -1378,6 +1378,50 @@ describe.skipIf(!mysqlUrl)("namespace fence on MySQL", { timeout: 15_000 }, () =
     await expect(server.eraseNamespace(namespace)).resolves.toMatchObject({ deleted: { test_hook: 2 } });
   });
 
+  it("keeps a planned change when the receipt table stops using InnoDB during an erase", async () => {
+    const other = "org:other";
+    const grants = "__datafn_permissions_global";
+    const plan = "datafn.namespace-erase.plan";
+    await seedHookTables(owner);
+    await owner.rawSql!.execute(`CREATE TABLE ${grants} (id varchar(64) PRIMARY KEY, __ns varchar(64), resourceType text, resourceNs text, resourceId text, principalId text, level text, revokedAt text)`);
+    await owner.internal.create("__datafn_idempotency", {
+      id: `${plan}:test-part`, namespace, client_id: null, mutation_id: plan, created_at: new Date(0).toISOString(),
+      result: JSON.stringify({ namespace: other, changes: [{ resource: grants, id: "test-grant", record: { id: "test-grant" } }] }),
+    });
+    const planned = () => owner.internal.findMany("__datafn_idempotency", [{ field: "id", op: "eq", value: `${plan}:test-part` }]);
+    const recorded = () => owner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: other }]);
+    const mapped = connect(uri, { ...fixtureModels, [grants]: grants });
+    let failing = true;
+    server = await serve({
+      ...mapped,
+      transaction: (work, options) => mapped.transaction((tx) => work({
+        ...tx,
+        internal: {
+          ...tx.internal,
+          // The replay step fails after it dropped its plan row, a drop that MyISAM does not roll back.
+          async delete(table, where) {
+            const removed = await tx.internal.delete(table, where);
+            if (failing && where.some(({ value }) => value === `${plan}:test-part`)) throw new Error("test connection lost");
+            return removed;
+          },
+        },
+      }), options),
+    }, { plugins: [addOn(async () => {
+      if (failing) await owner.rawSql!.execute("ALTER TABLE __datafn_idempotency ENGINE=MyISAM");
+    })] });
+
+    const refusal = await server.eraseNamespace(namespace).then(() => "completed", (error: Error) => error.message);
+    expect(await planned()).toHaveLength(1);
+    expect(await recorded()).toEqual([]);
+    expect(refusal).toContain("must use InnoDB");
+
+    failing = false;
+    await owner.rawSql!.execute("ALTER TABLE __datafn_idempotency ENGINE=InnoDB");
+    await expect(server.eraseNamespace(namespace)).resolves.toMatchObject({ pendingPlanParts: 0 });
+    expect(await planned()).toEqual([]);
+    expect(await recorded()).toHaveLength(1);
+  });
+
   it.each(["__datafn_seed", "__datafn_commit_events"])("stops an erase before its hooks when %s is missing and cannot be created", async (table) => {
     await seedHookTables(owner);
     server = await serve(owner, { plugins: [addOn()] });

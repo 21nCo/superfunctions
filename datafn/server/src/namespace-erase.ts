@@ -1332,6 +1332,7 @@ async function replayPlan(input: NamespaceEraseInput, owned: OwnedWrite): Promis
     // With the fence, in one transaction: a call another one took over records nothing, and no part is recorded twice.
     const fenced = supportsNamespaceEraseFence(input.db);
     await input.recordDeletes(part.namespace, changes, fenced ? (work) => owned(input.db, async (tx) => {
+      await verifyNamespaceReceiptTransaction(tx);
       await work(tx);
       await drop(tx);
     }) : undefined);
