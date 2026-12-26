@@ -979,12 +979,14 @@ await expectRequests(async () => {
 });
 ```
 
-A numeric `max` limits the total. A map limits the types it lists. Each HTTP
-request counts once, including a request that carries a batch. The default DataFn
-path is `/datafn`. Set `datafnPath` to the path where the app mounts DataFn and
-`sessionPath` to the pathname of its session check. A value with an origin, a query
-or a fragment is refused, because no request could match it. A slash at the end of
-an address makes no difference, as on the server.
+A numeric `max` limits the total. A map limits the types it lists. The types are
+`query`, `search`, `mutation`, `transact`, `push`, `pull`, `clone`, `reconcile` and
+`session`. Requests to the `seed`, `status` and public-link routes do not count
+toward any `max`. Each HTTP request counts once, including a request that carries a
+batch. The default DataFn path is `/datafn`. Set `datafnPath` to the path where the
+app mounts DataFn and `sessionPath` to the pathname of its session check. A value
+with an origin, a query or a fragment is refused, because no request could match it.
+A slash at the end of an address makes no difference, as on the server.
 
 The helper waits for the flow to finish and observed requests to end. It then
 keeps counting until no request has started or ended for `quietMs` (default
