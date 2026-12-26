@@ -14,6 +14,14 @@ import { createPageCheckpointSource } from '../src/checkpoint-source.js';
 
 const projectRoot = await createFixtureRepository();
 
+function snapshotArtifacts({ artifacts }: CheckpointManifest) {
+  return (['dom', 'ax', 'layout', 'styles'] as const).map(kind => {
+    const artifact = artifacts.find(entry => entry.kind === kind);
+    expect(artifact?.redactionCount, `${kind} redaction count`).toBeTypeOf('number');
+    return artifact!;
+  });
+}
+
 describe('browser checkpoint source', () => {
   it.each(['default', 'ai'] as const)('writes redacted Chromium snapshots with %s ARIA output', async mode => {
     const artifactStore = new ArtifactStore({ repoRoot: projectRoot, artifactRoot: `.evidence-${mode}` });
@@ -249,7 +257,7 @@ describe('browser checkpoint source', () => {
     expect(manifest.artifacts).toHaveLength(6);
     expect(manifest.browser).toBe('chromium');
     let substitutions = 0;
-    for (const artifact of manifest.artifacts.filter(entry => entry.redactionCount !== undefined)) {
+    for (const artifact of snapshotArtifacts(manifest)) {
       const bytes = await readFile(path.resolve(projectRoot, artifact.path));
       const contents = bytes.toString();
       expect(artifact.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
@@ -457,7 +465,7 @@ describe('browser checkpoint source', () => {
         source: createPageCheckpointSource(page, { ariaMode, includeStyles: true, screenshot: async () => Buffer.from('png') }),
       });
       const manifest = await readCheckpointJson<CheckpointManifest>(projectRoot, result.manifestPath);
-      for (const artifact of manifest.artifacts.filter(entry => entry.redactionCount !== undefined)) {
+      for (const artifact of snapshotArtifacts(manifest)) {
         const contents = await readFile(path.resolve(projectRoot, artifact.path), 'utf8');
         for (const value of [hidden, literal, live]) expect(contents).not.toContain(value);
         expect(contents).toContain('Literal copy [REDACTED]');
@@ -522,7 +530,7 @@ describe('browser checkpoint source', () => {
         source: createPageCheckpointSource(page, { ariaMode, includeStyles: true, screenshot: async () => Buffer.from('png') }),
       });
       const manifest = await readCheckpointJson<CheckpointManifest>(projectRoot, result.manifestPath);
-      for (const artifact of manifest.artifacts.filter(entry => entry.redactionCount !== undefined)) {
+      for (const artifact of snapshotArtifacts(manifest)) {
         const contents = await readFile(path.resolve(projectRoot, artifact.path), 'utf8');
         for (const value of [shadow, inner, frame]) expect(contents).not.toContain(value);
         for (const copy of ['Inner', 'Frame']) expect(contents).toContain(`${copy} copy [REDACTED]`);
@@ -543,6 +551,53 @@ describe('browser checkpoint source', () => {
           expect(rows).toContainEqual(expect.objectContaining({ text: 'TOKEN=[REDACTED]' }));
         }
       }
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it.each(['default', 'ai'] as const)('captures rows outside page control and before focus probes in %s mode', async ariaMode => {
+    const area = 'test-area-value';
+    const apiKey = 'test-api-underscore-value';
+    const kelvin = 'test-kelvin-live-value';
+    const store = new ArtifactStore({ repoRoot: projectRoot, artifactRoot: `.evidence-isolated-${ariaMode}` });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <textarea name="otp">K5</textarea><textarea name="otp">${area}</textarea><p>Area copy ${area}</p>
+        <input type="text" name="api_key" value="${apiKey}"><p>Key copy ${apiKey}</p>
+        <input id="kelvin" name="to\u212aen" value="old"><p>Kelvin copy ${kelvin}</p>
+        <label><input type="radio" name="otp_method" value="authenticator">authenticator</label><p>Use an authenticator app</p>
+        <button id="probe">Probe</button><div id="resized" style="width:100px;overflow:hidden">Resized row</div>
+      `);
+      await page.locator('#kelvin').fill(kelvin);
+      await page.evaluate(() => {
+        const query = Document.prototype.querySelectorAll;
+        // Hide every sensitive control from code that runs in the page's own world.
+        document.querySelectorAll = ((selector: string) =>
+          query.call(document, selector === '*' ? selector : 'missing')) as typeof document.querySelectorAll;
+        document.getElementById('probe')!.addEventListener('focus', () => {
+          document.getElementById('resized')!.innerHTML = '<div style="width:900px">Resized row</div>';
+        });
+      });
+      const result = await createCheckpoint({
+        repoRoot: projectRoot, artifactStore: store, sessionId: 'sess_healthy', runId: 'run_healthy',
+        name: 'isolated', browser: 'chromium', includeStyles: true,
+        delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
+        source: createPageCheckpointSource(page, { ariaMode, includeStyles: true, screenshot: async () => Buffer.from('png') }),
+      });
+      const manifest = await readCheckpointJson<CheckpointManifest>(projectRoot, result.manifestPath);
+      for (const artifact of snapshotArtifacts(manifest)) {
+        const contents = await readFile(path.resolve(projectRoot, artifact.path), 'utf8');
+        for (const value of ['K5', area, apiKey, kelvin]) expect(contents, artifact.kind).not.toContain(value);
+        for (const copy of ['Area', 'Key', 'Kelvin']) expect(contents).toContain(`${copy} copy [REDACTED]`);
+        expect(contents).toContain('Use an authenticator app');
+        if (artifact.kind !== 'styles') continue;
+        const { elements } = JSON.parse(contents);
+        expect(elements.find((row: { id?: string }) => row.id === 'resized')).toMatchObject({ clientWidth: 100, scrollWidth: 100 });
+      }
+      expect(await page.locator('#resized > div').count()).toBe(1);
     } finally {
       await browser.close();
     }

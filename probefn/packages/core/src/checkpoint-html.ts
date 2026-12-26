@@ -6,15 +6,17 @@ import {
 
 const REDACTED = '[REDACTED]';
 const FIELD_HINTS = [
-  'password', 'passwd', 'token', 'secret', 'otp', 'one-time-code', 'cc-number', 'cc-csc', 'api-key', 'apikey',
+  'password', 'passwd', 'token', 'secret', 'otp', 'one-time-code', 'cc-number', 'cc-csc', 'api-key', 'api_key', 'apikey',
 ];
+// toLowerCase() maps the Kelvin sign to k, but a case-insensitive CSS selector does not.
+const SELECTOR_HINTS = FIELD_HINTS.flatMap(hint => hint.includes('k') ? [hint, hint.replace('k', '\u212a')] : [hint]);
 const FIELD_ATTRIBUTES = ['name', 'id', 'autocomplete'];
 const CSRF_NAMES = ['csrf', '_csrf', 'csrf_token', '_token', 'authenticity_token'];
 
 export const sensitiveCheckpointFormSelector = [
   'input[type="password" i]',
   ...CSRF_NAMES.map(name => `input[type="hidden" i][name="${name}" i]`),
-  ...FIELD_ATTRIBUTES.flatMap(attribute => FIELD_HINTS.map(hint =>
+  ...FIELD_ATTRIBUTES.flatMap(attribute => SELECTOR_HINTS.map(hint =>
     `:is(input, textarea)[${attribute}*="${hint}" i]`)),
 ].join(', ');
 
@@ -200,14 +202,17 @@ export function redactCheckpointHtml(
   const ranges = scanHtml(html, context);
   if (pending?.size) throw new Error('Checkpoint HTML could not attribute a live control value');
   for (const value of hiddenValues) formValues.add(value);
-  if (!createFormValueRanges || !formValues.size) return applyRedactions(html, ranges);
+  // A bare copy of a credential has no prefix for the first scan to recognize.
+  const copiedValues = new Set(formValues);
+  for (const { payload } of textCredentials ?? []) copiedValues.add(payload);
+  if (!createFormValueRanges || !copiedValues.size) return applyRedactions(html, ranges);
   // Only a sole, unmerged input value edit can precede propagation without hiding part of a copy.
   const { inputRange } = context;
   const masked = ranges.length === 1 && inputRange?.start === ranges[0]!.start && inputRange.end === ranges[0]!.end
     ? applyRedactions(html, ranges) : undefined;
   const source = masked?.value ?? html;
   const propagated = applyRedactions(source, mergeRedactions(masked ? [] : ranges, scanHtml(source, {
-    ...context, textCredentials: undefined, formValueRanges: createFormValueRanges(formValues),
+    ...context, textCredentials: undefined, formValueRanges: createFormValueRanges(copiedValues),
   })));
   return { ...propagated, redactionCount: propagated.redactionCount + (masked?.redactionCount ?? 0) };
 }

@@ -104,4 +104,17 @@ describe('semantic layout diff with masked identifiers', () => {
       ...base, baselineLayout: { elements: duplicates }, currentLayout: { elements: duplicates },
     })).toEqual([]);
   });
+
+  it.each([
+    { title: 'moved', x: 40, expected: ['rf_moved_help'] },
+    { title: 'stationary', x: 0, expected: [] },
+  ])('reports a $title public control beside a masked row exactly as often as it moved', ({ x, expected }) => {
+    const masked = row('el_redacted_button', '[REDACTED]', '', 'Checkout', 200);
+    const findings = diffSemanticLayouts({
+      baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+      baselineLayout: { elements: [row('el_help', 'help', '', 'Help', 0), masked] },
+      currentLayout: { elements: [row('el_help', 'help', '', 'Help', x), masked] },
+    });
+    expect(findings.map(finding => finding.findingId)).toEqual(expected);
+  });
 });

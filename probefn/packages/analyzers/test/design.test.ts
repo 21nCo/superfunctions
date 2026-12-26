@@ -161,6 +161,19 @@ describe.sequential('design analyzers', () => {
     ));
   });
 
+  it('keeps every overlapping pair of masked rows', async () => {
+    const bundle = await readBundle(seededRuns.healthy!);
+    // Two separate pairs whose masked labels give both findings the same summary.
+    bundle.layout.elements = [0, 20, 200, 220].map((y, index) => ({
+      ...buttonElement(`el_[REDACTED]_${index + 1}`, 'Code', 0, y, 200, 40),
+      selectorHints: { id: '[REDACTED]' },
+    }));
+    delete bundle.styles;
+    const findings = auditDesignBundle(bundle).findings.filter(finding => finding.category === 'overlap');
+    expect(findings.map(finding => finding.evidenceReferences)).toEqual([[1, 2], [3, 4]].map(pair =>
+      pair.map(index => `${bundle.layoutPath}:el_[REDACTED]_${index}`)));
+  });
+
   it('keeps the healthy fixture clean and exposes the documented severity policy', async () => {
     const bundle = await readBundle(seededRuns.healthy!);
     const result = auditDesignBundle(bundle);

@@ -58,9 +58,10 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
     }
     return match;
   };
-  const mask = (value: string) => {
+  const mask = (field: FormField, value: string) => {
     if (!value.trim() || value === '[REDACTED]') return value;
-    formValues.add(value);
+    // A choice's value is a public option name, so only its own label is masked.
+    if (!['checkbox', 'file', 'radio'].includes(field.type)) formValues.add(value);
     return args.marker;
   };
   const replaceGetter = <T, V>(
@@ -80,9 +81,9 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
 
   try {
     const inputValue = replaceGetter<HTMLInputElement, string>(HTMLInputElement.prototype, 'value',
-      (field, value) => isSensitive(field) ? mask(value) : value);
+      (field, value) => isSensitive(field) ? mask(field, value) : value);
     const textareaValue = replaceGetter<HTMLTextAreaElement, string>(HTMLTextAreaElement.prototype, 'value',
-      (field, value) => isSensitive(field) ? mask(value) : value);
+      (field, value) => isSensitive(field) ? mask(field, value) : value);
     const labelText = new WeakMap<HTMLLabelElement, string | null>();
     const labelNodes = new WeakMap<Node, string>();
     const normalize = (text: string) => text.trim().replace(/\s+/g, ' ');
@@ -94,7 +95,7 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
     const protectText = (node: Node, value: string | null) => {
       const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
       if (!value || !(element instanceof Element)) return value;
-      if (element instanceof HTMLTextAreaElement && isSensitive(element)) return mask(value);
+      if (element instanceof HTMLTextAreaElement && isSensitive(element)) return mask(element, value);
       const label = element.closest('label');
       if (!label) return value;
       if (!labelText.has(label)) {
@@ -107,7 +108,7 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
         let text = '';
         if (field) while (walker.nextNode()) text += originalTextContent.call(walker.currentNode) as string;
         const original = field && matchingValue(field, text);
-        const replacement = original === undefined ? null : mask(original);
+        const replacement = field === undefined || original === undefined ? null : mask(field, original);
         labelText.set(label, replacement);
         if (replacement === args.marker) {
           walker.currentNode = label;
@@ -134,9 +135,9 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
       value(this: Element, key: string) {
         const value = getAttribute.call(this, key);
         if (!value || !isSensitive(this)) return value;
-        if (key === 'value') return mask(value);
+        if (key === 'value') return mask(this, value);
         if (key === 'aria-label' || key === 'title' || key === 'alt' || key === 'placeholder') {
-          if (matchingValue(this, value) !== undefined) return mask(value);
+          if (matchingValue(this, value) !== undefined) return mask(this, value);
         }
         return value;
       },

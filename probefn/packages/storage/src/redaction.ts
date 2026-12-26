@@ -15,11 +15,17 @@ export interface RedactionResult<TValue> {
   redactedPaths: string[];
 }
 
-export function isSensitiveDataKey(key: string): boolean {
-  return !PROBEFN_ID_KEYS.has(key) && SENSITIVE_KEY_PATTERN.test(key);
+export function isSensitiveDataKey(key: string, keepProbefnIds = true): boolean {
+  return !(keepProbefnIds && PROBEFN_ID_KEYS.has(key)) && SENSITIVE_KEY_PATTERN.test(key);
 }
 
-export function redactSensitiveData<TValue>(input: TValue): RedactionResult<TValue> {
+/**
+ * ProbeFn's own reports keep its ID keys readable. Pass `keepProbefnIds: false` for data
+ * that an application supplies, where a `sessionId` can be an authentication session.
+ */
+export function redactSensitiveData<TValue>(
+  input: TValue, { keepProbefnIds = true }: { keepProbefnIds?: boolean } = {},
+): RedactionResult<TValue> {
   const seen = new WeakSet<object>();
   const redactedPaths: string[] = [];
   let redactionCount = 0;
@@ -60,7 +66,7 @@ export function redactSensitiveData<TValue>(input: TValue): RedactionResult<TVal
     for (const [key, nestedValue] of Object.entries(value)) {
       const nextPath = currentPath ? `${currentPath}.${key}` : key;
 
-      if (isSensitiveDataKey(key)) {
+      if (isSensitiveDataKey(key, keepProbefnIds)) {
         if (nestedValue !== REDACTED) {
           redactionCount += 1;
           redactedPaths.push(nextPath);
@@ -108,7 +114,8 @@ interface SnapshotCredentialCollector {
 }
 
 export function snapshotAttributeRedactions(name: string, value: string): RedactionRange[] {
-  if (SENSITIVE_ASSIGNMENT_KEY.test(name)) return value && value !== REDACTED ? [{ start: 0, end: value.length }] : [];
+  const sensitive = SENSITIVE_ASSIGNMENT_KEY.test(name) || SENSITIVE_KEY_PATTERN.test(name);
+  if (sensitive) return value && value !== REDACTED ? [{ start: 0, end: value.length }] : [];
   return snapshotTextRedactions(value);
 }
 

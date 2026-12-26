@@ -143,11 +143,21 @@ export async function createCheckpoint(
     const accessibility = await source.accessibilitySnapshot();
     const boundAccessibility = accessibility instanceof CapturedCheckpointAccessibility ? accessibility : undefined;
     for (const value of boundAccessibility?.formValues ?? []) formValues.add(value);
+    const layout = await source.layoutSnapshot();
+    const styles = options.includeStyles ? await source.stylesSnapshot?.() : undefined;
+    const metadataOf = (snapshot: unknown) => snapshot && typeof snapshot === 'object'
+      ? metadataRedactions.get(snapshot) : undefined;
+    // Each capture can observe a value that has changed by the next one, while a copy of it remains.
+    for (const snapshot of [layout, styles]) {
+      for (const value of metadataOf(snapshot)?.formValues ?? []) formValues.add(value);
+    }
+    const controlsSampled = formValues.size > 0;
     const dom = serializeCheckpointSnapshot(
       domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials,
         values => createCheckpointValueRanges(values, [], { literalMarkers: true }), boundDom?.liveValues),
     );
-    if (sensitiveFields.present && !boundAccessibility) {
+    const requiresBinding = controlsSampled || sensitiveFields.present;
+    if (requiresBinding && !boundAccessibility) {
       throw new Error('Checkpoint source must bind accessibility redaction to the captured sensitive controls');
     }
     const axSnapshot = validateAccessibilitySnapshot(
@@ -156,25 +166,20 @@ export async function createCheckpoint(
 
     const captures: Array<{ kind: 'ax' | 'layout' | 'styles'; path: string; snapshot: unknown }> = [
       { kind: 'ax', path: checkpointPaths.axPath, snapshot: axSnapshot },
-      { kind: 'layout', path: checkpointPaths.layoutPath, snapshot: await source.layoutSnapshot() },
+      { kind: 'layout', path: checkpointPaths.layoutPath, snapshot: layout },
     ];
-    const styles = options.includeStyles ? await source.stylesSnapshot?.() : undefined;
     if (styles !== undefined) captures.push({ kind: 'styles', path: checkpointPaths.stylesPath, snapshot: styles });
     const redactValue = createCheckpointValueRedactor(formValues, textCredentials, { literalMarkers: true });
     const snapshots = [
       { kind: 'dom' as const, path: checkpointPaths.domPath, ...dom },
       ...captures.map(({ kind, path, snapshot }) => {
-        const metadata = kind !== 'ax' && snapshot && typeof snapshot === 'object'
-          ? metadataRedactions.get(snapshot) : undefined;
-        if (kind !== 'ax' && sensitiveFields.present && !metadata) {
+        const metadata = kind === 'ax' ? undefined : metadataOf(snapshot);
+        if (kind !== 'ax' && requiresBinding && !metadata) {
           throw new Error(`Checkpoint source must bind ${kind} redaction to the captured sensitive controls`);
         }
         const marker = kind === 'ax' ? boundAccessibility?.marked?.marker : metadata?.marked?.marker;
-        // Layout and styles can each observe a newer field value than DOM and AX did.
-        const newValues = metadata?.formValues.filter(value => !formValues.has(value)) ?? [];
-        const localRedact = marker || newValues.length
-          ? createCheckpointValueRedactor(new Set([...formValues, ...newValues]), textCredentials,
-            { literalMarkers: true, ...(marker && { captureMarker: marker }) })
+        const localRedact = marker
+          ? createCheckpointValueRedactor(formValues, textCredentials, { literalMarkers: true, captureMarker: marker })
           : redactValue;
         const redacted = serializeCheckpointSnapshot(
           metadata?.marked?.snapshot ?? snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false),
@@ -263,7 +268,7 @@ export async function createCheckpoint(
       runId: options.runId,
       browser: options.browser,
       name: options.name,
-      url,
+      url: redactValue(url, false).value,
       viewport,
       ...(options.unstable ? { unstable: true } : {}),
       artifacts,

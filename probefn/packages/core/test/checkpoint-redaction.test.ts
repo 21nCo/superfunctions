@@ -10,7 +10,7 @@ import { ArtifactStore } from '@probefn/storage';
 import { expectCheckpointFilesAbsent, readCheckpointJson } from '../../../test/checkpoints.js';
 import {
   CapturedCheckpointAccessibility, CapturedCheckpointDom, createCheckpoint, recordCheckpointMetadataRedactions,
-  type CheckpointCaptureSource,
+  type CheckpointCaptureSource, type CreateCheckpointOptions,
 } from '../src/checkpoints.js';
 
 const password = 'test-password-value';
@@ -26,7 +26,9 @@ describe('checkpoint redaction', () => {
   });
   afterEach(() => rm(root, { recursive: true, force: true }));
 
-  const capture = (source: Partial<CheckpointCaptureSource>) => createCheckpoint({
+  const capture = (
+    source: Partial<CheckpointCaptureSource>, options: Partial<CreateCheckpointOptions> = {},
+  ) => createCheckpoint({
     repoRoot: root, artifactStore: store, sessionId: 'sess_example', runId: 'run_example', name: 'form', browser: 'chromium',
     delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
     source: {
@@ -40,6 +42,7 @@ describe('checkpoint redaction', () => {
       layoutSnapshot: async () => recordCheckpointMetadataRedactions({ elements: [{ text: password }, { text: 'Public' }] }, 0),
       ...source,
     },
+    ...options,
   });
 
   it('writes masked password and bearer values and records how many were replaced', async () => {
@@ -103,6 +106,102 @@ describe('checkpoint redaction', () => {
     });
     const manifest = await readCheckpointJson<CheckpointManifest>(root, paths.manifestPath);
     expect(manifest.artifacts.filter(({ kind }) => kind === 'ax' || kind === 'layout').map(entry => entry.redactionCount)).toEqual([4, 4]);
+  });
+
+  it('masks bare copies of a bearer credential, authorization attributes and api_key fields in the DOM', async () => {
+    await capture({
+      domSnapshot: async () => `<p>Bearer ${bearer}</p><p title="${bearer}">Copy ${bearer}</p>`
+        + '<div authorization="Basic test-basic-value">Public</div><input type="text" name="api_key" value="test-api-value">',
+    });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, paths.domPath)).toBe(
+      '<p>Bearer [REDACTED]</p><p title="[REDACTED]">Copy [REDACTED]</p>'
+      + '<div authorization="[REDACTED]">Public</div><input type="text" name="api_key" value="[REDACTED]">',
+    );
+  });
+
+  it('masks a value sampled by one metadata capture in every snapshot', async () => {
+    const layoutOnly = 'test-layout-only-value';
+    const stylesOnly = 'test-styles-only-value';
+    const text = `Copies ${layoutOnly} ${stylesOnly}`;
+    await capture({
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ elements: [{ text }] }, 0, [layoutOnly]),
+      stylesSnapshot: async () => recordCheckpointMetadataRedactions({ elements: [{ text }] }, 0, [stylesOnly]),
+    }, { includeStyles: true });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    for (const file of [paths.layoutPath, paths.stylesPath]) {
+      expect(await readCheckpointJson(root, file)).toEqual({ elements: [{ text: 'Copies [REDACTED] [REDACTED]' }] });
+    }
+  });
+
+  it('masks credentials in the manifest URL', async () => {
+    await capture({ url: () => `http://127.0.0.1/reset/${password}?view=public&token=test-url-value` });
+    const { manifestPath } = store.getCheckpointPaths('run_example', 'form');
+    expect((await readCheckpointJson<CheckpointManifest>(root, manifestPath)).url)
+      .toBe('http://127.0.0.1/reset/[REDACTED]?view=public&token=[REDACTED]');
+  });
+
+  it('masks an application session ID in snapshots that redact sensitive keys', async () => {
+    await capture({
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ sessionId: 'test-app-session', text: 'Public' }, 0),
+    }, { redactSensitiveSnapshotKeys: true });
+    const { layoutPath } = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, layoutPath)).toEqual({ sessionId: '[REDACTED]', text: 'Public' });
+  });
+
+  it.each<[string, Partial<CheckpointCaptureSource>]>([
+    ['only accessibility reports a sensitive control and layout is not bound to it', {
+      domSnapshot: async () => '<p>Public</p>', layoutSnapshot: async () => ({ elements: [{ text: 'Public' }] }),
+    }],
+    ['its control values exceed the matcher limit', {
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility('- paragraph: Public',
+        Array.from({ length: 9 }, (_, index) => String(index).repeat(1024 * 1024)), 0),
+    }],
+  ])('rejects a capture before writing when %s', async (_, source) => {
+    const write = vi.spyOn(store, 'writeArtifact');
+    await expect(capture(source)).rejects.toMatchObject({ code: 'E_CHECKPOINT_CAPTURE_FAILED' });
+    expect(write).not.toHaveBeenCalled();
+    await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
+  });
+
+  it('keeps memory growth under 128 MiB while redacting and serializing a 1 MiB value', async () => {
+    const value = 'ab'.repeat(512 * 1024);
+    const layout = recordCheckpointMetadataRedactions({ elements: [{ text: `Before ${value} Public` }] }, 0);
+    const { stringify } = JSON;
+    const { join } = Array.prototype;
+    globalThis.gc?.();
+    const before = process.memoryUsage();
+    let samples = 0;
+    let peak = 0;
+    const sample = () => {
+      const usage = process.memoryUsage();
+      samples++;
+      peak = Math.max(peak, usage.heapUsed - before.heapUsed + usage.arrayBuffers - before.arrayBuffers);
+    };
+    // Every redacted text is joined and every snapshot is stringified while its scan buffers are still referenced.
+    const spies = [
+      vi.spyOn(Array.prototype, 'join').mockImplementation(function (this: unknown[], separator) {
+        const joined = join.call(this, separator);
+        if (joined.length >= 1024) sample();
+        return joined;
+      }),
+      vi.spyOn(JSON, 'stringify').mockImplementation((...args: Parameters<typeof stringify>) => {
+        const json = stringify(...args);
+        sample();
+        return json;
+      }),
+    ];
+    try {
+      await capture({
+        domSnapshot: async () => `<input type="password" value="${value}"><p>${value}</p>`,
+        accessibilitySnapshot: async () => new CapturedCheckpointAccessibility(`- textbox "Password": ${value}`, [value], 0),
+        layoutSnapshot: async () => layout,
+      });
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    expect(samples).toBeGreaterThan(3);
+    expect(peak).toBeLessThan(128 * 1024 * 1024);
   });
 
   it('rejects a DOM capture with an unattributed live control sample before writing', async () => {

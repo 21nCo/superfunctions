@@ -206,7 +206,7 @@ export function createFinding(
 export function dedupeDesignFindings(findings: DesignFinding[]): DesignFinding[] {
   const seen = new Set<string>();
   return findings.filter(({ category, summary, evidenceReferences }) => {
-    const rowEvidence = category === 'overflow' || category === 'clipping' ? evidenceReferences : [];
+    const rowEvidence = category === 'overflow' || category === 'clipping' || category === 'overlap' ? evidenceReferences : [];
     const signature = JSON.stringify([category, summary, rowEvidence]);
     if (seen.has(signature)) return false;
     seen.add(signature);

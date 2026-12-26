@@ -1,8 +1,13 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { isProbefnError } from '@probefn/contracts/errors';
 import { expectCpuTimeBelow } from '../../../test/checkpoints.js';
-import { redactSensitiveData, redactSnapshotText } from '../src/redaction.js';
+import { ArtifactStore } from '../src/artifact-store.js';
+import { redactSensitiveData, redactSnapshotText, snapshotAttributeRedactions } from '../src/redaction.js';
 
 describe('redactSensitiveData', () => {
   it('redacts headers, cookies, bearer tokens, and env-like output', () => {
@@ -77,6 +82,30 @@ describe('redactSensitiveData', () => {
       redactionCount: 3,
       redactedPaths: ['sessionIdentifier', 'SessionId', 'user.sessionId'],
     });
+  });
+
+  it('masks application session IDs in caller-supplied data and persisted events', async () => {
+    const event = { type: 'custom', payload: { sessionId: 'test-app-session', runId: 'run_example' } };
+    const expected = { type: 'custom', payload: { sessionId: '[REDACTED]', runId: 'run_example' } };
+    expect(redactSensitiveData(event, { keepProbefnIds: false })).toEqual({
+      value: expected, redactionCount: 1, redactedPaths: ['payload.sessionId'],
+    });
+
+    const repoRoot = await mkdtemp(path.join(tmpdir(), 'probefn-event-redaction-'));
+    try {
+      const sink = new ArtifactStore({ repoRoot }).createEventSink('run_example', 'console', 'events');
+      await sink.append(event);
+      const written = await readFile(path.join(repoRoot, sink.getCurrentRelativePath()), 'utf8');
+      expect(JSON.parse(written)).toEqual(expected);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('masks a whole authorization attribute', () => {
+    const value = 'Basic test-basic-value';
+    expect(snapshotAttributeRedactions('authorization', value)).toEqual([{ start: 0, end: value.length }]);
+    expect(snapshotAttributeRedactions('title', value)).toEqual([]);
   });
 
   it('redacts 1 MiB of adversarial credential text in under 500 ms of CPU time', () => {

@@ -207,7 +207,9 @@ function pairMaskedSelectors(
   for (const row of current) {
     if (matched.has(row)) continue;
     const identity = semanticIdentity(row);
-    unmatchedCurrent.set(identity, [...(unmatchedCurrent.get(identity) ?? []), row]);
+    const bucket = unmatchedCurrent.get(identity);
+    if (bucket) bucket.push(row);
+    else unmatchedCurrent.set(identity, [row]);
   }
   for (const exactBounds of [true, false]) {
     for (const row of baseline) {

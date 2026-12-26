@@ -40,7 +40,7 @@ export function serializeCheckpointSnapshot(
     if (redactKey(key).redactionCount) {
       throw new Error('Checkpoint snapshot contains a credential in a property name');
     }
-    if (redactSensitiveKeys && isSensitiveDataKey(key)) {
+    if (redactSensitiveKeys && isSensitiveDataKey(key, false)) {
       if (value !== REDACTED) redactionCount += 1;
       return REDACTED;
     }
@@ -83,16 +83,21 @@ function assignRedactedElementIds(json: string, replacements: ReadonlySet<number
   return JSON.stringify(snapshot, null, 2);
 }
 
+// Bounds the matcher's arrays to about 88 MiB, whatever the page puts in its controls.
+const MAX_MATCHER_LENGTH = 4 * 1024 * 1024;
+
 function createMatcher() {
   const patterns = new Map<string, number>();
+  let totalLength = 0;
   return {
     add(pattern: string, length: number) {
+      if (!patterns.has(pattern)) totalLength += pattern.length;
+      if (totalLength > MAX_MATCHER_LENGTH) throw new Error('Checkpoint values exceed the redaction matcher limit');
       patterns.set(pattern, Math.max(patterns.get(pattern) ?? 0, length));
     },
     compile() {
       if (!patterns.size) return undefined;
-      let capacity = 1;
-      for (const pattern of patterns.keys()) capacity += pattern.length;
+      const capacity = totalLength + 1;
 
       // The arrays reserve at most 22 bytes per code unit across distinct
       // patterns, including the build queue. A shared map indexes only
