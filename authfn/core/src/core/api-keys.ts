@@ -752,7 +752,7 @@ export async function verifyApiKey(
   options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string }
 ): Promise<ApiKeyVerification> {
   const checked: ApiKeyCheck = typeof secret === 'string'
-    ? await checkApiKey(config, [hashSecret(secret)], options, root.rootScope)
+    ? await checkApiKey(config, [hashSecret(secret)], options, (key) => coversApiKey(root.rootScope, key))
     : { code: 'invalid' };
   const verification = describeVerification(config, checked);
   await emitAuthEvent(config, {
@@ -801,14 +801,14 @@ async function useApiKey(
 
 /**
  * Finds the key stored under one of the hashes, checks that it and its owner
- * may act, and marks it as used. With a `rootScope`, a key outside it is a
- * missing one: nothing more is read or written for it.
+ * may act, and marks it as used. With `covers`, a key it refuses is a missing
+ * one: nothing more is read or written for it.
  */
 async function checkApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   secretHashes: string[],
   options?: { now?: () => Date },
-  rootScope?: RootApiKeyScope
+  covers?: (key: ApiKeyScopeColumns) => boolean
 ): Promise<ApiKeyCheck> {
   const find = (select?: string[]) => keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
@@ -819,13 +819,14 @@ async function checkApiKey(
     namespace: namespace(config)
   }), 'The API key could not be read');
 
-  if (rootScope && rootScope.type !== 'installation') {
+  const isCovered = (key: AuthFnApiKeyRecord | null): key is AuthFnApiKeyRecord => key !== null && (!covers || covers(key));
+
+  if (covers) {
     // Only what decides the scope: decoding the rest of a foreign row could fail, and show that it exists.
-    const owned = await find(['userId', 'externalIdentity']);
-    if (!owned || !coversTenantKey(rootScope, owned)) return { code: 'invalid' };
+    if (!isCovered(await find(['userId', 'externalIdentity']))) return { code: 'invalid' };
   }
   const record = await find();
-  if (!record) {
+  if (!isCovered(record)) {
     return { code: 'invalid' };
   }
 
@@ -847,7 +848,7 @@ async function checkApiKey(
     if (!owner) {
       // An account deletion revokes or deletes the key before its owner.
       const current = await readAgain();
-      if (!current) return { code: 'invalid' };
+      if (!isCovered(current)) return { code: 'invalid' };
       const currentStatus = readApiKeyStatus(current, now);
       return { code: currentStatus === 'active' ? 'disabled' : currentStatus, record: current };
     }
@@ -866,7 +867,7 @@ async function checkApiKey(
     if (await readAgain()) throw error;
     return null;
   });
-  if (!updatedRecord) return { code: 'invalid' };
+  if (!isCovered(updatedRecord)) return { code: 'invalid' };
   // The key may have been revoked, disabled or expired since it was read above.
   const updatedStatus = readApiKeyStatus(updatedRecord, now);
   return updatedStatus === 'active'
@@ -874,12 +875,15 @@ async function checkApiKey(
     : { code: updatedStatus, record: updatedRecord };
 }
 
-/** A tenant is one owner's identity, compared exactly. A key without an identity belongs to no tenant. */
-function coversTenantKey(
-  scope: Extract<RootApiKeyScope, { type: 'tenant' }>,
-  key: Pick<AuthFnApiKeyRecord, 'userId' | 'externalIdentity'>
-): boolean {
-  return scope.type === 'tenant'
+type ApiKeyScopeColumns = Pick<AuthFnApiKeyRecord, 'userId' | 'externalIdentity'>;
+
+/**
+ * A tenant is one owner's identity, compared exactly; a key without an identity
+ * belongs to no tenant. A missing scope, or one of another shape, covers nothing.
+ */
+function coversApiKey(scope: RootApiKeyScope | undefined, key: ApiKeyScopeColumns): boolean {
+  if (scope?.type === 'installation') return true;
+  return scope?.type === 'tenant'
     && key.externalIdentity != null
     && key.externalIdentity === scope.externalIdentity
     && (key.userId ?? null) === scope.userId;

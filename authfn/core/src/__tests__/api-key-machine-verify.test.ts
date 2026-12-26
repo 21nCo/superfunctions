@@ -269,10 +269,22 @@ describe('verifyApiKey', () => {
   it('covers nothing for a scope of another shape', async () => {
     const context = await setup();
     const { secret } = await issueCustomer(context, { userId: null, externalIdentity: undefined });
-    for (const rootScope of [{}, { type: 'root' }, { type: 'tenant' }, { type: 'tenant', userId: null }, { type: 'tenant', userId: null, externalIdentity: null }]) {
+    for (const rootScope of [undefined, null, {}, { type: 'root' }, { type: 'tenant' }, { type: 'tenant', userId: null }, { type: 'tenant', userId: null, externalIdentity: null }]) {
       await expect(verifyApiKey(context.config, { keyId: 'key_root', rootScope: rootScope as never }, secret, { now }))
         .resolves.toEqual({ code: 'invalid' });
     }
+  });
+
+  it('answers invalid for a key that leaves the scope during the call', async () => {
+    const context = await setup();
+    const { config, ada, bob } = context;
+    const root = await verifierOf(context, tenantOf(ada.id));
+    const { keyId, secret } = await issueCustomer(context, { userId: ada.id });
+    // No AuthFn function moves a key; this is an edit made in the database.
+    const racing = aroundNextWrite(context, 'before', () => config.database.update({
+      model: 'api_keys', where: [{ field: 'id', operator: 'eq', value: keyId }], data: { userId: bob.id }, namespace: 'authfn'
+    }));
+    await expect(root.verify(secret, { config: racing })).resolves.toEqual({ code: 'invalid' });
   });
 
   it.each([
