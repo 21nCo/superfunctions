@@ -28,9 +28,9 @@ const authApp = authfn({
 | Option | Default | Notes |
 | --- | --- | --- |
 | `secretPrefix` | `'authfn_'` | Prefix for the issued secret string. Useful for vendor-specific keys (`sk_live_`, `prj_`). |
-| `recentAuthenticationSeconds` | unset | When set, creating a key needs a cookie session signed in within this many seconds; a session issued by a handoff from another session does not count. Otherwise the request fails with `AUTHFN_REAUTHENTICATION_REQUIRED` (403). |
+| `recentAuthenticationSeconds` | unset | When set, creating, updating or enabling a key needs a cookie session signed in within this many seconds; a session issued by a handoff from another session does not count. Otherwise the request fails with `AUTHFN_REAUTHENTICATION_REQUIRED` (403). |
 | `defaultExpiresInSeconds` | unset | Expiry applied when the request omits `expiresAt`. |
-| `maxExpiresInSeconds` | unset | Longest allowed lifetime; a later or missing `expiresAt` fails with `AUTHFN_VALIDATION_ERROR`. |
+| `maxExpiresInSeconds` | unset | Longest allowed lifetime; a later or missing `expiresAt` fails with `AUTHFN_VALIDATION_ERROR`. An update that sets `expiresAt` counts from the key's creation. |
 | `now` | `() => new Date()` | Clock injection for tests. |
 
 The scope registry is the `scopes` option on `authfn()` itself, not a plugin option; see [Scopes](#scopes).
@@ -42,6 +42,9 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 | `POST` | `/auth/api-keys` | `createApiKey` | Body: `{ name?, scopes?, expiresAt?, metadata? }`. Returns plaintext once. A scope outside the registry fails with HTTP 400 and stores nothing. |
 | `GET` | `/auth/api-keys` | `listApiKeys` | One page of the caller's keys as [safe metadata](#listing-and-reading-keys). Query: `limit` and `cursor`. |
 | `GET` | `/auth/api-keys/:keyId` | `getApiKey` | One of the caller's keys, as `{ key }` with the same fields. |
+| `PATCH` | `/auth/api-keys/:keyId` | `updateApiKey` | Body: any of `{ name, scopes, metadata, expiresAt }`. Returns `{ key }`. See [Changing, disabling and revoking keys](#changing-disabling-and-revoking-keys). |
+| `POST` | `/auth/api-keys/:keyId/disable` | `disableApiKey` | Stops a key until it is enabled. Returns `{ key }`. |
+| `POST` | `/auth/api-keys/:keyId/enable` | `enableApiKey` | Enables a disabled key. Returns `{ key }`. |
 | `DELETE` | `/auth/api-keys/:keyId` | `revokeApiKey` | Revokes a key. |
 
 ## Schema
@@ -54,7 +57,7 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 
 - `externalIdentity` names the customer, organization or tenant a key is for, in your application's own terms (at most 255 characters). Trusted server code sets it with `createApiKey(config, { userId, name, externalIdentity })`. Several keys may share one, and it is scoped to the key's owner: `listApiKeysForUser(config, userId, { externalIdentity })` returns only that owner's keys.
 - `displayPrefix` is the secret prefix and the first six random characters, for telling keys apart in a list. It never authenticates.
-- `enabled` set to `false` stops the key from authenticating in the TypeScript kernel without revoking it. The Python kernel does not read the flag yet: if it shares the database, revoke a key to stop it there too.
+- `enabled` set to `false` stops the key from authenticating without revoking it. A Python cell that shares the database refuses the key only when its database adapter returns this column, which the Python schema does not declare yet. If you are not sure that it does, revoke the key to stop it there too.
 
 A custom `schema` that already uses one of these column names for another field fails at startup with a duplicate column mapping error. Declare the new field with another `fieldName` to keep both.
 
@@ -204,9 +207,26 @@ Keep a durable, access-controlled inventory mapping each `keyId` to its service 
 
 Inventory persistence, secret delivery, and recovery are application-owned. The helpers do not make inventory or audit writes atomic with issuance. If inventory persistence fails, do not distribute the secret; use the still-known key ID to attempt revocation and reconcile any cleanup failure through your application's operational tooling.
 
-Direct `createApiKey` and `revokeApiKeyById` calls do **not** emit the HTTP route events listed below. Audit successful service-key issuance and revocation in your application, recording the authorized management actor, service principal, key ID, timestamp, and relevant scopes. Exclude the plaintext secret and secret hash from inventory and audit logs.
+Direct `createApiKey`, `updateApiKey`, `setApiKeyEnabled` and `revokeApiKeyById` calls do **not** emit the HTTP route events listed below. Audit successful service-key issuance and revocation in your application, recording the authorized management actor, service principal, key ID, timestamp, and relevant scopes. Exclude the plaintext secret and secret hash from inventory and audit logs.
 
-## Revocation
+## Changing, disabling and revoking keys
+
+| Action | Route | Trusted server code |
+| --- | --- | --- |
+| Change `name`, `scopes`, `metadata` or `expiresAt` | `PATCH /auth/api-keys/:keyId` | `updateApiKey(config, scope, keyId, changes)` |
+| Disable | `POST /auth/api-keys/:keyId/disable` | `setApiKeyEnabled(config, scope, keyId, false)` |
+| Enable | `POST /auth/api-keys/:keyId/enable` | `setApiKeyEnabled(config, scope, keyId, true)` |
+| Revoke | `DELETE /auth/api-keys/:keyId` | `revokeApiKeyById(config, keyId, { userId })` |
+
+The routes need a cookie session and its CSRF token, and reach only the caller's own keys. `scope` is the one `listApiKeys` and `getApiKey` take: `{ userId }` for an owner, or `{ operator: true }` once your application has authorized an operator. `revokeApiKeyById` without a `userId` has an operator's reach.
+
+- **Missing and foreign keys look the same.** Every action answers `AUTHFN_NOT_FOUND` (404) for a key that does not exist and for one that belongs to someone else.
+- **The change holds from the next check.** Once a disable or revoke call returns, the next authentication with the key fails. AuthFn does not cache keys. A signed placement context issued earlier stays valid until it expires (at most five minutes).
+- **Disabling needs the `enabled` column.** If the ORM model lacks it, disabling and enabling fail with `AUTHFN_CONFIG_INVALID` instead of reporting a change that was not stored. If only the table lacks it, the database refuses the change, and with an adapter that reads the model's columns by name (Drizzle, Prisma) every read of a key fails, authentication included. Apply the migration before you deploy the new model.
+- **Revocation is final.** Changing, disabling or enabling a revoked key fails with `AUTHFN_CONFLICT` (409). Revoking it again succeeds and keeps the first `revokedAt`.
+- **Concurrent changes are kept.** Each update writes only the fields it was given: changes of different fields all last, and the last write of one field wins. `scopes` and `metadata` are replaced as a whole.
+- **The secret, owner and `externalIdentity` are fixed.** An update that names any other field fails with `AUTHFN_VALIDATION_ERROR`. `expiresAt: null` removes the expiry.
+- **Placement cells.** On a cell with [credential placement](#multi-region-credential-placement), an update cannot move a user-owned key's expiry later, because its index entry keeps the expiry the key was issued with. A later one fails with `AUTHFN_CONFLICT`. Each update compares with the expiry it read, so of two overlapping updates the last write wins, even when it is the later of the two.
 
 ```ts
 await client.revokeApiKey({ keyId });
@@ -222,11 +242,14 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 
 | Code | When |
 | --- | --- |
-| `AUTHFN_VALIDATION_ERROR` | Invalid name or expiresAt, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys. |
+| `AUTHFN_VALIDATION_ERROR` | Invalid name, metadata or expiresAt, an update without a field or with one that cannot change, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys. |
 | `AUTHFN_INSUFFICIENT_SCOPE` | `requireScopes` found a needed scope the session does not grant (`details.missingScopes`). |
 | `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session). |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
-| `AUTHFN_NOT_FOUND` | `getApiKey` or `revokeApiKey` for a key that does not exist or belongs to someone else. |
+| `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, or moving a key's expiry later on a cell with credential placement. |
+| `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating or enabling a key without the recent sign-in `recentAuthenticationSeconds` asks for. |
+| `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. |
+| `AUTHFN_NOT_FOUND` | Reading, changing or revoking a key that does not exist or belongs to someone else. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 
 ## Events
@@ -234,6 +257,9 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 The cookie-session HTTP routes emit these events:
 
 - `authfn.api_key.created`
+- `authfn.api_key.updated`
+- `authfn.api_key.disabled`
+- `authfn.api_key.enabled`
 - `authfn.api_key.revoked`
 
 Trusted persistence helpers do not emit them; direct service-key lifecycle auditing is the application's responsibility.
