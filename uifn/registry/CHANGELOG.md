@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.43
+
+- Refresh the catalog for the controlled Toast list in @uifn/core.
+
 ## 0.0.42
 
 - Update theme, component and recipe pins in the preset and source-install catalog for the switched-off elevation shadow fix.

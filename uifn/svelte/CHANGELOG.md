@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.44
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- `Toast.Viewport` follows a `$state` `toasts` array that is changed in place, for example with `push`. An entry keeps a `duration` it inherits, such as one from a class getter.
+
 ## 0.0.43
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.
