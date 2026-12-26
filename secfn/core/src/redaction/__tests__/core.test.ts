@@ -1062,6 +1062,10 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: `Cookie: sid=${value}; lang=en` }), `{"a":"Cookie: ${M}`, `echo ${value}`, `echo ${M}`);
     }
     inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Authorization: Bearer test-a/Cookie:test-later-cred" }), `{"a":"Cookie: ${M}`, "echo test-a/Cookie:test-later-cred", `echo ${M}`);
+    // A cookie may have a type's name.
+    for (const name of ["string", "null", "string | null", "Record<a, b>"]) {
+      inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: `Cookie: ${name}=test-later-cred1; lang=en` }), `{"a":"Cookie: ${M}`, "echo test-later-cred1 string", `echo ${M} string`);
+    }
     // A further header whose value reads as a type holds no credential on its line, only one folded after it.
     for (const text of ["function h(cookie: Cookie, authorization: string): Promise<void>", "{ cookie: Cookie; authorization: string; userId: string }"]) {
       const context = createRedactionContext();
@@ -1095,6 +1099,12 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
         expect(context.clean(header)).not.toContain("test-nameless-x");
         expect(context.clean("echo test-nameless-x")).toBe(`echo ${M}`);
       }
+    }
+    // One that only starts with the marker is a value.
+    for (const header of ["Cookie: -----test-nameless-x1\n  =y", "Set-Cookie: -----test-nameless-x1\n  =y", JSON.stringify("Cookie: -----test-nameless-x1\n  =y")]) {
+      const context = createRedactionContext({ marker: "-----" });
+      expect(context.clean(header)).not.toContain("test-nameless-x1");
+      expect(context.clean("echo -----test-nameless-x1")).toBe("echo -----");
     }
     // A plain nameless cookie with no folded `=` after it stays readable later.
     inPlaceAndEcho("Cookie: plainword", `Cookie: ${M}`, "echo plainword", "echo plainword");

@@ -982,7 +982,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       const value = input.slice(span[0], span[1]);
       const named = name.replace(/cookie/gi, "");
       const session = SESSION_COOKIE.test(normalizeKey(named));
-      if (folded && markerAt(span[0], span[1])) continue;
+      if (folded && span[1] - span[0] === marker.length && markerAt(span[0])) continue;
       if (!LITERALS.has(value) && (folded || session || keyKind(named, fields) === "strong" || learned(named, value, false))) add(span[0], span[1], true);
     }
   };
@@ -1410,11 +1410,12 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
           if (opensQuote(input, start, work)) while (input[start] === "\\" || input[start] === '"' || input[start] === "'") start += 1;
           work.step(start - valueStart);
           // A type is no credential, as for the first header on a line; one that ends the line may have one folded after it.
+          // A cookie may have a type's name (`Cookie: string=…`).
           TYPE_ANNOTATION.lastIndex = start;
           const typed = TYPE_ANNOTATION.exec(input);
-          if (typed) {
-            work.step(typed[0].length);
-            const at = start + typed[0].length;
+          const at = start + (typed?.[0].length ?? 0);
+          if (typed) work.step(typed[0].length);
+          if (typed && !(typed[1] && key.endsWith("cookie") && at < rest.lineTo)) {
             if (at >= rest.lineTo) typedFold(key, match.index, at);
             continue;
           }
