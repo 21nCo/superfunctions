@@ -133,14 +133,15 @@ like) is refused, because `cookie:value` could be a header. Leave such a scope
 out of the event; `api_key:read` is fine.
 
 Limits: these rules go by shape, so they miss some secrets and refuse some ids;
-never pass a secret. They cannot recognize a secret with at most 28 opaque
-characters, with or without a readable prefix, or one in only lowercase letters
-and digits, unless it is hex of 40 characters or more (32-character trace ids
-must pass). Separators and readable parts inside a random value count too, so
-about one in ten random 32-character base64url values passes, and under 0.2% of
-43-character ones. In a run of 32 or more characters, an id with more than 28
-opaque characters is refused, and so is an id that ends in `_` and 32 mixed-case
-characters, the form of an AuthFn secret.
+never pass a secret. Apart from the fixed forms above (key prefixes, AuthFn,
+Google and Slack secrets, JWTs, long hex), they cannot recognize a secret with
+at most 28 opaque characters, with or without a readable prefix, or one in only
+lowercase letters and digits; 32-character hex trace ids must pass. Separators
+and readable parts inside a random value count too, so about one in ten random
+32-character base64url values passes, and under 0.1% of 43-character ones. In a
+run of 32 or more characters, an id with more than 28 opaque characters is
+refused, and so is an id that ends in `_` and 32 mixed-case characters, the form
+of an AuthFn secret.
 
 Use your own request id, not a caller's header. `sinkHttp` always runs the
 general redaction below, which writes a scope such as `secrets:read` as

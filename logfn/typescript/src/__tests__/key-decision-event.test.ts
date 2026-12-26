@@ -319,7 +319,7 @@ describe("key-decision event validator", () => {
     expect(result.valid && result.event.identity.scopes).toHaveLength(100);
   });
 
-  it.each([undefined, Number.NaN, -1, { valueOf: () => 1 }])("refuses scopes whose length is %s", (length) => {
+  it.each([undefined, Number.NaN, -1, 0.5, { valueOf: () => 1 }])("refuses scopes whose length is %s", (length) => {
     const scopes = new Proxy([null], { get: (target, key) => (key === "length" ? length : Reflect.get(target, key)) });
     expect(issuesOf({ ...VALID, identity: { scopes } })).toEqual([{ code: "INVALID_FIELD", path: "identity.scopes" }]);
   });

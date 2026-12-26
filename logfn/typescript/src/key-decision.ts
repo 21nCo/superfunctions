@@ -222,8 +222,8 @@ function inspect(value: unknown, fill: boolean): KeyDecisionValidationResult {
     if ("keyRole" in identity) check("identity.keyRole", identity.keyRole, oneOf(KEY_DECISION_KEY_ROLES));
     if ("scopes" in identity) {
       const scopes = identity.scopes;
-      const length: unknown = Array.isArray(scopes) ? scopes.length : undefined;
-      if (!Array.isArray(scopes) || typeof length !== "number" || !(length >= 0 && length <= MAX_SCOPES)) {
+      const length = Array.isArray(scopes) ? scopes.length : -1;
+      if (!Array.isArray(scopes) || !Number.isInteger(length) || length < 0 || length > MAX_SCOPES) {
         refuse("identity.scopes", `must be an array of at most ${MAX_SCOPES} scopes`);
       } else {
         // By own index, so no iterator, method or prototype of the array decides what is checked.
