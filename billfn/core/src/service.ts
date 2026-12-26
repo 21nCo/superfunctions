@@ -8380,25 +8380,28 @@ async function resolveProviderEventPriceReference(
 ) {
   const normalizedType = event.type.toLowerCase();
   const schedulingOnly = normalizedType.includes('change_renewal_pref');
-  if (!schedulingOnly) {
-    const state = event.billingState;
-    if (state?.verifiedPriceId !== undefined) {
-      return findCatalogPriceReference(deps.catalog, provider, [state.verifiedPriceId], undefined, { match: 'price' });
+  const state = event.billingState;
+  if (!schedulingOnly && state?.verifiedPriceId !== undefined) {
+    return findCatalogPriceReference(deps.catalog, provider, [state.verifiedPriceId], undefined, { match: 'price' });
+  }
+  const productId = schedulingOnly ? undefined : state?.verifiedProviderProductId;
+  const raw = asRecord(state?.raw);
+  // A provider record may carry its product on the transaction it describes (Apple).
+  const records = [raw, asRecord(raw?.transaction)];
+  if (productId !== undefined) {
+    // Some adapters also copy the product to the event's price hint. A separate price hint
+    // can distinguish prices of the same product, as with Apple's app-specific prices.
+    const priceHints = [
+      event.priceId === productId ? undefined : event.priceId,
+      ...records.flatMap((record) => (record ? [readString(record, 'price_id'), readString(record, 'priceId')] : []))
+    ];
+    const resolved =
+      selectPaidPriceById(deps.catalog, provider, priceHints, [productId]) ??
+      findCatalogPriceReference(deps.catalog, provider, [productId], subscription?.priceId, { match: 'product' });
+    if (resolved) {
+      return resolved;
     }
-    const raw = asRecord(state?.raw);
-    // A provider record may carry its product on the transaction it describes (Apple).
-    const records = [raw, asRecord(raw?.transaction)];
-    if (state?.verifiedProviderProductId !== undefined) {
-      const productId = state.verifiedProviderProductId;
-      // Some adapters also copy the product to the event's price hint. A separate price hint
-      // can distinguish prices of the same product, as with Apple's app-specific prices.
-      const priceHints = [
-        event.priceId === productId ? undefined : event.priceId,
-        ...records.flatMap((record) => (record ? [readString(record, 'price_id'), readString(record, 'priceId')] : []))
-      ];
-      return selectPaidPriceById(deps.catalog, provider, priceHints, [productId]) ??
-        findCatalogPriceReference(deps.catalog, provider, [productId], subscription?.priceId, { match: 'product' });
-    }
+  } else if (!schedulingOnly) {
     const paidProducts = providerReportedProducts(provider, state);
     // A Dodo payment whose cart does not name its product, and that reports no product, names its plan nowhere: a
     // hint an older adapter stored from its cart is not used.
@@ -8443,7 +8446,14 @@ async function resolveProviderEventPriceReference(
     namespace: deps.namespace
   });
   const latest = changeRequests[0];
-  return latest ? requirePriceReference(deps.catalog, latest.targetPriceId) : null;
+  if (!latest) {
+    return null;
+  }
+  // A scheduled target can disambiguate a product shared by multiple plans.
+  if (productId !== undefined) {
+    return selectPaidPriceById(deps.catalog, provider, [latest.targetPriceId], [productId]);
+  }
+  return requirePriceReference(deps.catalog, latest.targetPriceId);
 }
 
 /**

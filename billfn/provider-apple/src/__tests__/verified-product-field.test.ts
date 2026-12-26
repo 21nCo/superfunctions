@@ -18,6 +18,7 @@ const price: BillFnPriceDefinition = {
   provider: 'apple',
   providerProductId: productId,
   kind: 'one_time',
+  interval: 'lifetime',
   amount: 100,
   currency: 'USD'
 };

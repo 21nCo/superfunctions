@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createBillFn } from '../index.js';
-import type { BillFnCatalog, BillFnVerifiedBillingState } from '../types.js';
-import { setupRefundTest, SUBJECT } from './refund-fixture.js';
+import type { BillFnCatalog, BillFnSubscriptionChangeRequest, BillFnVerifiedBillingState } from '../types.js';
+import { ADMITTED_AT, setupRefundTest, SUBJECT } from './refund-fixture.js';
 
 const sharedId = 'shared_catalog_id';
 const pricePlanProduct = 'product_for_price_plan';
@@ -79,6 +79,58 @@ describe('verified billing IDs in a catalog with a collision', () => {
 
   it('keeps price-first resolution for a legacy adapter', async () => {
     expect(await deliverState({ providerProductId: sharedId })).toMatchObject({ planKey: 'price-plan', priceId: sharedId });
+  });
+
+  it.each([
+    { productId: sharedId, expectedPriceId: productPlanPrice },
+    { productId: 'test-uncatalogued-product', expectedPriceId: sharedId }
+  ])('uses a scheduled target on renewal only if it sells $productId', async ({ productId, expectedPriceId }) => {
+    const productPlan = catalog.plans[1]!;
+    const alternatePlan = {
+      ...productPlan,
+      planKey: 'alternate-product-plan',
+      prices: [{ ...productPlan.prices[0]!, priceId: 'test-alternate-price' }]
+    };
+    const env = await setupRefundTest([], { catalog: { plans: [...catalog.plans, alternatePlan] } });
+    const checkout = await env.billfn.createCheckout({ subject: SUBJECT, provider: 'dodo', planKey: 'price-plan', interval: 'month' });
+    if (!checkout.ok) throw new Error('expected a checkout');
+    const verified = await env.billfn.verifyCheckout({
+      subject: SUBJECT,
+      checkoutSessionId: checkout.data.checkoutSession.checkoutSessionId
+    });
+    if (!verified.ok) throw new Error('expected a verified checkout');
+    const { subscription } = verified.data;
+    const change: BillFnSubscriptionChangeRequest = {
+      id: 'test-scheduled-change',
+      billingAccountId: subscription.billingAccountId,
+      subscriptionId: subscription.id,
+      provider: 'dodo',
+      currentPriceId: sharedId,
+      targetPriceId: productPlanPrice,
+      effectiveAt: 'next_renewal',
+      prorationBehavior: 'none',
+      status: 'applied',
+      operationStatus: 'applied',
+      createdAt: ADMITTED_AT,
+      updatedAt: ADMITTED_AT
+    };
+    await env.db.create({ model: 'subscriptionChangeRequests', namespace: 'billfn', data: change });
+
+    await env.deliver([{
+      type: 'subscription.renewed',
+      providerEventId: 'test-renewal-event',
+      signatureVerified: true,
+      billingState: {
+        subscriptionStatus: 'active',
+        providerSubscriptionId: subscription.providerSubscriptionId,
+        verifiedProviderProductId: productId,
+        providerProductId: sharedId
+      },
+      raw: {}
+    }]);
+
+    const entitlements = await env.billfn.getEntitlements(SUBJECT);
+    expect(entitlements.ok && entitlements.data.subscription).toMatchObject({ priceId: expectedPriceId });
   });
 
   it.each(verifiedSelections)('links checkout metadata using the verified ID for $planKey', async ({ planKey, ids, priceId }) => {
