@@ -235,6 +235,20 @@ describe('POST /auth/api-keys/verify', () => {
     expectNothingRaw(context, responses, [root, customer]);
   });
 
+  it('sends no database counts or timings, which would tell a refused root key from an unknown one', async () => {
+    const { config, ada } = await setup();
+    const root = await issueRoot(config, tenantOf(ada.id));
+    const orphaned = await issueRoot(config, tenantOf('test-deleted-user'));
+    const { secret } = await issueCustomer(config, ada.id, 'org_one');
+    for (const [caller, status] of [[root.secret, 200], [orphaned.secret, 401], ['ak_test-unknown-key', 401]] as const) {
+      const { status: answered, headers } = await verify(config, caller, secret);
+      expect(answered).toBe(status);
+      const names: string[] = [];
+      headers.forEach((_value, name) => names.push(name));
+      expect(names.sort()).toEqual(['content-type', 'x-request-id', ...(status === 200 ? ['cache-control'] : [])].sort());
+    }
+  });
+
   it('reports a failed lookup of the caller as an internal error, not as a refusal', async () => {
     const context = await setup();
     const { config, events } = context;

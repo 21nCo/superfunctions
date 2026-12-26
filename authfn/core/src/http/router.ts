@@ -56,7 +56,16 @@ export function createAuthFnRouter(
           createObservabilityMiddleware({
             observability: config.observability,
             serverTiming: true,
-            headers: { prefix: 'x-authfn' }
+            headers: { prefix: 'x-authfn' },
+            onComplete: ({ request, response }) => {
+              // How many queries a machine verification took tells a refused root key from an unknown one.
+              const route = router.match(request.method, new URL(request.url).pathname)?.route;
+              if (route?.meta?.openapi?.operationId !== 'verifyApiKey') return;
+              // A copy is read: deleting from the headers being read could skip one.
+              new Headers(response.headers).forEach((_value, name) => {
+                if (name === 'server-timing' || name.startsWith('x-authfn-')) response.headers.delete(name);
+              });
+            }
           })
         ]
       : []),
