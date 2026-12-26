@@ -34,9 +34,17 @@ const issueCustomer = (config: AuthFnRuntimeConfig, userId: string | null, exter
     userId, externalIdentity, name: PRIVATE_NAME, metadata: { note: PRIVATE_NOTE }, scopes: ['docs:read'], expiresAt
   }, { now });
 
+const servers = new WeakMap<AuthFnRuntimeConfig, AuthFnServer>();
+
+/** One server per config, as in a process: what a server remembers lasts from call to call. */
+function serverOf(config: AuthFnRuntimeConfig): AuthFnServer {
+  if (!servers.has(config)) servers.set(config, createTestServer(config));
+  return servers.get(config)!;
+}
+
 /** Calls the route as a machine does: no cookie, the caller's key in the Authorization header. */
 async function post(config: AuthFnRuntimeConfig, headers: Record<string, string>, body: string) {
-  const response = await createTestServer(config).router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
+  const response = await serverOf(config).router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-request-id': 'test-request', ...headers }, body
   }));
   const text = await response.text();
