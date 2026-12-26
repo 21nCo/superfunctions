@@ -68,6 +68,10 @@ const STANDALONE_SCRIPT_PATTERNS = STANDALONE_SCRIPTS.map(
   (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`)
 );
 
+// The function setup check and its list (SFNS-555). They select no package, so a change to one builds, and only builds,
+// the packages that the list declares; the JavaScript job then loads them.
+const FUNCTION_DECLARATIONS = "scripts/architecture/function-declarations";
+
 const PYTHON_GLOBAL_PATTERNS = [
   /^\.github\/workflows\/ci\.yml$/,
   /^\.depot\/workflows\/pull-request-ci\.yml$/,
@@ -744,6 +748,18 @@ function collectTurboRootInputs(packageDirs) {
   return inputs;
 }
 
+// The packages that function-declarations.json names for the functions that already follow the rule.
+function collectDeclaredDirs(manifests) {
+  const file = path.join(repoRoot, `${FUNCTION_DECLARATIONS}.json`);
+  if (!existsSync(file)) {
+    return [];
+  }
+  const entries = Object.values(JSON.parse(readFileSync(file, "utf8")).functions).filter((entry) => !entry.exception);
+  const specifiers = JSON.stringify(entries).matchAll(/"(?:module|\$call)":"((?:@[^/"]+\/)?[^/"#]+)/g);
+  const names = new Set([...specifiers].map((match) => match[1]));
+  return manifests.filter((manifest) => names.has(manifest.name)).map((manifest) => manifest.dir);
+}
+
 function writeOutput(name, value) {
   const outputPath = process.env.GITHUB_OUTPUT;
   if (!outputPath) {
@@ -1030,7 +1046,11 @@ const selectionHas = (task) => [...jsSelection].some((dir) => jsByDir.get(dir)?.
 const jsSeedFilters = fullJs
   ? ""
   : [buildTurboFilters(jsAffectedDirs), buildExactTurboFilters(jsConsumerDirs)].filter(Boolean).join(" ");
-const hasJsBuild = selectionHas("build");
+const declaredDirs = !fullJs && changedPaths.some((changedPath) => changedPath.startsWith(FUNCTION_DECLARATIONS))
+  ? collectDeclaredDirs(jsPackages).filter((dir) => !jsSelection.has(dir))
+  : [];
+const jsBuildFilters = [jsSeedFilters, buildExactTurboFilters(declaredDirs)].filter(Boolean).join(" ");
+const hasJsBuild = declaredDirs.length > 0 || selectionHas("build");
 const hasJsLint = selectionHas("lint");
 const hasJsTypecheck = selectionHas("typecheck");
 
@@ -1050,7 +1070,7 @@ const pythonMatrix = selectedPythonPackages
   .map((manifest) => ({ name: manifest.name, path: manifest.dir }))
   .sort((left, right) => left.path.localeCompare(right.path));
 
-const runJs = fullJs || jsSelection.size > 0;
+const runJs = fullJs || jsSelection.size > 0 || declaredDirs.length > 0;
 
 const summary = {
   mode: PLAN_MODE,
@@ -1080,6 +1100,7 @@ console.log(JSON.stringify(summary, null, 2));
 const SAFE_FILTER_DIR = /^\.?[A-Za-z0-9_@-]+(?:\.[A-Za-z0-9_@-]+)*(?:\/\.?[A-Za-z0-9_@-]+(?:\.[A-Za-z0-9_@-]+)*)*$/;
 const filterDirs = new Set([
   ...(fullJs ? [] : jsSeedDirs),
+  ...declaredDirs,
   ...devfnTestPackages,
   ...jsPackages.map((manifest) => manifest.dir).filter(isDevfnDir),
 ]);
@@ -1100,7 +1121,7 @@ writeOutput("has_js_build", String(hasJsBuild));
 writeOutput("has_js_test", String(hasJsTest));
 writeOutput("has_js_lint", String(hasJsLint));
 writeOutput("has_js_typecheck", String(hasJsTypecheck));
-writeOutput("js_build_filters", jsSeedFilters);
+writeOutput("js_build_filters", jsBuildFilters);
 writeOutput("js_test_filters", hasJsTest ? jsTestFilters : "");
 writeOutput("js_lint_filters", jsSeedFilters);
 writeOutput("js_typecheck_filters", jsSeedFilters);

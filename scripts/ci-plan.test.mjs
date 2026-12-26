@@ -851,3 +851,31 @@ test("a change to the SecFn redaction corpus selects logfn/python in the Python 
     assert.equal(outputs.python_matrix, JSON.stringify([{ name: "logfn", path: "logfn/python" }]));
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });
+
+// The function setup check (SFNS-555) runs in the JavaScript job, on what the job's Build step built.
+test("a change to a function package, the function setup check or its list starts the job that loads declarations", () => {
+  const list = { functions: {
+    filefn: { declaration: { module: "@filefn/core", config: { plugins: [{ $call: "@clifn/core#plugin" }] } } },
+    otherfn: { declaration: { module: "@otherfn/cli" }, exception: { issue: "SFNS-1", missing: "no declaration" } },
+  } };
+  const { root, plan } = devfnFixture({
+    "scripts/architecture/function-declarations.mjs": "export {};\n",
+    "scripts/architecture/function-declarations.json": JSON.stringify(list),
+    "scripts/architecture/import-boundaries.mjs": "export {};\n",
+  });
+  try {
+    const changedPackage = plan("filefn/core/src/index.ts");
+    assert.equal(changedPackage.run_js, "true");
+    assert.equal(changedPackage.js_build_filters, "--filter=..../filefn/core");
+    for (const file of ["function-declarations.mjs", "function-declarations.json"]) {
+      const outputs = plan(`scripts/architecture/${file}`);
+      assert.equal(outputs.full_js, "false", file);
+      assert.equal(outputs.run_js, "true", file);
+      assert.equal(outputs.has_js_build, "true", file);
+      // Only the packages of functions that follow the rule are built, and nothing else runs for them.
+      assert.equal(outputs.js_build_filters, "--filter=./clifn/core --filter=./filefn/core", file);
+      for (const name of ["has_js_test", "has_js_typecheck", "has_js_lint", "run_devfn", "mcpfn_only"]) assert.equal(outputs[name], "false", `${file} ${name}`);
+    }
+    assert.equal(plan("scripts/architecture/import-boundaries.mjs").run_js, "false");
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});

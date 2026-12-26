@@ -1,0 +1,94 @@
+{
+  "$comment": "How each function folder is set up on a server (AGENTS.md, \"Function server setup\"; details in scripts/architecture/function-server-setup.md). Every function folder has one entry: \"declaration\" (the module and export that build it, with a sample config), \"schema\" (a helper outside the main server owns a table and publishes getSchema() for it) or \"outside\" (why the rule does not apply). \"exception\" marks an entry that does not follow the rule yet: its issue and what is missing. An exception leaves the list with the change that makes the function comply, and a new function gets none. \"initFunctions\" lists the packages whose superfunctions.initFunction names a function that does not exist.",
+  "functions": {
+    "apifn": { "outside": "No product server and no tables: tooling for HTTP APIs." },
+    "authfn": {
+      "declaration": {
+        "module": "authfn",
+        "export": "authfn",
+        "config": {
+          "plugins": [
+            { "$call": "@authfn/password#authFnPasswordPlugin" },
+            { "$call": "@authfn/api-keys#authFnApiKeyPlugin" }
+          ]
+        }
+      }
+    },
+    "billfn": {
+      "declaration": { "module": "@billfn/core", "export": "billfn", "config": { "catalog": { "plans": [] } } },
+      "exception": { "issue": "BILL-116", "missing": "no declaration, no superfunctions field in package.json, option db" }
+    },
+    "botfn": { "outside": "The persistence service is a deployable app, not a library an app sets up." },
+    "catchfn": { "outside": "No server and no tables: browser collectors." },
+    "clifn": { "outside": "No server and no tables: a toolkit for building CLIs." },
+    "datafn": {
+      "declaration": {
+        "module": "@datafn/server",
+        "export": "datafn",
+        "config": { "schema": { "resources": [], "relations": [] }, "plugins": [] }
+      },
+      "exception": { "issue": "DATA-267", "missing": "datafn() has no app symbol; the superfunctions field sits on @datafn/core" }
+    },
+    "devfn": { "outside": "No product server and no tables: a local development tool." },
+    "extfn": { "outside": "No server and no tables: browser extensions." },
+    "filefn": {
+      "declaration": { "module": "@filefn/server", "export": "filefn" },
+      "exception": { "issue": "FILE-203", "missing": "no declaration" }
+    },
+    "hostfn": { "outside": "No server and no tables: a deployment CLI." },
+    "iconfn": { "outside": "No server and no tables: icons." },
+    "langfn": {
+      "schema": { "module": "langfn", "export": "getSchema" },
+      "exception": { "issue": "LANG-11", "missing": "the storage classes use tables without a getSchema()" }
+    },
+    "logfn": { "outside": "No server and no tables: a logging library." },
+    "mailfn": {
+      "declaration": { "module": "@mailfn/cloudflare", "export": "mailfn" },
+      "exception": { "issue": "MAIL-4", "missing": "no declaration" }
+    },
+    "mcpfn": {
+      "declaration": {
+        "module": "@mcpfn/core",
+        "export": "defineMcpFnServer",
+        "config": { "info": { "name": "example", "version": "1.0.0" } },
+        "tables": false
+      }
+    },
+    "mdfn": {
+      "declaration": { "module": "@mdfn/server", "export": "mdfn" },
+      "exception": { "issue": "SFNS-556", "missing": "no declaration, no superfunctions field in package.json" }
+    },
+    "memoryfn": {
+      "declaration": { "module": "@memoryfn/core", "export": "memoryfn" },
+      "exception": { "issue": "SFNS-557", "missing": "no declaration, loads a database driver on import" }
+    },
+    "plugfn": {
+      "declaration": { "module": "@plugfn/core", "export": "plugfn" },
+      "exception": { "issue": "PLUG-20", "missing": "no declaration" }
+    },
+    "probefn": { "outside": "No product server; the CLI keeps only private local files." },
+    "reviewfn": { "outside": "No server and no tables: a CLI." },
+    "searchfn": { "outside": "Its tables are search indexes shaped by the app's resources and belong to its adapters." },
+    "secfn": {
+      "declaration": { "module": "@secfn/server", "export": "secfn" },
+      "exception": { "issue": "SEC-91", "missing": "no declaration, option db" }
+    },
+    "sendfn": {
+      "declaration": { "module": "@sendfn/node", "export": "sendfn" },
+      "exception": { "issue": "SEND-37", "missing": "no declaration; it lands in @sendfn/node after the database client moves there" }
+    },
+    "superconsole": { "outside": "A private app, not a library." },
+    "uifn": { "outside": "No server and no tables: UI components." },
+    "watchfn": {
+      "schema": { "module": "@watchfn/core/sqlite", "export": "getSchema" },
+      "exception": { "issue": "WATCH-49", "missing": "the SQLite storage owns a table without a getSchema()" }
+    }
+  },
+  "initFunctions": {
+    "@datafn/core": { "issue": "DATA-267", "missing": "dataFn does not exist; the field moves to @datafn/server" },
+    "@iconfn/core": { "issue": "SFNS-558", "missing": "iconFn does not exist" },
+    "@searchfn/client": { "issue": "SFNS-558", "missing": "searchFn does not exist" },
+    "@uifn/core": { "issue": "SFNS-558", "missing": "uiFn does not exist" },
+    "hostfn": { "issue": "SFNS-558", "missing": "hostFn does not exist" }
+  }
+}
