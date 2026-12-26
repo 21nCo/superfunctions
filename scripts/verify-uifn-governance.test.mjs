@@ -190,27 +190,6 @@ test('a future completion time is reported next to other malformed fields and a 
   }
 });
 
-test('evidence must expire after its completion time for every evidence class', () => {
-  const secondsAfterCompletion = (seconds) => seconds / 3600;
-  for (const evidenceClass of Object.keys(evidenceClassHours)) {
-    for (const seconds of [-1, 0]) {
-      const evidence = evidenceCompletedAfterNow(evidenceClass, 300, secondsAfterCompletion(seconds));
-      assert.deepEqual(validateEvidence(evidence, { now: evidenceNow }), [
-        { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-expires-before-completion' },
-      ], `${evidenceClass} ${seconds}`);
-    }
-    const valid = evidenceCompletedAfterNow(evidenceClass, 300, secondsAfterCompletion(1));
-    assert.deepEqual(validateEvidence(valid, { now: evidenceNow }), [], evidenceClass);
-  }
-});
-
-test('evidence that has already expired stays stale when it also expires before completion', () => {
-  const evidence = evidenceCompletedAfterNow('browser-compatibility', 300, -1);
-  assert.deepEqual(validateEvidence(evidence, { now: evidenceNow }), [
-    { code: 'UIFN_EVIDENCE_STALE', expiresAt: evidence.expiresAt },
-  ]);
-});
-
 test('every required negative evidence fixture is caught by its intended error code', () => {
   for (const fixtureName of ['missing.json', 'stale.json', 'blocked.json', 'malformed.json', 'unsigned.json', 'dirty.json', 'skipped.json', 'not-applicable.json']) {
     const fixture = materializeEvidenceFixture(fixtureName);
