@@ -66,10 +66,10 @@ describe("config loading", () => {
     const write = (mcp: string) => writeFile(path.join(cwd, "apifn.config.ts"), `export default { mcp: ${mcp} };\n`, "utf8");
 
     await write(
-      "{ spec: './openapi.yml', baseUrl: 'https://api.example.test', include: ['tag:users'], exclude: ['deleteUser'], allowMutations: true, includeDeprecated: false, prefix: 'api_', headers: { Authorization: 'API_TOKEN' }, timeout: 5000, maxResponseBytes: 2048, list: true }"
+      "{ spec: './openapi.yml', baseUrl: 'https://api.example.test', include: ['tag:users'], exclude: ['deleteUser'], allowMutations: true, includeDeprecated: false, prefix: 'api_', headers: { Authorization: 'API_TOKEN' }, timeout: 5000, maxResponseBytes: 2048, http: 8080, list: true }"
     );
     const { config } = await loadConfig({ cwd });
-    expect(config.mcp).toMatchObject({ headers: { Authorization: "API_TOKEN" }, list: true });
+    expect(config.mcp).toMatchObject({ headers: { Authorization: "API_TOKEN" }, http: 8080, list: true });
     const schemes = "{ keyAuth: { type: 'apiKey', in: 'header', name: 'X-Api-Key' }, bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'opaque' } }";
     await write(`{ securitySchemes: ${schemes} }`);
     expect((await loadConfig({ cwd })).config.mcp?.securitySchemes?.keyAuth).toEqual({ type: "apiKey", in: "header", name: "X-Api-Key" });
@@ -94,7 +94,8 @@ describe("config loading", () => {
         "{ headers: Object.defineProperty({}, 'Authorization', { get: () => 'API_TOKEN', enumerable: true }) }",
         "each mcp.headers entry must be a plain enumerable data property",
       ],
-      ["{ http: 8080 }", "Unknown config field: mcp.http"],
+      ["{ http: 65536 }", "mcp.http must be an integer from 0 to 65535"],
+      ["{ http: '8080' }", "mcp.http must be an integer from 0 to 65535"],
       ["{ timeout: 0 }", "mcp.timeout must be an integer"],
       // Node timers fire at once past 2^31-1 ms, so the field names its own limit.
       ["{ timeout: 2147483648 }", "mcp.timeout must be an integer from 1 to 2147483647"],
