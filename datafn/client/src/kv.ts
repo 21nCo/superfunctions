@@ -53,8 +53,6 @@ export interface KvApiDeps {
   debouncerMap: DebouncerMap;
 }
 
-type PendingKvSet = { value: unknown; completion?: Promise<void> };
-
 /**
  * Create the KV API facade.
  */
@@ -164,8 +162,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         if (params?.debounceMs !== undefined && params.debounceMs > 0) {
           const debounceKey = `kv:${key}`;
           const mutationId = `${KV_SET_MUTATION_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          const pendingKvSet: PendingKvSet = { value };
-          pendingKvSet.completion = debouncerMap.set(
+          await debouncerMap.set(
             debounceKey,
             {
               resource: KV_RESOURCE_NAME,
@@ -175,22 +172,20 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
               clientId,
               mutationId,
               context: params?.context,
-              pendingKvSet,
             },
             params.debounceMs,
-            async ({ pendingKvSet: _pendingSet, ...mutation }) => {
+            async (mutation) => {
               // A pending kv.merge this set replaces leaves its mutation id and
               // patch fields on the coalesced mutation. Send neither, or the
               // set would be applied as a merge.
               const sent = await sendMutation(key, {
                 ...mutation,
-                record: { value: pendingKvSet.value },
+                record: { value },
                 mutationId,
               });
               if (!sent.ok) throw sent.error;
             },
           );
-          await pendingKvSet.completion;
           return { ok: true as const, key };
         }
 
@@ -234,7 +229,10 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
 
       const id = kvId(key);
 
-      function invalidMergeValue(existing: unknown) {
+      const executeMutation = async () => {
+        // Get existing value
+        const existing = storage ? await this.get<Record<string, unknown>>(key) : null;
+
         // Validate existing value is an object
         if (
           existing !== null &&
@@ -251,11 +249,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
             },
           };
         }
-      }
 
-      const executeMutation = async () => {
-        const invalid = storage && invalidMergeValue(await this.get(key));
-        if (invalid) return invalid;
         // Send patch as { value: patch } and let the deep merge logic handle it
         // The storage adapter's mergeRecord will do one-level deep merge:
         // existing: { id: "kv:k", value: { a: 1, b: 2 } }
@@ -277,30 +271,6 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         // If debounceMs is provided, use the DebouncerMap
         if (params?.debounceMs !== undefined && params.debounceMs > 0) {
           const debounceKey = `kv:${key}`;
-          const pending = debouncerMap.pendingMutation(debounceKey, -Infinity);
-          const pendingSet = pending?.pendingKvSet as PendingKvSet | undefined;
-          if (pending && pendingSet) {
-            const asSerialized = (value: unknown): unknown => {
-              if (storage || value === null || typeof value !== "object" || Array.isArray(value)) return value;
-              return (Object.getPrototypeOf(value) ?? Object.prototype) !== Object.prototype ||
-                ("toJSON" in value && typeof value.toJSON === "function")
-                ? JSON.parse(JSON.stringify({ value })).value
-                : value;
-            };
-            const stored = asSerialized(pendingSet.value ?? null);
-            const invalid = invalidMergeValue(stored);
-            if (invalid) return invalid;
-            const fields = asSerialized(patch) ?? undefined;
-            if (invalidMergeValue(fields)) return {
-              ok: false,
-              error: { code: "DFQL_INVALID", message: "Invalid KV merge: patch must be a plain object", details: { path: "patch" } },
-            };
-            pendingSet.value = { ...stored as Record<string, unknown>, ...fields as Record<string, unknown> };
-            pending.context = params?.context;
-            await pendingSet.completion;
-            return { ok: true, key };
-          }
-
           // Store patch fields at the top level of record so they merge correctly
           await debouncerMap.set(
             debounceKey,
@@ -315,13 +285,25 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
             },
             params.debounceMs,
             async (mutation) => {
-              const invalid = storage && invalidMergeValue(await this.get(key));
-              if (invalid) throw invalid.error;
+              // Validate existing value is an object (before mutation)
+              const needsRead = storage || mutation.mutationId?.startsWith(KV_SET_MUTATION_ID_PREFIX);
+              const existing = needsRead ? await this.get<Record<string, unknown>>(key) : null;
+
+              if (
+                existing !== null &&
+                (typeof existing !== "object" || Array.isArray(existing))
+              ) {
+                throw {
+                  code: "DFQL_INVALID",
+                  message: "Invalid KV merge: existing value is not an object",
+                  details: { path: "value" },
+                };
+              }
 
               // mutation.record now contains the accumulated patch fields
               // Wrap it in { value: patch } and let deep merge handle it
               const patchValue = mutation.record as Record<string, unknown>;
-              
+
               // Execute the mutation with patch wrapped in value field
               const sent = await sendMutation(key, {
                 ...mutation,
