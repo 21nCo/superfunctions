@@ -29,6 +29,16 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   private lastAccessedAt = Date.now();
   // Set when the last reader unsubscribes; cleared when one subscribes.
   private readersLeft = false;
+  // Set by a rebind until the new raw signal settles. What that signal gives
+  // before then (a default, a count of zero) is not a result yet.
+  private settling = false;
+  // Set by dropValue() until rebind() has told the readers.
+  private tellReaders = false;
+  private dropped = false;
+  private disposedAt = 0;
+
+  /** Counts the namespace changes; set by the registry. */
+  scope = { changes: 0 };
 
   /**
    * Set by the Proxy layer (Phase 2) to unsubscribe from the client lifecycle.
@@ -75,13 +85,15 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     let attaching = true;
     let detachOnceAttached = false;
     const unsub = this.raw.subscribe((value) => {
+      if (this.isSettling()) return;
+      if (value !== undefined || !(this.raw?.loading || this.raw?.error)) this.dropped = false;
       if (attaching && absorbReplay) {
         this.lastValue = value;
       } else if (!(attaching && value === this.lastValue)) {
         // The raw signal delivers its cached value on subscribe; subscribers
         // already have it when it is the value they last saw.
         this.lastValue = value;
-        this.subscribers.forEach((fn) => fn(value));
+        this.deliver(value);
       }
       if (this.canDetachIdle()) {
         if (attaching) detachOnceAttached = true;
@@ -114,6 +126,23 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     );
   }
 
+  /** Stops when a reader changes the namespace, as the value is an old one then. */
+  private deliver(value: T): void {
+    const { changes } = this.scope;
+    this.subscribers.forEach((fn) => {
+      if (changes === this.scope.changes) fn(value);
+    });
+  }
+
+  private current(): T | undefined {
+    return this.isSettling() ? this.lastValue : this.raw?.get() ?? this.lastValue;
+  }
+
+  private isSettling(): boolean {
+    this.settling &&= this.raw?.loading === true;
+    return this.settling;
+  }
+
   private unbindRaw(): void {
     this.rawUnsub?.();
     this.rawUnsub = null;
@@ -126,6 +155,17 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   }
 
   /**
+   * Lets go of what was read in the namespace the client leaves. rebind()
+   * tells the readers, once the read of the new namespace has started.
+   */
+  dropValue(): void {
+    if (this.disposed) return;
+    this.tellReaders = this.dropped = true;
+    this.unbindRaw();
+    this.lastValue = undefined;
+  }
+
+  /**
    * Rebind to a new raw signal from the factory.
    * Called by LiveSignalRegistry.rebindAll() after a context switch.
    */
@@ -133,23 +173,33 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     if (this.disposed) return;
     this.unbindRaw();
     this.currentError = null;
+    this.settling = this.dropped || this.lastValue !== undefined;
     // The new raw signal loads now, even while idle, so get() moves to the
     // new context; an idle signal stops following it once it settles.
     this.bindRaw();
     // If the new raw signal already has a value (e.g. cached), emit to subscribers.
     // Note: bindRaw's internal handler also emits when raw.subscribe() delivers synchronously.
-    if (this.raw !== null) {
-      const current = this.raw.get();
-      if (current !== undefined) {
-        this.lastValue = current;
-        this.subscribers.forEach((fn) => fn(current));
-      }
+    const current = this.isSettling() ? undefined : this.raw?.get();
+    const { tellReaders } = this;
+    this.tellReaders = false;
+    if (current !== undefined) {
+      this.lastValue = current;
+      this.deliver(current);
+    } else if (tellReaders) {
+      this.subscribers.forEach((fn) => {
+        try {
+          fn(undefined as T);
+        } catch {
+          // The other readers must hear of it too
+        }
+      });
     }
   }
 
   get(): T {
     this.touch();
-    return (this.raw?.get() ?? this.lastValue) as T;
+    if (this.disposed && this.valueDropped) this.lastValue = undefined;
+    return this.current() as T;
   }
 
   subscribe(handler: (value: T) => void): () => void {
@@ -224,7 +274,17 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   }
 
   get loading(): boolean {
-    return this.raw?.loading ?? false;
+    return this.raw?.loading ?? this.tellReaders;
+  }
+
+  /** See isValueDropped() in derived.ts. */
+  get valueDropped(): boolean {
+    return (this.dropped && this.current() === undefined) || (this.disposed && this.disposedAt !== this.scope.changes);
+  }
+
+  /** See namespaceChanges() in derived.ts. */
+  get namespaceChanges(): number {
+    return this.scope.changes;
   }
 
   get error(): DatafnError | null {
@@ -249,6 +309,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.disposedAt = this.scope.changes;
     this.unbindRaw();
     this.lifecycleUnsub?.();
     this.lifecycleUnsub = null;
@@ -260,6 +321,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 export class LiveSignalRegistry {
   private signals = new Map<string, LiveSignal<any>>();
   private idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private scope = { changes: 0 };
 
   constructor(
     private options: {
@@ -337,6 +399,7 @@ export class LiveSignalRegistry {
   }
 
   private trackSignal(key: string, signal: LiveSignal<any>): void {
+    signal.scope = this.scope;
     this.signals.set(key, signal);
     this.scheduleIdleEviction(key, signal);
     this.evictOverflowIdleSignals();
@@ -410,8 +473,16 @@ export class LiveSignalRegistry {
     this.signals.delete(key);
   }
 
-  rebindAll(): void {
+  /**
+   * Binds every signal to the current client. With `namespaceChanged`, all of
+   * them let go of their values before the first one reads again.
+   */
+  rebindAll(namespaceChanged = false): void {
     const signals = Array.from(this.signals.values());
+    if (namespaceChanged) {
+      this.scope.changes++;
+      signals.forEach((signal) => signal.dropValue());
+    }
     for (const signal of signals) {
       try {
         signal.rebind();
