@@ -19,6 +19,7 @@ const authApp = authfn({
   accountLinking: { /* ... */ },
   openApi: { title: "AuthFn API", version: "1.0.0" },
   scopes: { notes: ["read", "write"] }, // scopes API keys may be granted
+  apiKeyVerificationCache: true, // off by default; see below
   plugins: authFnPlugins(
     authFnPasswordPlugin(),
     authFnEmailOtpPlugin(),
@@ -90,6 +91,10 @@ scopes: defineAuthFnScopes({
 ```
 
 The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its actions, registering `notes:read`, `notes:write`, and so on. API-key creation rejects any scope outside the registry except `<owner>:*` for a registered owner and `*`; without a registry only `*` is accepted. `createServer` throws `AUTHFN_CONFIG_INVALID` for a malformed registry. Check scopes on your routes with `requireScopes`; see [Plugins → API keys → Scopes](../plugins/api-keys#scopes).
+
+### `apiKeyVerificationCache`
+
+Boolean, `false` by default. With `true`, repeated `verifyApiKey` calls for the same key take one round trip of reads and no write, and `lastUsedAt` can be up to 60 seconds behind. See [Plugins → API keys → Verification cache](../plugins/api-keys#verification-cache).
 
 ## `app.createServer(config)` — runtime
 

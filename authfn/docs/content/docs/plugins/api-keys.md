@@ -359,11 +359,30 @@ if (result.code === 'allowed') {
 
 - **The codes are stable**, and the first that applies in the order revoked, expired, disabled is returned.
 - **A key outside the root key's scope is `invalid`**, exactly like a value that is no key: another tenant's key, a root key, a mistyped secret. Such a key is not changed either. A tenant root key covers the keys with its `userId` and its `externalIdentity`, so a key without an `externalIdentity` is verified only by an installation root key.
-- **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time.
+- **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time. The [verification cache](#verification-cache) changes both points for repeated calls.
 - **`scopes` can hold `*` and `<owner>:*`.** Check them with `requireScopes(result, 'repo:read')`. A refused key has none.
 - **The result never contains** the secret, its hash, the display prefix, the name or the metadata. A database failure throws `AUTHFN_INTERNAL_ERROR` with a fixed message.
 
 Each completed call emits `authfn.api_key.verified` with the code as its `outcome`, the root key's ID and, unless the code is `invalid`, the key's ID. Pass `requestId` in the options to link the event to a request. The Python kernel has no such function.
+
+#### Verification cache
+
+Verifying a user's key takes three reads, one after the other, and a write. A server that verifies the same keys again and again can turn on `apiKeyVerificationCache`. It is off by default.
+
+```ts
+const authApp = authfn({
+  apiKeyVerificationCache: true,
+  plugins: [authFnApiKeyPlugin()]
+});
+```
+
+It applies to `verifyApiKey` and `POST /auth/api-keys/verify`, and to nothing else. When you call `verifyApiKey` with a `config` of your own, set the option there and reuse the same `database` object: each one has its own cache.
+
+- **What it saves.** The server remembers which user owns an allowed key. The next check with the same root key scope reads the key and its owner at the same time and writes nothing. An unowned key takes one read.
+- **Changes still apply at once.** Every check reads the stored key and its owner. A key that was disabled, revoked, expired or given other scopes before the call, or whose owner was disabled or deleted, gets its new answer on the very next call, whichever server or program stored the change. No schema change is needed.
+- **A change during the call.** A change stored while the two reads run may count only from the next call on, as with any read. Without the cache, AuthFn reads the key once more when it marks it as used, so it still sees a change that lands before that.
+- **What lags.** A key is marked as used only when its stored `lastUsedAt` is at least 60 seconds old. So `lastUsedAt` and `updatedAt`, and `authenticatedAt` in a placement context made from the key, can be up to 60 seconds behind.
+- **What is kept.** At most 10,000 entries in the memory of the process, the least recently used dropped first. An entry holds the owner's ID under a keyed hash that no other process can compute, never the secret or its stored hash. It is used only for the root key scope it was made for.
 
 ## Multi-region credential placement
 

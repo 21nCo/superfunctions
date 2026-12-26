@@ -665,6 +665,13 @@ export interface AuthFnConfig<TPlugins extends AuthFnPluginList = AuthFnPluginLi
    * Omit to allow only `*`.
    */
   scopes?: AuthFnScopeRegistry;
+  /**
+   * Lets repeated `verifyApiKey` calls for one key and root scope read the key
+   * and its owner together and write nothing. Every call still reads both, so
+   * changes apply at once, but `lastUsedAt` and `updatedAt` can be up to 60
+   * seconds behind. Off by default.
+   */
+  apiKeyVerificationCache?: boolean;
 }
 
 export type AuthFnRateLimitMode = 'strict' | 'best-effort' | 'local';
