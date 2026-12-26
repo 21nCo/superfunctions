@@ -32,6 +32,12 @@ export const PUBLIC = '/auth/environment';
 export const AUTH = '/auth/session';
 export const RESOURCE = '/v1/items';
 
+/** Trusts both of the harness's regions with the verified caller. */
+export const TRUST_ALL_REGIONS = {
+  regions: [{ regionId: 'us-east-1' }, { regionId: 'eu-west-1' }],
+  trustedRegionIds: ['us-east-1', 'eu-west-1']
+};
+
 export function placement(regionId: string, epoch: number, state: AuthFnIdentityPlacement['state'] = 'active'): AuthFnIdentityPlacement {
   return { identityKey: 'person:ada', regionId, epoch, state, updatedAt: '2026-12-26T00:00:00.000Z' };
 }
