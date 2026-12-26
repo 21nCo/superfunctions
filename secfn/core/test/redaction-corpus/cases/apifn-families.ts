@@ -79,9 +79,13 @@ const HOP_LOCATION: Position = (url) => response({ redirects: [{ status: 302, ur
 const HOP_URL: Position = (url) => response({ redirects: [{ status: 302, url, location: "/next" }] });
 const FOUR = [REQUEST_URL, RESULT_URL, LOCATION, HOP_LOCATION];
 const collected = (value: string, exchanges: Exchange[]): Exchange[] => exchanges.map((exchange) => ({ ...exchange, echo: echoOf(value) }));
-const report = (line: number, name: string, test: string, value: string, exchanges: Exchange[], extra: Extra & { hidden?: string[] } = {}) =>
+/** Exchanges whose registry then scrubs an echo of `value`; the source collects into a bare registry. */
+const captured = (line: number, name: string, test: string, value: string, exchanges: Exchange[], extra: Extra & { hidden?: string[] } = {}) =>
   row(line, name, test, "apifn.collectThenScrub", collected(value, exchanges), extra.hidden ?? [value],
     { ...extra, options: { echoed: all(exchanges, `echo ${MARK}`), ...extra.options } });
+/** The same where the source runs the exchange through its `engineReport` helper, whose withholding rule then applies. */
+const report: typeof captured = (line, name, test, value, exchanges, extra = {}) =>
+  captured(line, name, test, value, exchanges, { ...extra, options: { report: true, ...extra.options } });
 
 // Blocks at lines 101 to 355: XML elements, shared JSON objects, nested hosts, written numbers, round 2.
 function opening(): RedactionCase[] {
@@ -176,7 +180,7 @@ function opening(): RedactionCase[] {
       { ...post(JSON.stringify({ [SECRET]: [val("x!y"), number] })), diagnostics: [`got ${number}`], echo: `echo ${number}` }, [String(number)]),
     report(335, "pairs-after-malformed", "round 2: reads the readable pairs after a malformed one", two,
       [{ request: { url: GET, headers: {} }, response: { headers: [[], [AUTH, `Bearer ${two}`]], body: "" } }]),
-    row(343, "fragment-hops-work", "round 2: resolves fragment-only hops without a URL in linear work", "apifn.collectThenScrub", manyHops, ["h.example.test"], { work: [2000, 16_000], options: { withheld: ["request.url"] } }),
+    row(343, "fragment-hops-work", "round 2: resolves fragment-only hops without a URL in linear work", "apifn.collectThenScrub", manyHops, ["h.example.test"], { work: [2000, 16_000], options: { report: true, withheld: ["request.url"] } }),
   ];
 }
 
@@ -429,7 +433,7 @@ function middleRounds(): RedactionCase[] {
     row(935, "segment-scan-work", "round 8: the segment parameter test is one linear pass", "apifn.collectThenScrub",
       (n: number) => ["%3F", "%23"].map((unit) => request(urlOf(`/${unit.repeat(n)}`))), [], { work: [8000, 64_000], safe: ["h.example.test"] }),
     row(946, "namespaced-start", "round 8: a start tag is recognized whatever its namespace prefix", "apifn.redactText", tagged, [eight], { options: { stable: true } }),
-    report(960, "tuple-slot", "round 8: a duplicate in slot 1 of a [name, value] pair is registered", eight, [slot((inner) => inner), slot(deep)]),
+    captured(960, "tuple-slot", "round 8: a duplicate in slot 1 of a [name, value] pair is registered", eight, [slot((inner) => inner), slot(deep)]),
     row(960, "three-element-slot", "round 8: a duplicate in a three-element array is not registered", "apifn.collectThenScrub",
       [slot((inner) => inner, ",false"), slot(deep, ",false")].map((one): Exchange => ({ ...one, echo: echoOf(eight) })), [], { safe: [echoOf(eight)], options: { keeps: Array(2).fill(echoOf(eight)) } }),
     row(964, "nested-duplicates-work", "round 8: D nested objects with D duplicates under a pair value are read in linear work", "apifn.collectThenScrub",
@@ -581,8 +585,8 @@ function laterRounds(): RedactionCase[] {
       { register: [ten, unicode], safe: [ten.toUpperCase()], options: { unchanged: true } }),
     ...unions.flatMap(([name, registered, piece]) => union(1180, `union-${name}`, "round 10: matches as written and decoded are masked as their union", piece, MARK, [piece], { register: registered })),
     ...union(1186, "union-unregistered", "round 10: with nothing registered a value stays as written", "test-auth%2Dtoken", "test-auth%2Dtoken", [], {}),
-    report(1204, "owner-per-path", "round 10: capture and emission share one owner decision per path", ten, paths),
-    report(1218, "long-pair-name", "round 10: a long pair name is classified with the walker's rule", ten, names),
+    captured(1204, "owner-per-path", "round 10: capture and emission share one owner decision per path", ten, paths),
+    captured(1218, "long-pair-name", "round 10: a long pair name is classified with the walker's rule", ten, names),
     row(1225, "weak-member-unregistered", "round 10: a response's weak member outside a credential container stays unregistered", "apifn.collectThenScrub",
       { response: { headers: JSON_TYPE, body: `{"result":{"code":"${ten}"}}` }, echo: echoOf(ten) }, [], { safe: [echoOf(ten)], options: { keeps: [echoOf(ten)] } }),
     row(1239, "name-length-start", "round 10: a start tag is classified whatever its name length", "apifn.redactText", lengthRows.map((one) => one.text), [ten],
@@ -836,7 +840,7 @@ function lastRounds(): RedactionCase[] {
     row(1796, "later-candidate-url", "round 14: an unchanged reading never stops a later spanning candidate", "apifn.redactUrl", candidates.map((path) => urlOf(`/${path}`)), [password]),
     row(1796, "later-candidate-location", "round 14: an unchanged reading never stops a later spanning candidate", "apifn.redactHeaders", candidates.map((path) => location(`../${path}`)), [password],
       { options: { base: HOP } }),
-    report(1796, "later-candidate-captured", "round 14: a later spanning candidate's value is captured", password,
+    captured(1796, "later-candidate-captured", "round 14: a later spanning candidate's value is captured", password,
       candidates.flatMap((path): Exchange[] => [{ response: { url: urlOf(`/${path}`), headers: {} } }, { response: { url: HOP, headers: { location: `../${path}` } } }])),
     row(1811, "candidate-limit", "round 14: past 16 unchanged candidates the path is cut", "apifn.redactUrl", [1, 16, 17, 40, 3].map(unchangedRun), [password],
       { options: { keeps: ["", "", "", "", ";x2=custom:;other=%2F;mode=ok/other.example.test/p"] } }),
@@ -852,7 +856,7 @@ function lastRounds(): RedactionCase[] {
       { options: { registers: knownValues.map(({ value }) => [value]), base: HOP, keeps: writtenLocations.map((one) => one.keep), absent: ["test-prefix", "test-inner"], decoded: true } }),
     row(1876, "backslash-kept", "round 14: keeps a relative path's backslash when nothing in the path is masked", "apifn.redactHeaders", location(`..\\cb?${ACCESS}=${hidden}`), [hidden],
       { options: { base: HOP, expected: [JSON.stringify(location(`..\\cb?${ACCESS}=${MARK}`))] } }),
-    report(1903, "alias-policies", "round 14: each alias's policy is tried until one accepts the value", "123456789", policies.filter((one) => !uncaptured(one)),
+    captured(1903, "alias-policies", "round 14: each alias's policy is tried until one accepts the value", "123456789", policies.filter((one) => !uncaptured(one)),
       { options: { redactHeaders: ["X-Credential-Count"], parity: true } }),
     row(1903, "alias-policies-uncaptured", "round 14: a value no alias's direct member captures stays unregistered", "apifn.collectThenScrub",
       collected("123456789", policies.filter(uncaptured)), [], { safe: ["echo 123456789"], options: { redactHeaders: ["X-Credential-Count"], keeps: all(policies.filter(uncaptured), "echo 123456789"), parity: true } }),
