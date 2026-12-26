@@ -148,8 +148,18 @@ describe('the built package without typescript or jiti', () => {
       write(`${name}/index.cjs`, `exports.version = '${version}'; exports.glob = async () => [];`);
       return `file:../${name}`;
     };
-    const npm = (args: string[], cwd: string) =>
-      execFileSync('npm', args, { cwd, encoding: 'utf8', stdio: 'pipe', shell: process.platform === 'win32' });
+    const npm = (args: string[], cwd: string) => {
+      const options = { cwd, encoding: 'utf8', stdio: 'pipe' } as const;
+      const npmCli = process.env.npm_execpath;
+      if (npmCli && path.isAbsolute(npmCli) && path.basename(npmCli) === 'npm-cli.js') {
+        return execFileSync(process.execPath, [npmCli, ...args], options);
+      }
+      if (process.platform === 'win32') {
+        const bundledCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+        return execFileSync(process.execPath, [bundledCli, ...args], options);
+      }
+      return execFileSync('npm', args, options);
+    };
     const tarball = npm(['pack', '--silent', '--pack-destination', root], path.join(project, 'node_modules/@superfunctions/project')).trim();
     write('consumer/package.json', JSON.stringify({
       private: true,
