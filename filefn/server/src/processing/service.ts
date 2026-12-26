@@ -33,6 +33,7 @@ import {
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
 import { withoutFileGeneration } from '../ids.js';
+import { findFileVersion, isVersionOfFile } from '../files/versions.js';
 
 export interface Processor {
   name: string;
@@ -802,21 +803,11 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     throw errors.forbidden();
   }
 
-  async function getVersionChecked(fileId: string, versionId: string): Promise<FileVersionRecord> {
-    const version = await db.findOne<FileVersionRecord>({
-      model: 'fileVersions',
-      where: [{ field: 'versionId', operator: 'eq', value: versionId }],
-      namespace,
-    });
-
+  async function getVersionChecked(file: FileRecord, versionId: string): Promise<FileVersionRecord> {
+    const version = await findFileVersion<FileVersionRecord>(db, namespace, file, versionId);
     if (!version) {
       throw errors.notFound('Version');
     }
-
-    if (version.fileId !== fileId) {
-      throw errors.notFound('Version');
-    }
-
     return version;
   }
 
@@ -850,7 +841,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     versionId?: string,
   ): Promise<{ file: FileRecord; version: FileVersionRecord }> {
     const file = await requireReadableFile(fileId, ctx);
-    const version = await getVersionChecked(fileId, versionId || file.currentVersionId);
+    const version = await getVersionChecked(file, versionId || file.currentVersionId);
     return { file: withoutFileGeneration(file), version: withoutFileGeneration(version) };
   }
 
@@ -1644,7 +1635,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       where: [{ field: 'fileId', operator: 'eq', value: fileId }],
       namespace,
     });
-    return file ? { file, version } : null;
+    return file && isVersionOfFile(file, version) ? { file, version } : null;
   }
 
   async function processValidJob(
@@ -2012,7 +2003,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
      */
     async attachClientArtifact(upload: ClientArtifactUpload, ctx: FileProviderContext): Promise<FileArtifactRecord> {
       const file = await requireWritableFile(upload.fileId, ctx);
-      const version = await getVersionChecked(upload.fileId, upload.versionId);
+      const version = await getVersionChecked(file, upload.versionId);
       const rule = clientArtifactRule(upload.kind, policies?.get(file.policy), maxFileBytes);
       if (!rule) {
         throw errors.artifactKindNotAllowed(upload.kind, [...CLIENT_ARTIFACT_KINDS]);
@@ -2240,7 +2231,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
       versionId?: string,
     ): Promise<{ file: FileRecord; version: FileVersionRecord }> {
       const file = await requireWritableFile(fileId, ctx);
-      const version = await getVersionChecked(fileId, versionId || file.currentVersionId);
+      const version = await getVersionChecked(file, versionId || file.currentVersionId);
       return { file: withoutFileGeneration(file), version: withoutFileGeneration(version) };
     },
 
@@ -2424,14 +2415,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
           let version: FileVersionRecord | null = null;
           try {
             version = file.currentVersionId
-              ? await db.findOne<FileVersionRecord>({
-                model: 'fileVersions',
-                where: [
-                  { field: 'fileId', operator: 'eq', value: file.fileId },
-                  { field: 'versionId', operator: 'eq', value: file.currentVersionId },
-                ],
-                namespace,
-              })
+              ? await findFileVersion<FileVersionRecord>(db, namespace, file, file.currentVersionId)
               : null;
           } catch (error) {
             // Its type is unknown: counted as failed so the call keeps its counts and cursor.

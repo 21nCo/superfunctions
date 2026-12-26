@@ -93,18 +93,29 @@ async function stageLegacyReplacement(
   fileFn: ReturnType<typeof createFileFn>,
   fileId: string,
   baseVersionId: string,
-  baseGenerationId?: null,
+  baseMark: 'null' | 'missing' = 'null',
 ) {
   const finish = await stageUpload(fileFn, fileId);
   const session = (await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace }))[0];
   const versionId = session.completionVersionId!;
   const publication = pendingPublication(versionId, { baseVersionId, storageKey: session.storageKey });
-  if (baseGenerationId === null) publication.baseGenerationId = null;
+  if (baseMark === 'null') publication.baseGenerationId = null;
   await database.update({
     model: 'uploadSessions', where: fileWhere(fileId), namespace,
     data: { status: 'publishing', completionPublication: publication },
   });
   return { finish, versionId, storageKey: session.storageKey };
+}
+
+async function clearMarks(database: ReturnType<typeof memoryAdapter>, fileId: string) {
+  for (const model of ['files', 'fileVersions']) {
+    await database.update({ model, where: fileWhere(fileId), data: { generationId: null }, namespace });
+  }
+}
+
+async function expectListed(fileFn: ReturnType<typeof createFileFn>, fileId: string, versionIds: string[]) {
+  const { versions } = await fileFn.services.files.listVersions(fileId, owner);
+  expect(versions.map((version) => version.versionId)).toEqual(versionIds);
 }
 
 describe('stored file generations', () => {
@@ -229,9 +240,7 @@ describe('stored file generations', () => {
   it('reads unstamped rows and marks the file at the next upload', async () => {
     const { database, fileFn, importNote } = setup();
     const { file: { fileId }, version: { versionId } } = await importNote();
-    for (const model of ['files', 'fileVersions']) {
-      await database.update({ model, where: fileWhere(fileId), data: { generationId: null }, namespace });
-    }
+    await clearMarks(database, fileId);
     expect(await fileFn.getFile({ fileId }, owner)).toMatchObject({ currentVersionId: versionId });
 
     const next = await (await stageUpload(fileFn, fileId))();
@@ -241,6 +250,7 @@ describe('stored file generations', () => {
       expect.objectContaining({ versionId, generationId: null }),
       expect.objectContaining({ versionId: next.versionId, generationId: legacy?.generationId }),
     ]));
+    await expectListed(fileFn, fileId, [next.versionId, versionId]);
   });
 
   it('binds a replacement at init even if the session insert is still pending when the file is remade', async () => {
@@ -539,68 +549,151 @@ describe('stored file generations', () => {
     );
   });
 
-  it.each([false, true])('repairs a version with a null base mark only when the older worker applied it (applied: %s)', async (applied) => {
-    const { database, fileFn, importNote, objects } = setup();
+  it.each([
+    ['null', 'fresh'], ['missing', 'fresh'], ['null', 'unmarked'], ['missing', 'unmarked'],
+  ] as const)('refuses an unfinished replacement with a %s base mark and keeps the original file (%s)', async (baseMark, fileMark) => {
+    const { database, fileFn, importNote } = setup();
     const { file: { fileId }, version } = await importNote();
-    const fields = { model: 'files', where: fileWhere(fileId), namespace };
-    if (!applied) await database.update({ ...fields, data: { generationId: null } });
-    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, null);
-    await database.create({
-      model: 'fileVersions', namespace,
-      data: { fileId, versionId, storageKey, generationId: null },
-    });
-    objects.set(storageKey, bytes);
-    if (applied) await database.update({ ...fields, data: { currentVersionId: versionId } });
+    const { finish } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, baseMark);
+    if (fileMark === 'unmarked') await clearMarks(database, fileId);
+    const original = await storedFile(database, fileId);
 
-    if (applied) {
-      await expect(finish()).resolves.toMatchObject({ fileId, versionId });
-    } else {
-      await expect(finish()).rejects.toMatchObject({ status: 403 });
-    }
-    const file = await storedFile(database, fileId);
-    expect(file).toMatchObject({
-      currentVersionId: applied ? versionId : version.versionId,
-      generationId: applied ? expect.stringMatching(/^gen_/) : null,
-    });
-    expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({ versionId, generationId: file?.generationId }));
-    const [completed] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
-    expect(completed.completionPublication?.baseGenerationId).toBe(file?.generationId);
-    expect(objects.get(storageKey)).toEqual(bytes);
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    expect(await storedFile(database, fileId)).toEqual(original);
+    await expectListed(fileFn, fileId, [version.versionId]);
   });
 
-  it.each(['fresh', 'legacy', 'unmarked'])('refuses a legacy replacement on a recreated file with a %s mark', async (mark) => {
-    const { database, fileFn, importNote, objects } = setup();
+  it('refuses an upload that an older server began for an existing file before publishing it', async () => {
+    const { database, fileFn, importNote } = setup();
     const { file: { fileId }, version } = await importNote();
-    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, null);
-    // An independent writer recreates the rows without updating the journal.
+    const finish = await stageUpload(fileFn, fileId);
+    await database.update({
+      model: 'uploadSessions', where: fileWhere(fileId), namespace, data: { completionPublication: null },
+    });
+
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    await expectListed(fileFn, fileId, [version.versionId]);
+    await expect((await stageUpload(fileFn, fileId))()).resolves.toMatchObject({ fileId });
+  });
+
+  it.each(['null', 'missing'] as const)('hides a refused replacement with a %s base mark from a file imported again by another owner', async (baseMark) => {
+    const { database, fileFn, importNote } = setup({
+      authorizer: { canRead: async () => true, canWrite: async () => true, canDelete: async () => true },
+      listCursorKey: 'test-list-cursor-key-for-file-marks',
+    });
+    const { file: { fileId }, version } = await importNote();
+    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, baseMark);
+    // The older server's rows go and come back without its journal knowing.
     await database.delete({ model: 'fileVersions', where: fileWhere(fileId), namespace });
     await database.delete({ model: 'files', where: fileWhere(fileId), namespace });
-    const replacement = await importNote('another-owner');
-    expect(replacement.file).toMatchObject({ fileId, ownerId: 'another-owner' });
-    expect(replacement.version.versionId).toBe(version.versionId);
-    if (mark !== 'fresh') {
-      await database.update({
-        model: 'files', where: fileWhere(fileId), namespace,
-        data: { generationId: mark === 'legacy' ? generateFileGenerationId(true) : null },
-      });
-    }
+    await importNote('another-owner');
     const recreated = await storedFile(database, fileId);
-    // The old worker inserts its version after the other owner re-imports.
-    const lateVersion = { fileId, versionId, storageKey, generationId: null };
-    await database.create({ model: 'fileVersions', namespace, data: lateVersion });
-    objects.set(storageKey, bytes);
+    await database.create({
+      model: 'fileVersions', namespace,
+      data: { fileId, versionId, storageKey, mimeType: 'text/plain', size: bytes.length, createdAt: importInput.createdAt, generationId: null },
+    });
 
     await expect(finish()).rejects.toMatchObject({ status: 403 });
     expect(await storedFile(database, fileId)).toEqual(recreated);
-    expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining(lateVersion));
+    const { files, shares, processing } = fileFn.services;
+    await expectListed(fileFn, fileId, [version.versionId]);
+    expect((await files.listVersions(fileId, owner, { limit: 1 })).versions).toMatchObject([{ versionId: version.versionId }]);
+    for (const read of [
+      () => files.getFile(fileId, owner, versionId),
+      () => files.getVersion(fileId, versionId, owner),
+      () => files.getDownloadUrl(fileId, versionId, owner),
+      () => files.getDownloadStream(fileId, versionId, owner),
+      () => files.getRenderDescriptor(fileId, { intent: 'download', versionId }, owner),
+      () => processing.getReadableVersionForFile(fileId, owner, versionId),
+      () => shares.createShareLink({ fileId, versionId }, { ...owner, principalId: 'another-owner' }),
+    ]) await expect(read()).rejects.toMatchObject({ status: 404 });
+    await expect(files.getDownloadStream(fileId, undefined, owner)).resolves.toMatchObject({ size: bytes.length });
+  });
+
+  it.each([
+    ['null', 'fresh'], ['missing', 'fresh'], ['null', 'unmarked'], ['missing', 'unmarked'],
+  ] as const)('finishes a replacement with a %s base mark when its version is already current (%s)', async (baseMark, fileMark) => {
+    const { database, fileFn, importNote, objects } = setup();
+    const { file: { fileId }, version } = await importNote();
+    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, baseMark);
+    if (fileMark === 'unmarked') await clearMarks(database, fileId);
+    objects.set(storageKey, bytes);
+    await database.create({ model: 'fileVersions', namespace, data: { fileId, versionId, storageKey, generationId: null } });
+    await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { currentVersionId: versionId } });
+
+    await expect(finish()).resolves.toMatchObject({ fileId, versionId });
+    const file = await storedFile(database, fileId);
+    expect(file).toMatchObject({
+      currentVersionId: versionId,
+      generationId: expect.stringMatching(fileMark === 'unmarked' ? /^gen_legacy_/ : /^gen_(?!legacy_)/),
+    });
+    expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({ versionId, generationId: file?.generationId }));
     expect(objects.get(storageKey)).toEqual(bytes);
+  });
+
+  it.each(['no file id', 'a new file id', 'a file id from an older server'])('finishes a first upload with %s', async (kind) => {
+    const { database, fileFn } = setup();
+    const requestedFileId = kind === 'no file id' ? undefined : generateFileFnId('file');
+    const finish = await stageUpload(fileFn, requestedFileId);
+    if (kind === 'a file id from an older server') {
+      await database.update({
+        model: 'uploadSessions', where: fileWhere(requestedFileId!), namespace, data: { completionPublication: null },
+      });
+    }
+    const { fileId, versionId } = await finish();
+    const file = await storedFile(database, fileId);
+    expect(file).toMatchObject({ currentVersionId: versionId, generationId: expect.stringMatching(/^gen_(?!legacy_)/) });
+    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId, generationId: file?.generationId }]);
+  });
+
+  it.each(['no file', 'a new file', 'the new version insert'])('replaces a late import version that landed before %s', async (moment) => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId }, version: { versionId } } = await importNote();
+    const [{ id: _id, ...late }] = await storedVersions(database, fileId);
+    await fileFn.services.files.deleteFile(fileId, owner);
+    const insertLate = () => create({ model: 'fileVersions', data: { ...late, size: 1 }, namespace });
+    const create = database.create.bind(database);
+    if (moment === 'no file') await insertLate();
+    else {
+      vi.spyOn(database, 'create').mockImplementation(async (params) => {
+        if (moment === 'a new file' && params.model === 'files') {
+          const file = await create(params);
+          await insertLate();
+          return file;
+        }
+        if (moment === 'the new version insert' && params.model === 'fileVersions') {
+          await insertLate();
+          throw Object.assign(new Error('test duplicate version'), { code: 'ADAPTER_DUPLICATE_KEY' });
+        }
+        return create(params);
+      });
+    }
+
+    const next = await importNote('another-owner');
+    expect(next).toMatchObject({ created: true, file: { fileId, ownerId: 'another-owner' }, version: { versionId, size: bytes.length } });
+    const file = await storedFile(database, fileId);
+    expect(file?.generationId).not.toBe(late.generationId);
+    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId, generationId: file?.generationId, size: bytes.length }]);
+    const download = await fileFn.services.files.getDownloadStream(fileId, versionId, { ...owner, principalId: 'another-owner' });
+    expect(Buffer.from(await new Response(download.stream).arrayBuffer())).toEqual(bytes);
+  });
+
+  it('never replaces an import version whose mark fits its file', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId } } = await importNote();
+    await (await stageUpload(fileFn, fileId))();
+    const versions = await storedVersions(database, fileId);
+
+    await expect(importNote()).resolves.toMatchObject({ created: false });
+    await expect(importNote('another-owner')).rejects.toMatchObject({ status: 409 });
+    expect(await storedVersions(database, fileId)).toEqual(versions);
   });
 
   it.each(['retry', 'sweep', 'already refused'])('keeps a superseded older-worker replacement and its bytes (%s)', async (path) => {
     const { database, fileFn, importNote, objects } = setup();
     objects.set(importInput.storageKey, bytes);
     const { file: { fileId }, version } = await importNote();
-    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, null);
+    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
     objects.set(storageKey, bytes);
     const fields = { model: 'files', where: fileWhere(fileId), namespace };
     await database.create({
@@ -626,41 +719,6 @@ describe('stored file generations', () => {
       versionId, storageKey, generationId: null,
     }));
     expect(objects.get(storageKey)).toEqual(bytes);
-  });
-
-  it('keeps a pre-generation replacement bound to the file observed before its version insert', async () => {
-    const { database, fileFn, importNote } = setup();
-    const { file: { fileId }, version } = await importNote();
-    const { finish } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
-    const recreatedGeneration = generateFileGenerationId();
-    const create = database.create.bind(database);
-    const insert = vi.spyOn(database, 'create').mockImplementationOnce(async (params) => {
-      expect(params.model).toBe('fileVersions');
-      await database.update({
-        model: 'files', where: fileWhere(fileId), namespace, data: { generationId: recreatedGeneration },
-      });
-      return create(params);
-    });
-
-    await expect(finish()).rejects.toMatchObject({ status: 403 });
-    insert.mockRestore();
-    expect(await storedFile(database, fileId)).toMatchObject({ currentVersionId: version.versionId, generationId: recreatedGeneration });
-    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId: version.versionId }]);
-  });
-
-  it('refuses a legacy replacement whose version already has a different generation', async () => {
-    const { database, fileFn, importNote } = setup();
-    const { file: { fileId }, version } = await importNote();
-    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
-    await database.create({
-      model: 'fileVersions', namespace,
-      data: { fileId, versionId, storageKey, generationId: generateFileGenerationId() },
-    });
-
-    const original = await storedFile(database, fileId);
-    await expect(finish()).rejects.toMatchObject({ status: 403 });
-    expect(await storedFile(database, fileId)).toEqual(original);
-    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId: version.versionId }]);
   });
 
   it('stamps a replacement version left by an older worker when the journal binds its generation', async () => {
@@ -741,31 +799,6 @@ describe('stored file generations', () => {
 
     await expect(finish()).rejects.toEqual(new Error('Upload publication database operation failed'));
     await expect(finish()).resolves.toMatchObject({ fileId });
-  });
-
-  it.each([false, true])('finishes an older publication with no generation in its journal (already applied: %s)', async (applied) => {
-    const { database, fileFn, importNote } = setup();
-    const { file: { fileId }, version } = await importNote();
-    const finish = await stageUpload(fileFn, fileId);
-    const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
-    const versionId = session.completionVersionId!;
-    const journal = pendingPublication(versionId, { baseVersionId: version.versionId, storageKey: session.storageKey });
-    await database.update({
-      model: 'uploadSessions', where: fileWhere(fileId), namespace,
-      data: { status: 'publishing', completionPublication: journal },
-    });
-    if (applied) {
-      const [{ id: _id, ...imported }] = await storedVersions(database, fileId);
-      await database.create({
-        model: 'fileVersions', data: { ...imported, versionId, storageKey: session.storageKey, generationId: null }, namespace,
-      });
-      await database.update({ model: 'files', where: fileWhere(fileId), data: { currentVersionId: versionId }, namespace });
-    }
-
-    const file = await storedFile(database, fileId);
-    await expect(finish()).resolves.toMatchObject({ fileId, versionId });
-    expect(await storedFile(database, fileId)).toMatchObject({ currentVersionId: versionId, generationId: file?.generationId });
-    expect(await storedVersions(database, fileId)).toHaveLength(2);
   });
 
   it('redacts failed publication errors sent to a standalone upload service logger', async () => {

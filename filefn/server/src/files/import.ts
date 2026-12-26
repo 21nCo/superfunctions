@@ -7,6 +7,7 @@ import { isValidClientFileId } from '../upload-sessions/file-id.js';
 import { createFileCommitLock, runFileFnSerialized } from './file-commit-lock.js';
 import { storageRef } from '../storage-references.js';
 import * as errors from '../errors.js';
+import { isVersionOfFile } from './versions.js';
 import { deriveImportId, generateFileGenerationId, isUploadKey, isUploadPartKey, matchesFileGeneration, withoutFileGeneration } from '../ids.js';
 import { isGeneratedArtifactKey } from '../processing/artifact-keys.js';
 import type { FileRecord, FileVersionRecord } from './service.js';
@@ -227,6 +228,16 @@ export function createImportObject(deps: ImportObjectDeps) {
     bytes,
   });
 
+  /**
+   * Whether a version row carries the mark of a file that is gone: a late
+   * insert of an earlier import. It never holds the ID against a new import.
+   */
+  async function isLeftover(version: ImportedVersionRow): Promise<boolean> {
+    if (version.generationId == null) return false;
+    const file = await findFile(version.fileId);
+    return !(file && isVersionOfFile(file, version));
+  }
+
   async function stampLegacyImportVersion(file: ImportedFileRow, versionId: string): Promise<void> {
     const { fileId, generationId } = file;
     if (!generationId || !matchesFileGeneration(null, generationId)) return;
@@ -269,10 +280,7 @@ export function createImportObject(deps: ImportObjectDeps) {
       });
     }
     const file = await findFile(version.fileId);
-    // An older worker can finish a new worker's import without writing a
-    // version mark. Only accept that when the file still names that version.
-    const unmarkedCurrent = version.generationId == null && file?.currentVersionId === version.versionId;
-    if (!file || (!unmarkedCurrent && !matchesFileGeneration(version.generationId ?? null, file.generationId))) {
+    if (!file || !isVersionOfFile(file, version)) {
       // A delete of the file in progress leaves its version without it, and so
       // does a delete that interleaved an import of this object (a known gap,
       // FILE-14): imports of the object then fail until that row is removed.
@@ -392,7 +400,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     target: string,
   ): Promise<ImportObjectResult> {
     const raced = await findVersion(versionId);
-    if (raced) return existingImport(request, fileId, raced, target);
+    if (raced && !(await isLeftover(raced))) return existingImport(request, fileId, raced, target);
 
     // A row of this file ID pointing at the import version was written by an
     // import of this object (an interrupted one, or a concurrent one with the
@@ -466,11 +474,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     };
     let created: ImportedVersionRow;
     try {
-      created = (await db.create<ImportedVersionRow>({
-        model: 'fileVersions',
-        data: { ...version, tenantId: request.tenantId },
-        namespace,
-      })) ?? version;
+      created = await writeVersion({ ...version, tenantId: request.tenantId });
     } catch (err) {
       const settled = await afterFailedInsert(request, fileId, versionId, err, file, target);
       if (settled.created) await confirmClaim(request, fileId, versionId, generationId, resumeOnly, false);
@@ -478,6 +482,36 @@ export function createImportObject(deps: ImportObjectDeps) {
     }
     await confirmClaim(request, fileId, versionId, generationId, resumeOnly, true);
     return { file, version: created, created: true };
+  }
+
+  /**
+   * Inserts the import's version, or puts it in the place of a leftover (see
+   * isLeftover) that holds its ID.
+   */
+  async function writeVersion(version: ImportedVersionRow & { tenantId: string | null }): Promise<ImportedVersionRow> {
+    const { versionId } = version;
+    let held = await findVersion(versionId);
+    if (!held) {
+      try {
+        return (await db.create<ImportedVersionRow>({ model: 'fileVersions', data: version, namespace })) ?? version;
+      } catch (error) {
+        held = await findVersion(versionId);
+        if (!held || !isDuplicateKeyError(error) || !(await isLeftover(held))) throw error;
+      }
+    }
+    // Conditional on the leftover's mark: a row that fits its file stays.
+    const replaced = await isLeftover(held) ? await db.updateMany({
+      model: 'fileVersions',
+      where: [
+        { field: 'versionId', operator: 'eq', value: versionId },
+        { field: 'generationId', operator: 'eq', value: held.generationId },
+      ],
+      data: version,
+      namespace,
+    }) : 0;
+    // Another import holds the ID by now (see afterFailedInsert).
+    if (!replaced) throw Object.assign(new Error(`Version ${versionId} already exists`), { code: 'ADAPTER_DUPLICATE_KEY' });
+    return version;
   }
 
   /**
@@ -521,7 +555,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     const fileId = request.fileId ?? deriveImportId('file', ref);
 
     const imported = await findVersion(versionId);
-    if (imported) return existingImport(request, fileId, imported, target);
+    if (imported && !(await isLeftover(imported))) return existingImport(request, fileId, imported, target);
     // A new import never binds an object in the generated-artifact namespace; a retry of an earlier import still resolves above.
     if (isGeneratedArtifactKey(request.storageKey)) {
       throw errors.invalidRequest('storageKey is in the namespace FileFn keeps for generated artifacts', { field: 'storageKey' });
