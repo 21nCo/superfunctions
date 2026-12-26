@@ -162,6 +162,20 @@ describe("endpoint check", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "http://localhost:0/secfn",
+    "http://localhost.:0/secfn",
+    "http://app.test:0/secfn",
+  ])("names both the address and the port to correct in %s for both commands", async (endpoint) => {
+    const refusal = /must use https:\/\/.*write http:\/\/127\.0\.0\.1 or http:\/\/\[::1\].*give the port it listens on, not port 0/;
+
+    await expect(pull("--endpoint", endpoint)).rejects.toThrow(refusal);
+    await expect(runSecFnCli(["env", "run", "--set", "prod", "--endpoint", endpoint, "--", process.execPath, "-e", ""]))
+      .rejects.toThrow(refusal);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("still allows https://localhost", async () => {
     await pull("--endpoint", "https://localhost:3000/secfn");
 

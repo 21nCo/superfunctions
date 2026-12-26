@@ -231,18 +231,18 @@ function assertNoNodeDebug(): void {
 /** The API key and secrets cross the network in the clear over plain HTTP. */
 function assertPrivateEndpoint(endpoint: string): URL {
   const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
-  // node:http treats port 0 as unset, not as a port.
-  if (url?.protocol === "http:" && url.port === "0") {
-    throw new Error("The endpoint must not use port 0: give the port the SecFn server listens on");
-  }
   // URL parsing normalises IPv4 forms, so a 127.x.x.x hostname is an address.
   // The name localhost stands for two addresses, and the one not meant can belong to another service.
   const loopback = /^(127\.\d+\.\d+\.\d+|\[::1\])$/;
   if (!url || (url.protocol !== "https:" && !(url.protocol === "http:" && loopback.test(url.hostname)))) {
-    throw new Error("The endpoint must use https:// (http:// is allowed only for the addresses 127.0.0.0/8 and [::1]). For a server on this machine, write http://127.0.0.1 or http://[::1], whichever it listens on, not http://localhost");
+    throw new Error("The endpoint must use https:// (http:// is allowed only for the addresses 127.0.0.0/8 and [::1]). For a server on this machine, write http://127.0.0.1 or http://[::1], whichever it listens on, not http://localhost, and give the port it listens on, not port 0");
   }
   if (url.username || url.password) {
     throw new Error("The endpoint must not contain a user name or a password. SecFn uses only the API key");
+  }
+  // node:http treats port 0 as unset, not as a port.
+  if (url.protocol === "http:" && url.port === "0") {
+    throw new Error("The endpoint must not use port 0: give the port the SecFn server listens on");
   }
   return url;
 }
