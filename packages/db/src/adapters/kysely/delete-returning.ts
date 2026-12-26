@@ -29,6 +29,18 @@ function loadStockModules(): Promise<KyselyModule[]> {
   return stockModules;
 }
 
+/** Whether a plugin on this connection can change the values in result rows. Unknown plugins count. */
+export async function canDecodeStoredText(db: Kysely<any>): Promise<boolean> {
+  const { plugins } = db.getExecutor();
+  if (plugins.length === 0) return false;
+  // These stock plugins rename keys or rewrite queries, and never change a stored string.
+  const stock = (await loadStockModules()).flatMap((kysely) => [
+    kysely.CamelCasePlugin, kysely.WithSchemaPlugin, kysely.DeduplicateJoinsPlugin, kysely.HandleEmptyInListsPlugin,
+  ]).filter(Boolean);
+  return plugins.some((plugin) => Object.hasOwn(plugin, 'transformResult')
+    || !stock.some(({ prototype }) => Object.getPrototypeOf(plugin) === prototype));
+}
+
 /** Parse a configured table the way Kysely does, accepting only `table` or `schema.table`. */
 function parseTarget(table: unknown): Target {
   const parts = typeof table === 'string' ? table.split('.') : [];
