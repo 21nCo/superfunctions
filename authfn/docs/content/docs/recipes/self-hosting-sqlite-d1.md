@@ -171,7 +171,9 @@ Its SHA-256 hex digest is stored in `authfn_api_keys.secret_hash`, and
 `GET /auth/api-keys` never returns the secret or the digest. Releases with
 AuthFn schema version 5, later than the versions installed above, also store a
 short prefix that cannot authenticate in `display_prefix` and return it. Every successful validation writes
-`last_used_at`, so each API-key request costs one D1 write.
+`last_used_at`, so each API-key request costs one D1 write. In later releases,
+`authfn({ apiKeyVerificationCache: true })` writes it at most about once every
+60 seconds for each key.
 
 ## Concurrency
 

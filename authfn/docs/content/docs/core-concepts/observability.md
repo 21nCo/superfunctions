@@ -74,6 +74,7 @@ interface AuthFnEvent {
 | `authfn.api_key.rotated` | A key was issued to replace an API key. |
 | `authfn.api_key.revoked` | An API key was revoked. |
 | `authfn.api_key.verified` | A key was checked for the holder of a root key. |
+| `authfn.api_key.last_used_failed` | The time of a key's use could not be stored. |
 | `authfn.2fa.enabled` | A user enrolled in 2FA. |
 | `authfn.2fa.challenged` | A 2FA challenge was issued (`primaryMethod` carried). |
 | `authfn.region.lookup` | Multi-region lookup succeeded. |

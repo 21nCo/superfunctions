@@ -64,6 +64,14 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 
 A custom `schema` that already uses one of these column names for another field fails at startup with a duplicate column mapping error. Declare the new field with another `fieldName` to keep both.
 
+## When a key was last used
+
+`lastUsedAt` is the time of the last accepted check of the key: a request made with it, or a verification of it. A check that refuses the key does not change it.
+
+- **How exact it is.** Every accepted check stores its time, unless the stored one is already later by less than 60 seconds. With the [verification cache](#verification-cache) on, a check stores it only when the key was never used or the stored time is 60 seconds or more away from the server's clock, so it can be up to 60 seconds behind.
+- **It never moves backward** when several TypeScript servers write, also when they finish out of order or their clocks differ a little. A stored time 60 seconds or more ahead of the server's clock counts as wrong and is replaced. The Python kernel stores the time of every accepted check without comparing, so on a table that both write, this holds only for the TypeScript writes.
+- **`updatedAt`** is written together with `lastUsedAt`, and also by changes of the key. It can move backward between servers whose clocks differ.
+
 ## Authentication via API key
 
 When a request carries `Authorization: Bearer <secret>`, the TypeScript `authfn` kernel (0.5.0 and later):
@@ -72,7 +80,7 @@ When a request carries `Authorization: Bearer <secret>`, the TypeScript `authfn`
 2. Throws `AUTHFN_API_KEY_REVOKED` if `revokedAt` is set.
 3. Returns `null` if `enabled` is `false` or `expiresAt` is at or before the current time.
 4. For a user-owned key, loads the owner; returns `null` if the owner was deleted or is disabled (`metadata.disabled === true` on the user record). Such a key fails authentication (401) and no session is issued, and the key is not marked as used. Session cookies and bearer session tokens of a disabled user are refused the same way while the flag is set (including for placement contexts). The session records are kept, so clearing the flag restores bearer tokens; a browser whose cookies were cleared by a `GET /session` in the meantime signs in again.
-5. Updates `lastUsedAt`.
+5. Updates [`lastUsedAt`](#when-a-key-was-last-used).
 6. Synthesizes an `AuthFnSession` with `type: 'api-key'`, `methods: ['api-key']`, `scopes` set to the key's stored scopes that the registry can grant (`[]` when it has none), and `credential: { type: 'api-key', id: <keyId> }`.
 
 In the TypeScript `authfn` package (0.5.0 and later), a user-owned key acts as its owner: the session carries `actorType: 'user'` and `actorId` set to the owner's user ID, so data you key by `actorId` is the owner's data. An unowned service key keeps `actorType: 'api-key'` with the key ID as `actorId`. AuthFn looks up the key and loads its owner only in the configured `namespace`; with an adapter that isolates namespaces, a key or owner from another tenant fails authentication (401) and no session is issued.
@@ -360,7 +368,7 @@ if (result.code === 'allowed') {
 
 - **The codes are stable**, and the first that applies in the order revoked, expired, disabled is returned. The admission step is asked only when none of them applies.
 - **A key outside the root key's scope is `invalid`**, exactly like a value that is no key: another tenant's key, a root key, a mistyped secret. Such a key is not changed either. A tenant root key covers the keys with its `userId` and its `externalIdentity`, so a key without an `externalIdentity` is verified only by an installation root key.
-- **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time. The [verification cache](#verification-cache) changes both points for repeated calls.
+- **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time. The [verification cache](#verification-cache) changes both points.
 - **`scopes` can hold `*` and `<owner>:*`.** Check them with `requireScopes(result, 'repo:read')`. A refused key has none.
 - **The result never contains** the secret, its hash, the display prefix, the name or the metadata. A database failure throws `AUTHFN_INTERNAL_ERROR` with a fixed message.
 
@@ -386,13 +394,13 @@ Return `{ code }` with `admitted`, `rate_limited` or `usage_exceeded`. A refusal
 - **It runs on every allowed check, once**, also on one that the [verification cache](#verification-cache) answers. It is not called for a key that is `invalid`, `disabled`, `expired` or `revoked` when AuthFn reads it.
 - **It runs before the key is marked as used.** A refused request changes nothing on the key, `lastUsedAt` included. The key's expiry is checked again after the step, so a key that expires while it runs is `expired`.
 - **It fails closed.** When the step throws, returns anything else or its promise is still pending after 3 seconds, the check throws the retryable `AUTHFN_INTERNAL_ERROR` (HTTP 500) with a fixed message. The step's own error text is dropped. AuthFn cannot interrupt a step that blocks the process, and does not stop one that is still running: its late answer is ignored, but what it counted stays counted.
-- **A count can be spent without an `allowed` answer**: when the key is revoked, disabled or expires while the step runs, or when marking it as used fails.
-- **Keep it fast.** Every check waits for it. A full check still sees a change of the key or its owner stored during that time: it reads the owner once more, then marks the key as used. A check from the cache sees it only on the next call.
+- **A count can be spent without an `allowed` answer**: when the key is revoked, disabled or expires while the step runs, or when marking it as used fails without the [verification cache](#verification-cache).
+- **Keep it fast.** Every check waits for it. When the step admits the request, a full check still sees a change of the key or its owner stored during that time: it reads the owner once more, then the key. A refused request gets the step's code. A check from the cache sees it only on the next call.
 - **It covers nothing else.** Requests that authenticate with the key itself (`authenticateApiKey`, the auth provider) and the root key's own check do not call it. When you call `verifyApiKey` with a `config` of your own, set `apiKeyAdmission` there; without it every allowed key is admitted.
 
 #### Verification cache
 
-Verifying a user's key takes three reads, one after the other, and a write when the answer is `allowed`; a refused key can take fewer reads and is not marked as used. A server that verifies the same keys again and again can turn on `apiKeyVerificationCache`. It is off by default.
+Verifying a user's key takes three reads, one after the other, and a write when the answer is `allowed`; a refused key can take fewer reads and is not marked as used. A request made with a key takes two reads and a write. A server that verifies the same keys again and again can turn on `apiKeyVerificationCache`. It is off by default.
 
 ```ts
 const authApp = authfn({
@@ -401,14 +409,18 @@ const authApp = authfn({
 });
 ```
 
-It applies to `verifyApiKey` and `POST /auth/api-keys/verify`, and to nothing else.
+It does two things:
+
+- `verifyApiKey` and `POST /auth/api-keys/verify` answer repeated checks from fewer reads, as described below.
+- Every check of a key, a request made with the key and the root key's own check on the route included, marks it as used at most about once every 60 seconds, however many servers share the database. Checks that run at the same moment can each write.
 
 **Turn it on only when database reads return every stored change.** With read replicas, or with a query cache in front of the database, a revocation can arrive late: a revoked or disabled key can stay `allowed` until the replica or the cache catches up. Cloudflare Hyperdrive caches reads by default, so use a configuration with caching disabled. Without this option the usage write still catches the change when the adapter returns the updated row from the primary database, as on PostgreSQL.
 
-- **What it saves.** After a key is `allowed`, the server remembers which user owns it and when it was last marked as used. If that is less than 60 seconds ago, the next check with the same root key scope asks for the key and its owner at once and writes nothing, as long as the key may still act and its stored last use is as recent. An unowned key takes one read. Every other check is a full one, which marks an allowed key as used: the first on each server and for each root key scope, one whose entry was dropped, and one 60 seconds or more after the time this server remembers.
+- **What it saves.** After a key is `allowed`, the server remembers which user owns it and when it was last marked as used. If that is less than 60 seconds ago, the next check with the same root key scope asks for the key and its owner at once and writes nothing, as long as the key may still act and its stored last use is as recent. An unowned key takes one read. Every other check is a full one: the first on each server and for each root key scope, one whose entry was dropped, and one 60 seconds or more after the time this server remembers. A full check marks an allowed key as used, or, when its stored last use is less than 60 seconds old, reads it once more instead.
 - **Changes still apply at once.** Every check reads the stored key, and its owner when the answer depends on one. A key that was disabled, revoked, expired or given other scopes before the call, or whose owner was disabled or deleted, gets its new answer on the very next call, whichever server or program stored the change. No schema change is needed.
 - **A change during the call.** A change stored while the two reads or your [admission step](#admit-each-request) run may count only from the next call on, as with any read. Without the cache, AuthFn reads the key once more when it marks it as used, so it still sees a change that lands before that.
-- **What lags.** A repeated check from memory does not mark the key as used again. So `lastUsedAt` and `updatedAt`, and `authenticatedAt` in a placement context made from the key, can be up to 60 seconds behind.
+- **When marking a key as used fails.** With this option, the check still gives its answer, from one more read of the key. AuthFn emits `authfn.api_key.last_used_failed` with the key's ID and the error's class and code, and the next accepted check tries again. Without `observability` nothing reports the failure. Without this option, a failed write fails the check with `AUTHFN_INTERNAL_ERROR`, because that write is also the last look at a revocation.
+- **What lags.** A key is not marked as used again within 60 seconds. So `lastUsedAt` and `updatedAt`, and `authenticatedAt` in a placement context made from the key, can be up to 60 seconds behind.
 - **What is kept.** At most 10,000 entries in memory for each server, the least recently used dropped first. An entry holds the owner's ID and the last-used time under a keyed hash that no other process can compute, never the secret or its stored hash. It is used only for the root key scope it was made for.
 - **Keep the server.** The entries belong to the server that `createServer` returns. Create it once and reuse it: with a new server for every request, as in a Worker that calls `createServer` inside `fetch`, nothing is ever remembered. When you call `verifyApiKey` with a `config` of your own, set the option there and reuse the same `database` object.
 
@@ -442,7 +454,7 @@ The cookie-session HTTP routes emit these events:
 - `authfn.api_key.rotated`
 - `authfn.api_key.revoked`
 
-`verifyApiKey` emits `authfn.api_key.verified`, also when `POST /auth/api-keys/verify` calls it. The other trusted persistence helpers emit no event; direct service-key lifecycle auditing is the application's responsibility.
+`verifyApiKey` emits `authfn.api_key.verified`, also when `POST /auth/api-keys/verify` calls it. With the [verification cache](#verification-cache) on, any check of a key, a request made with it included, emits `authfn.api_key.last_used_failed` when the key cannot be marked as used. The other trusted persistence helpers emit no event; direct service-key lifecycle auditing is the application's responsibility.
 
 ## Quick UI: list and revoke keys
 
