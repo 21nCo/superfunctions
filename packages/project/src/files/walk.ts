@@ -34,15 +34,15 @@ function fileInfo(file: string) {
   });
 }
 
-async function hasWorktreeMarker(directory: string): Promise<boolean> {
+async function worktreeRoot(directory: string): Promise<string | null> {
   for (let dir = directory; ; dir = path.dirname(dir)) {
     try {
       await lstat(path.join(dir, '.git'));
-      return true;
+      return dir;
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
     }
-    if (dir === path.dirname(dir)) return false;
+    if (dir === path.dirname(dir)) return null;
   }
 }
 
@@ -59,13 +59,14 @@ function foldedPath(file: string): string {
 async function independentGitEnvironment(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
   if (!Object.keys(env).some(name => name.startsWith('GIT_'))) return env;
 
-  // Hook variables describe the parent worktree. Keep Git's host-wide
-  // settings, but let Git identify which variables belong to that worktree.
+  // Drop hook variables tied to the parent repository. Command-scope config
+  // still applies to child repositories, including settings like safe.directory.
   const probeEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('GIT_')));
   const { stdout } = await execFileAsync('git', ['rev-parse', '--local-env-vars'], { env: probeEnv });
   const localNames = new Set(stdout.trim().split(/\r?\n/));
-  return Object.fromEntries(Object.entries(env).filter(([name]) =>
-    !localNames.has(name) && !/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(name)));
+  localNames.delete('GIT_CONFIG_COUNT');
+  localNames.delete('GIT_CONFIG_PARAMETERS');
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !localNames.has(name)));
 }
 
 /** null means the scan root is outside a Git worktree. */
@@ -99,7 +100,7 @@ async function gitPaths(
     const error = cause as NodeJS.ErrnoException & { stderr?: string };
     if (error.stderr?.includes('not a git repository (or any')) return null;
     if (error.code === 'ENOENT') {
-      if (!useInheritedGitDir && !await hasWorktreeMarker(await realpath(cwd))) return null;
+      if (!useInheritedGitDir && !await worktreeRoot(await realpath(cwd))) return null;
       throw new Error(`Git is required for file discovery in ${cwd}. Install Git and ensure it is on PATH.`, { cause });
     }
     const detail = error.stderr?.trim() || error.message;
@@ -240,12 +241,25 @@ export async function walkFiles(cwd: string, {
     if (entries.length === 0) return;
     const visible = inventoryRoot === null ? null : await inventory(inventoryRoot, independent);
     const aliases = await literalAliases(directory, candidates, entries.map(entry => entry.name));
+    const spelling = (name: string) => aliases?.get(name)?.values().next().value ?? name;
+    // PathScurry prepends directory entries, and Glob visits literal prefixes
+    // in pattern order. Preserve both when discovery order decides schema output.
+    entries.reverse();
+    const literalOrder = new Map<string, number>();
+    for (const { literals, index } of candidates) {
+      const literal = literals[index];
+      if (literal !== undefined && !literalOrder.has(literal)) literalOrder.set(literal, literalOrder.size);
+    }
+    if (literalOrder.size > 0) {
+      const order = (name: string) => literalOrder.get(spelling(name)) ?? literalOrder.size;
+      entries.sort((first, second) => order(first.name) - order(second.name));
+    }
     for (const entry of entries) {
       const relative = prefix + entry.name;
       if (entry.name === '.git') continue;
       const literalSpellings = aliases?.get(entry.name);
       // Glob resolves literal runs as paths, keeping their spelling.
-      const file = path.join(directory, literalSpellings?.values().next().value ?? entry.name);
+      const file = path.join(directory, spelling(entry.name));
       const symlink = entry.isSymbolicLink();
       const next = advancePatterns(candidates, entry.name, { symlink, literalSpellings });
       if (next.length === 0) continue;
@@ -277,7 +291,12 @@ export async function walkFiles(cwd: string, {
             if (unavailable(cause)) return null;
             throw cause;
           });
-        if (target) children.push({ directory: file, candidates: descendants, inventoryRoot: target, independent });
+        if (target) {
+          const crossesWorktree = !independent &&
+            await worktreeRoot(target) !== await worktreeRoot(await realpath(directory));
+          children.push({ directory: file, candidates: descendants, inventoryRoot: target,
+            independent: independent || crossesWorktree });
+        }
       }
     }
   }

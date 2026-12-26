@@ -4,7 +4,7 @@ import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'no
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { glob } from 'glob';
+import { glob, globSync } from 'glob';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { walkFiles, type WalkFilesOptions } from '../files/walk.js';
 
@@ -122,6 +122,20 @@ describe('walkFiles', () => {
     expect(await walkFiles(root)).toEqual(expected);
   });
 
+  it.each([
+    ['default', undefined],
+    ['custom', ['lib/**/*.ts', 'src/**/*.ts']],
+  ] as const)('keeps sibling and source directory order for %s patterns', async (_, patterns) => {
+    await write('src/admin.ts', 'src/public.js', 'src/public.ts', 'lib/auth.ts');
+    // The async legacy walker starts the same reads, but their completion can race.
+    const expected = globSync(patterns ? [...patterns] : legacySourcePatterns, {
+      cwd: root, ignore: legacySourceIgnore, absolute: true, nodir: true,
+    });
+    expect(await walkFiles(root, { patterns })).toEqual(expected);
+    git('init', '--quiet');
+    expect(await walkFiles(root, { patterns })).toEqual(expected);
+  });
+
   it('uses native lookup and spelling for literal runs after a wildcard', async () => {
     await write('src/admin/Entry/Init.ts', 'src/user/entry/init.ts');
     const patterns = ['src/*/entry/init.ts'];
@@ -157,7 +171,30 @@ describe('walkFiles', () => {
 
     vi.stubEnv('GIT_INDEX_FILE', '.git/index');
     expect(await walkSorted(root)).toEqual(expected);
+
+    await symlink('module', path.join(root, 'lib/current'), 'dir');
+    expect(await walkSorted(root)).toEqual([
+      ...expected, path.join(root, 'lib/current/local.ts'), path.join(root, 'lib/current/profile.ts'),
+    ].sort());
   }, 20_000);
+
+  it('passes command-scope Git configuration to nested repositories', async () => {
+    git('init', '--quiet');
+    await write('src/nested/kept.ts', 'src/nested/excluded.ts');
+    git('-C', 'src/nested', 'init', '--quiet');
+    const ignoreFile = path.join(root, 'src/nested/command.ignore');
+    await writeFile(ignoreFile, 'excluded.ts\n');
+    const expected = [path.join(root, 'src/nested/kept.ts')];
+
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'core.excludesFile');
+    vi.stubEnv('GIT_CONFIG_VALUE_0', ignoreFile);
+    expect(await walkFiles(root)).toEqual(expected);
+
+    vi.unstubAllEnvs();
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', "'core.excludesFile=command.ignore'");
+    expect(await walkFiles(root)).toEqual(expected);
+  });
 
   it('uses filesystem equivalence for differently cased names in the Git inventory', async () => {
     git('init', '--quiet');
