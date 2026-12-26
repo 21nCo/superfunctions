@@ -73,7 +73,11 @@ storage keys are what they were before: `keyPrefix` followed by the key.
   before the store is read. `undefined` means no namespace, so check that a
   tenant id is present before you pass it.
 - A namespaced storage key is `@ns:<length>:<namespace>:` followed by
-  `keyPrefix` and the key. No key, with or without a namespace, can be written
+  `keyPrefix` and the key. In it a capital letter is written as `^` and the
+  small letter, and `^` as `^^`; the length counts the result. Namespaces that
+  differ only in case therefore stay apart even in a database column that
+  ignores case. Keys that differ only in case share a bucket there, as they
+  always have. No key, with or without a namespace, can be written
   so that it reaches another namespace's bucket. If you build a namespace from
   several values, join them so that different values never give the same text.
 - A namespace needs a `keyPrefix` that is not empty and that a storage key
@@ -81,9 +85,10 @@ storage keys are what they were before: `keyPrefix` followed by the key.
   `'@ns:x'` reject with `RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT`. Other limiters
   that share the store must not use such a prefix either.
 
-`reset` clears exactly one bucket, and repeating it changes nothing more. With
-epoch-aligned windows that is the current window of one duration; add
-`windowSeconds` for an overridden one. An `atomicStore` without a `delete`
+`reset` clears exactly one bucket, and clearing an empty bucket does nothing.
+With epoch-aligned windows it clears the window that is current when you call it,
+for one duration; add `windowSeconds` for an overridden one. A repeat after that
+window has ended clears the next one. An `atomicStore` without a `delete`
 method rejects with `RATE_LIMIT_RESET_UNSUPPORTED`. With `persistence`, a check
 that another limiter instance has already started can still write its count back
 after the reset.

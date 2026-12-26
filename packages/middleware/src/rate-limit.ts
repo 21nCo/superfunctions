@@ -279,17 +279,20 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   /**
    * A plain key may hold any text after `keyPrefix`, so nothing placed there can
    * mark a namespace. The marker goes in front instead, and the length tells
-   * where the namespace ends.
+   * where the namespace ends. A capital `A` is written `^a`, because a database
+   * column may compare text without case and would merge two namespaces.
    */
   function bucketPrefix(namespace: string | undefined): string {
     if (namespace === undefined) return keyPrefix;
     if (typeof namespace !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(namespace)) {
       throw new Error('RATE_LIMIT_NAMESPACE_INVALID');
     }
-    if (keyPrefix.startsWith(NAMESPACE_MARKER) || NAMESPACE_MARKER.startsWith(keyPrefix)) {
+    const foldedPrefix = keyPrefix.toLowerCase();
+    if (foldedPrefix.startsWith(NAMESPACE_MARKER) || NAMESPACE_MARKER.startsWith(foldedPrefix)) {
       throw new Error('RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT');
     }
-    return `${NAMESPACE_MARKER}${namespace.length}:${namespace}:${keyPrefix}`;
+    const encoded = namespace.replace(/[A-Z^]/g, (character) => `^${character.toLowerCase()}`);
+    return `${NAMESPACE_MARKER}${encoded.length}:${encoded}:${keyPrefix}`;
   }
 
   function windowDuration(windowSeconds?: number): number {

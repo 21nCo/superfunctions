@@ -120,6 +120,8 @@ describe('rate-limit namespaces', () => {
       { key: `${prefix}user`, namespace: 'acme' },
       { key: 'user', namespace: '4:acme' },
       { key: 'user', namespace: 'ACME' },
+      { key: 'user', namespace: '^acme' },
+      { key: 'user', namespace: '^a^c^m^e' },
       { key: 'b:c', namespace: 'a' },
       { key: 'c', namespace: 'a:b' },
       { key: `x:${prefix}user`, namespace: 'a' },
@@ -142,7 +144,29 @@ describe('rate-limit namespaces', () => {
     expect((await limiter.check({ key: 'user', namespace: '~'.repeat(128) })).allowed).toBe(true);
   });
 
-  it.each(['', '@', '@ns:', '@ns:4:acme:'])('refuses a namespace with key prefix "%s", where a plain key could forge it', async (keyPrefix) => {
+  it('keeps namespaces that differ only in case apart in a store that ignores case', async () => {
+    const inner = createInMemoryKVStore(() => 0);
+    const persistence: KVStoreAdapter = {
+      get: (key) => inner.get(key.toLowerCase()),
+      set: (input) => inner.set({ ...input, key: input.key.toLowerCase() }),
+      delete: (key) => inner.delete(key.toLowerCase()),
+    };
+    const limiter = createRateLimiter({ ...base, maxRequests: 1, persistence });
+    const buckets = ['a', 'A', '^a', '^A', '^^a'].map((namespace) => ({ key: 'user', namespace }));
+    for (const bucket of buckets) expect((await limiter.check(bucket)).allowed, bucket.namespace).toBe(true);
+    await limiter.reset(buckets[1]);
+    for (const bucket of buckets) {
+      expect((await limiter.check(bucket)).allowed, bucket.namespace).toBe(bucket === buckets[1]);
+    }
+  });
+
+  it('writes a capital letter as ^ and the small letter in the storage key', async () => {
+    const { config, keys } = viaPersistence()();
+    await createRateLimiter(config).check({ key: 'User', namespace: 'Org^1' });
+    expect([...new Set(keys)]).toEqual(['@ns:7:^org^^1:ratelimit:User']);
+  });
+
+  it.each(['', '@', '@ns:', '@NS:', '@ns:4:acme:'])('refuses a namespace with key prefix "%s", where a plain key could forge it', async (keyPrefix) => {
     const { config, keys } = viaPersistence({ keyPrefix })();
     const limiter = createRateLimiter(config);
     const input = { key: 'user', namespace: 'acme' };
