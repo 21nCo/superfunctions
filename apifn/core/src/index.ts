@@ -93,6 +93,8 @@ export {
   createOpenAPIRequestValidator,
 } from "./openapi/request-validator.js";
 export type {
+  OpenAPIBodyIssueCode,
+  OpenAPIInvalidBodyResult,
   OpenAPIInvalidMethodResult,
   OpenAPIInvalidParametersResult,
   OpenAPIInvalidRequestResult,
@@ -105,7 +107,9 @@ export type {
   OpenAPIRequestValidationResult,
   OpenAPIRequestValidator,
   OpenAPIRequestValidatorOptions,
+  OpenAPIRequestWithBodyValidationResult,
   OpenAPIValidRequestResult,
+  OpenAPIValidatedBody,
   OpenAPIValidatedParameters,
   OpenAPIValidationIssueCode,
 } from "./openapi/request-validator.js";
