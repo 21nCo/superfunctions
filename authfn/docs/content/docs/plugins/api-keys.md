@@ -367,7 +367,7 @@ Each completed call emits `authfn.api_key.verified` with the code as its `outcom
 
 #### Verification cache
 
-Verifying a user's key takes three reads, one after the other, and a write. A server that verifies the same keys again and again can turn on `apiKeyVerificationCache`. It is off by default.
+Verifying a user's key takes three reads, one after the other, and a write when the answer is `allowed`; a refused key can take fewer reads and is not marked as used. A server that verifies the same keys again and again can turn on `apiKeyVerificationCache`. It is off by default.
 
 ```ts
 const authApp = authfn({
