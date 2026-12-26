@@ -319,17 +319,6 @@ export function applySpans(text: string, spans: Array<[number, number]>): string
   return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
 }
 
-/** Credential element labels can appear in a URL reading that overlaps the element. Those names are markup in the output. */
-export function outsideCredentialTags(text: string, spans: UrlRange[], names: ReadonlySet<string>): UrlRange[] {
-  if (spans.length === 0 || !text.includes("<")) return spans;
-  const tags: UrlRange[] = [];
-  for (const match of text.matchAll(/<\/?([\p{L}_][\p{L}\p{N}_.:-]*)(?:\/?>|(?=\s))/gu)) {
-    const name = match[1].slice(match[1].lastIndexOf(":") + 1);
-    if (isTextKeyword(name, names, false)) tags.push([match.index!, match.index! + match[0].length]);
-  }
-  return partitionSpans(spans, tags)[0];
-}
-
 /** A run of escaped bytes split as the WHATWG UTF-8 decoder reads it: one character's bytes, or one maximal invalid subpart (one U+FFFD). */
 function utf8Units(bytes: number[]): number[] {
   const lengths: number[] = [];

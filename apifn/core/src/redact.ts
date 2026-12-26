@@ -33,7 +33,7 @@ import { readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
   isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, memberName, slotBudget, entriesOf, type Shape, numberForms, basicPasswords, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
 export { finalUrl, headerValue } from "./redact-syntax.js";
-import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, outsideCredentialTags, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
+import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
   isCodeGrant, capturePolicy, collectableBy, isLeafShaped, URL_HEADERS, isBaseBodyKey, collectable, collectableParam, formDecode, isCount,
@@ -85,6 +85,7 @@ export interface Context {
   names: ReadonlySet<string>;
   registry: CredentialRegistry;
   capture?: Capture; /** The text pass's own edits over exactly this text, in its coordinates (redactBodyIn's both readings). */ edits?: { text: string; out: Array<[number, number, string]> };
+  captureEmittedTextOnly?: true;
 }
 
 /** @internal Shared with report-redaction.ts. */
@@ -1086,8 +1087,8 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     for (const member of scan.dropped) walkJson(member, { ...ctx, capture: { auth: capture.auth, found: (_key, values) => found(values), unparsed: () => void (refused = true) } });
     const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
-      typeof value === "string" ? scrubDerived(local.scrub(value), derived, ctx.names) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
-    const value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture });
+      typeof value === "string" ? derived.scrub(local.scrub(value)) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
+    const value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true });
     const out = JSON.stringify(value, value !== undefined && (!ctx.capture || scan.dropped.length > 0) ? scrubbed : undefined, 2);
     return out ?? mask(ctx, undefined, [body]);
   }
@@ -1110,11 +1111,11 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       unparsed: () => { refused = true; ctx.capture?.unparsed(); },
       leaf: ctx.capture?.leaf,
     } });
-    spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)), ...outsideCredentialTags(body, local.spans(body), ctx.names), ...knownSpans(ctx.registry, body)];
+    spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)), ...local.spans(body), ...knownSpans(ctx.registry, body)];
   }
   const out = form ? emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)),
     mergeSpans(spans).map(([start, end]): Edit => [start, end, quiet(ctx), true])) : undefined;
-  if (out !== undefined && !refused) return scrubDerived(ctx.registry.scrub(out), local, ctx.names);
+  if (out !== undefined && !refused) return local.scrub(ctx.registry.scrub(out));
   ctx.capture?.unparsed();
   return mask(ctx, undefined, [body]);
 }
@@ -1135,12 +1136,7 @@ export function redactText(text: string, options: RedactionOptions = {}): string
 function redactTextLocally(text: string, ctx: Context): string {
   if (ctx.capture) return redactTextIn(text, ctx);
   const local = new Registry([...ctx.names]);
-  return scrubDerived(redactTextIn(text, { ...ctx, capture: local.collecting().capture }), local, ctx.names);
-}
-
-function scrubDerived(text: string, registry: Registry, names: ReadonlySet<string>): string {
-  if (registry.has(text)) return registry.scrub(text);
-  return applySpans(text, outsideCredentialTags(text, registry.spans(text), names));
+  return local.scrub(redactTextIn(text, { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true }));
 }
 
 /**
@@ -1174,7 +1170,7 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
   let r = 0;
   let covered = 0;
   let e = 0;
-  for (const [start, end, replacement] of tokens) {
+  for (const [start, end, replacement, captured] of tokens) {
     while (k < spans.length && spans[k][1] <= start) kept.push(spans[k++]);
     // An element in the token takes precedence (its spans mask it). A token starting inside one is masked to its attribute's quote, the tag's > or the
     // close tag; one running into a start tag, to its < (fail closed). Its text between and after elements is standalone text (nested once, then masked).
@@ -1197,6 +1193,8 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
       }
       continue;
     }
+    // The local registry can only learn from the structured reading if it did not run across XML markup.
+    captured?.();
     while (r < known.length && known[r][1] <= end) r += 1;
     if (start < covered || (r < known.length && known[r][0] < end)) {
       covered = Math.max(covered, r < known.length && known[r][0] < end ? known[r][1] : end);
@@ -1223,7 +1221,7 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
   pieces.forEach(([from, to], q) => edits.push([from, to, redactTextIn(masked(text.slice(from, to), local[q]), ctx, depth + 1)]));
   const marked = rest.map(([start, end]): [number, number, string] => [start, end, mask(ctx, undefined, () => [text.slice(start, end)], "text")]);
   const sorted = [...marked, ...edits].sort((a, b) => a[0] - b[0]); if (depth === 0 && ctx.edits?.text === text) ctx.edits.out = sorted; const output = applyEdits(text, sorted);
-  return ctx.registry.scrub(baseKeywordRule(output, ctx));
+  return ctx.registry.scrub(baseKeywordRule(output, ctx.captureEmittedTextOnly ? { ...ctx, capture: undefined } : ctx));
 }
 
 /** What ends a value the base rule reads: & or whitespace (a URL or prose delimiter does not). */
@@ -1259,14 +1257,18 @@ function baseKeywordRule(text: string, ctx: Context): string {
 }
 
 /** Pass 3: URL tokens (urlTokens) and their redacted forms. */
-function urlTokenEdits(text: string, ctx: Context): Array<[number, number, string]> {
-  return urlTokens(text).map(({ start, end, schemeLess, cut, relative }): [number, number, string] => {
-    if (cut !== undefined) return [start, end, text.slice(start, cut) + mask(ctx, undefined, () => [text.slice(cut, end)])];
+function urlTokenEdits(text: string, ctx: Context): Array<[number, number, string, (() => void)?]> {
+  return urlTokens(text).map(({ start, end, schemeLess, cut, relative }) => {
+    const capture = ctx.capture;
+    const parts: Array<Parameters<Capture["found"]>> | undefined = capture && ctx.captureEmittedTextOnly ? [] : undefined;
+    const observed = parts ? { ...ctx, capture: { found: (...args: Parameters<Capture["found"]>) => void parts.push(args), unparsed: () => undefined } } : ctx;
+    const replay = parts && capture ? () => parts.forEach((args) => capture.found(...args)) : undefined;
+    if (cut !== undefined) return [start, end, text.slice(start, cut) + mask(observed, undefined, () => [text.slice(cut, end)]), replay];
     const token = text.slice(start, end);
     // A token with no query, fragment or userinfo that does not parse (prose: https: alone) records what it holds but never makes the text unread.
-    const own = /[@?#]/.test(token) ? ctx : recordOnly(ctx);
-    if (relative) return [start, end, refIn(token, own, DUMMY_BASE)];
+    const own = /[@?#]/.test(token) ? observed : recordOnly(observed);
+    if (relative) return [start, end, refIn(token, own, DUMMY_BASE), replay];
     const replacement = urlIn(token, own, schemeLess ? DUMMY_BASE : undefined);
-    return [start, end, schemeLess && replacement !== token && replacement.startsWith("https:") ? replacement.slice("https:".length) : replacement];
+    return [start, end, schemeLess && replacement !== token && replacement.startsWith("https:") ? replacement.slice("https:".length) : replacement, replay];
   });
 }
