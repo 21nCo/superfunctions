@@ -13,10 +13,16 @@
     {/each}
   </Listbox.Content>
 </Listbox.Root>
-<RadioGroup.Root items={ARROW_CHOICES} bind:value onValueChange={(next) => reports.push(next)}>
+{#snippet choices()}
   {#each ARROW_CHOICES as choice (choice.value)}
     <RadioGroup.Item value={choice.value}><RadioGroup.ItemControl value={choice.value} aria-label={choice.label} /></RadioGroup.Item>
   {/each}
-</RadioGroup.Root>
+{/snippet}
+<section aria-label="Size">
+  <RadioGroup.Root items={ARROW_CHOICES} defaultValue="small" onValueChange={(next) => reports.push(next)}>{@render choices()}</RadioGroup.Root>
+</section>
+<section aria-label="Controlled size">
+  <RadioGroup.Root items={ARROW_CHOICES} bind:value>{@render choices()}</RadioGroup.Root>
+</section>
 <output data-scenario-value>{value}</output>
 <output data-scenario-reports>{reports.join(' ')}</output>

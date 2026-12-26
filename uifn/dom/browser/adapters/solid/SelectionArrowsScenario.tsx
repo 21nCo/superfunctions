@@ -2,13 +2,21 @@ import { createSignal, For } from 'solid-js';
 import { Listbox, RadioGroup } from '@uifn/solid';
 import { ARROW_CHOICES, ARROW_FRUITS } from '../selection-arrows';
 
+function Choices() {
+  return (
+    <For each={ARROW_CHOICES}>
+      {(choice) => (
+        <RadioGroup.Item value={choice.value}>
+          <RadioGroup.ItemControl value={choice.value} aria-label={choice.label} />
+        </RadioGroup.Item>
+      )}
+    </For>
+  );
+}
+
 export function SelectionArrowsScenario() {
   const [value, setValue] = createSignal('small');
   const [reports, setReports] = createSignal<string[]>([]);
-  const report = (next: unknown) => {
-    setValue(String(next));
-    setReports((earlier) => [...earlier, String(next)]);
-  };
   return (
     <>
       <Listbox.Root items={ARROW_FRUITS} defaultValue="apple">
@@ -16,15 +24,20 @@ export function SelectionArrowsScenario() {
           <For each={ARROW_FRUITS}>{(fruit) => <Listbox.Item value={fruit.value}>{fruit.label}</Listbox.Item>}</For>
         </Listbox.Content>
       </Listbox.Root>
-      <RadioGroup.Root items={ARROW_CHOICES} value={value()} onValueChange={report}>
-        <For each={ARROW_CHOICES}>
-          {(choice) => (
-            <RadioGroup.Item value={choice.value}>
-              <RadioGroup.ItemControl value={choice.value} aria-label={choice.label} />
-            </RadioGroup.Item>
-          )}
-        </For>
-      </RadioGroup.Root>
+      <section aria-label="Size">
+        <RadioGroup.Root
+          items={ARROW_CHOICES}
+          defaultValue="small"
+          onValueChange={(next) => setReports((earlier) => [...earlier, String(next)])}
+        >
+          <Choices />
+        </RadioGroup.Root>
+      </section>
+      <section aria-label="Controlled size">
+        <RadioGroup.Root items={ARROW_CHOICES} value={value()} onValueChange={(next) => setValue(String(next))}>
+          <Choices />
+        </RadioGroup.Root>
+      </section>
       <output data-scenario-value>{value()}</output>
       <output data-scenario-reports>{reports().join(' ')}</output>
     </>
