@@ -168,6 +168,7 @@ export interface CheckpointTextCredential {
 interface HtmlRedactionContext {
   formValues: Set<string>;
   hiddenValues: Set<string>;
+  liveValues?: Map<number, string>;
   inputRange?: RedactionRange;
   sensitiveFields: { present: boolean };
   textCredentials: CheckpointTextCredential[] | undefined;
@@ -186,18 +187,22 @@ export function redactCheckpointHtml(
   html: string, formValues: Set<string>, sensitiveFields = { present: false },
   textCredentials?: CheckpointTextCredential[],
   createFormValueRanges?: (values: Set<string>) => NonNullable<HtmlRedactionContext['formValueRanges']>,
+  liveValues?: ReadonlyMap<number, string>,
 ): RedactedText {
   const hiddenValues = new Set<string>();
-  const context: HtmlRedactionContext = { formValues, hiddenValues, sensitiveFields, textCredentials, depth: 0 };
+  const pending = liveValues && new Map(liveValues);
+  const context: HtmlRedactionContext = { formValues, hiddenValues, liveValues: pending, sensitiveFields, textCredentials, depth: 0 };
   const ranges = scanHtml(html, context);
-  if (!createFormValueRanges || (!formValues.size && !hiddenValues.size)) return applyRedactions(html, ranges);
+  if (pending?.size) throw new Error('Checkpoint HTML could not attribute a live control value');
+  for (const value of hiddenValues) formValues.add(value);
+  if (!createFormValueRanges || !formValues.size) return applyRedactions(html, ranges);
   // Only a sole, unmerged input value edit can precede propagation without hiding part of a copy.
   const { inputRange } = context;
   const masked = ranges.length === 1 && inputRange?.start === ranges[0]!.start && inputRange.end === ranges[0]!.end
     ? applyRedactions(html, ranges) : undefined;
   const source = masked?.value ?? html;
   const propagated = applyRedactions(source, mergeRedactions(masked ? [] : ranges, scanHtml(source, {
-    ...context, textCredentials: undefined, formValueRanges: createFormValueRanges(new Set([...formValues, ...hiddenValues])),
+    ...context, textCredentials: undefined, formValueRanges: createFormValueRanges(formValues),
   })));
   return { ...propagated, redactionCount: propagated.redactionCount + (masked?.redactionCount ?? 0) };
 }
@@ -660,6 +665,15 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       const type = token.attrs.find(attr => attr.name === 'type')?.value.toLowerCase() ?? '';
       const sensitive = isSensitiveFormField(token, type);
       const field: Field | undefined = sensitive && !context.formValueRanges ? { values: new Set(), body: [] } : undefined;
+      if (field && !fragment && context.depth === 0 && context.liveValues?.size) {
+        const end = token.location!.endOffset;
+        const liveValue = context.liveValues.get(end);
+        if (liveValue !== undefined) {
+          context.liveValues.delete(end);
+          field.values.add(normalizeLabel(liveValue));
+          context.formValues.add(liveValue);
+        }
+      }
       const outerScope = textScopes.at(-1);
       const template = outerScope?.template ?? 0;
       const enclosing = outerScope?.label;

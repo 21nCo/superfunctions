@@ -117,7 +117,7 @@ export async function snapshotLocatorElement(locator: Locator): Promise<PageMode
 }
 
 export async function captureLayoutMetadata(page: Page): Promise<Record<string, unknown>> {
-  const { elements, redactionCount, formValues } = await capturePageRows(page, false, true);
+  const { elements, redactionCount, formValues, marker } = await capturePageRows(page, false, true);
   const viewport = page.viewportSize() ?? { width: 0, height: 0 };
   const documentMetrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
@@ -130,13 +130,13 @@ export async function captureLayoutMetadata(page: Page): Promise<Record<string, 
     url: page.url(),
     viewport,
     document: documentMetrics,
-    elements: assignElementIds(elements),
-  }, redactionCount, formValues);
+    elements: assignElementIds(elements, marker),
+  }, redactionCount, formValues, marker);
 }
 
 export async function captureStylesMetadata(page: Page): Promise<Record<string, unknown>> {
-  const { pageStyles, elements, redactionCount, formValues } = await capturePageRows(page, true, true);
-  return recordCheckpointMetadataRedactions({ ...pageStyles, elements }, redactionCount, formValues);
+  const { pageStyles, elements, redactionCount, formValues, marker } = await capturePageRows(page, true, true);
+  return recordCheckpointMetadataRedactions({ ...pageStyles, elements }, redactionCount, formValues, marker);
 }
 
 async function capturePageRows(page: Page, includeStyles: boolean, redactFormValues: boolean) {
@@ -206,6 +206,17 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
         if (mask(field, textContent(label)) === marker) {
           maskedLabels.add(label);
           markAffected(label);
+          const walker = document.createTreeWalker(label, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, node => {
+            if (node instanceof Element && omitted.has(node)) return NodeFilter.FILTER_REJECT;
+            return node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+          });
+          while (walker.nextNode()) {
+            if (!walker.currentNode.textContent?.trim()) continue;
+            for (let row = walker.currentNode.parentElement; row && !maskedLabels.has(row); row = row.parentElement) {
+              maskedLabels.add(row);
+              affected.add(row);
+            }
+          }
         }
       }
     }
@@ -373,15 +384,14 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
         // Layout writes role and name both on the row and in selectorHints.
         const copies = !includeStyles && (key === 'role' || key === 'name') ? 2 : 1;
         redactionCount += (parts.length - 1) * copies;
-        element[key] = parts.join('[REDACTED]');
       }
     }
   }
-  return { pageStyles, elements, redactionCount, formValues };
+  return { pageStyles, elements, redactionCount, formValues, marker };
 }
 
-function assignElementIds(rawElements: RawPageElement[]): PageModelElement[] {
-  const baseIds = rawElements.map(createBaseElementId);
+function assignElementIds(rawElements: RawPageElement[], marker?: string): PageModelElement[] {
+  const baseIds = rawElements.map(element => createBaseElementId(element, marker));
   // Every base ID is reserved before any suffix is allocated, so a suffixed
   // duplicate can never take another row's base ID.
   const used = new Set(baseIds);
@@ -416,13 +426,14 @@ function assignElementIds(rawElements: RawPageElement[]): PageModelElement[] {
   });
 }
 
-function createBaseElementId(element: RawPageElement): string {
+function createBaseElementId(element: RawPageElement, marker?: string): string {
   const source = element.testId || element.id || element.name || element.text || element.role || 'element';
-  const slug = source
+  const visible = (text: string) => marker ? text.replaceAll(marker, '[REDACTED]') : text;
+  const slug = visible(source)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'element';
-  const roleSlug = (element.role || 'generic')
+  const roleSlug = visible(element.role || 'generic')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'generic';

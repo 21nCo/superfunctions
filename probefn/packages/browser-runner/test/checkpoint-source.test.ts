@@ -431,4 +431,55 @@ describe('browser checkpoint source', () => {
       await browser.close();
     }
   });
+
+  it.each(['default', 'ai'] as const)('masks live DOM samples and literal marker copies in %s mode', async ariaMode => {
+    const hidden = 'test-hidden-copy-value';
+    const literal = 'test-before[REDACTED]after';
+    const live = 'test-runtime-copy-value';
+    const store = new ArtifactStore({ repoRoot: projectRoot, artifactRoot: `.evidence-live-${ariaMode}` });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <input type="hidden" name="csrf" value="${hidden}"><p>Hidden copy ${hidden}</p>
+        <input type="password" value="${literal}"><p>Literal copy ${literal}</p>
+        <label for="short-otp"><span class="sensitive-label">83</span></label>
+        <input id="short-otp" name="otp" aria-label="83" value="old"><button>83</button>
+        <input id="long-otp" name="otp" aria-label="Current code ${live}" data-testid="field-${live}">
+        <p>Live copy <span>${live}</span></p>
+      `);
+      await page.locator('#short-otp').fill('83');
+      await page.locator('#long-otp').fill(live);
+      const result = await createCheckpoint({
+        repoRoot: projectRoot, artifactStore: store, sessionId: 'sess_healthy', runId: 'run_healthy',
+        name: 'live-copies', browser: 'chromium', includeStyles: true,
+        delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
+        source: createPageCheckpointSource(page, { ariaMode, includeStyles: true, screenshot: async () => Buffer.from('png') }),
+      });
+      const manifest = await readCheckpointJson<CheckpointManifest>(projectRoot, result.manifestPath);
+      for (const artifact of manifest.artifacts.filter(entry => entry.redactionCount !== undefined)) {
+        const contents = await readFile(path.resolve(projectRoot, artifact.path), 'utf8');
+        for (const value of [hidden, literal, live]) expect(contents).not.toContain(value);
+        expect(contents).toContain('Literal copy [REDACTED]');
+        expect(contents).toContain('Hidden copy [REDACTED]');
+        expect(contents).toContain('Live copy ');
+        expect(contents).not.toContain('data-probefn-');
+        if (artifact.kind === 'dom') {
+          const { html } = JSON.parse(contents);
+          expect(html).toContain('<span class="sensitive-label">[REDACTED]</span>');
+          expect(html).toContain('id="short-otp" name="otp" aria-label="[REDACTED]" value="[REDACTED]"');
+          expect(html).toContain('<button>83</button>');
+        } else if (artifact.kind !== 'ax') {
+          const { elements } = JSON.parse(contents);
+          expect(elements).toContainEqual(expect.objectContaining({ role: 'button', text: '83' }));
+          expect(elements.filter((row: { text: string }) => row.text === '83')).toHaveLength(1);
+          expect(contents).not.toContain('el_83_generic');
+        }
+      }
+      expect(await page.locator('#short-otp').inputValue()).toBe('83');
+      expect(await page.locator('.sensitive-label').textContent()).toBe('83');
+    } finally {
+      await browser.close();
+    }
+  });
 });

@@ -9,7 +9,7 @@ import { ArtifactStore } from '@probefn/storage';
 
 import { expectCheckpointFilesAbsent, readCheckpointJson } from '../../../test/checkpoints.js';
 import {
-  CapturedCheckpointAccessibility, createCheckpoint, recordCheckpointMetadataRedactions,
+  CapturedCheckpointAccessibility, CapturedCheckpointDom, createCheckpoint, recordCheckpointMetadataRedactions,
   type CheckpointCaptureSource,
 } from '../src/checkpoints.js';
 
@@ -68,6 +68,15 @@ describe('checkpoint redaction', () => {
   ])('writes nothing when a capture cannot be redacted safely because %s', async (_, source) => {
     const write = vi.spyOn(store, 'writeArtifact');
     await expect(capture(source)).rejects.toMatchObject({ code: 'E_CHECKPOINT_CAPTURE_FAILED' });
+    expect(write).not.toHaveBeenCalled();
+    await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
+  });
+
+  it('rejects a DOM capture with an unattributed live control sample before writing', async () => {
+    const write = vi.spyOn(store, 'writeArtifact');
+    await expect(capture({
+      domSnapshot: async () => new CapturedCheckpointDom('<button>Public</button>', new Map([[8, password]])),
+    })).rejects.toMatchObject({ code: 'E_CHECKPOINT_CAPTURE_FAILED' });
     expect(write).not.toHaveBeenCalled();
     await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
   });

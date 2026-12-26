@@ -33,11 +33,11 @@ interface CaptureContext {
 
 interface PlaywrightFrame {
   selectors: {
-    callOnSelector(
+    callOnSelector<Result, Arguments>(
       target: { selector: string; strict: boolean },
-      evaluate: (context: CaptureContext, args: CaptureArguments) => FrameCapture,
-      args: CaptureArguments,
-    ): Promise<{ frame: PlaywrightFrame; result: FrameCapture } | undefined>;
+      evaluate: (context: CaptureContext, args: Arguments) => Result,
+      args: Arguments,
+    ): Promise<{ frame: PlaywrightFrame; result: Result } | undefined>;
   };
 }
 
@@ -152,14 +152,12 @@ export async function captureCheckpointAccessibility(
 ): Promise<CapturedCheckpointAccessibility> {
   // Use the local Playwright bridge to read the tree in its isolated world,
   // and its renderer to preserve the YAML format in both capture modes.
-  const frame = page.mainFrame();
-  const bridge = frame as unknown as { _connection?: { toImpl?(value: typeof frame): PlaywrightFrame } };
-  const root = bridge._connection?.toImpl?.(frame);
+  const root = localCheckpointFrame(page);
   const require = createRequire(createRequire(import.meta.url).resolve('playwright/package.json'));
   const { iso } = require('playwright-core/lib/coreBundle') as {
     iso?: { renderAriaSnapshotAsYaml?: (nodes: AriaNode[]) => string };
   };
-  if (!root?.selectors.callOnSelector || !iso?.renderAriaSnapshotAsYaml) {
+  if (!iso?.renderAriaSnapshotAsYaml) {
     throw new Error('Playwright cannot capture a checkpoint accessibility snapshot with control attribution');
   }
 
@@ -192,6 +190,16 @@ export async function captureCheckpointAccessibility(
     return captured.result.nodes;
   }
   const nodes = await capture(root, 'body');
-  const parts = iso.renderAriaSnapshotAsYaml(nodes).split(marker);
-  return new CapturedCheckpointAccessibility(parts.join('[REDACTED]'), [...formValues], parts.length - 1);
+  const snapshot = iso.renderAriaSnapshotAsYaml(nodes);
+  const parts = snapshot.split(marker);
+  return new CapturedCheckpointAccessibility(parts.join('[REDACTED]'), [...formValues], parts.length - 1,
+    parts.length > 1 ? { snapshot, marker } : undefined);
+}
+
+export function localCheckpointFrame(page: Page): PlaywrightFrame {
+  const frame = page.mainFrame();
+  const bridge = frame as unknown as { _connection?: { toImpl?(value: typeof frame): PlaywrightFrame } };
+  const root = bridge._connection?.toImpl?.(frame);
+  if (!root?.selectors.callOnSelector) throw new Error('Playwright cannot bind checkpoint snapshots to sensitive controls');
+  return root;
 }

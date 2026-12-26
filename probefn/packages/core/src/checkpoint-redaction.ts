@@ -183,7 +183,7 @@ function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge:
 // field, follow its credential prefix, or match its observed text-node edge.
 export function createCheckpointValueRanges(
   formValues: Set<string>, textCredentials: readonly CheckpointTextCredential[] = [],
-  { literalMarkers = false }: { literalMarkers?: boolean } = {},
+  { literalMarkers = false, captureMarker }: { literalMarkers?: boolean; captureMarker?: string } = {},
 ): (text: string, allowShort?: boolean) => RedactionRange[] {
   const longValues = createMatcher();
   const shortContexts = createMatcher();
@@ -269,6 +269,8 @@ export function createCheckpointValueRanges(
   const long = longValues.compile();
   const short = shortContexts.compile();
   const hasShortValues = Boolean(short || exactShortValues.size || startFragments.size || endFragments.size);
+  // Browser captures keep their own substitutions distinct from literal page text.
+  const boundary = captureMarker ?? (literalMarkers ? '' : REDACTED);
 
   return (text, allowShort = true) => {
     const normalized = allowShort && hasShortValues ? normalizeAriaText(text) : '';
@@ -282,18 +284,18 @@ export function createCheckpointValueRanges(
     let matches: RedactionRange[] = [];
     let longState = 0;
     let shortState = 0;
-    let marker = literalMarkers ? -1 : text.indexOf(REDACTED);
+    let marker = boundary ? text.indexOf(boundary) : -1;
     let normalizedIndex = 0;
     let previousSpace = false;
     const sourceOffsets = matchContext || initialLength || finalLength ? new Uint32Array(maxShortLength) : undefined;
     for (let index = 0; (long || sourceOffsets) && index < text.length; index++) {
       if (index === marker) {
-        index += REDACTED.length - 1;
-        marker = text.indexOf(REDACTED, index + 1);
+        index += boundary.length - 1;
+        marker = text.indexOf(boundary, index + 1);
         longState = 0;
         shortState = 0;
         // Keep offsets aligned with the normalized field across existing masks.
-        normalizedIndex += REDACTED.length;
+        normalizedIndex += boundary.length;
         previousSpace = false;
         continue;
       }
@@ -325,9 +327,9 @@ export function createCheckpointValueRanges(
     for (const scan of large) {
       const escapedMatches: RedactionRange[] = [];
       let start = 0;
-      for (let marker = literalMarkers ? -1 : text.indexOf(REDACTED); marker !== -1; marker = text.indexOf(REDACTED, start)) {
+      for (let marker = boundary ? text.indexOf(boundary) : -1; marker !== -1; marker = text.indexOf(boundary, start)) {
         scan(text, start, marker, escapedMatches);
-        start = marker + REDACTED.length;
+        start = marker + boundary.length;
       }
       scan(text, start, text.length, escapedMatches);
       matches = mergeRedactions(matches, escapedMatches);
@@ -338,8 +340,9 @@ export function createCheckpointValueRanges(
 
 export function createCheckpointValueRedactor(
   formValues: Set<string>, textCredentials: readonly CheckpointTextCredential[] = [],
+  options?: Parameters<typeof createCheckpointValueRanges>[2],
 ): ValueRedactor {
-  const ranges = createCheckpointValueRanges(formValues, textCredentials);
+  const ranges = createCheckpointValueRanges(formValues, textCredentials, options);
   return (text, allowShort) => redactSnapshotText(text, ranges(text, allowShort));
 }
 

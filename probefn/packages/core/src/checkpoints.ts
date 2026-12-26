@@ -18,23 +18,40 @@ export interface ViewportSize {
   height: number;
 }
 
+/** Live values are keyed by the exclusive end offset of their serialized start tags. */
+export class CapturedCheckpointDom {
+  constructor(readonly html: string, readonly liveValues: ReadonlyMap<number, string>) {}
+}
+
 /** An accessibility snapshot whose source masked form values in the same capture. */
 export class CapturedCheckpointAccessibility {
   constructor(
     readonly snapshot: string,
     readonly formValues: readonly string[],
     readonly redactionCount: number,
+    readonly marked?: { snapshot: string; marker: string },
   ) {}
 }
 
-const metadataRedactions = new WeakMap<object, { count: number; formValues: readonly string[] }>();
+const metadataRedactions = new WeakMap<object, {
+  count: number; formValues: readonly string[]; marked?: { snapshot: object; marker: string };
+}>();
 
 /** Carry capture-time substitutions and samples without serializing the form values. */
 export function recordCheckpointMetadataRedactions<T extends object>(
-  snapshot: T, count: number, formValues: readonly string[] = [],
+  snapshot: T, count: number, formValues: readonly string[] = [], marker?: string,
 ): T {
-  metadataRedactions.set(snapshot, { count, formValues });
-  return snapshot;
+  const published = marker && count ? replaceMetadataMarker(snapshot, marker) as T : snapshot;
+  const marked = published === snapshot ? undefined : { snapshot, marker: marker! };
+  metadataRedactions.set(published, { count, formValues, marked });
+  return published;
+}
+
+function replaceMetadataMarker(value: unknown, marker: string): unknown {
+  if (typeof value === 'string') return value.replaceAll(marker, '[REDACTED]');
+  if (Array.isArray(value)) return value.map(entry => replaceMetadataMarker(entry, marker));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, replaceMetadataMarker(entry, marker)]));
 }
 
 export interface CheckpointCaptureSource {
@@ -108,14 +125,16 @@ export async function createCheckpoint(
     const viewport = options.source.viewportSize();
     const screenshot = await options.source.screenshot();
     const { source } = options;
-    const domSnapshot = validateDomSnapshot(await source.domSnapshot());
+    const capture = await source.domSnapshot();
+    const boundDom = capture instanceof CapturedCheckpointDom ? capture : undefined;
+    const domSnapshot = validateDomSnapshot(boundDom ? { html: boundDom.html } : capture);
     const formValues = new Set<string>();
     const textCredentials: CheckpointTextCredential[] = [];
     const sensitiveFields = { present: false };
     const redactKeys = options.redactSensitiveSnapshotKeys;
     const dom = serializeCheckpointSnapshot(
       domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials,
-        values => createCheckpointValueRanges(values, [], { literalMarkers: true })),
+        values => createCheckpointValueRanges(values, [], { literalMarkers: true }), boundDom?.liveValues),
     );
     const accessibility = await source.accessibilitySnapshot();
     const boundAccessibility = accessibility instanceof CapturedCheckpointAccessibility ? accessibility : undefined;
@@ -123,7 +142,7 @@ export async function createCheckpoint(
       throw new Error('Checkpoint source must bind accessibility redaction to the captured sensitive controls');
     }
     const axSnapshot = validateAccessibilitySnapshot(
-      boundAccessibility ? { snapshot: boundAccessibility.snapshot } : accessibility,
+      boundAccessibility ? { snapshot: boundAccessibility.marked?.snapshot ?? boundAccessibility.snapshot } : accessibility,
     );
     for (const value of boundAccessibility?.formValues ?? []) formValues.add(value);
 
@@ -133,7 +152,7 @@ export async function createCheckpoint(
     ];
     const styles = options.includeStyles ? await source.stylesSnapshot?.() : undefined;
     if (styles !== undefined) captures.push({ kind: 'styles', path: checkpointPaths.stylesPath, snapshot: styles });
-    const redactValue = createCheckpointValueRedactor(formValues, textCredentials);
+    const redactValue = createCheckpointValueRedactor(formValues, textCredentials, { literalMarkers: true });
     const snapshots = [
       { kind: 'dom' as const, path: checkpointPaths.domPath, ...dom },
       ...captures.map(({ kind, path, snapshot }) => {
@@ -143,14 +162,18 @@ export async function createCheckpoint(
           throw new Error(`Checkpoint source must bind ${kind} redaction to the captured sensitive controls`);
         }
         const captureRedactionCount = kind === 'ax' ? boundAccessibility?.redactionCount : metadata?.count;
+        const marker = kind === 'ax' ? boundAccessibility?.marked?.marker : metadata?.marked?.marker;
         // Layout and styles can each observe a newer field value than DOM and AX did.
-        const localRedact = metadata?.formValues.some(value => !formValues.has(value))
-          ? createCheckpointValueRedactor(new Set([...formValues, ...metadata.formValues]), textCredentials)
+        const newValues = metadata?.formValues.filter(value => !formValues.has(value)) ?? [];
+        const localRedact = marker || newValues.length
+          ? createCheckpointValueRedactor(new Set([...formValues, ...newValues]), textCredentials,
+            { literalMarkers: true, captureMarker: marker })
           : redactValue;
         const redacted = serializeCheckpointSnapshot(
-          snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false),
+          metadata?.marked?.snapshot ?? snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false),
         );
-        return { kind, path, ...redacted, redactionCount: redacted.redactionCount + (captureRedactionCount ?? 0) };
+        const contents = marker ? redacted.contents.replaceAll(marker, '[REDACTED]') : redacted.contents;
+        return { kind, path, contents, redactionCount: redacted.redactionCount + (captureRedactionCount ?? 0) };
       }),
     ];
 
