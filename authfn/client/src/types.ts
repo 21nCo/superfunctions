@@ -126,6 +126,10 @@ export interface AuthFnApiKeyRecord {
   displayPrefix?: string | null;
   enabled?: boolean;
   status?: 'active' | 'disabled' | 'expired' | 'revoked';
+  /** The key this one replaces, after a rotation. */
+  replacesKeyId?: string | null;
+  /** The key that replaces this one, after a rotation. */
+  replacedByKeyId?: string | null;
   scopes?: string[] | null;
   metadata?: Record<string, unknown> | null;
   expiresAt?: Date | string | null;

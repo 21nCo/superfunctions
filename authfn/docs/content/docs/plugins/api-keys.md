@@ -28,9 +28,9 @@ const authApp = authfn({
 | Option | Default | Notes |
 | --- | --- | --- |
 | `secretPrefix` | `'authfn_'` | Prefix for the issued secret string. Useful for vendor-specific keys (`sk_live_`, `prj_`). |
-| `recentAuthenticationSeconds` | unset | When set, creating, updating or enabling a key needs a cookie session signed in within this many seconds; a session issued by a handoff from another session does not count. Otherwise the request fails with `AUTHFN_REAUTHENTICATION_REQUIRED` (403). |
+| `recentAuthenticationSeconds` | unset | When set, creating, updating, enabling or rotating a key needs a cookie session signed in within this many seconds; a session issued by a handoff from another session does not count. Otherwise the request fails with `AUTHFN_REAUTHENTICATION_REQUIRED` (403). |
 | `defaultExpiresInSeconds` | unset | Expiry applied when the request omits `expiresAt`. |
-| `maxExpiresInSeconds` | unset | Longest allowed lifetime; a later or missing `expiresAt` fails with `AUTHFN_VALIDATION_ERROR`. An update that sets `expiresAt` counts from the key's creation. |
+| `maxExpiresInSeconds` | unset | Longest allowed lifetime; a later or missing `expiresAt` fails with `AUTHFN_VALIDATION_ERROR`. An update that sets `expiresAt` counts from the key's creation, a rotation from the rotation. |
 | `now` | `() => new Date()` | Clock injection for tests. |
 
 The scope registry is the `scopes` option on `authfn()` itself, not a plugin option; see [Scopes](#scopes).
@@ -45,7 +45,8 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 | `PATCH` | `/auth/api-keys/:keyId` | `updateApiKey` | Body: any of `{ name, scopes, metadata, expiresAt }`. Returns `{ key }`. See [Changing, disabling and revoking keys](#changing-disabling-and-revoking-keys). |
 | `POST` | `/auth/api-keys/:keyId/disable` | `disableApiKey` | Stops a key until it is enabled. Returns `{ key }`. |
 | `POST` | `/auth/api-keys/:keyId/enable` | `enableApiKey` | Enables a disabled key. Returns `{ key }`. |
-| `DELETE` | `/auth/api-keys/:keyId` | `revokeApiKey` | Revokes a key. |
+| `POST` | `/auth/api-keys/:keyId/rotate` | `rotateApiKey` | Issues a key that replaces this one. Body: `{ expiresAt? }`. Returns the new plaintext once. See [Rotating a key](#rotating-a-key). |
+| `DELETE` | `/auth/api-keys/:keyId` | `revokeApiKey` | Revokes a key, and retires a rotated one. |
 
 ## Schema
 
@@ -82,11 +83,11 @@ The synthesized session is what `auth.provider.authenticate(request)` returns. T
 
 ## Listing and reading keys
 
-Lists and key detail return safe metadata: `id`, `userId`, `name`, `externalIdentity`, `displayPrefix`, `enabled`, `status`, `scopes`, `metadata`, `expiresAt`, `revokedAt`, `lastUsedAt`, `createdAt` and `updatedAt`. They never contain the secret or its hash; the secret is in the creation response only. `status` is the key's own state: `revoked`, `expired`, `disabled` or `active`, the first that applies.
+Lists and key detail return safe metadata: `id`, `userId`, `name`, `externalIdentity`, `displayPrefix`, `enabled`, `status`, `replacesKeyId`, `replacedByKeyId`, `scopes`, `metadata`, `expiresAt`, `revokedAt`, `lastUsedAt`, `createdAt` and `updatedAt`. They never contain the secret or its hash; the secret is in the response that creates the key only. `status` is the key's own state: `revoked`, `expired`, `disabled` or `active`, the first that applies. `replacesKeyId` and `replacedByKeyId` link the two keys of a [rotation](#rotating-a-key) and are `null` otherwise.
 
 `GET /auth/api-keys` returns `{ keys, nextCursor }`, oldest key first. A page holds at most 100 keys: that is the default, and a higher `limit` is lowered to it. Pass `nextCursor` back as `cursor` for the next page; it is `null` on the last one. A key that belongs to someone else gets the same `AUTHFN_NOT_FOUND` as a key that does not exist.
 
-The Python kernel has no paging, `status` or key detail route yet: its list route returns every key of the caller as `{ keys }`.
+The Python kernel has no paging, `status`, rotation links or key detail route yet: its list route returns every key of the caller as `{ keys }`.
 
 Trusted server code uses the same reads with an explicit scope:
 
@@ -207,7 +208,7 @@ Keep a durable, access-controlled inventory mapping each `keyId` to its service 
 
 Inventory persistence, secret delivery, and recovery are application-owned. The helpers do not make inventory or audit writes atomic with issuance. If inventory persistence fails, do not distribute the secret; use the still-known key ID to attempt revocation and reconcile any cleanup failure through your application's operational tooling.
 
-Direct `createApiKey`, `updateApiKey`, `setApiKeyEnabled` and `revokeApiKeyById` calls do **not** emit the HTTP route events listed below. Audit successful service-key issuance and revocation in your application, recording the authorized management actor, service principal, key ID, timestamp, and relevant scopes. Exclude the plaintext secret and secret hash from inventory and audit logs.
+Direct `createApiKey`, `rotateApiKey`, `updateApiKey`, `setApiKeyEnabled` and `revokeApiKeyById` calls do **not** emit the HTTP route events listed below. Audit successful service-key issuance and revocation in your application, recording the authorized management actor, service principal, key ID, timestamp, and relevant scopes. Exclude the plaintext secret and secret hash from inventory and audit logs.
 
 ## Changing, disabling and revoking keys
 
@@ -234,6 +235,33 @@ await client.revokeApiKey({ keyId });
 
 After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API_KEY_REVOKED`. AuthFn's HTTP error handler maps that error to HTTP 401; application-owned endpoints should return HTTP 401 as shown above. Unknown or expired keys instead authenticate to `null`.
 
+## Rotating a key
+
+Rotation has two steps, so that a client can move to the new secret without an outage:
+
+```ts
+import { revokeApiKeyById, rotateApiKey } from 'authfn/core/api-keys';
+
+// 1. Issue the replacement. Both keys work from here on.
+const next = await rotateApiKey(config, { userId }, keyId);
+// next.keyId, next.secret: shown once, as for a created key.
+
+// 2. When every client uses the new secret, retire the old key.
+await revokeApiKeyById(config, keyId, { userId });
+```
+
+Signed-in users do the same with `POST /auth/api-keys/:keyId/rotate`, which returns `{ keyId, secret, secretReturnedOnce, replacesKeyId }`, and then `DELETE /auth/api-keys/:keyId`.
+
+- **What the new key gets.** Its own ID, secret and display prefix, and the old key's owner, name, scopes, metadata, `externalIdentity` and expiry. Pass `expiresAt` for another expiry, or `null` for none. With `maxExpiresInSeconds` (for `rotateApiKey`, an option of the call), the expiry may be at most that long after the rotation, also when it is the old key's; otherwise the request fails with `AUTHFN_VALIDATION_ERROR` and needs an `expiresAt`. Any other change of the old key that is stored while it is being rotated may miss the new key.
+- **Scopes must still be registered.** If the old key holds a scope that the registry no longer has, rotation fails with `AUTHFN_VALIDATION_ERROR`. Update the key's scopes first.
+- **Nothing retires the old key for you.** It keeps working, unchanged, until you revoke it. Retiring is revoking: the next authentication fails, it cannot be undone, and repeating it keeps the first `revokedAt`.
+- **Only an active key can be rotated.** A revoked, disabled or expired key fails with `AUTHFN_CONFLICT` (409, with its `status` in `details`). Enable a disabled key first; create a new key instead of an expired or revoked one. If the old key is revoked, disabled or expires while it is being rotated, the call fails and its replacement is revoked too; the old key then counts as replaced, so create a new key if you still need one.
+- **A key is replaced once.** Rotating it again fails with `AUTHFN_CONFLICT`, and of several concurrent rotations exactly one issues a key. The new key can be rotated in turn, before or after the old one is retired. So if the response with a new secret is lost, find the new key as the old one's `replacedByKeyId`, rotate that key, and revoke it. If the new key was already revoked, create a new key instead.
+- **The IDs show the link.** The replacement of `key_1` is `key_1_rot2`, and the next one `key_1_rot3`. The link therefore needs no schema change and outlives revocation. Read it from `replacesKeyId` and `replacedByKeyId` rather than from the ID, and do not give keys that you import such an ID.
+- **Placement cells.** On a cell with [credential placement](#multi-region-credential-placement), the new user-owned key is indexed before it is returned, and revoking the old key retires the old entry.
+
+The routes emit `authfn.api_key.rotated` and, for the old key, `authfn.api_key.revoked`. The Python kernel has no rotation route. It accepts a rotated key like any other and refuses the old one once it is revoked.
+
 ## Multi-region credential placement
 
 On a regional cell that opts in with `credentialPlacement` in its multi-region settings, each user-owned key is indexed in the credential placement index before the key is returned, and its entry is retired when the key is revoked or removed by an account claim or deletion. The route and direct `createApiKey` and `revokeApiKeyById` calls given the cell's AuthFn runtime config do this; pass `credentialPlacement: null` to skip it, or pass a resolved placement when you call them with a storage-only config. If the index fails during issuance, or does not answer within three seconds, no key is stored or returned and the call fails with the retryable `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE`. If it fails after a revocation, or does not confirm the retirement within three seconds, the key stays revoked and the call fails with the retryable `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` (the route still emits `authfn.api_key.revoked`); repeat it to retire the entry. An account claim or deletion never holds its local removal back on the index: it revokes the user's keys, and removes the user's other access (sessions, OAuth grants, the account itself on deletion), before it retires the keys' entries once, then deletes the keys whose entries were retired. A key stored meanwhile is revoked before it returns. When the index fails or does not answer within a second, the revoked keys stay (deletion reports them in `counts.apiKeysAwaitingPlacementRetirement`) and the cell refuses them. The same holds when the keys cannot be read back after they are revoked: the claim or deletion still finishes, and deletion also reports `counts.credentialInventoriesAwaitingBackfill`. In either case, a backfill retires their entries and deletes the rows of a deleted account, and a repeated claim deletes a claimed account's rows. Deletion resolves the user's `identityKeyForUserId` before it deletes the user (waiting at most a second), so a resolver that loads the user still works; when a backfill can no longer resolve a deleted owner, it retires the key's entry under the identity the entry names and then deletes the row. Unowned service keys have no identity to route to, so they are never indexed and the canonical gateway does not route them. Run `backfillAuthFnCredentialPlacements` from `@authfn/multi-region` to index keys issued before the cell opted in; it also leaves the hash of every unexpired revoked key, and of every key whose owner was deleted, retired, so a stale write cannot index it again.
@@ -246,10 +274,11 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 | `AUTHFN_INSUFFICIENT_SCOPE` | `requireScopes` found a needed scope the session does not grant (`details.missingScopes`). |
 | `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session). |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
-| `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, or moving a key's expiry later on a cell with credential placement. |
-| `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating or enabling a key without the recent sign-in `recentAuthenticationSeconds` asks for. |
+| `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, moving a key's expiry later on a cell with credential placement, or rotating a key that is not active or already has a replacement. |
+| `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating, enabling or rotating a key without the recent sign-in `recentAuthenticationSeconds` asks for. |
+| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it. The message is always the same; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
 | `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. |
-| `AUTHFN_NOT_FOUND` | Reading, changing or revoking a key that does not exist or belongs to someone else. |
+| `AUTHFN_NOT_FOUND` | Reading, changing, rotating or revoking a key that does not exist or belongs to someone else. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 
 ## Events
@@ -260,6 +289,7 @@ The cookie-session HTTP routes emit these events:
 - `authfn.api_key.updated`
 - `authfn.api_key.disabled`
 - `authfn.api_key.enabled`
+- `authfn.api_key.rotated`
 - `authfn.api_key.revoked`
 
 Trusted persistence helpers do not emit them; direct service-key lifecycle auditing is the application's responsibility.
