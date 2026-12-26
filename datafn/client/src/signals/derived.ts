@@ -5,6 +5,7 @@ export type IdleCancellableSignal<TValue> = DatafnSignal<TValue> & {
   cancelIdleWait(): void;
   readonly valueDropped?: boolean;
   readonly namespaceChanges?: number;
+  readonly timezoneKey?: string;
 };
 
 /**
@@ -14,6 +15,14 @@ export type IdleCancellableSignal<TValue> = DatafnSignal<TValue> & {
  */
 export function isValueDropped(signal: DatafnSignal<any> | null): boolean {
   return (signal as { valueDropped?: boolean } | null)?.valueDropped === true;
+}
+
+/**
+ * Names the timezones the dates behind a signal are read in; "" without dates.
+ * Undefined while one is not known, and for signals that do not tell.
+ */
+export function timezoneKeyOf(signal: DatafnSignal<any> | null): string | undefined {
+  return (signal as { timezoneKey?: string } | null)?.timezoneKey;
 }
 
 /** Tells whether an app's function changed the namespace or a timezone while it ran. */
@@ -86,6 +95,9 @@ export function mapSignal<TSource, TValue>(
     },
     get namespaceChanges(): number {
       return namespaceChanges(source);
+    },
+    get timezoneKey(): string | undefined {
+      return timezoneKeyOf(source);
     },
   };
   return signal;
@@ -220,6 +232,10 @@ export function combineSignals<TValue>(
     },
     get namespaceChanges(): number {
       return namespaceChanges(...sources);
+    },
+    get timezoneKey(): string | undefined {
+      const keys = sources.map(timezoneKeyOf);
+      return keys.includes(undefined) ? undefined : JSON.stringify(keys);
     },
   };
   return signal;

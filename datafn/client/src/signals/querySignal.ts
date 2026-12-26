@@ -170,7 +170,8 @@ export class SignalRegistry {
 
   /**
    * Disposes the signals whose dates are now read in another timezone, so the
-   * next getSignal() reads anew, and tells whether there were any.
+   * next getSignal() reads anew. Tells whether there were any, or a signal
+   * that did not know its timezones before does now.
    */
   followTimezones(): boolean {
     return Array.from(this.signals.values()).filter((signal) => signal.followTimezones()).length > 0;
@@ -647,8 +648,9 @@ function createQuerySignal<T>(
   let disposed = false;
   // The caller's query and the one the plugins made of it, with the timezones
   // its dates were read in. A change of them outdates the signal for good.
-  let datedQueries: unknown[] = [fullQuery];
-  let timezoneKey = timezones?.keyOf(datedQueries);
+  // Empty until the plugins have made theirs.
+  let datedQueries: unknown[] = [];
+  let timezoneKey: string | undefined;
   let outdated = false;
   // One controller per running read; aborting it cancels a rate-limit wait.
   // The value is the query the plugins produced, once they have.
@@ -681,10 +683,14 @@ function createQuerySignal<T>(
         return await observedQuery(
           query,
           (effectiveQuery) => {
+            const isFirst = datedQueries.length === 0;
+            if (isFirst) datedQueries = [fullQuery, effectiveQuery];
             timezones?.follow();
             if (outdated) throw createClientError("DFQL_ABORTED", "Read aborted", { path: "signal" });
-            if (queryHooks.length > 0) datedQueries = [fullQuery, effectiveQuery];
-            timezoneKey = timezones?.keyOf(datedQueries);
+            if (queryHooks.length > 0 && !isFirst) {
+              datedQueries = [fullQuery, effectiveQuery];
+              timezoneKey = timezones?.keyOf(datedQueries);
+            }
             runningReads.set(read, effectiveQuery);
             observeQuery?.(effectiveQuery);
           },
@@ -833,6 +839,10 @@ function createQuerySignal<T>(
     (plugin) => Array.isArray(plugin?.runsOn) && plugin.runsOn.includes("client"),
   );
   const queryHooks = clientPlugins.filter((plugin) => typeof plugin.beforeQuery === "function");
+  if (queryHooks.length === 0) {
+    datedQueries = [fullQuery];
+    timezoneKey = timezones?.keyOf(datedQueries);
+  }
   const baseMembershipFields = clientPlugins.some(
     (plugin) => typeof plugin.afterQuery === "function",
   )
@@ -1274,12 +1284,18 @@ function createQuerySignal<T>(
       return fetchQuery(true);
     },
 
-    /** Whether the timezones changed. The signal is of no use then. */
+    /** See timezoneKeyOf() in derived.ts. */
+    get timezoneKey(): string | undefined {
+      return timezoneKey;
+    },
+
+    /** Whether the timezones changed, when the signal is of no use any more, or became known. */
     followTimezones(): boolean {
-      const next = timezones?.keyOf(datedQueries);
+      const next = datedQueries.length > 0 ? timezones?.keyOf(datedQueries) : undefined;
       if (timezoneKey === undefined || next === timezoneKey) {
+        const isNew = next !== timezoneKey;
         timezoneKey = next;
-        return false;
+        return isNew;
       }
       outdated = true;
       for (const read of runningReads.keys()) read.abort(TIMEZONE_CHANGED);

@@ -9,7 +9,7 @@
 
 import type { DatafnSignal, DatafnError } from "@datafn/core";
 import { dfqlKey } from "@datafn/core";
-import { cancelIdleWait, isValueDropped } from "./derived.js";
+import { cancelIdleWait, isValueDropped, timezoneKeyOf } from "./derived.js";
 import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./options.js";
 
 type SignalFactory<T> = () => DatafnSignal<T>;
@@ -37,6 +37,8 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   private dropped = false;
   private disposedAt = 0;
   private drops = 0;
+  // The timezones of the last value, while it is one of an earlier raw signal.
+  private carriedTimezones: string | undefined;
 
   /** Counts the namespace changes; set by the registry. */
   scope = { changes: 0 };
@@ -178,12 +180,14 @@ export class LiveSignal<T> implements DatafnSignal<T> {
    */
   rebind(): void {
     if (this.disposed) return;
+    if (this.raw && !this.isSettling()) this.carriedTimezones = timezoneKeyOf(this.raw);
     this.unbindRaw();
     this.currentError = null;
     this.settling = this.dropped || this.lastValue !== undefined;
     // The new raw signal loads now, even while idle, so get() moves to the
     // new context; an idle signal stops following it once it settles.
     this.bindRaw();
+    this.dropCarriedValue();
     // If the new raw signal already has a value (e.g. cached), emit to subscribers.
     // Note: bindRaw's internal handler also emits when raw.subscribe() delivers synchronously.
     const current = this.isSettling() ? undefined : this.raw?.get();
@@ -193,14 +197,32 @@ export class LiveSignal<T> implements DatafnSignal<T> {
       this.lastValue = current;
       this.deliver(current);
     } else if (tellReaders) {
-      this.subscribers.forEach((fn) => {
-        try {
-          fn(undefined as T);
-        } catch {
-          // The other readers must hear of it too
-        }
-      });
+      this.tellDropped();
     }
+  }
+
+  /**
+   * Lets go of a value kept through a context switch once the new raw signal
+   * reads the dates in another timezone, or cannot tell which.
+   */
+  dropCarriedValue(): void {
+    const next = timezoneKeyOf(this.raw);
+    if (this.lastValue === undefined || !this.isSettling()) return;
+    if (next === undefined || this.carriedTimezones === undefined || next === this.carriedTimezones) return;
+    this.drops++;
+    this.dropped = true;
+    this.lastValue = undefined;
+    this.tellDropped();
+  }
+
+  private tellDropped(): void {
+    this.subscribers.forEach((fn) => {
+      try {
+        fn(undefined as T);
+      } catch {
+        // The other readers must hear of it too
+      }
+    });
   }
 
   get(): T {
@@ -489,9 +511,11 @@ export class LiveSignalRegistry {
     this.rebind(Array.from(this.signals.values()), namespaceChanged);
   }
 
-  /** Binds the signals again whose dates are now read in another timezone. */
-  rebindOutdated(): void {
-    this.rebind(Array.from(this.signals.values()).filter((signal) => signal.isOutdated), true);
+  /** Lets go of the values of dates that are now read in another timezone, and reads them again. */
+  followTimezones(): void {
+    const signals = Array.from(this.signals.values());
+    this.rebind(signals.filter((signal) => signal.isOutdated), true);
+    signals.forEach((signal) => signal.dropCarriedValue());
   }
 
   private rebind(signals: LiveSignal<any>[], dropValues: boolean): void {

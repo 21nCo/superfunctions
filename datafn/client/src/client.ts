@@ -598,7 +598,7 @@ type ClientLifecycle = {
   retainedBy?: ClientLifecycle;
   /** Drops the values of query signals whose dates now count in another timezone. */
   followTimezones?: () => void;
-  /** Called when there were any, to bind the live signals again. */
+  /** Called when there were any, or a signal now knows its timezones, for the live signals to follow. */
   onTimezonesChanged?: () => void;
 };
 
@@ -2517,7 +2517,7 @@ function _buildRawClient<S extends DatafnSchema>(
   };
 
   const followTimezones = () => {
-    if (config.temporal && signalRegistry.followTimezones()) lifecycle.onTimezonesChanged?.();
+    if (signalRegistry.followTimezones()) lifecycle.onTimezonesChanged?.();
   };
   lifecycle.followTimezones = followTimezones;
 
@@ -2606,7 +2606,7 @@ export function createDatafnClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
 ): DatafnClient<S> {
   const liveRegistry = new LiveSignalRegistry();
-  const onTimezonesChanged = () => liveRegistry.rebindOutdated();
+  const onTimezonesChanged = () => liveRegistry.followTimezones();
   let lifecycle: ClientLifecycle = { onTimezonesChanged };
   let realClient = _buildRawClient(config, lifecycle);
   let currentConfig = config;

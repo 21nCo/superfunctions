@@ -42,10 +42,9 @@ export function createClientTemporalConfig(
  */
 export function queryTimezoneKey(
   query: unknown,
-  temporal: DatafnClientTemporalConfig | undefined,
-  changes: readonly DatafnTimezoneChangeRecord[] | undefined,
+  temporal: DatafnClientTemporalConfig = {},
+  changes?: readonly DatafnTimezoneChangeRecord[],
 ): string | undefined {
-  if (!temporal) return "";
   try {
     const queries = (Array.isArray(query) ? query : [query]).map((entry) => entry ?? {});
     const clauses = queries.flatMap(getTemporalClauses);

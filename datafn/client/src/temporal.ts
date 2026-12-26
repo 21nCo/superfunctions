@@ -91,17 +91,18 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   let hasReadChanges = false;
   // Counts what can change the outcome of a read that is under way.
   let changesVersion = 0;
+  // What the kept load gave, without the changes deleted since.
   let serverChanges: DatafnTimezoneChangeRecord[] = [];
   let startedLoads = 0;
   // The load whose answer is kept; 0 while none has succeeded.
   let keptLoad = 0;
   let changesWait: Promise<void> | undefined;
-  // Changes this client has recorded.
-  const writtenChanges: DatafnTimezoneChangeRecord[] = [];
+  // Changes this client has recorded, with the last load started before: its answer may lack them.
+  const writtenChanges = new Map<string, { record: DatafnTimezoneChangeRecord; load: number }>();
   // Those of them that storage has not shown yet.
   const awaitedChanges = new Map<string, DatafnTimezoneChangeRecord>();
-  // Changes that were refused or deleted; only storage can bring one back.
-  const removedIds = new Set<string>();
+  // Deleted changes, with the last load started before: its answer may still have them.
+  const deletedChanges = new Map<string, number>();
 
   const detectTimezone =
     deps.detectTimezone ??
@@ -148,17 +149,15 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   };
 
   const loadServerChanges = async (): Promise<void> => {
-    const writtenBefore = writtenChanges.length;
     const load = ++startedLoads;
     const result = (await deps.temporalTable.query({
       select: ["id", "timezone", "effectiveFrom", "recordedAt", "source"],
       sort: ["effectiveFrom:asc"],
     } as any)) as { data?: Record<string, unknown>[] };
-    // The answer may be older than a change written meanwhile.
-    const changes = mergeChanges(normalizeChanges(result.data ?? []), writtenChanges.slice(writtenBefore));
     if (load > keptLoad) {
       keptLoad = load;
-      serverChanges = changes;
+      serverChanges = normalizeChanges(result.data ?? [])
+        .filter(({ id }) => (deletedChanges.get(id) ?? 0) < load);
       readChangesAgain();
     }
   };
@@ -173,7 +172,10 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   /** Storage first, then what it does not have yet. */
   const mergeKnownChanges = (stored: Awaited<ReturnType<typeof readStoredChanges>>) => {
     for (const { id } of stored.changes) awaitedChanges.delete(id);
-    const loaded = stored.isComplete ? [] : serverChanges.filter(({ id }) => !removedIds.has(id));
+    const written = [...writtenChanges.values()]
+      .filter(({ load }) => load >= keptLoad)
+      .map(({ record }) => record);
+    const loaded = stored.isComplete ? [] : mergeChanges(serverChanges, written);
     return mergeChanges(mergeChanges(loaded, stored.changes), [...awaitedChanges.values()]);
   };
 
@@ -208,16 +210,24 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   };
 
   const handleEvent = (event: DatafnEvent): void => {
-    if (event.type === "sync_applied") return readChangesAgain();
-    const isRejected = event.type === "mutation_rejected";
-    if (event.resource !== TIMEZONE_CHANGE_RESOURCE_NAME) return;
-    if (!isRejected && event.type !== "mutation_applied") return;
-    if (event.action === (isRejected ? "insert" : "delete")) {
+    const isApplied = event.type === "mutation_applied" || event.type === "sync_applied";
+    if (!isApplied && event.type !== "mutation_rejected") return;
+    if (event.resource === TIMEZONE_CHANGE_RESOURCE_NAME) {
       for (const id of event.ids ?? []) {
-        removedIds.add(id);
-        awaitedChanges.delete(id);
+        if (isApplied && event.action === "delete") {
+          deletedChanges.set(id, startedLoads);
+          serverChanges = serverChanges.filter((change) => change.id !== id);
+          writtenChanges.delete(id);
+          awaitedChanges.delete(id);
+        } else if (!isApplied && event.action === "insert") {
+          // What the server itself has given still counts: the write may have
+          // failed because the server has the change already. With storage, a
+          // recorded change may only have been queued for the server so far.
+          if (deps.storage) writtenChanges.delete(id);
+          awaitedChanges.delete(id);
+        }
       }
-    }
+    } else if (event.type !== "sync_applied") return;
     readChangesAgain();
   };
 
@@ -383,8 +393,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
           return { ok: false as const, error: result };
         }
 
-        writtenChanges.push(record);
-        serverChanges = mergeChanges(serverChanges, [record]);
+        writtenChanges.set(record.id, { record, load: startedLoads });
+        deletedChanges.delete(record.id);
         if (deps.storage) awaitedChanges.set(record.id, record);
         changesVersion++;
         await readChanges().catch(() => {});

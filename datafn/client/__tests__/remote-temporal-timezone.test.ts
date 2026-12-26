@@ -163,6 +163,20 @@ async function storageWith(rows: Row[], state: "hydrating" | "ready", changes: A
   return storage;
 }
 
+/** A client in Kolkata whose local search finds every row, with a mounted live query of today. */
+function setupWithSearch(server: ReturnType<typeof fakeServer>, rows: Row[], config: Partial<DatafnClientConfig<DatafnSchema>>) {
+  const searchProvider = {
+    name: "test-search",
+    search: async () => [],
+    searchAll: async () => rows.map(({ id }) => ({ resource: "task", id, score: 1 })),
+    updateIndices: async () => {},
+  } as any;
+  const client = setup(server, inZone("Asia/Kolkata"), { ...config, searchProvider });
+  const live = client.table("task").signal({ temporal: time.day("due"), sort: ["id:asc"] });
+  live.subscribe(() => {});
+  return { client, live };
+}
+
 describe("the timezone of a query sent to the server", () => {
   it.each(["day", "month", "year"] as const)("is named on a %s", async (scale) => {
     const server = fakeServer();
@@ -791,17 +805,7 @@ describe("a recorded timezone change that storage does not show yet", () => {
     let isLate = true;
     vi.spyOn(storage, "listRecords").mockImplementation(async (resource) =>
       isLate && resource === TIMEZONE_CHANGE_RESOURCE_NAME ? [] : list(resource));
-    const client = setup(server, inZone("Asia/Kolkata"), {
-      storage,
-      searchProvider: {
-        name: "test-search",
-        search: async () => [],
-        searchAll: async () => rows.map(({ id }) => ({ resource: "task", id, score: 1 })),
-        updateIndices: async () => {},
-      } as any,
-    });
-    const live = client.table("task").signal({ temporal: time.day("due"), sort: ["id:asc"] });
-    live.subscribe(() => {});
+    const { client, live } = setupWithSearch(server, rows, { storage });
 
     /** Every kind of read takes the days of `zone`. */
     const expectZone = async (zone: Zone) => {
@@ -912,5 +916,290 @@ describe("the first day of a week", () => {
     });
     expect(week).toEqual(given);
     expect(server.load).not.toHaveBeenCalled();
+  });
+});
+
+describe("a mounted live query when the account stays and its server or storage changes", () => {
+  const rows = rowsAround(KOLKATA);
+  // The rows start late on 16 May in London and with 17 May in Kolkata.
+  const day = time.day("due", "2026-05-16T19:00:00.000Z");
+  const inLondon = { ...day, timezone: "Europe/London" };
+  const shown = { "Europe/London": rows.slice(0, 5), "Asia/Kolkata": rows.slice(0, 24) };
+  const always = (timezone: string) => [{ id: `timezoneChange:${timezone}`, timezone, effectiveFrom: 0, recordedAt: 0 }];
+
+  async function mountInLondon(temporal: DatafnClientConfig<DatafnSchema>["temporal"] = inZone("Europe/Berlin"), config = {}) {
+    const first = fakeServer(rows, always("Europe/London"));
+    const client = setup(first, temporal, config);
+    const open = (signal: any) => {
+      const values: any[] = [];
+      signal.subscribe((value: any) => { values.push(value); });
+      return { signal, values };
+    };
+    const list = open(client.table("task").signal({ temporal: day }));
+    const explicit = open(client.table("task").signal({ temporal: inLondon }));
+    const count = open(client.resourceCountsSignal({ resources: ["task"], queriesByResource: { task: { temporal: day } } }));
+    for (const { signal } of [list, explicit]) await vi.waitFor(() => expect(signal.get()).toEqual(shown["Europe/London"]));
+    await vi.waitFor(() => expect(count.signal.get()).toEqual({ task: 5 }));
+    return { client, list, explicit, count };
+  }
+
+  /** A server that answers reads of tasks only after `release()`. */
+  function slowServer(zone: string) {
+    const server = fakeServer(rows, always(zone));
+    const answer = server.query.getMockImplementation()!;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    server.query.mockImplementation(async (input: any) => { await released; return answer(input); });
+    return { ...server, release };
+  }
+
+  it.each([
+    ["without plugins", undefined],
+    ["with a plugin that reads each query", [{ name: "test-plugin", runsOn: ["client"], beforeQuery: (_ctx: unknown, query: unknown) => query }]],
+  ])("lets go of rows and counts of the old timezone before the new ones come, %s", async (_name, plugins) => {
+    const { client, list, explicit, count } = await mountInLondon(undefined, { plugins });
+    const kept = explicit.values.length;
+    const second = slowServer("Asia/Kolkata");
+    await client.switchContext({ sync: second.sync });
+    await vi.waitFor(() => expect(second.query).toHaveBeenCalledTimes(3));
+
+    for (const { signal, values } of [list, count]) {
+      expect(signal.get()).toBeUndefined();
+      expect(values.at(-1)).toBeUndefined();
+      expect(signal.loading).toBe(true);
+      const late = vi.fn();
+      signal.subscribe(late)();
+      expect(late).not.toHaveBeenCalled();
+    }
+    expect(explicit.signal.get()).toEqual(shown["Europe/London"]);
+    expect(explicit.values.slice(kept)).not.toContain(undefined);
+
+    second.release();
+    await vi.waitFor(() => expect(list.values.at(-1)).toEqual(shown["Asia/Kolkata"]));
+    await vi.waitFor(() => expect(count.values.at(-1)).toEqual({ task: 24 }));
+    await vi.waitFor(() => expect(explicit.signal.loading).toBe(false));
+    expect(explicit.signal.get()).toEqual(shown["Europe/London"]);
+    expect(second.query).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps its rows and count while the new ones load when the timezone is the same", async () => {
+    const { client, list, count } = await mountInLondon();
+    const second = slowServer("Europe/London");
+    await client.switchContext({ sync: second.sync });
+    await vi.waitFor(() => expect(second.query).toHaveBeenCalledTimes(3));
+    expect(list.signal.get()).toEqual(shown["Europe/London"]);
+    expect(count.signal.get()).toEqual({ task: 5 });
+    second.release();
+    await vi.waitFor(() => expect(list.signal.loading).toBe(false));
+    expect(list.values).not.toContain(undefined);
+    expect(count.values.filter((value) => value === undefined)).toEqual([]);
+  });
+
+  it("compares with the rows it shows after two changes in a row", async () => {
+    const { client, list } = await mountInLondon();
+    const hung = slowServer("Europe/London");
+    hung.load.mockReturnValue(heldAnswer().promise);
+    await client.switchContext({ sync: hung.sync });
+    const last = slowServer("Asia/Kolkata");
+    await client.switchContext({ sync: last.sync });
+    await vi.waitFor(() => expect(last.query).toHaveBeenCalledTimes(3));
+    expect(list.signal.get()).toBeUndefined();
+    last.release();
+    await vi.waitFor(() => expect(list.signal.get()).toEqual(shown["Asia/Kolkata"]));
+  });
+
+  it("lets go of them when storage with another timezone takes over", async () => {
+    const { client, list, count } = await mountInLondon();
+    const storage = await storageWith(rows, "ready", always("Asia/Kolkata"));
+    const answer = heldAnswer();
+    const read = storage.listRecords.bind(storage);
+    vi.spyOn(storage, "listRecords").mockImplementation(async (resource) => {
+      if (resource === "task") await answer.promise;
+      return read(resource);
+    });
+    await client.switchContext({ storage });
+    await vi.waitFor(() => expect(list.signal.get()).toBeUndefined());
+    await vi.waitFor(() => expect(count.signal.get()).toBeUndefined());
+    answer.resolve(undefined);
+    await vi.waitFor(() => expect(list.signal.get()).toEqual(shown["Asia/Kolkata"]));
+    await vi.waitFor(() => expect(count.signal.get()).toEqual({ task: 24 }));
+  });
+
+  it("reports a timezone lookup that throws, without the old rows", async () => {
+    let lookup = () => "Europe/Berlin";
+    const { client, list, count } = await mountInLondon({ timezone: "user", detectTimezone: () => lookup() });
+    const second = fakeServer(rows);
+    lookup = () => { throw new Error("Test lookup failed"); };
+    await client.switchContext({ sync: second.sync });
+    for (const { signal } of [list, count]) {
+      await vi.waitFor(() => expect(signal.error).toMatchObject({ message: "Test lookup failed" }));
+    }
+    expect(list.signal.get()).toBeUndefined();
+    expect(count.signal.get()).not.toEqual({ task: 5 });
+    // Only the query with a named timezone is sent.
+    expect(second.zones()).toEqual(["Europe/London"]);
+  });
+});
+
+describe("a mounted live query of a client without a temporal setting", () => {
+  it("reads \"user\" dates in storage again after a timezone change, and only those", async () => {
+    const rows = rowsAround(KOLKATA);
+    const storage = await storageWith(rows, "ready", [
+      { id: "timezoneChange:london", timezone: "Europe/London", effectiveFrom: 0, recordedAt: 0 },
+    ]);
+    const client = createDatafnClient({ schema, clientId: "test-client", sync: fakeServer(rows).sync, storage });
+    clients.push(client);
+    const day = time.day("due", "2026-05-16T19:00:00.000Z", { timezone: "user" });
+    const inUtc = client.table("task").signal({ temporal: { ...day, timezone: undefined } });
+    const inUtcValues: unknown[] = [];
+    inUtc.subscribe((value) => { inUtcValues.push(value); });
+    const list = client.table("task").signal({ temporal: day });
+    list.subscribe(() => {});
+    const count = client.resourceCountsSignal({ resources: ["task"], queriesByResource: { task: { temporal: day } } });
+    count.subscribe(() => {});
+    await vi.waitFor(() => expect(list.get()).toEqual(rows.slice(0, 5)));
+    await vi.waitFor(() => expect(count.get()).toEqual({ task: 5 }));
+    await vi.waitFor(() => expect(inUtc.loading).toBe(false));
+    const seen = inUtcValues.length;
+
+    await client.temporal.setTimezone("Asia/Kolkata", { effectiveFrom: 1 });
+    await vi.waitFor(() => expect(list.get()).toEqual(rows.slice(0, 24)));
+    await vi.waitFor(() => expect(count.get()).toEqual({ task: 24 }));
+    expect(inUtcValues).toHaveLength(seen);
+  });
+});
+
+describe("a timezone change whose outcome a sync brings", () => {
+  const today = tasks(time.day("due"));
+  const rows = rowsAround(KOLKATA);
+  const tokyo = Date.parse("2026-05-17T15:00:00.000Z");
+  const kolkata = Date.parse(KOLKATA.start);
+  const inKolkata = rows.slice(24, 48);
+  const inTokyoDay = rows.filter(({ due }) => due >= tokyo && due < tokyo + 24 * HOUR);
+
+  async function setupStorage(sync: Record<string, unknown> = {}) {
+    setNow(KOLKATA.now);
+    const server = fakeServer(rows);
+    const storage = await storageWith(rows, "ready");
+    await storeChanges(storage, []);
+    const { client, live } = setupWithSearch(server, rows, { storage, sync: { ...server.sync, ...sync } });
+    /** The live query first: it must not need another read to notice. */
+    const expectDay = async (expected: Row[]) => {
+      await vi.waitFor(() => expect(live.get()).toEqual(expected));
+      expect(((await client.query(today)) as any).data).toEqual(expected);
+      const search = { query: "today", temporalByResource: { task: time.day("due") }, limit: 100 };
+      const found: any = await client.search({ ...search, source: "local" });
+      expect(found.results.map(({ id }: Row) => id).sort()).toEqual(expected.map(({ id }) => id));
+      await client.search({ ...search, source: "remote" });
+      expect(server.search.mock.lastCall![0].filters.task.due.$gte).toBe(expected === inKolkata ? kolkata : tokyo);
+    };
+    return { client, server, storage, expectDay };
+  }
+
+  it.each([
+    ["FORBIDDEN", "stops counting", false],
+    ["CONFLICT", "still counts, as the server has it,", true],
+  ])("refused with %s by a later push %s", async (code, _name, isKept) => {
+    const { client, server, storage, expectDay } = await setupStorage({ offlinability: true });
+    const answer = heldAnswer();
+    const push = vi.fn(async ({ mutations }: any) => {
+      await answer.promise;
+      const errors = mutations.map(({ mutationId }: any) => ({ mutationId, code, message: "Test refusal", retryable: false }));
+      return { ok: true, result: { ok: false, applied: [], errors } };
+    });
+    (server.sync.remoteAdapter as any).push = push;
+    const events: any[] = [];
+    client.subscribe((event) => { events.push(event); });
+
+    const set: any = await client.temporal.setTimezone("Asia/Tokyo", { effectiveFrom: 0 });
+    expect(set).toMatchObject({ ok: true, changed: true });
+    await expectDay(inTokyoDay);
+    await vi.waitFor(() => expect(push).toHaveBeenCalledOnce());
+
+    answer.resolve(undefined);
+    await vi.waitFor(() => expect(events.some(({ type }) => type === "sync_failed")).toBe(true));
+    await expectDay(isKept ? inTokyoDay : inKolkata);
+    expect(await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME)).toHaveLength(isKept ? 1 : 0);
+    expect(events.filter(({ type }) => type === "mutation_rejected")).toMatchObject(isKept ? [] : [
+      { resource: TIMEZONE_CHANGE_RESOURCE_NAME, ids: [set.record.id], action: "insert", context: { code } },
+    ]);
+  });
+
+  it("queued while the timezone table loads and refused later stops counting", async () => {
+    setNow(KOLKATA.now);
+    const server = fakeServer(rows);
+    const storage = await storageWith(rows, "ready");
+    const errorOf = ({ mutationId }: any) => ({ mutationId, code: "FORBIDDEN", message: "Test refusal", retryable: false });
+    (server.sync.remoteAdapter as any).push = async ({ mutations }: any) =>
+      ({ ok: true, result: { ok: false, applied: [], errors: mutations.map(errorOf) } });
+    const client = setup(server, inZone("Asia/Kolkata"), { storage, sync: { ...server.sync, offlinability: true } });
+    const rejected = new Promise<void>((resolve) => {
+      client.subscribe((event) => { if (event.type === "mutation_rejected") resolve(); });
+    });
+    server.mutation.mockRejectedValueOnce(Object.assign(new Error("Test device is offline"), { code: "TRANSPORT_ERROR" }));
+    await expect(client.temporal.setTimezone("Asia/Tokyo", { effectiveFrom: 0 })).resolves.toMatchObject({ changed: true });
+    expect(((await client.query(today)) as any).data).toEqual(inTokyoDay);
+
+    // Sends what is queued.
+    await client.table("task").mutate({ operation: "insert", id: "task:new", record: { due: 1 } });
+    await rejected;
+    expect(((await client.query(today)) as any).data).toEqual(inKolkata);
+    expect(await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME)).toEqual([]);
+  });
+
+  it.each([
+    ["the sync engine", true, (client: any) => client.sync.pullNow()],
+    ["a pull of the app", false, (client: any) => client.sync.pull({ clientId: "test-client", cursors: {} })],
+  ])("deleted by another client stops counting, also before storage has shown it, with %s", async (_name, offlinability, pull) => {
+    const { client, server, storage, expectDay } = await setupStorage({ offlinability });
+    (server.sync.remoteAdapter as any).push = async ({ mutations }: any) => ({
+      ok: true, result: { ok: true, applied: mutations.map(({ mutationId }: any) => mutationId) },
+    });
+    const list = storage.listRecords.bind(storage);
+    vi.spyOn(storage, "listRecords").mockImplementation(async (resource) =>
+      resource === TIMEZONE_CHANGE_RESOURCE_NAME ? [] : list(resource));
+    const set: any = await client.temporal.setTimezone("Asia/Tokyo", { effectiveFrom: 0 });
+    await expectDay(inTokyoDay);
+
+    await storage.setCursor(TIMEZONE_CHANGE_RESOURCE_NAME, "1");
+    (server.sync.remoteAdapter as any).pull = async () => ({
+      ok: true,
+      result: {
+        ok: true, records: {}, deleted: { [TIMEZONE_CHANGE_RESOURCE_NAME]: [set.record.id] },
+        cursors: { [TIMEZONE_CHANGE_RESOURCE_NAME]: "2" }, hasMore: false,
+      },
+    });
+    await pull(client);
+    await expectDay(inKolkata);
+  });
+});
+
+describe("a timezone change of a client without storage whose first write failed", () => {
+  const today = tasks(time.day("due"));
+  const input = { timezone: "Asia/Tokyo", effectiveFrom: 0, recordedAt: 1 };
+
+  it("counts once a later load brings it", async () => {
+    const server = fakeServer();
+    const client = setup(server);
+    const answer = server.mutation.getMockImplementation()!;
+    server.mutation.mockImplementationOnce(async (sent: any) => {
+      await answer(sent);
+      throw new Error("Test response was lost");
+    });
+    await expect(client.temporal.recordTimezoneChange(input)).resolves.toMatchObject({ ok: false });
+    expect(await client.temporal.listTimezoneChanges()).toHaveLength(1);
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Tokyo"]);
+  });
+
+  it("counts once it is written again", async () => {
+    const server = fakeServer();
+    const client = setup(server);
+    server.mutation.mockRejectedValueOnce(new Error("Test request failed"));
+    await expect(client.temporal.recordTimezoneChange(input)).resolves.toMatchObject({ ok: false });
+    await client.query(today);
+    await expect(client.temporal.recordTimezoneChange(input)).resolves.toMatchObject({ ok: true });
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Kolkata", "Asia/Tokyo"]);
   });
 });

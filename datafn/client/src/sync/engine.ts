@@ -16,10 +16,13 @@ import type { ChangelogUpdate, DatafnChangelogEntry, DatafnStorageAdapter } from
 import type { DatafnRemoteAdapter, DatafnSyncConfig } from "../client.js";
 import type { EventBus } from "../events/bus.js";
 import type { DatafnFieldSchema, DatafnSchema, DatafnPlugin, SearchProvider } from "@datafn/core";
-import { enumerateJoinStoreKeys, getJoinStoreKey, getRelationKeyName } from "@datafn/core";
+import {
+  enumerateJoinStoreKeys, getJoinStoreKey, getRelationKeyName, TIMEZONE_CHANGE_RESOURCE_NAME,
+} from "@datafn/core";
 import {
   applyCloneResult,
   applyPullResult,
+  emitTimezoneDeletes,
   setCursorMonotonically,
   GLOBAL_CURSOR_KEY,
   type CloneResult,
@@ -1649,6 +1652,7 @@ export class SyncEngine {
             }, busy ? 1_000 : 0);
             break;
           }
+          emitTimezoneDeletes(this.eventBus, lastResult, "pull", this.getTimestamp);
           if (this.searchProvider && !isNativeBackedSearchProvider(this.searchProvider) && lastResult) {
             if (lastResult.records) {
               for (const [resource, records] of Object.entries(lastResult.records as Record<string, unknown[]>)) {
@@ -2286,6 +2290,7 @@ export class SyncEngine {
           for (const id of deletes) if (errors.get(id)?.retryable !== false) ambiguousDeletes.add(id);
         }
         const updates: ChangelogUpdate[] = [];
+        const refusedTimezones: Array<{ entry: DatafnChangelogEntry; error: PushMutationError }> = [];
         for (const entry of await liveBatch()) {
           const id = getChangelogMutationId(entry);
           if (!id || settled.has(id) || refused.has(id)) continue;
@@ -2311,10 +2316,26 @@ export class SyncEngine {
           } else if (error?.retryable === false) {
             settled.add(id);
             updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
+            // A conflict means that the server has the change already.
+            if (entry.mutation.resource === TIMEZONE_CHANGE_RESOURCE_NAME &&
+                entry.mutation.operation === "insert" && error.code !== "CONFLICT") {
+              refusedTimezones.push({ entry, error });
+            }
           }
+        }
+        // Every date is read in the stored timezone changes, so a refused one may not stay.
+        // First, as a settled entry is not looked at again after a restart.
+        for (const { entry } of refusedTimezones) {
+          await this.storage.deleteRecord(TIMEZONE_CHANGE_RESOURCE_NAME, entry.mutation.id as string);
         }
         await this.updateOutbox(updates);
         await this.clearSettledPrefix();
+        for (const { entry, error } of refusedTimezones) this.eventBus.emit({
+          type: "mutation_rejected", resource: TIMEZONE_CHANGE_RESOURCE_NAME, ids: [entry.mutation.id as string],
+          mutationId: getChangelogMutationId(entry), clientId: getChangelogClientId(entry),
+          timestampMs: this.getTimestamp(), action: "insert",
+          context: { code: error.code, message: error.message, path: error.path },
+        });
       });
       let pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult, markSent);
       if (pushResult === PUSH_AGE_LIMIT_REACHED) {
@@ -2540,6 +2561,7 @@ export class SyncEngine {
       try {
         await includeMissingSnapshotRows(this.storage, snapshot);
         await applyPullResult(this.storage, snapshot.changes);
+        emitTimezoneDeletes(this.eventBus, snapshot.changes, "reconcile", this.getTimestamp);
         for (const entry of outbox) {
           if (entry.settled || entry.repairPending || entry.staging) continue;
           const target = changelogTarget(entry);
