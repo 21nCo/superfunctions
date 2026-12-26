@@ -12,7 +12,7 @@ import { createInMemoryAuthFnRoutingReplayStore } from '../core/gateway-routing.
 import { authFnMultiRegionEnvironment } from '../core/regions.js';
 import { hashSecret, issueSession } from '../core/sessions.js';
 import type { AuthFnRuntimeConfig, AuthFnServer } from '../index.js';
-import { createDatabase, NOW, setup, signInToApiKeys, type Setup } from './api-key-helpers.js';
+import { createDatabase, NOW, postApiKeyVerification as post, setup, signInToApiKeys, type Setup } from './api-key-helpers.js';
 import { AUTHORITY, createHarness, keyring, placement } from './gateway-harness.js';
 import { createTestServer } from './test-server.js';
 
@@ -33,15 +33,6 @@ const issueCustomer = (config: AuthFnRuntimeConfig, userId: string | null, exter
   createApiKey(config, {
     userId, externalIdentity, name: PRIVATE_NAME, metadata: { note: PRIVATE_NOTE }, scopes: ['docs:read'], expiresAt
   }, { now });
-
-/** Calls the route as a machine does: no cookie, the caller's key in the Authorization header. */
-async function post(config: AuthFnRuntimeConfig, headers: Record<string, string>, body: string) {
-  const response = await createTestServer(config).router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-request-id': 'test-request', ...headers }, body
-  }));
-  const text = await response.text();
-  return { status: response.status, headers: response.headers, text, body: JSON.parse(text) };
-}
 
 const verify = (config: AuthFnRuntimeConfig, caller: string, candidate: string, scheme = 'Bearer') =>
   post(config, { authorization: `${scheme} ${caller}` }, JSON.stringify({ secret: candidate }));

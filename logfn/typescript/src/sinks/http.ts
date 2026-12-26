@@ -3,7 +3,7 @@
  */
 
 import type { LogEvent, PipelineStage, Sink } from "../types.js";
-import { redactSecFn, setOwn, toError, type RedactionOptions } from "../pipeline/redact.js";
+import { ignoreRejection, redactSecFn, setOwn, toError, type RedactionOptions } from "../pipeline/redact.js";
 import { sanitizeEvent, validateAndSerialize } from "../validation.js";
 
 /** Request passed to the fetch implementation */
@@ -109,6 +109,8 @@ export interface HttpSinkStats {
   sent: number;
   /** Events dropped (queue overflow, failed delivery, closed sink, redaction failure) */
   dropped: number;
+  /** The same events by reason; every reason is always present */
+  droppedByReason: Record<HttpSinkDropReason, number>;
   /** Batches that failed after all attempts */
   failedBatches: number;
 }
@@ -236,6 +238,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
 
   const queue: LogEvent[] = [];
   const counters = { sent: 0, dropped: 0, failedBatches: 0 };
+  const droppedByReason: Record<HttpSinkDropReason, number> = { queue_full: 0, delivery_failed: 0, closed: 0, redaction_failed: 0 };
   // Positions in the stream of accepted events: `accepted` events were queued
   // so far, `removed` left the front of the queue (sent, in flight or
   // dropped). Each batch in flight is recorded by its first position, so no
@@ -283,9 +286,9 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     return new Promise((resolve) => startTimer(resolve, ms));
   }
 
-  function safely(callback: () => void): void {
+  function safely(callback: () => unknown): void {
     try {
-      callback();
+      ignoreRejection(callback());
     } catch {
       // Callbacks supplied by the caller must not break delivery.
     }
@@ -329,6 +332,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   function drop(count: number, reason: HttpSinkDropReason, fromFeedback = false): void {
     if (count <= 0) return;
     counters.dropped += count;
+    droppedByReason[reason] += count;
     if (!options.onDrop || reportingDrop || fromFeedback) return;
     reportingDrop = true;
     try {
@@ -564,6 +568,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     inFlight: [...inFlight].reduce((total, batch) => total + batch.count, 0),
     sent: counters.sent,
     dropped: counters.dropped,
+    droppedByReason: { ...droppedByReason },
     failedBatches: counters.failedBatches,
   });
 

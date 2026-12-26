@@ -38,6 +38,7 @@
         "default": "./dist/server.cjs"
       }
     },
+    "./conformance/key-decision-events.json": "./conformance/key-decision-events.json",
     "./conformance/redaction-vectors.json": "./conformance/redaction-vectors.json",
     "./package.json": "./package.json"
   },

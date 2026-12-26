@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.30
+
+- A pressed card button keeps its selection marker and still lifts on hover and flattens on press.
+- A card root with `data-uifn-unstyled="true"` no longer squares the corners of a styled footer.
+
 ## 0.0.29
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.

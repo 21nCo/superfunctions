@@ -10,8 +10,10 @@ const temporary = mkdtempSync(join(tmpdir(), 'sendfn-ses-consumer-'));
 const npm = process.env.SENDFN_NPM_CLI;
 const runNpm = (args, cwd) => execFileSync(npm ? process.execPath : 'npm', npm ? [npm, ...args] : args, { cwd, encoding: 'utf8', timeout: 180000 });
 try {
+  const { peerDependencies } = JSON.parse(readFileSync(join(root, 'sendfn/typescript/package.json')));
+  const sesRange = process.env.SENDFN_SES_VERSION ?? peerDependencies['@aws-sdk/client-ses'];
   const dependencies = {
-    '@aws-sdk/client-ses': process.env.SENDFN_SES_VERSION ?? '^3.400.0',
+    '@aws-sdk/client-ses': sesRange,
     zod: '^4.0.0',
   };
   for (const path of ['sendfn/typescript', 'packages/db', 'packages/http', 'packages/delivery', 'packages/observability']) {
@@ -79,5 +81,6 @@ try {
   execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--strict',
     '--skipLibCheck', '--noEmit', '--target', 'ES2022', '--module', 'CommonJS', '--moduleResolution',
     'node10', 'legacy.ts'], { cwd: temporary, stdio: 'inherit', timeout: 30000 });
-  console.log('Fresh five-tarball SES typed ESM/CJS consumers passed; SDK ' + (process.env.SENDFN_SES_VERSION ?? 'resolved declared range'));
+  const { version: sesVersion } = JSON.parse(readFileSync(join(temporary, 'node_modules/@aws-sdk/client-ses/package.json')));
+  console.log(`Packed SES ESM, CJS, bundled and typed consumers passed with @aws-sdk/client-ses ${sesVersion} (${sesRange})`);
 } finally { rmSync(temporary, { recursive: true, force: true }); }
