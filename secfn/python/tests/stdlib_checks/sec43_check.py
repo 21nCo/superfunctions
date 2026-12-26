@@ -21,7 +21,8 @@ if __name__ == "__main__":
     # -I leaves the tests directory out of the import path.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stdlib_checks import sec44_check
+# Loaded by name after the path is set, so that no import statement follows code.
+sec44_check = importlib.import_module("stdlib_checks.sec44_check")
 
 # The database URL pattern as SEC-44 left it, written out so that a later change
 # to the package's own pattern does not change what it is compared with.
