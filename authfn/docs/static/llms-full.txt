@@ -10223,6 +10223,14 @@ The Node kernel package is **`authfn`**. Plugin packages (`@authfn/password`, `@
 
 The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 
+## @authfn/client 0.6.2
+
+- `createAuthFnClient({ sessionReuse: { maxAgeMs } })` lets `getSession` calls share one request and use a recent signed-in answer again. Every sign-in, sign-out or other change sent through the client drops the answer. `getSession({ fresh: true })` always sends a request, and `client.invalidateSession()` makes the next call send one. When a caller gives up on a check through its `signal`, later calls send their own request instead of waiting for that check. Off by default: without the option every `getSession` call sends a request, as before. A regional client takes the option in `clientOptions`. See [Reusing a recent session check](../sdk/client#reusing-a-recent-session-check).
+- `createAuthFnSessionsScreen` holds the state of a "your sessions and devices" screen: it loads the sessions, puts the current one first, and asks for confirmation before it revokes one.
+- `listApiKeys` takes an optional `limit` and `cursor`. They need an AuthFn server newer than `authfn` 0.13.1. An older server ignores them and returns every key at once, and `nextCursor` is then absent, so a loop over pages must end when `nextCursor` is `null` or absent. See [Listing API keys](../sdk/client#listing-api-keys).
+- In an app with several regions, `prepareEmailAuth` and sign-up report that an account exists earlier, before the sign-up is sent, when another region owns the account. When the lookup was redirected to another region, the error details name the region that owns the account.
+- The package depends on `authfn` 0.13.1 instead of 0.11.0. This does not change how the client behaves.
+
 ## authfn 0.13.1, @authfn/two-factor 0.2.3, @authfn/multi-region 0.4.1 and @authfn/password 0.3.4
 
 - The two-factor plugin takes an optional `pluginRuntime.twoFactor.authorizeEnrollment` callback that decides which signed-in users may enroll an authenticator. It runs on `/2fa/enroll` and `/2fa/confirm`; anything but `true`, including an error, refuses the request with the new error code `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). Sign-in, recovery codes and disabling two-factor are not affected, and without the callback nothing changes. See [Restricting enrollment](../plugins/two-factor#restricting-enrollment).
@@ -11163,6 +11171,7 @@ interface AuthFnClientOptions {
   cookieAccessor?: () => string | undefined;
   cookiePrefix?: string;
   credentials?: RequestCredentials;
+  sessionReuse?: { maxAgeMs: number };
   onRequestMetric?(metric: AuthFnClientRequestMetric): void;
 }
 ```
@@ -11175,6 +11184,7 @@ interface AuthFnClientOptions {
 | `cookieAccessor` | DOM `document.cookie` | For non-browser cookie environments. |
 | `cookiePrefix` | `'authfn'` | Match the kernel's `cookie.prefix`. |
 | `credentials` | `'include'` | Browser fetch credentials policy. |
+| `sessionReuse` | unset | Share and reuse `getSession` answers. See [Reusing a recent session check](#reusing-a-recent-session-check). |
 | `onRequestMetric` | unset | Per-request observability hook. |
 
 ## Returned client
@@ -11182,7 +11192,7 @@ interface AuthFnClientOptions {
 ```ts
 interface AuthFnClient {
   // Sessions
-  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  getSession(input?: { signal?: AbortSignal; fresh?: boolean }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   listSessions(): Promise<AuthFnListSessionsEnvelope | AuthFnErrorEnvelope>;
   revokeSession(input: { sessionId: string }): Promise<…>;
   signOut(input?: { allSessions?: boolean }): Promise<…>;
@@ -11211,7 +11221,7 @@ interface AuthFnClient {
 
   // API keys
   createApiKey(input): Promise<…>;
-  listApiKeys(): Promise<…>;
+  listApiKeys(input?: { limit?; cursor? }): Promise<…>;
   revokeApiKey(input: { keyId }): Promise<…>;
 
   // Two-factor
@@ -11223,6 +11233,12 @@ interface AuthFnClient {
   // Multi-region
   lookupRegion(input: { identifier }): Promise<…>;
   getEnvironment(): Promise<…>;
+}
+
+// Both create functions return this too. It is not part of AuthFnClient, so
+// your own implementations and test doubles do not need it.
+interface AuthFnSessionReuseClient {
+  invalidateSession(): void;
 }
 ```
 
@@ -11265,6 +11281,49 @@ const result = await client.signInWithPassword({
 if (result.ok && result.data.token) {
   credentialStore.setToken(result.data.token);
 }
+```
+
+## Reusing a recent session check
+
+By default every `getSession` call sends a request. An app that checks the session in several places can turn on reuse:
+
+```ts
+const client = createAuthFnClient({
+  baseUrl: 'https://api.example.com/auth',
+  sessionReuse: { maxAgeMs: 60_000 },
+});
+
+await client.getSession();                // may use a recent answer
+await client.getSession({ fresh: true }); // always sends a request
+client.invalidateSession();               // the next call sends a request
+```
+
+- **Sharing.** Calls made while a check is in flight wait for that check. Each caller gets its own copy of the answer. A caller whose `signal` aborts settles at once; the shared request goes on, and reports one metric. Later calls skip a check that is still pending after a caller aborts, while callers without a signal wait as long as their check takes and can start a separate check with `fresh: true` or by calling `invalidateSession()` before retrying.
+- **Reuse.** A signed-in answer is used again until `maxAgeMs` after its request started, or until the session's `expiresAt` if that is sooner. "Signed out" answers and errors are never kept. `maxAgeMs` must be a finite number of 0 or more, or creating the client throws a `TypeError`; with `0`, only checks in flight are shared. The answer stays in the memory of this client: it is not stored or sent to other tabs.
+- **Account changes.** Every POST or DELETE sent through the client (sign-in, sign-out, code checks and so on, but not a region lookup) drops the answer, whether it succeeds or fails. An answer is also used only with the URL, bearer token and readable CSRF cookie it was asked with, so a `bearerToken` function runs on every `getSession` call and once more when an answer is kept. Pass credentials that change through `bearerToken`; if your own `fetch` changes them, call `invalidateSession()` each time they change, because the client cannot see it. A regional client takes the option in `clientOptions`; an operation in one region drops the answer of any other.
+- **A wrapped `fetch`.** Reuse works the same when a monitoring tool wraps the global `fetch`, and with your own `fetch` when `baseUrl` is a full URL. With a relative `baseUrl` (the default `/auth` is one) and your own `fetch`, nothing is shared or kept: only your `fetch` knows where the address leads, so every call sends its own request with the address unchanged. The same goes for a relative `baseUrl` with no page to resolve it against, as on a server.
+- **A cookie that changes during a check.** If the readable CSRF cookie differs when the request is handed to `fetch` or when the answer arrives, a signed-in answer goes only to the call that started the check. Calls that joined it ask again, which can send another request. After an operation through the client, `invalidateSession()` or a `fresh` call, the calls already waiting still get the answer.
+- **A cookie that changes and changes back.** The CSRF cookie is compared when a caller asks, when the request is handed to `fetch` and when the answer arrives. A `fetch` wrapper or a service worker can hold the request in between. If the cookies become another account's while it is held, and the exact earlier values are back before the answer arrives, the client cannot tell, and it can use the other account's answer for up to `maxAgeMs`. This is very rare. In a tab that starts signed in, every new session gets a random CSRF value, so an ordinary sign-out and sign-in is noticed. A tab that starts signed out has no CSRF cookie, so there it is enough that another tab signs in and signs out again while the request is held. The server still authorizes every request by the cookies it carries. If your app restores saved cookies to switch accounts, or learns of a sign-in or sign-out in another tab, call `invalidateSession()` after each change.
+- **Changes the client cannot see.** The session cookie is HttpOnly. If the CSRF cookie cannot be read either (for example, because the auth server is on another domain), a change of account in another tab or through another client instance is noticed only after `maxAgeMs`. Call `invalidateSession()` when your own API answers 401 and when the tab gets focus.
+
+With [`createRestorableSession`](#restorable-session), ask for a fresh check so that it always hears from the server:
+
+```ts
+fetchSession: ({ signal }) => client.getSession({ signal, fresh: true }),
+```
+
+## Listing API keys
+
+`listApiKeys()` returns the signed-in user's keys. `limit` and `cursor` need an AuthFn server newer than `authfn` 0.13.1, which returns at most 100 keys per page. An older server ignores both and returns every key at once, and `nextCursor` is then absent. End a loop over pages when `nextCursor` is `null` or absent:
+
+```ts
+let cursor: string | undefined;
+do {
+  const page = await client.listApiKeys({ limit: 50, cursor });
+  if (!page.ok) break;
+  showKeys(page.data.keys);
+  cursor = page.data.nextCursor ?? undefined;
+} while (cursor);
 ```
 
 ## Browser social handoff
