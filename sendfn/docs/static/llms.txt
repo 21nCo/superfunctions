@@ -15,5 +15,5 @@
 - [Python SDK](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/python.md) — What the Python package on PyPI offers today, and how to install it.
 - [SDK reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/index.md) — Reference pages for the TypeScript and Python SDKs.
 - [Python SDK reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/python.md) — Install, configure and use sendfn 0.0.1 from PyPI.
-- [TypeScript SDK reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) — Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.0.6.
+- [TypeScript SDK reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md) — Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.0.8.
 - [SES webhooks](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/webhooks.md) — Verify SNS messages before changing delivery state.

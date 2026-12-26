@@ -162,6 +162,9 @@ for (const [name, stdout, expected = stdout] of [
   ["containing a child diagnostic identical to the end record", stdoutEnd],
   ["at the byte budget", "é".repeat(29) + "x"],
   ["with overlapping credentials", overlappingCredentialOutput, "token [REDACTED] [REDACTED]"],
+  ["with an empty assignment before an environment record", "PASSWORD=\nNODE_ENV=test"],
+  ["with an empty secret field before a variable name", "Missing required secret:\nDATABASE_URL"],
+  ["with an empty token field before a quoted filename", 'Invalid token:\n"src/index.ts" line 12'],
 ]) {
   test(`retains stdout (${name}) after daemon log confirmation`, async () => {
     const fixture = isolatedFixture({ maxOutputBytes: 59, execution: { stdout, stderr: "reviewfn:exec:1\nreviewfn:exit:0\n" } });
@@ -419,3 +422,69 @@ test("rejects malformed argv and already-canceled attempts before preparing an a
   assert.deepEqual(calls, []);
   assert.deepEqual(cleaned, []);
 });
+
+test("redacts explicit run secrets before enforcing the retained log byte cap", async () => {
+  const explicitSecret = ["fixture", "plain", "secret"].join("-");
+  const { request, host, store, retained } = isolatedFixture({
+    execution: { stdout: `plain-${explicitSecret}-end`, exitCode: 1 },
+  });
+  const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate({
+    ...request,
+    secrets: [explicitSecret],
+  });
+  assert.deepEqual(receipt.terminal, { status: "completed", exitCode: 1 });
+  const storedStdout = Buffer.from(retained.get(receipt.stdout.id)).toString("utf8");
+  assert.equal(storedStdout, "plain-[REDACTED]-end");
+  assert.equal(storedStdout.includes(explicitSecret), false);
+
+  // Raw "token abcdefgh" is 14 bytes (<= 15), redacts to "token [REDACTED]" (16 bytes > 15).
+  const expanded = isolatedFixture({
+    maxOutputBytes: 15,
+    execution: { stdout: ["token", "abcdefgh"].join(" "), stderr: "reviewfn:exec:1\nreviewfn:exit:1\n", exitCode: 1 },
+  });
+  const over = await new LocalIsolatedExecutionAdapter(expanded.store, expanded.host).runGate(expanded.request);
+  assert.deepEqual(over.terminal, { status: "output-limited" });
+  assert.equal(expanded.retained.size, 0);
+});
+
+test("retains a quoted flag followed by an error and masks explicit and legacy credentials", async () => {
+  const stdout = 'fixture-check --password "test-password" failed to open fixture.txt';
+  const explicit = "fixture-private-value";
+  const legacyToken = ["token", "fixture-example"].join(" ");
+  const legacyKey = ["sk", "fixture-example"].join("-");
+  const diagnostic = 'Invalid token:\r\n"src/index.ts" line 12\n';
+  const { request, host, store } = isolatedFixture({
+    execution: {
+      exitCode: 1,
+      stdout,
+      stderr: `reviewfn:exec:1\n${diagnostic}${explicit}\n${legacyToken}\n${legacyKey}\nreviewfn:exit:1\n`,
+    },
+  });
+  const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate({ ...request, secrets: [explicit] });
+  assert.deepEqual(receipt.terminal, { status: "completed", exitCode: 1 });
+  assert.deepEqual(await store.get(receipt.stdout.id), Buffer.from(stdout));
+  assert.deepEqual(await store.get(receipt.stderr.id), Buffer.from(`${diagnostic}[REDACTED]\ntoken [REDACTED]\n[REDACTED]\n`));
+});
+
+for (const stream of ["stdout", "stderr"]) {
+  test(`refuses a ${stream} log with more places to mask than the display limit`, async () => {
+    const explicit = "test-credential";
+    const run = async places => {
+      const log = `${explicit}\n`.repeat(places);
+      const { request, host, store, retained } = isolatedFixture({
+        maxOutputBytes: 2_000_000,
+        execution: { exitCode: 1, stdout: "", stderr: `reviewfn:exec:1\n${stream === "stderr" ? log : ""}reviewfn:exit:1\n`, ...(stream === "stdout" && { stdout: log }) },
+      });
+      const receipt = await new LocalIsolatedExecutionAdapter(store, host).runGate({ ...request, secrets: [explicit] });
+      return { receipt, request, store, retained };
+    };
+    const atLimit = await run(65_536);
+    assert.deepEqual(atLimit.receipt.terminal, { status: "completed", exitCode: 1 });
+    assert.deepEqual(await atLimit.store.get(atLimit.receipt[stream].id), Buffer.from("[REDACTED]\n".repeat(65_536)));
+
+    const over = await run(65_537);
+    assert.deepEqual(over.receipt.terminal, { status: "output-limited" });
+    assert.equal(over.retained.size, 0);
+    assert.deepEqual(await verifyLiveGateReceipt(over.request, over.receipt, over.store), { status: "failed", reason: "output-limited" });
+  });
+}
