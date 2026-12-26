@@ -318,6 +318,7 @@ describe("direct-mode debounced writes", () => {
     const remove = explicitBatch ? client.mutate([mutation("delete")]) : client.task.delete("task:a");
     await settle();
     (staysOpen ? document : window).dispatchEvent(new Event(staysOpen ? "visibilitychange" : "pagehide"));
+    if (!staysOpen) document.dispatchEvent(new Event("visibilitychange"));
     const callsBeforeAnswer = fetch.mock.calls.length;
     if (visibleAgain) {
       document.visibilityState = "visible";
@@ -344,23 +345,61 @@ describe("direct-mode debounced writes", () => {
     expect(rows.has("task:a")).toBe(false);
   });
 
-  it("refreshes an expired login and retries the held save when the tab is hidden", async () => {
+  it("joins adjacent edits after the first write in a page-close batch", async () => {
+    const { window } = stubPage();
+    const running = deferred();
+    const fetch = vi.fn(async (_url, init: RequestInit) => {
+      const writes = JSON.parse(init.body as string);
+      await running.wait;
+      return Response.json({ ok: true, result: Array.isArray(writes) ? writes.map(apply) : apply(writes) });
+    });
+    create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
+    const first = client.mutate(edit({ title: "running" }));
+    await advanceWindow();
+    const remove = client.task.delete("task:a");
+    const left = client.mutate(edit({ title: "new" }, { id: "task:b" }));
+    const right = client.mutate(edit({ status: "open" }, { id: "task:b" }));
+    await settle();
+    window.dispatchEvent(new Event("pagehide"));
+    running.release();
+    await Promise.all([first, remove, left, right]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [, close] = fetch.mock.calls;
+    expect(close[1].keepalive).toBe(true);
+    expect(JSON.parse(close[1].body as string)).toMatchObject([
+      { operation: "delete", id: "task:a" },
+      { operation: "merge", id: "task:b", record: { title: "new", status: "open" } },
+    ]);
+    expect(rows.get("task:b")).toEqual({ title: "new", status: "open" });
+  });
+
+  it.each([false, true])("refreshes an expired login (callback writes=%s)", async (callbackWrites) => {
     const { document } = stubPage();
     const fetch = vi.fn(async (_url, _init: RequestInit) => Response.json(succeeded));
     fetch.mockResolvedValueOnce(Response.json({
       ok: false, error: { code: "UNAUTHORIZED", message: "Expired login" },
     }, { status: 401 }));
-    const onUnauthorized = vi.fn(async () => "retry" as const);
-    create({ sync: {
-      mode: "sync", remote: "https://test.invalid/datafn",
-      http: { fetch: fetch as typeof globalThis.fetch, auth: { onUnauthorized } },
-    } });
+    const onUnauthorized = vi.fn(async () => {
+      if (callbackWrites) await client.task.delete("task:expired");
+      return "retry" as const;
+    });
+    create({
+      directWriteDebounce: callbackWrites ? false : undefined,
+      sync: {
+        mode: "sync", remote: "https://test.invalid/datafn",
+        http: { fetch: fetch as typeof globalThis.fetch, auth: { onUnauthorized } },
+      },
+    });
     const held = client.mutate(edit({ title: "after refresh" }));
     await settle();
-    document.dispatchEvent(new Event("visibilitychange"));
+    if (!callbackWrites) document.dispatchEvent(new Event("visibilitychange"));
     await held;
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
-    expect(fetch.mock.calls.map(([, init]) => init.keepalive)).toEqual([true, true]);
+    expect(fetch.mock.calls.map(([, init]) => [
+      JSON.parse(init.body as string).operation, init.keepalive === true,
+    ])).toEqual(callbackWrites
+      ? [["merge", false], ["delete", false], ["merge", false]]
+      : [["merge", true], ["merge", true]]);
   });
 
   it("reports a valid write's refused answer when the hidden tab sends it in a batch", async () => {

@@ -1,4 +1,3 @@
-import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 /**
  * DataFn client factory
  */
@@ -30,6 +29,7 @@ import type { DatafnTable, DatafnTableQueryFragment } from "./tables/table.js";
 import { canQueryRunLocally, executeQuery } from "./query.js";
 import { executeMutation, type MutationPushScheduler } from "./mutate.js";
 import { executeTransact } from "./transact.js";
+import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { SignalRegistry } from "./signals/querySignal.js";
 import { LiveSignalRegistry } from "./signals/liveSignal.js";
 import type { DatafnSignalOptions } from "./signals/options.js";
@@ -399,6 +399,7 @@ function throwBridgeClientError(
 
 export interface DatafnClientConfig<S extends DatafnSchema> {
   schema: S;
+  directWriteDebounce?: boolean; // Set false when transport callbacks await writes on this client.
   /**
    * Sync configuration.
    */
@@ -1293,7 +1294,7 @@ function _buildRawClient<S extends DatafnSchema>(
   const debouncerMap = new DebouncerMap();
   const mutationHooks = config.plugins?.some((plugin) =>
     plugin.runsOn.includes("client") && (plugin.beforeMutation || plugin.afterMutation));
-  const directWrites = lifecycle.directWrites = resolvedStorage || mutationHooks || config.e2ee?.enabled
+  const directWrites = lifecycle.directWrites = resolvedStorage || mutationHooks || config.e2ee?.enabled || config.directWriteDebounce === false
     ? undefined : new DirectWriteQueue(remote);
 
   // Create SyncEngine (for offline push)
@@ -1486,7 +1487,6 @@ function _buildRawClient<S extends DatafnSchema>(
     window.addEventListener("pagehide", pageHide, { signal: lifetime.signal });
     document.addEventListener("visibilitychange", pageHide, { signal: lifetime.signal });
   }
-
   const retryQuery = createReadRetry(config.sync?.readRateLimitRetry);
   const retrySearch = createReadRetry(config.sync?.readRateLimitRetry);
 

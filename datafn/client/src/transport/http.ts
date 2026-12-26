@@ -166,10 +166,8 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
       const credentials = route ? "omit" : await this.resolveCredentials();
       await beforeSend?.();
       const bytes = keepalive ? new TextEncoder().encode(serializedBody).byteLength : 0;
-      if (bytes && keepaliveBytes + bytes <= 64 * 1024) {
-        reserved = bytes;
-        keepaliveBytes += bytes;
-      }
+      reserved = keepaliveBytes + bytes <= 64 * 1024 ? bytes : 0;
+      keepaliveBytes += reserved;
       const response = await this.customFetch(url, {
         method: "POST",
         headers,

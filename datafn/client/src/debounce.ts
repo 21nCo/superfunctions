@@ -267,11 +267,12 @@ export class DirectWriteQueue {
   }
 
   pageChanged(state?: "hidden" | "closing"): void {
+    if (state === "hidden" && this.page === "closing") return;
     this.page = this.jobs.length ? state : undefined;
     this.advance();
   }
 
-  private async send(write: DirectWrite, done: Promise<unknown> = Promise.resolve()): Promise<unknown> {
+  private async send(write: DirectWrite, done: Promise<unknown>): Promise<unknown> {
     this.active++;
     const release = () => { this.active--; this.advance(); };
     try { return await this.sendDirectWrite(write, !!this.page); }
@@ -287,32 +288,32 @@ export class DirectWriteQueue {
       for (const resolve of this.drains.splice(0)) resolve();
       return;
     }
-    const first = this.jobs[0].save;
-    if (!first) return;
-    let next = this.jobs[1]?.save;
-    while (first.due !== undefined && next?.due !== undefined && next.readyAt <= first.due &&
-           compatible(first.write.payload as DfqlMutation, next.write.payload as DfqlMutation)) {
-      const held = first.write.payload as DfqlMutation;
-      const changes = Object.entries((next.write.payload as DfqlMutation).record!).filter(([, value]) => value !== undefined);
-      held.record = { ...held.record, ...Object.fromEntries(changes) };
-      first.due = next.due;
-      next.resolve({ joined: first.done });
-      this.jobs.splice(1, 1);
-      next = this.jobs[1]?.save;
-    }
-    if (this.jobs[1] && !next && (this.drains.length || this.page)) return;
-    const wait = (first.due ?? 0) - Date.now();
-    if (wait > 0 && !next && !this.drains.length && !this.page) {
-      this.timer = setTimeout(() => this.advance(), wait);
-      return;
-    }
-    this.jobs.shift();
-    const group = [first];
-    if (this.page === "closing" && this.remote.sendKeepalive && batchable(first)) {
-      while (group.length < 500 && batchable(this.jobs[0]?.save)) group.push(this.jobs.shift()!.save!);
-    }
+    if (!this.jobs[0].save) return;
+    const group: Save[] = [];
+    do {
+      const first = this.jobs[0].save!;
+      let next = this.jobs[1]?.save;
+      while (first.due !== undefined && next?.due !== undefined && next.readyAt <= first.due &&
+             compatible(first.write.payload as DfqlMutation, next.write.payload as DfqlMutation)) {
+        const held = first.write.payload as DfqlMutation;
+        const changes = Object.entries((next.write.payload as DfqlMutation).record!).filter(([, value]) => value !== undefined);
+        held.record = { ...held.record, ...Object.fromEntries(changes) };
+        first.due = next.due;
+        next.resolve({ joined: first.done });
+        this.jobs.splice(1, 1);
+        next = this.jobs[1]?.save;
+      }
+      if (!group.length && this.jobs[1] && !next && (this.drains.length || this.page)) return;
+      const wait = (first.due ?? 0) - Date.now();
+      if (!group.length && wait > 0 && !next && !this.drains.length && !this.page) {
+        this.timer = setTimeout(() => this.advance(), wait);
+        return;
+      }
+      group.push(this.jobs.shift()!.save!);
+    } while (this.page === "closing" && this.remote.sendKeepalive && group.length < 500 &&
+      batchable(group[0]) && batchable(this.jobs[0]?.save));
     const batch = group.length > 1;
-    const reply = this.send(batch ? { kind: "mutation", payload: group.map((save) => save.write.payload) } : first.write, first.done);
+    const reply = this.send(batch ? { kind: "mutation", payload: group.map((save) => save.write.payload) } : group[0].write, group[0].done);
     group.forEach((save, index) => save.resolve({
       reply: batch ? reply.then((raw) => batchReply(unwrapRemoteSuccess(raw), index, group.length)) : reply,
       saved: save.due === undefined ? undefined : save.write.payload as DfqlMutation,
@@ -323,7 +324,8 @@ export class DirectWriteQueue {
 function batchable(save?: Save): boolean {
   if (save?.write.kind !== "mutation" || Array.isArray(save.write.payload)) return false;
   const { operation, record } = save.write.payload as DfqlMutation;
-  return !["insert", "merge", "replace"].includes(operation) || !!record && typeof record === "object" && !Array.isArray(record);
+  return typeof operation === "string" && (!["insert", "merge", "replace"].includes(operation) ||
+    !!record && typeof record === "object" && !Array.isArray(record));
 }
 
 function batchReply(results: unknown[], index: number, count: number): unknown {
