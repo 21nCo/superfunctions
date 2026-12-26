@@ -245,10 +245,27 @@ describe('@authfn/client account-settings flows', () => {
       expect(listedKeys.data.keys).toEqual([
         expect.objectContaining({
           id: createdKey.data.keyId,
+          displayPrefix: createdKey.data.secret.slice(0, 9),
+          enabled: true,
+          externalIdentity: null,
+          status: 'active',
           scopes: ['docs:read']
         })
       ]);
+      expect(listedKeys.data.nextCursor).toBeNull();
     }
+    const secondKey = await client.createApiKey({ name: 'second' });
+    const firstPage = await client.listApiKeys({ limit: 1 });
+    if (!secondKey.ok || !firstPage.ok) {
+      throw new Error('api key paging should have succeeded');
+    }
+    const secondPage = await client.listApiKeys({ limit: 1, cursor: firstPage.data.nextCursor ?? undefined });
+    if (!secondPage.ok) {
+      throw new Error('the second api key page should have succeeded');
+    }
+    expect([...firstPage.data.keys, ...secondPage.data.keys].map(({ id }) => id).sort())
+      .toEqual([createdKey.data.keyId, secondKey.data.keyId].sort());
+    expect(secondPage.data.nextCursor).toBeNull();
 
     const authenticated = await auth.provider.authenticate(
       new Request('https://account.example.com/demo/protected', {
