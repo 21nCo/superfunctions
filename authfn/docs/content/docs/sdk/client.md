@@ -96,7 +96,7 @@ interface AuthFnClient {
 
   // API keys
   createApiKey(input): Promise<…>;
-  listApiKeys(): Promise<…>;
+  listApiKeys(input?: { limit?; cursor? }): Promise<…>;
   revokeApiKey(input: { keyId }): Promise<…>;
 
   // Two-factor
