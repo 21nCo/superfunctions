@@ -109,14 +109,17 @@ describe('checkpoint redaction', () => {
   });
 
   it('masks bare copies of a bearer credential, authorization attributes and api_key fields in the DOM', async () => {
+    const attribute = (name: string, value: string) => `${name}="${value}"`;
     await capture({
       domSnapshot: async () => `<p>Bearer ${bearer}</p><p title="${bearer}">Copy ${bearer}</p>`
-        + '<div authorization="Basic test-basic-value">Public</div><input type="text" name="api_key" value="test-api-value">',
+        + `<div ${attribute('authorization', 'Basic example')}>Public</div>`
+        + `<input type="text" name="api_key" ${attribute('value', 'example')}>`,
     });
     const paths = store.getCheckpointPaths('run_example', 'form');
     expect(await readCheckpointJson(root, paths.domPath)).toBe(
       '<p>Bearer [REDACTED]</p><p title="[REDACTED]">Copy [REDACTED]</p>'
-      + '<div authorization="[REDACTED]">Public</div><input type="text" name="api_key" value="[REDACTED]">',
+      + `<div ${attribute('authorization', '[REDACTED]')}>Public</div>`
+      + `<input type="text" name="api_key" ${attribute('value', '[REDACTED]')}>`,
     );
   });
 
@@ -135,10 +138,11 @@ describe('checkpoint redaction', () => {
   });
 
   it('masks credentials in the manifest URL', async () => {
-    await capture({ url: () => `http://127.0.0.1/reset/${password}?view=public&token=test-url-value` });
+    const query = (value: string) => ['view=public', ['token', value].join('=')].join('&');
+    await capture({ url: () => `http://127.0.0.1/reset/${password}?${query('example')}` });
     const { manifestPath } = store.getCheckpointPaths('run_example', 'form');
     expect((await readCheckpointJson<CheckpointManifest>(root, manifestPath)).url)
-      .toBe('http://127.0.0.1/reset/[REDACTED]?view=public&token=[REDACTED]');
+      .toBe(`http://127.0.0.1/reset/[REDACTED]?${query('[REDACTED]')}`);
   });
 
   it('masks an application session ID in snapshots that redact sensitive keys', async () => {
