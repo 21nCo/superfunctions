@@ -183,6 +183,7 @@ function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge:
 // field, follow its credential prefix, or match its observed text-node edge.
 export function createCheckpointValueRanges(
   formValues: Set<string>, textCredentials: readonly CheckpointTextCredential[] = [],
+  { literalMarkers = false }: { literalMarkers?: boolean } = {},
 ): (text: string, allowShort?: boolean) => RedactionRange[] {
   const longValues = createMatcher();
   const shortContexts = createMatcher();
@@ -281,7 +282,7 @@ export function createCheckpointValueRanges(
     let matches: RedactionRange[] = [];
     let longState = 0;
     let shortState = 0;
-    let marker = text.indexOf(REDACTED);
+    let marker = literalMarkers ? -1 : text.indexOf(REDACTED);
     let normalizedIndex = 0;
     let previousSpace = false;
     const sourceOffsets = matchContext || initialLength || finalLength ? new Uint32Array(maxShortLength) : undefined;
@@ -324,7 +325,7 @@ export function createCheckpointValueRanges(
     for (const scan of large) {
       const escapedMatches: RedactionRange[] = [];
       let start = 0;
-      for (let marker = text.indexOf(REDACTED); marker !== -1; marker = text.indexOf(REDACTED, start)) {
+      for (let marker = literalMarkers ? -1 : text.indexOf(REDACTED); marker !== -1; marker = text.indexOf(REDACTED, start)) {
         scan(text, start, marker, escapedMatches);
         start = marker + REDACTED.length;
       }

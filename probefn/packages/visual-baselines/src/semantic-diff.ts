@@ -165,11 +165,13 @@ function publicTestId(element: LayoutElement): string | undefined {
 }
 
 function stationaryIdentity({ elementId, role, bounds }: LayoutElement): string | undefined {
-  if (!elementId || isProtected(elementId) || isProtected(role)) return undefined;
+  // A masked name can generate this same ID for a different element in the next capture.
+  if (!elementId || /^el_redacted(?:_|$)/i.test(elementId) || isProtected(elementId) || isProtected(role)) return undefined;
   return JSON.stringify([elementId, role, bounds.x, bounds.y, bounds.width, bounds.height]);
 }
 
 function canPairLegacyLabel(baseline: LayoutElement, current: LayoutElement): boolean {
+  if (baseline.selectorHints.id !== current.selectorHints.id || baseline.selectorHints.testId !== current.selectorHints.testId) return false;
   const fields = (['name', 'text'] as const).filter(key => baseline[key] !== current[key]);
   return fields.length > 0 && fields.every(key =>
     baseline[key].trim() && current[key].trim().toLowerCase() === '[redacted]');
@@ -187,9 +189,7 @@ function pairMaskedSelectors(
   const passes = [
     [indexUniqueBy(baseline, publicTestId), indexUniqueBy(current, publicTestId), canPairMaskedSelector],
     [indexUniqueLabels(baseline), indexUniqueLabels(current), canPairMaskedSelector],
-    [indexUniqueBy(baseline, stationaryIdentity), indexUniqueBy(current, stationaryIdentity),
-      (row: LayoutElement, candidate: LayoutElement) =>
-        !hasConflictingPublicSelector(row, candidate) && canPairLegacyLabel(row, candidate)],
+    [indexUniqueBy(baseline, stationaryIdentity), indexUniqueBy(current, stationaryIdentity), canPairLegacyLabel],
   ] as const;
   for (const [baselineIndex, currentIndex, canPair] of passes) {
     for (const [key, row] of baselineIndex) {

@@ -114,7 +114,8 @@ export async function createCheckpoint(
     const sensitiveFields = { present: false };
     const redactKeys = options.redactSensitiveSnapshotKeys;
     const dom = serializeCheckpointSnapshot(
-      domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials, createCheckpointValueRanges),
+      domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials,
+        values => createCheckpointValueRanges(values, [], { literalMarkers: true })),
     );
     const accessibility = await source.accessibilitySnapshot();
     const boundAccessibility = accessibility instanceof CapturedCheckpointAccessibility ? accessibility : undefined;

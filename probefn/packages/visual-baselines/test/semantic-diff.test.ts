@@ -33,13 +33,24 @@ describe('semantic layout diff with masked identifiers', () => {
     { title: 'missing', current: row('replacement', '', '', '[REDACTED]', 0), category: 'missing-element' },
   ])('reports a masked row as $title', ({ current, category }) => {
     const privateText = 'test-legacy-private-text';
+    const testId = category === 'moved-element' ? 'field' : '';
     const findings = diffSemanticLayouts({
       baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
-      baselineLayout: { elements: [row('field', '', 'field', privateText, 0)] },
+      baselineLayout: { elements: [row('field', '', testId, privateText, 0)] },
       currentLayout: { elements: [current] },
     });
     expect(findings.map(finding => finding.category)).toEqual([category]);
     expect(JSON.stringify(findings)).not.toContain(privateText);
+  });
+
+  it('reports a missing row when a replacement shares a mask-derived ID', () => {
+    const original = { ...row('el_redacted_button', '', '', 'Redacted', 0), text: '' };
+    const findings = diffSemanticLayouts({
+      baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+      baselineLayout: { elements: [original] },
+      currentLayout: { elements: [{ ...original, name: '[REDACTED]' }] },
+    });
+    expect(findings.map(finding => finding.findingId)).toEqual(['rf_missing_row_1']);
   });
 
   it('pairs controls whose IDs collapse to one mask one-to-one by test ID and keeps masked IDs out of evidence', () => {

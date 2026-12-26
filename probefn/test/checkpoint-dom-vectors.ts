@@ -2,6 +2,38 @@ const gitHubFixture = 'ghp_' + 'a'.repeat(36);
 const stripeFixture = 'sk_test_' + 'a'.repeat(24);
 
 export const checkpointDomVectors = [
+  ...['test-before', 'test-long-'.repeat(7000)].map(prefix => {
+    const value = `${prefix}[REDACTED]test-after`;
+    return [
+      `copied form value containing a literal mask (${value.length} characters)`,
+      `<input type=password value="${value}"><p>${value}</p>`,
+      '<input type=password value="[REDACTED]"><p>[REDACTED]</p>', 2,
+    ] as const;
+  }),
+  ...[
+    ['paragraph', '<p>', '<p>After'],
+    ['list item', '<ul><li>', '<li>After</ul>'],
+    ['table cell', '<table><tr><td>', '<td>After</table>'],
+  ].map(([shape, before, after]) => [
+    `label closed by the next ${shape} in srcdoc`,
+    `<iframe srcdoc='${before}<label>47<input name=otp value=47>${after}'></iframe>`,
+    `<iframe srcdoc='${before}<label>[REDACTED]<input name=otp value=[REDACTED]>${after}'></iframe>`, 2,
+  ] as const),
+  ['copied form value overlapping a credential pattern',
+    '<input type=password value="before TOKEN=test-overlap after"><p>before TOKEN=test-overlap after</p>',
+    '<input type=password value="[REDACTED]"><p>[REDACTED]</p>', 2],
+  ['unrelated block text beside a long form value',
+    '<input type=password value="ordinarywords"><p>ordinary</p><div>words</div>',
+    '<input type=password value="[REDACTED]"><p>ordinary</p><div>words</div>', 1],
+  ['label implicitly closed by its parent in srcdoc',
+    "<iframe srcdoc='<div><label>47<input name=otp value=47></div><p>After</p>'></iframe>",
+    "<iframe srcdoc='<div><label>[REDACTED]<input name=otp value=[REDACTED]></div><p>After</p>'></iframe>", 2],
+  ['a public label on duplicate control IDs',
+    '<label for=field>Public label</label><input id=field name=otp value=15><input id=field name=otp value=16>',
+    '<label for=field>Public label</label><input id=field name=otp value=[REDACTED]><input id=field name=otp value=[REDACTED]>', 2],
+  ['template IDs and short test ID aliases',
+    '<template><input id=field name=otp value=15 data-test-id=15></template><label for=field>15</label><input id=field>',
+    '<template><input id=field name=otp value=[REDACTED] data-test-id=[REDACTED]></template><label for=field>15</label><input id=field>', 2],
   ['value after an inline start tag',
     '<p>TOKEN=<b>test-split-value</b></p>',
     '<p>TOKEN=<b>[REDACTED]</b></p>', 1],

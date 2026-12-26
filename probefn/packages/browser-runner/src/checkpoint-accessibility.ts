@@ -101,16 +101,17 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
           if (child instanceof HTMLTextAreaElement && isSensitive(child)) return NodeFilter.FILTER_REJECT;
           return child.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
         });
-        const nodes: Node[] = [];
-        const readText = (child: Node) => originalTextContent.call(child) as string;
-        if (original.trim()) while (walker.nextNode()) nodes.push(walker.currentNode);
-        const replacement = nodes.length && normalize(nodes.map(readText).join('')) === normalize(original) ? mask(original) : null;
+        let text = '';
+        if (original.trim()) while (walker.nextNode()) text += originalTextContent.call(walker.currentNode) as string;
+        const replacement = original.trim() && normalize(text) === normalize(original) ? mask(original) : null;
         labelText.set(label, replacement);
         if (replacement === args.marker) {
+          walker.currentNode = label;
           // A label can split one value across several inline text nodes.
           let first = true;
-          for (const child of nodes) {
-            if (!readText(child).trim()) continue;
+          while (walker.nextNode()) {
+            const child = walker.currentNode;
+            if (!(originalTextContent.call(child) as string).trim()) continue;
             labelNodes.set(child, first ? replacement : '');
             first = false;
           }

@@ -24,8 +24,10 @@ export interface RedactedText {
 }
 
 const nonRenderedInputTypes = ['checkbox', 'file', 'hidden', 'radio'];
-const namingAttributes = new Set(['aria-label', 'title', 'alt', 'placeholder', 'id', 'data-testid']);
+const namingAttributes = new Set(['aria-label', 'title', 'alt', 'placeholder', 'id', 'data-testid', 'data-test-id']);
 const labelableTags = new Set(['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea']);
+const blockTag = /^(?:address|article|aside|blockquote|dd|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|li|main|nav|ol|p|pre|section|table|td|th|ul)$/;
+const closesParagraph = /^(?:address|article|aside|blockquote|center|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|li|listing|main|menu|nav|ol|p|plaintext|pre|search|section|summary|table|ul|xmp)$/;
 const normalizeLabel = (value: string) => value.trim().replace(/\s+/g, ' ');
 
 function isSensitiveFormField({ tagName, attrs }: Token.TagToken, type: string): boolean {
@@ -117,10 +119,16 @@ interface DecodedSpan {
   project: ((point: number, endBias: boolean) => number) | undefined;
 }
 
+type Field = { values: Set<string>; body: string[] };
+type Label = { target: string | undefined; template: number; start: number; end?: number; implicit?: Field | null; nested: boolean };
+
 interface TextScope {
   tag: string;
   end: number;
   previous: number | undefined;
+  template: number;
+  block: number;
+  label: Label | undefined;
 }
 
 type JoinedTextSpan = DecodedSpan & {
@@ -160,6 +168,7 @@ export interface CheckpointTextCredential {
 interface HtmlRedactionContext {
   formValues: Set<string>;
   hiddenValues: Set<string>;
+  inputRange?: RedactionRange;
   sensitiveFields: { present: boolean };
   textCredentials: CheckpointTextCredential[] | undefined;
   depth: number;
@@ -179,13 +188,18 @@ export function redactCheckpointHtml(
   createFormValueRanges?: (values: Set<string>) => NonNullable<HtmlRedactionContext['formValueRanges']>,
 ): RedactedText {
   const hiddenValues = new Set<string>();
-  const context = { formValues, hiddenValues, sensitiveFields, textCredentials, depth: 0 };
+  const context: HtmlRedactionContext = { formValues, hiddenValues, sensitiveFields, textCredentials, depth: 0 };
   const ranges = scanHtml(html, context);
   if (!createFormValueRanges || (!formValues.size && !hiddenValues.size)) return applyRedactions(html, ranges);
-  // Values may occur in text and attributes before their control in source order.
-  return applyRedactions(html, scanHtml(html, {
+  // Only a sole, unmerged input value edit can precede propagation without hiding part of a copy.
+  const { inputRange } = context;
+  const masked = ranges.length === 1 && inputRange?.start === ranges[0]!.start && inputRange.end === ranges[0]!.end
+    ? applyRedactions(html, ranges) : undefined;
+  const source = masked?.value ?? html;
+  const propagated = applyRedactions(source, mergeRedactions(masked ? [] : ranges, scanHtml(source, {
     ...context, textCredentials: undefined, formValueRanges: createFormValueRanges(new Set([...formValues, ...hiddenValues])),
-  }));
+  })));
+  return { ...propagated, redactionCount: propagated.redactionCount + (masked?.redactionCount ?? 0) };
 }
 
 // Merge two ordered range lists, coalescing overlaps.
@@ -259,12 +273,8 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
   const sourceOffset = fallback?.sourceOffset ?? 0;
   const textScopes: TextScope[] = [];
   const lastScopeByTag = new Map<string, number>();
-  type Field = { values: Set<string>; body: string[] };
-  type Label = { target?: string; start: number; end?: number; implicit?: Field | null; nested: boolean };
   const labels: Label[] = [];
-  const openLabels: Label[] = [];
-  const ids = new Map<string, Field | null>();
-  const ambiguousIds = new Set<string>();
+  const ids = new Map<string, Field | undefined>();
   const names: Array<RedactionRange & { field: Field | Label; value: string }> = [];
   const unfragmentedCredentials = !fragment && context.textCredentials && new Map<string, Set<string>>();
   const assignment = /[ \t\n\f\r]*=[ \t\n\f\r]*(?:"([^"]*)"|'([^']*)'|([^ \t\n\f\r>]*))/dy;
@@ -331,21 +341,47 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
   function scanSpan(start: number, end: number, scan?: (value: string) => RedactionRange[]) {
     if (end <= start || (controlsOnly && !scan)) return;
     const span = decodeSpan(start, end);
-    addSpanEdits(edits, span, scan ? scan(span.value) : snapshotTextRedactions(span.value, context.formValueRanges?.(span.value)));
+    addSpanEdits(edits, span, scan ? scan(span.value) : context.formValueRanges?.(span.value) ?? snapshotTextRedactions(span.value));
   }
 
   function resolveLabel(label: Label): Field | undefined {
-    if (label.target !== undefined && ambiguousIds.has(label.target)) {
-      throw new Error('Checkpoint HTML has an ambiguous sensitive label target');
-    }
     const field = label.target === undefined ? label.implicit : ids.get(label.target);
-    if (field && label.nested) throw new Error('Checkpoint HTML has nested labels around a sensitive control');
+    if (field?.values.size && label.nested) throw new Error('Checkpoint HTML has nested labels around a sensitive control');
     return field ?? undefined;
   }
 
   function matchesValue(field: Field | undefined, text: string): boolean {
     const value = normalizeLabel(text);
     return Boolean(value && value !== REDACTED && field?.values.has(value));
+  }
+
+  function closeTextScopes(first: number) {
+    while (textScopes.length > first) {
+      const { tag, previous, label } = textScopes.at(-1)!;
+      textScopes.pop()!.end = joinedTextRun.length;
+      if (tag === 'label' && label) label.end = textRun.length;
+      if (previous === undefined) lastScopeByTag.delete(tag);
+      else lastScopeByTag.set(tag, previous);
+    }
+  }
+
+  function closeImpliedTextScopes(tag: string) {
+    const latest = (...tags: string[]) => Math.max(...tags.map(name => lastScopeByTag.get(name) ?? -1));
+    const closeWithin = (boundary: number, ...tags: string[]) => {
+      const first = latest(...tags);
+      if (first <= boundary) return;
+      flushText();
+      closeTextScopes(first);
+    };
+    // Author-supplied srcdoc can omit end tags that serialized DOM would include.
+    if (closesParagraph.test(tag)) {
+      closeWithin(latest('template', 'button', 'table', 'td', 'th', 'caption', 'applet', 'marquee', 'object'), 'p');
+    }
+    if (tag === 'li') closeWithin(latest('template', 'ol', 'ul', 'table'), 'li');
+    if (tag === 'dt' || tag === 'dd') closeWithin(latest('template', 'dl', 'table'), 'dt', 'dd');
+    if (/^(?:caption|col|colgroup|tbody|td|tfoot|th|thead|tr)$/.test(tag)) {
+      closeWithin(latest('template', 'table'), 'td', 'th');
+    }
   }
 
   function rememberCredential(
@@ -373,9 +409,11 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     const { textCredentials } = context;
     const joinedLength = joinedTextRun.length;
     const edges = new Set<number>();
+    const blockStarts = [0];
     const spanAt = textRun.length > 1 ? new Uint32Array(joinedLength) : undefined;
-    const joinedText = textRun.map(({ value, joinedStart }, index) => {
+    const joinedText = textRun.map(({ value, joinedStart, scope }, index) => {
       if (index > 0) edges.add(joinedStart);
+      if (index > 0 && (scope?.block ?? 0) !== (textRun[index - 1]!.scope?.block ?? 0)) blockStarts.push(joinedStart);
       if (spanAt) {
         if (value.length === 1) spanAt[joinedStart] = index;
         else spanAt.fill(index, joinedStart, joinedStart + value.length);
@@ -391,9 +429,10 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       }
       return scope?.end ?? joinedLength;
     });
-    const ranges = snapshotTextRedactions(joinedText, context.formValueRanges?.(joinedText), edges, {
-      ranges: credentials, ...(limit && { limit }),
-    });
+    const propagate = context.formValueRanges;
+    const ranges = propagate ? blockStarts.flatMap((start, index) =>
+      propagate(joinedText.slice(start, blockStarts[index + 1])).map(range => ({ start: start + range.start, end: start + range.end })))
+      : snapshotTextRedactions(joinedText, [], edges, { ranges: credentials, ...(limit && { limit }) });
     for (const credential of credentials ?? []) {
       let fragments: CheckpointTextCredential['fragments'] | undefined;
       if (spanAt) {
@@ -498,10 +537,6 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     const { startOffset, endOffset } = token.location!;
     scanText(offset, startOffset);
     offset = startOffset;
-    const scanMarkup = (value: string) => {
-      if (context.formValueRanges?.(value).length) throw new Error('Checkpoint HTML contains a credential in markup');
-      return controlsOnly ? [] : snapshotTextRedactions(value);
-    };
     for (const attr of token.attrs) {
       const nameEnd = tokenizer.attributeOffsets.get(attr)! + attr.name.length;
       assignment.lastIndex = nameEnd;
@@ -514,16 +549,19 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       const [start, end] = range;
       // The equals sign and opening quote delimit markup. The decoded value
       // is scanned separately, with the attribute name as its assignment key.
-      scanSpan(offset, nameEnd, scanMarkup);
-      if (sensitive && attr.name === 'value') {
+      if (!context.formValueRanges) scanSpan(offset, nameEnd);
+      if (sensitive && attr.name === 'value' && context.formValueRanges) {
+        decodeSpan(start, end, attr.value);
+      } else if (sensitive && attr.name === 'value') {
         // The full source span is masked. Reuse the tokenizer's decoded value
         // unless it normalized literal CR or NUL from the serialized input.
         const wholeValue = /[\r\u0000]/.test(html.slice(start, end)) ? undefined : attr.value;
         const { value } = decodeSpan(start, end, wholeValue);
-        field?.values.add(normalizeLabel(value));
+        if (value && value !== REDACTED) field?.values.add(normalizeLabel(value));
         if (type === 'hidden') context.hiddenValues.add(value);
         if (value && (fragment || !nonRenderedInputTypes.includes(type))) context.formValues.add(value);
         if (value && value !== REDACTED) appendRedaction(edits, { start, end });
+        if (!fragment && context.depth === 0 && token.tagName === 'input') context.inputRange = { start, end };
       } else {
         scanSpan(start, end, value => {
           if (field && namingAttributes.has(attr.name)) names.push({ start, end, field, value });
@@ -531,12 +569,12 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           if (token.tagName === 'iframe' && attr.name === 'srcdoc') {
             return scanHtml(value, { ...context, depth: context.depth + 1, srcdocSource: true, tolerant: lenient });
           }
-          return mergeRedactions(snapshotAttributeRedactions(attr.name, value), context.formValueRanges?.(value) ?? []);
+          return context.formValueRanges?.(value) ?? snapshotAttributeRedactions(attr.name, value);
         });
       }
       offset = end;
     }
-    scanSpan(offset, endOffset, scanMarkup);
+    if (!context.formValueRanges) scanSpan(offset, endOffset);
     offset = endOffset;
   }
 
@@ -618,27 +656,27 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     onStartTag(token) {
       // A candidate inspects its own tag; later markup belongs to no control.
       if (controlsOnly && token.location!.startOffset !== 0) return;
+      if (context.srcdocSource && textScopes.length && !tokenizer.inForeignNode) closeImpliedTextScopes(token.tagName);
       const type = token.attrs.find(attr => attr.name === 'type')?.value.toLowerCase() ?? '';
       const sensitive = isSensitiveFormField(token, type);
-      const field: Field | undefined = sensitive ? { values: new Set(), body: [] } : undefined;
-      const enclosing = openLabels.at(-1);
-      if (token.tagName === 'label') flushText();
-      const label = token.tagName === 'label' && !controlsOnly
-        ? { target: token.attrs.find(attr => attr.name === 'for')?.value, start: textRun.length, nested: Boolean(enclosing) }
-        : undefined;
-      if (label) {
+      const field: Field | undefined = sensitive && !context.formValueRanges ? { values: new Set(), body: [] } : undefined;
+      const outerScope = textScopes.at(-1);
+      const template = outerScope?.template ?? 0;
+      const enclosing = outerScope?.label;
+      let label: Label | undefined;
+      if (token.tagName === 'label' && !controlsOnly && !context.formValueRanges) {
+        flushText();
+        const target = token.attrs.find(attr => attr.name === 'for')?.value;
+        label = { target: target === undefined ? undefined : `${template}:${target}`, template, start: textRun.length, nested: Boolean(enclosing) };
         if (enclosing) enclosing.nested = true;
-        openLabels.push(label);
         labels.push(label);
       }
       const id = token.attrs.find(attr => attr.name === 'id')?.value;
-      if (id && !controlsOnly) {
-        if (ids.has(id) && (field || ids.get(id))) ambiguousIds.add(id);
-        ids.set(id, ids.has(id) || type === 'hidden' ? null : field ?? null);
-      }
-      if (enclosing && enclosing.implicit === undefined && labelableTags.has(token.tagName) && type !== 'hidden') {
-        enclosing.implicit = field ?? null;
-      }
+      const labelable = labelableTags.has(token.tagName) && (token.tagName !== 'input' || type !== 'hidden');
+      const key = `${template}:${id}`;
+      // An explicit label resolves to the first element with that ID in its tree.
+      if (id && !controlsOnly && !context.formValueRanges && !ids.has(key)) ids.set(key, labelable ? field : undefined);
+      if (enclosing && enclosing.implicit === undefined && labelable) enclosing.implicit = field ?? null;
       tag(token, sensitive, type, field, label);
       if (sensitive && (fragment || token.tagName === 'textarea' || !nonRenderedInputTypes.includes(type))) {
         context.sensitiveFields.present = true;
@@ -675,13 +713,17 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         const { tagName } = token;
         const previous = lastScopeByTag.get(tagName);
         lastScopeByTag.set(tagName, textScopes.length);
-        textScopes.push({ tag: tagName, end: Infinity, previous });
+        textScopes.push({
+          tag: tagName, end: Infinity, previous, template: tagName === 'template' ? token.location!.startOffset + 1 : template,
+          block: blockTag.test(tagName) ? token.location!.startOffset + 1 : outerScope?.block ?? 0,
+          label: tagName === 'template' ? undefined : label ?? enclosing,
+        });
       }
       // Track source text through the closing tag, even if a foreign-content
       // breakout removes the textarea from the parser's open elements.
       if (token.tagName === 'textarea' && opensScope) {
         textareas.push(field);
-        if (sensitive) sensitiveTextareas += 1;
+        if (field) sensitiveTextareas += 1;
       }
       if (namespace && opensScope) {
         const previous = foreignTags.get(token.tagName);
@@ -712,18 +754,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       const type = token.attrs.find(attr => attr.name === 'type')?.value.toLowerCase() ?? '';
       tag(token, isSensitiveFormField(token, type), type);
       const textScope = lastScopeByTag.get(token.tagName);
-      if (textScope !== undefined) {
-        while (textScopes.length > textScope) {
-          const { tag, previous } = textScopes.at(-1)!;
-          textScopes.pop()!.end = joinedTextRun.length;
-          if (previous === undefined) lastScopeByTag.delete(tag);
-          else lastScopeByTag.set(tag, previous);
-        }
-      }
-      if (token.tagName === 'label') {
-        const label = openLabels.pop();
-        if (label) label.end = textRun.length;
-      }
+      if (textScope !== undefined) closeTextScopes(textScope);
       if (token.tagName === 'textarea') {
         const field = textareas.pop();
         if (field) {
@@ -773,12 +804,13 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     offset = html.length;
   }
   scanText(offset, html.length);
+  for (const field of textareas) if (field) field.values.add(normalizeLabel(field.body.join('')));
   const namingEdits = names.filter(({ field, value }) =>
     matchesValue('values' in field ? field : resolveLabel(field), value));
   for (const label of labels) {
     const field = resolveLabel(label);
     if (!field) continue;
-    const parts = textRun.slice(label.start, label.end).filter(part => !part.sensitive);
+    const parts = textRun.slice(label.start, label.end).filter(part => !part.sensitive && (part.scope?.template ?? 0) === label.template);
     if (matchesValue(field, parts.map(part => part.value).join(''))) {
       for (const part of parts) if (part.value.trim()) part.sensitive = true;
     }
