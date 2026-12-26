@@ -569,6 +569,8 @@ describe("a $ref that does not lead to an object", () => {
     ["the length of a list", "schema/minimum", limited(to("#/x-l/length")), { "x-l": [1] }],
     ["the list of types that holds it", "schema/type/0", [query({ type: [to("#/paths/~1v/get/parameters/0/schema/type")] })], {}],
     ["a number", "schema/minimum", limited(to("#/x-n")), { "x-n": 10 }],
+    ["a number, as the items of a list", "schema/items", [query({ type: "array", items: to("#/x-n") })], { "x-n": 10 }],
+    ["a built-in of an extension with a $ref of its own", "schema/minimum", limited(to("#/x-a/constructor/length")), { "x-a": to("https://example.invalid/unknown.json") }],
     ["a boolean of an external document", "required", [{ ...query(int10), required: to(`${url}#/no`) }], {}, { no: false }],
   ])("is refused when it leads to %s", async (_label, field, parameters, parts, external) => {
     expect((await refusal(build(parameters, parts, external))).message).toBe(at(field));
@@ -589,6 +591,20 @@ describe("a $ref that does not lead to an object", () => {
     const parts = { "x-l": [query(int10)], "x-a": to("#/x-l") };
     expect((await refusal(build(to("#/x-l"), parts))).message).toBe(refused("#/paths/~1v/get/parameters"));
     expect((await refusal(build([to("#/x-a/0")], parts))).message).toBe(refused("#/x-a"));
+  });
+
+  it("is judged behind an external $ref that has an extension's name in one place and a schema's in another", async () => {
+    const schemas = { Carrier: { paths: to("#/components/schemas/Container/$defs") }, Container: { $defs: { "x-link": to(url) } } };
+    const at = (name: string) => to(`#/components/schemas/Carrier/paths/x-link/${name}`);
+    const external = { get: ok, list: { get: { parameters: [query(int10)], ...ok } }, title: "r" };
+    const externalReferences = new Map([[url, JSON.stringify(external)]]);
+    const item = (value: Json) => createOpenAPIRequestValidator({ ...contract([], { components: { schemas } }), paths: { "/v": value } }, { externalReferences });
+    for (const value of [{ parameters: [query(int10)], get: at("get") }, at("list"), { get: at("list/get") }]) {
+      const validator = await item(value);
+      expect(["/v?q=5", "/v?q=10"].map((path) => get(validator, path).valid)).toEqual([false, true]);
+    }
+    const { message } = await refusal(item({ get: { parameters: [{ ...query(int10), name: at("title") }], ...ok } }));
+    expect(message).toBe(refused("#/paths/~1v/get/parameters/0/name"));
   });
 
   it.each<[string, string, Json, Json]>([

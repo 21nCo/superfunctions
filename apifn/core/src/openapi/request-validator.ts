@@ -997,10 +997,10 @@ const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
 
 /** Reads a schema from the documents as written, which the resolved copy need not match beside a `$ref`. */
 function readSchema(where: string, facts: ContractFacts, source: OpenAPISource): Record<string, unknown> {
+  refuseRefSiblings(source, VALIDATION_KEYWORDS, `schema for ${where}`);
   if (!isPlainRecord(source.value)) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: declare a schema object with a type`);
   }
-  refuseRefSiblings(source, VALIDATION_KEYWORDS, `schema for ${where}`);
   // The items matter only to a list, which reads them as a schema.
   const keywords = Object.keys(source.value).filter((key) => key !== "items" && VALIDATION_KEYWORDS.has(key));
   const schema = { ...Object.fromEntries(source.refSiblings.map((key) => [key, undefined])), ...source.value, ...statedFields(source, keywords) };
