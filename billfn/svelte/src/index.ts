@@ -15,3 +15,7 @@ export {
   createBillFnCheckoutStore,
   type BillFnCheckoutStore
 } from './checkout-store.js';
+export {
+  createBillFnSubscriptionSummaryStore,
+  type BillFnSubscriptionSummaryStore
+} from './subscription-summary-store.js';

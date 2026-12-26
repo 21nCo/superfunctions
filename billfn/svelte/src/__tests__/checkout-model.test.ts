@@ -2,9 +2,8 @@ import { createBillFnClient } from '@billfn/client';
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createBillFnCheckoutStore } from '../index.js';
+import { deferred, meta, success } from './helpers.js';
 
-const meta = { timestamp: '2026-01-01T00:00:00.000Z' };
-const success = <T>(data: T) => ({ ok: true, data, meta });
 const failure = (code: string, status: number, details: Record<string, unknown> = {}, message = 'Example failure') => ({
   ok: false, error: { code, message, status, retryable: status >= 500, details }, meta
 });
@@ -31,12 +30,6 @@ function setup(options?: Parameters<typeof createBillFnCheckoutStore>[1]) {
     }
   });
   return { store: createBillFnCheckoutStore(client, options), replies, requests };
-}
-
-function deferred() {
-  let resolve!: (reply: unknown) => void;
-  const promise = new Promise((settle) => { resolve = settle; });
-  return { promise, resolve };
 }
 
 describe('BillFn checkout', () => {

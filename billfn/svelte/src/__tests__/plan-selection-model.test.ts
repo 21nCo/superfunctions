@@ -3,8 +3,7 @@ import type { BillFnPriceDefinition } from '@billfn/core';
 import { get } from 'svelte/store';
 import { describe, expect, it } from 'vitest';
 import { createBillFnPlanSelectionStore } from '../index.js';
-
-const meta = { timestamp: '2026-01-01T00:00:00.000Z' };
+import { meta, success } from './helpers.js';
 
 function price(priceId: string, overrides: Partial<BillFnPriceDefinition> = {}): BillFnPriceDefinition {
   return {
@@ -27,7 +26,6 @@ const catalog = {
   ]
 };
 
-const success = <T>(data: T) => ({ ok: true, data, meta });
 const failure = (code: string, status: number) => ({
   ok: false, error: { code, message: 'Example failure', status, retryable: status >= 500 }, meta
 });
