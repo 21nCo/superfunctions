@@ -313,6 +313,7 @@ function equalKeys(left: readonly string[], right: readonly string[]): boolean {
 function createIds(
   config: UIFnSelectionPrimitiveConfig,
   resolved: ReturnType<typeof createUIFnEnvironment>,
+  currentItems: () => readonly UIFnNormalizedSelectionItem[],
 ): UIFnSelectionIds {
   const allocator = createUIFnIdAllocator(resolved, config.primitive);
   const token = resolved.generateId(config.slug);
@@ -322,11 +323,32 @@ function createIds(
   ]));
   const rootId = ids.root ?? allocator.fromToken(`${config.slug}-root`, token, 'root');
   ids.baseId = rootId;
+  const itemToken = (key: string) => normalizeUIFnIdToken(key) || 'item';
+  let indexed: readonly UIFnNormalizedSelectionItem[] | undefined;
+  let keysByToken = new Map<string, string[]>();
+  // Whether another item's key gives the same token: tokens drop every character but Latin letters and digits.
+  const sharesToken = (token: string, key: string): boolean => {
+    const items = currentItems();
+    if (items !== indexed) {
+      indexed = items;
+      keysByToken = new Map();
+      for (const { id } of items) {
+        const itsToken = itemToken(id);
+        keysByToken.set(itsToken, [...(keysByToken.get(itsToken) ?? []), id]);
+      }
+    }
+    return keysByToken.get(token)?.some((other) => other !== key) ?? false;
+  };
   return Object.freeze({
     rootId,
     ids: Object.freeze(ids),
     item(part: string, key: string) {
-      return `${rootId}-${part}-${normalizeUIFnIdToken(key) || 'item'}`;
+      const token = itemToken(key);
+      const id = `${rootId}-${part}-${token}`;
+      // A key that is its own token keeps the plain id. The others add their characters, as Toolbar ids do; no token
+      // holds a colon, so the result matches no other item.
+      if (token === key || !sharesToken(token, key)) return id;
+      return `${id}:${Array.from(key, (character) => character.codePointAt(0)!.toString(16)).join('.')}`;
     },
   });
 }
@@ -352,9 +374,10 @@ function imeKey(event?: UIFnPartEvent): boolean {
 }
 
 // A key pressed with Control, Alt or Meta is a shortcut, not text typed at the list. Firefox on Windows reports AltGr as
-// Control and Alt, and a Control and Alt shortcut as AltGr: a character no shortcut names (ł, not k) is text there.
-function modifiedKey(event?: UIFnPartEvent): boolean {
-  if (event?.altGraph && event.ctrlKey && event.altKey && !event.metaKey && !/^[a-z0-9]$/i.test(event.key ?? '')) return false;
+// Control and Alt, and a Control and Alt shortcut as AltGr. There a Latin letter or digit is a shortcut, and any other
+// character (ł, /) is text, unless the key held down is known to be Alt: AltGr's own keydown is named AltGraph.
+function modifiedKey(event: UIFnPartEvent | undefined, altHeld: boolean): boolean {
+  if (event?.altGraph && !altHeld && event.ctrlKey && event.altKey && !event.metaKey && !/^[a-z0-9]$/i.test(event.key ?? '')) return false;
   return Boolean(event?.ctrlKey || event?.altKey || event?.metaKey);
 }
 
@@ -390,9 +413,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     : config.booleanAlias === 'pressed' ? (inputs.defaultPressed ? 'on' : null) : inputs.defaultValue;
   const defaultKeys = normalizeSelectionValue(aliasDefault, mode);
   const runtime = createUIFnEnvironment(env);
-  const ids = createIds(config, runtime);
   let adapter = inputs.itemAdapter;
   let items = normalizeUIFnSelectionItems(inputs.items ?? [], adapter);
+  const ids = createIds(config, runtime, () => items);
   let intrinsicDisabled = inputs.disabled ?? false;
   // Read the caller's filter on each recompute: adapters pass a live inputs proxy, and update() can replace it.
   let filterOverride: { readonly filter: UIFnSelectionFilter | undefined } | null = null;
@@ -742,18 +765,25 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (match !== store.getQueuedState().highlightedItem) patch({ focusedItem: match, highlightedItem: match });
     return match;
   };
+  // A subscriber can disable or destroy the list, or disable or remove the item, as the item is highlighted. Focus then
+  // stays where it is.
+  const reached = (key: string): boolean => {
+    const state = store.getQueuedState();
+    return !torndown && !state.disabled && state.highlightedItem === key;
+  };
+  // Whether the last Alt or AltGr key pressed at this control was Alt. One pressed elsewhere is not seen.
+  let altHeld = false;
   // A keydown on the trigger or an item that searches the list. Handling it cancels it, so page shortcuts bound to the
   // same character do not run as well. Typed at an item (named by its part), focus moves to the match at once, so the
   // next key reaches it.
   const typeaheadEvent = (event: UIFnPartEvent | undefined, currentKey: string | null, itemPart?: string): boolean => {
     const key = event?.key ?? '';
+    if (key === 'Alt' || key === 'AltGraph') altHeld = key === 'Alt';
     if (!typesAhead(key)) return false;
-    if (imeKey(event) || modifiedKey(event)) return true;
+    if (imeKey(event) || modifiedKey(event, altHeld)) return true;
     event?.preventDefault?.();
     const next = moveByTyping(key, currentKey);
-    // A subscriber can disable or remove the match as it is highlighted, which moves the highlight on; focus then stays.
-    const reached = next === store.getQueuedState().highlightedItem;
-    if (itemPart && next && next !== currentKey && reached) focusUIFnItem(event, ids.item(itemPart, next), next);
+    if (itemPart && next && next !== currentKey && reached(next)) focusUIFnItem(event, ids.item(itemPart, next), next);
     return true;
   };
 
@@ -1016,6 +1046,36 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     },
   };
 
+  // An arrow key, Home or End pressed at an item that is a Tab stop. Focus moves with the highlight, which also scrolls
+  // the item into view. As in a native radio group, all four arrow keys work in a group of radios and choose the item
+  // they reach; Home and End only move there.
+  const moveEvent = (event: UIFnPartEvent | undefined, currentKey: string | null, itemPart: string): boolean => {
+    const key = event?.key ?? '';
+    const state = store.getState();
+    const arrow = /^Arrow(?:Up|Down|Left|Right)$/.test(key);
+    if (!currentKey || state.disabled || config.editable || config.booleanAlias) return false;
+    if (!arrow && key !== 'Home' && key !== 'End') return false;
+    const radio = config.itemRole === 'radio';
+    const horizontal = state.orientation === 'horizontal';
+    const crossAxis = arrow && (key === 'ArrowLeft' || key === 'ArrowRight') !== horizontal;
+    if (crossAxis && !radio) return false;
+    // With a modifier these are browser shortcuts, such as Alt and ArrowLeft to go back.
+    if (event?.ctrlKey || event?.altKey || event?.metaKey) return true;
+    event?.preventDefault?.();
+    let move = key;
+    if (crossAxis) {
+      const forward = key === 'ArrowDown' || key === (state.direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight');
+      if (horizontal) move = forward === (state.direction === 'rtl') ? 'ArrowLeft' : 'ArrowRight';
+      else move = forward ? 'ArrowDown' : 'ArrowUp';
+    }
+    const next = actions.handleKeyDown(move, currentKey);
+    if (!next || next === currentKey || !reached(next)) return true;
+    focusUIFnItem(event, ids.item(itemPart, next), next);
+    // A focus handler of the app can disable or destroy the group too.
+    if (radio && arrow && reached(next) && !store.getQueuedState().readOnly) actions.select(next, 'keyboard');
+    return true;
+  };
+
   // Whether Enter in the input chooses an option the user can see: the list is shown (a Command's always is), the control
   // is writable and the focused option is visible and enabled. Only then is the key cancelled.
   const enterReachesOption = (event: UIFnPartEvent | undefined): boolean => {
@@ -1270,7 +1330,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         keydown: (event) => {
           // The box is a button: without this, the click the browser makes of the key would change it a second time.
           if (labelledChoice && (event?.key === ' ' || event?.key === 'Enter')) event.preventDefault?.();
-          if (!typeaheadEvent(event, key, part)) actions.handleKeyDown(event?.key ?? '', key);
+          if (!typeaheadEvent(event, key, part) && !moveEvent(event, key, part)) actions.handleKeyDown(event?.key ?? '', key);
         },
       },
     };
