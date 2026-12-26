@@ -125,6 +125,15 @@ describe("a limit beside a $ref", () => {
     expect(kept.document.paths?.["/v"]?.get?.parameters?.[0]).toEqual(query({ ...N, [name]: "custom" }));
   });
 
+  it("does not make a pointer to a missing field resolve", async () => {
+    const schemas = { N, Loose: { $ref: ref, minimum: 1 } };
+    for (const name of ["x-apifn-ref-siblings", "x-apifn-ref%2Dsiblings", "x-apifn-ref-siblings-"]) {
+      const schema = { ...N, contentSchema: { $ref: `#/components/schemas/Loose/${name}` } };
+      const { message } = await refusal(createOpenAPIRequestValidator(contract([query(schema)], { components: { schemas } })));
+      expect(message).toContain("Invalid OpenAPI document");
+    }
+  });
+
   it("does not mind one that no parameter uses, and leaves no trace of the search", async () => {
     const Loose = { $ref: ref, minimum: 1 };
     const document = contract([query({ $ref: ref })], { components: { schemas: { N, Loose } } });
@@ -207,6 +216,15 @@ describe("a length or item limit that is not written as a whole number", () => {
       expect(get(validator, url(fails)).valid, written).toBe(false);
     }
   });
+});
+
+it.each([
+  '{"type":"string","minItems":1.00000000000000001}',
+  '{"type":"array","items":{"type":"string"},"maxLength":1.00000000000000001}',
+  '{"type":"array","items":{"type":"integer","maxLength":1.00000000000000001}}',
+])("refuses a rounded limit that does not apply to the type: %s", async (schema) => {
+  const { message } = await refusal(createOpenAPIRequestValidator(jsonText(schema)));
+  expect(message).toContain("is written as 1.00000000000000001, which is not a whole number");
 });
 
 it.each(["", " ", "\n  ", "\uFEFF"])("reads the written limits of a contract text that starts with %j", async (start) => {
@@ -336,6 +354,8 @@ describe("data that results and creation share", () => {
     const frozen = Object.freeze(read());
     expect(frozen.operation).toEqual(operation);
     expect(frozen.operation).toBe(frozen.operation);
+    expect(() => Object.assign(frozen, { operation: { responses: {} } })).toThrow(TypeError);
+    expect(frozen.operation).toEqual(operation);
     const replaced = read();
     replaced.operation = { responses: {} };
     expect(replaced.operation).toEqual({ responses: {} });

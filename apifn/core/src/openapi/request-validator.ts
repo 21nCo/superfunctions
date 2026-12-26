@@ -919,9 +919,11 @@ const isNumber = (value: unknown) => typeof value === "number" && Number.isFinit
 const isBound = (value: unknown) => isNumber(value) || typeof value === "boolean";
 const isText = (value: unknown) => typeof value === "string";
 
+const COUNT_KEYWORDS = ["minLength", "maxLength", "minItems", "maxItems"] as const;
+
 /** The keywords this validator reads from a parameter schema, with the values each accepts. */
 const VALIDATION_KEYWORDS = new Map<string, (value: unknown) => boolean>([
-  ...["minLength", "maxLength", "minItems", "maxItems"].map((key) => [key, isCount] as const),
+  ...COUNT_KEYWORDS.map((key) => [key, isCount] as const),
   ...["minimum", "maximum"].map((key) => [key, isNumber] as const),
   // OpenAPI 3.0 documents keep their boolean form after upconversion.
   ...["exclusiveMinimum", "exclusiveMaximum"].map((key) => [key, isBound] as const),
@@ -944,12 +946,12 @@ const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
   ].map((key) => [key, isAnyValue] as const),
 ]);
 
-function readSchema(schema: unknown, where: string, { refSiblings }: ContractFacts): Record<string, unknown> {
+function readSchema(schema: unknown, where: string, facts: ContractFacts): Record<string, unknown> {
   if (!isPlainRecord(schema)) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: declare a schema object with a type`);
   }
   // Dereferencing let these replace the same keywords of the referenced schema, so its limits may be gone.
-  const siblings = refSiblings.get(schema);
+  const siblings = facts.refSiblings.get(schema);
   if (siblings) {
     throw new OpenAPIRequestValidatorContractError(
       `Unsupported schema for ${where}: ${siblings.map((key) => `'${key}'`).join(", ")} beside a $ref`,
@@ -964,6 +966,7 @@ function readSchema(schema: unknown, where: string, { refSiblings }: ContractFac
     if (!accepts) throw new OpenAPIRequestValidatorContractError(`Unsupported schema keyword '${key}' for ${where}`);
     if (!accepts(value)) throw new OpenAPIRequestValidatorContractError(`Invalid value of schema keyword '${key}' for ${where}`);
   }
+  for (const key of COUNT_KEYWORDS) checkCount(schema, key, where, facts);
   return schema;
 }
 
@@ -978,17 +981,16 @@ function exactNumber(value: number, where: string, { numbers }: ContractFacts): 
   return known ?? { decimal: numberToDecimal(value), text: String(value), plain: true };
 }
 
-/** Reads a length or item limit, which readSchema has checked to be a count once parsed. Throws when parsing rounded it. */
-function readCount(schema: Record<string, unknown>, key: string, where: string, facts: ContractFacts): number | undefined {
+/** Throws when parsing rounded a length or item limit to the count that readSchema sees. */
+function checkCount(schema: Record<string, unknown>, key: string, where: string, facts: ContractFacts): void {
   const value = schema[key];
-  if (typeof value !== "number") return undefined;
+  if (typeof value !== "number") return;
   const { decimal, text } = exactNumber(value, where, facts);
   if (!sameDecimal(decimal, numberToDecimal(value))) {
     throw new OpenAPIRequestValidatorContractError(
       `Unsupported schema for ${where}: '${key}' is written as ${text}, which is not a whole number`,
     );
   }
-  return value;
 }
 
 function compileScalar(schema: Record<string, unknown>, where: string, facts: ContractFacts): ScalarRule {
@@ -1051,8 +1053,8 @@ function compileScalar(schema: Record<string, unknown>, where: string, facts: Co
     ...(typeof multipleOf === "number"
       ? { multipleOf: { divisor: exact(multipleOf).decimal, message: `Value must be a multiple of ${exact(multipleOf).text}` } }
       : {}),
-    minLength: readCount(schema, "minLength", where, facts),
-    maxLength: readCount(schema, "maxLength", where, facts),
+    minLength: schema.minLength as number | undefined,
+    maxLength: schema.maxLength as number | undefined,
     pattern,
     format: schema.format as string | undefined,
   };
@@ -1108,8 +1110,8 @@ function compileParameter(
       kind: "list",
       list: {
         item: compileScalar(readSchema(schema.items, `the items of ${where}`, facts), `the items of ${where}`, facts),
-        minItems: readCount(schema, "minItems", where, facts),
-        maxItems: readCount(schema, "maxItems", where, facts),
+        minItems: schema.minItems as number | undefined,
+        maxItems: schema.maxItems as number | undefined,
         uniqueItems: schema.uniqueItems === true,
         delimiter: exploded ? undefined : DELIMITERS[style],
       },
@@ -1378,9 +1380,11 @@ function parseIncomingRequest(
 /** A caller's own copy of a matched operation. The operation itself can be large, so it is copied when first read. */
 function copyMatched({ operation, ...rest }: OpenAPIMatchedOperation): OpenAPIMatchedOperation {
   let own: OperationObject | undefined;
-  return Object.defineProperty({ ...rest } as OpenAPIMatchedOperation, "operation", {
+  const copy = { ...rest } as OpenAPIMatchedOperation;
+  return Object.defineProperty(copy, "operation", {
     get: () => (own ??= structuredClone(operation)),
     set: (value: OperationObject) => {
+      if (Object.isFrozen(copy)) throw new TypeError("Cannot assign to 'operation' of a frozen matched operation");
       own = value;
     },
     enumerable: true,

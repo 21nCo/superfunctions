@@ -257,7 +257,7 @@ function* objectsOf(root: object): Generator<object> {
 
 /**
  * Carries the keywords found beside a `$ref` through dereferencing, which merges the siblings into a new object. The
- * field gets a name that no object of the document has, so nothing can hide a mark.
+ * field gets a name that no object and no pointer of the document has, so nothing can hide a mark or point at one.
  */
 const REF_SIBLINGS_FIELD = "x-apifn-ref-siblings";
 
@@ -341,6 +341,7 @@ function prepareReferences(
     source: ReferenceDocument, tokens: string[],
     { aliases = new Set<object>(), directAlias, importSite: outerSite }: PointerOptions
   ): PointerLookup {
+    for (const token of tokens) if (token.startsWith(REF_SIBLINGS_FIELD)) takenFields.add(token);
     let value = source.value;
     let mode: OpenAPIReferenceMode = "node";
     let path: ReferencePath | undefined;
