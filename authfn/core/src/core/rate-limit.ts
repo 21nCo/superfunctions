@@ -5,6 +5,7 @@ import { createRateLimiter } from '@superfunctions/middleware/rate-limit';
 import { AuthFnConfigError, AuthFnRateLimitedError } from './errors.js';
 import { readCookieValues, resolveCookiePolicy } from './cookies.js';
 import { resolveEnvironment } from './environment.js';
+import { emitAuthEvent, eventRequestId } from './observability.js';
 import type {
   AuthFnRateLimitCategory,
   AuthFnRateLimitConfig,
@@ -177,6 +178,15 @@ export function createAuthFnRateLimitMiddleware(
         counted = false;
         const result = await limiter.check({ key: check.key, limit: limiterLimit(check.limit) });
         if (!result.allowed) {
+          const key = check.dimension === 'ip' ? await hashIdentifier(ip) : identifierHash;
+          // Not awaited, so a slow event sink cannot hold up the refusal. The
+          // path is left out because it can carry ids.
+          void emitAuthEvent(config, {
+            type: 'authfn.rate_limited',
+            requestId: eventRequestId(request),
+            outcome: 'rejected',
+            metadata: { scope, dimension: check.dimension, key }
+          });
           throw new AuthFnRateLimitedError(undefined, {
             path,
             scope,

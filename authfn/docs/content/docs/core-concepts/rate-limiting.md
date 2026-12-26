@@ -152,7 +152,13 @@ If you're multi-region and want a shared global limit (so that a credential-stuf
 
 ## Observability
 
-Every `429` response emits `authfn.rate_limited`. The event carries `metadata` with the route, the limiter that fired, and any `retryAfterMs`.
+Every request the built-in limiter refuses emits one `authfn.rate_limited` event with `outcome: 'rejected'`. Its `metadata` has:
+
+- `scope`: the route category, such as `password` or `otp-send`.
+- `dimension`: the limit that refused the request, `ip` or `identifier`.
+- `key`: the SHA-256 hash (hex) of the client IP or the identifier, so you can group refusals without the raw value. The hash is unsalted, so someone with the event can still test a guessed IP or email against it. Treat it as pseudonymous, not anonymous.
+
+The limiter doesn't wait for your event sink, and a sink that fails doesn't change the `429`. A `429` thrown by your own hook, or by a used-up OTP or two-factor challenge, doesn't emit this event.
 
 ## Related
 
