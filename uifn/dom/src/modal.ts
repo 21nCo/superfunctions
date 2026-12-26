@@ -94,11 +94,10 @@ function composedContains(ancestor: Node, node: Node | undefined): boolean {
  */
 function isolationContainers(
   root: UIFnDomRoot,
-  document: Document,
   content: Element | null,
   portalNode?: Element | null,
 ): ParentNode[] {
-  const top: ParentNode = root.nodeType === 9 ? document.body ?? document.documentElement : root;
+  const top = root.nodeType === 9 ? (root as Document).body ?? (root as Document).documentElement : root;
   const containers = [top];
   const start = portalNode ?? content;
   if (!start || !composedContains(top, start)) return containers;
@@ -191,7 +190,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     restoreIsolation();
     if (record.options.isolate === false) return;
     const protectedElements = activeProtected(record);
-    const containers = isolationContainers(scope.root, scope.document, resolveContent(record), record.options.portalNode);
+    const containers = isolationContainers(scope.root, resolveContent(record), record.options.portalNode);
     const modalContents = records.map(resolveContent);
     for (const container of containers) {
       for (const child of container.children) {
