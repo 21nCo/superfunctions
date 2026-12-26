@@ -137,6 +137,28 @@
           }
         }
       },
+      "patch": {
+        "operationId": "updateApiKey",
+        "summary": "Update an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      },
       "delete": {
         "operationId": "revokeApiKey",
         "summary": "Revoke an API key for the current user",
@@ -152,6 +174,106 @@
               "type": "string"
             }
           }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/{keyId}/disable": {
+      "post": {
+        "operationId": "disableApiKey",
+        "summary": "Disable an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/{keyId}/enable": {
+      "post": {
+        "operationId": "enableApiKey",
+        "summary": "Enable an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/{keyId}/rotate": {
+      "post": {
+        "operationId": "rotateApiKey",
+        "summary": "Issue a replacement for an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/root": {
+      "post": {
+        "operationId": "issueRootApiKey",
+        "summary": "Issue a root key for one tenant of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/api-keys/verify": {
+      "post": {
+        "operationId": "verifyApiKey",
+        "summary": "Verify an API key with a root key",
+        "tags": [
+          "authfn"
         ],
         "responses": {
           "200": {
@@ -248,6 +370,20 @@
       "post": {
         "operationId": "verifyOtp",
         "summary": "Verify an email OTP challenge",
+        "tags": [
+          "authfn"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/auth/password/change": {
+      "post": {
+        "operationId": "changePassword",
+        "summary": "Change the signed-in account password after confirming the current password",
         "tags": [
           "authfn"
         ],

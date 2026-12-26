@@ -42,8 +42,13 @@ type AuthFnEvent = {
 | `authfn.oauth.started` | OAuth `start` issued a state and redirected. | success | `provider`, `intent` |
 | `authfn.oauth.completed` | OAuth callback completed and a session was issued. | success | `provider` |
 | `authfn.oauth.failed` | OAuth callback didn't complete. | failure | `provider`, `errorCode` |
-| `authfn.api_key.created` | An API key was issued. | success | `apiKeyId`, `scopes` |
+| `authfn.api_key.created` | An API key was issued. | success | `keyId`, `scopes`, `role` (`root`) for a root key |
+| `authfn.api_key.updated` | An API key's name, scopes, metadata or expiry changed. | success | `keyId`, `fields` (the changed field names), `scopes` when they changed |
+| `authfn.api_key.disabled` | An API key was disabled. | success | `keyId` |
+| `authfn.api_key.enabled` | An API key was enabled. | success | `keyId` |
+| `authfn.api_key.rotated` | A key was issued to replace an API key, which still works. | success | `keyId` (the old key), `replacedByKeyId` (the new key), `scopes`, `role` (`root`) for a root key |
 | `authfn.api_key.revoked` | An API key was revoked. | success | `apiKeyId`, `cause` |
+| `authfn.api_key.verified` | `verifyApiKey` or `POST /auth/api-keys/verify` checked a key for the holder of a root key. | `allowed` / `disabled` / `expired` / `revoked` / `invalid`, and `rate_limited` / `usage_exceeded` with `apiKeyAdmission` | `rootKeyId`, `keyId` unless the outcome is `invalid` |
 | `authfn.2fa.enabled` | 2FA was enrolled and confirmed. | success | `userId` |
 | `authfn.2fa.challenged` | A 2FA challenge was completed (or failed). | success / failure | `errorCode` |
 | `authfn.region.lookup` | A region lookup was performed. | success | `regionId`, `cacheHit` |

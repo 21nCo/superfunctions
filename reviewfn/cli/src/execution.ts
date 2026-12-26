@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
-import { isolatedGitEnvironment, sha256, redactDisplayText, redactText, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "@superfunctions/reviewfn-core";
+import { isolatedGitEnvironment, sha256, redactRetainedLog, redactText, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "@superfunctions/reviewfn-core";
 
 // This image is resolved to a digest before executing any repository command.
 export const TEST_IMAGE = "node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5";
@@ -114,6 +114,7 @@ interface GateExecutionRequest {
   attemptId: string;
   policy: ReviewPolicy;
   signal?: AbortSignal;
+  secrets?: readonly string[];
 }
 
 type GateExecutionFailure =
@@ -352,8 +353,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   }
 
   /** Run one approved gate for the selected attempt. Pass the live receipt to the verifier before rendering it. */
-  public async runGate({ root, commit, gate, runId, attemptId, policy, signal }: GateExecutionRequest): Promise<GateExecutionReceipt> {
+  public async runGate({ root, commit, gate, runId, attemptId, policy, signal, secrets }: GateExecutionRequest): Promise<GateExecutionReceipt> {
     const argv = Object.freeze(Array.isArray(gate.argv) ? [...gate.argv] : []);
+    const runSecrets = Array.isArray(secrets) ? secrets.filter((s): s is string => typeof s === "string") : [];
     const binding = { kind: "live-gate-receipt" as const, gateId: gate.id, runId, attemptId, commit, argv };
     const cleanup: ExecutionCleanup = {};
     const failed = (terminal: GateExecutionFailure): GateExecutionReceipt => ({
@@ -382,9 +384,15 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       if (cleanup.container || cleanup.archive) {
         return failed({ status: "crashed", reason: "cleanup", exitCode: capture.exitCode });
       }
-      const stdout = await this.retainGateLog("test-stdout", capture.stdout, policy);
+      const stdoutText = redactRetainedLog(capture.stdout, runSecrets);
+      const stderrText = redactRetainedLog(capture.stderr, runSecrets);
+      if (stdoutText === undefined || stderrText === undefined ||
+          Buffer.byteLength(stdoutText) + Buffer.byteLength(stderrText) > policy.limits.maxOutputBytes) {
+        return failed({ status: "output-limited" });
+      }
+      const stdout = await this.retainGateLog("test-stdout", stdoutText, policy);
       if (signal?.aborted) return canceled();
-      const stderr = await this.retainGateLog("test-stderr", capture.stderr, policy);
+      const stderr = await this.retainGateLog("test-stderr", stderrText, policy);
       if (signal?.aborted) return canceled();
       return { ...binding, terminal: { status: "completed", exitCode: capture.exitCode }, stdout, stderr };
     } catch (error) {
@@ -396,8 +404,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     }
   }
 
-  private async retainGateLog(kind: "test-stdout" | "test-stderr", raw: string, policy: ReviewPolicy) {
-    const text = redactDisplayText(raw);
+  private async retainGateLog(kind: "test-stdout" | "test-stderr", text: string, policy: ReviewPolicy) {
     const digest = sha256(text);
     const stored = await this.artifacts?.put(kind, text, policy.retention.testLogDays);
     if (!stored || stored.digest !== digest || stored.id !== `${kind}-${digest}`) throw new Error("Unable to retain gate log.");

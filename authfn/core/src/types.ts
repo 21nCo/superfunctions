@@ -3,6 +3,7 @@ import type { DeliveryProvider, DeliveryResult, EmailDeliveryRequest } from '@su
 import type { Adapter, RuntimeStores, TableSchema } from '@superfunctions/db';
 import type { Route, Router } from '@superfunctions/http';
 import type { ObservationEvent, ObservabilityInput, SuperfunctionObservability } from '@superfunctions/observability';
+import type { ApiKeyAdmission } from './core/api-keys.js';
 import type { AuthFnErrorCode } from './core/errors.js';
 import type { AuthFnScopeRegistry } from './core/scopes.js';
 import type { AuthFnCredentialPlacementSource } from './core/credential-placement-lifecycle.js';
@@ -307,7 +308,12 @@ export type AuthFnEventType =
   | 'authfn.oauth.failed'
   | 'authfn.oauth.token_exchange'
   | 'authfn.api_key.created'
+  | 'authfn.api_key.updated'
+  | 'authfn.api_key.disabled'
+  | 'authfn.api_key.enabled'
+  | 'authfn.api_key.rotated'
   | 'authfn.api_key.revoked'
+  | 'authfn.api_key.verified'
   | 'authfn.2fa.enabled'
   | 'authfn.2fa.challenged'
   | 'authfn.region.lookup'
@@ -660,6 +666,15 @@ export interface AuthFnConfig<TPlugins extends AuthFnPluginList = AuthFnPluginLi
    * Omit to allow only `*`.
    */
   scopes?: AuthFnScopeRegistry;
+  /**
+   * Lets a repeated `verifyApiKey` call for one key and root scope ask for the
+   * key and its owner at once and write nothing. `lastUsedAt` and `updatedAt`
+   * can then be up to 60 seconds behind. Every call reads the stored key, so a
+   * revocation applies to the next call. With read replicas or a query cache,
+   * such as Hyperdrive's default one, a revocation can arrive late while this
+   * is on: leave it off there. Off by default.
+   */
+  apiKeyVerificationCache?: boolean;
 }
 
 export type AuthFnRateLimitMode = 'strict' | 'best-effort' | 'local';
@@ -708,6 +723,13 @@ export interface AuthFnServerConfig {
   stores?: RuntimeStores;
   /** Rate-limit policy for AuthFn routes; omit to disable rate limiting. */
   rateLimit?: AuthFnRateLimitConfig;
+  /**
+   * Admits or refuses each request with a key that `verifyApiKey` found allowed,
+   * such as by a per-key rate limit or a quota. It runs on every such check,
+   * also with `apiKeyVerificationCache`, and before the key is marked as used.
+   * The check fails when it throws or its answer is still pending after 3 seconds.
+   */
+  apiKeyAdmission?: ApiKeyAdmission;
   /** Resolves request-specific authority, base URL, region, cookie, and OAuth environment values. */
   environment?: AuthFnEnvironmentResolver;
   /** Lifecycle hooks for overriding or observing core AuthFn user, session, account, and plugin behavior. */

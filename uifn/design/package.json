@@ -26,7 +26,7 @@
     "@iterbar/react": "0.6.0",
     "@iterbar/svelte": "0.6.0",
     "@types/react": "^18.2.0",
-    "@uifn/components-react": "0.0.41",
+    "@uifn/components-react": "0.0.42",
     "@uifn/components-svelte": "0.0.33",
     "ajv": "8.20.0",
     "esbuild": "0.21.5",

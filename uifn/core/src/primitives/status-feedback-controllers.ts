@@ -147,28 +147,70 @@ function patchToastInput(input: UIFnToastInput, patch: Partial<UIFnToastInput>, 
   const definedPatch = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
   return normalizeToastInput({ ...input, ...definedPatch, id: input.id }, fallback);
 }
+const toastInputKeys = ['id', 'title', 'description', 'duration', 'politeness', 'dedupeKey'] as const satisfies readonly (keyof UIFnToastInput)[];
+/** A copy of a list entry without the fields an app keeps on it for itself, such as a callback, which state cannot hold. */
+function pickToastInput(toast: UIFnToastInput): UIFnToastInput {
+  return Object.fromEntries(toastInputKeys.filter((key) => toast[key] !== undefined).map((key) => [key, toast[key]])) as unknown as UIFnToastInput;
+}
+/** What a listed toast falls back to when a later list leaves the field out. */
+function toastInputDefaults(id: string, duration: number | null): UIFnToastInput {
+  return { id, title: '', description: '', politeness: 'polite', duration, dedupeKey: id };
+}
+/** The fields that differ between two list entries for the same toast, or null when none do. */
+function diffToastInput(previous: UIFnToastInput, next: UIFnToastInput, duration: number | null): Partial<UIFnToastInput> | null {
+  const defaults = toastInputDefaults(next.id, duration);
+  const value = (toast: UIFnToastInput, key: keyof UIFnToastInput) => key === 'duration' ? normalizeToastDuration(toast.duration, duration) : toast[key];
+  const changed = toastInputKeys.filter((key) => !Object.is(value(previous, key), value(next, key)));
+  return changed.length ? Object.fromEntries(changed.map((key) => [key, next[key] === undefined ? defaults[key] : next[key]])) : null;
+}
 export function createToastController(props: ToastProps = {}, env: UIFnEnvironment = {}): ToastController {
-  const resolved = createUIFnEnvironment(env); const { id } = createUIFnPhase10Ids('Toast', 'toast', env); const limit = Math.max(1, props.limit ?? 3); const duration = normalizeToastDuration(props.duration, 5000); const timers = new Map<string, { handle: unknown; startedAt: number }>();
+  const resolved = createUIFnEnvironment(env); const { id } = createUIFnPhase10Ids('Toast', 'toast', env); const limit = Math.max(1, props.limit ?? 3); const duration = normalizeToastDuration(props.duration, 5000); const timers = new Map<string, { handle: unknown; startedAt: number }>(); const announcedIds = new Set<string>();
   const toRecord = (input: UIFnToastInput): UIFnToastRecord => { const toast = normalizeToastInput(input, duration); return Object.freeze({ ...toast, politeness: toast.politeness ?? 'polite', status: 'visible', remaining: toast.duration ?? null, createdAt: resolved.now(), swipeOffset: 0 }); };
   const initial = Object.freeze((props.toasts ?? []).map((toast) => normalizeToastInput(toast, duration)));
   const store = createStateChannel<ToastState>({ visible: Object.freeze(initial.slice(0, limit).map(toRecord)), queued: Object.freeze(initial.slice(limit)), pauseReasons: Object.freeze([]), announcements: Object.freeze([]), callbackOrder: Object.freeze([]), destroyed: false });
+  // The actions read the state with every queued write applied. Inside a store subscriber the published state is behind,
+  // and a write built from it would drop the one before.
+  const latest = store.getQueuedState;
+  const find = (toastId: string) => latest().visible.find((toast) => toast.id === toastId);
   const clearTimer = (toastId: string) => { const timer = timers.get(toastId); if (!timer) return; resolved.scheduler.clearTimeout(timer.handle); timers.delete(toastId); };
-  const replaceRecord = (toastId: string, update: (toast: UIFnToastRecord) => UIFnToastRecord) => store.patchState({ visible: Object.freeze(store.getState().visible.map((toast) => toast.id === toastId ? update(toast) : toast)) });
-  const schedule = (toast: UIFnToastRecord) => { clearTimer(toast.id); if (toast.remaining === null || toast.remaining <= 0 || store.getState().pauseReasons.length) return; const startedAt = resolved.now(); const handle = resolved.scheduler.setTimeout(() => { timers.delete(toast.id); actions.dismiss(toast.id, 'timeout'); }, toast.remaining); timers.set(toast.id, { handle, startedAt }); };
-  const announceToast = (toast: UIFnToastRecord) => { const state = store.getState(); if (state.announcements.some((entry) => entry.id === toast.id)) return; const announcement = { id: toast.id, politeness: toast.politeness ?? 'polite' }; store.patchState({ announcements: Object.freeze([...state.announcements, announcement]) }); props.onAnnounce?.(toast.id, announcement.politeness); };
-  const promote = () => { const state = store.getState(); if (state.visible.length >= limit || !state.queued.length) return; const next = toRecord(state.queued[0]); store.patchState({ visible: Object.freeze([...state.visible, next]), queued: Object.freeze(state.queued.slice(1)) }); announceToast(next); schedule(next); };
+  const replaceRecord = (toastId: string, update: (toast: UIFnToastRecord) => UIFnToastRecord) => store.patchState({ visible: Object.freeze(latest().visible.map((toast) => toast.id === toastId ? update(toast) : toast)) });
+  const schedule = (toast: UIFnToastRecord) => { clearTimer(toast.id); if (toast.remaining === null || toast.remaining <= 0 || latest().pauseReasons.length || latest().destroyed) return; const startedAt = resolved.now(); const handle = resolved.scheduler.setTimeout(() => { timers.delete(toast.id); actions.dismiss(toast.id, 'timeout'); }, toast.remaining); timers.set(toast.id, { handle, startedAt }); };
+  const announceToast = (toast: UIFnToastRecord) => { if (announcedIds.has(toast.id)) return; announcedIds.add(toast.id); const state = latest(); const announcement = { id: toast.id, politeness: toast.politeness ?? 'polite' }; store.patchState({ announcements: Object.freeze([...state.announcements, announcement]) }); props.onAnnounce?.(toast.id, announcement.politeness); };
+  // A subscriber or onAnnounce can patch or dismiss the toast, so each step reads it again.
+  const present = (toastId: string) => {
+    const toast = find(toastId);
+    if (toast) announceToast(toast);
+    const announced = find(toastId);
+    if (announced) schedule(announced);
+  };
+  const patchToast = (toastId: string, patch: Partial<UIFnToastInput>) => {
+    if (find(toastId)) replaceRecord(toastId, (toast) => { const next = patchToastInput(toast, patch, duration); return Object.freeze({ ...toast, ...next, id: toast.id, remaining: patch.duration !== undefined ? next.duration ?? null : toast.remaining }); });
+    else store.patchState({ queued: Object.freeze(latest().queued.map((toast) => toast.id === toastId ? patchToastInput(toast, patch, duration) : toast)) });
+  };
   const actions: ToastActions = {
-    add(input) { const normalized = normalizeToastInput(input, duration); const state = store.getState(); const duplicate = [...state.visible, ...state.queued].find((toast) => (normalized.dedupeKey ?? normalized.id) === (toast.dedupeKey ?? toast.id)); if (duplicate && (props.duplicatePolicy ?? 'ignore') === 'ignore') return; if (duplicate && props.duplicatePolicy === 'replace') { actions.update(duplicate.id, normalized); return; } if (state.visible.length < limit) { const toast = toRecord(normalized); store.patchState({ visible: Object.freeze([...state.visible, toast]) }); announceToast(toast); schedule(toast); } else store.patchState({ queued: Object.freeze([...state.queued, normalized]) }); },
-    update(toastId, patch) { const state = store.getState(); if (state.visible.some((toast) => toast.id === toastId)) { replaceRecord(toastId, (toast) => { const next = patchToastInput(toast, patch, duration); const durationChanged = patch.duration !== undefined; return Object.freeze({ ...toast, ...next, id: toast.id, remaining: durationChanged ? next.duration ?? null : toast.remaining }); }); const next = store.getState().visible.find((toast) => toast.id === toastId); if (next) schedule(next); } else store.patchState({ queued: Object.freeze(state.queued.map((toast) => toast.id === toastId ? patchToastInput(toast, patch, duration) : toast)) }); },
-    dismiss(toastId, reason = 'programmatic') { if (!store.getState().visible.some((toast) => toast.id === toastId)) { store.patchState({ queued: Object.freeze(store.getState().queued.filter((toast) => toast.id !== toastId)) }); return; } clearTimer(toastId); replaceRecord(toastId, (toast) => Object.freeze({ ...toast, status: 'exiting' })); const state = store.getState(); store.patchState({ callbackOrder: Object.freeze([...state.callbackOrder, `dismiss:${toastId}:${reason}`]) }); props.onDismiss?.(toastId, reason); actions.remove(toastId); },
-    remove(toastId) { clearTimer(toastId); const state = store.getState(); if (!state.visible.some((toast) => toast.id === toastId)) return; store.patchState({ visible: Object.freeze(state.visible.filter((toast) => toast.id !== toastId)), callbackOrder: Object.freeze([...state.callbackOrder, `remove:${toastId}`]) }); props.onRemove?.(toastId); promote(); },
-    pause(reason) { const state = store.getState(); if (state.pauseReasons.includes(reason)) return; for (const toast of state.visible) { const timer = timers.get(toast.id); if (timer && toast.remaining !== null) { const remaining = Math.max(0, toast.remaining - (resolved.now() - timer.startedAt)); clearTimer(toast.id); replaceRecord(toast.id, (current) => Object.freeze({ ...current, remaining, status: 'paused' })); } } store.patchState({ pauseReasons: Object.freeze([...store.getState().pauseReasons, reason]) }); },
-    resume(reason) { const state = store.getState(); const pauseReasons = Object.freeze(state.pauseReasons.filter((entry) => entry !== reason)); store.patchState({ pauseReasons, visible: Object.freeze(state.visible.map((toast) => Object.freeze({ ...toast, status: pauseReasons.length ? 'paused' : 'visible' }))) }); if (!pauseReasons.length) store.getState().visible.forEach(schedule); },
+    add(input) { const normalized = normalizeToastInput(input, duration); const state = latest(); const duplicate = [...state.visible, ...state.queued].find((toast) => (normalized.dedupeKey ?? normalized.id) === (toast.dedupeKey ?? toast.id)); if (duplicate && (props.duplicatePolicy ?? 'ignore') === 'ignore') return; if (duplicate && props.duplicatePolicy === 'replace') { actions.update(duplicate.id, normalized); return; } if (state.visible.length < limit) { const toast = toRecord(normalized); store.patchState({ visible: Object.freeze([...state.visible, toast]) }); present(toast.id); } else store.patchState({ queued: Object.freeze([...state.queued, normalized]) }); },
+    update(toastId, patch) { patchToast(toastId, patch); const toast = find(toastId); if (toast) schedule(toast); },
+    dismiss(toastId, reason = 'programmatic') { if (!latest().visible.some((toast) => toast.id === toastId)) { store.patchState({ queued: Object.freeze(latest().queued.filter((toast) => toast.id !== toastId)) }); return; } clearTimer(toastId); replaceRecord(toastId, (toast) => Object.freeze({ ...toast, status: 'exiting' })); const state = latest(); store.patchState({ callbackOrder: Object.freeze([...state.callbackOrder, `dismiss:${toastId}:${reason}`]) }); props.onDismiss?.(toastId, reason); actions.remove(toastId); },
+    remove(toastId) {
+      clearTimer(toastId);
+      const state = latest();
+      if (!state.visible.some((toast) => toast.id === toastId)) return;
+      announcedIds.delete(toastId);
+      const visible = state.visible.filter((toast) => toast.id !== toastId);
+      // The first queued toast takes the slot in the same write, so nothing added by a subscriber or onRemove gets ahead.
+      const promoted = visible.length < limit ? state.queued[0] : undefined;
+      if (promoted) visible.push(toRecord(promoted));
+      store.patchState({ visible: Object.freeze(visible), queued: promoted ? Object.freeze(state.queued.slice(1)) : state.queued, callbackOrder: Object.freeze([...state.callbackOrder, `remove:${toastId}`]) });
+      props.onRemove?.(toastId);
+      if (promoted) present(promoted.id);
+    },
+    pause(reason) { const state = latest(); if (state.pauseReasons.includes(reason)) return; for (const toast of state.visible) { const timer = timers.get(toast.id); if (timer && toast.remaining !== null) { const remaining = Math.max(0, toast.remaining - (resolved.now() - timer.startedAt)); clearTimer(toast.id); replaceRecord(toast.id, (current) => Object.freeze({ ...current, remaining, status: 'paused' })); } } store.patchState({ pauseReasons: Object.freeze([...latest().pauseReasons, reason]) }); },
+    resume(reason) { const state = latest(); const pauseReasons = Object.freeze(state.pauseReasons.filter((entry) => entry !== reason)); store.patchState({ pauseReasons, visible: Object.freeze(state.visible.map((toast) => Object.freeze({ ...toast, status: pauseReasons.length ? 'paused' : 'visible' }))) }); if (!pauseReasons.length) latest().visible.forEach(schedule); },
     swipeStart(toastId) { replaceRecord(toastId, (toast) => Object.freeze({ ...toast, status: 'swiping' })); },
     swipeMove(toastId, offset) { replaceRecord(toastId, (toast) => Object.freeze({ ...toast, status: 'swiping', swipeOffset: offset })); },
-    swipeEnd(toastId, threshold = 40) { const toast = store.getState().visible.find((entry) => entry.id === toastId); if (!toast) return; if (Math.abs(toast.swipeOffset) >= threshold) actions.dismiss(toastId, 'swipe'); else actions.swipeCancel(toastId); },
-    swipeCancel(toastId) { replaceRecord(toastId, (toast) => Object.freeze({ ...toast, status: store.getState().pauseReasons.length ? 'paused' : 'visible', swipeOffset: 0 })); },
-    routeChange() { const visible = [...store.getState().visible]; store.patchState({ queued: Object.freeze([]) }); visible.forEach((toast) => actions.dismiss(toast.id, 'route-change')); },
+    swipeEnd(toastId, threshold = 40) { const toast = latest().visible.find((entry) => entry.id === toastId); if (!toast) return; if (Math.abs(toast.swipeOffset) >= threshold) actions.dismiss(toastId, 'swipe'); else actions.swipeCancel(toastId); },
+    swipeCancel(toastId) { replaceRecord(toastId, (toast) => Object.freeze({ ...toast, status: latest().pauseReasons.length ? 'paused' : 'visible', swipeOffset: 0 })); },
+    routeChange() { const visible = [...latest().visible]; store.patchState({ queued: Object.freeze([]) }); visible.forEach((toast) => actions.dismiss(toast.id, 'route-change')); },
   };
   const get = (toastId: string) => store.getState().visible.find((toast) => toast.id === toastId);
   const parts: ToastControllerParts = {
@@ -189,8 +231,71 @@ export function createToastController(props: ToastProps = {}, env: UIFnEnvironme
       on: { click: () => actions.dismiss(toastId, 'close') },
     }), { id: true, aria: ['controls', 'label'] }),
   };
+  // Copies of the last `toasts` list. Diffing against it, not against what is on screen, keeps a toast the user
+  // dismissed from coming back while the app still lists it, and leaves toasts added through actions alone unless the
+  // list names their id.
+  const copyList = (toasts: readonly UIFnToastInput[]) => new Map(toasts.map((toast) => [toast.id, pickToastInput(toast)]));
+  let listed = copyList(props.toasts ?? []);
+  // The entry each listed toast was last added or patched with. It trails `listed` while an update is running, so a
+  // nested update patches from what was really applied, and the update around it finds nothing left to patch.
+  const applied = new Map(listed);
+  // Shared by nested updates: listed ids still to be added, and ids taken out of the queue but not yet reported.
+  const unadded = new Set<string>();
+  const unreported = new Set<string>();
+  const syncToasts = (toasts: readonly UIFnToastInput[]) => {
+    const previous = listed;
+    const next = listed = copyList(toasts);
+    const removed = [...previous.keys()].filter((toastId) => !next.has(toastId));
+    for (const toastId of next.keys()) if (!previous.has(toastId)) unadded.add(toastId);
+    const dropped = new Set(removed);
+    for (const toastId of removed) unadded.delete(toastId);
+    for (const toast of latest().queued) if (dropped.has(toast.id)) unreported.add(toast.id);
+    // A removed toast that is still shown keeps its entry until it is dismissed: listed again before that, it is patched.
+    for (const toastId of removed) if (!find(toastId) || find(toastId)?.status === 'exiting') applied.delete(toastId);
+    // Queued removals and patches go first, in one write, so a slot freed by a subscriber or below never shows or
+    // announces a removed or outdated toast.
+    const queued = latest().queued.filter((toast) => !dropped.has(toast.id)).map((toast) => {
+      const before = applied.get(toast.id);
+      const entry = next.get(toast.id);
+      if (!before || !entry || find(toast.id)) return toast;
+      applied.set(toast.id, entry);
+      const patch = diffToastInput(before, entry, duration);
+      return patch ? patchToastInput(toast, patch, duration) : toast;
+    });
+    store.patchState({ queued: Object.freeze(queued) });
+    // Subscribers, onDismiss and onAnnounce can pass a newer list from inside these loops, so each step reads the
+    // latest one.
+    for (const toastId of next.keys()) {
+      const before = applied.get(toastId);
+      const toast = listed.get(toastId);
+      if (!before || !toast) continue;
+      // Listed again after a removal that was not carried out yet: a toast still shown is patched, any other is added.
+      if (unadded.has(toastId) && (find(toastId)?.status ?? 'exiting') === 'exiting') continue;
+      unadded.delete(toastId);
+      applied.set(toastId, toast);
+      const patch = diffToastInput(before, toast, duration);
+      if (!patch) continue;
+      // Only a new duration starts the timer again, so repeated text changes cannot keep a toast open.
+      if (patch.duration === undefined) patchToast(toastId, patch);
+      else actions.update(toastId, patch);
+    }
+    // An exiting toast is already being dismissed: the app is dropping it from its list in response.
+    for (const toastId of removed) {
+      const toast = find(toastId);
+      const wasQueued = unreported.delete(toastId);
+      if (listed.has(toastId)) continue;
+      applied.delete(toastId);
+      if (toast) { if (toast.status !== 'exiting') actions.dismiss(toastId, 'controlled'); }
+      else if (wasQueued) {
+        store.patchState({ callbackOrder: Object.freeze([...latest().callbackOrder, `dismiss:${toastId}:controlled`]) });
+        props.onDismiss?.(toastId, 'controlled');
+      }
+    }
+    // The newest list, in its order: a nested update also adds what the update around it had not added yet.
+    for (const [toastId, toast] of listed) if (unadded.delete(toastId)) { applied.set(toastId, toast); actions.add(toast); }
+  };
   store.getState().visible.forEach((toast) => { announceToast(toast); schedule(toast); });
-  return createUIFnPhase10Controller({ store, actions, parts, env, destroy() { timers.forEach((timer) => resolved.scheduler.clearTimeout(timer.handle)); timers.clear(); store.patchState({ destroyed: true }); } });
+  return createUIFnPhase10Controller({ store, actions, parts, env, update(inputs: Partial<ToastProps>) { if (inputs.toasts) syncToasts(inputs.toasts); }, destroy() { timers.forEach((timer) => resolved.scheduler.clearTimeout(timer.handle)); timers.clear(); store.patchState({ destroyed: true }); } });
 }
 
 export function assertUIFnAnnouncementBudget(actual: number, maximum: number): void { if (actual <= maximum) return; const error = new Error('UIFN_ANNOUNCEMENT_FLOOD') as Error & { code: string }; error.code = 'UIFN_ANNOUNCEMENT_FLOOD'; throw error; }
