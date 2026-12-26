@@ -98,7 +98,7 @@ An `Input.Root` or `Textarea.Root` rendered inside `Field.Root` becomes the fiel
 
 ### Text typed before the scripts load
 
-Text a person types in a server-rendered `Input.Root` before the page's scripts load stays in the field and is sent with the form. The app is told, once and through `bind:value` or `oninput`, only when it gives the Input a `value`; an empty string counts, `undefined` does not. So start a bound text as `''`:
+Text a person types in a server-rendered `Input.Root` or `Textarea.Root` before the page's scripts load stays in the field and is sent with the form. The app is told once, through `bind:value` or `oninput`:
 
 ```svelte
 <script>
@@ -106,6 +106,24 @@ Text a person types in a server-rendered `Input.Root` before the page's scripts 
 </script>
 
 <Input.Root name="name" bind:value={name} />
+```
+
+### Clearing and form reset
+
+Text the app gives an `Input.Root` or `Textarea.Root` is the app's. Text a person types while the app gives no value (`undefined` or `null`) stays the field's own, also when the app takes it with `bind:value` or `oninput`.
+
+- When the app takes a text away (`undefined`, `null` or `''`), the field is empty, also with a `defaultValue`.
+- A form reset puts the field's own text back to the `defaultValue`, or empties the field, and later updates leave it so. The app is not told: a variable that took the text still holds it.
+- A form reset does not change text that is the app's. A Textarea shows its `defaultValue` (or nothing) until its next update, which shows the app's text again; an Input keeps showing the app's text.
+- What the app does in the form's `onreset` wins: a text it stores there is shown, and a text it takes away leaves the field empty, even with a `defaultValue`.
+
+So clear or restore a bound text in `onreset`:
+
+```svelte
+<form onreset={() => { note = ''; }}>
+  <Textarea.Root name="note" bind:value={note} />
+  <button type="reset">Start over</button>
+</form>
 ```
 
 ## Forms and portals

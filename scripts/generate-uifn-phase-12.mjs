@@ -152,13 +152,15 @@ function rootComponent(primitive) {
   const callbackNames = bindings.flatMap(({ callback }) => callback ? [callback] : []);
   const nativeInput = primitive.implementationKind === 'typed-static-contract'
     && primitive.controlledModel?.changeEvents?.includes('NATIVE_CHANGE')
-    && element === 'input';
+    && (element === 'input' || element === 'textarea');
   if (name === 'Button') return buttonRootComponent();
   const adapterOnlyBindings = primitive.name === 'FileUpload'
     ? ` & { files?: Parameters<NonNullable<${input}['onFilesChange']>>[0] }`
     : '';
+  const nativeElement = element === 'textarea' ? 'HTMLTextAreaElement' : 'HTMLInputElement';
   const destructured = [
     ...valueNames.map((value) => `${value} = $bindable()`),
+    ...(nativeInput ? [`${valueNames[0]}: given`] : []),
     ...callbackNames,
     ...(nativeInput ? ['oninput'] : []),
     'children',
@@ -170,13 +172,25 @@ function rootComponent(primitive) {
     ${value} = next;
     ${callback}?.(next);
   };`).join('\n');
-  const nativeHandler = nativeInput ? `  const handleInput = (event: Event) => {
-    ${valueNames[0]} = (event.currentTarget as HTMLInputElement).value as typeof ${valueNames[0]};
+  // `value` also holds an edit the app does not take; `given` is only what the app gives. An Input keeps such an edit over
+  // the app's value until the app gives another one, and a Textarea shows the app's value on its next update.
+  const nativeValue = element === 'textarea' ? 'given ?? undefined' : `given == null ? undefined : ${valueNames[0]}`;
+  const nativeHandler = nativeInput ? `  const typedText = new SvelteTypedText();
+  const handleInput = (event: Event) => {
+    const field = event.currentTarget as ${nativeElement};
+    typedText.record(field.value, given);
+    ${valueNames[0]} = field.value as typeof ${valueNames[0]};
+    const isTaken = given != null;
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
-  };` : '';
+    if (isTaken && given == null) {
+      typedText.forget();
+      emptyTextField(field);
+    }
+  };
+  $effect.pre(() => typedText.follow(given));` : '';
   const runtimeEntries = [
     '...rest',
-    ...valueNames,
+    ...(nativeInput ? [`${valueNames[0]}: ${nativeValue}`] : valueNames),
     ...bindings.filter(({ callback }) => callback).map(({ value, callback }) => `${callback}: handle${pascal(value)}Change`),
     ...(nativeInput ? ['oninput: handleInput'] : []),
   ];
@@ -185,7 +199,7 @@ function rootComponent(primitive) {
   import type { ${input} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
-${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
+${earlyEdit.importLine}${nativeInput ? "  import { emptyTextField } from '../../internal/props.js';\n  import { SvelteTypedText } from '../../internal/typed-text.js';\n" : ''}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<${input}, '${element}'>${adapterOnlyBindings};
   let { ${destructured.join(', ')} }: Props = $props();
@@ -199,7 +213,7 @@ ${handlers}${handlers && nativeHandler ? '\n' : ''}${nativeHandler}
   props={runtimeProps}
   {children}
   {render}
-  bind:ref${earlyEdit.prop}
+  bind:ref${earlyEdit.prop}${nativeInput ? '\n  {typedText}' : ''}
 />
 `;
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.44
+
+- Textarea: `bind:value` reaches the app, and typing in the middle keeps the caret and undo.
+- Input and Textarea: typed text stays when another prop changes, a value the app takes away empties the field, and a form reset goes back to the `defaultValue`; see `@uifn/svelte` 0.0.45.
+
 ## 0.0.43
 
 - Update dependency pins for the controlled Toast list in @uifn/core.

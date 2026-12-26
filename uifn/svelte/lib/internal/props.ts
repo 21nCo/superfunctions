@@ -8,6 +8,7 @@ import {
 } from '@uifn/adapter-kit';
 import type { UIFnPartProps, UIFnPartRef } from '@uifn/core/parts';
 import type { SvelteEarlyEditReader } from './early-edits.js';
+import type { SvelteTypedText } from './typed-text.js';
 
 type DomEventHandler = (event: Event) => void;
 
@@ -34,6 +35,19 @@ function assignRef<TElement>(ref: UIFnPartRef<TElement>, value: TElement | null)
 function holdsValue(node: HTMLInputElement, value: unknown): boolean {
   if (node.value === String(value)) return true;
   return typeof value === 'number' && node.type === 'number' && node.value !== '' && Number(node.value) === value;
+}
+
+/** Whether the control's live value is text. In other inputs the value is the attribute, which would be sent or shown. */
+function holdsText(node: HTMLElement, type: unknown = (node as HTMLInputElement).type): boolean {
+  return node.localName === 'textarea' || (node.localName === 'input' && !VALUE_IS_ATTRIBUTE.test(String(type)));
+}
+
+/**
+ * Empties a text field, also one that reports '': it may show a partly typed date, and without a write an untouched field
+ * would show its default.
+ */
+export function emptyTextField(node: HTMLElement): void {
+  if (holdsText(node)) (node as HTMLInputElement).value = '';
 }
 
 function setAttribute(node: HTMLElement, name: string, value: unknown): void {
@@ -174,6 +188,7 @@ export function createSveltePartAction(
   register: (node: HTMLElement | null) => void,
   afterCommit: () => void = () => undefined,
   readEarlyEdit?: SvelteEarlyEditReader,
+  typedText?: SvelteTypedText,
 ) {
   return (node: HTMLElement, initial: UIFnPartProps = {}) => {
     let currentRef: UIFnPartRef<unknown> | undefined;
@@ -182,7 +197,29 @@ export function createSveltePartAction(
     let inlineStyleParser: CSSStyleDeclaration | undefined;
     let inlineStyle: { original: string | null; applied: string } | undefined;
     let eventCleanups: Array<() => void> = [];
-    let appliedValue: unknown;
+    let appliedValue = typedText?.applied;
+    let isNew = true;
+    let clearedBy: Event | undefined;
+    let repairedReset: Event | undefined;
+    let repair: ReturnType<typeof setTimeout> | undefined;
+
+    // On a real click the page renders between the reset listeners, before the browser resets the fields. What the app
+    // did there wins, as it does after form.reset(), so it is put back once the browser is done.
+    const repairAfterReset = () => {
+      const reset = typedText?.resetEvent;
+      if (!reset || reset.eventPhase === Event.NONE || reset === repairedReset) return;
+      repairedReset = reset;
+      repair = setTimeout(() => {
+        if (appliedValue == null) {
+          if (clearedBy === reset) emptyTextField(node);
+        } else if (holdsText(node) && !typedText?.isOwn(appliedValue) && !holdsValue(node as HTMLInputElement, appliedValue)) {
+          (node as HTMLInputElement).value = String(appliedValue);
+        }
+      });
+    };
+    const noteReset = (event: Event) => {
+      if (typedText && event.target === (node as HTMLInputElement).form) typedText.resetEvent = event;
+    };
 
     const clearAppliedStyles = () => {
       if (inlineStyle && node.getAttribute('style') === inlineStyle.applied) {
@@ -205,13 +242,23 @@ export function createSveltePartAction(
         if (attributes.value !== undefined && textarea.value === textarea.defaultValue) textarea.value = textarea.defaultValue;
         textarea.defaultValue = nextDefault;
       }
-      // The app took the value away: the text is no longer its own, so the field starts empty. In an input that does not
-      // hold text, the value is its attribute, and an empty one would be sent or shown.
       const { value: nextValue = null } = attributes;
-      const holdsText = node.localName === 'textarea'
-        || (node.localName === 'input' && !VALUE_IS_ATTRIBUTE.test(String(attributes.type ?? (node as HTMLInputElement).type)));
-      if (appliedValue != null && nextValue === null && holdsText) (node as HTMLInputElement).value = '';
+      if (holdsText(node, attributes.type)) {
+        const field = node as HTMLInputElement;
+        if (nextValue === null && appliedValue != null) {
+          // The app took the value away: the text is no longer its own, so the field starts empty.
+          emptyTextField(node);
+          clearedBy = typedText?.resetEvent;
+        } else if (typedText && (nextValue === null ? isNew : typedText.isOwn(nextValue))) {
+          // The field's own text is not its default, so it is no attribute. An element the app swapped in gets it here.
+          if (typedText.text !== undefined && !holdsValue(field, nextValue ?? typedText.text)) field.value = typedText.text;
+          delete attributes.value;
+        }
+      }
+      isNew = false;
       appliedValue = nextValue;
+      if (typedText) typedText.applied = nextValue;
+      repairAfterReset();
       const nextAttributes = new Set(
         Object.keys(attributes).filter((name) => name !== 'style'),
       );
@@ -275,6 +322,8 @@ export function createSveltePartAction(
     // Read before anything writes to the node.
     const edit = readEarlyEdit?.(node);
     register(node);
+    const root = typedText && node.getRootNode();
+    root?.addEventListener('reset', noteReset, true);
     apply(edit ? edit.keep(initial) : initial);
     afterCommit();
     edit?.report();
@@ -284,6 +333,8 @@ export function createSveltePartAction(
         afterCommit();
       },
       destroy() {
+        clearTimeout(repair);
+        root?.removeEventListener('reset', noteReset, true);
         eventCleanups.forEach((cleanup) => cleanup());
         appliedAttributes.forEach((name) => setAttribute(node, name, undefined));
         clearAppliedStyles();

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "phase": "PHASE_18-to-PHASE_19",
   "ledgerRevision": "uifn-a11y-ledger-v1",
-  "definitionSha256": "233fd1686244923628b9bd438b16517c79125d9e72685ed62f36d24468dc193e",
+  "definitionSha256": "c9b48f3262f260e99b6fec17d66af052d9f66128a2e29b7a1486f87ea40580d4",
   "jaws": {
     "status": "deferred-by-user",
     "releaseClaim": "Not part of the current 10/10 matrix."

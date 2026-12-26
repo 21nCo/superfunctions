@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Update exact UIfn pins for the Svelte text field fixes.
+
 ## 0.0.43
 
 - Align the front door with the controlled Toast list in @uifn/core.
