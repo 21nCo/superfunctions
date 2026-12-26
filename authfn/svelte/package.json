@@ -1,6 +1,6 @@
 {
   "name": "@authfn/svelte",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "description": "Svelte wrappers for authfn client",
   "type": "module",
   "main": "./dist/index.js",

@@ -37,13 +37,14 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 1. Every host of `@authfn/api-keys` adds three nullable columns to `api_keys` before deploying the release: `external_identity` (at most 255 characters), `display_prefix` (text) and `enabled` (boolean; an integer on SQLite and D1), and the index `idx_authfn_api_keys_external_identity_created_at` on `(external_identity, created_at)`. Regenerate the schema with `@superfunctions/cli generate-schema`, then generate and apply the migration with your migration tool. The AuthFn schema version is now 5. `superfunctions generate-migration` can leave plugin tables out and still record version 5, after which it reports the schema as up to date. Do not apply its output unless it adds the three columns; use your own migration tool instead. Existing keys need no backfill: they count as enabled and keep authenticating.
 2. A custom `schema` passed to `authFnApiKeyPlugin` gets the three columns added where it has none. Add the index to it yourself.
 
-## @authfn/client 0.6.2
+## @authfn/client 0.6.2 and @authfn/svelte 0.5.4
 
 - `createAuthFnClient({ sessionReuse: { maxAgeMs } })` lets `getSession` calls share one request and use a recent signed-in answer again. Every sign-in, sign-out or other change sent through the client drops the answer. `getSession({ fresh: true })` always sends a request, and `client.invalidateSession()` makes the next call send one. When a caller gives up on a check through its `signal`, later calls send their own request instead of waiting for that check. Off by default: without the option every `getSession` call sends a request, as before. A regional client takes the option in `clientOptions`. See [Reusing a recent session check](../sdk/client#reusing-a-recent-session-check).
 - `createAuthFnSessionsScreen` holds the state of a "your sessions and devices" screen: it loads the sessions, puts the current one first, and asks for confirmation before it revokes one.
 - `listApiKeys` takes an optional `limit` and `cursor`. They need an AuthFn server newer than `authfn` 0.13.1. An older server ignores them and returns every key at once, and `nextCursor` is then absent, so a loop over pages must end when `nextCursor` is `null` or absent. See [Listing API keys](../sdk/client#listing-api-keys).
 - In an app with several regions, `prepareEmailAuth` and sign-up report that an account exists earlier, before the sign-up is sent, when another region owns the account. When the lookup was redirected to another region, the error details name the region that owns the account.
-- The package depends on `authfn` 0.13.1 instead of 0.11.0. This does not change how the client behaves.
+- `@authfn/client` depends on `authfn` 0.13.1 instead of 0.11.0. This does not change how the client behaves.
+- `@authfn/svelte` 0.5.4 has the same code as 0.5.3 and needs `@authfn/client` 0.6.2. Update both together: `@authfn/svelte` 0.5.3 accepts only `@authfn/client` 0.6.1.
 
 ## authfn 0.13.1, @authfn/two-factor 0.2.3, @authfn/multi-region 0.4.1 and @authfn/password 0.3.4
 
