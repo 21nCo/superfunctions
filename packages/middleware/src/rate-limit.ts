@@ -15,6 +15,8 @@ export interface RateLimitConfig {
   algorithm?: RateLimitAlgorithm;
   /** Use epoch-aligned counters for fixed windows. Requires an atomic store with `incr`. */
   fixedWindowAlignment?: 'first-hit' | 'epoch';
+  /** Highest `cost` a `check` may pass. A positive integer, 1000 by default. */
+  maxCost?: number;
   now?: () => number;
   observability?: ObservabilityInput;
   component?: string;
@@ -22,6 +24,7 @@ export interface RateLimitConfig {
 
 export interface RateLimitResult {
   allowed: boolean;
+  /** Units left in the window. Above 0 on a denial when the request's `cost` was higher. */
   remaining: number;
   resetAt: string; // ISO8601
   total: number;
@@ -31,6 +34,12 @@ export interface CheckLimitInput {
   key: string;
   windowSeconds?: number;
   limit?: number;
+  /**
+   * Units this request takes from the limit: a positive integer up to `maxCost`,
+   * 1 by default. A cost above 1 needs a first-hit fixed window without an
+   * `atomicStore`.
+   */
+  cost?: number;
 }
 
 export interface CheckManyLimitsInput {
@@ -39,6 +48,8 @@ export interface CheckManyLimitsInput {
   limitsByKey?: Record<string, number>;
   windowSeconds?: number;
   limit?: number;
+  /** Each key is charged 1. Use `check` for a higher cost. */
+  cost?: 1;
 }
 
 export interface RateLimitManyResult {
@@ -55,6 +66,26 @@ export interface RateLimiter {
   checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult>;
   reset(key: string, windowSeconds?: number): Promise<void>;
 }
+
+/** The ways of counting that cannot charge a cost above 1. */
+export type RateLimitUnweightedPath =
+  | 'atomic-epoch'
+  | 'atomic-first-hit'
+  | 'check-many'
+  | 'sliding-window'
+  | 'token-bucket';
+
+/** Thrown before any store call when a cost above 1 is asked of a path that cannot charge it. */
+export class RateLimitCostUnsupportedError extends Error {
+  readonly code = 'RATE_LIMIT_COST_UNSUPPORTED';
+
+  constructor(readonly path: RateLimitUnweightedPath) {
+    super(`RATE_LIMIT_COST_UNSUPPORTED: ${path}`);
+    this.name = 'RateLimitCostUnsupportedError';
+  }
+}
+
+const DEFAULT_MAX_COST = 1000;
 
 interface KVSetInput {
   key: string;
@@ -163,6 +194,10 @@ function validateLimit(limit: number): void {
   }
 }
 
+function isCost(value: unknown, max: number): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= max;
+}
+
 function parseEpochCount(value: string | null): number {
   if (value === null) return 0;
   return /^\d+$/.test(value) ? Number(value) : NaN;
@@ -178,6 +213,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     persistence = createInMemoryKVStore(now),
     atomicStore,
     algorithm = 'fixed-window',
+    maxCost = DEFAULT_MAX_COST,
     observability: observabilityInput,
     component = 'rate-limit',
   } = config;
@@ -192,6 +228,12 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   } else if (atomicStore && typeof atomicStore.compareAndSet !== 'function') {
     throw new Error('RATE_LIMIT_ATOMIC_CAS_REQUIRED');
   }
+  if (!isCost(maxCost, Number.MAX_SAFE_INTEGER)) {
+    throw new Error('RATE_LIMIT_MAX_COST_INVALID');
+  }
+  const unweightedPath: RateLimitUnweightedPath | undefined = algorithm === 'sliding-window' || algorithm === 'token-bucket'
+    ? algorithm
+    : epochAligned ? 'atomic-epoch' : atomicStore ? 'atomic-first-hit' : undefined;
   const observability = normalizeObservability(observabilityInput)?.child({ component });
   const atomic = atomicStore
     ? instrumentKVStore(atomicStore, {
@@ -206,6 +248,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     component: `${component}.cache`,
   });
   const keyLocks = new Map<string, Promise<void>>();
+
+  function resolveCost(cost: number | undefined, unsupported: RateLimitUnweightedPath | undefined): number {
+    if (cost === undefined) return 1;
+    if (!isCost(cost, maxCost)) throw new Error('RATE_LIMIT_COST_INVALID');
+    if (cost > 1 && unsupported) throw new RateLimitCostUnsupportedError(unsupported);
+    return cost;
+  }
 
   function windowDuration(windowSeconds?: number): number {
     if (windowSeconds === undefined) return windowMs;
@@ -313,7 +362,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     currentTime: number,
     effectiveWindowMs: number,
     effectiveLimit: number,
-    commit: boolean
+    commit: boolean,
+    cost = 1,
   ): {
     result: RateLimitResult;
     nextState?: unknown;
@@ -395,6 +445,10 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       };
     }
 
+    // Past this the count is no longer exact, and a cost could be charged in part.
+    if (cost > 1 && effectiveLimit > Number.MAX_SAFE_INTEGER) {
+      throw new Error('RATE_LIMIT_LIMIT_INVALID');
+    }
     const state = parseState<FixedWindowState>(rawState) ?? {
       count: 0,
       windowStart: currentTime,
@@ -404,9 +458,12 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         ? { count: 0, windowStart: currentTime }
         : { ...state };
 
-    const allowed = windowState.count < effectiveLimit;
+    // At cost 1 a fractional limit rounds up. A higher cost must fit in full.
+    const allowed = cost === 1
+      ? windowState.count < effectiveLimit
+      : cost <= effectiveLimit - windowState.count;
     if (allowed && commit) {
-      windowState.count += 1;
+      windowState.count += cost;
     }
 
     const resetAt = windowState.windowStart + effectiveWindowMs;
@@ -417,7 +474,9 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         resetAt: new Date(resetAt).toISOString(),
         total: effectiveLimit,
       },
-      ...(commit
+      // A denied cost above 1 does not write the count back, which could undo a
+      // charge that another limiter instance made since the read.
+      ...(commit && (allowed || cost === 1)
         ? {
             nextState: { ...windowState, expiresAt: resetAt },
             ttlMs: Math.max(1, resetAt - currentTime),
@@ -431,7 +490,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     currentTime: number,
     effectiveWindowMs: number,
     effectiveLimit: number,
-    commit: boolean
+    commit: boolean,
+    cost = 1,
   ): Promise<RateLimitResult> {
     const evaluation = evaluateState(
       await kv.get(key),
@@ -439,6 +499,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       effectiveWindowMs,
       effectiveLimit,
       commit,
+      cost,
     );
     if (commit && evaluation.nextState !== undefined && evaluation.ttlMs !== undefined) {
       await kv.set({
@@ -487,19 +548,22 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     throw new Error('RATE_LIMIT_ATOMIC_CONTENTION');
   }
 
-  const evaluateConfiguredKey = epochAligned ? evaluateEpochKey : atomic ? evaluateAtomicKey : evaluateKey;
+  // Only `evaluateKey` takes a cost; `resolveCost` refuses one above 1 for the others.
+  const evaluateConfiguredKey: typeof evaluateKey = epochAligned ? evaluateEpochKey : atomic ? evaluateAtomicKey : evaluateKey;
 
   return {
     async check(input: CheckLimitInput): Promise<RateLimitResult> {
+      const cost = resolveCost(input.cost, unweightedPath);
       const receivedAt = epochAligned ? now() : undefined;
       const key = `${keyPrefix}${input.key}`;
       return withKeyLock(key, async () => {
         const effectiveLimit = input.limit ?? maxRequests;
-        return evaluateConfiguredKey(key, receivedAt ?? now(), windowDuration(input.windowSeconds), effectiveLimit, true);
+        return evaluateConfiguredKey(key, receivedAt ?? now(), windowDuration(input.windowSeconds), effectiveLimit, true, cost);
       });
     },
 
     async checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult> {
+      resolveCost(input.cost, 'check-many');
       const receivedAt = epochAligned ? now() : undefined;
       const uniqueKeys = [...new Set(input.keys)];
       const effectiveWindowMs = windowDuration(input.windowSeconds);
