@@ -387,6 +387,7 @@ export function validateEvidence(evidence, options = {}) {
   if (!policyKeys) malformedReason = 'evidence-class-unknown';
   else if (!hasClassWindow) malformedReason = 'evidence-class-expiry-policy-missing';
   else if (completedAt > now + completedAtClockAllowanceMs) malformedReason = 'evidence-completed-in-future';
+  else if (expiresAt > now && expiresAt <= completedAt) malformedReason = 'evidence-expires-before-completion';
   if (malformedReason) {
     const malformed = failures.find((entry) => entry.code === 'UIFN_EVIDENCE_MALFORMED');
     if (malformed) malformed.reason = malformedReason;
