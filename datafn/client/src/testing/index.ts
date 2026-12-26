@@ -61,11 +61,11 @@ function checkMax(max: RequestMax): RequestMax {
 /** Measure a browser flow or provide an instrumented fetch to a unit-test flow. */
 export function expectRequests(flow: () => void | Promise<void>, options: PageBudgetOptions): Promise<RequestCounts>;
 export function expectRequests(
-  flow: (fetch: typeof fetch) => void | Promise<void>,
+  flow: (fetch: typeof globalThis.fetch) => void | Promise<void>,
   options: FetchBudgetOptions,
 ): Promise<RequestCounts>;
 export async function expectRequests(
-  flow: (fetch: typeof fetch) => void | Promise<void>,
+  flow: (fetch: typeof globalThis.fetch) => void | Promise<void>,
   options: FetchBudgetOptions | PageBudgetOptions,
 ): Promise<RequestCounts> {
   const {
@@ -164,7 +164,7 @@ export interface StorageModeContext {
   storageMode: StorageMode;
   storage: MemoryStorageAdapter | undefined;
   expectRequests(
-    flow: (fetch: typeof fetch) => void | Promise<void>,
+    flow: (fetch: typeof globalThis.fetch) => void | Promise<void>,
     options: Omit<FetchBudgetOptions, "storageMode">,
   ): Promise<RequestCounts>;
 }
