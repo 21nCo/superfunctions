@@ -996,7 +996,8 @@ failed or was cancelled. A page request ends on its `requestfinished` or
 
 Return a real `Response` from a fetch stub, as `Response.json()` does. Any other
 answer, such as a plain object or the response of node-fetch or the undici package,
-counts as ended when its headers arrive. A request that such an answer causes after
+counts as ended when its headers arrive, and so does every answer in a test
+environment without a global `ReadableStream`. A request that such an answer causes after
 more than `quietMs` can be missed.
 
 Use `eachStorageMode(({ storage, expectRequests }) => ...)` to run the same unit

@@ -366,6 +366,20 @@ describe("request budgets", () => {
     }
   });
 
+  it("hands a Response to the app untouched when there is no global ReadableStream", async () => {
+    const answer = Response.json({ ok: true });
+    vi.stubGlobal("ReadableStream", undefined);
+    try {
+      await expectRequests(async (fetch) => {
+        const response = await fetch(session);
+        expect(response).toBe(answer);
+        expect(await response.json()).toEqual({ ok: true });
+      }, { ...fetchOptions, fetch: async () => answer, max: 1 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("hands a frozen stub to the app untouched", async () => {
     const stub = Object.freeze({ ok: true, json: async () => "read" });
     const counts = await expectRequests(async (fetch) => {

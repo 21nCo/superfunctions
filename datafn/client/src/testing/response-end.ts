@@ -33,9 +33,10 @@ function forwardBody(body: ReadableStream<Uint8Array>, finished: () => void): Re
  * a standard Response with a web stream stays as it is and finishes at once.
  */
 export function onResponseEnd(response: Response, finished: () => void): Response {
-  // A test environment may have no global Response, or one without web streams.
+  // A test environment may lack the global Response or ReadableStream, or have a Response without web streams.
   const body = typeof Response === "function" && response instanceof Response ? response.body : null;
-  if (typeof body?.getReader !== "function" || body.locked || response.bodyUsed) {
+  if (typeof ReadableStream !== "function" || typeof body?.getReader !== "function" ||
+      body.locked || response.bodyUsed) {
     finished();
     return response;
   }
