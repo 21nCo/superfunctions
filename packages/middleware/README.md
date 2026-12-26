@@ -71,6 +71,8 @@ it is denied and nothing is charged.
   of the window, as for any other request.
 - A cost above the limit itself (`total` in the result) is denied every time.
   Waiting for `resetAt` does not help.
+- With a cost above 1, a limit over `Number.MAX_SAFE_INTEGER` rejects with
+  `RATE_LIMIT_LIMIT_INVALID`, because such a count is not exact.
 - `cost` must be an integer from 1 to `maxCost`, which is 1000 unless you set
   it. Anything else rejects with `RATE_LIMIT_COST_INVALID` before the store is
   read. Choose the cost on the server, never from the client's input.

@@ -445,6 +445,10 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       };
     }
 
+    // Past this the count is no longer exact, and a cost could be charged in part.
+    if (cost > 1 && effectiveLimit > Number.MAX_SAFE_INTEGER) {
+      throw new Error('RATE_LIMIT_LIMIT_INVALID');
+    }
     const state = parseState<FixedWindowState>(rawState) ?? {
       count: 0,
       windowStart: currentTime,
@@ -454,11 +458,10 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         ? { count: 0, windowStart: currentTime }
         : { ...state };
 
-    // At cost 1 a fractional limit rounds up. A higher cost must fit in full, and
-    // the new count must stay an exact integer.
+    // At cost 1 a fractional limit rounds up. A higher cost must fit in full.
     const allowed = cost === 1
       ? windowState.count < effectiveLimit
-      : cost <= Math.min(effectiveLimit, Number.MAX_SAFE_INTEGER) - windowState.count;
+      : cost <= effectiveLimit - windowState.count;
     if (allowed && commit) {
       windowState.count += cost;
     }

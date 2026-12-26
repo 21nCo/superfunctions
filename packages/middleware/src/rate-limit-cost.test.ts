@@ -88,11 +88,12 @@ describe('rate-limit cost', () => {
     expect((await limiter.check({ key: 'user', cost: 2 })).allowed).toBe(false);
   });
 
-  it('denies a cost that would take the count past the exact integers', async () => {
-    const { limiter } = setup({ maxRequests: 2 ** 53 + 8, maxCost: Number.MAX_SAFE_INTEGER });
-    expect((await limiter.check({ key: 'user', cost: Number.MAX_SAFE_INTEGER - 2 })).allowed).toBe(true);
-    expect((await limiter.check({ key: 'user', cost: 3 })).allowed).toBe(false);
-    expect((await limiter.check({ key: 'user', cost: 2 })).allowed).toBe(true);
+  it('refuses a cost above 1 under a limit too large to count exactly', async () => {
+    const { limiter, calls } = setup({ maxRequests: 2 ** 53 });
+    await expect(limiter.check({ key: 'user', cost: 2 })).rejects.toThrow('RATE_LIMIT_LIMIT_INVALID');
+    expect(calls.map(([method]) => method)).toEqual(['get']);
+    expect((await limiter.check({ key: 'user' })).allowed).toBe(true);
+    expect((await limiter.check({ key: 'other', cost: 2, limit: Number.MAX_SAFE_INTEGER })).allowed).toBe(true);
   });
 
   it('charges the full cost again in the next window and honours per-call limits', async () => {
