@@ -9,6 +9,7 @@ import { generateKeySync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } from "../src/panel/gate-receipt.js";
 import { runPanelGates } from "../src/panel/gate-runner.js";
 import { completedGateReceipt, gateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
@@ -606,4 +607,12 @@ it("runs isolated exit-code gates in policy order against the file artifact stor
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it("accepts the display redaction functions as typed array callbacks", () => {
+  const file = path.join(import.meta.dirname, "fixtures/redaction-callbacks.ts");
+  const program = ts.createProgram([file], { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, strict: true, noEmit: true, skipLibCheck: true });
+  const source = program.getSourceFile(file);
+  expect(source).toBeDefined();
+  expect(program.getSemanticDiagnostics(source).map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, "\n"))).toEqual([]);
 });

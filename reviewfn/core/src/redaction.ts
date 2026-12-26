@@ -14,8 +14,9 @@ const authSchemePattern = /((?:\b|(?<=_))(?:proxy-)?authorization[ \t]*[:=][ \t]
 const cookieHeaderCredentialPattern = /((?:\b|(?<=_))cookie[ \t]*:[ \t]*)[^ \t\r\n][^\r\n]*/gi;
 const credentialAssignment = /(?:\b|(?<=_))(?:password|secret|(?:access[-_]?)?token|(?:proxy-)?authorization|api[-_]?key|cookie)[ \t]*[:=][ \t]*/gi;
 // A flag name can have parts before the credential word. "--no-" and "--skip-" flags take no value.
-const credentialFlag = /(?:--(?!(?:no|skip)-)|-)(?:[a-z0-9]+[-_])*(?:(?:access[-_]?)?token|password|secret|authorization|api[-_]?key|cookie)/;
-const flagCredentialPattern = new RegExp(String.raw`(?:^|(?<=\s))${credentialFlag.source}([ \t]+)(?=\S)`, "gi");
+const credentialFlag = /(?:--(?!(?:no|skip)-)|-)(?:[a-z0-9]+[-_.])*(?:(?:access[-_]?)?token|password|secret|authorization|api[-_]?key|cookie)/;
+// In a shell command or a sentence the flag can follow an opening quote or bracket, and its name can end with a quote.
+const flagCredentialPattern = new RegExp(String.raw`(?:^|(?<=[\s"'\x60([{]))${credentialFlag.source}(?:\\*["'])?([ \t]+)(?=\S)`, "gi");
 const standaloneCredentialFlag = new RegExp(`^${credentialFlag.source}$`, "i");
 const fullyRedactedValue = /^(?:\s*\[REDACTED\])+$/;
 const skCredentialPattern = /\bsk-[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g;
@@ -186,6 +187,8 @@ function maskSpans(input: string, spans: RedactionSpan[]): string {
 }
 
 /** Redact display text in one overlap-safe pass. Text with too many places to mask is masked whole. */
+export function redactDisplayText(input: string): string;
+export function redactDisplayText(input: string, secrets?: readonly string[]): string;
 export function redactDisplayText(input: string, secrets: readonly string[] = []): string {
   return maskSpans(input, displaySpans(input, secrets));
 }
@@ -197,6 +200,8 @@ export function redactRetainedLog(input: string, secrets: readonly string[] = []
 }
 
 /** Display literal argv with the same credential patterns and explicit secrets as text, including across argument boundaries. */
+export function redactArgv(argv: readonly string[]): string[];
+export function redactArgv(argv: readonly string[], secrets?: readonly string[]): string[];
 export function redactArgv(argv: readonly string[], secrets: readonly string[] = []): string[] {
   const joined = argv.join(" ");
   let offset = 0;

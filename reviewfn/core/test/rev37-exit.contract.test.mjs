@@ -1242,6 +1242,8 @@ for (const { argv, display } of [
   { argv: ["fixture-check", "--client-secret", "test-value", "fixture-target"], display: "fixture-check --client-secret [REDACTED] fixture-target" },
   { argv: ["sh", "-c", "fixture-check --db_password test-value fixture-target"], display: "sh -c fixture-check --db_password [REDACTED] fixture-target" },
   { argv: ["fixture-check", "HTTP_AUTHORIZATION: Basic", "test-value", "fixture-target"], display: "fixture-check HTTP_AUTHORIZATION: [REDACTED] fixture-target" },
+  { argv: ["sh", "-c", 'fixture-check "--client-secret" test-value fixture-target'], display: 'sh -c fixture-check "--client-secret" [REDACTED] fixture-target' },
+  { argv: ["fixture-check", "--oidc.client-secret", "test-value", "fixture-target"], display: "fixture-check --oidc.client-secret [REDACTED] fixture-target" },
   { argv: ["fixture-check", "--no-cookie", "fixture-target"], display: "fixture-check --no-cookie fixture-target" },
   { argv: ["fixture-check", "--skip-client-secret", "fixture-target"], display: "fixture-check --skip-client-secret fixture-target" },
 ]) {
@@ -1268,4 +1270,9 @@ for (const [name, prefix, suffix] of [["assignment", "a_".repeat(40_000), " pass
 test("text redaction masks whole headers whose names have an underscore prefix", () => {
   const diagnostic = "HTTP_AUTHORIZATION: Basic test-value\nHTTP_COOKIE: theme=test-dark; session=test-session-value\nexit=1";
   assert.equal(redactDisplayText(diagnostic), "HTTP_AUTHORIZATION: [REDACTED]\nHTTP_COOKIE: [REDACTED]\nexit=1");
+});
+
+test("text redaction masks flag values after an opening quote or bracket", () => {
+  assert.equal(redactDisplayText("missing (--client-secret test-value) exit=1"), "missing (--client-secret [REDACTED] exit=1");
+  assert.equal(redactDisplayText(String.raw`run [\"--oidc.client-secret\" test-value exit=1`), String.raw`run [\"--oidc.client-secret\" [REDACTED] exit=1`);
 });
