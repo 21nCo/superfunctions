@@ -151,24 +151,19 @@ interface PortalDefaults {
 }
 
 function portalDefaults(scope: UIFnDomScope | null, environment?: UIFnPortalEnvironment): PortalDefaults | null {
+  if (!scope && !environment) return null;
   const readTarget: PortalDefaults['readTarget'] = () => (
     environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as UIFnPortalTarget | null | undefined
   ) ?? scope?.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
   // An environment that says nothing about warnings leaves them to the scope, as it does the default container.
-  if (environment && (!scope || environment.mode !== undefined || environment.warn !== undefined)) {
-    const { mode = 'production' } = environment;
-    return {
-      source: environment,
-      readTarget,
-      mode,
-      warn: mode === 'production' || !environment.warn ? undefined : (warning) => environment.warn?.(warning),
-    };
-  }
-  return scope && {
-    source: scope,
+  const ownWarnings = !scope || environment?.mode !== undefined || environment?.warn !== undefined;
+  const warningEnvironment = ownWarnings ? environment : scope.environment;
+  const mode = warningEnvironment?.mode ?? 'production';
+  return {
+    source: ownWarnings ? environment! : scope,
     readTarget,
-    mode: scope.environment.mode,
-    warn: scope.environment.mode === 'production' ? undefined : (warning) => scope.environment.warn(warning),
+    mode,
+    warn: mode !== 'production' && warningEnvironment?.warn ? (warning) => warningEnvironment.warn?.(warning) : undefined,
   };
 }
 
