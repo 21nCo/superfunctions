@@ -37,12 +37,12 @@ interface ModalRecord {
   destroyed: boolean;
 }
 
-interface IsolationSnapshot {
-  readonly ariaHidden: string | null;
-  readonly hadInertAttribute: boolean;
-  readonly inert: boolean;
-  readonly pointerEvents: string;
-}
+type IsolationSnapshot = readonly [
+  ariaHidden: string | null,
+  hadInertAttribute: boolean,
+  inert: boolean,
+  pointerEvents: string,
+];
 
 interface ScrollSnapshot {
   readonly target: HTMLElement;
@@ -164,12 +164,13 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
 
   const restoreIsolation = () => {
     for (const [element, snapshot] of isolation) {
-      if (snapshot.ariaHidden === null) element.removeAttribute('aria-hidden');
-      else element.setAttribute('aria-hidden', snapshot.ariaHidden);
+      const [ariaHidden, hadInertAttribute, inert, pointerEvents] = snapshot;
+      if (ariaHidden === null) element.removeAttribute('aria-hidden');
+      else element.setAttribute('aria-hidden', ariaHidden);
       const html = element as HTMLElement;
-      html.inert = snapshot.inert;
-      if (!snapshot.hadInertAttribute) element.removeAttribute('inert');
-      html.style.pointerEvents = snapshot.pointerEvents;
+      html.inert = inert;
+      if (!hadInertAttribute) element.removeAttribute('inert');
+      html.style.pointerEvents = pointerEvents;
     }
     isolation.clear();
   };
@@ -194,12 +195,12 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
           }
         }
         const html = child as HTMLElement;
-        isolation.set(child, {
-          ariaHidden: child.getAttribute('aria-hidden'),
-          hadInertAttribute: child.hasAttribute('inert'),
-          inert: html.inert ?? false,
-          pointerEvents: html.style.pointerEvents,
-        });
+        isolation.set(child, [
+          child.getAttribute('aria-hidden'),
+          child.hasAttribute('inert'),
+          html.inert ?? false,
+          html.style.pointerEvents,
+        ]);
         child.setAttribute('aria-hidden', 'true');
         html.inert = true;
         if (record.options.disableOutsidePointerEvents !== false) html.style.pointerEvents = 'none';
