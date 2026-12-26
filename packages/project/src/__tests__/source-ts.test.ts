@@ -62,4 +62,16 @@ describe('source helpers', () => {
     expect(evaluateLiteral(argument)).toEqual({ ...rest, b: undefined });
     expect(evaluateLiteral(argument, () => ts.factory.createStringLiteral('found'))).toEqual({ ...rest, b: 'found' });
   });
+
+  it('evaluates identifiers whose initializers form a cycle to undefined', () => {
+    const source = parseSourceFile('example.ts', 'run({ a, b: [b, 1], c, d: c });');
+    const initializers: Record<string, string> = { a: 'b', b: '{ a, self: b }', c: "'shared'" };
+    const nodes = Object.fromEntries(Object.entries(initializers).map(([name, text]) => {
+      const [call] = findCalls(parseSourceFile(`${name}.ts`, `run(${text});`));
+      return [name, call.arguments[0]];
+    }));
+    const b = { a: undefined, self: undefined };
+    expect(evaluateLiteral(findCalls(source)[0].arguments[0], (identifier) => nodes[identifier.text] ?? null))
+      .toEqual({ a: b, b: [b, 1], c: 'shared', d: 'shared' });
+  });
 });

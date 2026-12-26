@@ -76,20 +76,20 @@ export function unwrapExpression(node: ts.Node): ts.Node {
   return node;
 }
 
-function parseObjectLiteral(node: ts.ObjectLiteralExpression, resolve: ResolveInitializer): any {
+function parseObjectLiteral(node: ts.ObjectLiteralExpression, resolve: ResolveInitializer, onCycle: () => undefined): any {
   const obj = Object.create(null);
   
   for (const prop of node.properties) {
     if (ts.isPropertyAssignment(prop)) {
       const key = getPropertyName(prop.name);
       if (key) {
-        obj[key] = evaluateLiteral(prop.initializer, resolve);
+        obj[key] = evaluateLiteral(prop.initializer, resolve, onCycle);
       }
     } else if (ts.isShorthandPropertyAssignment(prop)) {
-      obj[prop.name.text] = evaluateLiteral(prop.name, resolve);
+      obj[prop.name.text] = evaluateLiteral(prop.name, resolve, onCycle);
     } else if (ts.isSpreadAssignment(prop)) {
       // Handle spread in object literal
-      const spreadValue = evaluateLiteral(prop.expression, resolve);
+      const spreadValue = evaluateLiteral(prop.expression, resolve, onCycle);
       if (typeof spreadValue === 'object' && spreadValue !== null) {
         Object.assign(obj, spreadValue);
       }
@@ -118,9 +118,14 @@ export function getPropertyName(name: ts.PropertyName): string | null {
 
 /**
  * Evaluate an expression without running it. Calls and functions become `__functionCall` and `__function`
- * placeholders, and anything only known at runtime is `undefined`.
+ * placeholders, and anything only known at runtime is `undefined`. So is an identifier whose initializer leads
+ * back to itself, unless `onCycle` throws.
  */
-export function evaluateLiteral(node: ts.Node, resolve: ResolveInitializer = () => null): any {
+export function evaluateLiteral(
+  node: ts.Node,
+  resolve: ResolveInitializer = () => null,
+  onCycle: () => undefined = () => undefined,
+): any {
   node = unwrapExpression(node);
   // Primitives
   if (ts.isStringLiteralLike(node)) {
@@ -144,14 +149,14 @@ export function evaluateLiteral(node: ts.Node, resolve: ResolveInitializer = () 
   
   // Object literals
   if (ts.isObjectLiteralExpression(node)) {
-    return parseObjectLiteral(node, resolve);
+    return parseObjectLiteral(node, resolve, onCycle);
   }
   
   // Arrays
   if (ts.isArrayLiteralExpression(node)) {
     return node.elements.flatMap((element) => {
-      if (!ts.isSpreadElement(element)) return [evaluateLiteral(element, resolve)];
-      const spread = evaluateLiteral(element.expression, resolve);
+      if (!ts.isSpreadElement(element)) return [evaluateLiteral(element, resolve, onCycle)];
+      const spread = evaluateLiteral(element.expression, resolve, onCycle);
       return Array.isArray(spread) ? spread : [undefined];
     });
   }
@@ -160,7 +165,10 @@ export function evaluateLiteral(node: ts.Node, resolve: ResolveInitializer = () 
   if (ts.isIdentifier(node)) {
     const resolved = resolve(node);
     if (resolved) {
-      return evaluateLiteral(resolved, resolve);
+      return evaluateLiteral(resolved, (identifier) => {
+        const next = resolve(identifier);
+        return next === resolved ? onCycle() ?? null : next;
+      }, onCycle);
     }
     // Cannot resolve - return placeholder
     return undefined;
@@ -184,7 +192,7 @@ export function evaluateLiteral(node: ts.Node, resolve: ResolveInitializer = () 
     const fnName = node.expression.getText();
     return {
       __functionCall: fnName,
-      __args: node.arguments.map((arg) => evaluateLiteral(arg, resolve))
+      __args: node.arguments.map((arg) => evaluateLiteral(arg, resolve, onCycle))
     };
   }
   

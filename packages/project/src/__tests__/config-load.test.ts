@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { detectInstalledLibraries, findConfig, parseInitCalls, readSuperfunctionsField } from '../index.js';
 
@@ -81,6 +81,17 @@ describe('parseInitCalls', () => {
       inits: [{ packageName: 'example', config: { namespace: 'example' } }],
     });
   });
+
+  it('skips a config with a cyclic value, with a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const file = write('src/auth.ts', 'const a = b; const b = { a }; createExample({ a });');
+    try {
+      expect(await parseInitCalls(file, { createExample: 'example' })).toEqual({ status: 'parsed', inits: [] });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not extract config from createExample call'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('the built package without typescript or jiti', () => {
@@ -127,6 +138,36 @@ describe('the built package without typescript or jiti', () => {
     const options = ['--noEmit', '--strict', '--skipLibCheck', 'false', '--module', 'nodenext', '--target', 'es2022'];
     const { status, stdout } = spawnSync(process.execPath, [tsc, ...options, consumer], { cwd: project, encoding: 'utf8' });
     expect({ status, stdout }).toEqual({ status: 0, stdout: '' });
+  }, 60_000);
+
+  it('installs next to TypeScript 7, which has no compiler API', () => {
+    const consumer = path.join(root, 'consumer');
+    // Local stand-ins, so npm resolves the real tarball and its peers without a network.
+    const link = (name: string, version: string) => {
+      write(`${name}/package.json`, JSON.stringify({ name, version, exports: './index.cjs' }));
+      write(`${name}/index.cjs`, `exports.version = '${version}'; exports.glob = async () => [];`);
+      return `file:../${name}`;
+    };
+    const npm = (args: string[], cwd: string) =>
+      execFileSync('npm', args, { cwd, encoding: 'utf8', stdio: 'pipe', shell: process.platform === 'win32' });
+    const tarball = npm(['pack', '--silent', '--pack-destination', root], path.join(project, 'node_modules/@superfunctions/project')).trim();
+    write('consumer/package.json', JSON.stringify({
+      private: true,
+      dependencies: { '@superfunctions/project': `file:../${tarball}`, glob: link('glob', '10.5.0'), typescript: link('typescript', '7.1.2') },
+    }));
+    write('consumer/superfunctions.config.json', '{}');
+    write('consumer/run.mjs', `
+      import { loadConfigModule, parseInitCalls } from '@superfunctions/project';
+      const { value } = await loadConfigModule('superfunctions.config.json');
+      const { status, cause } = await parseInitCalls('auth.ts', {});
+      console.log(JSON.stringify({ value, status, cause: cause.message }));
+    `);
+    npm(['install', '--offline', '--no-audit', '--no-fund', '--cache', path.join(root, 'cache')], consumer);
+    expect(JSON.parse(execFileSync(process.execPath, ['run.mjs'], { cwd: consumer, encoding: 'utf8' }))).toEqual({
+      value: {},
+      status: 'typescript-unavailable',
+      cause: expect.stringContaining('typescript 7.1.2 has no compiler API'),
+    });
   }, 60_000);
 
   it('loadSource returns typescript-unavailable', () => {

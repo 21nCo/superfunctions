@@ -5,10 +5,14 @@ export type SourceModule = typeof import('./init-calls.js') & typeof import('./t
 
 export type LoadedSource = { status: 'loaded'; source: SourceModule } | TypescriptUnavailable;
 
-/** Load the synchronous parser and helpers, or say that the optional `typescript` peer is missing. */
+/** Load the synchronous parser and helpers, or say that the optional `typescript` peer is missing or unusable. */
 export async function loadSource(): Promise<LoadedSource> {
   try {
-    await import('typescript');
+    // TypeScript 7 has no compiler API in its main entry, and before 5.5 Node cannot import it by name.
+    const { createSourceFile, sys, version } = await import('typescript');
+    if (!createSourceFile || !sys) {
+      throw new Error(`typescript ${version ?? '(unknown version)'} has no compiler API to import; use 5.5 or later, below 7`);
+    }
   } catch (cause) {
     return { status: 'typescript-unavailable', cause };
   }

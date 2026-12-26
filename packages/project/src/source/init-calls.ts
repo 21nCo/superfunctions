@@ -273,7 +273,8 @@ function extractConfigObject(node: ts.Node, resolve: ResolveInitializer): any {
 
   // Handle direct object literals
   if (ts.isObjectLiteralExpression(node)) {
-    return evaluateLiteral(node, resolve);
+    // A config with a cyclic value is reported as unreadable, not returned without that value.
+    return evaluateLiteral(node, resolve, () => { throw new Error('Cyclic variable reference'); });
   }
   
   // Handle variable references

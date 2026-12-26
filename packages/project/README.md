@@ -11,7 +11,9 @@ npm install @superfunctions/project
 | Peer | Needed for |
 |---|---|
 | `jiti` | `loadConfigModule` and `loadLibraryConfig` on a `.ts` file |
-| `typescript` | `parseInitCalls` and `loadSource` |
+| `typescript` 5.5 or later, below 7 | `parseInitCalls` and `loadSource` |
+
+TypeScript 7 can be installed next to this package, but it has no compiler API to parse with. The rest of the package works with it.
 
 ## Config
 
@@ -42,10 +44,10 @@ import { getSuperfunctionsRegistry, parseInitCalls } from "@superfunctions/proje
 
 const result = await parseInitCalls("src/auth.ts", getSuperfunctionsRegistry());
 if (result.status === "parsed") console.log(result.inits);
-else console.log("Install typescript to read initialization calls");
+else console.log("Install typescript 5.5 or later, below 7, to read initialization calls", result.cause);
 ```
 
-`@superfunctions/project/source` also exports `loadSource`, which gives the synchronous `parseLibraryInitializations` and the helpers `parseSourceFile`, `findCalls`, `findImports` and `evaluateLiteral`. Both functions return the status `typescript-unavailable`, with the cause, when `typescript` is not installed:
+`@superfunctions/project/source` also exports `loadSource`, which gives the synchronous `parseLibraryInitializations` and the helpers `parseSourceFile`, `findCalls`, `findImports` and `evaluateLiteral`. Both functions return the status `typescript-unavailable`, with the cause, when `typescript` is not installed or has no compiler API:
 
 ```ts
 import { loadSource } from "@superfunctions/project/source";
