@@ -24,6 +24,13 @@ import {
   ensurePermissionDirectoryOutbox,
   markPermissionDirectorySyncReady,
 } from "../execution/mutation/permission-directory-outbox.js";
+import {
+  NamespaceEraseFenceError,
+  NamespaceEraseWriteConflict,
+  namespaceErasedSince,
+  prepareNamespaceWriteFence,
+  runNamespaceWriteTransaction,
+} from "../namespace-erase-state.js";
 
 export type DatafnPublicLinkShareLevel = "viewer" | "editor" | "owner";
 export type DatafnPublicLinkShareScope = "record" | "resource";
@@ -438,6 +445,16 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
               });
               return okResponse(link);
             } catch (error) {
+              if (error instanceof NamespaceEraseFenceError) {
+                return errorResponse(
+                  {
+                    code: error.code,
+                    message: error.message,
+                    details: { path: "$", retryable: error.retryable }
+                  },
+                  error.code === "CONFLICT" ? 409 : 500
+                );
+              }
               if (error instanceof DatafnPublicLinkInputError) {
                 return errorResponse(
                   {
@@ -876,6 +893,7 @@ async function createDatafnPublicLink(input: {
   const permissionDirectoryRuntime = input.directory && input.resourceRegion
     ? { directory: input.directory, regionId: input.resourceRegion }
     : null;
+  const fence = await prepareNamespaceWriteFence(input.database, input.namespace);
   if (permissionDirectoryRuntime) {
     await ensurePermissionDirectoryOutbox(input.database);
   }
@@ -917,24 +935,27 @@ async function createDatafnPublicLink(input: {
     permissionMutation,
     input.namespace,
   );
-  let permissionDirectoryTaskId = permissionDirectoryRuntime
+  const queuePermissionDirectoryTask = async (database: Adapter) => permissionDirectoryRuntime
     ? await enqueuePermissionDirectorySync(
-        input.database,
+        database,
         permissionMutation,
         input.namespace,
         permissionDirectoryRuntime.regionId,
-        { pending: true },
+        { pending: true, renewWith: input.database },
       )
     : null;
+  // With the fence, the task is queued in the transaction that writes the grant.
+  let permissionDirectoryTaskId = fence ? null : await queuePermissionDirectoryTask(input.database);
 
-  const settlePermissionDirectoryTask = async () => {
+  const settlePermissionDirectoryTask = async (rolledBack = false) => {
     if (!permissionDirectoryRuntime || !permissionDirectoryTaskId) return;
     try {
-      const release = await markPermissionDirectorySyncReady(
+      if (await markPermissionDirectorySyncReady(
         input.database,
         permissionDirectoryTaskId,
-      );
-      if (release === "ownership-lost") {
+      ) === "ownership-lost") {
+        // The task was rolled back with its grant, so no work is left for it.
+        if (rolledBack) return;
         permissionDirectoryTaskId = await enqueuePermissionDirectorySync(
           input.database,
           permissionMutation,
@@ -958,16 +979,32 @@ async function createDatafnPublicLink(input: {
     }
   };
 
-  let shareResult: Awaited<ReturnType<typeof executeShare>>;
-  try {
-    await input.database.create({
+  const activate = async (database: Adapter) => {
+    const activatedAt = Date.now();
+    await database.update({
+      model: input.modelName,
+      where: [{ field: "id", operator: "eq", value: id }],
+      data: {
+        revokedAt: null,
+        updatedAt: activatedAt,
+        updatedBy: input.actorId,
+      },
+      namespace: input.namespace,
+    });
+    record.revokedAt = null;
+    record.updatedAt = activatedAt;
+  };
+  let shareResult: Awaited<ReturnType<typeof executeShare>> | undefined;
+  const writeLink = async (database: Adapter) => {
+    await database.create({
       model: input.modelName,
       data: record as unknown as Record<string, unknown>,
       namespace: input.namespace
     });
+    if (fence) permissionDirectoryTaskId = await queuePermissionDirectoryTask(database);
 
     shareResult = await executeShare(
-      input.database,
+      database,
       {
         resource: validation.resource,
         id: validation.recordId ?? undefined,
@@ -983,8 +1020,24 @@ async function createDatafnPublicLink(input: {
       undefined,
       permissionDirectoryRuntime,
     );
+    if (!fence) return shareResult;
+    // Thrown, so the transaction does not keep the link row.
+    if (!shareResult.ok) throw new DatafnPublicLinkInputError(shareResult.message, shareResult.path);
+    await activate(database);
+    return shareResult;
+  };
+  try {
+    // With the fence, the link, its grant and its activation commit together
+    // or not at all, and only while no erase has claimed the namespace.
+    shareResult = fence
+      ? await runNamespaceWriteTransaction(input.database, fence, writeLink)
+      : await writeLink(input.database);
   } catch (error) {
-    const failedPermissionRecord = getFailedSharePermissionRecord(error);
+    // Refused before its first write, so the database needs no clean-up.
+    if (error instanceof NamespaceEraseFenceError) throw error;
+    // A commit whose outcome is unknown may have stored the grant.
+    const failedPermissionRecord = getFailedSharePermissionRecord(error) ??
+      (shareResult?.ok ? shareResult.permissionRecord : null);
     const compensationSnapshot = failedPermissionRecord
       ? {
           ...permissionSnapshot,
@@ -1043,7 +1096,7 @@ async function createDatafnPublicLink(input: {
       });
     } finally {
       if (!compensationError) {
-        await settlePermissionDirectoryTask();
+        await settlePermissionDirectoryTask(fence !== undefined);
       }
     }
     if (compensationError) {
@@ -1067,18 +1120,8 @@ async function createDatafnPublicLink(input: {
     }
     throw new DatafnPublicLinkInputError(shareResult.message, shareResult.path);
   }
-  const activatedAt = Date.now();
   try {
-    await input.database.update({
-      model: input.modelName,
-      where: [{ field: "id", operator: "eq", value: id }],
-      data: {
-        revokedAt: null,
-        updatedAt: activatedAt,
-        updatedBy: input.actorId,
-      },
-      namespace: input.namespace,
-    });
+    if (!fence) await activate(input.database);
   } catch (activationError) {
     const compensationSnapshot = {
       ...permissionSnapshot,
@@ -1130,8 +1173,6 @@ async function createDatafnPublicLink(input: {
     }
     throw activationError;
   }
-  record.revokedAt = null;
-  record.updatedAt = activatedAt;
   if (permissionDirectoryRuntime) {
     await settlePermissionDirectoryTask();
   } else {
@@ -1149,6 +1190,18 @@ async function createDatafnPublicLink(input: {
     );
   }
   await input.directory?.put(publicLinkDirectoryRecord(record));
+  // An erase that claimed the namespace since the commit may have removed the
+  // entry before it was put. One that claims it after this read finds the link
+  // and removes the entry itself.
+  if (fence && input.directory && await namespaceErasedSince(input.database, fence)) {
+    try {
+      await input.directory.delete(publicLinkDirectoryKey(id));
+    } catch (error) {
+      // The entry alone serves nothing: resolving a token reads the link row.
+      console.warn("Public-link directory entry was not removed", { error: String(error), linkId: id });
+    }
+    throw new NamespaceEraseWriteConflict();
+  }
 
   return {
     id,

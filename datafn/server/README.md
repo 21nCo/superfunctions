@@ -871,14 +871,23 @@ Behavior:
   namespace: earlier releases do not read the new rows, so they do not see an
   erase that a newer worker runs.
 - With a transactional adapter and row-level namespace isolation, mutations,
-  pushes and atomic transacts take the namespace fence before applying changes. A failure to take it (a lock or connection
+  pushes, atomic transacts and creating a public link take the namespace fence
+  before applying changes. A failure to take it (a lock or connection
   timeout, a lost connection, an exhausted serialization retry) is retryable
   and leaves no mutation receipt. An erase generation change returns
   `CONFLICT`. These transactions and the transactional erase require a SQL
   adapter that exposes its dialect. On MySQL, `__datafn_meta` must use
   InnoDB, and so must `__datafn_idempotency` for a write with a `clientId` and
   a `mutationId`, whose receipt it holds. A database that cannot provide the fence refuses writes with
-  `retryable: false`.
+  `retryable: false`, and so does an adapter that reports transactions but has
+  no `rawSql`.
+  A public link, its grant and its activation commit together, and its
+  directory entry follows. `POST /datafn/public-links` answers 409 `CONFLICT`
+  with `retryable: true` while an erase is unfinished, or when one starts before
+  the entry is written; the erase removes a link committed before it. An erase
+  that starts later removes the link and its entry. If the erase state cannot be
+  read after the entry is written, the link stays and a warning is logged.
+  Revoking a link takes no fence.
   A push that spans a completed erase gives its later changes sequences above
   those the erase wrote.
   A push fails as a whole, with nothing written, when such an adapter's
@@ -898,8 +907,9 @@ Behavior:
   can never finish is refused before it blocks writes, where DataFn can tell
   in advance (a legacy grant table without the expected columns, or the SQLite
   cycle below, a missing internal table that cannot be created, or on MySQL a
-  `__datafn_idempotency` table, which holds the erase's plan, that is not
-  InnoDB). If a call fails later with
+  `__datafn_idempotency` table, which holds the erase's plan, or a
+  `__datafn_changes` table, which holds its delete changes, that is not
+  InnoDB; the error gives the `ALTER TABLE` statement). If a call fails later with
   `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`, or an earlier release left such an
   erase unfinished, correct the rows or the table directly in the database,
   not through DataFn, then call the erase again.
