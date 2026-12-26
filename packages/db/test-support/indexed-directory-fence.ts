@@ -173,7 +173,13 @@ export function dynamoDirectoryFixture() {
             if (fails) throw Object.assign(new Error('Directory CAS missed'), { name: 'ConditionalCheckFailedException' });
           }
           for (const { Put, Delete } of transaction) {
-            if (Put) items.set(itemId(Put.Item!), structuredClone(Put.Item!));
+            if (Put) {
+              const item = structuredClone(Put.Item!);
+              const indexes = item.indexes as Record<string, unknown> | undefined;
+              // The document client's map marshaller drops this property.
+              if (indexes) delete indexes.__proto__;
+              items.set(itemId(item), item);
+            }
             if (Delete) items.delete(itemId(Delete.Key!));
           }
           return {};

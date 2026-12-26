@@ -254,7 +254,7 @@ export function dynamoDbIndexedDirectoryStore(
       const existing = await this.get(key);
       await client.send(new TransactWriteCommand({
         TransactItems: [
-          ...directoryEdgeChanges(tableName, key, indexEdges(existing).map(({ pk }) => pk), []),
+          ...directoryEdgeChanges(tableName, key, indexEdges(existing?.indexes).map(({ pk }) => pk), []),
           { Delete: { TableName: tableName, Key: { PK: directoryRecordPk(key), SK: DIRECTORY_RECORD_SORT_KEY } } },
         ],
       }));
@@ -262,7 +262,6 @@ export function dynamoDbIndexedDirectoryStore(
     async mutateFenced(input) {
       const next = directoryFence(input);
       const pk = directoryRecordPk(input.key);
-      const newEdges = indexEdges(input.record);
       let discovered: string[] | undefined;
       for (let attempt = 0; attempt < 8; attempt++) {
         const fence = await readItem(input.key, DIRECTORY_FENCE_SORT_KEY);
@@ -285,10 +284,11 @@ export function dynamoDbIndexedDirectoryStore(
           ...(discover ? discovered ?? [] : []),
         ];
         const expiresAt = ttlEpochSeconds(input.record?.ttlSeconds);
-        const recordItem = input.record && toDirectoryItem({
+        const recordItem = input.record ? toDirectoryItem({
           ...input.record,
           indexes: normalizeIndexes(input.record.indexes ?? {}),
-        }, expiresAt);
+        }, expiresAt) : undefined;
+        const newEdges = indexEdges(directoryItemIndexes(recordItem));
         const edgeChanges = directoryEdgeChanges(tableName, input.key, oldIndexKeys, newEdges, expiresAt);
         if (edgeChanges.length > 98) {
           throw new Error('DynamoDB fenced directory mutation supports at most 98 distinct changed index edges');
@@ -386,15 +386,16 @@ async function writeDirectoryRecord(
     values?: Record<string, unknown>;
   },
 ): Promise<void> {
-  const oldIndexKeys = indexEdges(existing).map(({ pk }) => pk);
+  const oldIndexKeys = indexEdges(existing?.indexes).map(({ pk }) => pk);
   const expiresAt = ttlEpochSeconds(record.ttlSeconds);
-  const edges = directoryEdgeChanges(tableName, record.key, oldIndexKeys, indexEdges(record), expiresAt);
+  const item = toDirectoryItem(record, expiresAt);
+  const edges = directoryEdgeChanges(tableName, record.key, oldIndexKeys, indexEdges(directoryItemIndexes(item)), expiresAt);
   await client.send(new TransactWriteCommand({
     TransactItems: [
       {
         Put: {
           TableName: tableName,
-          Item: toDirectoryItem(record, expiresAt),
+          Item: item,
           ...(condition
             ? {
                 ConditionExpression: condition.expression,
@@ -481,13 +482,18 @@ function kvItem(key: string, value: string, ttlSeconds?: number): Record<string,
 }
 
 function toDirectoryItem(record: IndexedDirectoryRecord, expiresAt?: number): Record<string, unknown> {
+  const indexes = { ...record.indexes };
+  // The DynamoDB document client drops this name when converting a nested map.
+  const protoIndex = Object.hasOwn(indexes, '__proto__') ? indexes.__proto__ : undefined;
+  delete indexes.__proto__;
   return {
     PK: directoryRecordPk(record.key),
     SK: DIRECTORY_RECORD_SORT_KEY,
     itemType: 'directoryRecord',
     dirKey: record.key,
     value: record.value,
-    indexes: record.indexes ?? {},
+    indexes,
+    ...(protoIndex === undefined ? {} : { protoIndex }),
     ...(record.ttlSeconds ? { ttlSeconds: record.ttlSeconds } : {}),
     ...(expiresAt ? { expiresAt } : {}),
   };
@@ -499,7 +505,7 @@ function fromDirectoryItem(item: Record<string, unknown> | undefined): IndexedDi
   return {
     key: item.dirKey,
     value: item.value,
-    indexes: isRecord(item.indexes) ? normalizeIndexes(item.indexes) : undefined,
+    indexes: directoryItemIndexes(item),
     ttlSeconds: typeof item.ttlSeconds === 'number' ? item.ttlSeconds : undefined,
   };
 }
@@ -510,9 +516,9 @@ interface DirectoryIndexEdge {
   value: string;
 }
 
-function indexEdges(record: IndexedDirectoryRecord | null): DirectoryIndexEdge[] {
+function indexEdges(indexes: IndexedDirectoryRecord['indexes']): DirectoryIndexEdge[] {
   const edges = new Map<string, DirectoryIndexEdge>();
-  for (const [index, value] of Object.entries(record?.indexes ?? {})) {
+  for (const [index, value] of Object.entries(indexes ?? {})) {
     for (const indexValue of normalizeIndexValues(value)) {
       const pk = directoryIndexPk(index, indexValue);
       edges.set(pk, { pk, index, value: indexValue });
@@ -522,17 +528,26 @@ function indexEdges(record: IndexedDirectoryRecord | null): DirectoryIndexEdge[]
 }
 
 function itemIndexKeys(item: Record<string, unknown> | undefined): string[] {
-  if (!isRecord(item?.indexes)) return [];
-  return indexEdges({ key: '', value: '', indexes: normalizeIndexes(item.indexes) }).map(({ pk }) => pk);
+  return indexEdges(directoryItemIndexes(item)).map(({ pk }) => pk);
+}
+
+function directoryItemIndexes(item: Record<string, unknown> | undefined): IndexedDirectoryRecord['indexes'] {
+  const indexes = isRecord(item?.indexes) ? item.indexes : undefined;
+  const protoIndex = item?.protoIndex;
+  if (!indexes && protoIndex === undefined) return undefined;
+  return normalizeIndexes({
+    ...indexes,
+    ...(protoIndex === undefined ? {} : { ['__proto__']: protoIndex }),
+  });
 }
 
 function normalizeIndexes(indexes: Record<string, unknown>): Record<string, string | readonly string[]> {
-  const normalized: Record<string, string | readonly string[]> = {};
+  const normalized: Array<[string, string | readonly string[]]> = [];
   for (const [key, value] of Object.entries(indexes)) {
-    if (typeof value === 'string') normalized[key] = value;
-    if (Array.isArray(value)) normalized[key] = value.filter((entry): entry is string => typeof entry === 'string');
+    if (typeof value === 'string') normalized.push([key, value]);
+    if (Array.isArray(value)) normalized.push([key, value.filter((entry): entry is string => typeof entry === 'string')]);
   }
-  return normalized;
+  return Object.fromEntries(normalized);
 }
 
 function normalizeIndexValues(value: string | readonly string[] | null | undefined): string[] {

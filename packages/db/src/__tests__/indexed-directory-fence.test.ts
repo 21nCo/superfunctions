@@ -408,6 +408,39 @@ it.each([
   expect(fixture.indexMembers('status', 'test-shared')).toEqual([...(keepsStale ? [expired.key] : []), live.key]);
 });
 
+it.each([
+  ['fenced upsert', 'test-proto-index'],
+  ['put', ['test-proto-index', 'test-second-index']],
+  ['putIfAbsent', 'test-proto-index'],
+] as const)('preserves an own __proto__ index through DynamoDB %s and fenced deletion', async (operation, value) => {
+  const fixture = dynamoDirectoryFixture();
+  const directory = fixture.open();
+  const mutation = { ...write(1, 0, 'test-record'), newKey: true };
+  const record = mutation.record!;
+  record.indexes = { ...record.indexes, ['__proto__']: value };
+  const query = { index: '__proto__', value: 'test-proto-index' };
+
+  if (operation === 'fenced upsert') {
+    await expect(directory.mutateFenced(mutation)).resolves.toBe('applied');
+  } else {
+    await directory[operation](record);
+  }
+
+  const reopened = fixture.reopen();
+  const stored = await reopened.get(record.key);
+  expect(Object.getOwnPropertyDescriptor(stored!.indexes, query.index)?.value).toEqual(value);
+  await expect(reopened.query(query)).resolves.toEqual({ records: [record] });
+  if (operation === 'fenced upsert') {
+    await expect(reopened.mutateFenced(mutation)).resolves.toBe('replayed');
+    await expect(reopened.query(query)).resolves.toEqual({ records: [record] });
+  }
+
+  await expect(reopened.mutateFenced(write(2, 0, null))).resolves.toBe('applied');
+  await expect(reopened.get(record.key)).resolves.toBeNull();
+  expect(fixture.indexMembers(query.index, query.value)).toEqual([]);
+  expect(fixture.indexMembers(query.index, 'test-second-index')).toEqual([]);
+});
+
 it('retries a DynamoDB transaction conflict and observes the winner’s stamp', async () => {
   const fixture = dynamoDirectoryFixture();
   const winner = write(2, 0, 'test-winner');
