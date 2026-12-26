@@ -554,10 +554,9 @@ export async function generateMigrations(
         const adapterVersion = await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions on the shared connection in order.
         // A target below v4 needs only the fresh-install checks; its upgrades plan as before, from this version.
         preflightVersions.set(lib, Number(adapterVersion));
-        const discovered = lib.pluginDiscoveryError === undefined;
-        if (needsAuthFnMarker(lib, 0) || (discovered && Number(adapterVersion) === 0)) {
-          // A fallback schema is never planned, so its tables must not stop the other libraries; an upgrade is still checked.
-          const library = discovered ? lib : { ...lib, tables: [] };
+        if (needsAuthFnMarker(lib, 0) || Number(adapterVersion) === 0) {
+          // A fallback schema is never planned, so its tables must not stop the other libraries; its tracker is still checked.
+          const library = lib.pluginDiscoveryError === undefined ? lib : { ...lib, tables: [] };
           const target = await resolveSQLiteAuthFnTarget(getRawConnection(connection), config.adapter, library, adapterVersion); // NOSONAR S9382: Read catalogs on the shared connection in order.
           preflightVersions.set(lib, target.version);
           if (target.version > 0 && needsAuthFnMarker(lib, target.version)) {

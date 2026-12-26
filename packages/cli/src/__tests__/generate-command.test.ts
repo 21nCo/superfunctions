@@ -534,8 +534,11 @@ describe('generate-migration AuthFn v4 preflight', () => {
     it.each([
       { scenario: 'an upgrade', adapterSeesTracker: true, diagnostic: /Cannot resolve AuthFn plugin declarations \(passwordPlugin\)/ },
       { scenario: 'a v3 tracker row hidden from the adapter', adapterSeesTracker: false, diagnostic: /records v3, but the adapter reads v0/ },
-    ])('still refuses $scenario when plugin discovery fails', async ({ adapterSeesTracker, diagnostic }) => {
-      const { db } = sqliteFixture({ adapterSeesTracker });
+      { scenario: 'a v1 tracker row hidden from the adapter for a v2 target', version: 1, targetVersion: 2, adapterSeesTracker: false,
+        diagnostic: /records v1, but the adapter reads v0/ },
+    ])('still refuses $scenario when plugin discovery fails', async ({ version, targetVersion = 4, adapterSeesTracker, diagnostic }) => {
+      const { db } = sqliteFixture({ version, adapterSeesTracker });
+      authFnTargetVersion = targetVersion;
       try {
         const { stdout, stderr } = await runCli({ mixed: true, extraAuthConfig: ['plugins: [passwordPlugin]'], args: ['--dry-run'] });
         expect(process.exitCode).toBe(1);
