@@ -162,23 +162,27 @@ describe("HTTP session close with a fake transport (MCP-NEW-06)", () => {
   });
 
   it.each([
-    ["always throws", Infinity, []],
-    ["throws once", 1, ["session-1"]],
-  ])("ends the session when its own close rejects because the host's protocol.close() wrapper %s", async (_how, failures, tornDown) => {
+    ["always throws", true, Infinity, []],
+    ["throws once", true, 1, ["session-1"]],
+    ["always returns without closing the transport", false, Infinity, []],
+    ["returns once without closing the transport", false, 1, ["session-1"]],
+  ])("ends the session after its own close when the host's protocol.close() wrapper %s", async (_how, throws, failures, tornDown) => {
     let left = failures;
     const context = await setup({
       configureRequestServer: (child) => {
         children.push(child);
         const closeProtocol = child.protocol.close.bind(child.protocol);
         child.protocol.close = async () => {
-          if (left-- > 0) throw new Error("test wrapper failure");
-          await closeProtocol();
+          if (left-- <= 0) await closeProtocol();
+          else if (throws) throw new Error("test wrapper failure");
         };
       },
     });
     const { children } = context;
     await context.send("POST");
-    await expect(children[0]!.close()).rejects.toThrow("test wrapper failure");
+    const closing = children[0]!.close();
+    if (throws) await expect(closing).rejects.toThrow("test wrapper failure");
+    else await closing;
     // The one slot is free again and the hook ran once.
     await expectClosedOnce(context, tornDown);
   });

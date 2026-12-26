@@ -561,7 +561,7 @@ export class McpFnServer<TContext = undefined> {
   private closeGeneration = 0;
   // Set on an HTTP session's own server until its cleanup ends: stops routing
   // to the session before the server's transport reports the closure.
-  private stopRouting?: (closeFailed?: boolean) => void;
+  private stopRouting?: (closeSettled?: boolean) => void;
 
   constructor(input: McpFnServerOptions<TContext>) {
     const options: McpFnServerOptions<TContext> = {
@@ -1613,8 +1613,8 @@ export class McpFnServer<TContext = undefined> {
         },
       };
       admitted.add(session);
-      requestServer.stopRouting = (closeFailed) => {
-        if (setupPending || closeFailed) expire();
+      requestServer.stopRouting = (closeSettled) => {
+        if (setupPending || closeSettled) expire();
         else if (acceptedId !== undefined) sessions.delete(acceptedId);
       };
       this.requestServers.add(requestServer);
@@ -1857,8 +1857,8 @@ export class McpFnServer<TContext = undefined> {
       if (!this.protocol.transport) this.connected = false;
       failures.push(error);
     }
-    // The transport may not have closed, so nothing else would end the session.
-    if (failures.length > 0) this.stopRouting?.(true);
+    // Clean the session up even if a host's wrapper never closed the transport.
+    this.stopRouting?.(true);
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, "Failed to close MCP server transports");
   }

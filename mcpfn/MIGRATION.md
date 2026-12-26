@@ -126,8 +126,9 @@ type changes.
   starts: later requests receive HTTP 404 and are not dispatched. In 0.4.0 they
   were dispatched until the transport had closed.
 - **A close that fails still ends the session.** When `close()` rejects, for
-  example because a host's `protocol.close()` wrapper throws, the session is
-  cleaned up anyway. In 0.4.0 it could stay open.
+  example because a host's `protocol.close()` wrapper throws, `onsessionclosed`
+  still runs and the slot is freed. In 0.4.0 the session could stay open. The
+  same holds when the wrapper returns without closing the transport.
 - **A close during `configureRequestServer` creates no session.** The request
   that initializes the session receives HTTP 503. In 0.4.0 it still created one.
 

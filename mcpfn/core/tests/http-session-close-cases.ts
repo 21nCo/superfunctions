@@ -22,6 +22,8 @@ interface SessionPlan {
   /** The hook closes the next session. */
   peer?: "own" | "DELETE";
   throws?: "before" | "after" | "hook" | "transport";
+  /** The protocol.close() wrapper returns without closing anything. */
+  skips?: boolean;
   mode?: "initializing" | "busy";
 }
 /** What happens, and at which moment of the first session's close. */
@@ -38,7 +40,7 @@ const wraps: SessionPlan["wrap"][] = ["none", "before", "after", "closeBefore", 
 const plans = (triggers: Trigger[]) => triggers.flatMap((trigger) =>
   wraps.flatMap((wrap) => [false, true].map((hookParent): SessionPlan => ({ trigger, wrap, hookParent }))));
 const describePlan = (plan: SessionPlan) => [
-  plan.trigger, plan.wrap, plan.hookParent && "hookParent", plan.peer && `peer-${plan.peer}`, plan.throws && `throws-${plan.throws}`, plan.mode,
+  plan.trigger, plan.wrap, plan.hookParent && "hookParent", plan.peer && `peer-${plan.peer}`, plan.throws && `throws-${plan.throws}`, plan.skips && "skips", plan.mode,
 ].filter(Boolean).join("/");
 
 export function closeCases(): CloseCase[] {
@@ -70,6 +72,9 @@ export function closeCases(): CloseCase[] {
       add("a close that throws", [failing, failing], [first, step(1, a.trigger)]);
       add("a close that throws", [failing, open], [first]);
     }
+    const skipping = { ...a, skips: true };
+    add("a wrapper that skips the close", [skipping, skipping], [first, step(1, a.trigger)]);
+    add("a wrapper that skips the close", [skipping, open], [first]);
     for (const phase of phases) {
       for (const action of ["own", "protocol", "DELETE", "parent"] as const) {
         add("closed twice", [a, open], [first, step(0, action, phase)], `${action}@${phase}`);
@@ -99,6 +104,15 @@ export function closeCases(): CloseCase[] {
   return all;
 }
 
+// Whether a close of this session must, may or may not reject. "may": the
+// transport throws once, and here another close can be the one that meets it.
+function rejection(name: string, { throws, wrap }: SessionPlan): "must" | "may" | "never" {
+  if (!throws || !["own", "protocol", "DELETE"].includes(name)) return "never";
+  if (name === "DELETE") return "must";
+  if (throws === "hook") return "never";
+  const parentFirst = wrap === "before" || (name === "own" && wrap === "closeBefore");
+  return throws === "transport" && parentFirst ? "may" : "must";
+}
 const failure = (at: NonNullable<SessionPlan["throws"]>) => new Error(`test failure: ${at}`);
 const realSetTimeout = globalThis.setTimeout;
 const sleep = (ms: number) => new Promise<void>((resolve) => { realSetTimeout(resolve, ms); });
@@ -147,21 +161,18 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
     },
   });
   const server = createServer({ info: { name: "close-cases", version: "1.0.0" }, registry });
-  // Only a close of a session whose plan throws may reject, with that error.
-  const expected = async <T>(name: string, closing: Promise<T>, throws?: SessionPlan["throws"]): Promise<T> => {
-    try {
-      return await closing;
-    } catch (error) {
-      if (!throws || !String(error).includes(failure(throws).message)) problems.add(`${name} rejects: ${String(error)}`);
-      throw error;
-    }
-  };
   let parentClosesStarted = 0;
   let parentClosesRunning = 0;
   const closeParent = async () => {
     parentClosesStarted += 1;
     parentClosesRunning += 1;
-    try { await expected("parent", server.close()); } finally { parentClosesRunning -= 1; }
+    try {
+      await server.close();
+    } catch (error) {
+      problems.add(`parent rejects: ${String(error)}`);
+    } finally {
+      parentClosesRunning -= 1;
+    }
   };
   const dispatched = sessions.map(() => 0);
   let nextId = 0;
@@ -183,8 +194,8 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
       try {
         const next = (index + 1) % sessions.length;
         if (plan.hookParent) await closeParent();
-        if (plan.peer === "own") await expected("hook's own", children[next]!.close());
-        if (plan.peer === "DELETE") await expected("hook's DELETE", send("DELETE", `session-${next}`));
+        if (plan.peer === "own") await closed("hook's own", children[next]!.close(), [next]);
+        if (plan.peer === "DELETE") await closed("hook's DELETE", send("DELETE", `session-${next}`), [next]);
         if (plan.throws === "hook") throw failure("hook");
       } finally {
         hookDone[index] = true;
@@ -197,6 +208,7 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
       const closeProtocol = child.protocol.close.bind(child.protocol);
       child.protocol.close = async () => {
         mark(index, "entry");
+        if (plan.skips) return;
         if (plan.throws === "before") throw failure("before");
         if (plan.wrap === "before") await closeParent();
         await closeProtocol();
@@ -257,13 +269,33 @@ export async function runCloseCase(createServer: typeof createMcpFnServer, { ses
     }
   }
 
-  // As before 0.4.1: a protocol.close() wrapper that throws first closes
-  // nothing, so the session stays open until something else closes it.
-  const staysOpen = (index: number) => sessions[index]!.trigger === "protocol" && sessions[index]!.throws === "before";
+  // As before 0.4.1: calling a protocol.close() wrapper that closes nothing
+  // leaves the session open until something else closes it.
+  const staysOpen = (index: number) => {
+    const { trigger, throws, skips } = sessions[index]!;
+    return trigger === "protocol" && (throws === "before" || skips === true);
+  };
+  const closesStarted = sessions.map(() => 0);
   // Once a close has settled, the sessions it closes answer nothing any more,
   // also while their hooks still run.
   const closed = async (name: string, closing: Promise<unknown>, indexes: number[]) => {
-    await expected(name, closing, indexes.length === 1 ? sessions[indexes[0]!]!.throws : undefined).catch(() => undefined);
+    const only = indexes.length === 1 ? indexes[0]! : undefined;
+    if (only !== undefined) closesStarted[only]! += 1;
+    const plan = only === undefined ? undefined : sessions[only]!;
+    const rejects = plan ? rejection(name, plan) : "never";
+    try {
+      const result = await closing;
+      if (rejects === "must") problems.add(`${name} does not reject`);
+      if (result instanceof Response && result.status !== 200) {
+        // Something else closed the session first, or the parent is closing.
+        const { status } = result;
+        const late = status === 404 && (closesStarted[only!]! > 1 || parentClosesStarted > 0);
+        const refused = status === 503 && parentClosesStarted > 0 && (await result.text()).includes("Server closed");
+        if (!late && !refused) problems.add(`${name} gets ${status}`);
+      }
+    } catch (error) {
+      if (rejects === "never" || !String(error).includes(failure(plan!.throws!).message)) problems.add(`${name} rejects: ${String(error)}`);
+    }
     await Promise.all(indexes.map(async (index) => {
       // An expiry has no caller that waits for it.
       if (!hookDone[index] && name !== "expiry") early.add(`${name}, session ${index}`);
