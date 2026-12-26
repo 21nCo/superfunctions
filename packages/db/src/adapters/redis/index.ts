@@ -239,7 +239,6 @@ export function redisIndexedDirectoryStore(
     async mutateFenced(input) {
       const next = directoryFence(input);
       const recordStorageKey = recordKey(prefix, input.key);
-      const fenceStorageKey = `${prefix}dir:fence:${input.key}`;
       for (let attempt = 0; attempt < 8; attempt++) {
         const entry = await read(input.key);
         const decision = directoryFenceDecision(entry.fence, next);
