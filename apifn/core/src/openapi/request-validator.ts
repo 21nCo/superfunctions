@@ -9,7 +9,7 @@ import type {
 } from "../types.js";
 import { parseOpenAPI } from "./parse.js";
 import { compileBoundedPattern, MAX_PATTERN_VALUE_LENGTH } from "./request-validator-pattern.js";
-import { type OpenAPIValidationOptions, validateAndDereferenceOpenAPI } from "./validate.js";
+import { type OpenAPIRefSiblings, type OpenAPIValidationOptions, validateAndDereferenceOpenAPI } from "./validate.js";
 
 export type OpenAPIParameterLocation = "path" | "query" | "header" | "cookie";
 
@@ -144,6 +144,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATE_TIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+/** A percent sign that starts no escape (RFC 3986, section 2.1), which URL parsing lets through. */
+const STRAY_PERCENT_RE = /%(?![0-9A-Fa-f]{2})/;
 const UNRESERVED_BYTE_RE = /^[A-Za-z0-9\-._~]$/;
 const PCHAR_NO_PCT_RE = /^[A-Za-z0-9\-._~!$&'()*+,;=:@]$/;
 const IGNORED_HEADER_PARAMETERS = new Set(["accept", "content-type", "authorization"]);
@@ -425,7 +427,7 @@ function mergeParameters(
   return [...merged.values()];
 }
 
-function compileRoutes(document: OpenAPIDocument, numbers: ContractNumbers): CompiledRoute[] {
+function compileRoutes(document: OpenAPIDocument, facts: ContractFacts): CompiledRoute[] {
   const routes: CompiledRoute[] = [];
   let order = 0;
 
@@ -451,8 +453,14 @@ function compileRoutes(document: OpenAPIDocument, numbers: ContractNumbers): Com
             `Path parameter '${param.name}' does not appear in the path template '${pathTemplate}'`,
           );
         }
-        return compileParameter(param, pathTemplate, numbers);
+        return compileParameter(param, pathTemplate, facts);
       });
+      for (const name of seenParams) {
+        if (parameters.some((param) => param.in === "path" && param.name === name)) continue;
+        throw new OpenAPIRequestValidatorContractError(
+          `Path placeholder '${name}' has no path parameter declared for ${method} '${pathTemplate}'`,
+        );
+      }
       operations.set(method, {
         matched: { method, pathTemplate, operationId: operation.operationId, operation },
         parameters,
@@ -629,7 +637,7 @@ function checkStringFormat(value: string, format: string): string | null {
         : "Value must be a valid RFC 3339 date-time";
     }
     case "uri":
-      if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value) || /\s/.test(value)) {
+      if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value) || /\s/.test(value) || STRAY_PERCENT_RE.test(value)) {
         return "Value must be a valid URI";
       }
       try {
@@ -672,6 +680,28 @@ function parseLiteral(text: string): Decimal | null {
   }
 }
 
+/**
+ * Reads exactly a literal that YAML 1.1 resolved to `value` and JavaScript reads otherwise: with `_` between digits,
+ * octal as 012, signed 0x1F or 0b11, or in base 60 as 1:30. Null when the text does not account for the value.
+ */
+function parseYaml11Literal(text: string, value: number): Decimal | null {
+  if (text.length > MAX_NUMBER_LENGTH) return null;
+  const digits = text.replaceAll("_", "");
+  const body = digits.replace(/^[+-]/, "");
+  let read: Decimal | null;
+  if (/^0[0-7]+$/.test(body)) {
+    read = parseLiteral(`0o${body}`);
+  } else if (/^\d+(?::\d+)+(?:\.\d*)?$/.test(body)) {
+    const [whole = "", fraction = ""] = body.split(".");
+    read = parseDecimal(`${whole.split(":").reduce((sum, part) => sum * 60n + BigInt(part), 0n)}.${fraction}`);
+  } else {
+    read = parseLiteral(body);
+  }
+  if (!read) return null;
+  const decimal = digits.startsWith("-") ? { ...read, mantissa: -read.mantissa } : read;
+  return Number(`${decimal.mantissa}e${decimal.exponent}`) === value ? decimal : null;
+}
+
 /** The decimal a finite number stands for: its exact value for an integer, else its shortest literal. */
 function numberToDecimal(value: number): Decimal {
   return parseDecimal(Number.isInteger(value) ? BigInt(value).toString() : String(value))!;
@@ -692,10 +722,19 @@ function alignDecimals(a: Decimal, b: Decimal): [bigint, bigint] {
 interface ContractNumber {
   decimal: Decimal;
   text: string;
+  /** False when only literals that JavaScript reads as another number, such as 012 under YAML 1.1, state it. */
+  plain: boolean;
 }
 
 /** Contract numbers by parsed value; null when the contract text does not settle which decimal that value stands for. */
 type ContractNumbers = ReadonlyMap<number, ContractNumber | null>;
+
+/** What the contract as written states and its dereferenced document no longer shows. */
+interface ContractFacts {
+  numbers: ContractNumbers;
+  /** The validation keywords beside a `$ref` that a schema was merged from. */
+  refSiblings: OpenAPIRefSiblings;
+}
 
 /** The number literals of a JSON text, in one pass that never goes back: strings are skipped, not matched. */
 function* jsonNumberLiterals(text: string): Generator<string> {
@@ -732,19 +771,20 @@ function collectContractNumbers(
   externalReferences: ReadonlyMap<string, string> | undefined,
 ): ContractNumbers {
   const numbers = new Map<number, ContractNumber | null>();
-  const add = (value: number, text: string, decimal: Decimal | null) => {
+  const add = (value: number, text: string, decimal: Decimal | null, plain = true) => {
     if (!Number.isFinite(value)) return;
     const known = numbers.get(value);
     const settled = decimal !== null && known !== null && (known === undefined || sameDecimal(known.decimal, decimal));
     if (!settled) numbers.set(value, null);
-    else if (known === undefined) numbers.set(value, { decimal, text });
+    else if (known === undefined || (plain && !known.plain)) numbers.set(value, { decimal, text, plain });
   };
   const addLiteral = (value: number, text: string) => {
-    // YAML can read a text as another number than JavaScript does (YAML 1.1 reads 012 as 10), so the text counts only
-    // when both agree.
-    const decimal = Number(text) === value ? parseLiteral(text) : null;
+    // YAML can read a text as another number than JavaScript does (YAML 1.1 reads 012 as 10). Such a literal does not
+    // settle a parameter's number, but elsewhere it leaves an equal plain one in force.
+    const plain = Number(text) === value;
+    const decimal = plain ? parseLiteral(text) : parseYaml11Literal(text, value);
     // A literal that underflows to 0 has been rounded.
-    add(value, text, value === 0 && decimal?.mantissa !== 0n ? null : decimal);
+    add(value, text, value === 0 && decimal?.mantissa !== 0n ? null : decimal, plain);
   };
   const addText = (text: string) => {
     if (isJson(text)) {
@@ -813,11 +853,7 @@ function readNumber(raw: string, rule: ScalarRule): ReadResult<ScalarValue> | nu
     const integer = isInteger && Number.isFinite(parsed) ? sent.mantissa * 10n ** BigInt(sent.exponent) : null;
     if (integer === null || integer < INT64_MIN || integer > INT64_MAX) return rejected("Value must be a valid 64-bit integer");
     if (!Number.isSafeInteger(parsed)) value = integer;
-  } else if (
-    !Number.isFinite(parsed) ||
-    !sameDecimal(numberToDecimal(parsed), sent) ||
-    !(rule.types.has("number") || Number.isSafeInteger(parsed))
-  ) {
+  } else if (!Number.isFinite(parsed) || !sameDecimal(numberToDecimal(parsed), sent)) {
     return rejected(
       isInteger
         ? "Integer value is outside the exactly representable range"
@@ -882,8 +918,8 @@ const isNumber = (value: unknown) => typeof value === "number" && Number.isFinit
 const isBound = (value: unknown) => isNumber(value) || typeof value === "boolean";
 const isText = (value: unknown) => typeof value === "string";
 
-/** The schema keywords a parameter may use, with the values each accepts. Every other keyword is refused. */
-const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
+/** The keywords this validator reads from a parameter schema, with the values each accepts. */
+const VALIDATION_KEYWORDS = new Map<string, (value: unknown) => boolean>([
   ...["minLength", "maxLength", "minItems", "maxItems"].map((key) => [key, isCount] as const),
   ...["minimum", "maximum"].map((key) => [key, isNumber] as const),
   // OpenAPI 3.0 documents keep their boolean form after upconversion.
@@ -893,16 +929,30 @@ const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
   ["format", isText],
   ["enum", Array.isArray],
   ["uniqueItems", (value) => typeof value === "boolean"],
+  ...["type", "const", "items"].map((key) => [key, isAnyValue] as const),
+]);
+const REF_SIBLING_KEYWORDS: ReadonlySet<string> = new Set(VALIDATION_KEYWORDS.keys());
+
+/** The schema keywords a parameter may use: those above and annotations. Every other keyword is refused. */
+const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
+  ...VALIDATION_KEYWORDS,
   ...[
-    "type", "const", "items", "$schema", "$id", "$anchor", "$comment", "$defs", "definitions", "title", "description",
-    "default", "examples", "example", "deprecated", "readOnly", "writeOnly", "nullable", "xml", "externalDocs",
-    "contentEncoding", "contentMediaType", "contentSchema",
+    "$schema", "$id", "$anchor", "$comment", "$defs", "definitions", "title", "description", "default", "examples",
+    "example", "deprecated", "readOnly", "writeOnly", "nullable", "xml", "externalDocs", "contentEncoding",
+    "contentMediaType", "contentSchema",
   ].map((key) => [key, isAnyValue] as const),
 ]);
 
-function readSchema(schema: unknown, where: string): Record<string, unknown> {
+function readSchema(schema: unknown, where: string, { refSiblings }: ContractFacts): Record<string, unknown> {
   if (!isPlainRecord(schema)) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: declare a schema object with a type`);
+  }
+  // Dereferencing let these replace the same keywords of the referenced schema, so its limits may be gone.
+  const siblings = refSiblings.get(schema);
+  if (siblings) {
+    throw new OpenAPIRequestValidatorContractError(
+      `Unsupported schema for ${where}: ${siblings.map((key) => `'${key}'`).join(", ")} beside a $ref`,
+    );
   }
   if ([schema.type].flat().includes("object")) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported object schema for ${where}`);
@@ -917,26 +967,32 @@ function readSchema(schema: unknown, where: string): Record<string, unknown> {
 }
 
 /** The decimal the contract text states for a number a parameter uses. Throws when the text does not settle it. */
-function exactNumber(value: number, where: string, numbers: ContractNumbers): ContractNumber {
+function exactNumber(value: number, where: string, { numbers }: ContractFacts): ContractNumber {
   const known = numbers.get(value);
-  if (known === null) {
+  if (known === null || known?.plain === false) {
     throw new OpenAPIRequestValidatorContractError(
       `Unsupported schema for ${where}: the contract text does not give one exact value for the number ${value}`,
     );
   }
-  return known ?? { decimal: numberToDecimal(value), text: String(value) };
+  return known ?? { decimal: numberToDecimal(value), text: String(value), plain: true };
 }
 
-/** Reads a length or item limit, which readSchema has checked to be a count. */
-function readCount(value: unknown, where: string, numbers: ContractNumbers): number | undefined {
+/** Reads a length or item limit, which readSchema has checked to be a count once parsed. Throws when parsing rounded it. */
+function readCount(schema: Record<string, unknown>, key: string, where: string, facts: ContractFacts): number | undefined {
+  const value = schema[key];
   if (typeof value !== "number") return undefined;
-  exactNumber(value, where, numbers);
+  const { decimal, text } = exactNumber(value, where, facts);
+  if (!sameDecimal(decimal, numberToDecimal(value))) {
+    throw new OpenAPIRequestValidatorContractError(
+      `Unsupported schema for ${where}: '${key}' is written as ${text}, which is not a whole number`,
+    );
+  }
   return value;
 }
 
-function compileScalar(schema: Record<string, unknown>, where: string, numbers: ContractNumbers): ScalarRule {
+function compileScalar(schema: Record<string, unknown>, where: string, facts: ContractFacts): ScalarRule {
   const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: ${detail}`);
-  const exact = (value: number) => exactNumber(value, where, numbers);
+  const exact = (value: number) => exactNumber(value, where, facts);
   const print = (value: unknown) => (typeof value === "number" ? exact(value).text : JSON.stringify(value));
 
   const constants: Array<{ values: unknown[]; message: string }> = [];
@@ -994,8 +1050,8 @@ function compileScalar(schema: Record<string, unknown>, where: string, numbers: 
     ...(typeof multipleOf === "number"
       ? { multipleOf: { divisor: exact(multipleOf).decimal, message: `Value must be a multiple of ${exact(multipleOf).text}` } }
       : {}),
-    minLength: readCount(schema.minLength, where, numbers),
-    maxLength: readCount(schema.maxLength, where, numbers),
+    minLength: readCount(schema, "minLength", where, facts),
+    maxLength: readCount(schema, "maxLength", where, facts),
     pattern,
     format: schema.format as string | undefined,
   };
@@ -1018,7 +1074,7 @@ const DELIMITERS: Record<string, RegExp | string> = {
 function compileParameter(
   param: SupportedParameterObject,
   pathTemplate: string,
-  numbers: ContractNumbers,
+  facts: ContractFacts,
 ): CompiledParameter {
   const where = `${param.in} parameter '${param.name}' of '${pathTemplate}'`;
   const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported ${detail} for ${where}`);
@@ -1027,7 +1083,7 @@ function compileParameter(
 
   const formLocation = param.in === "query" || param.in === "cookie";
   const style = param.style ?? (formLocation ? "form" : "simple");
-  const schema = readSchema(param.schema, where);
+  const schema = readSchema(param.schema, where, facts);
   // A nullable list has type ["array", "null"]; its wire form is always a list.
   const types = [schema.type].flat();
   const isList = types.includes("array") && types.every((type) => type === "array" || type === "null");
@@ -1039,7 +1095,7 @@ function compileParameter(
     required: param.required === true || param.in === "path",
     allowReserved: param.in === "query" && param.allowReserved === true,
   };
-  if (!isList) return { ...compiled, rule: { kind: "scalar", scalar: compileScalar(schema, where, numbers) } };
+  if (!isList) return { ...compiled, rule: { kind: "scalar", scalar: compileScalar(schema, where, facts) } };
 
   if (Object.hasOwn(schema, "const") || schema.enum !== undefined) throw refuse("const or enum on a list");
   const exploded = formLocation && (param.explode ?? style === "form");
@@ -1050,9 +1106,9 @@ function compileParameter(
     rule: {
       kind: "list",
       list: {
-        item: compileScalar(readSchema(schema.items, `the items of ${where}`), `the items of ${where}`, numbers),
-        minItems: readCount(schema.minItems, where, numbers),
-        maxItems: readCount(schema.maxItems, where, numbers),
+        item: compileScalar(readSchema(schema.items, `the items of ${where}`, facts), `the items of ${where}`, facts),
+        minItems: readCount(schema, "minItems", where, facts),
+        maxItems: readCount(schema, "maxItems", where, facts),
         uniqueItems: schema.uniqueItems === true,
         delimiter: exploded ? undefined : DELIMITERS[style],
       },
@@ -1318,6 +1374,21 @@ function parseIncomingRequest(
   }
 }
 
+/** A caller's own copy of a matched operation. The operation itself can be large, so it is copied when first read. */
+function copyMatched({ operation, ...rest }: OpenAPIMatchedOperation): OpenAPIMatchedOperation {
+  const copy = { ...rest } as OpenAPIMatchedOperation;
+  const settle = (value: OperationObject): OperationObject => {
+    Object.defineProperty(copy, "operation", { value, enumerable: true, writable: true, configurable: true });
+    return value;
+  };
+  return Object.defineProperty(copy, "operation", {
+    get: () => settle(structuredClone(operation)),
+    set: settle,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 function stripBasePath(pathname: string, basePath: string): string | null {
   if (!basePath) return pathname;
   const baseSegments = splitPathSegments(basePath);
@@ -1333,11 +1404,15 @@ function stripBasePath(pathname: string, basePath: string): string | null {
 async function loadContract(
   input: string | OpenAPIDocument | Record<string, unknown>,
   options?: OpenAPIRequestValidatorOptions,
-): Promise<OpenAPIDocument> {
+): Promise<{ document: OpenAPIDocument; facts: ContractFacts }> {
   let validation: Awaited<ReturnType<typeof validateAndDereferenceOpenAPI>>;
+  let numbers: ContractNumbers;
   try {
+    // The caller can change its map and document while this waits, so everything is read before the first await.
+    const externalReferences = options?.externalReferences && new Map(options.externalReferences);
     const parsed = parseOpenAPI(input as string | Record<string, unknown>);
-    validation = await validateAndDereferenceOpenAPI(parsed, { externalReferences: options?.externalReferences });
+    numbers = collectContractNumbers(input, externalReferences);
+    validation = await validateAndDereferenceOpenAPI(parsed, { externalReferences, refSiblingKeywords: REF_SIBLING_KEYWORDS });
   } catch (error) {
     if (error instanceof OpenAPIRequestValidatorContractError) throw error;
     throw new OpenAPIRequestValidatorContractError(error instanceof Error ? error.message : String(error));
@@ -1347,16 +1422,16 @@ async function loadContract(
     const detail = first ? `${first.path}: ${first.message}` : "Invalid OpenAPI document";
     throw new OpenAPIRequestValidatorContractError(`Invalid OpenAPI document: ${detail}`, validation.errors);
   }
-  return validation.document;
+  return { document: validation.document, facts: { numbers, refSiblings: validation.refSiblings } };
 }
 
 export async function createOpenAPIRequestValidator(
   input: string | OpenAPIDocument | Record<string, unknown>,
   options?: OpenAPIRequestValidatorOptions,
 ): Promise<OpenAPIRequestValidator> {
-  const document = await loadContract(input, options);
+  const { document, facts } = await loadContract(input, options);
   const basePath = normalizeBasePath(options?.basePath);
-  const routes = compileRoutes(document, collectContractNumbers(input, options?.externalReferences));
+  const routes = compileRoutes(document, facts);
 
   return {
     document,
@@ -1394,7 +1469,7 @@ export async function createOpenAPIRequestValidator(
           path: pathname,
           pathTemplate: routeMatch.route.pathTemplate,
           method,
-          allowedMethods: routeMatch.route.allowedMethods,
+          allowedMethods: [...routeMatch.route.allowedMethods],
           issues: [
             {
               code: "method_not_allowed",
@@ -1453,12 +1528,12 @@ export async function createOpenAPIRequestValidator(
           valid: false,
           code: "invalid_parameters",
           status: 400,
-          matched: compiledOp.matched,
+          matched: copyMatched(compiledOp.matched),
           issues,
         };
       }
 
-      return { valid: true, matched: compiledOp.matched, parameters: validated };
+      return { valid: true, matched: copyMatched(compiledOp.matched), parameters: validated };
     },
   };
 }

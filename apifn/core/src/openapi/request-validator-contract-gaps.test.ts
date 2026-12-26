@@ -1,0 +1,339 @@
+import { describe, expect, it } from "vitest";
+import {
+  OpenAPIRequestValidatorContractError,
+  createOpenAPIRequestValidator,
+  validateOpenAPI,
+  type OpenAPIDocument,
+  type OpenAPIRequestValidator,
+} from "../index.js";
+
+type Json = Record<string, unknown>;
+
+const ok = { responses: { "200": { description: "OK" } } };
+
+/** A contract with one GET route, `/v` unless the parameters need another. */
+function contract(parameters: Json[], { path = "/v", components }: { path?: string; components?: Json } = {}): Json {
+  return {
+    openapi: "3.1.0",
+    info: { title: "Contract gaps API", version: "1.0.0" },
+    paths: { [path]: { get: { parameters, ...ok } } },
+    ...(components ? { components } : {}),
+  };
+}
+
+const query = (schema: Json): Json => ({ name: "q", in: "query", schema });
+const create = (schema: Json, schemas: Json = {}) =>
+  createOpenAPIRequestValidator(contract([query(schema)], { components: { schemas } }));
+const get = (validator: OpenAPIRequestValidator, url: string) => validator.validate({ method: "GET", url });
+
+async function refusal(creation: Promise<unknown>): Promise<Error> {
+  const error = await creation.then(() => null, (reason: unknown) => reason);
+  expect(error).toBeInstanceOf(OpenAPIRequestValidatorContractError);
+  return error as Error;
+}
+
+describe("a limit beside a $ref", () => {
+  const N = { type: "integer", minimum: 10 };
+  const ref = "#/components/schemas/N";
+
+  it.each<[string, unknown]>([
+    ["type", "integer"],
+    ["const", 12],
+    ["enum", [12]],
+    ["minimum", 1],
+    ["maximum", 20],
+    ["exclusiveMinimum", 1],
+    ["exclusiveMaximum", 20],
+    ["multipleOf", 2],
+    ["minLength", 1],
+    ["maxLength", 5],
+    ["pattern", "^1"],
+    ["format", "int32"],
+    ["items", { type: "string" }],
+    ["minItems", 1],
+    ["maxItems", 5],
+    ["uniqueItems", true],
+  ])("refuses %s, naming the parameter and the keyword", async (keyword, value) => {
+    const { message } = await refusal(create({ $ref: ref, [keyword]: value }, { N }));
+    expect(message).toContain("query parameter 'q' of '/v'");
+    expect(message).toContain(`'${keyword}' beside a $ref`);
+  });
+
+  it("keeps annotations beside a $ref, with the limits of its target", async () => {
+    const annotations = {
+      title: "Page", description: "A page", default: 10, example: 11, examples: [12], deprecated: true, "x-note": { minimum: 1 },
+    };
+    const validator = await create({ $ref: ref, ...annotations }, { N });
+    expect(get(validator, "/v?q=5")).toMatchObject({ valid: false, code: "invalid_parameters" });
+    expect(get(validator, "/v?q=10")).toMatchObject({ valid: true, parameters: { query: { q: 10 } } });
+    expect(validator.document.paths?.["/v"]?.get?.parameters?.[0]).toEqual(query({ ...N, ...annotations }));
+  });
+
+  it("finds it further along a reference chain, in list items, in a shared parameter and in an external document", async () => {
+    const schemas = { N, Loose: { $ref: ref, minimum: 1 }, Named: { $ref: "#/components/schemas/Loose", description: "Loose" } };
+    const url = "https://example.invalid/schemas.json";
+    const external = JSON.stringify({ N, Loose: { $ref: "#/N", minimum: 1 } });
+    for (const schema of [
+      { $ref: "#/components/schemas/Loose" },
+      { $ref: "#/components/schemas/Named" },
+      { type: "array", items: { $ref: ref, minimum: 1 } },
+      { $ref: `${url}#/Loose` },
+      { $ref: `${url}#/N`, minimum: 1 },
+    ]) {
+      const parameters = { Shared: query(schema) };
+      for (const parameter of [query(schema), { $ref: "#/components/parameters/Shared" }]) {
+        const document = contract([parameter], { components: { schemas, parameters } });
+        const { message } = await refusal(
+          createOpenAPIRequestValidator(document, { externalReferences: new Map([[url, external]]) }),
+        );
+        expect(message, JSON.stringify(schema)).toMatch(/query parameter 'q' of '\/v'.*'minimum' beside a \$ref/);
+      }
+    }
+  });
+
+  it.each<[string, Json]>([
+    ["a plain schema", N],
+    ["a schema that holds itself", { ...N, $defs: { self: { $ref: ref } } }],
+    ["a schema that holds itself further down", { ...N, contentSchema: { type: "array", items: { $ref: ref } } }],
+  ])("finds it whichever parameter refers to %s first", async (_label, target) => {
+    const plain = { ...query({ $ref: ref }), name: "plain" };
+    for (const limited of [{ $ref: ref, maximum: 20 }, { $ref: ref, minimum: 20 }]) {
+      for (const parameters of [[plain, query(limited)], [query(limited), plain], [plain, query({ $ref: "#/components/schemas/Limited" })]]) {
+        const document = contract(parameters, { components: { schemas: { N: target, Limited: limited } } });
+        const { message } = await refusal(createOpenAPIRequestValidator(document));
+        expect(message).toMatch(/query parameter 'q' of '\/v'.*beside a \$ref/);
+      }
+    }
+    const validator = await createOpenAPIRequestValidator(contract([plain], { components: { schemas: { N: target } } }));
+    expect(get(validator, "/v?plain=5").valid).toBe(false);
+  });
+
+  it("does not mind one that no parameter uses, and leaves no trace of the search", async () => {
+    const Loose = { $ref: ref, minimum: 1 };
+    const document = contract([query({ $ref: ref })], { components: { schemas: { N, Loose } } });
+    const validator = await createOpenAPIRequestValidator(document);
+    expect(get(validator, "/v?q=5").valid).toBe(false);
+    expect(Object.keys(validator.document.components?.schemas?.Loose ?? {}).sort()).toEqual(["minimum", "type"]);
+    await expect(validateOpenAPI(contract([query(Loose)], { components: { schemas: { N } } }) as unknown as OpenAPIDocument)).resolves.toEqual([]);
+  });
+});
+
+describe("a path placeholder without a parameter", () => {
+  const id = { name: "id", in: "path", required: true, schema: { type: "string", minLength: 2 } };
+  const document = (item: Json, path = "/i/{id}") => ({ ...contract([]), paths: { [path]: item } });
+
+  it.each<[string, Json]>([
+    ["no parameter at all", { get: ok }],
+    ["a parameter on another method only", { get: ok, post: { parameters: [id], ...ok } }],
+    ["a query parameter of the same name", { get: { parameters: [{ ...id, in: "query" }], ...ok } }],
+  ])("is refused with %s", async (_label, item) => {
+    const { message } = await refusal(createOpenAPIRequestValidator(document(item)));
+    expect(message).toContain("'id'");
+    expect(message).toContain("GET '/i/{id}'");
+  });
+
+  it("is refused for one of several placeholders in a segment", async () => {
+    const { message } = await refusal(createOpenAPIRequestValidator(document({ get: { parameters: [id], ...ok } }, "/i/{id}.{ext}")));
+    expect(message).toContain("'ext'");
+  });
+
+  it("is accepted when the operation or the path item declares it", async () => {
+    for (const item of [{ get: { parameters: [id], ...ok } }, { parameters: [id], get: ok }]) {
+      const validator = await createOpenAPIRequestValidator(document(item));
+      expect(get(validator, "/i/x")).toMatchObject({ valid: false, code: "invalid_parameters" });
+      expect(get(validator, "/i/xy")).toMatchObject({ valid: true, parameters: { path: { id: "xy" } } });
+    }
+  });
+
+  it("still names a declared path parameter that the template lacks", async () => {
+    const { message } = await refusal(createOpenAPIRequestValidator(document({ get: { parameters: [{ ...id, name: "userId" }], ...ok } })));
+    expect(message).toContain("'userId' does not appear in the path template");
+  });
+});
+
+/** Contract text whose parameter schema is `schema`, written as given. */
+const jsonText = (schema: string, extra = "") =>
+  JSON.stringify(contract([query({ slot: 0 })])).replace('{"slot":0}', () => schema).replace(/\}$/, () => `${extra}}`);
+const yamlText = (schema: string, extra = "", directive = "") => `${directive}openapi: "3.1.0"
+info: { title: Contract gaps API, version: "1.0.0" }
+paths:
+  /v:
+    get:
+      parameters:
+        - { name: q, in: query, schema: ${schema} }
+      responses: { "200": { description: OK } }
+${extra}`;
+const yaml11 = (schema: string, extra = "") => yamlText(schema, extra, "%YAML 1.1\n---\n");
+
+describe("a length or item limit that is not written as a whole number", () => {
+  const schemas: Array<[string, (limit: string) => string]> = [
+    ["minLength", (limit) => `{"type":"string","minLength":${limit}}`],
+    ["maxLength", (limit) => `{"type":"string","maxLength":${limit}}`],
+    ["minItems", (limit) => `{"type":"array","items":{"type":"string"},"minItems":${limit}}`],
+    ["maxItems", (limit) => `{"type":"array","items":{"type":"string"},"maxItems":${limit}}`],
+  ];
+
+  it.each(schemas)("refuses a rounded %s and accepts a whole one", async (keyword, schema) => {
+    for (const written of ["3.00000000000000001", "2.99999999999999999", "1e-400"]) {
+      for (const text of [jsonText(schema(written)), yamlText(schema(written))]) {
+        const { message } = await refusal(createOpenAPIRequestValidator(text));
+        expect(message, written).toContain("query parameter 'q' of '/v'");
+        if (written !== "1e-400") expect(message).toContain(`'${keyword}' is written as ${written}`);
+      }
+    }
+    for (const written of ["3", "3.0", "30e-1", "0.3e1"]) {
+      const validator = await createOpenAPIRequestValidator(jsonText(schema(written)));
+      const [fits, fails] = keyword.startsWith("min") ? [3, 2] : [3, 4];
+      const url = (count: number) => (keyword.endsWith("Length") ? `/v?q=${"a".repeat(count)}` : `/v?${"q=a&".repeat(count)}`);
+      expect(get(validator, url(fits)).valid, written).toBe(true);
+      expect(get(validator, url(fails)).valid, written).toBe(false);
+    }
+  });
+});
+
+describe("a percent sign in a URI", () => {
+  it.each([
+    ["https://e.invalid/%zz", false],
+    ["https://e.invalid/%", false],
+    ["https://e.invalid/%2", false],
+    ["https://e.invalid/%2g?a=%20", false],
+    ["https://e.invalid/%%20", false],
+    ["https://e.invalid/?a=%zz", false],
+    ["https://e.invalid/#%zz", false],
+    ["https://e.invalid/%20a", true],
+    ["https://e.invalid/%C3%a9?a=%2F#%25", true],
+  ])("reads %s as valid: %s", async (value, valid) => {
+    const validator = await create({ type: "string", format: "uri" });
+    expect(validator.validate({ method: "GET", path: "/v", query: { q: value } }).valid).toBe(valid);
+  });
+
+  it("is checked in linear time", async () => {
+    const validator = await create({ type: "string", format: "uri" });
+    const started = performance.now();
+    for (const tail of ["%".repeat(200_000), `${"%20".repeat(70_000)}%`, `${"%2".repeat(100_000)}`]) {
+      expect(validator.validate({ method: "GET", path: "/v", query: { q: `urn:${tail}` } }).valid).toBe(false);
+    }
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe("whole numbers from 2^53", () => {
+  it.each<[string, number | null]>([
+    ["9007199254740991", 9007199254740991],
+    ["9007199254740992", 9007199254740992],
+    ["-9007199254740992", -9007199254740992],
+    ["18014398509481984", 18014398509481984],
+    ["9007199254740992.0", 9007199254740992],
+    ["1e22", 1e22],
+    ["9007199254740993", null],
+    ["-9007199254740993", null],
+    ["18014398509481985", null],
+    ["9007199254740992.5", null],
+    ["1e23", null],
+    ["1e400", null],
+  ])("reads the integer %s as %s", async (sent, value) => {
+    const result = get(await create({ type: "integer" }), `/v?q=${sent}`);
+    if (value === null) expect(result).toMatchObject({ valid: false, code: "invalid_parameters", issues: [{ name: "q" }] });
+    else expect(result).toMatchObject({ valid: true, parameters: { query: { q: value } } });
+  });
+
+  it("still returns an int64 beyond the safe range as a bigint, and still applies limits", async () => {
+    const int64 = await create({ type: "integer", format: "int64" });
+    expect(get(int64, "/v?q=9007199254740992")).toMatchObject({ valid: true, parameters: { query: { q: 9007199254740992n } } });
+    expect(get(int64, "/v?q=9007199254740993")).toMatchObject({ valid: true, parameters: { query: { q: 9007199254740993n } } });
+    for (const schema of [{ type: "integer", maximum: 9007199254740991 }, { type: "integer", format: "int32" }]) {
+      expect(get(await create(schema), "/v?q=9007199254740992").valid).toBe(false);
+    }
+  });
+});
+
+describe("a YAML 1.1 literal that no parameter uses", () => {
+  it.each([
+    ["1000", "1_000"],
+    ["10", "012"],
+    ["-10", "-012"],
+    ["5", "0b1_01"],
+    ["31", "+0x1_F"],
+    ["90", "1:30"],
+    ["-3690", "-1:01:30"],
+    ["90.5", "1:30.5"],
+    ["1000.5", "1_000.5"],
+    ["1000", "1_0e2"],
+    ["9007199254740992", "9_007_199_254_740_992"],
+  ])("leaves maximum: %s in force beside x-other: %s", async (limit, other) => {
+    const schema = `{ type: number, maximum: ${limit} }`;
+    for (const text of [yaml11(schema, `x-other: ${other}\n`), `${yaml11(schema)}`.replace("paths:", `x-other: ${other}\npaths:`)]) {
+      const validator = await createOpenAPIRequestValidator(text);
+      expect(get(validator, `/v?q=${limit}`).valid).toBe(true);
+      expect(get(validator, `/v?q=${limit.startsWith("-") ? "0" : "9007199254740994"}`).valid).toBe(false);
+    }
+  });
+
+  it("still refuses the description when only such a literal states the limit, or when the two differ", async () => {
+    const alone = await refusal(createOpenAPIRequestValidator(yaml11("{ type: number, maximum: 1_000 }")));
+    expect(alone.message).toContain("does not give one exact value for the number 1000");
+    // 9_007_199_254_740_993 rounds to the limit, so the text does not settle which of the two the parameter states.
+    for (const [limit, other] of [["9007199254740992", "9_007_199_254_740_993"], ["9_007_199_254_740_993", "9007199254740992"]]) {
+      await refusal(createOpenAPIRequestValidator(yaml11(`{ type: number, maximum: ${limit} }`, `x-other: ${other}\n`)));
+    }
+  });
+});
+
+describe("data that results and creation share", () => {
+  it("gives each 405 result its own allowed methods", async () => {
+    const validator = await create({ type: "string" });
+    for (let round = 0; round < 2; round += 1) {
+      const result = validator.validate({ method: "POST", url: "/v" });
+      if (result.valid || result.code !== "method_not_allowed") throw new Error(`Expected a 405, got ${JSON.stringify(result)}`);
+      expect(result.allowedMethods).toEqual(["GET"]);
+      expect(result.issues[0]?.message).toContain("(allowed: GET)");
+      (result.allowedMethods as string[]).push("X");
+    }
+  });
+
+  it.each([["valid", "/v?q=5"], ["invalid", "/v?q=x"]])("gives each %s result its own matched operation", async (_label, url) => {
+    const operation = { operationId: "read", parameters: [query({ type: "integer" })], ...ok };
+    const validator = await createOpenAPIRequestValidator({ ...contract([]), paths: { "/v": { get: operation } } });
+    const read = () => {
+      const result = get(validator, url);
+      if (!("matched" in result)) throw new Error(`Expected a matched operation, got ${JSON.stringify(result)}`);
+      return result.matched;
+    };
+    for (let round = 0; round < 2; round += 1) {
+      const matched = read();
+      expect(matched).toEqual({ method: "GET", pathTemplate: "/v", operationId: "read", operation });
+      expect(matched.operation).toBe(matched.operation);
+      matched.operationId = "changed";
+      matched.pathTemplate = "/changed";
+      matched.operation.operationId = "changed";
+      matched.operation.parameters?.splice(0);
+    }
+    const replaced = read();
+    replaced.operation = { responses: {} };
+    expect(replaced.operation).toEqual({ responses: {} });
+    expect(structuredClone(read())).toEqual({ method: "GET", pathTemplate: "/v", operationId: "read", operation });
+    expect(validator.document.paths?.["/v"]?.get).toEqual(operation);
+  });
+
+  it("reads the external references once, before the caller can change them", async () => {
+    const url = "https://example.invalid/limit.json";
+    const limited = (maximum: string) => `{"type":"integer","format":"int64","maximum":${maximum}}`;
+    const externalReferences = new Map([[url, limited("9007199254740995")]]);
+    const creation = createOpenAPIRequestValidator(contract([query({ $ref: url })]), { externalReferences });
+    externalReferences.set(url, limited("9007199254740996"));
+    const validator = await creation;
+    expect(get(validator, "/v?q=9007199254740995").valid).toBe(true);
+    expect(get(validator, "/v?q=9007199254740996").valid).toBe(false);
+  });
+});
+
+describe("a cookie list in the default style", () => {
+  it("reads one item per cookie pair, and an ampersand as part of an item", async () => {
+    const validator = await createOpenAPIRequestValidator(
+      contract([{ name: "id", in: "cookie", schema: { type: "array", items: { type: "string" } } }]),
+    );
+    const read = (cookie: string) => validator.validate({ method: "GET", url: "/v", headers: { cookie } });
+    expect(read("id=3; id=4")).toMatchObject({ valid: true, parameters: { cookie: { id: ["3", "4"] } } });
+    expect(read("id=3&id=4")).toMatchObject({ valid: true, parameters: { cookie: { id: ["3&id=4"] } } });
+  });
+});
