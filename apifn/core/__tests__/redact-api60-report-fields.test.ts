@@ -112,37 +112,61 @@ describe("walkjson-unbounded-container-expansion", () => {
     ["record as a new member", () => ({ note: neighbor }), "late"],
     ["array", () => [neighbor], "0"],
     ["array with a hole", () => Object.assign(new Array(2), [neighbor]), "1"],
-  ] as const)("captures what a sibling writes into a shared %s between two owners and reports it incomplete", (_kind, make, slot) => {
+  ] as const)("masks everything once a sibling writes into a shared %s between two owners", (_kind, make, slot) => {
     const body = () => {
       const shared = make();
       const trigger = new Proxy({}, { ownKeys: () => (Reflect.set(shared, slot, marker), []) });
       return { plain: shared, trigger, password: shared };
     };
-    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker} / ${neighbor}`, `echo ${REDACTED} / ${REDACTED}`, true);
+    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker} / ${neighbor}`, REDACTED, true);
     expect(JSON.stringify(redactJsonValue(body()))).not.toContain(marker);
   });
 
   it.each([
-    ["first state is a pair", ["client_secret", marker], [["display", neighbor]], marker],
-    ["present state is a pair", ["display", neighbor], [["client_secret", marker]], marker],
-    // The first state and the one present at each owner's visit are captured, each on its own.
-    ["state is a pair and it changes twice", ["client_secret", marker], [["client_secret", neighbor], ["client_secret", "test-third-value"]],
+    ["first state a pair", ["client_secret", marker], [["display", neighbor]], marker],
+    ["present state a pair", ["display", neighbor], [["client_secret", marker]], marker],
+    ["a pair that changes twice", ["client_secret", marker], [["client_secret", neighbor], ["client_secret", "test-third-value"]],
       `${marker} / ${neighbor} / test-third-value`],
-  ])("captures a shared list under weak owners when its %s", (_shape, first, later, captured) => {
+  ])("masks everything once a shared list under weak owners changes: %s", (_shape, first, later, held) => {
     const body = () => {
       const shared = [...first];
       const change = (next: string[] = shared) => new Proxy({}, { ownKeys: () => (Object.assign(shared, next), []) });
       return { plain: shared, once: change(later[0]), code: shared, twice: change(later[1]), auth: shared };
     };
-    expectEcho(() => bodyAt(body(), "application/json"), captured, captured.replace(/[^ /]+/g, REDACTED), true);
+    expectEcho(() => bodyAt(body(), "application/json"), held, REDACTED, true);
   });
 
-  it("captures a large shared array that changes between two owners within the budget", () => {
+  it.each([
+    ["is written to", 400_000, 400_000],
+    ["is shortened past the budget its old length left", 600_000, 1],
+  ])("masks everything once a large shared array %s between two owners", (_change, width, later) => {
     const body = () => {
-      const shared: unknown[] = new Array(400_000).fill(1);
-      return { plain: shared, trigger: new Proxy({}, { ownKeys: () => ((shared[0] = marker), []) }), password: shared };
+      const shared: unknown[] = new Array(width).fill(1);
+      return { plain: shared, trigger: new Proxy({}, { ownKeys: () => ((shared.length = later), (shared[0] = marker), []) }), password: shared };
     };
-    expectEcho(() => bodyAt(body(), "application/json"), marker, REDACTED, true);
+    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker}`, REDACTED, true);
+  });
+
+  it("masks everything once a shared getter is replaced by one that the first getter changes", () => {
+    const body = () => {
+      let current = marker;
+      const first = () => ((current = "safe"), "first");
+      const shared = Object.defineProperty({}, "note", { enumerable: true, configurable: true, get: first });
+      const replace = () => ((current = marker), Object.defineProperty(shared, "note", { enumerable: true, get: () => current }), []);
+      return { plain: shared, trigger: new Proxy({}, { ownKeys: replace }), password: shared };
+    };
+    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker}`, REDACTED, true);
+  });
+
+  it("keeps the shape of a report whose registry masks everything", () => {
+    const registry = createCredentialRegistry();
+    const shared = { note: neighbor };
+    const trigger = new Proxy({}, { ownKeys: () => ((shared.note = marker), []) });
+    expect(() => registry.collectResponse(bodyAt({ plain: shared, trigger, password: shared }, "application/json"))).toThrow("A source could not be read completely");
+    expect(redactJsonValue({ one: 1, two: "text", three: [true, null, REDACTED] }, { registry }))
+      .toEqual({ [REDACTED]: REDACTED, [`${REDACTED} (2)`]: REDACTED, [`${REDACTED} (3)`]: [true, null, REDACTED] });
+    expect(redactText("an ordinary sentence", { registry })).toBe(REDACTED);
+    expect(registry.scrub("")).toBe("");
   });
 
   it("measures an oversized shared array once and never reads its indices", () => {

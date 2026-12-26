@@ -647,25 +647,22 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 }
 
 /** A container's own slots, snapshotted once at admission (ownSlots): every later read comes from it, never the prototype chain. */
-export type Shape = Slot[] & { drift?: true; unreadable?: true; readEntries?: Array<[string | number, unknown]>; first?: Shape };
+export type Shape = Slot[] & { drift?: true; unreadable?: true; readEntries?: Array<[string | number, unknown]> };
 
 /** Reserve the width on every visit, reusing the snapshot (or rejection) under every capture owner. */
-export function slotBudget(limit: number, lost: () => void, capturing = false): ((value: object) => Shape | undefined) & { recheck(drifted: (shape: Shape) => void): void } {
+export function slotBudget(limit: number, lost: () => void, changed?: () => void): ((value: object) => Shape | undefined) & { recheck(drifted: (shape: Shape) => void): void } {
   const shapes = new Map<object, { slots: Shape; width: number } | undefined>();
   let used = 0;
   return Object.assign((value: object): Shape | undefined => {
-    let first: Shape | undefined;
     if (shapes.has(value)) {
       const saved = shapes.get(value);
-      if (!saved || used + saved.width > limit) return undefined;
+      const fits = saved !== undefined && used + saved.width <= limit;
+      // A capture that cannot confirm a container still holds what was read first does not know the values it holds now. A getter counts
+      // as the same slot while the container holds the same getter: it is read once, never again to compare its value.
+      if (changed && !(fits && sameSlots(value, saved.slots) && sameWidth(value, saved.slots, saved.width))) (fits && lost(), changed());
+      if (!fits) return undefined;
       used += saved.width;
-      if (!capturing || (sameSlots(value, saved.slots) && sameWidth(value, saved.slots, saved.width))) return saved.slots;
-      // A slot replaced or added since admission (a sibling's trap or getter that writes): the capture is incomplete, and the container is
-      // admitted again below at its present width, so this owner's walks capture what it holds now and what it held first (each state
-      // on its own: a pair is told by its length). Output keeps the first snapshot.
-      lost();
-      used -= saved.width;
-      first = saved.slots.first ?? saved.slots;
+      return saved.slots;
     }
     const array = safe(() => Array.isArray(value), undefined);
     shapes.set(value, undefined);
@@ -680,7 +677,6 @@ export function slotBudget(limit: number, lost: () => void, capturing = false): 
     for (const [, slot] of slots) if (slot && !("value" in slot)) losses -= 1;
     if (losses > 0) slots.unreadable = true;
     if (!sameWidth(value, slots, width)) slots.drift = true;
-    slots.first = first;
     shapes.set(value, { slots, width });
     return slots;
   }, { recheck(drifted: (shape: Shape) => void): void {
@@ -764,7 +760,7 @@ export function walkJsonSlots(
     const shape = ownedCount < MAX_JSON_NODES ? admit(value) : void limit();
     if (shape === undefined) return;
     own(value, owner);
-    for (const state of shape.first ? [shape, shape.first] : [shape]) pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth, shape: state, key: owner });
+    pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth, shape, key: owner });
   };
   while (pending.length > 0) {
     const [{ source, target, depth, shape, key: inherited }] = [pending.pop()!, (used.names = new Set<string>())];

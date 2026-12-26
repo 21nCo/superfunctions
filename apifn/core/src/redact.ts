@@ -56,7 +56,7 @@ export interface Capture {
   /** The text a marker replaced under the key that named it, the decoded value first; no key: recorded whatever it is. */
   found(key: string | undefined, values: readonly unknown[], kind?: CaptureKind): void;
   /** Masked text that could not be read or registered (a URL that does not parse, nesting past the cap, a withheld field). */
-  unparsed(): void;
+  unparsed(): void; /** A container that changed while it was read: the values it holds are unknown. */ changed?(): void;
   /** A value a body pass read (a JSON leaf, a form value): a code grant in it makes a request body a code exchange. */
   leaf?(value: unknown): void;
   /** A masked auth token's label, which remains visible in text output. */
@@ -133,8 +133,10 @@ class Registry implements CredentialRegistry {
   /** @internal A joined run's redactHeaders: added to the names, and every name classified before is classified again. */
   addNames = (headers: readonly string[]): void => void (headers.forEach((name) => this.names.add(name.trim().toLowerCase())), this.cookieNames.clear(), this.policies.clear());
 
+  /** Set when a container changed while it was collected: its values are unknown, so every text and number counts as one. */
+  private unknown = false;
   has(value: unknown): boolean {
-    return (typeof value === "string" || typeof value === "number" || typeof value === "bigint") && this.values.has(String(value));
+    return (typeof value === "string" || typeof value === "number" || typeof value === "bigint") && (this.unknown || this.values.has(String(value)));
   }
 
   /** Records the value as written and its JSON-escaped, percent-encoded and form-encoded (+ for space) spellings. */
@@ -277,9 +279,8 @@ class Registry implements CredentialRegistry {
           }
         },
         leaf: (value) => void (oauth && (oauth.grant ||= isCodeGrant(value))),
-        unparsed: () => {
-          this.incompleteSeen = true;
-        },
+        unparsed: () => void (this.incompleteSeen = true),
+        changed: () => void (this.unknown = true),
       },
     };
   }
@@ -399,6 +400,7 @@ class Registry implements CredentialRegistry {
 
   /** The length of the longest end of text that begins a known value (what a cut through that value left behind). */
   danglingPrefix(text: string): number {
+    if (this.unknown) return text.length;
     let longest = 0;
     for (const { automaton } of this.automata()) {
       let state = 0;
@@ -419,7 +421,7 @@ class Registry implements CredentialRegistry {
 
   /** Whether a host holds a known value, compared without case (a host is case-insensitive and the parser lowercases it). */
   inHost(host: string): boolean {
-    if (this.values.size === 0 || host.length === 0) return false;
+    if (this.unknown || this.values.size === 0 || host.length === 0) return this.unknown;
     const lower = host.toLowerCase();
     return this.automata().some((level) => {
       // Spellings that fold together (1E-10 as text, 1e-10 as a number) stay unbounded if any of them is.
@@ -433,6 +435,8 @@ class Registry implements CredentialRegistry {
    * form-decoded too when a value holds a space), mapped back to where they are written: every carrier, whatever its shape.
    */
   spans(text: string, automaton?: Automaton): Array<[number, number]> {
+    // A masked key's number (memberName) stays, or two masked keys would never get different names.
+    if (this.unknown && text.length > 0) return /^\[REDACTED\] \(\d+\)$/.test(text) ? [] : withoutMarkers(text, [[0, text.length]]);
     if (this.values.size === 0 || text.length === 0) return [];
     const matches = (written: string): UrlRange[] => automaton ? spansOf(written, automaton) : this.matches(written);
     const found = matches(text);
@@ -1010,7 +1014,7 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
  */
 /** @internal Shared with report-redaction.ts. */
 export function walkJson(root: unknown, ctx: Context): unknown {
-  const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed(), ctx.capture !== undefined);
+  const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed(), ctx.capture && (() => ctx.capture?.changed?.()));
   const unreadable = new Set<object>();
   const value = walkJsonSlots(root, ctx, budget, mask, redactTextIn, { unreadable });
   if (!unreadable.size || value === null || typeof value !== "object") return value;
