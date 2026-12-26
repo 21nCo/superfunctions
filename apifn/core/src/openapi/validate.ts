@@ -257,7 +257,7 @@ function* objectsOf(root: object): Generator<object> {
 
 /**
  * Carries the fields found beside a `$ref` through dereferencing, which merges the siblings into a new object. Each one
- * is marked by a field of its own, so the marks along a reference chain add up. The prefix gets a length that no name
+ * is marked by a field of its own, so the marks along a reference chain add up. Their prefix gets a number that no name
  * and no pointer of the document has, so nothing can hide a mark or point at one.
  */
 const REF_SIBLINGS_FIELD = "x-apifn-ref-siblings";
@@ -292,7 +292,7 @@ function prepareReferences(
   const supplied = new Map<string, ReferenceDocument>();
   const literalReferences = new Map<object, string>();
   const refSiblingMarks = new Map<object, string[]>();
-  let takenLength = 0;
+  const takenNumbers = new Set<string>();
   const seen = new WeakMap<object, Map<OpenAPIReferenceMode, object>>();
   const pending: PreparedReferenceTarget[] = [];
   let field = "x-apifn-reference-copies";
@@ -307,7 +307,7 @@ function prepareReferences(
   }
 
   function noteTaken(name: string): void {
-    if (name.startsWith(REF_SIBLINGS_FIELD)) takenLength = Math.max(takenLength, name.length);
+    if (name.startsWith(REF_SIBLINGS_FIELD)) takenNumbers.add(name.slice(REF_SIBLINGS_FIELD.length).split(":", 1)[0]);
   }
 
   function enqueue(target: ReferenceTarget): unknown {
@@ -455,9 +455,12 @@ function prepareReferences(
     return pointerTarget(source, tokens, options);
   }
 
-  /** The reported fields beside the `$ref` of a value. */
-  function refSiblings(value: object): string[] {
-    return isRefSibling ? Object.keys(value).filter(isRefSibling) : [];
+  /** The reported fields beside the `$ref` of a value. The keys of a map are names, so there only paths count. */
+  function refSiblings(value: object, mode: OpenAPIReferenceMode): string[] {
+    if (!isRefSibling) return [];
+    const onlyPaths = openAPIReferenceContext.isMap(mode);
+    if (onlyPaths && mode !== "names" && mode !== "extNames") return [];
+    return Object.keys(value).filter((key) => isRefSibling(key) && (!onlyPaths || key.startsWith("/")));
   }
 
   /** A second pointer to a reference's target, so the parser cannot answer it from its cache, without the siblings. */
@@ -485,7 +488,7 @@ function prepareReferences(
     if (isLocal && target.source === root &&
         (target.mode !== "literal" || typeof target.value !== "object" || target.value === null)) {
       const pointer = throughLiteralAlias ? encodePointer(pathKeys(target.path)) : canonical;
-      return refSiblings(value).length ? isolate(pointer, canonical) : pointer;
+      return refSiblings(value, mode).length ? isolate(pointer, canonical) : pointer;
     }
 
     // Place imported targets and schemas that refer into a literal payload in
@@ -503,7 +506,7 @@ function prepareReferences(
     }
     // Isolate the parser's cache entry for siblings while keeping exactly one
     // canonical position for self-references within the target.
-    if ((target.source !== root && Object.keys(value).length > 1) || refSiblings(value).length) {
+    if ((target.source !== root && Object.keys(value).length > 1) || refSiblings(value, mode).length) {
       return isolate(preparedRef, isLocal ? canonical : ref);
     }
     return preparedRef;
@@ -535,13 +538,16 @@ function prepareReferences(
       }));
     }
     if (mode !== "literal" && "$ref" in value && typeof value.$ref === "string") {
-      const mark = refSiblings(value);
+      const mark = refSiblings(value, mode);
       if (mark.length) refSiblingMarks.set(copy, mark);
     }
   }
   if (referenceCopies.targets.length) Reflect.set(copy, field, referenceCopies.targets);
-  const refSiblingsPrefix = refSiblingMarks.size ? REF_SIBLINGS_FIELD.padEnd(takenLength + 1, "-") : undefined;
-  for (const [marked, fields] of refSiblingMarks) for (const name of fields) Reflect.set(marked, refSiblingsPrefix + name, true);
+  let number = 0;
+  while (takenNumbers.has(String(number))) number += 1;
+  const refSiblingsPrefix = refSiblingMarks.size ? `${REF_SIBLINGS_FIELD}${number}:` : undefined;
+  // An empty object is also valid as an entry of the maps and Callback Objects that have paths as keys.
+  for (const [marked, fields] of refSiblingMarks) for (const name of fields) Reflect.set(marked, refSiblingsPrefix + name, {});
   return { copy, referenceCopies, literalReferences, refSiblingsPrefix };
 }
 

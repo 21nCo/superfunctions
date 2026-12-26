@@ -433,6 +433,7 @@ function compileRoutes(document: OpenAPIDocument, facts: ContractFacts): Compile
   const routes: CompiledRoute[] = [];
   let order = 0;
 
+  refuseRefSiblings(document, DOCUMENT_FIELDS, "document", facts);
   if (document.paths) refuseRefSiblings(document.paths, PATHS_FIELDS, "paths", facts);
   for (const [pathTemplate, pathItem] of Object.entries(document.paths ?? {})) {
     if (pathTemplate.startsWith("x-") || !pathItem || typeof pathItem !== "object") continue;
@@ -940,16 +941,17 @@ const VALIDATION_KEYWORDS = new Map<string, (value: unknown) => boolean>([
   ...["type", "const", "items"].map((key) => [key, isAnyValue] as const),
 ]);
 
-/** The fields this validator reads from each object between the paths and a parameter schema. */
+/** The fields this validator reads from each object between the document and a parameter schema. */
 const PARAMETER_FIELDS: ReadonlySet<string> = new Set([
   "name", "in", "required", "schema", "content", "style", "explode", "allowReserved", "allowEmptyValue",
 ]);
 const OPERATION_FIELDS: ReadonlySet<string> = new Set(["parameters"]);
 const PATH_ITEM_FIELDS: ReadonlySet<string> = new Set([...HTTP_METHODS, "parameters"]);
+const DOCUMENT_FIELDS: ReadonlySet<string> = new Set(["paths"]);
 const PATHS_FIELDS = { has: (field: string) => field.startsWith("/") };
 
 const isRefSibling = (field: string) =>
-  [VALIDATION_KEYWORDS, PARAMETER_FIELDS, PATH_ITEM_FIELDS, PATHS_FIELDS].some((fields) => fields.has(field));
+  [VALIDATION_KEYWORDS, PARAMETER_FIELDS, PATH_ITEM_FIELDS, DOCUMENT_FIELDS, PATHS_FIELDS].some((fields) => fields.has(field));
 
 /** Dereferencing let a field beside a `$ref` replace the same field of the referenced object, so its limits may be gone. */
 function refuseRefSiblings(value: object, fields: { has(field: string): boolean }, what: string, facts: ContractFacts): void {

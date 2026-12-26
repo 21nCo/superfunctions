@@ -109,7 +109,7 @@ describe("a limit beside a $ref", () => {
     expect(get(validator, "/v?plain=5").valid).toBe(false);
   });
 
-  it.each(["x-apifn-ref-siblings", "x-apifn-ref-siblings-"])("finds it behind a reference with an extension named %s", async (name) => {
+  it.each(["x-apifn-ref-siblings", "x-apifn-ref-siblings-", "x-apifn-ref-siblings0:minimum", "x-apifn-ref-siblings0:"])("finds it behind a reference with an extension named %s", async (name) => {
     const url = "https://example.invalid/schemas.json";
     const Loose = { $ref: "#/N", minimum: 1 };
     const externalReferences = new Map([[url, JSON.stringify({ N, Loose })]]);
@@ -127,7 +127,7 @@ describe("a limit beside a $ref", () => {
 
   it("does not make a pointer to a missing field resolve", async () => {
     const schemas = { N, Loose: { $ref: ref, minimum: 1 } };
-    for (const name of ["x-apifn-ref-siblings", "x-apifn-ref%2Dsiblings", "x-apifn-ref-siblings-"]) {
+    for (const name of ["x-apifn-ref-siblings", "x-apifn-ref%2Dsiblings", "x-apifn-ref-siblings-", "x-apifn-ref-siblings0:minimum", "x-apifn-ref-siblings0%3Aminimum"]) {
       const schema = { ...N, contentSchema: { $ref: `#/components/schemas/Loose/${name}` } };
       const { message } = await refusal(createOpenAPIRequestValidator(contract([query(schema)], { components: { schemas } })));
       expect(message).toContain("Invalid OpenAPI document");
@@ -217,6 +217,32 @@ describe("a field beside the $ref of a parameter, path item or operation", () =>
     expect((await refusal(build({ "/v": { get: operation } }))).message).toBe("Unsupported operation GET '/v': 'parameters' beside a $ref");
     const document = { ...contract([]), "x-paths": { "/v": item }, paths: { $ref: "#/x-paths", "/v": { get: ok } } };
     expect((await refusal(createOpenAPIRequestValidator(document))).message).toBe("Unsupported paths: '/v' beside a $ref");
+  });
+
+  it("refuses the paths beside the $ref of the document", async () => {
+    for (const $ref of ["#/x-base", url]) {
+      const document = { ...contract([limited(1)]), "x-base": { paths: { "/v": item } }, $ref };
+      const externalReferences = new Map([[url, JSON.stringify({ paths: { "/v": item } })]]);
+      expect((await refusal(createOpenAPIRequestValidator(document, { externalReferences }))).message).toBe("Unsupported document: 'paths' beside a $ref");
+    }
+  });
+
+  it("does not take the names in a map for fields", async () => {
+    const header = { schema: { type: "string" } };
+    const callback = { "/cb": { post: ok } };
+    const extra = { "x-headers": { Other: header }, "x-webhooks": { other: { post: ok } }, components: { callbacks: { C: callback } } };
+    for (const [operation, webhooks] of [
+      [{ responses: { "200": { description: "OK", headers: { $ref: "#/x-headers", name: header, in: header, type: header } } } }, {}],
+      [{ ...ok, callbacks: { $ref: "#/components/callbacks", get: callback } }, {}],
+      [{ ...ok, callbacks: { c: { $ref: "#/components/callbacks/C", "/other": { post: ok } } } }, {}],
+      [ok, { $ref: "#/x-webhooks", get: { post: ok }, "/hook": { post: ok } }],
+    ]) {
+      const document = { ...contract([]), ...extra, webhooks, paths: { "/v": { get: { parameters: [P], ...operation } } } };
+      const validator = await createOpenAPIRequestValidator(document);
+      expect(get(validator, "/v?q=5").valid).toBe(false);
+      expect(get(validator, "/v?q=10").valid).toBe(true);
+      expect(JSON.stringify(validator.document)).not.toContain("x-apifn");
+    }
   });
 
   it("finds it further along a reference chain, also behind a description", async () => {
