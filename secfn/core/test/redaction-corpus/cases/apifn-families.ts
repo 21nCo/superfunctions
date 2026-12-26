@@ -66,7 +66,7 @@ const H = "https://h.example.test";
 const GET = `${H}/`;
 
 /** A URL at each report position, as an exchange to collect and then scrub, with a later echo of `value`. */
-type Exchange = { url?: string; request?: Record<string, unknown>; response?: Record<string, unknown>; diagnostics?: unknown[]; echo?: string };
+type Exchange = { url?: string; request?: Record<string, unknown>; response?: Record<string, unknown>; diagnostics?: unknown[]; echo?: string; emit?: string; controls?: Exchange[] };
 const echoOf = (value: string): string => `echo ${value}`;
 const request = (url: string, more: Record<string, unknown> = {}): Exchange => ({ request: { url, headers: {}, ...more } });
 const response = (more: Record<string, unknown>, url = GET): Exchange => ({ request: { url, headers: {} }, response: { headers: {}, body: "", ...more } });
