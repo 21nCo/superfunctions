@@ -81,7 +81,7 @@ Before starting 0.9.0, also regenerate the Drizzle table definitions or the Pris
 
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 
-- **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, unless its version is already the file's current one.
+- **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
 - **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
 - **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
 - **Rolling upgrades:** a 0.7 or 0.8 server does not read `scopedIdempotencyKey`, so a retry it receives for a session 0.9.0 created starts a second session. Stop the old servers before 0.9.0 takes uploads, or accept this for keyed retries that cross servers during the rollout. The same applies to a rollback. Such a server also stores file versions without a `generationId`: while it runs beside 0.9.0, a version it publishes can in rare cases be missing from reads, though its row and bytes stay stored.
