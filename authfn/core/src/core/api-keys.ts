@@ -10,9 +10,9 @@ import {
   indexAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacements,
   selectAuthFnCredentialPlacement,
+  storedApiKey,
   type AuthFnCredentialPlacementSource,
   type AuthFnResolvedCredentialPlacement,
-  type AuthFnStoredCredential,
   type AuthFnStoredCredentialStatus
 } from './credential-placement-lifecycle.js';
 import {
@@ -28,9 +28,19 @@ import {
   AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH,
   assertAuthFnDatabaseKeyLength
 } from './limits.js';
+import {
+  hashRootApiKeySecret,
+  readApiKeyRole,
+  readRootApiKeyScope,
+  readRootApiKeyType,
+  type ApiKeyRole,
+  type RootApiKeyScope
+} from './root-keys.js';
 import { assertRegisteredScopes, readStoredScopeGrant } from './scopes.js';
 import { hashSecret } from './sessions.js';
 import { findUserById, isAuthFnUserDisabled } from './users.js';
+
+export { readApiKeyRole, type ApiKeyRole, type RootApiKeyScope } from './root-keys.js';
 
 export interface CreateApiKeyInput {
   /** Explicit null creates an unowned key for a trusted service principal. */
@@ -62,6 +72,10 @@ export interface SanitizedApiKey {
   userId?: string | null;
   name?: string;
   externalIdentity: string | null;
+  /** A `root` key never authenticates a customer request, and a `customer` key never acts as a root key. */
+  role: ApiKeyRole;
+  /** What a root key covers; null for a customer key. */
+  rootScope: RootApiKeyScope | null;
   /** Leading characters of the secret; null for a key created before schema v5. */
   displayPrefix: string | null;
   enabled: boolean;
@@ -90,7 +104,8 @@ export type ApiKeyStatus = 'active' | 'disabled' | 'expired' | 'revoked';
  * Whose keys a call may read or change: one owner's, or an operator's view.
  * AuthFn does not decide who is an operator: pass `operator: true` only after
  * your application has authorized the caller. An operator reaches every key of
- * the namespace, or with `userId` one owner's keys (null: unowned service keys).
+ * the namespace, or with `userId` one owner's keys (null: unowned service keys,
+ * without the root keys of the installation).
  */
 export type ApiKeyReadScope =
   | { userId: string; operator?: false }
@@ -99,12 +114,31 @@ export type ApiKeyReadScope =
 /** The fields of a key that can change. An omitted field keeps its value. */
 export interface UpdateApiKeyInput {
   name?: string;
-  /** Replaces the stored scopes; validated as in `createApiKey`. */
+  /** Replaces the stored scopes; validated as in `createApiKey`. A root key has none and refuses them. */
   scopes?: string[];
   /** Replaces the stored metadata as a whole. */
   metadata?: Record<string, unknown>;
   /** Null removes the expiry. */
   expiresAt?: Date | null;
+}
+
+export interface IssueRootApiKeyInput {
+  name: string;
+  /** The tenant or installation the key is bound to for good. */
+  rootScope: RootApiKeyScope;
+  metadata?: Record<string, unknown>;
+  expiresAt?: Date;
+}
+
+/**
+ * Who a root key's secret stands for. It is not a session: it has no actor and
+ * no scopes, and it reaches only what `rootScope` names.
+ */
+export interface RootApiKeyPrincipal {
+  type: 'root-key';
+  keyId: string;
+  rootScope: RootApiKeyScope;
+  expiresAt?: Date;
 }
 
 export interface RotateApiKeyInput {
@@ -149,12 +183,38 @@ export async function createApiKey(
   input: CreateApiKeyInput,
   options?: CreateApiKeyOptions
 ): Promise<CreatedApiKey> {
-  return issueApiKey(config, createIdentifier('key'), input, options);
+  return issueApiKey(config, createIdentifier('key'), null, input, options);
+}
+
+/**
+ * Issues a root key bound to one tenant or to the installation. It can verify
+ * keys there and nothing else: it authenticates no customer request and
+ * manages no key. An owner can issue one for their own tenants, an operator
+ * for the owners in `issuer`, and only an operator of the whole namespace for
+ * the installation; any other scope fails like a missing key. The binding
+ * never changes, and `rotateApiKey` carries it over.
+ */
+export async function issueRootApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
+  issuer: ApiKeyReadScope,
+  input: IssueRootApiKeyInput,
+  options?: Pick<CreateApiKeyOptions, 'now' | 'secretPrefix'>
+): Promise<CreatedApiKey> {
+  assertValidReadScope(issuer);
+  const { type, userId, externalIdentity } = readRootScopeInput(input.rootScope);
+  if (!coversOwner(issuer, userId, type === 'installation')) {
+    throw new AuthFnNotFoundError('Root key scope not found');
+  }
+  const { name, metadata, expiresAt } = input;
+  if (metadata !== undefined) assertValidMetadata(metadata);
+  return issueApiKey(config, createIdentifier('key'), type, { userId, externalIdentity, name, metadata, expiresAt }, options);
 }
 
 async function issueApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
   keyId: string,
+  /** The kind of root key to issue; null for a customer key. */
+  rootType: RootApiKeyScope['type'] | null,
   input: CreateApiKeyInput,
   options?: CreateApiKeyOptions,
   /** Runs right before the key is stored; throwing stores nothing. */
@@ -186,13 +246,13 @@ async function issueApiKey(
       : assertAuthFnDatabaseKeyLength(userId, 'userId');
   }
   const now = options?.now?.() ?? new Date();
-  const { secret, displayPrefix } = createApiKeySecret(options?.secretPrefix);
+  const { secret, displayPrefix } = createApiKeySecret(options?.secretPrefix, rootType !== null);
   const record: AuthFnApiKeyRecord = {
     id: keyId,
     userId,
     name: input.name,
     externalIdentity: input.externalIdentity ?? null,
-    secretHash: hashSecret(secret),
+    secretHash: rootType === null ? hashSecret(secret) : hashRootApiKeySecret(secret, rootType),
     displayPrefix,
     enabled: true,
     scopes,
@@ -206,7 +266,7 @@ async function issueApiKey(
 
   const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
   if (placement) {
-    await indexAuthFnCredentialPlacement(placement, apiKeyCredential(record));
+    await indexAuthFnCredentialPlacement(placement, storedApiKey(record));
   }
   try {
     assertStorable?.();
@@ -220,7 +280,7 @@ async function issueApiKey(
     // retired entry keeps it from routing. The storage error is what is
     // reported, without waiting past the retirement deadline for the index.
     if (placement) {
-      await retireAuthFnCredentialPlacements(placement, [apiKeyCredential(record)], options?.now ?? now)
+      await retireAuthFnCredentialPlacements(placement, [storedApiKey(record)], options?.now ?? now)
         .catch(() => undefined);
     }
     throw error;
@@ -235,7 +295,8 @@ async function issueApiKey(
 
 /**
  * Issues a key that replaces one key in `scope`, with the same owner, name,
- * scopes, metadata and external identity. The old key keeps working until it
+ * scopes, metadata and external identity; a root key is replaced by a root key
+ * of the same tenant or installation. The old key keeps working until it
  * is revoked with `revokeApiKeyById`. Only an active key can be rotated, and
  * only once: a revoked, expired, disabled or already replaced key fails with
  * `AUTHFN_CONFLICT`, one outside the scope exactly like a missing one.
@@ -264,7 +325,7 @@ export async function rotateApiKey(
   const alreadyReplaced = () =>
     new AuthFnConflictError('The API key already has a replacement', { keyId, replacedByKeyId: newKeyId });
   if (replacedByKeyId !== null) throw alreadyReplaced();
-  const created = await issueApiKey(config, newKeyId, {
+  const created = await issueApiKey(config, newKeyId, readRootApiKeyType(record), {
     userId: record.userId ?? null,
     name: record.name ?? 'api-key',
     externalIdentity: record.externalIdentity ?? undefined,
@@ -385,10 +446,10 @@ export async function updateApiKey(
   }
 ): Promise<ApiKeyDetail> {
   const record = await findApiKeyInScope(config, scope, keyId);
-  const changes = readApiKeyChanges(config, input);
+  const changes = readApiKeyChanges(config, input, readApiKeyRole(record));
   if (
     changes.expiresAt !== undefined
-    && record.userId != null
+    && storedApiKey(record).userId !== null
     && selectAuthFnCredentialPlacement(config, options?.credentialPlacement)
     && expiryTime(changes.expiresAt) > expiryTime(record.expiresAt)
   ) {
@@ -495,7 +556,7 @@ export async function revokeApiKeyById(
     : (await writeUnrevokedApiKey(config, keyId, { revokedAt: now }, now)).stored;
   const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
   if (placement) {
-    await retireAuthFnCredentialPlacements(placement, [apiKeyCredential(revoked)], options?.now ?? now);
+    await retireAuthFnCredentialPlacements(placement, [storedApiKey(revoked)], options?.now ?? now);
   }
   return revoked;
 }
@@ -588,9 +649,76 @@ export async function authenticateApiKey(
   secret: string,
   options?: { now?: () => Date }
 ): Promise<AuthFnApiKeySession | null> {
+  const used = await useApiKey(config, [hashSecret(secret)], options);
+  if (!used) {
+    return null;
+  }
+  const { owner, record: updatedRecord } = used;
+  // Keys stored before 0.6.0 may hold any JSON. The session grant keeps only
+  // entries the current registry could grant, and `requireScopes` expands
+  // them: a stored `*` covers every registered scope and `<owner>:*` every
+  // action of that registered owner. Unregistered entries grant nothing.
+  const grantedScopes = readStoredScopeGrant(config.scopes, updatedRecord.scopes);
+  // Deprecated `metadata.scopes` keeps every stored string for display; it is
+  // never a grant (`requireScopes` reads only `session.scopes`).
+  const storedScopes = Array.isArray(updatedRecord.scopes)
+    ? updatedRecord.scopes.filter((scope): scope is string => typeof scope === 'string')
+    : [];
+  const actor = owner
+    ? { actorId: owner.id, actorType: 'user' as const }
+    : { actorId: updatedRecord.id, actorType: 'api-key' as const };
+
+  return {
+    id: updatedRecord.id,
+    type: 'api-key',
+    subject: { ...actor },
+    ...actor,
+    credential: { type: 'api-key', id: updatedRecord.id },
+    resourceIds: [],
+    methods: ['api-key'],
+    scopes: [...grantedScopes],
+    expiresAt: updatedRecord.expiresAt ?? undefined,
+    metadata: {
+      ...(updatedRecord.metadata ?? {}),
+      // Deprecated: kept for one minor version; read `actorId` instead.
+      ownerUserId: owner?.id,
+      // Deprecated: read `session.scopes` (checked by `requireScopes`).
+      scopes: storedScopes
+    }
+  };
+}
+
+/**
+ * Authenticates a root key: the only function that accepts one. Null for
+ * anything else, a customer key included, and for a disabled or expired root
+ * key or one whose owner cannot act; a revoked one throws
+ * `AUTHFN_API_KEY_REVOKED`. The caller must stay within `rootScope`.
+ */
+export async function authenticateRootApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  secret: string,
+  options?: { now?: () => Date }
+): Promise<RootApiKeyPrincipal | null> {
+  const hashes = (['tenant', 'installation'] as const).map((type) => hashRootApiKeySecret(secret, type));
+  const used = await useApiKey(config, hashes, options);
+  const rootScope = used && readRootApiKeyScope(used.record);
+  if (!rootScope) {
+    return null;
+  }
+  return { type: 'root-key', keyId: used.record.id, rootScope, expiresAt: used.record.expiresAt ?? undefined };
+}
+
+/** Finds the key stored under one of the hashes, checks that it and its owner may act, and marks it as used. */
+async function useApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  secretHashes: string[],
+  options?: { now?: () => Date }
+): Promise<{ record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null } | null> {
   const record = await config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
-    where: [{ field: 'secretHash', operator: 'eq', value: hashSecret(secret) }],
+    where: [secretHashes.length === 1
+      ? { field: 'secretHash', operator: 'eq', value: secretHashes[0] }
+      : { field: 'secretHash', operator: 'in', value: secretHashes }],
     namespace: namespace(config)
   });
 
@@ -628,38 +756,7 @@ export async function authenticateApiKey(
     return null;
   }
 
-  // Keys stored before 0.6.0 may hold any JSON. The session grant keeps only
-  // entries the current registry could grant, and `requireScopes` expands
-  // them: a stored `*` covers every registered scope and `<owner>:*` every
-  // action of that registered owner. Unregistered entries grant nothing.
-  const grantedScopes = readStoredScopeGrant(config.scopes, updatedRecord.scopes);
-  // Deprecated `metadata.scopes` keeps every stored string for display; it is
-  // never a grant (`requireScopes` reads only `session.scopes`).
-  const storedScopes = Array.isArray(updatedRecord.scopes)
-    ? updatedRecord.scopes.filter((scope): scope is string => typeof scope === 'string')
-    : [];
-  const actor = owner
-    ? { actorId: owner.id, actorType: 'user' as const }
-    : { actorId: updatedRecord.id, actorType: 'api-key' as const };
-
-  return {
-    id: updatedRecord.id,
-    type: 'api-key',
-    subject: { ...actor },
-    ...actor,
-    credential: { type: 'api-key', id: updatedRecord.id },
-    resourceIds: [],
-    methods: ['api-key'],
-    scopes: [...grantedScopes],
-    expiresAt: updatedRecord.expiresAt ?? undefined,
-    metadata: {
-      ...(updatedRecord.metadata ?? {}),
-      // Deprecated: kept for one minor version; read `actorId` instead.
-      ownerUserId: owner?.id,
-      // Deprecated: read `session.scopes` (checked by `requireScopes`).
-      scopes: storedScopes
-    }
-  };
+  return { record: updatedRecord, owner };
 }
 
 /** Whether the key itself may authenticate; throws for a revoked key. */
@@ -702,19 +799,25 @@ export function createApiKeyCredentialPlacementSource(
         for (const record of page) {
           const orphaned = record.userId != null && !(await ownerExists(record.userId)); // NOSONAR S9382: paged scan
           const status = orphaned ? 'orphaned' : apiKeyStatus(record, now);
-          yield { kind: 'api_key', ...apiKeyCredential(record), status };
+          yield { kind: 'api_key', ...storedApiKey(record), status };
         }
         if (page.length < pageSize) return;
         after = page[page.length - 1].id;
       }
     },
     async removeOrphaned(credential) {
-      if (credential.userId === null || await findUserById(config, credential.userId)) return false;
+      // A root key's credential names no user, because it is never indexed; its row does.
+      const userId = credential.userId ?? (await config.database.findOne<AuthFnApiKeyRecord>({
+        model: 'api_keys',
+        where: [{ field: 'secretHash', operator: 'eq', value: credential.credentialHash }],
+        namespace: namespace(config)
+      }))?.userId;
+      if (userId == null || await findUserById(config, userId)) return false;
       const removed = await config.database.deleteMany({
         model: 'api_keys',
         where: [
           { field: 'secretHash', operator: 'eq', value: credential.credentialHash },
-          { field: 'userId', operator: 'eq', value: credential.userId }
+          { field: 'userId', operator: 'eq', value: userId }
         ],
         namespace: namespace(config)
       });
@@ -726,15 +829,7 @@ export function createApiKeyCredentialPlacementSource(
 function apiKeyStatus(record: AuthFnApiKeyRecord, now: Date): AuthFnStoredCredentialStatus {
   if (record.revokedAt) return 'revoked';
   if (record.expiresAt && record.expiresAt.getTime() <= now.getTime()) return 'expired';
-  return record.userId == null ? 'unowned' : 'live';
-}
-
-function apiKeyCredential(record: AuthFnApiKeyRecord): AuthFnStoredCredential {
-  return {
-    credentialHash: record.secretHash,
-    userId: record.userId ?? null,
-    expiresAt: record.expiresAt ?? null
-  };
+  return storedApiKey(record).userId === null ? 'unowned' : 'live';
 }
 
 /**
@@ -771,6 +866,8 @@ export function sanitizeApiKeyRecord(record: AuthFnApiKeyRecord): SanitizedApiKe
     userId: record.userId,
     name: record.name,
     externalIdentity: record.externalIdentity ?? null,
+    role: readApiKeyRole(record),
+    rootScope: readRootApiKeyScope(record),
     displayPrefix: record.displayPrefix ?? null,
     enabled: isApiKeyEnabled(record),
     scopes: record.scopes,
@@ -847,7 +944,30 @@ function readApiKeyStatus(record: AuthFnApiKeyRecord, now: Date): ApiKeyStatus {
 
 /** Compared here as well as in the query: MySQL's default collation also matches another case. */
 function isInReadScope(record: AuthFnApiKeyRecord, scope: ApiKeyReadScope): boolean {
-  return scope.userId === undefined || (record.userId ?? null) === scope.userId;
+  return coversOwner(scope, record.userId ?? null, readRootApiKeyType(record) === 'installation');
+}
+
+/** An installation key covers every owner's keys, so only an operator of the whole namespace reaches it. */
+function coversOwner(scope: ApiKeyReadScope, userId: string | null, installation: boolean): boolean {
+  return scope.userId === undefined || (userId === scope.userId && !installation);
+}
+
+/** The columns that bind a root key. Any other shape is refused, never narrowed or widened. */
+function readRootScopeInput(
+  rootScope: RootApiKeyScope
+): { type: RootApiKeyScope['type']; userId: string | null; externalIdentity?: string } {
+  const fields = isPlainObject(rootScope) ? Object.keys(rootScope).sort().join() : '';
+  if (rootScope?.type === 'installation' && fields === 'type') {
+    return { type: 'installation', userId: null };
+  }
+  if (rootScope?.type === 'tenant' && fields === 'externalIdentity,type,userId') {
+    const { type, userId, externalIdentity } = rootScope;
+    if ((userId === null || (typeof userId === 'string' && userId !== '')) && typeof externalIdentity === 'string') {
+      assertValidExternalIdentity(externalIdentity);
+      return { type, userId, externalIdentity };
+    }
+  }
+  throw new AuthFnValidationError('A root key needs one tenant or the installation as its scope', { field: 'rootScope' });
 }
 
 function assertValidReadScope(scope: ApiKeyReadScope): void {
@@ -904,7 +1024,9 @@ const MAX_CURSOR_TIME = Date.UTC(3000, 0) - 1;
 /** Random characters of the secret shown in its display prefix; the other 26 (156 bits) stay secret. */
 const DISPLAY_PREFIX_RANDOM_LENGTH = 6;
 
-function createApiKeySecret(prefix: string = 'ak'): { secret: string; displayPrefix: string } {
+/** `_root_` is for people telling secrets apart; the stored hash decides the role. */
+function createApiKeySecret(secretPrefix: string = 'ak', root = false): { secret: string; displayPrefix: string } {
+  const prefix = root ? `${secretPrefix}_root` : secretPrefix;
   const random = randomBytes(24).toString('base64url');
   return {
     secret: `${prefix}_${random}`,
@@ -959,13 +1081,14 @@ const UPDATABLE_FIELDS: ReadonlySet<string> = new Set(['name', 'scopes', 'metada
 /** The validated changes of an update. Any other field is refused, never ignored. */
 function readApiKeyChanges(
   config: Pick<AuthFnRuntimeConfig, 'scopes'>,
-  input: UpdateApiKeyInput
+  input: UpdateApiKeyInput,
+  role: ApiKeyRole
 ): Pick<Partial<AuthFnApiKeyRecord>, 'name' | 'scopes' | 'metadata' | 'expiresAt'> {
   if (!isPlainObject(input)) {
     throw new AuthFnValidationError('API key update must be an object');
   }
   const fields = Object.keys(input).filter((field) => input[field as keyof UpdateApiKeyInput] !== undefined);
-  const field = fields.find((name) => !UPDATABLE_FIELDS.has(name));
+  const field = fields.find((name) => !UPDATABLE_FIELDS.has(name) || (role === 'root' && name === 'scopes'));
   if (field !== undefined) {
     throw new AuthFnValidationError('API key field cannot be updated', { field });
   }
@@ -974,9 +1097,7 @@ function readApiKeyChanges(
   }
   const { name, scopes, metadata, expiresAt } = input;
   if (name !== undefined) assertValidApiKeyName(name);
-  if (metadata !== undefined && !isPlainObject(metadata)) {
-    throw new AuthFnValidationError('API key metadata must be an object', { field: 'metadata' });
-  }
+  if (metadata !== undefined) assertValidMetadata(metadata);
   if (expiresAt !== undefined && expiresAt !== null) assertValidDate(expiresAt);
   return {
     ...(name === undefined ? {} : { name }),
@@ -1006,6 +1127,12 @@ function readRotationExpiry(input: RotateApiKeyInput, record: AuthFnApiKeyRecord
 function assertFutureExpiry(expiresAt: Date, now: Date): void {
   if (expiresAt.getTime() <= now.getTime()) {
     throw new AuthFnValidationError('API key expiry must be in the future', { field: 'expiresAt' });
+  }
+}
+
+function assertValidMetadata(metadata: unknown): void {
+  if (!isPlainObject(metadata)) {
+    throw new AuthFnValidationError('API key metadata must be an object', { field: 'metadata' });
   }
 }
 
