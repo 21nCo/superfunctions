@@ -1,4 +1,6 @@
 import {
+  readErrorField,
+  type EmailFailureClass,
   type EmailProvider,
   type EmailProviderCapabilities,
   type SendEmailRequest,
@@ -77,6 +79,15 @@ export const CLOUDFLARE_EMAIL_ERROR_CODES: Readonly<Record<string, boolean>> = O
   E_HEADERS_TOO_MANY: false,
 });
 
+/** Documented codes another provider can recover from; every other documented code is `never`. */
+const FAILOVER_ERROR_CODES: ReadonlySet<string> = new Set([
+  'E_RATE_LIMIT_EXCEEDED',
+  'E_DAILY_LIMIT_EXCEEDED',
+  'E_INTERNAL_SERVER_ERROR',
+  'E_EMAIL_SENDING_NOT_READY',
+  'E_ACCOUNT_SUSPENDED',
+]);
+
 function toCloudflareAddress(value: string): string | CloudflareEmailAddress {
   const trimmed = value.trim();
   if (isBareEmail(trimmed) || !trimmed.endsWith('>')) {
@@ -98,8 +109,14 @@ function toCloudflareAddress(value: string): string | CloudflareEmailAddress {
   return name ? { email, name } : email;
 }
 
-function failure(timestamp: Date, code: string, message: string, retryable: boolean): SendEmailResponse {
-  return { success: false, timestamp, error: { code, message, retryable } };
+function failure(
+  timestamp: Date,
+  code: string,
+  message: string,
+  retryable: boolean,
+  failureClass: EmailFailureClass,
+): SendEmailResponse {
+  return { success: false, timestamp, error: { code, message, retryable, failureClass } };
 }
 
 export class CloudflareEmailAdapter implements EmailProvider {
@@ -129,6 +146,7 @@ export class CloudflareEmailAdapter implements EmailProvider {
         'ATTACHMENTS_UNSUPPORTED',
         'The Cloudflare Email provider does not support attachments',
         false,
+        'never',
       );
     }
 
@@ -136,7 +154,7 @@ export class CloudflareEmailAdapter implements EmailProvider {
       assertCustomEmailHeaders(params.headers);
     } catch (error) {
       if (error instanceof ValidationError) {
-        return failure(timestamp, 'SENDFN_VALIDATION_ERROR', error.message, false);
+        return failure(timestamp, 'SENDFN_VALIDATION_ERROR', error.message, false, 'never');
       }
       throw error;
     }
@@ -148,6 +166,7 @@ export class CloudflareEmailAdapter implements EmailProvider {
         'CLOUDFLARE_EMAIL_BINDING_MISSING',
         'Cloudflare send_email binding is not configured',
         false,
+        'failover',
       );
     }
 
@@ -163,29 +182,32 @@ export class CloudflareEmailAdapter implements EmailProvider {
     if (params.replyTo) message.replyTo = toCloudflareAddress(params.replyTo);
     if (params.headers && Object.keys(params.headers).length) message.headers = { ...params.headers };
 
+    let accepted = false;
     try {
       const result = await binding.send(message);
-      const messageId = result && typeof result.messageId === 'string' && result.messageId
-        ? result.messageId
-        : undefined;
-      if (!messageId) {
+      accepted = true;
+      const messageId: unknown = result?.messageId;
+      if (typeof messageId !== 'string' || !messageId) {
         // Acceptance is not acknowledged; do not mark retryable, to avoid a duplicate send.
         return failure(
           timestamp,
           'CLOUDFLARE_EMAIL_NO_MESSAGE_ID',
           'Cloudflare Email Service did not return a message id',
           false,
+          'uncertain',
         );
       }
       return { success: true, messageId, providerMessageId: messageId, timestamp };
     } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      const rawMessage = typeof error === 'string' ? error : (error as { message?: unknown } | null)?.message;
+      const code = readErrorField(error, 'code');
+      const rawMessage = typeof error === 'string' ? error : readErrorField(error, 'message');
       const message = typeof rawMessage === 'string' && rawMessage ? rawMessage : 'Cloudflare email send failed';
       if (typeof code === 'string' && Object.prototype.hasOwnProperty.call(CLOUDFLARE_EMAIL_ERROR_CODES, code)) {
-        return failure(timestamp, code, message, CLOUDFLARE_EMAIL_ERROR_CODES[code]!);
+        const refusal = FAILOVER_ERROR_CODES.has(code) ? 'failover' : 'never';
+        // Once the send went through, no error code means the message was refused.
+        return failure(timestamp, code, message, CLOUDFLARE_EMAIL_ERROR_CODES[code]!, accepted ? 'uncertain' : refusal);
       }
-      return failure(timestamp, 'CLOUDFLARE_EMAIL_ERROR', message, false);
+      return failure(timestamp, 'CLOUDFLARE_EMAIL_ERROR', message, false, 'uncertain');
     }
   }
 

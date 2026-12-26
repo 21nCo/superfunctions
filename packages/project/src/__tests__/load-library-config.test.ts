@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadLibraryConfig } from '../utils/load-library-config.js';
+import { loadLibraryConfig } from '../libraries/load.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

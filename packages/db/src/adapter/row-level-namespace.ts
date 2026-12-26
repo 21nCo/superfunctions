@@ -17,6 +17,7 @@ import type {
 import { inheritAdapterCodecs } from './schema-codecs.js';
 import { isUnfilteredWhere, isWhereGroup, listSupportedWhereClauses, listWhereClauses, markScopeClause } from './where-groups.js';
 import { carryDeleteReturningScopes } from './delete-returning-scope.js';
+import { withRowNamespaceColumn } from './row-namespace-scope.js';
 
 // ---------------------------------------------------------------------------
 // Error
@@ -93,11 +94,21 @@ function withNamespaceWhere(
   return appendWhere(where, markScopeClause({ field: col, operator, value: namespace }));
 }
 
+/** Whether a field names the column in any spelling SQL resolves to it: qualified, padded or in another case. */
+function refersToColumn(field: string, col: string): boolean {
+  const normalize = (name: string) => name.split('.').map((part) => part.trim()).join('.').toLowerCase();
+  const [reference, column] = [normalize(field), normalize(col)];
+  return reference === column || reference.endsWith(`.${column}`);
+}
+
 function removeNamespaceWhere(
   where: WhereNode[] | undefined,
   col: string,
 ): WhereNode[] | undefined {
   return where?.filter((clause) => {
+    if (listWhereClauses([clause]).some(({ operator, field }) => operator === 'icontains' && refersToColumn(field, col))) {
+      throw new TypeError('The namespace column cannot be searched; use the namespace parameter');
+    }
     if (isWhereGroup(clause)) {
       // Dropping the clause could widen an update or delete, for example under `not`.
       if (listWhereClauses([clause]).some(({ field }) => field === col)) {
@@ -193,6 +204,8 @@ function createNamespaceWrappedBase(
   };
   const buildScopedWhere = (where: WhereNode[] | undefined, namespace: string | undefined) =>
     withNamespaceWhere(visibleTree(where), col, namespace) ?? [];
+  const scopeWrite = <T extends object>(params: T, namespace: string | undefined): T =>
+    namespace ? withRowNamespaceColumn(params, col) : params;
   return {
     // --- Pass-through metadata ---
     id: adapter.id,
@@ -211,7 +224,7 @@ function createNamespaceWrappedBase(
     async create(params) {
       const namespace = resolveNamespace(params.namespace, mandatory);
       const data = stampData(removeColumnFromData(params.data, col), col, namespace);
-      const result = await adapter.create({ ...params, data });
+      const result = await adapter.create(scopeWrite({ ...params, data }, namespace));
       return stripColumn(result, col);
     },
 
@@ -220,7 +233,7 @@ function createNamespaceWrappedBase(
       const data = params.data.map((d) =>
         stampData(removeColumnFromData(d, col), col, namespace),
       );
-      const results = await adapter.createMany({ ...params, data });
+      const results = await adapter.createMany(scopeWrite({ ...params, data }, namespace));
       return stripColumnFromArray(results, col);
     },
 
@@ -322,13 +335,13 @@ function createNamespaceWrappedBase(
         col,
         namespace,
       );
-      const result = await adapter.upsert({
+      const result = await adapter.upsert(scopeWrite({
         ...params,
         where: buildScopedWhere(params.where, namespace),
         create,
         update,
         conflictTarget,
-      });
+      }, namespace));
       return stripColumn(result, col);
     },
 

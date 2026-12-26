@@ -149,6 +149,11 @@ export const APP_FORM_KEYS = ["appName", ...APP_TUNING_KEYS] as const;
  * `platform` other than `process.platform`, or a mistyped `env` or `homedir`, is rejected before any filesystem call.
  */
 export function appConfigFile(options: StoreOptionsSnapshot, fileName: unknown): string {
+  return appConfigTarget(options, fileName).path;
+}
+
+/** `appConfigFile` with the app's config directory, which contains `path` directly or in a subdirectory. */
+export function appConfigTarget(options: StoreOptionsSnapshot, fileName: unknown): { directory: string; path: string } {
   const { platform, env, homedir } = options;
   if (platform !== undefined && platform !== process.platform) {
     throw new InvalidStoreOptionsError(
@@ -163,7 +168,7 @@ export function appConfigFile(options: StoreOptionsSnapshot, fileName: unknown):
     throw new InvalidStoreOptionsError("homedir must be a string");
   }
   const config = appDirResolver(options.appName as string, { env: env as AppPathsOptions["env"], homedir })("config");
-  return storeFilePath(joinStoreFile(config, fileName, pathModuleFor(undefined)));
+  return { directory: config, path: storeFilePath(joinStoreFile(config, fileName, pathModuleFor(undefined))) };
 }
 
 /**

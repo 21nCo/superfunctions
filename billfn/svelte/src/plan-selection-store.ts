@@ -5,7 +5,8 @@ import {
   type BillFnPlanSelectionOptions,
   type BillFnPlanSelectionState
 } from '@billfn/client';
-import { readable, type Readable } from 'svelte/store';
+import type { Readable } from 'svelte/store';
+import { toReadable } from './readable.js';
 
 export interface BillFnPlanSelectionStore
   extends Readable<BillFnPlanSelectionState>, Pick<BillFnPlanSelection, 'refresh' | 'select' | 'clear'> {}
@@ -15,10 +16,7 @@ export function createBillFnPlanSelectionStore(
   client: BillFnClient,
   options?: BillFnPlanSelectionOptions
 ): BillFnPlanSelectionStore {
-  const { getState, subscribe, refresh, select, clear } = createBillFnPlanSelection(client, options);
-  const store = readable(getState(), (set) => {
-    set(getState());
-    return subscribe(set);
-  });
-  return { subscribe: store.subscribe, refresh, select, clear };
+  const selection = createBillFnPlanSelection(client, options);
+  const { refresh, select, clear } = selection;
+  return { ...toReadable(selection), refresh, select, clear };
 }

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.42
+## 0.0.43
 
 - Update exact UIfn dependency pins for portal containers.
+
+## 0.0.42
+
+- Update exact UIfn dependency pins for the switched-off elevation shadow fix.
 
 ## 0.0.41
 

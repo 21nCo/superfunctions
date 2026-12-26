@@ -160,7 +160,17 @@ export interface AuthFnSessionRecord {
 export interface AuthFnApiKeyRecord {
   id: string;
   userId?: string | null;
+  /**
+   * The customer, organization or tenant the key was issued for, as the host
+   * names it. Scoped to `userId`: the same value under two owners is two
+   * identities. Several keys may share one.
+   */
+  externalIdentity?: string | null;
   secretHash: string;
+  /** Leading characters of the secret, for display only; never a credential. */
+  displayPrefix?: string | null;
+  /** A key without a stored value (created before schema v5) is enabled. */
+  enabled?: boolean | null;
   name?: string;
   scopes?: string[];
   metadata?: Record<string, unknown>;
@@ -297,6 +307,10 @@ export type AuthFnEventType =
   | 'authfn.oauth.failed'
   | 'authfn.oauth.token_exchange'
   | 'authfn.api_key.created'
+  | 'authfn.api_key.updated'
+  | 'authfn.api_key.disabled'
+  | 'authfn.api_key.enabled'
+  | 'authfn.api_key.rotated'
   | 'authfn.api_key.revoked'
   | 'authfn.2fa.enabled'
   | 'authfn.2fa.challenged'

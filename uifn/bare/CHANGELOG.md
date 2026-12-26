@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.42
+## 0.0.43
 
 - Keep the UIfn front door, Core and Registry aligned for the portal container update.
+
+## 0.0.42
+
+- Keep the UIfn front door, Core and Registry aligned for the switched-off elevation shadow fix.
 
 ## 0.0.41
 

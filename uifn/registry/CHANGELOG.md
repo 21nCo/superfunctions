@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.42
+## 0.0.43
 
 - Regenerate the catalog for the portal container package versions.
+
+## 0.0.42
+
+- Update theme, component and recipe pins in the preset and source-install catalog for the switched-off elevation shadow fix.
 
 ## 0.0.41
 

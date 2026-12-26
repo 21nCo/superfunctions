@@ -10,14 +10,21 @@ import {
   type AuthFnSchemaDefinition
 } from 'authfn';
 import {
+  assertApiKeyLifetime,
   createApiKey,
   createApiKeyCredentialPlacementSource,
-  listApiKeysForUser,
-  revokeApiKeyById
+  getApiKey,
+  listApiKeys,
+  revokeApiKeyById,
+  rotateApiKey,
+  setApiKeyEnabled,
+  updateApiKey,
+  type RotateApiKeyInput,
+  type UpdateApiKeyInput
 } from 'authfn/core/api-keys';
 import { resolveAuthFnCredentialPlacement } from 'authfn/core/credential-placement-lifecycle';
 import { assertValidCsrf, requireCookieSession } from 'authfn/core/sessions';
-import { createAuthFnRouteMeta } from 'authfn/http/router';
+import { createAuthFnRouteMeta, readOptionalJson } from 'authfn/http/router';
 import { jsonSuccess } from 'authfn/http/envelopes';
 import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
 import {
@@ -58,10 +65,23 @@ export function authFnApiKeyPlugin(
   }
   return {
     name: 'apiKey',
-    schema: () => options.schema ?? createApiKeySchema(),
+    schema: () => (options.schema ? withIdentityFields(options.schema) : createApiKeySchema()),
     routes: (ctx) => createApiKeyRoutes(ctx, options),
     credentialPlacementSource: (runtimeConfig) => createApiKeyCredentialPlacementSource(runtimeConfig)
   };
+}
+
+/**
+ * A schema override written for schema v4 or earlier has no external identity,
+ * display prefix or enabled columns, and creating a key writes them. The
+ * default definitions are added where the override has none; its own fields,
+ * including custom column names, are kept.
+ */
+function withIdentityFields(schemas: AuthFnSchemaDefinition['schemas']): AuthFnSchemaDefinition['schemas'] {
+  const { externalIdentity, displayPrefix, enabled } = createApiKeySchema()[0]!.fields;
+  return schemas.map((table) => table.modelName === 'api_keys'
+    ? { ...table, fields: { externalIdentity: externalIdentity!, displayPrefix: displayPrefix!, enabled: enabled!, ...table.fields } }
+    : table);
 }
 
 function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
@@ -77,7 +97,11 @@ function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
           maxLength: AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH
         },
         name: { type: 'string', required: false, fieldName: 'name' },
+        // Nullable, like the two below: keys created before schema v5 have no value.
+        externalIdentity: { type: 'string', required: false, fieldName: 'external_identity', maxLength: 255 },
         secretHash: { type: 'string', required: true, fieldName: 'secret_hash', maxLength: 255 },
+        displayPrefix: { type: 'string', required: false, fieldName: 'display_prefix' },
+        enabled: { type: 'boolean', required: false, fieldName: 'enabled' },
         scopes: { type: 'json', required: false, fieldName: 'scopes' },
         metadata: { type: 'json', required: false, fieldName: 'metadata' },
         expiresAt: { type: 'date', required: false, fieldName: 'expires_at' },
@@ -87,6 +111,12 @@ function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
         updatedAt: { type: 'date', required: true, fieldName: 'updated_at' }
       },
       indexes: [
+        {
+          // Owner-scoped reads also filter on userId, which is too wide to
+          // share an index with another string within MySQL's key limit.
+          name: 'idx_authfn_api_keys_external_identity_created_at',
+          fields: ['externalIdentity', 'createdAt']
+        },
         {
           name: 'idx_authfn_api_keys_secret_hash',
           fields: ['secretHash'],
@@ -108,6 +138,36 @@ function createApiKeyRoutes(
   const runtimeConfig = readPluginRuntimeConfig<ApiKeyPluginRuntimeConfig>(ctx, 'apiKey');
   // Opted-in multi-region cells index each key before returning it and retire it on revocation.
   const credentialPlacement = resolveAuthFnCredentialPlacement(ctx.config);
+
+  /** Disabling is always allowed; enabling, like creating a key, may need a recent sign-in. */
+  const enabledRoute = (enabled: boolean): Route => ({
+    method: 'POST',
+    path: `/api-keys/:keyId/${enabled ? 'enable' : 'disable'}`,
+    meta: createAuthFnRouteMeta(
+      enabled ? 'enableApiKey' : 'disableApiKey',
+      `${enabled ? 'Enable' : 'Disable'} an API key of the current user`,
+      { mode: 'cookie-session', csrf: true }
+    ),
+    handler: async (request, context) => {
+      const state = await requireCookieSession(ctx.config, request);
+      assertValidCsrf(request, state);
+      if (enabled) assertRecentAuthentication(state.sessionRecord, config, runtimeConfig.now?.() ?? new Date());
+      const { keyId } = context.params;
+      const key = await setApiKeyEnabled(ctx.config, { userId: state.user.id }, keyId, enabled, {
+        now: runtimeConfig.now
+      });
+      const outcome = enabled ? 'enabled' : 'disabled';
+      await emitAuthEvent(ctx.config, {
+        type: `authfn.api_key.${outcome}`,
+        requestId: eventRequestId(request),
+        actorId: state.user.id,
+        userId: state.user.id,
+        outcome,
+        metadata: { keyId }
+      });
+      return jsonSuccess(request, { key });
+    }
+  });
 
   return [
     {
@@ -171,11 +231,104 @@ function createApiKeyRoutes(
       meta: createAuthFnRouteMeta('listApiKeys', 'List API keys for the current user', {
         mode: 'cookie-session'
       }),
-      handler: async (request) => {
+      handler: async (request, context) => {
         const state = await requireCookieSession(ctx.config, request);
-        const keys = await listApiKeysForUser(ctx.config, state.user.id);
+        const page = await listApiKeys(ctx.config, { userId: state.user.id }, {
+          limit: readPageLimit(context.query.get('limit')),
+          cursor: context.query.get('cursor') ?? undefined,
+          now: runtimeConfig.now
+        });
+        return jsonSuccess(request, page);
+      }
+    },
+    {
+      method: 'GET',
+      path: '/api-keys/:keyId',
+      meta: createAuthFnRouteMeta('getApiKey', 'Get an API key of the current user', {
+        mode: 'cookie-session'
+      }),
+      handler: async (request, context) => {
+        const state = await requireCookieSession(ctx.config, request);
+        const key = await getApiKey(ctx.config, { userId: state.user.id }, context.params.keyId, {
+          now: runtimeConfig.now
+        });
+        return jsonSuccess(request, { key });
+      }
+    },
+    {
+      method: 'PATCH',
+      path: '/api-keys/:keyId',
+      meta: createAuthFnRouteMeta('updateApiKey', 'Update an API key of the current user', {
+        mode: 'cookie-session',
+        csrf: true
+      }),
+      handler: async (request, context) => {
+        const state = await requireCookieSession(ctx.config, request);
+        assertValidCsrf(request, state);
+        const now = runtimeConfig.now?.() ?? new Date();
+        // An update can widen a key or make it last longer, so it needs what creating one needs.
+        assertRecentAuthentication(state.sessionRecord, config, now);
+        const scope = { userId: state.user.id };
+        const { keyId } = context.params;
+        const { createdAt } = await getApiKey(ctx.config, scope, keyId);
+        const changes = readApiKeyUpdate(await readOptionalJson(request), config, createdAt);
+        const key = await updateApiKey(ctx.config, scope, keyId, changes, {
+          now: runtimeConfig.now,
+          credentialPlacement
+        });
+        await emitAuthEvent(ctx.config, {
+          type: 'authfn.api_key.updated',
+          requestId: eventRequestId(request),
+          actorId: state.user.id,
+          userId: state.user.id,
+          outcome: 'updated',
+          metadata: {
+            keyId,
+            fields: Object.keys(changes),
+            ...(changes.scopes === undefined ? {} : { scopes: changes.scopes })
+          }
+        });
+        return jsonSuccess(request, { key });
+      }
+    },
+    enabledRoute(false),
+    enabledRoute(true),
+    {
+      method: 'POST',
+      path: '/api-keys/:keyId/rotate',
+      meta: createAuthFnRouteMeta('rotateApiKey', 'Issue a replacement for an API key of the current user', {
+        mode: 'cookie-session',
+        csrf: true
+      }),
+      handler: async (request, context) => {
+        const state = await requireCookieSession(ctx.config, request);
+        assertValidCsrf(request, state);
+        const now = runtimeConfig.now?.() ?? new Date();
+        assertRecentAuthentication(state.sessionRecord, config, now);
+        const { keyId } = context.params;
+        // rotateApiKey checks the maximum lifetime, also of an expiry the new key inherits.
+        const input: RotateApiKeyInput = readApiKeyUpdate(await readOptionalJson(request), {}, now);
+        const created = await rotateApiKey(ctx.config, { userId: state.user.id }, keyId, input, {
+          now: runtimeConfig.now,
+          maxExpiresInSeconds: config.maxExpiresInSeconds,
+          secretPrefix: config.secretPrefix,
+          credentialPlacement
+        });
+        await emitAuthEvent(ctx.config, {
+          type: 'authfn.api_key.rotated',
+          requestId: eventRequestId(request),
+          actorId: state.user.id,
+          userId: state.user.id,
+          outcome: 'rotated',
+          metadata: { keyId, replacedByKeyId: created.keyId, scopes: created.record.scopes ?? [] }
+        });
         return jsonSuccess(request, {
-          keys
+          keyId: created.keyId,
+          secret: created.secret,
+          secretReturnedOnce: true,
+          replacesKeyId: keyId
+        }, {
+          status: 201
         });
       }
     },
@@ -222,8 +375,16 @@ function createApiKeyRoutes(
   ];
 }
 
+/** Anything but digits becomes NaN, which `listApiKeys` rejects with HTTP 400. */
+function readPageLimit(limit: string | null): number | undefined {
+  if (limit === null) {
+    return undefined;
+  }
+  return /^\d+$/.test(limit) ? Number(limit) : Number.NaN;
+}
+
 /**
- * Refuses key creation from a session that was not signed in recently. The
+ * Refuses key creation, update, enabling and rotation from a session that was not signed in recently. The
  * session's creation time is its sign-in time; a session issued by a handoff
  * from another session is never treated as a fresh sign-in.
  */
@@ -243,7 +404,7 @@ function assertRecentAuthentication(
     || !Number.isFinite(signedInAt)
     || now.getTime() - signedInAt > windowSeconds * 1000
   ) {
-    throw new AuthFnReauthenticationRequiredError('Sign in again to create an API key', {
+    throw new AuthFnReauthenticationRequiredError('Sign in again to create or change an API key', {
       recentAuthenticationSeconds: windowSeconds
     });
   }
@@ -260,16 +421,21 @@ function resolveApiKeyExpiry(
     : config.defaultExpiresInSeconds !== undefined
       ? new Date(now.getTime() + config.defaultExpiresInSeconds * 1000)
       : undefined;
-  if (config.maxExpiresInSeconds !== undefined) {
-    const latest = now.getTime() + config.maxExpiresInSeconds * 1000;
-    if (!expiresAt || Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() > latest) {
-      throw new AuthFnValidationError('API key expiry exceeds the allowed lifetime', {
-        field: 'expiresAt',
-        maxExpiresInSeconds: config.maxExpiresInSeconds
-      });
-    }
-  }
+  assertApiKeyLifetime(expiresAt, config.maxExpiresInSeconds, now);
   return expiresAt;
+}
+
+/** The body of an update or rotation with its expiry as a date; the core call validates the fields. */
+function readApiKeyUpdate(body: unknown, config: ApiKeyPluginConfig, createdAt: Date): UpdateApiKeyInput {
+  if (typeof body !== 'object' || body === null || !('expiresAt' in body)) {
+    return body as UpdateApiKeyInput;
+  }
+  if (body.expiresAt !== null && typeof body.expiresAt !== 'string') {
+    throw new AuthFnValidationError('API key expiry must be a valid date', { field: 'expiresAt' });
+  }
+  const expiresAt = body.expiresAt === null ? null : new Date(body.expiresAt);
+  assertApiKeyLifetime(expiresAt, config.maxExpiresInSeconds, createdAt);
+  return { ...body, expiresAt };
 }
 
 function assertPositiveSeconds(value: number | undefined, option: string): void {

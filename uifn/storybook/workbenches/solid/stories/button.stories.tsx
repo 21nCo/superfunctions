@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/Button",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"button","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"985f070bd2b70aca3b2ff96869419823a9b6b57e4bce5b35bdd4bc0d38215acc","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"button","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"5c982a49e6d18f7b5c87b2808f00032ddf7d2079b30a05a29fc819df99d65441","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

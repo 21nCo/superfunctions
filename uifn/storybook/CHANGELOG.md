@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.43
+## 0.0.44
 
 - Update exact UIfn dependency pins for portal containers.
+
+## 0.0.43
+
+- Update the theme and registry pins and regenerated stories for the switched-off elevation shadow fix.
 
 ## 0.0.42
 

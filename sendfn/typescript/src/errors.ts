@@ -1,3 +1,4 @@
+import type { EmailSendAttempt } from './email/provider';
 import type { SendfnErrorDetails } from './types';
 
 export interface SendfnErrorOptions {
@@ -35,13 +36,21 @@ export class SendFnProviderDependencyError extends SendfnError {
   }
 }
 
+export interface EmailProviderErrorOptions extends SendfnErrorOptions {
+  attempts?: readonly EmailSendAttempt[];
+}
+
 export class EmailProviderError extends SendfnError {
-  constructor(message: string, options: SendfnErrorOptions = {}) {
+  /** Providers tried, in order, when the client has an ordered provider list. */
+  readonly attempts?: readonly EmailSendAttempt[];
+
+  constructor(message: string, options: EmailProviderErrorOptions = {}) {
     super(message, {
       code: 'SENDFN_EMAIL_PROVIDER_ERROR',
       retryable: true,
       ...options,
     });
+    this.attempts = options.attempts;
   }
 }
 
@@ -100,6 +109,16 @@ export class DatabaseError extends SendfnError {
     super(message, {
       code: 'SENDFN_DATABASE_ERROR',
       retryable: true,
+      ...options,
+    });
+  }
+}
+
+export class PayloadTooLargeError extends SendfnError {
+  constructor(message: string, options: SendfnErrorOptions = {}) {
+    super(message, {
+      code: 'SENDFN_PAYLOAD_TOO_LARGE',
+      retryable: false,
       ...options,
     });
   }
