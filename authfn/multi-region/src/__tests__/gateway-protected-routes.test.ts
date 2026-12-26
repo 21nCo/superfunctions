@@ -148,7 +148,7 @@ describe('AuthFn gateway protected routes', () => {
     '/v1/notes/..%2fbilling/1', '/v1/notes/..%5cbilling/1', '/v1/notes/%2e%2e%2fbilling/1',
     '/v1/notes/%252e%252e/billing/1', '/v1/notes/..;/billing/1', '/v1//notes/1', '//v1/notes/1',
     '/v1/notes//1', '/v1%2fnotes/1', '/v1/%256eotes/1', '/public/..%2fv1/notes/1', '/v1/notes/a%00',
-    '/v1/x//..%2f..%2fnotes/1', '/v1/%252525256eotes/1', '/%2f%2f127.0.0.1/v1/notes'
+    '/v1/x//..%2f..%2fnotes/1', '/v1/%252525256eotes/1'
   ])('refuses %s, which backends read in different ways', async (path) => {
     await expectRefusal(await send(createGateway({}), path), 400, 'AUTHFN_VALIDATION_ERROR');
   });
@@ -208,7 +208,8 @@ describe('AuthFn gateway protected routes', () => {
 
   it('leaves a path with an encoded slash alone when no reading fits a declaration', async () => {
     const gateway = createGateway({ routes: [{ path: '/*', backend: 'notes' }, { path: '/v1/*/admin', backend: 'notes' }, NOTES] });
-    for (const path of ['/assets/acme%2Flogo.svg', '/v1/admin%2Fx', '/archive/v1%2Fnotes', '/v1/old/notes%2F1']) expect(await (await send(gateway, path)).text()).toBe('from cell');
+    for (const path of ['/assets/acme%2Flogo.svg', '/v1/admin%2Fx', '/archive/v1%2Fnotes', '/%2F%2F127.0.0.1/v1/notes', '/v1/old/notes%2F1']) expect(await (await send(gateway, path)).text()).toBe('from cell');
+    expect(received).toEqual([]);
     cells = [];
     for (const path of ['/acme%2Flogo.svg', '/x/..%2flogo.svg', '/v1//admin', '/v1/x%2Fadmin%2Fy/admin', '/x/..%2fv1/notes']) {
       await expectRefusal(await send(gateway, path), 400, 'AUTHFN_VALIDATION_ERROR');
