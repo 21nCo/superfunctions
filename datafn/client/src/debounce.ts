@@ -193,7 +193,8 @@ export class DebouncerMap {
 
 export type DirectWrite = { kind: "mutation" | "transact"; payload: unknown };
 type Sent = { reply: Promise<unknown>; saved?: DfqlMutation } | { joined: Promise<unknown> };
-export type DispatchDirectWrite = (write: DirectWrite) => Promise<Sent>;
+export type DispatchDirectWrite = (write: DirectWrite, local?: unknown) => Promise<Sent>;
+const MAX_TIMER_DELAY = 2_147_483_647;
 
 function directEdit(payload: unknown): payload is DfqlMutation {
   const edit = payload as DfqlMutation | null;
@@ -205,6 +206,7 @@ function directEdit(payload: unknown): payload is DfqlMutation {
 
 type Save = {
   write: DirectWrite;
+  local?: DfqlMutation;
   readyAt: number;
   due?: number;
   done: Promise<unknown>;
@@ -220,8 +222,13 @@ function compatible(a: DfqlMutation, b: DfqlMutation): boolean {
   } catch { return false; }
 }
 
+function mergeDirectRecord(held: DfqlMutation, next: DfqlMutation): void {
+  const changes = Object.entries(next.record!).filter(([, value]) => value !== undefined);
+  held.record = { ...held.record, ...Object.fromEntries(changes) };
+}
+
 export class DirectWriteQueue {
-  private jobs: { save?: Save }[] = [];
+  private jobs: { payload: unknown; save?: Save }[] = [];
   private drains: (() => void)[] = [];
   private active = 0;
   private ordered = false;
@@ -239,18 +246,19 @@ export class DirectWriteQueue {
     unwrapRemoteSuccess(parseDatafnRequest(write.kind, write.payload));
     const queued = this.ordered || this.drains.length || directEdit(write.payload);
     const payload = queued ? snapshotReadPayload(write.payload) : write.payload;
-    const job: { save?: Save } = {};
+    const job: { payload: unknown; save?: Save } = { payload };
     if (queued) {
       this.jobs.push(job);
       this.ordered = true;
     }
-    const done: Promise<T> = Promise.resolve().then(() => work(payload, async (prepared) => {
+    const done: Promise<T> = Promise.resolve().then(() => work(payload, async (prepared, local) => {
       if (!queued) return { reply: this.send(prepared, done) };
       const readyAt = Date.now();
       const ms = (prepared.payload as DfqlMutation | null)?.debounceMs;
       const due = directEdit(prepared.payload) ? readyAt + (Number.isFinite(ms) ? Math.max(1, ms!) : 1500) : undefined;
+      const localEdit = local !== prepared.payload ? local as DfqlMutation | undefined : undefined;
       return new Promise<Sent>((resolve) => {
-        job.save = { write: prepared, readyAt, due, done, resolve };
+        job.save = { write: prepared, local: localEdit, readyAt, due, done, resolve };
         this.advance();
       });
     })).finally(() => {
@@ -295,19 +303,21 @@ export class DirectWriteQueue {
       let next = this.jobs[1]?.save;
       while (first.due !== undefined && next?.due !== undefined && next.readyAt <= first.due &&
              compatible(first.write.payload as DfqlMutation, next.write.payload as DfqlMutation)) {
-        const held = first.write.payload as DfqlMutation;
-        const changes = Object.entries((next.write.payload as DfqlMutation).record!).filter(([, value]) => value !== undefined);
-        held.record = { ...held.record, ...Object.fromEntries(changes) };
+        mergeDirectRecord(first.write.payload as DfqlMutation, next.write.payload as DfqlMutation);
+        if (first.local && next.local) mergeDirectRecord(first.local, next.local);
         first.due = next.due;
         next.resolve({ joined: first.done });
         this.jobs.splice(1, 1);
         next = this.jobs[1]?.save;
       }
-      if (!group.length && this.jobs[1] && !next && (this.drains.length || this.page)) return;
       const wait = (first.due ?? 0) - Date.now();
-      if (!group.length && wait > 0 && !next && !this.drains.length && !this.page) {
-        this.timer = setTimeout(() => this.advance(), wait);
-        return;
+      if (!group.length && wait > 0 && !next) {
+        const following = this.jobs[1];
+        const canJoin = directEdit(following?.payload) && compatible(first.write.payload as DfqlMutation, following.payload);
+        if (canJoin || (!following && !this.drains.length && !this.page)) {
+          this.timer = setTimeout(() => this.advance(), Math.min(wait, MAX_TIMER_DELAY));
+          return;
+        }
       }
       group.push(this.jobs.shift()!.save!);
     } while (this.page === "closing" && this.remote.sendKeepalive && group.length < 500 &&
@@ -316,7 +326,7 @@ export class DirectWriteQueue {
     const reply = this.send(batch ? { kind: "mutation", payload: group.map((save) => save.write.payload) } : group[0].write, group[0].done);
     group.forEach((save, index) => save.resolve({
       reply: batch ? reply.then((raw) => batchReply(unwrapRemoteSuccess(raw), index, group.length)) : reply,
-      saved: save.due === undefined ? undefined : save.write.payload as DfqlMutation,
+      saved: save.due === undefined ? undefined : save.local ?? save.write.payload as DfqlMutation,
     }));
   }
 }

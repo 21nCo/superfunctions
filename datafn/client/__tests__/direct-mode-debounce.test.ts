@@ -129,6 +129,47 @@ describe("direct-mode debounced writes", () => {
     expect(transact).toHaveBeenCalledTimes(1);
   });
 
+  it("sends a ready transaction while a later mutation is still preparing", async () => {
+    const running = deferred();
+    const preparing = deferred();
+    transact.mockImplementationOnce(async () => { await running.wait; return succeeded; });
+    create({ searchProvider: {
+      name: "test-search",
+      initialize: () => preparing.wait,
+      search: async () => [],
+      updateIndices: async () => {},
+    } });
+    const transaction = { atomic: true, steps: [mutation("delete")] };
+    const first = client.transact(transaction);
+    await settle();
+    const drain = client.flush();
+    const second = client.transact(transaction);
+    const later = client.mutate(mutation("delete"));
+    await settle();
+    running.release();
+    await settle();
+    const transactionsBeforePreparation = transact.mock.calls.length;
+    preparing.release();
+    await Promise.all([first, second, later, drain]);
+    expect(transactionsBeforePreparation).toBe(2);
+  });
+
+  it("keeps the full debounce deadline when it exceeds the timer limit", async () => {
+    create();
+    const maxDelay = 2_147_483_647;
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    const held = client.mutate(edit({ title: "eventually" }, { debounceMs: maxDelay + pauseMs }));
+    await settle();
+    const scheduled = timer.mock.calls[0]?.[1];
+    timer.mockRestore();
+    expect(scheduled).toBe(maxDelay);
+    await vi.advanceTimersByTimeAsync(maxDelay + pauseMs - 1);
+    expect(send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await held;
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the newest fields when two keys interleave on one record", async () => {
     create();
     const writes = [

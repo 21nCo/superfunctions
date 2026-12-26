@@ -1294,7 +1294,7 @@ function _buildRawClient<S extends DatafnSchema>(
   const debouncerMap = new DebouncerMap();
   const mutationHooks = config.plugins?.some((plugin) =>
     plugin.runsOn.includes("client") && (plugin.beforeMutation || plugin.afterMutation));
-  const directWrites = lifecycle.directWrites = resolvedStorage || mutationHooks || config.e2ee?.enabled || config.directWriteDebounce === false
+  const directWrites = lifecycle.directWrites = resolvedStorage || mutationHooks || config.directWriteDebounce === false
     ? undefined : new DirectWriteQueue(remote);
 
   // Create SyncEngine (for offline push)

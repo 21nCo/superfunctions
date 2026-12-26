@@ -279,6 +279,35 @@ describe("DataFn E2EE client transforms", () => {
     });
   });
 
+  it("joins encrypted direct edits and emits the combined plaintext record", async () => {
+    const send = vi.spyOn(DefaultHttpTransport.prototype, "mutation")
+      .mockResolvedValue({ ok: true, result: { ok: true, mutationId: "test-save" } });
+    const client = createDatafnClient({
+      schema,
+      sync: { remote: "https://test.invalid/datafn" },
+      e2ee: { enabled: true, provider: createProvider() },
+    });
+    const applied = vi.fn();
+    client.subscribe(applied, { type: ["mutation_applied"] });
+    const edit = { operation: "merge", resource: "task", version: 1, id: "task:encrypted", debounceKey: "typing" };
+
+    try {
+      const title = client.mutate({ ...edit, record: { title: "Draft" } });
+      const notes = client.mutate({ ...edit, record: { notes: "Saved together" } });
+      await client.flush();
+      await Promise.all([title, notes]);
+      expect(send).toHaveBeenCalledTimes(1);
+      const { record } = send.mock.calls[0][0] as { record: Record<string, unknown> };
+      expect(isDatafnE2eeEnvelope(record.title)).toBe(true);
+      expect(isDatafnE2eeEnvelope(record.notes)).toBe(true);
+      expect(applied).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        record: { title: "Draft", notes: "Saved together" },
+      }));
+    } finally {
+      await client.destroy();
+    }
+  });
+
   it("encrypts bare transaction mutations before transport", async () => {
     const transact = vi.spyOn(DefaultHttpTransport.prototype, "transact")
       .mockResolvedValue({ ok: true, result: { ok: true, results: [] } });

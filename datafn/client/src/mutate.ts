@@ -832,7 +832,7 @@ export async function executeMutation(
   }
 
   try {
-    const sent = dispatch && await dispatch({ kind: "mutation", payload: mutationForRemote });
+    const sent = dispatch && await dispatch({ kind: "mutation", payload: mutationForRemote }, mutationForLocal);
     if (sent && "joined" in sent) return sent.joined;
     if (sent?.saved) mutationForLocal = { ...sent.saved };
     result = unwrapRemoteSuccess(await (sent?.reply ?? remote.mutation(mutationForRemote)));
