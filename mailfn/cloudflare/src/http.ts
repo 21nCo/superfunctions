@@ -68,11 +68,33 @@ export function createMailFnHttpHandler(config: MailFnHttpHandlerConfig): (reque
 }
 
 export function createMailFnRouter(config: MailFnHttpHandlerConfig): Router<MailFnHttpContext> {
-  return createRouter<MailFnHttpContext>({
+  // Record responses from MailFn's handlers and middleware so we can leave their bodies unread.
+  const mailFnResponses = new WeakSet<Response>();
+  const rememberResponse = (response: Response): Response => {
+    mailFnResponses.add(response);
+    return response;
+  };
+  const router = createRouter<MailFnHttpContext>({
     routes: createMailFnRoutes(config),
     context: (request) => ({ requestId: requestId(request) }),
-    onError: mailFnRouterErrorResponse,
+    middleware: [async (_request, _context, next) => rememberResponse(await next())],
+    onError: (error, request) => rememberResponse(mailFnRouterErrorResponse(error, request)),
   });
+  const handle = router.handle;
+  // The shared router answers malformed path parameters before running middleware or onError.
+  const handleWithEnvelope = async (request: Request): Promise<Response> => {
+    const response = await handle(request);
+    return response.status === 400 && !mailFnResponses.has(response) ? invalidPathResponse(requestId(request)) : response;
+  };
+  router.handle = handleWithEnvelope;
+  router.handler = handleWithEnvelope;
+  return router;
+}
+
+function invalidPathResponse(id: string): Response {
+  return errorResponse(new MailFnError({
+    code: 'MAILFN_VALIDATION_FAILED', message: 'Invalid URL path encoding', status: 400,
+  }), id);
 }
 
 function mailFnRouterErrorResponse(error: Error, request: Request): Response {
@@ -93,14 +115,12 @@ function mailFnRouterErrorResponse(error: Error, request: Request): Response {
     return errorResponse(new MailFnError({ code: 'MAILFN_STORAGE_FAILED', message: 'MailFn request failed', status }), id);
   }
   if (error instanceof URIError) {
-    // The router decodes path parameters even when looking up allowed methods.
+    // Older routers pass path decoding failures here, including from allowed-method lookup.
     // Only classify a URIError as a client error when the path itself is malformed.
     try {
       decodeURIComponent(new URL(request.url).pathname);
     } catch {
-      return errorResponse(new MailFnError({
-        code: 'MAILFN_VALIDATION_FAILED', message: 'Invalid URL path encoding', status: 400,
-      }), id);
+      return invalidPathResponse(id);
     }
   }
   return errorResponse(error, id);
@@ -268,6 +288,7 @@ async function readBody<T>(request: Request, context: RouteContext): Promise<T> 
   try {
     return await context.json<T>();
   } catch (error) {
+    if (error instanceof Error && readRouterError(error)?.status === 413) throw error;
     throw new MailFnError({ code: 'MAILFN_VALIDATION_FAILED', message: 'Request body is invalid JSON', status: 400, cause: error });
   }
 }

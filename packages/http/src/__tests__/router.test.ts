@@ -65,6 +65,89 @@ describe('createRouter', () => {
     expect(await res.json()).toEqual({ postId: '456', commentId: '789' });
   });
 
+  it.each([
+    ['GET', false],
+    ['GET', true],
+    ['POST', false],
+  ] as const)('returns 400 for malformed path parameters (%s, custom error handler: %s)', async (method, customErrorHandler) => {
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onError = vi.fn(() => Response.json({ error: 'Internal Server Error' }, { status: 500 }));
+    const onRouteMiss = vi.fn(() => new Response(null, { status: 404 }));
+    const handler = vi.fn(() => new Response());
+    const router = createRouter({
+      onError: customErrorHandler ? onError : undefined,
+      onRouteMiss,
+      routes: [{ method: 'GET', path: '/users/:id', handler }],
+    });
+
+    try {
+      const res = await router.handle(new Request('http://localhost/users/%E0%A4%A', { method }));
+
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({
+        error: 'Invalid path encoding',
+        code: 'INVALID_PATH_ENCODING',
+      });
+      expect(logError).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(onRouteMiss).not.toHaveBeenCalled();
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      logError.mockRestore();
+    }
+  });
+
+  it.each([
+    { segment: 'Ada%20Lovelace', decodeParams: undefined, expected: 'Ada Lovelace' },
+    { segment: 'caf%C3%A9', decodeParams: undefined, expected: 'café' },
+    { segment: '%E0%A4%A', decodeParams: false, expected: '%E0%A4%A' },
+  ])('dispatches a route with path segment $segment', async ({ segment, decodeParams, expected }) => {
+    const router = createRouter({
+      routes: [{
+        method: 'GET',
+        path: '/users/:id',
+        decodeParams,
+        handler: (_req, ctx) => Response.json({ id: ctx.params.id }),
+      }],
+    });
+
+    const res = await router.handle(new Request(`http://localhost/users/${segment}`));
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ id: expected });
+  });
+
+  it('passes a URIError from a handler through the normal error path', async () => {
+    const error = new URIError('Test handler error');
+    const onError = vi.fn(() => new Response(null, { status: 500 }));
+    const router = createRouter({
+      onError,
+      routes: [{ method: 'GET', path: '/', handler: () => { throw error; } }],
+    });
+    const request = new Request('http://localhost/');
+
+    expect((await router.handle(request)).status).toBe(500);
+    expect(onError).toHaveBeenCalledWith(error, request);
+  });
+
+  it('passes a URIError from route configuration through the normal error path', async () => {
+    const error = new URIError('Test route configuration error');
+    const onError = vi.fn(() => new Response(null, { status: 500 }));
+    const router = createRouter({
+      onError,
+      routes: [{
+        method: 'GET',
+        path: '/users/:id',
+        get decodeParams(): boolean { throw error; },
+        handler: () => new Response(),
+      }],
+    });
+    const request = new Request('http://localhost/users/123');
+
+    expect((await router.handle(request)).status).toBe(500);
+    expect(onError).toHaveBeenCalledWith(error, request);
+  });
+
   it('should return 404 for unmatched routes', async () => {
     const router = createRouter({
       routes: [
@@ -547,6 +630,58 @@ describe('createRouter', () => {
     );
 
     expect(res.status).toBe(413);
+  });
+
+  it.each([
+    { size: 1024 * 1024, maxBodyBytes: undefined, status: 200 },
+    { size: 1024 * 1024 + 1, maxBodyBytes: undefined, status: 413 },
+    { size: 2 * 1024 * 1024, maxBodyBytes: 5_000_000, status: 200 },
+  ])('handles a $size-byte JSON body with maxBodyBytes $maxBodyBytes', async ({ size, maxBodyBytes, status }) => {
+    const router = createRouter({
+      maxBodyBytes,
+      routes: [{
+        method: 'POST',
+        path: '/echo',
+        handler: async (_req, ctx) => {
+          const { value } = await ctx.json<{ value: string }>();
+          return Response.json({ length: value.length });
+        },
+      }],
+    });
+    const valueLength = size - '{"value":""}'.length;
+    const request = new Request('http://localhost/echo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ value: 'a'.repeat(valueLength) }),
+    });
+
+    const res = await router.handle(request);
+
+    expect(res.status).toBe(status);
+    if (status === 200) {
+      await expect(res.json()).resolves.toEqual({ length: valueLength });
+    } else {
+      await expect(res.json()).resolves.toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
+    }
+  });
+
+  it('keeps the native body rejection when a request has already been read', async () => {
+    const onError = vi.fn(() => new Response(null, { status: 500 }));
+    const router = createRouter({
+      onError,
+      routes: [{ method: 'POST', path: '/', handler: async (_req, ctx) => new Response(await ctx.text()) }],
+    });
+    const request = new Request('http://localhost/', { method: 'POST', body: 'test body' });
+    const reader = request.body!.getReader();
+    try {
+      expect((await reader.read()).done).toBe(false);
+    } finally {
+      reader.releaseLock();
+    }
+    expect(request.bodyUsed).toBe(true);
+
+    expect((await router.handle(request)).status).toBe(500);
+    expect(onError).toHaveBeenCalledWith(expect.any(TypeError), request);
   });
 
   it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5])(
