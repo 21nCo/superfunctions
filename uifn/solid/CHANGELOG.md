@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.42
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
+
 ## 0.0.41
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.
