@@ -45,6 +45,21 @@ The code is a JSX module for the automatic JSX runtime, with a default-exported 
 - A file upload's `accept` list becomes the comma-separated string its component takes. A few props are in the catalog but not in the components, such as a clipboard's `value`, and are reported.
 - `@iterbar/react` 0.6.0 declares Node.js 22.13 or later. On Node.js 20 npm installs it with an engine warning, and refuses it when `engine-strict` is on.
 
+## Compile to Svelte
+
+```ts
+import { compileSvelte } from '@uifn/design';
+
+const result = compileSvelte(parsedJson, canvasMetadata);
+if (result.ok) await writeFile('Design.svelte', result.code);
+```
+
+Pass the same verified canvas metadata as for React. The Svelte compiler uses the same slot and token rules and returns the same result shape. It generates a Svelte 5 component with part imports from `@uifn/components-svelte/<primitive>` and, for documents with alternatives, snippets passed to `Variants` from `@iterbar/svelte`. In the Svelte app, run `npm install @uifn/components-svelte`. If the document has alternatives, also run `npm install @iterbar/svelte`. Set up the app's styles and theme as above. Iterbar can switch variants in a development build, and production renders the explicit default.
+
+The Svelte target reports `sideOffset`, `alignOffset` and `collisionPadding` on popover, tooltip and hover card as unsupported props. Omit them to use the adapter's default positioning.
+
+`@iterbar/svelte` 0.6.0 requires Svelte 5.57.3 or later in the 5.x series and declares Node.js 22.13 or later. On Node.js 20, npm installs it with an engine warning unless `engine-strict` is on.
+
 ## Format v1
 
 The [JSON Schema](schema/v1.json) is available at the package subpath `@uifn/design/schema/v1.json`. See the complete [workspace settings design](examples/workspace-settings.uifn.json) in the source repository.
