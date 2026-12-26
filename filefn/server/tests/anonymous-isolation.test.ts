@@ -109,12 +109,13 @@ describe('anonymous uploads and idempotency (FILE-30 F-02, F-11, F-18)', () => {
     expect(replay.json.data.uploadSessionId).not.toBe(first.json.data.uploadSessionId);
     expect(replay.json.data.uploadSessionToken).not.toBe(first.json.data.uploadSessionToken);
 
-    const row = await database.findOne<{ uploadSessionToken: string | null; idempotencyKey: string | null }>({
+    const row = await database.findOne<{ uploadSessionToken: string | null; scopedIdempotencyKey: string | null; idempotencyKey: string | null }>({
       model: 'uploadSessions',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: first.json.data.uploadSessionId }],
       namespace: 'filefn',
     });
     expect(row!.uploadSessionToken).toBeNull();
+    expect(row!.scopedIdempotencyKey).toBeNull();
     expect(row!.idempotencyKey).toBeNull();
   });
 
@@ -126,7 +127,7 @@ describe('anonymous uploads and idempotency (FILE-30 F-02, F-11, F-18)', () => {
     await database.update({
       model: 'uploadSessions',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: first.json.data.uploadSessionId }],
-      data: { idempotencyKey: 'legacy-key' },
+      data: { scopedIdempotencyKey: null, idempotencyKey: 'legacy-key' },
       namespace: 'filefn',
     });
     const replay = await call(fileFn, 'POST', '/upload/init', { body, headers: { 'x-idempotency-key': 'legacy-key', 'x-test-user': 'alice' } });
@@ -156,12 +157,12 @@ describe('anonymous uploads and idempotency (FILE-30 F-02, F-11, F-18)', () => {
     const { fileFn, database } = makeFileFn();
     const body = { policy: 'private', fileName: 'a.txt', size: 3, mimeType: 'text/plain' };
     const first = await call(fileFn, 'POST', '/upload/init', { body, headers: { 'x-idempotency-key': 'first-key', 'x-test-user': 'alice' } });
-    const row = await database.findOne<{ idempotencyKey: string }>({
+    const row = await database.findOne<{ scopedIdempotencyKey: string }>({
       model: 'uploadSessions',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: first.json.data.uploadSessionId }],
       namespace: 'filefn',
     });
-    const reused = await call(fileFn, 'POST', '/upload/init', { body, headers: { 'x-idempotency-key': row!.idempotencyKey, 'x-test-user': 'alice' } });
+    const reused = await call(fileFn, 'POST', '/upload/init', { body, headers: { 'x-idempotency-key': row!.scopedIdempotencyKey, 'x-test-user': 'alice' } });
     expect(reused.status).toBe(200);
     expect(reused.json.data.uploadSessionId).not.toBe(first.json.data.uploadSessionId);
   });

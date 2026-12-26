@@ -4037,7 +4037,7 @@ describe("DATA-41 revisions: PR review round 5", () => {
     const hooks = {
       name: "shorten",
       runsOn: ["server"],
-      afterQuery: (_ctx: unknown, _query: unknown, result: unknown) => (!Array.isArray(result) ? result
+      afterQueryList: (_ctx: unknown, _query: unknown, result: unknown) => (!Array.isArray(result) ? result
         : result.slice(1).map((entry: Json) => ({
           ...entry,
           data: entry.data.map((row: Json) => (row.id === "legacy:2" ? { ...row, meta: { $rev: "nested" } } : row)),
@@ -4102,7 +4102,7 @@ describe("DATA-41 revisions: PR review round 5", () => {
 describe("DATA-95: a versioned query's $rev after the afterQuery hooks", () => {
   type Rewrite = (result: unknown) => unknown;
   async function mixedBatch(rewrite: Rewrite) {
-    const hooks = { name: "batch", runsOn: ["server"], afterQuery: (_ctx: unknown, _query: unknown, result: unknown) => rewrite(result) };
+    const hooks = { name: "batch", runsOn: ["server"], afterQueryList: (_ctx: unknown, _query: unknown, result: unknown) => rewrite(result) };
     const served = await serve({ config: { plugins: [hooks] } });
     await served.push({ resource: "task", operation: "insert", id: "task:1", record: { title: "a" } });
     await served.push({ resource: "legacy", operation: "insert", id: "legacy:1", record: { $rev: "99" } });
@@ -4183,7 +4183,7 @@ describe("DATA-95: a $rev is tied to the query it came from (local review round 
     const hooks = {
       name: "batch",
       runsOn: ["server"],
-      afterQuery: (_ctx: unknown, _query: unknown, result: unknown) => (Array.isArray(result) ? rewrite(result) : result),
+      afterQueryList: (_ctx: unknown, _query: unknown, result: unknown) => (Array.isArray(result) ? rewrite(result) : result),
     };
     const served = await serve({ schema: ledgerSchema, config: { plugins: [hooks] } });
     await served.push({ resource: "task", operation: "insert", id: "task:1", record: { title: "a" } });
@@ -4255,7 +4255,7 @@ describe("DATA-95: a $rev is tied by provenance, not by colliding values (local 
     const hooks = {
       name: "batch",
       runsOn: ["server"],
-      afterQuery: (_ctx: unknown, _query: unknown, result: unknown) => (Array.isArray(result) ? rewrite(result) : result),
+      afterQueryList: (_ctx: unknown, _query: unknown, result: unknown) => (Array.isArray(result) ? rewrite(result) : result),
     };
     const served = await serve({ schema: ledgerSchema, config: { plugins: [hooks] } });
     await served.push({ resource: "task", operation: "insert", id: "task:1", record: { title: "a" } });
@@ -4318,7 +4318,7 @@ describe("DATA-95: a $rev is tied by provenance, not by colliding values (local 
     const hooks = {
       name: "swap",
       runsOn: ["server"],
-      afterQuery: (_ctx: unknown, _query: unknown, result: unknown) => (!Array.isArray(result) ? result
+      afterQueryList: (_ctx: unknown, _query: unknown, result: unknown) => (!Array.isArray(result) ? result
         : [result[0], { data: result[0].data }, { ...result[2], data: result[0].data }]),
     };
     const database = memoryAdapter();
@@ -4370,7 +4370,7 @@ describe("DATA-95: a server $rev moved into a slot read as a resource that issue
     const hooks = {
       name: "batch",
       runsOn: ["server"],
-      afterQuery: (_ctx: unknown, _query: unknown, result: unknown) => (Array.isArray(result) ? rewrite(result) : result),
+      afterQueryList: (_ctx: unknown, _query: unknown, result: unknown) => (Array.isArray(result) ? rewrite(result) : result),
     };
     const served = await serve({ schema: ledgerSchema, config: { plugins: [hooks] } });
     await served.push({ resource: "task", operation: "insert", id: "task:1", record: { title: "a" } });
@@ -4427,7 +4427,7 @@ describe("DATA-95: a hook's copy of a row keeps a $rev only where it can be tied
     const hooks = {
       name: "batch",
       runsOn: ["server"],
-      afterQuery: (_ctx: unknown, _query: unknown, result: unknown) => (Array.isArray(result) ? rewrite(result) : result),
+      afterQueryList: (_ctx: unknown, _query: unknown, result: unknown) => (Array.isArray(result) ? rewrite(result) : result),
     };
     const served = await serve({ schema: ledgerSchema, config: { plugins: [hooks] } });
     await served.push({ resource: "task", operation: "insert", id: "task:1", record: { title: "a" } });
