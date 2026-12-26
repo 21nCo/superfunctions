@@ -51,6 +51,8 @@ export interface PresetMutationResult {
   written: string[];
   unchanged: string[];
   rolledBack?: boolean;
+  notRestored?: string[];
+  stagingLeft?: string;
   requiredActions?: RequiredProjectAction[];
   plan?: {
     code: string;
@@ -501,7 +503,7 @@ function mutate(options: PresetMutationOptions, mode: 'init' | 'apply'): PresetM
     }
 
     const committed = commitTransaction({ rootDir, changes: [...planned.changes, ...artifactChanges] }, { faultAfterWrites: options.faultAfterWrites });
-    if (!committed.ok) return { ok: false, dryRun: false, written: [], unchanged: [], rolledBack: committed.rolledBack, error: committed.error };
+    if (!committed.ok) return { ok: false, dryRun: false, written: [], unchanged: [], rolledBack: committed.rolledBack, notRestored: committed.notRestored, error: committed.error };
     succeeded = true;
     return {
       ok: true,
@@ -510,6 +512,7 @@ function mutate(options: PresetMutationOptions, mode: 'init' | 'apply'): PresetM
       written: committed.committed,
       unchanged: summary.filter((file) => file.operation === 'unchanged').map((file) => file.path),
       plan: resultPlan,
+      stagingLeft: committed.stagingLeft,
     };
   } catch (cause) {
     return mutationFailure(cause, Boolean(options.dryRun));

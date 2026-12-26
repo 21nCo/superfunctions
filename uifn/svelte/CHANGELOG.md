@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.43
+
+- Update exact UIfn pins for `@uifn/core` 0.0.42; no code changes.
+
 ## 0.0.42
 
 - Table roots carry the rendered header height as `--uifn-table-header-rendered-size`, so styled scroll padding clears a tall sticky header. `@uifn/svelte/dom-bindings` exports the matching `stickyHeaderDomBinding`.

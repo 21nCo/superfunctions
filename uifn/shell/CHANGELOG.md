@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.12
+
+- Update exact UIfn pins for `@uifn/core` 0.0.42; no code changes.
+
 ## 0.1.0-experimental.11
 
 - Update the exact UIfn pins.

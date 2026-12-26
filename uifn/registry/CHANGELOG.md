@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.42
+
+- When a project write fails part-way, rollback now touches only paths it can still verify inside the project. It skips a target, or a parent directory, that has become a symlink, and restores files by renaming the original back into place instead of writing through the target.
+- The result reports `rolledBack: false` and lists the paths in `notRestored` when any path could not be restored. The other paths are still restored and the staging directory is removed. Before, the result always claimed a full rollback.
+- The original file is secured before it is replaced or deleted, so rollback needs no new disk space and keeps the file's owner and permissions. An updated file stays in place until its replacement succeeds. A file on another filesystem than the project root, or one whose original cannot be secured, is refused before it is changed.
+- A write that succeeded is final: when only the staging directory cannot be removed afterwards, the result stays `ok: true` and names that directory in `stagingLeft`.
+- Rollback keeps directories that were already there, even when they are empty.
+- Refresh the catalog pins for `@uifn/core` 0.0.42.
+
 ## 0.0.41
 
 - Refresh the catalog pins for the styled table accessibility fixes.

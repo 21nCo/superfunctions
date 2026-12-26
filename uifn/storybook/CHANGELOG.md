@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.43
+
+- Update the exact `@uifn/registry` pin for the contained rollback of failed project writes.
+
 ## 0.0.42
 
 - Update exact UIfn pins for the styled table accessibility fixes.
