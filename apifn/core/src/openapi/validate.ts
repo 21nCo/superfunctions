@@ -55,6 +55,8 @@ interface ReferenceTarget {
   path?: ReferencePath;
   importSite?: ReferenceSite;
   taken?: readonly TakenName[];
+  inSchema?: boolean;
+  inExtension?: boolean;
 }
 
 /** A name that a pointer took beside a `$ref`, with the tokens from that name on. */
@@ -66,7 +68,6 @@ interface TakenName {
 }
 
 interface PreparedReferenceTarget extends ReferenceTarget {
-  inSchema?: boolean;
   value: object;
   copy: object;
 }
@@ -279,16 +280,19 @@ const COMPONENT_MAPS = [
   "schemas", "responses", "parameters", "examples", "requestBodies", "headers", "securitySchemes", "links", "callbacks", "pathItems",
 ];
 
-/** The keywords under which a schema states schemas of its own. They apply beside its `$ref` and replace nothing. */
-const SCHEMA_PARTS = new Set([
-  "$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "items", "prefixItems", "additionalProperties",
-  "contains", "contentSchema", "allOf", "anyOf", "oneOf", "not", "if", "then", "else",
-]);
-const DATA_FIELDS = new Set(["example", "examples", "default", "const", "enum"]);
+/** The keywords under which a schema states schemas of its own: by name or index, or directly. */
+const SCHEMA_MAPS = new Set(["$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "prefixItems", "allOf", "anyOf", "oneOf"]);
+const SUBSCHEMAS = new Set(["items", "additionalProperties", "contains", "contentSchema", "not", "if", "then", "else"]);
 
-/** Whether literal data at this path is part of an extension, where a `$ref` can be followed, and not of an example. */
-const isInExtension = (path?: ReferencePath) =>
-  pathKeys(path).find((key) => key.startsWith("x-") || DATA_FIELDS.has(key))?.startsWith("x-") ?? false;
+/** Whether the tokens lead from a schema to one of its own. Such a schema stands beside a `$ref` and replaces nothing. */
+function leadToSubschema([keyword, ...rest]: readonly string[]): boolean {
+  if (SCHEMA_MAPS.has(keyword) && rest.length) rest.shift();
+  else if (!SUBSCHEMAS.has(keyword)) return false;
+  return !rest.length || leadToSubschema(rest);
+}
+
+/** Objects are prepared once for each way they are read. In a schema, a custom keyword holds no Reference Object. */
+const contextOf = ({ mode, inSchema }: Pick<ReferenceTarget, "mode" | "inSchema">) => (inSchema && mode !== "node" ? `${mode} in schema ` : mode);
 
 function hasReference(value: unknown): value is { $ref: string } {
   return typeof value === "object" && value !== null && typeof Reflect.get(value, "$ref") === "string";
@@ -329,7 +333,7 @@ function prepareReferences(
   const root: ReferenceDocument = { value: document, location: workingDirectoryLocation() };
   const supplied = new Map<string, ReferenceDocument>();
   const literalReferences = new Map<object, string>();
-  const seen = new WeakMap<object, Map<OpenAPIReferenceMode, object>>();
+  const seen = new WeakMap<object, Map<string, object>>();
   const pending: PreparedReferenceTarget[] = [];
   let field = "x-apifn-reference-copies";
   while (Object.hasOwn(document, field)) field += "-";
@@ -342,18 +346,19 @@ function prepareReferences(
     return new ReferencePreparationError(site, error);
   }
 
-  function enqueue(target: ReferenceTarget & { inSchema?: boolean }): unknown {
-    const { value, mode } = target;
+  function enqueue(target: ReferenceTarget): unknown {
+    const { value } = target;
+    const context = contextOf(target);
     if (typeof value !== "object" || value === null) return value;
-    const contexts = seen.get(value) ?? new Map<OpenAPIReferenceMode, object>();
-    const existing = contexts.get(mode);
+    const contexts = seen.get(value) ?? new Map<string, object>();
+    const existing = contexts.get(context);
     if (existing) return existing;
 
     // YAML aliases can share a value between a schema and literal example data.
     const prototype = Object.getPrototypeOf(value);
     const copy = Array.isArray(value) ? [...value]
       : prototype === Object.prototype || prototype === null ? { ...value } : value;
-    contexts.set(mode, copy);
+    contexts.set(context, copy);
     seen.set(value, contexts);
     pending.push({ ...target, value, copy });
     return copy;
@@ -382,9 +387,10 @@ function prepareReferences(
     let importSite: ReferenceSite | undefined;
     let throughLiteralAlias = false;
     let taken: readonly TakenName[] = [];
-    /** The names taken so far and, unless it states a schema or is example data, the one beside this `$ref`. */
-    const takenBeside = (key: string, ref: string): readonly TakenName[] =>
-      (mode === "node" && SCHEMA_PARTS.has(key)) || (mode === "literal" && !isInExtension(path)) ? taken : [...taken, { ref, source, path, tokens: [] }];
+    let inExtension = false;
+    /** The names taken so far and, unless this is example data, one beside this `$ref`. */
+    const takenBeside = (ref: string): readonly TakenName[] =>
+      mode === "literal" && !inExtension ? taken : [...taken, { ref, source, path, tokens: [] }];
     const matched: string[] = [];
     const unresolved = (index: number, target?: "reference"): PointerLookup =>
       ({ tokens: [...matched, ...tokens.slice(index)], target });
@@ -425,13 +431,14 @@ function prepareReferences(
           aliasTargets.set(value, target);
         }
         if (target.value === value) break;
+        const beside = { source, path, importSite, taken: takenBeside(value.$ref) };
         for (const [key, sibling] of Object.entries(value)) {
           if (key !== "$ref" && !overrides.has(key)) {
-            const besideMode = referenceChildMode(value, mode, key, sibling);
-            overrides.set(key, { value: sibling, mode: besideMode, source, path, importSite, taken: takenBeside(key, value.$ref) });
+            overrides.set(key, { value: sibling, mode: referenceChildMode(value, mode, key, sibling), ...beside });
           }
         }
         taken = [...taken, ...target.taken ?? []];
+        inExtension = target.inExtension ?? false;
         // A generic alias inherits the target's context. Literal values can
         // also be selected by a schema pointer, so retain that caller context.
         if ((mode === "node" || mode === "literal") && target.mode !== "literal") mode = target.mode;
@@ -464,14 +471,16 @@ function prepareReferences(
         taken = sibling.taken ?? [];
       } else if (hasReference(value)) {
         // A `$ref` that was not followed, in an extension or in a cycle.
-        taken = takenBeside(key, value.$ref);
+        taken = takenBeside(value.$ref);
       }
       taken = taken.map((name) => ({ ...name, tokens: [...name.tokens, ...tokens.slice(first, index + 1)] }));
       path = { key, parent: sibling ? sibling.path : path };
+      const wasData = mode === "literal";
       mode = sibling?.mode ?? referenceChildMode(parent, mode, key, child);
+      if (!wasData) inExtension = key.startsWith("x-");
       value = child;
     }
-    return { tokens: matched, target: { value, mode, source, path, importSite, taken }, throughLiteralAlias };
+    return { tokens: matched, target: { value, mode, source, path, importSite, taken, inExtension }, throughLiteralAlias };
   }
 
   function lookupPointer(
@@ -518,7 +527,7 @@ function prepareReferences(
     // Place imported targets and schemas that refer into a literal payload in
     // their own context, so Swagger Parser never sees the literal references.
     const pointers = copiedPointers.get(destination.source) ?? new Map<string, string>();
-    const key = mode + canonical;
+    const key = contextOf({ mode, inSchema }) + canonical;
     let preparedRef = pointers.get(key);
     if (!preparedRef) {
       const targetIndex = String(referenceCopies.targets.length);
@@ -560,12 +569,12 @@ function prepareReferences(
     let replaced: TakenName | undefined;
     while (start.mode !== "literal" && hasReference(current.value) && (current.value.$ref || current.source !== root) && !chain.has(current.value)) {
       chain.add(current.value);
-      refSiblings.push(...Object.keys(current.value).filter((key) => key !== "$ref"));
+      refSiblings.push(...Object.keys(current.value).filter((key) => key !== "$ref" && key !== "__proto__"));
       const destination = location(current.source, current.value.$ref);
       const { target } = lookupPointer(destination.source, destination.fragment);
       if (!target || target === "reference") break;
       current = target;
-      replaced ??= target.taken?.find(replacesDefinition);
+      replaced ??= target.taken?.find((name) => !(start.inSchema && leadToSubschema(name.tokens)) && replacesDefinition(name));
     }
     const { value, source } = current;
     return {
@@ -575,7 +584,7 @@ function prepareReferences(
       member: (key) => {
         if (typeof value !== "object" || value === null || !Object.hasOwn(value, key)) return sourceOf({ value: undefined, mode: "literal", source });
         const child: unknown = Reflect.get(value, key);
-        return sourceOf({ value: child, mode: referenceChildMode(value, start.mode, key, child), source });
+        return sourceOf({ value: child, mode: referenceChildMode(value, start.mode, key, child), source, inSchema: key === "schema" || key === "items" });
       },
     };
   }
@@ -609,7 +618,7 @@ function prepareReferences(
       }
       Reflect.set(copy, key, enqueue({
         value: child, mode: referenceChildMode(value, mode, key, child), source, path: { key, parent: path }, importSite,
-        inSchema: inSchema || (mode === "node" && key === "schema") || (mode === "components" && key === "schemas"),
+        inSchema: inSchema || ((mode === "node" || mode === "object") && key === "schema") || (mode === "components" && key === "schemas"),
       }));
     }
   }

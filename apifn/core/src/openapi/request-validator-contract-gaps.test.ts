@@ -506,10 +506,76 @@ describe("a definition that a name beside a $ref replaced", () => {
   });
 });
 
+describe("a schema that states its own parts beside a $ref", () => {
+  const N = { type: "integer", minimum: 10 };
+  const loose = { type: "integer", minimum: 1 };
+  const url = "https://example.invalid/parts.json";
+  const to = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+
+  it.each<[string, Json, Json, string]>([
+    ["properties", { type: "object", properties: { a: loose } }, { properties: { a: N } }, "properties/a"],
+    ["$defs", { type: "object", $defs: { a: loose } }, { $defs: { a: N } }, "$defs/a"],
+    ["items", { type: "array", items: loose }, { items: N }, "items"],
+  ])("gives a parameter the limits written there, in any order: %s", async (_label, Pet, own, part) => {
+    const uses = { List: { type: "array", items: to("Pet") }, Holder: { type: "object", properties: { l: to("Pet") } } };
+    const Dog = { ...to("Pet"), ...own };
+    for (const schemas of [{ ...uses, Pet, Dog }, { Dog, ...uses, Pet }]) {
+      const { paths, ...rest } = contract([query({ $ref: `#/components/schemas/Dog/${part}` })], { components: { schemas } });
+      const { components, ...head } = rest;
+      for (const document of [{ ...head, components, paths }, { ...head, paths, components }]) {
+        const validator = await createOpenAPIRequestValidator(document);
+        expect(get(validator, "/v?q=5").valid).toBe(false);
+        expect(get(validator, "/v?q=10").valid).toBe(true);
+      }
+    }
+  });
+
+  it.each<[string, Json, Json]>([
+    ["m/items", { items: query(loose) }, { items: query(N) }],
+    ["m/definitions/P", { definitions: { P: query(loose) } }, { definitions: { P: query(N) } }],
+  ])("is not a map that holds a parameter under %s", async (pointer, names, n) => {
+    const externalReferences = new Map([[url, JSON.stringify({ m: { $ref: "#/n", ...names }, n })]]);
+    const { message } = await refusal(createOpenAPIRequestValidator(contract([{ $ref: `${url}#/${pointer}` }]), { externalReferences }));
+    expect(message).toBe(`Unsupported '#/m' of '${url}': a $ref directly inside`);
+  });
+
+  it("is not a map that holds schemas under a name such as items", async () => {
+    const external = { map: { $ref: "#/base", items: { N: loose } }, base: { items: { N } } };
+    const externalReferences = new Map([[url, JSON.stringify(external)]]);
+    const { message } = await refusal(createOpenAPIRequestValidator(contract([query({ $ref: `${url}#/map/items/N` })]), { externalReferences }));
+    expect(message).toBe(`Unsupported '#/map' of '${url}': a $ref directly inside`);
+  });
+
+  it("does not matter in the items of a single value", async () => {
+    const maps = { "x-base": { N }, "x-map": { $ref: "#/x-base", N: loose } };
+    const validator = await createOpenAPIRequestValidator({ ...contract([query({ ...N, items: { $ref: "#/x-map/N" } })]), ...maps });
+    expect(get(validator, "/v?q=5").valid).toBe(false);
+  });
+});
+
+it("tells an extension from example data by the keyword, not by a name in a map", async () => {
+  const N = { type: "integer", minimum: 10 };
+  const map = { $ref: "#/x-base", schema: { type: "integer", minimum: 1 } };
+  const base = { "x-base": { schema: N }, "x-more": { "x-map": map } };
+  const response = { description: "OK", "x-map": map };
+  for (const [$ref, components] of [
+    ["#/components/responses/default/x-map/schema", { responses: { default: response } }],
+    ["#/components/examples/E/value/x-map/schema", { examples: { E: { value: { $ref: "#/x-more" } } } }],
+    ["#/components/schemas/example/x-map/schema", { schemas: { example: { type: "object", "x-map": map } } }],
+  ] as Array<[string, Json]>) {
+    const { message } = await refusal(createOpenAPIRequestValidator({ ...contract([query({ $ref })], { components }), ...base }));
+    expect(message).toContain("/x-map': a $ref directly inside");
+  }
+  const schemas = { "x-C": { type: "object", examples: [{ ...map, schema: N }] } };
+  const document = { ...contract([query({ $ref: "#/components/schemas/x-C/examples/0/schema" })], { components: { schemas } }), ...base };
+  expect(get(await createOpenAPIRequestValidator(document), "/v?q=5").valid).toBe(false);
+});
+
 it("keeps the limits of the target when a __proto__ stands beside its $ref", async () => {
-  const P = { ...query({ type: "integer", minimum: 10 }), required: true };
+  const N = { type: "integer", minimum: 10 };
+  const P: Json = { ...query(N), required: true };
   const components = {
-    parameters: { P }, schemas: { N: P.schema, Names: { type: "object", properties: { $ref: "#/x-names", ["__proto__"]: { a: { type: "integer" } } } } },
+    parameters: { P }, schemas: { N, Names: { type: "object", properties: { $ref: "#/x-names", ["__proto__"]: { a: { type: "integer" } } } } },
     pathItems: { I: { get: { parameters: [P], ...ok } } },
   };
   for (const item of [
@@ -519,7 +585,7 @@ it("keeps the limits of the target when a __proto__ stands beside its $ref", asy
     { get: { parameters: [{ ...P, schema: { $ref: "#/components/schemas/N", ["__proto__"]: { minimum: 1 } } }], ...ok } },
     { get: { parameters: [{ ...P, schema: { $ref: "#/components/schemas/Names/properties/a" } }], ...ok } },
   ]) {
-    const document = { ...contract([], { components }), paths: { "/v": item }, "x-names": { a: P.schema } };
+    const document = { ...contract([], { components }), paths: { "/v": item }, "x-names": { a: N } };
     for (const input of [document, JSON.stringify(document)]) {
       const validator = await createOpenAPIRequestValidator(input);
       expect(["/v", "/v?q=5", "/v?q=10"].map((url) => get(validator, url).valid)).toEqual([false, false, true]);
@@ -589,6 +655,20 @@ it("accepts a summary beside the $ref of a parameter, which has no effect on it"
   const Custom = { type: "object", parameters: [{ $ref: "#/components/schemas/N", summary: "s" }] };
   const custom = { title: { $ref: "#/components/schemas/Custom/parameters/0/summary" } };
   expect((await create({ ...N, ...custom }, { N, Custom })).document.paths?.["/v"]?.get?.parameters).toEqual([query({ ...N, title: "s" })]);
+  // The same object as a parameter and in a custom keyword of a schema, there also of a header.
+  const shared = { $ref: "#/components/parameters/P", summary: "s" };
+  for (const parameters of [[shared], [shared, { ...query(N), name: "other" }]]) {
+    const holder = { type: "object", parameters };
+    const headers = { H: { schema: holder } };
+    const schema = { ...N, contentSchema: { title: { $ref: "#/components/schemas/Holder/parameters/0/summary" } } };
+    const components = { parameters: { P }, schemas: { Holder: holder }, headers };
+    const used = contract([...parameters, { name: "h", in: "header", schema }], { components });
+    for (const document of [used, { openapi: used.openapi, info: used.info, components, paths: used.paths }]) {
+      const validator = await createOpenAPIRequestValidator(document);
+      expect(get(validator, "/v?q=5").valid).toBe(false);
+      expect(JSON.stringify(validator.document.components?.headers)).toContain('"summary":"s"');
+    }
+  }
   await refusal(createOpenAPIRequestValidator(contract([{ ...P, summary: "s" }])));
   await refusal(createOpenAPIRequestValidator(contract([{ $ref: "#/components/parameters/P", summary: 1 }], { components: { parameters: { P } } })));
 });

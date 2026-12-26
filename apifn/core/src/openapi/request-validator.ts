@@ -980,13 +980,13 @@ function refuseReplaced(source: OpenAPISource): void {
   if (source.replacedIn) throw new OpenAPIRequestValidatorContractError(`Unsupported ${source.replacedIn}: a $ref directly inside`);
 }
 
-/** Refuses a replaced definition among the values of the given fields, and the items of those that are lists. */
-function refuseReplacedValues(source: OpenAPISource, fields: Iterable<string>): void {
-  for (const field of fields) {
-    const value = source.member(field);
-    refuseReplaced(value);
-    if (Array.isArray(value.value)) for (const index of value.value.keys()) refuseReplaced(value.member(String(index)));
-  }
+/** The fields of an object, and the items of those that are lists, as the documents state them. Refuses a replaced one. */
+function statedFields(source: OpenAPISource, fields: Iterable<string>): Record<string, unknown> {
+  const stated = (member: OpenAPISource): unknown => {
+    refuseReplaced(member);
+    return Array.isArray(member.value) ? member.value.map((_item, index) => stated(member.member(String(index)))) : member.value;
+  };
+  return Object.fromEntries([...fields].map((field) => [field, stated(source.member(field))]));
 }
 
 /** The schema keywords a parameter may use: those above and annotations. Every other keyword is refused. */
@@ -999,12 +999,15 @@ const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
   ].map((key) => [key, isAnyValue] as const),
 ]);
 
-function readSchema(schema: unknown, where: string, facts: ContractFacts, source: OpenAPISource): Record<string, unknown> {
-  if (!isPlainRecord(schema)) {
+/** Reads a schema from the documents: for a part of a schema with a `$ref`, the parser can return that of its target. */
+function readSchema(where: string, facts: ContractFacts, source: OpenAPISource): Record<string, unknown> {
+  if (!isPlainRecord(source.value)) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: declare a schema object with a type`);
   }
   refuseRefSiblings(source, VALIDATION_KEYWORDS, `schema for ${where}`);
-  refuseReplacedValues(source, VALIDATION_KEYWORDS.keys());
+  // The items matter only to a list, which reads them as a schema.
+  const keywords = Object.keys(source.value).filter((key) => key !== "items" && VALIDATION_KEYWORDS.has(key));
+  const schema = { ...Object.fromEntries(source.refSiblings.map((key) => [key, undefined])), ...source.value, ...statedFields(source, keywords) };
   if ([schema.type].flat().includes("object")) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported object schema for ${where}`);
   }
@@ -1128,7 +1131,7 @@ function compileParameter(
   facts: ContractFacts,
   source: OpenAPISource,
 ): CompiledParameter {
-  refuseReplacedValues(source, PARAMETER_FIELDS);
+  statedFields(source, PARAMETER_FIELDS);
   const where = `${param.in} parameter '${param.name}' of '${pathTemplate}'`;
   const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported ${detail} for ${where}`);
   if (param.content !== undefined) throw refuse("content");
@@ -1136,7 +1139,7 @@ function compileParameter(
 
   const formLocation = param.in === "query" || param.in === "cookie";
   const style = param.style ?? (formLocation ? "form" : "simple");
-  const schema = readSchema(param.schema, where, facts, source.member("schema"));
+  const schema = readSchema(where, facts, source.member("schema"));
   // A nullable list has type ["array", "null"]; its wire form is always a list.
   const types = [schema.type].flat();
   const isList = types.includes("array") && types.every((type) => type === "array" || type === "null");
@@ -1160,7 +1163,7 @@ function compileParameter(
     rule: {
       kind: "list",
       list: {
-        item: compileScalar(readSchema(schema.items, itemsOf, facts, source.member("schema").member("items")), itemsOf, facts),
+        item: compileScalar(readSchema(itemsOf, facts, source.member("schema").member("items")), itemsOf, facts),
         minItems: schema.minItems as number | undefined,
         maxItems: schema.maxItems as number | undefined,
         uniqueItems: schema.uniqueItems === true,
