@@ -15,26 +15,36 @@ const forms = [
 ];
 const mode = (directory) => statSync(directory).mode & 0o777;
 
-/** Runs `prepare(directory)`, calling `exchange` once, right after the check has seen the created directory. */
-async function prepareWithExchange(prepare, directory, exchange) {
+/** Runs `action` with every `lstat` result passed to `seen` before it is returned. */
+async function watchingLstat(seen, action) {
   const originals = { sync: fs.lstatSync, async: fs.promises.lstat };
-  let exchanged = false;
-  const checked = (entry, info) => {
-    if (!exchanged && entry === directory && info?.isDirectory()) {
-      exchanged = true;
-      exchange();
-    }
+  const watched = (entry, info) => {
+    seen(entry, info);
     return info;
   };
-  fs.lstatSync = (entry, ...rest) => checked(entry, originals.sync(entry, ...rest));
-  fs.promises.lstat = async (entry, ...rest) => checked(entry, await originals.async(entry, ...rest));
+  fs.lstatSync = (entry, ...rest) => watched(entry, originals.sync(entry, ...rest));
+  fs.promises.lstat = async (entry, ...rest) => watched(entry, await originals.async(entry, ...rest));
   syncBuiltinESMExports();
   try {
-    await prepare(directory);
+    await action();
   } finally {
     fs.lstatSync = originals.sync;
     fs.promises.lstat = originals.async;
     syncBuiltinESMExports();
+  }
+}
+
+/** Runs `prepare(directory)`, calling `exchange` once, right after the check has seen the created directory. */
+async function prepareWithExchange(prepare, directory, exchange) {
+  let exchanged = false;
+  const seen = (entry, info) => {
+    if (exchanged || entry !== directory || !info?.isDirectory()) return;
+    exchanged = true;
+    exchange();
+  };
+  try {
+    await watchingLstat(seen, () => prepare(directory));
+  } finally {
     assert.ok(exchanged);
   }
 }
@@ -124,6 +134,19 @@ for (const [form, prepare] of forms) {
       assert.equal(readdirSync("/dev/fd").length, openHandles);
     });
   }
+
+  test(`${form}: an existing parent is not looked at, so access to the directory alone is enough`, async () => {
+    const directory = join(root, "app");
+    const entries = new Set();
+    await watchingLstat((entry) => entries.add(entry), () => prepare(directory));
+    assert.deepEqual([...entries], [directory]);
+  });
+
+  test(`${form}: a dangling parent link is an error and its target is not created`, async () => {
+    symlinkSync(join(root, "missing"), join(root, "parent"), "junction");
+    await assert.rejects(prepare(join(root, "parent", "app")));
+    assert.equal(existsSync(join(root, "missing")), false);
+  });
 
   test(`${form}: a linked parent is followed`, async () => {
     mkdirSync(join(root, "real"));

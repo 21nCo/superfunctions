@@ -78,12 +78,16 @@ function* directorySteps(requested: string, owner: PrivateDirectoryOwner): Steps
   const parent = path.dirname(directory);
   let created = false;
   try {
-    // Only a missing parent is created: a recursive mkdir that reaches a drive root can fail on Windows (EPERM).
-    if (parent !== directory && (yield* entryAt(parent)) === undefined) {
-      yield { call: "mkdirParents", path: parent };
-    }
     // Not recursive, so success means this call made the final directory, not just an ancestor.
-    yield { call: "mkdir", path: directory };
+    try {
+      yield { call: "mkdir", path: directory };
+    } catch (error) {
+      // Only a missing parent is created, and an existing one is not looked at: Node's permission model may grant the
+      // directory alone, and a recursive mkdir that reaches a drive root can fail on Windows (EPERM).
+      if (parent === directory || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      yield { call: "mkdirParents", path: parent };
+      yield { call: "mkdir", path: directory };
+    }
     created = true;
   } catch (error) {
     // A dangling link at the final entry fails `mkdir`: report it as a link. A real directory already there is used
