@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.7
+
+- Update the @uifn/components-svelte pin for the composed Checkbox, RadioGroup and FileUpload.
+
 ## 0.1.0-experimental.6
 
 - Update dependency pins for the scroll-area thumb fix in @uifn/core.

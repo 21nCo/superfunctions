@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.45
+
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
 ## 0.0.44
 
 - Update dependency pins for the controlled Toast list in @uifn/core.

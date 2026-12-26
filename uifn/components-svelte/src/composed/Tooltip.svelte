@@ -1,6 +1,7 @@
 <script lang="ts" module>
-  import type { Snippet } from 'svelte';
+  import type { ComponentProps, Snippet } from 'svelte';
   import type { ComposedRecipeProps } from './items.js';
+  import type { ComposedTooltipTriggerProps } from './TooltipTrigger.svelte';
 
   export interface ComposedTooltipProps extends ComposedRecipeProps {
     /** The tooltip text, or a snippet for richer content. */
@@ -14,14 +15,17 @@
     disabled?: boolean;
     class?: string;
     onOpenChange?: (open: boolean) => void;
-    /** The trigger button's content. */
+    /** The content of the button the tooltip makes. */
     children?: Snippet;
+    /** The app's own link or button, in place of that button: spread the given props on it. */
+    trigger?: Snippet<[ComposedTooltipTriggerProps]>;
     [key: string]: unknown;
   }
 </script>
 
 <script lang="ts">
   import { Tooltip } from '../generated/tooltip/index.js';
+  import TooltipTrigger from './TooltipTrigger.svelte';
 
   let {
     content,
@@ -34,10 +38,12 @@
     class: className,
     onOpenChange,
     children,
+    trigger,
     ...rest
   }: ComposedTooltipProps = $props();
 
   const recipe = $derived({ size, variant, density });
+  let root = $state<HTMLElement | SVGElement | null>();
 
   function handleOpenChange(next: boolean): void {
     open = next;
@@ -45,10 +51,18 @@
   }
 </script>
 
-<Tooltip.Root {...rest} {...recipe} open={open ?? false} onOpenChange={handleOpenChange}>
-  <Tooltip.Trigger {...recipe} type="button" aria-label={ariaLabel}>
-    {@render children?.()}
-  </Tooltip.Trigger>
+<Tooltip.Root {...rest} {...recipe} bind:ref={root} open={open ?? false} onOpenChange={handleOpenChange}>
+  {#if trigger}
+    <Tooltip.Trigger aria-label={ariaLabel}>
+      {#snippet render(payload: ComponentProps<typeof TooltipTrigger>['payload'])}
+        <TooltipTrigger {payload} {root} open={open ?? false} {trigger} />
+      {/snippet}
+    </Tooltip.Trigger>
+  {:else}
+    <Tooltip.Trigger {...recipe} type="button" aria-label={ariaLabel}>
+      {@render children?.()}
+    </Tooltip.Trigger>
+  {/if}
   <Tooltip.Positioner {...recipe}>
     <Tooltip.Content {...recipe} class={className}>
       {#if typeof content === 'function'}

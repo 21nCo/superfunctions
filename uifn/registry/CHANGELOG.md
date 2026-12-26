@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Refresh the preset and catalog pins for the composed Svelte form controls.
+
 ## 0.0.43
 
 - Refresh the catalog for the controlled Toast list in @uifn/core.
