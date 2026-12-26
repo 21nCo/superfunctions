@@ -498,12 +498,15 @@ export interface BillFnVerifiedBillingState {
   checkoutStatus: CheckoutSessionStatus;
   providerSubscriptionId?: string;
   providerChargeId?: string;
+  /** The verified catalog price ID. Matched only against a catalog price's `priceId`. */
+  verifiedPriceId?: string;
+  /** The verified provider product ID. Matched only against a catalog price's `providerProductId`. */
+  verifiedProviderProductId?: string;
   /**
-   * The catalog price or provider product id the provider record names, set
-   * by an adapter whose record carries it in a form BillFn cannot read from
-   * `raw` (Apple's signed transaction). BillFn reads it before `raw`. A
-   * subscription import reads it, like the record's product, as a provider
-   * product id only.
+   * @deprecated Use `verifiedPriceId` or `verifiedProviderProductId`. BillFn
+   * ignores this field when either is set. Otherwise this value can mean a
+   * catalog price ID or a provider product ID, so event resolution checks
+   * price IDs first. Subscription imports read it as a provider product ID.
    */
   providerProductId?: string;
   currentPeriodStart?: string;
@@ -584,6 +587,8 @@ export interface BillFnParsedWebhookEvent {
   occurredAt?: string;
   planKey?: string;
   priceId?: string;
+  /** The legacy priceId field carries a provider product ID and should be excluded from price matching. */
+  priceIdIsProviderProductId?: true;
   providerSubscriptionId?: string;
   providerChargeId?: string;
   checkoutReferenceId?: string;
