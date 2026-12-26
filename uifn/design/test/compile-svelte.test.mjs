@@ -191,6 +191,28 @@ test('a catalog version mismatch or missing component mapping returns only path-
   }
 });
 
+test('Svelte reports unsupported overlay positioning props inside slots and alternatives', () => {
+  const primitives = ['popover', 'tooltip', 'hover-card'];
+  const props = { sideOffset: 0, alignOffset: { $token: 'density.comfortable' }, collisionPadding: 12 };
+  const alternatives = {
+    kind: 'alternatives', slot: 'overlays', default: 'default',
+    alternatives: [
+      { name: 'default', nodes: primitives.map((primitive) => component(primitive)) },
+      { name: 'offsets', nodes: primitives.map((primitive) => component(primitive, props)) },
+    ],
+  };
+  const document = { ...example, nodes: [component('card', {}, { content: [alternatives] })] };
+  const result = compileSvelte(document, canvasMetadata);
+  assert.equal(result.ok, false);
+  assert.equal(Object.hasOwn(result, 'code'), false);
+  assert.deepEqual(result.diagnostics.map(({ path }) => path), primitives.flatMap((_, index) =>
+    Object.keys(props).map((name) => `/nodes/0/slots/content/0/alternatives/1/nodes/${index}/props/${name}`)));
+  for (const { reason } of result.diagnostics) assert.match(reason, /Svelte components.*positioning prop/);
+
+  const code = compile({ ...example, nodes: alternatives.alternatives[0].nodes });
+  for (const primitive of primitives) assert.ok(code.includes(`from '@uifn/components-svelte/${primitive}'`));
+});
+
 test('the packed design API emits runnable Svelte from both ESM and CJS', { timeout: 90_000 }, async (t) => {
   const directory = fixture(t);
   const tokensRoot = dirname(dirname(require.resolve('@uifn/tokens')));

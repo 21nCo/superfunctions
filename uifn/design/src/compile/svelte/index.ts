@@ -7,6 +7,16 @@ import type { CompileResult, DesignCompilerCatalog } from '../types';
 // A literal may appear in the script as well as in an expression in the template.
 const expression = (value: JsonValue): string => literal(value).replaceAll('<', '\\u003c');
 
+// The adapter bundled with @uifn/components-svelte 0.0.33 does not forward these props to the positioner.
+const overlaysWithoutOffsets = new Set(['popover', 'tooltip', 'hover-card']);
+const overlayOffsetProps = new Set(['sideOffset', 'alignOffset', 'collisionPadding']);
+
+function sveltePropProblem(primitive: string, name: string): string | undefined {
+  if (overlaysWithoutOffsets.has(primitive) && overlayOffsetProps.has(name)) {
+    return 'The supported Svelte components do not apply this positioning prop.';
+  }
+}
+
 function propValue(value: DesignProp): string {
   return isTokenReference(value) ? `tokens[${expression(value.$token)}]` : expression(value);
 }
@@ -14,7 +24,7 @@ function propValue(value: DesignProp): string {
 /** Compile a parsed design document to a Svelte 5 component using verified canvas metadata. */
 export function compileSvelte(input: unknown, catalog: DesignCompilerCatalog): CompileResult {
   return withinCapacity(() => {
-    const resolved = resolveDesign(input, catalog);
+    const resolved = resolveDesign(input, catalog, sveltePropProblem);
     if (!resolved.ok) return resolved;
     const imports = new Map<string, Set<string>>();
     const snippets: string[] = [];
