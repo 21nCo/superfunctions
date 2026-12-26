@@ -190,7 +190,9 @@ test("superfunctions.initFunction must name an exported function, or be an excep
   await fails({ manifest, list, code: 'throw new Error("broken");', entry: { declaration: undefined, outside: "no server" } }, /initFunction: broken/);
   const cli = { exports: undefined, ...manifest };
   const outside = { declaration: undefined, outside: "no server" };
-  await passes({ manifest: cli, list, entry: outside }, /0 problem/);
+  for (const exports of [undefined, { "./config": "./dist/index.js" }]) await passes({ manifest: { ...cli, exports }, list, entry: outside }, /0 problem/);
+  await fails({ manifest: { ...cli, exports: { ".": "./dist/gone.js" } }, list, entry: outside }, /not built/);
+  await fails({ manifest: { ...cli, exports: { default: "./dist/gone.js" } }, list, entry: outside }, /not built/);
   await fails({ manifest: cli, entry: outside }, /initFunction: the package has no module to import/);
   await fails({ list: { initFunctions: { samplefn: { ...EXCEPTION, names: "samplefn" } } } }, /samplefn exists now, so remove its exception/);
   await fails({ manifest: { superfunctions: undefined }, list }, /has no superfunctions\.initFunction now/);

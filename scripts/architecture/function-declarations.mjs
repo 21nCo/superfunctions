@@ -135,6 +135,10 @@ function checkFunction(folder, entry) {
   if (entry.exception && missingBuild(result)) problems.push(`${label}: ${result.message}`);
 }
 
+// False for a CLI, which has no module, or only subpaths in its `exports`.
+const hasRootModule = ({ exports, main }) => (exports && typeof exports === "object"
+  ? "." in exports || !Object.keys(exports).some((key) => key.startsWith(".")) : Boolean(exports ?? main));
+
 // `superfunctions.initFunction` in a package.json must name a function that the package exports.
 function checkInitFunction(name, { manifest }) {
   const initFunction = manifest.superfunctions?.initFunction;
@@ -152,7 +156,7 @@ function checkInitFunction(name, { manifest }) {
     leftOut.push(name);
     return;
   }
-  const result = manifest.exports || manifest.main ? load({ kind: "export", target: target(name, initFunction) })
+  const result = hasRootModule(manifest) ? load({ kind: "export", target: target(name, initFunction) })
     : { ok: false, missingExport: true, blocked: [], message: "the package has no module to import" };
   if (missingBuild(result)) problems.push(`${name}: ${result.message}`);
   else if (result.ok && exception) problems.push(`${name}: ${initFunction} exists now, so remove its exception`);
