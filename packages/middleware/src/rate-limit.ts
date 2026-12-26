@@ -15,7 +15,7 @@ export interface RateLimitConfig {
   algorithm?: RateLimitAlgorithm;
   /** Use epoch-aligned counters for fixed windows. Requires an atomic store with `incr`. */
   fixedWindowAlignment?: 'first-hit' | 'epoch';
-  /** Highest `cost` a `check` may pass. A positive integer, 1000 by default. */
+  /** Highest `cost` a `check` may pass. An integer from 1 to 1,000,000, 1000 by default. */
   maxCost?: number;
   now?: () => number;
   observability?: ObservabilityInput;
@@ -32,6 +32,11 @@ export interface RateLimitResult {
 
 export interface CheckLimitInput {
   key: string;
+  /**
+   * Counts the key apart from the same key in any other namespace, and from the
+   * key without one. 1 to 128 printable ASCII characters, no spaces.
+   */
+  namespace?: string;
   windowSeconds?: number;
   limit?: number;
   /**
@@ -44,6 +49,8 @@ export interface CheckLimitInput {
 
 export interface CheckManyLimitsInput {
   keys: string[];
+  /** The namespace of every key in this call. */
+  namespace?: string;
   /** Override the shared limit for each unprefixed key. */
   limitsByKey?: Record<string, number>;
   windowSeconds?: number;
@@ -61,10 +68,18 @@ export interface RateLimitManyResult {
   total: number;
 }
 
+export interface ResetLimitInput {
+  key: string;
+  namespace?: string;
+  /** With epoch-aligned windows, the duration whose counter to clear. */
+  windowSeconds?: number;
+}
+
 export interface RateLimiter {
   check(input: CheckLimitInput): Promise<RateLimitResult>;
   checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult>;
-  reset(key: string, windowSeconds?: number): Promise<void>;
+  /** Clears one bucket. Clearing an empty bucket does nothing. */
+  reset(key: string | ResetLimitInput, windowSeconds?: number): Promise<void>;
 }
 
 /** The ways of counting that cannot charge a cost above 1. */
@@ -86,6 +101,11 @@ export class RateLimitCostUnsupportedError extends Error {
 }
 
 const DEFAULT_MAX_COST = 1000;
+/** Keeps one request from taking a count near the point where it is no longer exact. */
+const MAX_COST_CEILING = 1_000_000;
+
+/** Starts every namespaced storage key, in front of `keyPrefix`. */
+const NAMESPACE_MARKER = '@ns:';
 
 interface KVSetInput {
   key: string;
@@ -228,7 +248,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   } else if (atomicStore && typeof atomicStore.compareAndSet !== 'function') {
     throw new Error('RATE_LIMIT_ATOMIC_CAS_REQUIRED');
   }
-  if (!isCost(maxCost, Number.MAX_SAFE_INTEGER)) {
+  if (!isCost(maxCost, MAX_COST_CEILING)) {
     throw new Error('RATE_LIMIT_MAX_COST_INVALID');
   }
   const unweightedPath: RateLimitUnweightedPath | undefined = algorithm === 'sliding-window' || algorithm === 'token-bucket'
@@ -254,6 +274,22 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     if (!isCost(cost, maxCost)) throw new Error('RATE_LIMIT_COST_INVALID');
     if (cost > 1 && unsupported) throw new RateLimitCostUnsupportedError(unsupported);
     return cost;
+  }
+
+  /**
+   * A plain key may hold any text after `keyPrefix`, so nothing placed there can
+   * mark a namespace. The marker goes in front instead, and the length tells
+   * where the namespace ends.
+   */
+  function bucketPrefix(namespace: string | undefined): string {
+    if (namespace === undefined) return keyPrefix;
+    if (typeof namespace !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(namespace)) {
+      throw new Error('RATE_LIMIT_NAMESPACE_INVALID');
+    }
+    if (keyPrefix.startsWith(NAMESPACE_MARKER) || NAMESPACE_MARKER.startsWith(keyPrefix)) {
+      throw new Error('RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT');
+    }
+    return `${NAMESPACE_MARKER}${namespace.length}:${namespace}:${keyPrefix}`;
   }
 
   function windowDuration(windowSeconds?: number): number {
@@ -555,7 +591,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     async check(input: CheckLimitInput): Promise<RateLimitResult> {
       const cost = resolveCost(input.cost, unweightedPath);
       const receivedAt = epochAligned ? now() : undefined;
-      const key = `${keyPrefix}${input.key}`;
+      const key = `${bucketPrefix(input.namespace)}${input.key}`;
       return withKeyLock(key, async () => {
         const effectiveLimit = input.limit ?? maxRequests;
         return evaluateConfiguredKey(key, receivedAt ?? now(), windowDuration(input.windowSeconds), effectiveLimit, true, cost);
@@ -564,12 +600,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
 
     async checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult> {
       resolveCost(input.cost, 'check-many');
+      const prefix = bucketPrefix(input.namespace);
       const receivedAt = epochAligned ? now() : undefined;
       const uniqueKeys = [...new Set(input.keys)];
       const effectiveWindowMs = windowDuration(input.windowSeconds);
       const effectiveLimit = input.limit ?? maxRequests;
       const limits = uniqueKeys.map((key) => input.limitsByKey && Object.prototype.hasOwnProperty.call(input.limitsByKey, key) ? input.limitsByKey[key] ?? effectiveLimit : effectiveLimit);
-      const namespacedKeys = uniqueKeys.map((key) => `${keyPrefix}${key}`);
+      const namespacedKeys = uniqueKeys.map((key) => `${prefix}${key}`);
 
       if (uniqueKeys.length === 0) {
         return {
@@ -656,8 +693,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       });
     },
 
-    async reset(key: string, windowSeconds?: number): Promise<void> {
-      const namespacedKey = `${keyPrefix}${key}`;
+    async reset(target: string | ResetLimitInput, defaultWindowSeconds?: number): Promise<void> {
+      const { key, namespace, windowSeconds = defaultWindowSeconds }: ResetLimitInput =
+        typeof target === 'object' ? target : { key: target };
+      const namespacedKey = `${bucketPrefix(namespace)}${key}`;
+      if (typeof (atomicStore ?? persistence).delete !== 'function') {
+        throw new Error('RATE_LIMIT_RESET_UNSUPPORTED');
+      }
       const storageKey = epochAligned
         ? epochWindow(namespacedKey, now(), windowDuration(windowSeconds)).key
         : namespacedKey;
