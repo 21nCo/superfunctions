@@ -371,8 +371,7 @@ export class AwsSesAdapter implements EmailProvider {
         code,
         message: failure.message || 'Unknown error occurred',
         retryable,
-        // Every retryable answer is a throttling or quota refusal.
-        failureClass: failureClass ?? (retryable ? 'failover' : sesFailureClass(failure)),
+        failureClass: failureClass ?? sesFailureClass(failure, retryable),
       },
     };
   }
@@ -398,13 +397,14 @@ const SES_CREDENTIAL_ERRORS: ReadonlySet<string> = new Set([
   'UnrecognizedClientException',
 ]);
 
-function sesFailureClass(error: Error): EmailFailureClass {
+/** `throttled`: SES named a throttling or quota refusal. */
+function sesFailureClass(error: Error, throttled: boolean): EmailFailureClass {
   try {
     const { $metadata, $fault } = error as { $metadata?: { httpStatusCode?: unknown }; $fault?: unknown };
     const status = $metadata?.httpStatusCode;
-    // Every server error, ServiceUnavailable included, can follow a message that SES already accepted.
+    // Every server error, whatever its name, can follow a message that SES already accepted.
     if (typeof status === 'number' && status >= 500) return 'uncertain';
-    if (status === 429 || SES_CREDENTIAL_ERRORS.has(error.name)) return 'failover';
+    if (throttled || status === 429 || SES_CREDENTIAL_ERRORS.has(error.name)) return 'failover';
     if ((typeof status === 'number' && status >= 400) || $fault === 'client') return 'never';
     return requestFailureClass(error);
   } catch {

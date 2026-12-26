@@ -130,7 +130,7 @@ export class EmailService {
         const stored = storedAttempts(existing);
         // A repeat starts at the first provider, so no other one may have been reached.
         const onlyFirstTried = stored
-          ? stored.length === 1 && stored[0]!.provider === this.provider.name
+          ? stored.length === 1 && stored[0]!.provider === this.provider.name && existing.provider === this.provider.name
           : !this.list;
         const unclear = !onlyFirstTried && this.list?.failoverOnUncertain !== true;
         const providers = this.list?.providers ?? [this.provider];
@@ -254,12 +254,22 @@ export class EmailService {
             (params.idempotencyKey !== undefined && Date.now() - savedAt >= IDEMPOTENCY_PENDING_RECLAIM_MS),
           beforeFailover: async ({ attempts: tried, next }) => {
             attempts = [...tried];
+            const previouslySavedAt = savedAt;
             mayHaveSent = false;
             savedAt = Date.now();
             await this.adapter.updateEmailTransaction(id, {
               provider: next.name,
               metadata: { ...metadata, ...attemptsMetadata([...tried, inProgress(next)]) },
             });
+            // Stored too late: another call with the same key may have taken the send up before this write.
+            if (params.idempotencyKey !== undefined && this.list?.failoverOnUncertain !== true &&
+              Date.now() - previouslySavedAt >= IDEMPOTENCY_PENDING_RECLAIM_MS) {
+              throw new EmailProviderError('Another call may already have sent this message, so the next email provider is not tried', {
+                code: 'SENDFN_AMBIGUOUS_PENDING',
+                retryable: false,
+                attempts: [...tried.slice(0, -1), { ...tried[tried.length - 1]!, outcome: 'uncertain' }],
+              });
+            }
             const { provider, outcome, errorCode } = tried[tried.length - 1]!;
             await this.recordEmailEvent(id, recipientEmail, {
               eventType: 'failover',

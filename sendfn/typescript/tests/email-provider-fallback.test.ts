@@ -200,6 +200,19 @@ describe('sending through emailProviders', () => {
     expect(second.requests).toHaveLength(0);
   });
 
+  it('does not retry an uncertain send on a provider without key support', async () => {
+    const first = new FakeProvider('first', [failed('uncertain', 'LOST', true)], false);
+    await rejection(client([first, new FakeProvider('second')]).email(message));
+    expect(first.requests).toHaveLength(1);
+  });
+
+  it('ends the retries when retryAttempts is not a number', async () => {
+    const first = new FakeProvider('first', [failed('failover', 'BUSY', true)]);
+    const sendfn = client([first, new FakeProvider('second')], { options: { retryAttempts: Number.NaN } });
+    await expect(sendfn.email(message)).resolves.toMatchObject({ provider: 'second' });
+    expect(first.requests).toHaveLength(1);
+  });
+
   it('gives the retries of a message without a key one key, where the provider supports keys', async () => {
     const keyless = new FakeProvider('keyless', [failed('failover', 'BUSY', true)], false);
     const second = new FakeProvider('second', [failed('uncertain', 'LOST', true)]);
@@ -382,6 +395,32 @@ describe('idempotency keys with emailProviders', () => {
     expect(only.requests).toHaveLength(0);
   });
 
+  it('is unclear when a stored attempt does not match the provider of the send', async () => {
+    const id = await interrupted([new FakeProvider('first', [hang])]);
+    await stored.update({ model: 'email_transactions', where: [{ field: 'id', operator: 'eq', value: id }], data: { provider: 'old' } });
+    const first = new FakeProvider('first');
+    expect(await rejection(client([first, new FakeProvider('second')]).email(keyed))).toMatchObject({ code: 'SENDFN_AMBIGUOUS_PENDING' });
+    expect(first.requests).toHaveLength(0);
+  });
+
+  it('does not fail over when storing the failover ended after another call may have taken the send up', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const second = new FakeProvider('second');
+    const first = new FakeProvider('first', [() => {
+      const update = database.update.bind(database);
+      vi.spyOn(database, 'update').mockImplementationOnce(async (params) => {
+        vi.setSystemTime(Date.now() + TEN_MINUTES);
+        return update(params);
+      });
+      return failed('failover');
+    }]);
+    const error = await rejection(client([first, second]).email(keyed));
+    expect(error).toMatchObject({
+      code: 'SENDFN_AMBIGUOUS_PENDING', attempts: [{ provider: 'first', outcome: 'uncertain', errorCode: 'TEST_FAILURE' }],
+    });
+    expect(second.requests).toHaveLength(0);
+  });
+
   it('does not fail over once another call may have taken the send up', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const second = new FakeProvider('second');
@@ -419,6 +458,7 @@ describe('AWS SES failure classes', () => {
     ['HTTP 429', answer('SlowDown', 429), 'failover'],
     ['a quota', new LimitExceededException(modelled), 'failover'],
     ['an unavailable service', answer('ServiceUnavailable', 503), 'uncertain'],
+    ['a server error named as throttling', answer('ThrottlingException', 503), 'uncertain'],
     ['an internal failure', answer('InternalFailure', 500), 'uncertain'],
     ['a gateway error', answer('Unknown', 502), 'uncertain'],
     ['a refused connection', connection({ code: 'ECONNREFUSED', syscall: 'connect' }), 'failover'],

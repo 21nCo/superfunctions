@@ -110,7 +110,7 @@ export function createEmailFailoverRunner(
   options: EmailFailoverOptions & EmailRetryOptions = {},
 ): EmailFailoverRunner {
   const failoverOnUncertain = options.failoverOnUncertain === true;
-  const maxTries = Math.max(1, options.retryAttempts ?? 1);
+  const maxTries = Math.max(1, options.retryAttempts ?? 1) || 1; // NaN would never end the retries.
   const retryDelay = Math.max(0, options.retryDelay ?? 0);
   const initializations = new Map<EmailProvider, Promise<void>>();
   const activeSends = new Set<Promise<EmailFailoverResult>>();
@@ -145,7 +145,9 @@ export function createEmailFailoverRunner(
       const result = await sendOnce(provider, keyed);
       if ('response' in result) return result;
       uncertain ||= result.failure.failureClass === 'uncertain';
-      if (!result.failure.retryable || tries >= maxTries) {
+      // Without key support, a retry of a message that may have been accepted could deliver it twice.
+      const unsafe = uncertain && !provider.capabilities.supportsIdempotency;
+      if (!result.failure.retryable || unsafe || tries >= maxTries) {
         // One try that may have been accepted is enough, whatever the later tries said.
         return { failure: uncertain ? { ...result.failure, failureClass: 'uncertain' } : result.failure };
       }
