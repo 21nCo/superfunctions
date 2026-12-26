@@ -1022,6 +1022,9 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   walkJsonSlots([...unreadable], { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true }, budget, mask, redactTextIn, recovery);
   if (limited || local.incomplete) return WITHHELD;
   if (local.empty) return value;
+  // The names this walk numbers are new text: the caller's registry reads them as well.
+  const scrub = local.scrub.bind(local);
+  local.scrub = (text) => ctx.registry.scrub(scrub(text));
   const scrubbed = walkJsonSlots(value, { ...ctx, registry: local }, budget, mask, redactTextIn, recovery);
   return limited ? WITHHELD : scrubbed;
 }

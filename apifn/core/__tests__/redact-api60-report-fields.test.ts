@@ -134,6 +134,23 @@ describe("walkjson-unbounded-container-expansion", () => {
     expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker}`, `echo ${REDACTED}`);
   });
 
+  it.each([
+    ["getter", WITHHELD, (part: object) => failing(part, "bad", () => undefined)],
+    ["descriptor", TOO_LARGE, (part: object) => new Proxy({ ...part, bad: 1 }, { getOwnPropertyDescriptor: (target, key) => {
+      if (key === "bad") throw new Error("test unreadable");
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    } })],
+  ])("never numbers a masked name with a value the caller's registry knows beside an unreadable %s", (_kind, nested, unreadable) => {
+    const names = Array.from({ length: 1_240 }, (_, index) => `test-name-${index + 5_000}-end`);
+    const registry = createCredentialRegistry();
+    registry.add("1234");
+    const report = { ...Object.fromEntries(names.map((name) => [name, true])), nested: unreadable({ password: Object.fromEntries(names.entries()) }), note: "pin 1234" };
+    const output = redactJsonValue(report, { registry }) as Record<string, unknown>;
+    expect(Object.keys(output)).toHaveLength(names.length + 2);
+    expect(output).toMatchObject({ nested, note: `pin ${REDACTED}`, [`${REDACTED} (1233)`]: true, [`${REDACTED} (1235)`]: true });
+    expect(JSON.stringify(output)).not.toMatch(/1234|test-name/);
+  });
+
   it("measures an oversized shared array once and never reads its indices", () => {
     const length = vi.fn(() => 1_000_001);
     const descriptor = vi.fn(Reflect.getOwnPropertyDescriptor);
