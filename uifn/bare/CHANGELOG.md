@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.42
+
+- Keep the UIfn front door, Core and Registry aligned for the switched-off elevation shadow fix.
+
 ## 0.0.41
 
 - Keep the UIfn front door, Core and Registry aligned for the styled table accessibility fixes.

@@ -18,6 +18,7 @@ import {
   PLAIN_FIELDS,
   PUBLIC,
   RESOURCE,
+  TRUST_ALL_REGIONS,
   callerFields,
   createHarness,
   placement
@@ -46,10 +47,11 @@ function verifiedCaller(session: Partial<Session> = {}, identityKey = 'person:ad
   };
 }
 
-/** The shared harness with both resolvers answering `resolve`. */
+/** The shared harness with both regions trusted and both resolvers answering `resolve`. */
 function createForwardHarness(resolve: () => AuthFnGatewayIdentity | null | Promise<AuthFnGatewayIdentity | null>) {
   const resolveIdentity = vi.fn(async () => resolve());
   const overrides: Partial<AuthFnCanonicalGatewayOptions<string>> = {
+    callerIdentity: TRUST_ALL_REGIONS,
     resolveIdentity,
     resourceRoutes: {
       classify: (request) => new URL(request.url).pathname === RESOURCE ? 'api' : null,
@@ -149,6 +151,7 @@ describe('AuthFn canonical gateway verified caller identity', () => {
   it('forwards no caller on a global route, even one the host classifies as a resource', async () => {
     const harness = createForwardHarness(() => ({ identityKey: 'person:ada', verifiedCaller: verifiedCaller() }));
     const claiming = createHarness(placement('us-east-1', 1), {
+      callerIdentity: TRUST_ALL_REGIONS,
       resourceRoutes: {
         classify: () => 'api',
         resolveIdentity: harness.resolveIdentity,
@@ -183,6 +186,7 @@ describe('AuthFn canonical gateway verified caller identity', () => {
 
   it('keeps the verified routing key when the region selector changes its copy', async () => {
     const { directory, dispatched, send } = createHarness(placement('us-east-1', 1), {
+      callerIdentity: TRUST_ALL_REGIONS,
       resolveIdentity: () => ({
         identityKey: 'person:new',
         allowInitialPlacement: true,
