@@ -2,7 +2,7 @@ type Segment = RegExp | '**';
 
 export interface PatternCursor {
   segments: readonly Segment[];
-  literalPrefix: readonly string[];
+  literals: readonly (string | undefined)[];
   followLeadingGlobstar: boolean;
   index: number;
 }
@@ -22,13 +22,16 @@ export function compilePattern(pattern: string, dot: boolean, followLeadingGlobs
   // As in the previous glob matcher, ? consumes one UTF-16 code unit.
   const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'is' : 's';
   const segments: Segment[] = [];
-  const literalPrefix: string[] = [];
+  const literals: (string | undefined)[] = [];
   for (const part of pattern.split('/').filter(Boolean)) {
-    if (literalPrefix.length === segments.length && !/[*?]/.test(part)) literalPrefix.push(part);
     if (part === '**') {
-      if (segments.at(-1) !== '**') segments.push('**');
+      if (segments.at(-1) !== '**') {
+        segments.push('**');
+        literals.push(undefined);
+      }
       continue;
     }
+    literals.push(/[*?]/.test(part) ? undefined : part);
     const body = part.replace(/\*+|\?|[.{}()[\]\\^$+|]/g, text => {
       if (text.startsWith('*')) return '.*';
       return text === '?' ? '.' : `\\${text}`;
@@ -36,7 +39,7 @@ export function compilePattern(pattern: string, dot: boolean, followLeadingGlobs
     const hidden = !dot && !part.startsWith('.') ? '(?!\\.)' : '';
     segments.push(new RegExp(`^${hidden}${body}$`, flags));
   }
-  return { segments, literalPrefix, followLeadingGlobstar, index: 0 };
+  return { segments, literals, followLeadingGlobstar, index: 0 };
 }
 
 export function advancePatterns(
@@ -50,7 +53,7 @@ export function advancePatterns(
 ): PatternCursor[] {
   const next: PatternCursor[] = [];
   for (const cursor of patterns) {
-    const { segments, index, literalPrefix, followLeadingGlobstar } = cursor;
+    const { segments, index, literals, followLeadingGlobstar } = cursor;
     const segment = segments[index];
     if (segment === '**') {
       if (dot || !name.startsWith('.')) {
@@ -62,11 +65,16 @@ export function advancePatterns(
           next.push({ ...cursor, index: index + 1 });
         }
       }
+      // Globstar tests its next segment against the directory entry. A
+      // literal run visited by itself is resolved as a filesystem path.
       const after = segments[index + 1];
       if (after && after !== '**' && after.test(name)) next.push({ ...cursor, index: index + 2 });
-    } else if (segment?.test(name)) {
-      const literal = literalPrefix[index];
-      if (!dot && literal !== undefined && literal !== name && !literalSpellings?.has(literal)) continue;
+    } else {
+      const literal = literals[index];
+      const matches = !dot && literal !== undefined
+        ? literal === name || literalSpellings?.has(literal)
+        : segment?.test(name);
+      if (!matches) continue;
       next.push({ ...cursor, index: index + 1 });
     }
   }

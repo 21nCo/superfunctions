@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { glob } from 'glob';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { walkFiles } from '../files/walk.js';
+import { walkFiles, type WalkFilesOptions } from '../files/walk.js';
 
 const fixtures = fileURLToPath(new URL('../../../cli/src/__tests__/golden/fixtures/', import.meta.url));
 const legacySourcePatterns = [
@@ -48,6 +48,10 @@ describe('walkFiles', () => {
     return (await glob(patterns, { cwd, ignore, absolute: true, nodir: true })).sort();
   }
 
+  async function walkSorted(cwd: string, options?: WalkFilesOptions) {
+    return (await walkFiles(cwd, options)).sort();
+  }
+
   it.each([
     ['account-settings', ''], ['prisma', ''], ['kysely', ''], ['auto-discover', ''],
     ['monorepo', 'apps/web'], ['monorepo', 'apps/worker'],
@@ -59,11 +63,11 @@ describe('walkFiles', () => {
     const configs = await legacy(cwd, libraryPatterns, libraryIgnore);
     expect(source.length).toBeGreaterThan(0);
     expect(configs.length).toBeGreaterThan(0);
-    expect(await walkFiles(cwd)).toEqual(source);
-    expect(await walkFiles(cwd, { patterns: libraryPatterns, exclude: libraryIgnore })).toEqual(configs);
+    expect(await walkSorted(cwd)).toEqual(source);
+    expect(await walkSorted(cwd, { patterns: libraryPatterns, exclude: libraryIgnore })).toEqual(configs);
     git('init', '--quiet');
-    expect(await walkFiles(cwd)).toEqual(source);
-    expect(await walkFiles(cwd, { patterns: libraryPatterns, exclude: libraryIgnore })).toEqual(configs);
+    expect(await walkSorted(cwd)).toEqual(source);
+    expect(await walkSorted(cwd, { patterns: libraryPatterns, exclude: libraryIgnore })).toEqual(configs);
   });
 
   it('matches legacy defaults with hidden paths, default excludes, and a symlinked directory', async () => {
@@ -76,9 +80,9 @@ describe('walkFiles', () => {
     const expected = await legacy(root);
     expect(expected).toContain(path.join(root, 'src/alias/profile.ts'));
     expect(expected).not.toContain(path.join(root, 'src/alias/deep/profile.mjs'));
-    expect(await walkFiles(root)).toEqual(expected);
+    expect(await walkSorted(root)).toEqual(expected);
     git('init', '--quiet');
-    expect(await walkFiles(root)).toEqual(expected);
+    expect(await walkSorted(root)).toEqual(expected);
   });
 
   it('uses Git ignores, including inherited rules, while keeping tracked files', async () => {
@@ -93,20 +97,39 @@ describe('walkFiles', () => {
     const omitted = ['src/ignored/untracked.ts', 'src/local/skipped.ts'].map(file => path.join(cwd, file));
     const expected = (await legacy(cwd)).filter(file => !omitted.includes(file));
     expect(expected).toEqual(['src/ignored/tracked.ts', 'src/line\nbreak.ts', 'src/local/kept.ts'].map(file => path.join(cwd, file)));
-    expect(await walkFiles(cwd)).toEqual(expected);
+    expect(await walkSorted(cwd)).toEqual(expected);
   });
 
   it('matches legacy filename and exclude casing on this platform', async () => {
     await write('src/UPPER.TS', 'src/Build/generated.ts', 'src/entry.ts');
-    expect(await walkFiles(root)).toEqual(await legacy(root));
+    expect(await walkSorted(root)).toEqual(await legacy(root));
   });
 
   it('uses the filesystem lookup rules for literal directory prefixes', async () => {
     await write('Src/init.ts', 'Src/nested/entry.ts');
     const expected = await legacy(root);
-    expect(await walkFiles(root)).toEqual(expected);
+    expect(await walkSorted(root)).toEqual(expected);
     git('init', '--quiet');
+    expect(await walkSorted(root)).toEqual(expected);
+  });
+
+  it('returns direct source matches before nested matches', async () => {
+    await write('src/admin/init.ts', 'src/index.ts');
+    const expected = await glob(legacySourcePatterns, {
+      cwd: root, ignore: legacySourceIgnore, absolute: true, nodir: true,
+    });
+    expect(expected).toEqual(['src/index.ts', 'src/admin/init.ts'].map(file => path.join(root, file)));
     expect(await walkFiles(root)).toEqual(expected);
+  });
+
+  it('uses native lookup and spelling for literal runs after a wildcard', async () => {
+    await write('src/admin/Entry/Init.ts', 'src/user/entry/init.ts');
+    const patterns = ['src/*/entry/init.ts'];
+    const expected = await legacy(root, patterns);
+    expect(expected).toContain(path.join(root, 'src/user/entry/init.ts'));
+    expect(await walkSorted(root, { patterns })).toEqual(expected);
+    git('init', '--quiet');
+    expect(await walkSorted(root, { patterns })).toEqual(expected);
   });
 
   it('discovers initialized submodules and unignored nested repositories', async () => {
@@ -125,11 +148,15 @@ describe('walkFiles', () => {
       '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add profile');
     git('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', './seed', 'lib/module');
     await write('lib/module/ignored.ts', 'lib/module/local.ts');
-    await writeFile(path.join(root, 'lib/module/.gitignore'), 'ignored.ts\n');
+    await writeFile(path.join(root, 'lib/module/.gitignore'), 'ignored.ts\nprofile.ts\n');
 
-    expect(await walkFiles(root)).toEqual([
+    const expected = [
       'lib/module/local.ts', 'lib/module/profile.ts', 'lib/nested/profile.ts', 'lib/root.ts',
-    ].map(file => path.join(root, file)));
+    ].map(file => path.join(root, file));
+    expect(await walkSorted(root)).toEqual(expected);
+
+    vi.stubEnv('GIT_INDEX_FILE', '.git/index');
+    expect(await walkSorted(root)).toEqual(expected);
   }, 20_000);
 
   it('uses filesystem equivalence for differently cased names in the Git inventory', async () => {
@@ -148,7 +175,7 @@ describe('walkFiles', () => {
     const cwd = path.join(root, 'app');
     const explicit = path.join(root, 'shared/init.ts');
     const patterns = ['./src/**/a?.{ts,js}', 'src/a1.ts', explicit];
-    expect(await walkFiles(cwd, { patterns })).toEqual(await legacy(cwd, patterns));
+    expect(await walkSorted(cwd, { patterns })).toEqual(await legacy(cwd, patterns));
     expect(await walkFiles(cwd, { patterns: [] })).toEqual([]);
   });
 
@@ -156,7 +183,7 @@ describe('walkFiles', () => {
     await write('src/model-a.ts', 'src/model-😀.ts');
     const patterns = ['src/model-?.ts', 'src/model-??.ts'];
     for (const pattern of patterns) {
-      expect(await walkFiles(root, { patterns: [pattern] })).toEqual(await legacy(root, [pattern]));
+      expect(await walkSorted(root, { patterns: [pattern] })).toEqual(await legacy(root, [pattern]));
     }
   });
 
@@ -166,7 +193,7 @@ describe('walkFiles', () => {
     const patterns = ['{src,../shared}/**/*.ts'];
     const expected = await legacy(cwd, patterns);
     expect(expected).toEqual([path.join(cwd, 'src/local.ts'), path.join(root, 'shared/outside.ts')]);
-    expect(await walkFiles(cwd, { patterns })).toEqual(expected);
+    expect(await walkSorted(cwd, { patterns })).toEqual(expected);
   });
 
   it('preserves symlink matching when a globstar follows a relative or absolute prefix', async () => {
@@ -175,7 +202,7 @@ describe('walkFiles', () => {
     await symlink('target', path.join(cwd, 'alias'), 'dir');
     await symlink('target', path.join(root, 'shared/alias'), 'dir');
     for (const pattern of ['**/*.ts', './**/*.ts', './**', '../shared/**/*.ts', path.join(cwd, '**/*.ts')]) {
-      expect(await walkFiles(cwd, { patterns: [pattern] })).toEqual(await legacy(cwd, [pattern]));
+      expect(await walkSorted(cwd, { patterns: [pattern] })).toEqual(await legacy(cwd, [pattern]));
     }
   });
 

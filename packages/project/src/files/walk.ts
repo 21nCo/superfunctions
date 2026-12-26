@@ -35,7 +35,6 @@ function fileInfo(file: string) {
 }
 
 async function hasWorktreeMarker(directory: string): Promise<boolean> {
-  if (process.env.GIT_DIR) return true;
   for (let dir = directory; ; dir = path.dirname(dir)) {
     try {
       await lstat(path.join(dir, '.git'));
@@ -57,11 +56,27 @@ function foldedPath(file: string): string {
   return file.normalize('NFC').toLowerCase();
 }
 
+async function independentGitEnvironment(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+  if (!Object.keys(env).some(name => name.startsWith('GIT_'))) return env;
+
+  // Hook variables describe the parent worktree. Keep Git's host-wide
+  // settings, but let Git identify which variables belong to that worktree.
+  const probeEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('GIT_')));
+  const { stdout } = await execFileAsync('git', ['rev-parse', '--local-env-vars'], { env: probeEnv });
+  const localNames = new Set(stdout.trim().split(/\r?\n/));
+  return Object.fromEntries(Object.entries(env).filter(([name]) =>
+    !localNames.has(name) && !/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(name)));
+}
+
 /** null means the scan root is outside a Git worktree. */
-async function gitPaths(cwd: string): Promise<GitInventory | null> {
+async function gitPaths(
+  cwd: string,
+  getEnv: () => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>,
+  useInheritedGitDir: boolean,
+): Promise<GitInventory | null> {
   try {
     const { stdout } = await execFileAsync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-      cwd, env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024,
+      cwd, env: await getEnv(), maxBuffer: 64 * 1024 * 1024,
     });
     const visible = new Set<string>();
     for (const item of stdout.split('\0')) {
@@ -83,8 +98,8 @@ async function gitPaths(cwd: string): Promise<GitInventory | null> {
   } catch (cause) {
     const error = cause as NodeJS.ErrnoException & { stderr?: string };
     if (error.stderr?.includes('not a git repository (or any')) return null;
-    if (error.code === 'ENOENT' && !await hasWorktreeMarker(await realpath(cwd))) return null;
     if (error.code === 'ENOENT') {
+      if (!useInheritedGitDir && !await hasWorktreeMarker(await realpath(cwd))) return null;
       throw new Error(`Git is required for file discovery in ${cwd}. Install Git and ensure it is on PATH.`, { cause });
     }
     const detail = error.stderr?.trim() || error.message;
@@ -139,11 +154,11 @@ async function literalAliases(
 ): Promise<Map<string, Set<string>> | undefined> {
   if (!filesystemMayFoldCase) return;
   const aliases = new Map<string, Set<string>>();
-  for (const { segments, literalPrefix, index } of candidates) {
-    const literal = literalPrefix[index];
-    const segment = segments[index];
-    if (literal === undefined || segment === '**') continue;
-    const name = names.includes(literal) ? literal : names.find(name => segment.test(name));
+  for (const { literals, index } of candidates) {
+    const literal = literals[index];
+    if (literal === undefined) continue;
+    const folded = foldedPath(literal);
+    const name = names.includes(literal) ? literal : names.find(name => foldedPath(name) === folded);
     if (name === undefined) continue;
     let spellings = aliases.get(name);
     if (spellings?.has(literal)) continue;
@@ -168,12 +183,25 @@ export async function walkFiles(cwd: string, {
   }
   const files = new Set<string>();
   const inventories = new Map<string, Promise<GitInventory | null>>();
+  const independentInventories = new Map<string, Promise<GitInventory | null>>();
+  const gitEnv: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' };
+  let independentEnv: Promise<NodeJS.ProcessEnv> | undefined;
 
-  function inventory(dir: string) {
-    let cached = inventories.get(dir);
+  interface DirectoryScan {
+    directory: string;
+    candidates: readonly PatternCursor[];
+    inventoryRoot: string | null;
+    independent?: boolean;
+    prefix?: string;
+  }
+
+  function inventory(dir: string, independent: boolean) {
+    const cache = independent ? independentInventories : inventories;
+    let cached = cache.get(dir);
     if (!cached) {
-      cached = gitPaths(dir);
-      inventories.set(dir, cached);
+      const getEnv = () => independent ? (independentEnv ??= independentGitEnvironment(gitEnv)) : gitEnv;
+      cached = gitPaths(dir, getEnv, !independent && Boolean(gitEnv.GIT_DIR));
+      cache.set(dir, cached);
     }
     return cached;
   }
@@ -194,12 +222,13 @@ export async function walkFiles(cwd: string, {
     ];
   }
 
-  async function visit(
-    directory: string,
-    candidates: readonly PatternCursor[],
-    inventoryRoot: string | null,
+  async function visit({
+    directory,
+    candidates,
+    inventoryRoot,
+    independent = false,
     prefix = '',
-  ): Promise<void> {
+  }: DirectoryScan, children: DirectoryScan[]): Promise<void> {
     const directoryIgnored = exclusions(directory).some(({ segments, index }) =>
       segments.at(-1) === '**' && index >= segments.length - 1);
     if (directoryIgnored) return;
@@ -209,13 +238,13 @@ export async function walkFiles(cwd: string, {
       throw cause;
     });
     if (entries.length === 0) return;
-    const visible = inventoryRoot === null ? null : await inventory(inventoryRoot);
+    const visible = inventoryRoot === null ? null : await inventory(inventoryRoot, independent);
     const aliases = await literalAliases(directory, candidates, entries.map(entry => entry.name));
     for (const entry of entries) {
       const relative = prefix + entry.name;
       if (entry.name === '.git') continue;
       const literalSpellings = aliases?.get(entry.name);
-      // Glob resolves literal prefixes before it reads directory entries.
+      // Glob resolves literal runs as paths, keeping their spelling.
       const file = path.join(directory, literalSpellings?.values().next().value ?? entry.name);
       const symlink = entry.isSymbolicLink();
       const next = advancePatterns(candidates, entry.name, { symlink, literalSpellings });
@@ -228,13 +257,14 @@ export async function walkFiles(cwd: string, {
       if (entry.isDirectory()) {
         if (await fileInfo(path.join(file, '.git'))) {
           // A submodule or nested repository has its own tracked and ignored paths.
-          await visit(file, descendants, file);
+          children.push({ directory: file, candidates: descendants, inventoryRoot: file, independent: true });
         } else {
-          await visit(file, descendants, visible ? inventoryRoot : null, relative + '/');
+          children.push({ directory: file, candidates: descendants, inventoryRoot: visible ? inventoryRoot : null,
+            independent, prefix: relative + '/' });
         }
       } else if (symlink) {
         if (visible === null) {
-          await visit(file, descendants, null);
+          children.push({ directory: file, candidates: descendants, inventoryRoot: null });
           continue;
         }
         // Git lists the link itself. Ask Git about its target before scanning the alias.
@@ -247,13 +277,19 @@ export async function walkFiles(cwd: string, {
             if (unavailable(cause)) return null;
             throw cause;
           });
-        if (target) await visit(file, descendants, target);
+        if (target) children.push({ directory: file, candidates: descendants, inventoryRoot: target, independent });
       }
     }
   }
 
-  for (const [directory, group] of searchRoots(root, patterns.flatMap(pattern => [...expandBraces(pattern)]))) {
-    await visit(directory, group, directory);
+  // Emit direct matches before descending. The CLI uses the first match
+  // when multiple initializations generate the same output filename.
+  let pending: DirectoryScan[] = Array.from(searchRoots(root, patterns.flatMap(pattern => [...expandBraces(pattern)])),
+    ([directory, candidates]) => ({ directory, candidates, inventoryRoot: directory }));
+  while (pending.length > 0) {
+    const children: DirectoryScan[] = [];
+    for (const scan of pending) await visit(scan, children);
+    pending = children;
   }
-  return [...files].sort();
+  return [...files];
 }
