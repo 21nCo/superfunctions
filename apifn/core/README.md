@@ -104,6 +104,30 @@ if (errors.length > 0) {
 }
 ```
 
+### createOpenAPIRequestValidator
+
+Check a request's method, route and parameters against an OpenAPI 3.1 document. `validate` never throws: it returns the matched operation with the parsed parameters, or a typed invalid result whose `issues` name each failing location. It does not check request bodies.
+
+```typescript
+import { createOpenAPIRequestValidator } from "@apifn/core";
+
+const validator = await createOpenAPIRequestValidator(doc, { basePath: "/api" });
+
+const result = validator.validate(request); // a Fetch Request, or { method, url, query, headers }
+if (!result.valid) {
+  // result.code: "route_not_found", "method_not_allowed", "invalid_parameters" or "invalid_request"
+  return Response.json({ issues: result.issues }, { status: result.status });
+}
+const { path, query, header, cookie } = result.parameters;
+```
+
+- **Supported parameters** — A single string, number, integer, boolean or null value, or a list of them.
+- **Out of scope** — Object parameters, `content` parameters, nested lists and combined schemas (`allOf`, `anyOf`, `oneOf`, `not`, `if`). One such parameter makes creation throw `OpenAPIRequestValidatorContractError` for the whole document, so a request is never checked against a rule the validator cannot apply.
+- **Numbers** — Values are never rounded. An `int64` beyond the safe integer range is returned as a `bigint`; any other number that JavaScript cannot hold exactly is an invalid parameter. Pass the contract as JSON or YAML text to keep limits beyond that range exact, because a parsed document already holds them rounded. Creation throws if a parameter uses a number that two different literals in the text round to, a decimal literal longer than 400 characters, or a literal that YAML and JavaScript read as different numbers (such as `012` under YAML 1.1).
+- **Methods** — `DELETE`, `GET`, `HEAD`, `OPTIONS`, `POST` and `PUT` match in any letter case, as in Fetch. Other methods are case-sensitive, so `patch` does not match `PATCH`.
+- **Paths** — A relative or absolute URL string whose path holds a dot segment (`..`, `%2e%2e`) or a backslash is `invalid_request`. A Fetch `Request` has already resolved these in its `url`.
+- **Headers** — A header name that is not an HTTP token, or a value with characters HTTP does not allow (such as a line break), makes the whole request `invalid_request`, whether or not the document declares that header.
+
 ### upconvertFrom3_0
 
 Up-convert an OpenAPI 3.0 document to 3.1.
@@ -301,7 +325,7 @@ Discovered test IDs use the collection-relative request path. Rediscover saved t
 
 ```typescript
 // OpenAPI
-export { fromRouter, introspectRouter, generateOpenAPI, parseOpenAPI, validateOpenAPI, upconvertFrom3_0 }
+export { fromRouter, introspectRouter, generateOpenAPI, parseOpenAPI, validateOpenAPI, createOpenAPIRequestValidator, upconvertFrom3_0 }
 
 // Schema
 export { detectSchemaType, convertSchema, convertZodSchema, convertTypeBoxSchema, deduplicateSchemas, apiSchema }
