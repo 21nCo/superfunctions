@@ -105,7 +105,8 @@ describe('api key secret output', () => {
       expect(text).not.toContain(secret);
       expect(text).not.toContain(secret.slice(-26));
       expect(text).not.toContain(secretHash);
-      expect(text).not.toMatch(/secret|hash/i);
+      // Property names only: a random display prefix may contain either word.
+      expect(text).not.toMatch(/"\w*(secret|hash)\w*":/i);
     }
   });
 
@@ -228,6 +229,8 @@ describe('api key pages', () => {
     [`cursor=${Buffer.from('["2026-12-01","key"]').toString('base64url')}`],
     [`cursor=${Buffer.from('[9e15,"key"]').toString('base64url')}`],
     [`cursor=${Buffer.from('[0,1]').toString('base64url')}`],
+    [`cursor=${Buffer.from('[0,""]').toString('base64url')}`],
+    [`cursor=${Buffer.from('[0,"key\\u0000"]').toString('base64url')}`],
     [`cursor=${Buffer.from('[0,"key",true]').toString('base64url')}`],
     [`cursor=${Buffer.from('[0,"key"]').toString('base64url')}!`]
   ])('refuses %s', async (query) => {

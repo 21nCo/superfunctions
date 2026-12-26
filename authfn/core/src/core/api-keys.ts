@@ -612,7 +612,7 @@ function decodeApiKeyCursor(cursor: string): ApiKeyPosition {
   try {
     const [createdAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as [number, string];
     // Encoding it again refuses anything but the exact text a page returned.
-    if (Number.isInteger(createdAt) && Math.abs(createdAt) <= MAX_CURSOR_TIME && typeof id === 'string'
+    if (Number.isInteger(createdAt) && Math.abs(createdAt) <= MAX_CURSOR_TIME && isStorableText(id) && id !== ''
       && encodeApiKeyCursor({ createdAt, id }) === cursor) {
       return { createdAt, id };
     }
