@@ -369,7 +369,6 @@ describe("apifn mcp --http (built CLI)", () => {
 
   it("never serves a route marked internal or hidden, and names no reference URL when it skips an operation", async () => {
     const dir = await tempDir("apifn-mcp-http-hidden-");
-    const reference = "https://files.example.test/api.json?test-reference-text";
     await writeFile(
       path.join(dir, "router.ts"),
       routerModule(
@@ -377,7 +376,7 @@ describe("apifn mcp --http (built CLI)", () => {
         route("/users", `{ operationId: "listUsers", responses: { 200: { description: "Users" } } }`),
         route("/internal", `{ operationId: "getInternal", internal: true }`),
         route("/hidden", `{ operationId: "getHidden", hidden: true }`),
-        route("/linked", `{ operationId: "getLinked", query: { q: { $ref: ${JSON.stringify(reference)} } }, responses: { 200: { description: "Linked" } } }`)
+        route("/linked", `{ operationId: "getLinked", query: { q: { $ref: "https://files.example.test/api.json?test-reference-text" } }, responses: { 200: { description: "Linked" } } }`)
       )
     );
     const { endpoint, output } = await startHttp(["router.ts", "--base-url", apiUrl], dir);
