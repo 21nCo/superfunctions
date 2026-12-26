@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { allCases } from "./cases/index.js";
+import { apifnFamilyCases } from "./cases/apifn-families.js";
 import { apifnCases, fill, VECTORS_PATH } from "./cases/apifn.js";
 import { apifnDriver } from "./drivers/apifn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
-import { validateManifest } from "./schema.js";
+import { fake, validateManifest } from "./schema.js";
 
 /**
  * The two capture cases that read `https:alice:V@host` against a base, where a WHATWG parser sees no userinfo, and
@@ -68,6 +69,38 @@ describe("ApiFn corpus cases", () => {
     const deferred = apifnCases.filter((testCase) => testCase.status === "deferred");
     expect(deferred.map((testCase) => testCase.id).sort()).toEqual([...DEFERRED].sort());
     for (const testCase of deferred) expect(testCase.disposition, testCase.id).toMatch(/^SEC-7: /);
+  });
+
+  it("has a case for every redact-families block of lines 1 to 1956 but the one that reads the redactor's source", () => {
+    const source = readFileSync(new URL("../../../../apifn/core/__tests__/redact-families.test.ts", import.meta.url), "utf8").split("\n").slice(0, 1956);
+    const blocks = source.flatMap((line, index) => (/^\s*it(\.each)?\(/.test(line) ? [index + 1] : []));
+    const covered = new Set(apifnFamilyCases.map((testCase) => Number(testCase.id.split("/")[2]!.split("-")[0])));
+    expect(blocks).toHaveLength(121);
+    // A case ID starts with its block's own `it` line or a line inside that block, before the next one.
+    const uncovered = blocks.filter((start, index) => ![...covered].some((line) => line >= start && line < (blocks[index + 1] ?? 1957)));
+    expect(uncovered.map((line) => source[line - 1]!.trim().split('"')[1])).toEqual(["has one exchange reader: no second traversal decides it"]);
+  });
+
+  it("has one exchange reader: no second traversal decides it", () => {
+    for (const file of ["redact.ts", "redact-keys.ts"]) {
+      const source = readFileSync(new URL(`../../../../apifn/core/src/${file}`, import.meta.url), "utf8");
+      expect(source, file).not.toMatch(/isExchangeBody|exchangeIn|OAUTH_EXCHANGE_KEYS/);
+    }
+  });
+
+  it("runs a parsed value through redactJsonValue with its configured names, a root array as one value", async () => {
+    const value = fake("test-", "json-leaf");
+    const run = await apifnDriver.run(
+      { ...apifnCases[0]!, entry: "apifn.redactJsonValue", context: { options: { provenance: false } }, hidden: [value] },
+      { access_token: value, note: "keep-this" },
+    );
+    expect(run.value).toEqual({ access_token: "[REDACTED]", note: "keep-this" });
+    const parsed = async (input: unknown) => (await apifnDriver.run(
+      { ...apifnCases[0]!, entry: "apifn.redactJsonValue", context: { options: { redactHeaders: ["custom-count"] } }, hidden: [value] },
+      input,
+    )).value;
+    expect(await parsed({ "return?custom-count": 1234 })).toEqual({ "return?custom-count": "[REDACTED]" });
+    expect(await parsed(["custom-count", value])).toEqual(["custom-count", "[REDACTED]"]);
   });
 
   it.skipIf(RECORD)("hides every intended span on dev and shows the provenance and stability its source test asserts", () => {

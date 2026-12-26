@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { apifnFamilyCases } from "./apifn-families.js";
 import { fake, type CaseContext, type CaseEntry, type CaseOrigin, type HiddenSpec, type RedactionCase, type SafeSpec } from "../schema.js";
 
 /** The ApiFn redactor runs from `dev`, byte-identical to `linear/api-60` at `93b96d34b` (unreleased `@apifn/core` 0.4.0). */
@@ -177,5 +178,5 @@ const runnerCases = [
 ];
 
 export const apifnCases: RedactionCase[] = [
-  ...shapeCases, ...configuredCases, ...combinationCases, ...urlCases, ...structuredCases, ...captureCases, ...runnerCases,
+  ...shapeCases, ...configuredCases, ...combinationCases, ...urlCases, ...structuredCases, ...captureCases, ...runnerCases, ...apifnFamilyCases,
 ];
