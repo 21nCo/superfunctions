@@ -19,7 +19,10 @@ export interface KeyPolicyEvaluatorConfig<TRequest> {
    * the `owner` its policies were stored under. An API's policy so applies to the keys of every tenant.
    */
   readonly installation: string;
-  /** Reads the key from the request and returns what AuthFn's `verifyApiKey` found, unchanged. */
+  /**
+   * Reads the key from the request and returns what AuthFn's `verifyApiKey` found, unchanged. Authenticate the root key
+   * here too, on every call: `verifyApiKey` does not check whether it may still act.
+   */
   readonly verify: (request: TRequest) => Promise<KeyPolicyVerification>;
   /** AuthFn's `hasScopes`: whether the scopes of a key cover a needed one. */
   readonly hasScopes: (granted: { scopes: string[] }, needed: string) => boolean;
