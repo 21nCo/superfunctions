@@ -54,7 +54,8 @@ describe.each(['memory', 'sqlite'] as const)('api key rotation on %s', (kind) =>
     const { config, clock, events, ada, authenticate, derive } = await setup({ database: createDatabase(kind) });
     const old = await createApiKey(config, {
       userId: ada.id, name: 'ci', externalIdentity: 'org_one', scopes: ['docs:read'],
-      metadata: { team: 'one' }, expiresAt: new Date(NOW.getTime() + DAY)
+      // The provider checks the expiry on the real clock.
+      metadata: { team: 'one' }, expiresAt: new Date(Date.now() + DAY)
     }, { now });
     const request = await signInToApiKeys(config, ada);
     clock.value += 1000;

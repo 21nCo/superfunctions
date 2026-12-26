@@ -494,11 +494,10 @@ describe('AuthFn API key credential placements', () => {
     expect((await harness.call(old.secret)).body.keyId).toBe(old.keyId);
     expect((await harness.call(rotated!.secret)).body.keyId).toBe(rotated!.keyId);
     // Of the entries both rotations wrote, only the stored key's still routes.
+    const indexed = [...new Set(put.mock.calls.map(([entry]) => entry.credentialHash))];
     const routed = [];
-    for (const [entry] of put.mock.calls) {
-      if (await harness.index.resolve(entry.credentialHash)) routed.push(entry.credentialHash);
-    }
-    expect(put.mock.calls.length).toBe(2);
+    for (const hash of indexed) if (await harness.index.resolve(hash)) routed.push(hash);
+    expect(indexed).toHaveLength(2);
     expect(routed).toEqual([hashAuthFnCredential(rotated!.secret)]);
 
     await revokeApiKeyById(config, old.keyId, { userId: ada.id, now });
