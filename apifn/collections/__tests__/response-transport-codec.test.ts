@@ -129,6 +129,21 @@ it("counts uncarryable edits and keeps both the live values and unrelated edits"
   expect(original).toEqual({ direct: "keep", nested: "also keep", valid: 1 });
 });
 
+it("skips edits with oversized property names and carries names at the limit", () => {
+  const worker: Record<string, number> = {};
+  const live: Record<string, number> = {};
+  const collect = snapshotGraph([worker]);
+  const longestName = "a".repeat(64 * 1024);
+  worker[`${longestName}a`] = 1;
+  worker[longestName] = 2;
+
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(1);
+  expect(applyTransportOps([live], edits)).toBe(0);
+  expect(Object.keys(live)).toHaveLength(1);
+  expect(live[longestName]).toBe(2);
+});
+
 it("won't move a reinserted Map entry when its new value cannot be carried", () => {
   const original = new Map<string, unknown>([["first", 1], ["last", 2]]);
   const worker = new Map(original);

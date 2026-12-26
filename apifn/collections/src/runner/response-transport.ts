@@ -277,6 +277,7 @@ function canReadAddress(url: object): boolean {
 
 /** Longest property name, and longest piece of a text, in one operation. */
 const MAX_PIECE_CHARS = 64 * 1024;
+const fitsPropertyName = (key: PropKey): boolean => typeof key === "number" || key.length <= MAX_PIECE_CHARS;
 /** Longer text is sent ahead in pieces. Two texts of this length, or one and a name, fit one operation. */
 const MAX_INLINE_CHARS = 32 * 1024;
 /** Most steps that send nothing, such as gaps in an array, before the caller gets a turn. */
@@ -575,7 +576,7 @@ function createGraphEncoder(live: object[], meter: Meter, collectingEdits = fals
         yield undefined;
         continue;
       }
-      if (names[at].length > MAX_PIECE_CHARS) {
+      if (!fitsPropertyName(names[at])) {
         if (!onLost) throw new RangeError(`A property name exceeds ${MAX_PIECE_CHARS} characters`);
         onLost();
         return;
@@ -882,7 +883,7 @@ function appended(now: SnapshotCollection, before: SnapshotCollection): unknown[
   return moved;
 }
 
-type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => TransportOp) => void;
+type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => TransportOp | undefined) => void;
 
 const isIndexedArrayEdit = (op: TransportOp) =>
   op[0] === "l" || op[0] === "g" || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
@@ -893,12 +894,16 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
     const base = before.props;
     const next = now.props;
     eachMapEntry.call(next, (value, key: PropKey) => {
-      if (!base.has(key) || !Object.is(base.get(key), value)) emit((encode) => ["p", id, key, encode(value)]);
+      if (!base.has(key) || !Object.is(base.get(key), value)) {
+        emit((encode) => fitsPropertyName(key) ? ["p", id, key, encode(value)] : undefined);
+      }
     });
     eachMapEntry.call(base, (_, key: PropKey) => {
       if (next.has(key) || (typeof key === "number" && now.length !== undefined && key >= now.length)) return;
-      if (readOwn(node, key)) emit((encode) => ["p", id, key, encode(UNREADABLE)]);
-      else emit(() => ["x", id, key]);
+      emit((encode) => {
+        if (!fitsPropertyName(key)) return undefined;
+        return readOwn(node, key) ? ["p", id, key, encode(UNREADABLE)] : ["x", id, key];
+      });
     });
     const oldLength = before.length;
     const length = now.length;
@@ -937,7 +942,7 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
 
 export interface CollectedEdits {
   edits: TransportOp[];
-  /** Edits left out because a value could not be carried back. */
+  /** Edits left out because a name or value could not be carried back. */
   skipped: number;
 }
 
@@ -989,6 +994,10 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
         if (isLost(value, encoded)) lost = true;
         return encoded;
       });
+      if (!op) {
+        skipped++;
+        return;
+      }
       drainDeclarations();
       if (lost || !stage(op)) skip(op);
       else changes.push(op);
