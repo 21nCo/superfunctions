@@ -27,7 +27,7 @@ export * from './templates/defaults';
 // Adapters & Providers
 export { AwsSesAdapter, awsSesAdapter } from 'sendfn/adapters/aws-ses';
 export { ResendAdapter, resendAdapter } from './email/resend-adapter';
-export type { EmailProvider } from './email/provider';
+export type { EmailFailureClass, EmailProvider, EmailSendAttempt } from './email/provider';
 export { ConsoleSmsAdapter, consoleSmsAdapter } from './sms/console-adapter';
 export type { SmsProvider } from './sms/provider';
 export type { WhatsAppProvider } from './whatsapp/provider';

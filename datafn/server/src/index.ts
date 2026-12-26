@@ -38,6 +38,7 @@ export type {
   DatafnPluginRoutePlacement,
   DatafnPluginRoutePlacementResult,
   DatafnAuthorizationResult,
+  DatafnServerComposablePlugin,
   DatafnServerConfig,
   DatafnServer,
 } from "./server.js";

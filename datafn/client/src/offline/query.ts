@@ -34,7 +34,7 @@ import {
 import type { DatafnStorageAdapter } from "../storage.js";
 import { materializeSelect } from "./relations.js";
 import { executeAggregateQuery } from "./aggregate.js";
-import { createClientTemporalConfig } from "../temporalConfig.js";
+import { createClientTemporalConfig, nameQueryTimezones } from "../temporalConfig.js";
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -134,7 +134,7 @@ export async function executeLocalQuery(
   if (getTemporalClauses(query).length > 0) {
     const timezoneChanges = await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
     temporalConfig = createClientTemporalConfig(temporal, timezoneChanges);
-    query = normalizeTemporalQuery(query, temporalConfig);
+    query = normalizeTemporalQuery(nameQueryTimezones(query, temporalConfig), temporalConfig);
   }
   if (typeof query.relation === "string" && typeof query.id === "string") {
     return executeLocalRelationQuery(storage, schema, query);

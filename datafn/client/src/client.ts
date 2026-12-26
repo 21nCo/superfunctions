@@ -1677,6 +1677,14 @@ function _buildRawClient<S extends DatafnSchema>(
       observeQuery,
       (send, signals) => retryQuery(send, [...signals, signal, lifetime.signal], onWait),
       preparedQuery,
+      async () => {
+        const changes = await temporalApi.timezoneChangesForQuery();
+        // The client may have been destroyed or have changed its account meanwhile.
+        if (lifetime.signal.aborted) {
+          throw createClientError("DFQL_ABORTED", "Read aborted", { path: "signal" });
+        }
+        return changes;
+      },
     );
   };
 
