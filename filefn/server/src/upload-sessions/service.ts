@@ -144,6 +144,12 @@ export interface UploadSession {
   metadata?: Record<string, unknown> | null;
   expiresAt: string;
   createdAt: string;
+  /** The caller-scoped key of a session this server created (scopeIdempotencyKey). */
+  scopedIdempotencyKey?: string | null;
+  /**
+   * Only on rows of earlier servers: the client's raw key (0.6 and earlier) or
+   * its scoped value (0.7 and 0.8). Never given a value any more.
+   */
   idempotencyKey?: string | null;
   idempotencyPayloadHash?: string | null;
   admission?: string | null;
@@ -289,18 +295,20 @@ function hashPayload(
   return createHash('sha256').update(str).digest('hex');
 }
 
-/**
- * The value stored in `uploadSessions.idempotencyKey`: the client's key hashed
- * with the caller's owner and tenant, so the (unique) column is per caller.
- */
-const SCOPED_IDEMPOTENCY_KEY = /^idem_[0-9a-f]{64}$/;
 // A keyed session's `admission` until its init admits it (see
 // admitOwnKey): this server never gives it to a replay. Its key and payload
-// hash are stored as for an admitted session, so a 0.7 server (which ignores
-// the field) running during a rolling upgrade gives an identical retry this
-// same session rather than a conflict or a second session.
+// hash are stored as for an admitted session.
 const PENDING_ADMISSION = 'pending';
+// How many expired keys of earlier servers one sweep clears: batches of at most
+// 90 session IDs (D1 binds at most 100 parameters), two queries each.
+const LEGACY_KEY_BATCH = 90;
+const LEGACY_KEY_BATCHES = 10;
 
+/**
+ * The value stored in `uploadSessions.scopedIdempotencyKey`: the client's key
+ * hashed with the caller's owner and tenant, so the (unique) column is per
+ * caller. 0.7 and 0.8 stored it in `idempotencyKey`, beside the raw keys of 0.6.
+ */
 function scopeIdempotencyKey(idempotencyKey: string, ctx: FileProviderContext): string {
   const scope = JSON.stringify([ctx.principalId || 'anonymous', ctx.tenantId || null, idempotencyKey]);
   return `idem_${createHash('sha256').update(scope).digest('hex')}`;
@@ -1924,23 +1932,36 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // claim it (its claim is conditional on the status it read), and expires
       // it now for the sweep. One that was touched stays keyed: a 0.7
       // server may have given it to a retry (it ignores the admission mark).
-      const withdrawKey = async (uploadSessionId: string) =>
-        !(await updateKeyIf(
+      const withdrawKey = async (uploadSessionId: string) => {
+        const row = await updateKeyIf(
           uploadSessionId,
-          { status: 'aborted', idempotencyKey: null, idempotencyPayloadHash: null, admission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
+          { status: 'aborted', scopedIdempotencyKey: null, idempotencyKey: null, idempotencyPayloadHash: null, admission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
           true,
-        ))?.idempotencyKey;
+        );
+        return !row?.scopedIdempotencyKey && !row?.idempotencyKey;
+      };
       const touched = (row: UploadSession) => row.status !== 'pending' || row.completionClaim != null;
-      // The sessions holding `key`: admitted, or pending its admission.
-      const holdersOf = async (key: string) => (await db.findMany<UploadSession>({
-        model: 'uploadSessions',
-        where: [{ field: 'idempotencyKey', operator: 'eq', value: key }],
-        namespace,
-      })).filter((row) => row.idempotencyKey === key);
       const isCallers = (row: UploadSession) =>
         row.ownerId === ctx.principalId && (row.tenantId || null) === (ctx.tenantId || null);
+      const rowsWith = async (field: 'scopedIdempotencyKey' | 'idempotencyKey', key: string) =>
+        (await db.findMany<UploadSession>({
+          model: 'uploadSessions',
+          where: [{ field, operator: 'eq', value: key }],
+          namespace,
+        })).filter((row) => row[field] === key);
+      // The sessions holding the scoped `key`: admitted, or pending admission.
+      // Once none in its own column is admitted, also the caller's sessions a
+      // 0.7 or 0.8 server stored it for in `idempotencyKey`. Another caller's
+      // row there is a raw key that happens to equal it, never this key.
+      const holdersOf = async (key: string) => {
+        const holders = await rowsWith('scopedIdempotencyKey', key);
+        if (holders.some((row) => row.admission !== PENDING_ADMISSION)) return holders;
+        return [...holders, ...(await rowsWith('idempotencyKey', key)).filter(isCallers)];
+      };
+      const holdsKey = (row: UploadSession | null, key: string) =>
+        row?.scopedIdempotencyKey === key || row?.idempotencyKey === key;
       const admittedUnder = (current: UploadSession | null, key: string): current is UploadSession =>
-        current?.idempotencyKey === key && current.admission !== PENDING_ADMISSION;
+        holdsKey(current, key) && current?.admission !== PENDING_ADMISSION;
       // One arbitration admits a session, whether its own init admits it
       // (admitOwnKey) or a later init recovers an abandoned key (here): a
       // pending session is admitted only by a write conditional on still being
@@ -1978,15 +1999,14 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const admitted = holders.filter((row) => row.admission !== PENDING_ADMISSION);
         if (admitted.length > 1) throw keyInFlight();
         let existing: UploadSession | null = admitted[0] ?? (holders.length > 0 ? await recoverKey(key, holders) : null);
-        // A row found under the scoped value must be this caller's (a legacy
-        // raw key could equal it); otherwise it is not this caller's session.
-        if (existing && (existing.ownerId !== ctx.principalId || (existing.tenantId || null) !== (ctx.tenantId || null))) {
-          throw errors.idempotencyConflict();
-        }
-        if (!existing && requestKey && !SCOPED_IDEMPOTENCY_KEY.test(requestKey)) {
-          // A session created before keys were scoped stores the raw key; it is
-          // this caller's only if owner and tenant match. A raw key shaped like
-          // a scoped one is never treated as legacy.
+        // The scoped value names its caller, so another caller's row under it
+        // is corrupt: refused, never replayed.
+        if (existing && !isCallers(existing)) throw errors.idempotencyConflict();
+        if (!existing && requestKey) {
+          // A session created before keys were scoped (0.6 and earlier) stores
+          // the raw key, whatever its shape; it is this caller's only if owner
+          // and tenant match. Those servers wrote no admission, so a pending
+          // row holds a 0.8 server's scoped value instead.
           const legacy = await db.findOne<UploadSession>({
             model: 'uploadSessions',
             where: [{ field: 'idempotencyKey', operator: 'eq', value: requestKey }],
@@ -1996,8 +2016,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             legacy &&
             // Exactly the key sent (a case-insensitive column could match another).
             legacy.idempotencyKey === requestKey &&
-            legacy.ownerId === ctx.principalId &&
-            (legacy.tenantId || null) === (ctx.tenantId || null)
+            legacy.admission !== PENDING_ADMISSION &&
+            isCallers(legacy)
           ) {
             existing = legacy;
           }
@@ -2184,12 +2204,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       };
 
       // Save session
-      const insertSession = (idempotencyKey: string | null) => {
+      const insertSession = (scopedKey: string | null) => {
         now = new Date();
         expiresAt = new Date(now.getTime() + uploadSessionTtlSeconds * 1000).toISOString();
-        return insertRow(idempotencyKey);
+        return insertRow(scopedKey);
       };
-      const insertRow = (idempotencyKey: string | null) => db.create({
+      const insertRow = (scopedKey: string | null) => db.create({
         model: 'uploadSessions',
         data: {
           uploadSessionId,
@@ -2211,10 +2231,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           ownerId: ctx.principalId || 'anonymous',
           tenantId: ctx.tenantId || null,
           metadata: input.metadata ?? {},
-          idempotencyKey,
-          idempotencyPayloadHash: idempotencyKey ? expectedHash : null,
+          scopedIdempotencyKey: scopedKey,
+          // Holds only the keys of earlier servers' rows.
+          idempotencyKey: null,
+          idempotencyPayloadHash: scopedKey ? expectedHash : null,
           // Pending until admitOwnKey; an unkeyed session leaves the field unset.
-          ...(idempotencyKey ? { admission: PENDING_ADMISSION } : {}),
+          ...(scopedKey ? { admission: PENDING_ADMISSION } : {}),
           // Only the hash is kept; the token is returned once, below.
           uploadSessionToken: null,
           uploadSessionTokenHash,
@@ -2265,7 +2287,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             return touched(row) || isExpiredAt(row.expiresAt) ? asReplay() : undefined;
           }
           // A 0.7 worker may already have returned this pending session.
-          if (row?.idempotencyKey === key && row.admission === PENDING_ADMISSION) throw keyInFlight();
+          if (holdsKey(row, key) && row?.admission === PENDING_ADMISSION) throw keyInFlight();
         }
         if (await withdrawKey(uploadSessionId)) throw keyInFlight();
         return asReplay();
@@ -3447,6 +3469,39 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             const target = hasObjects ? confirmedTarget(session) : undefined;
             if (target !== undefined) await deleteCompletedUploads(session, unusedKeys, checkFor(session, target));
             else if (!hasObjects) await deleteCompletedUploads(session, [], { target, use });
+        }
+
+        // An earlier server's key ends with its completed session's expiry. The
+        // row stays, as every completed session's does: a completion call
+        // resuming late and a running file delete still read it. Last and in
+        // bounded batches, since an upgraded app has all its old rows at once;
+        // a cleared row leaves the selection, so the next sweep goes on.
+        try {
+            for (let batch = 0; batch < LEGACY_KEY_BATCHES; batch++) {
+                const rows = await db.findMany<{ uploadSessionId: string }>({
+                    model: 'uploadSessions',
+                    where: [
+                        { field: 'expiresAt', operator: 'lt', value: now },
+                        { field: 'status', operator: 'eq', value: 'completed' },
+                        { field: 'idempotencyKey', operator: 'ne', value: null },
+                    ],
+                    select: ['uploadSessionId'],
+                    limit: LEGACY_KEY_BATCH,
+                    namespace,
+                });
+                if (rows.length === 0) break;
+                await db.updateMany({
+                    model: 'uploadSessions',
+                    where: [{ field: 'uploadSessionId', operator: 'in', value: rows.map((row) => row.uploadSessionId) }],
+                    data: { idempotencyKey: null, idempotencyPayloadHash: null },
+                    namespace,
+                });
+                if (rows.length < LEGACY_KEY_BATCH) break;
+            }
+        } catch (err) {
+            logger?.warn('Expired idempotency keys of earlier servers not cleared; the next sweep retries it', {
+                error: err instanceof Error ? err.message : String(err),
+            });
         }
 
         return { deletedSessions, abortedMultipart };
