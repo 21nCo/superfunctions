@@ -144,6 +144,7 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
   const { pageStyles, elements, formValues } = await page.evaluate(({ includeStyles, sensitiveSelector, marker }) => {
     type FormField = HTMLInputElement | HTMLTextAreaElement;
     const values = new Map<Element, string>();
+    const sampledValues = new Set<string>();
     const omitted = new Set<Element>();
     const maskedLabels = new Set<Element>();
     const affected = new Set<Element>();
@@ -168,8 +169,12 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
       (element): element is FormField => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement,
     ) : [];
     for (const field of fields) {
-      const value = normalize(field.value);
-      if (value && value !== '[REDACTED]') values.set(field, value);
+      const sampled = field.value;
+      const value = normalize(sampled);
+      if (value && value !== '[REDACTED]') {
+        values.set(field, value);
+        sampledValues.add(sampled);
+      }
       if (field instanceof HTMLTextAreaElement) {
         omitted.add(field);
         markAffected(field);
@@ -355,7 +360,7 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
           : false,
       };
     }).filter(element => element.visible || element.name || element.text || element.role !== 'generic');
-    return { pageStyles, elements, formValues: [...new Set(values.values())] };
+    return { pageStyles, elements, formValues: [...sampledValues] };
   }, { includeStyles, sensitiveSelector: redactFormValues ? sensitiveCheckpointFormSelector : '', marker });
 
   let redactionCount = 0;

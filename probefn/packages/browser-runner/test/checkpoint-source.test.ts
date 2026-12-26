@@ -363,7 +363,7 @@ describe('browser checkpoint source', () => {
   });
 
   it.each(['default', 'ai'] as const)('masks associated label text and fresh metadata values in %s mode', async ariaMode => {
-    const layoutValue = 'test-layout-only-code';
+    const layoutValue = 'test-layout  only-code';
     const stylesValue = 'test-styles-only-code';
     const artifactStore = new ArtifactStore({ repoRoot: projectRoot, artifactRoot: `.evidence-late-${ariaMode}` });
     const browser = await chromium.launch();
@@ -408,7 +408,7 @@ describe('browser checkpoint source', () => {
         expect(contents).toContain('Current code [REDACTED] valid');
         expect(contents).toContain('field-[REDACTED]');
         expect(contents).not.toContain(value);
-        expect(contents).not.toContain(value.replaceAll('-', '_'));
+        expect(contents).not.toContain(value.replace(/[^a-z0-9]+/g, '_'));
       }
     } finally {
       await browser.close();
