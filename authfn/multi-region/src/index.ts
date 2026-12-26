@@ -87,6 +87,7 @@ export type {
   AuthFnCanonicalGateway,
   AuthFnCanonicalGatewayOptions,
   AuthFnCellPlacementMiddlewareOptions,
+  AuthFnGatewayCallerIdentityOptions,
   AuthFnGatewayCell,
   AuthFnGatewayIdentity,
   AuthFnGatewayResourceRoutes,

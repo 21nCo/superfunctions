@@ -6659,6 +6659,14 @@ sequenceDiagram
 
 A completed reset revokes all of the user's sessions (cookie and bearer) and any unfinished two-factor sign-in, including those started by someone who knew the old password. API keys are not revoked (on a verified account). On an account whose email was not verified yet, the reset also claims the account: see [Unverified accounts](#unverified-accounts).
 
+## Password change
+
+`POST /auth/password/change` lets a signed-in user replace their password. The body is `{ currentPassword, newPassword }`. The request needs the session cookie with a valid `x-authfn-csrf` header, or a bearer session token. The new password, the end of the user's other sessions and the removal of unfinished two-factor sign-ins are saved in one transaction. The session that made the request stays signed in.
+
+The database adapter must support transactions. Where it doesn't (for example `drizzleAdapter` on SQLite or D1), or where a transaction can't be started, the route answers HTTP 501 `AUTHFN_NOT_IMPLEMENTED`. No password, token or other session changes before that answer. Only the last-used time of the caller's own session may be renewed, as in every signed-in request.
+
+A sign-in with the old password that runs beside a password change leaves no usable session. This needs the `@authfn/two-factor` version released with this one. This is tested on PostgreSQL and MySQL with the Kysely adapter. With the Prisma adapter it is not verified yet.
+
 ## Account-linking interactions
 
 When a user is already authenticated and `accountLinking.passwordForAuthenticatedUser` is `true`, calling `POST /auth/sign-up/password` with the user's own email **adds** a password credential to the existing account instead of creating a new user. A session cookie counts as authentication here only together with a valid `x-authfn-csrf` header (`@authfn/client` sends it); without it the request is treated as unauthenticated and returns `AUTHFN_CONFLICT`. A bearer session token works as before. See [Concepts → Account linking](../core-concepts/account-linking).
@@ -8659,7 +8667,30 @@ The cell returns a signed mismatch only when it can prove `executionStarted: fal
 
 Only a gateway may set request headers that start with `x-authfn-routing-` or `x-authfn-caller-`. The TypeScript and Python gateways remove every such header a client sends, in any letter case and with `_` in place of any `-` (`x_authfn_caller_key_id`), before the identity resolver, the global handler or a cell sees the request. There is no setting to turn this off. If your clients or an ingress proxy already send a header of your own under either prefix, rename it, or it will not reach the cell. This removal touches no other header: `authorization`, `x-api-key`, cookies and `x-authfn-csrf` still reach the cell.
 
-The two gateways differ in what they set: when its identity resolver returns a verified caller, the TypeScript gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, while the Python gateway only removes these headers and never sets them.
+The two gateways differ in what they set: when its identity resolver returns a verified caller and the cell's region is [trusted](#trusted-backends), the TypeScript gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, while the Python gateway only removes these headers and never sets them.
+
+### Trusted backends
+
+By default the TypeScript gateway sends the caller headers to no backend. Name the regions whose backends may trust them in `callerIdentity`:
+
+```ts
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup below
+  callerIdentity: {
+    regions, // every region, as given to authFnMultiRegionEnvironment
+    trustedRegionIds: ['us-east-1'],
+  },
+});
+```
+
+- A region covers everything `dispatch` can reach in it. If `dispatch` picks between several services in one region, trust the region only when all of them may see the caller.
+- A backend in any other region receives the request without the three headers. The gateway decides for each dispatch, so a stale-placement retry that moves from a trusted region to another one carries no caller header.
+- Without `callerIdentity`, or with an empty `trustedRegionIds`, no backend receives them, even when the resolver returns a verified caller.
+- `createAuthFnCanonicalGateway` throws `AuthFnConfigError` when either list is not an array or holds an empty or non-string region ID, and when `trustedRegionIds` repeats a region or names one that is not in `regions`. `regions` itself may repeat a region ID, as it does with one entry per product domain.
+
+The routing assertion does not cover the caller headers. A backend may trust them only when it can be reached solely through the gateway.
+
+A `dispatch` built on `fetch` must not follow redirects: pass `redirect: 'manual'`. A followed redirect sends the request's headers, the caller headers included, to wherever the backend points.
 
 ## TypeScript setup
 
@@ -10252,7 +10283,11 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - `GET /auth/api-keys` returns at most 100 keys per page, oldest first, with a `nextCursor`; before, it returned every key. An owner with more keys needs `limit` and `cursor`, which `client.listApiKeys({ limit, cursor })` also takes. The new `GET /auth/api-keys/:keyId` returns one of the caller's keys. Both return each key's `status` and never its secret or hash. Trusted server code has `listApiKeys` and `getApiKey` with an owner or operator scope. The Python kernel still returns every key and has no detail route. See [Listing and reading keys](../plugins/api-keys#listing-and-reading-keys).
 - The two-factor plugin takes an optional `pluginRuntime.twoFactor.authorizeEnrollment` callback that decides which signed-in users may enroll an authenticator. It runs on `/2fa/enroll` and `/2fa/confirm`; anything but `true`, including an error, refuses the request with the new error code `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). Sign-in, recovery codes and disabling two-factor are not affected, and without the callback nothing changes. See [Restricting enrollment](../plugins/two-factor#restricting-enrollment).
 - `POST /2fa/confirm` checks the submitted code on every call, also when the enrollment is already confirmed. A wrong code is refused with `AUTHFN_2FA_INVALID_CODE`, counts as a failed attempt and does not add `two-factor` to the session's methods; each code works once, so a repeated request needs a new code. A right code gets the same answer as before, and `confirmedAt` keeps its first value.
+- The password plugin adds `POST /password/change`: a signed-in user confirms the current password and stores a new one. The other sessions and unfinished two-factor sign-ins end in the same transaction; the current session stays. It needs a database adapter with transactions and answers `AUTHFN_NOT_IMPLEMENTED` (501) without them. Attempts count under the `password` rate limit, together with password sign-ins. With the Prisma adapter, a sign-in that runs beside a password change is not verified yet. See [Password change](../plugins/password#password-change).
+- `POST /sign-in/password` and `POST /2fa/challenge` wait for an open password change of the same user before they answer. Password sign-in can answer a retryable 503 when the database cannot confirm the stored password. A two-factor challenge that a password change or reset removed answers `AUTHFN_NOT_FOUND` (404).
+- With query debugging on, the `@superfunctions/db` adapters log model names, field names and operators, and no record or filter values.
 - Every request the built-in rate limiter refuses now emits one `authfn.rate_limited` event with the route category, the limit that refused it (`ip` or `identifier`) and a hashed key, never the raw IP or identifier. See [Rate limiting](../core-concepts/rate-limiting#observability).
+- The TypeScript canonical gateway can pass the caller it verified to a backend. When the identity resolver returns a `verifiedCaller`, the gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, but only to the regions named in the new `callerIdentity.trustedRegionIds` option. The default is to forward nowhere: without the option, no backend receives these headers. **This changes earlier unreleased builds**, which sent them on every dispatch as soon as the resolver returned a `verifiedCaller`; name the trusted regions to keep receiving them. An invalid or unknown region is refused with `AuthFnConfigError` when the gateway is created. See [Trusted backends](../recipes/canonical-gateway-multi-region#trusted-backends).
 
 ### Migration
 
