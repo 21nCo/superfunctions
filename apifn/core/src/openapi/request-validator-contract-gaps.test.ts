@@ -603,12 +603,12 @@ describe("a $ref that does not lead to an object", () => {
   });
 });
 
-it("reads a limit that a reference takes from a string, as the parser does", async () => {
-  const text = { "x-text": "a123456789" };
-  const long = await createOpenAPIRequestValidator({ ...contract([query({ type: "integer", minimum: { $ref: "#/x-text/length" } })]), ...text });
-  expect(["/v?q=9", "/v?q=10"].map((url) => get(long, url).valid)).toEqual([false, true]);
-  const first = await createOpenAPIRequestValidator({ ...contract([query({ type: "string", pattern: { $ref: "#/x-text/0" } })]), ...text });
-  expect(["/v?q=b", "/v?q=a"].map((url) => get(first, url).valid)).toEqual([false, true]);
+it("refuses a limit that a reference takes from a string", async () => {
+  for (const [keyword, limit] of [["minimum", "#/x-text/length"], ["pattern", "#/x-text/0"]] as const) {
+    const schema = { type: keyword === "minimum" ? "integer" : "string", [keyword]: { $ref: limit } };
+    const { message } = await refusal(createOpenAPIRequestValidator({ ...contract([query(schema)]), "x-text": "a123456789" }));
+    expect(message).toBe(`Unsupported '#/paths/~1v/get/parameters/0/schema/${keyword}': its $ref does not lead to an object`);
+  }
 });
 
 it("refuses a replaced name before it skips a header or merges parameters", async () => {
