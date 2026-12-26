@@ -16,7 +16,7 @@ npx @apifn/cli --help
 |---------|-------------|
 | `init [dir]` | Scaffold a new OpenCollection directory |
 | `generate [router]` | Generate an OpenAPI document from a router |
-| `check [router]` | Not yet in the CLI (lands in 0.1.0). Regenerate the spec, fail on drift, validate it and block unversioned breaking changes |
+| `check [router]` | Regenerate the spec, fail on drift, validate it and block unversioned breaking changes |
 | `export [format] [output]` | Export a generated spec as YAML or JSON |
 | `import <kind> <source>` | Import an OpenAPI document as an OpenCollection |
 | `test [collectionDir]` | Run a collection's tests |
