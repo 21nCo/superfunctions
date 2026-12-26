@@ -22,6 +22,8 @@ from authfn.plugins.gateway_routing import (
     create_cell_routing_middleware,
 )
 
+from .support import TestRequest
+
 AUTHORITY = "https://account.example.com"
 IDENTITY_KEY = "person:ada"
 GLOBAL_ROUTE = "/auth/environment"
@@ -61,16 +63,11 @@ FORMS = {
     "partly underscored": {
         name.replace("caller-", "caller_"): value for name, value in PLAIN_FIELDS.items()
     },
+    # The whole prefix is reserved, not only the names a gateway sets today.
+    "unlisted name": {"x-authfn-caller-tenant": "forged-tenant"},
 }
 
 each_form = pytest.mark.parametrize("fields", list(FORMS.values()), ids=list(FORMS))
-
-
-class ClientRequest:
-    def __init__(self, path: str, headers: Dict[str, str]) -> None:
-        self.url = f"{AUTHORITY}{path}"
-        self.method = "GET"
-        self.headers = headers
 
 
 def placement(region_id: str, epoch: int) -> IdentityPlacement:
@@ -143,7 +140,9 @@ class Harness:
         return response
 
     async def send(self, path: str, headers: Dict[str, str]) -> Response:
-        return await self.gateway.handle(ClientRequest(path, headers))
+        return await self.gateway.handle(
+            TestRequest("GET", f"{AUTHORITY}{path}", headers=headers)
+        )
 
 
 @each_form
