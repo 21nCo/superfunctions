@@ -4,7 +4,7 @@
  */
 
 import type { DatafnError, DatafnHookContext, RetentionConfig, RateLimitConfig, ObservabilityConfig } from "./core-types.js";
-import { withQueryRuleBody } from "./plugins/run-hooks.js";
+import { invalidCombinedRead, withQueryRuleBody } from "./plugins/run-hooks.js";
 import type {
   DatafnPlugin,
   DatafnRelationSchema,
@@ -1819,19 +1819,16 @@ export async function createDatafnServer<TContext = any>(
 
   const authorizePlugins = async (
     input: DatafnPluginAuthorizationInput<TContext>,
-  ): Promise<
-    | { ok: true }
-    | {
-        ok: false;
-        error: { code: "FORBIDDEN"; message: string; details: Record<string, unknown> };
-      }
-  > => {
+    readIndex?: number,
+  ): Promise<{ ok: true } | { ok: false; error: DatafnError }> => {
     for (const plugin of plugins) {
       if (!plugin.runsOn.includes("server") || !plugin.authorize) {
         continue;
       }
       try {
-        const authorized = await plugin.authorize(input);
+        const authorized = await plugin.authorize(readIndex === undefined
+          ? input
+          : { ...input, payload: input.context.parsedBody });
         if (authorized === false) {
           return {
             ok: false,
@@ -1847,6 +1844,10 @@ export async function createDatafnServer<TContext = any>(
           ok: false,
           error: normalizePluginAuthorizationError(error, plugin.name),
         };
+      }
+      if (readIndex !== undefined) {
+        const error = invalidCombinedRead(input.context.parsedBody, readIndex);
+        if (error) return { ok: false, error };
       }
     }
     return { ok: true };
@@ -2121,34 +2122,42 @@ export async function createDatafnServer<TContext = any>(
         }
 
         const reads = action === "query" && Array.isArray(structuralPayload) && structuralPayload.length > 0
-          ? structuralPayload
+          ? [...structuralPayload]
           : undefined;
+        if (reads) enrichedCtx.parsedBody = reads;
         const authorizationPayloads = reads ?? [structuralPayload];
-        const runAuthorization = <T>(read: unknown, authorize: () => Promise<T>) =>
-          reads ? withQueryRuleBody(enrichedCtx, read, authorize) : authorize();
+        const runAuthorization = <T>(index: number, authorize: () => Promise<T>) =>
+          reads ? withQueryRuleBody(enrichedCtx, reads[index], async () => {
+            const decision = await authorize();
+            reads[index] = enrichedCtx.parsedBody;
+            return decision;
+          }) : authorize();
 
-        for (const read of authorizationPayloads) {
-          const pluginAuthorization = await runAuthorization(read, () => authorizePlugins({
+        for (const [index, read] of authorizationPayloads.entries()) {
+          const pluginAuthorization = await runAuthorization(index, () => authorizePlugins({
             action,
             request: req,
             context: enrichedCtx,
             payload: read,
-          }));
+          }, reads ? index : undefined));
           if (!pluginAuthorization.ok) {
-            await emitDataFnEvent({
-              domain: "datafn",
-              type: "datafn.authorization.denied",
-              severity: "warn",
-              requestId: requestId(req),
-              outcome: "denied",
-              metadata: dataFnAuthorizationDeniedMetadata(req, action, "plugin-authorize"),
-            });
+            const { error } = pluginAuthorization;
+            if (error.code === "FORBIDDEN") {
+              await emitDataFnEvent({
+                domain: "datafn",
+                type: "datafn.authorization.denied",
+                severity: "warn",
+                requestId: requestId(req),
+                outcome: "denied",
+                metadata: dataFnAuthorizationDeniedMetadata(req, action, "plugin-authorize"),
+              });
+            }
             return completeDatafnResponse({
               action,
               request: req,
               context: enrichedCtx,
               payload,
-              response: errorResponse(pluginAuthorization.error, 403),
+              response: errorResponse(error, error.code === "FORBIDDEN" ? 403 : 400),
             });
           }
         }
@@ -2157,9 +2166,9 @@ export async function createDatafnServer<TContext = any>(
         const queryKvAccess: (KvKeyAccess | undefined)[] | undefined = reads ? [] : undefined;
         // Check authorization if configured - only called AFTER successful JSON parse
         const authorize = config.authorize;
-        for (const read of authorizationPayloads) {
+        for (const [index, read] of authorizationPayloads.entries()) {
           if (!authorize) break;
-          const authorized = await runAuthorization(read, async () => authorize.call(config, enrichedCtx, action, read));
+          const authorized = await runAuthorization(index, async () => authorize.call(config, enrichedCtx, action, read));
           if (!authorized || (authorized !== true && (!authorized.kvKeys || hasKvRelations))) {
             await emitDataFnEvent({
               domain: "datafn",
@@ -2178,6 +2187,16 @@ export async function createDatafnServer<TContext = any>(
                 { code: "FORBIDDEN", message: "Authorization denied", details: { path: "$" } },
                 403,
               ),
+            });
+          }
+          const invalidRead = invalidCombinedRead(reads?.[index], reads ? index : undefined);
+          if (invalidRead) {
+            return completeDatafnResponse({
+              action,
+              request: req,
+              context: enrichedCtx,
+              payload,
+              response: errorResponse(invalidRead),
             });
           }
           const access = authorized === true

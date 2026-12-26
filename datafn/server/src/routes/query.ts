@@ -880,9 +880,9 @@ export function createQueryHandler(
           for (const [index, read] of transformedQueries.entries()) {
             hookedResults.push(await applyReadResultHooks(read, results[index]));
           }
-          return runAfterQuery(
+          return withQueryRuleBody(ctx, body, () => runAfterQuery(
             transformedQueries, hookedResults, hookCtx, plugins, logger, "afterQueryList",
-          );
+          ));
         };
 
         // PHASE_11: Enforce read permissions for each query (VAL-001: deny-by-default)

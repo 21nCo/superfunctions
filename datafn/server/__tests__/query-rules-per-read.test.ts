@@ -338,20 +338,23 @@ describe("server rules for combined reads", () => {
     const kvRead = { resource: "kv", version: 1, select: ["id", "value"], sort: ["id:asc"] };
     const a = { id: kvId("a"), value: "alpha" };
     const b = { id: kvId("b"), value: "beta" };
-    const { database, send } = await start({
+    const { database, server, send } = await start({
       databaseSupportsExactKvIds: true,
-      authorize: (_ctx, _action, payload) => {
+      authorize: (context, _action, payload) => {
         const { limit } = payload as { limit?: number };
-        if (limit === 1) return { kvKeys: { read: ["a"] } };
+        if (limit === 1) {
+          context.parsedBody = kvRead;
+          return { kvKeys: { read: ["a"] } };
+        }
         if (limit === 2) return { kvKeys: { read: ["b"] } };
         return true;
       },
     });
     await seedFixture(database, { records: { kv: [b, a], note: [note] } });
-    expect(await send("query", [{ ...kvRead, limit: 1 }, noteRead, { ...kvRead, limit: 2 }, kvRead]))
-      .toMatchObject({ status: 200, body: { result: [
-        { data: [a] }, { data: [note] }, { data: [b] }, { data: [a, b] },
-      ] } });
+    const input = [{ ...kvRead, limit: 1 }, noteRead, { ...kvRead, limit: 2 }, kvRead];
+    const result = [{ data: [a] }, { data: [note] }, { data: [b] }, { data: [a, b] }];
+    await expect(send("query", input)).resolves.toMatchObject({ status: 200, body: { result } });
+    await expect(server.executor.query(input)).resolves.toMatchObject(result);
   });
 
   it("applies public link rules to every resource in the request", async () => {
@@ -424,6 +427,106 @@ describe("server rules for combined reads", () => {
     expect(refused.status).toBe(429);
     expect(refused.body).not.toHaveProperty("rulesPerRead");
   });
+
+  it.each(["plugin", "host"])("executes reads replaced by %s authorization on both transports", async (stage) => {
+    const replacement = { ...taskRead, filters: { title: "Missing task" } };
+    const replaceTask = (ctx: RulesContext, payload: unknown) => {
+      if ((payload as typeof taskRead).resource === "task") ctx.parsedBody = replacement;
+    };
+    const observe = vi.fn();
+    const observeListBody = vi.fn();
+    const observeResponseBody = vi.fn();
+    const { database, server, send } = await start({
+      authorize(context, _action, payload) {
+        observe("host", payload, context.parsedBody);
+        if (stage === "host") replaceTask(context, payload);
+        return true;
+      },
+      plugins: [{
+        name: "replace-task-read",
+        runsOn: ["server"],
+        authorize({ context, payload }) {
+          if (stage === "plugin") replaceTask(context, payload);
+        },
+      }, {
+        name: "observe-reads",
+        runsOn: ["server"],
+        authorize({ context, payload }) {
+          observe("plugin", payload, context.parsedBody);
+        },
+        beforeQuery({ context }, payload) {
+          const ctx = context as RulesContext;
+          observe("before", payload, ctx.parsedBody);
+          ctx.parsedBody = noteRead;
+        },
+        afterQuery({ context }) {
+          (context as RulesContext).parsedBody = noteRead;
+        },
+        afterQueryList({ context }) {
+          const ctx = context as RulesContext;
+          observeListBody(ctx.parsedBody);
+          ctx.parsedBody = noteRead;
+        },
+      }],
+      routeHooks: { afterResponse({ context, response }) {
+        observeResponseBody(context.parsedBody);
+        return response;
+      } },
+    });
+    await seedFixture(database, { records: { task: [task], note: [note] } });
+
+    for (const { input, result } of [
+      { input: reads, result: [{ data: [] }, { data: [note] }] },
+      { input: [taskRead], result: [{ data: [] }] },
+      { input: taskRead, result: { data: [] } },
+    ]) {
+      await expect(send("query", input)).resolves.toMatchObject({ status: 200, body: { result } });
+      await expect(server.executor.query(input)).resolves.toMatchObject(result);
+    }
+
+    const pluginRead = stage === "plugin" ? replacement : taskRead;
+    expect(observe.mock.calls.slice(0, 6)).toEqual([
+      ["plugin", pluginRead, pluginRead], ["plugin", noteRead, noteRead],
+      ["host", pluginRead, pluginRead], ["host", noteRead, noteRead],
+      ["before", replacement, replacement], ["before", noteRead, noteRead],
+    ]);
+    expect(observeListBody).toHaveBeenNthCalledWith(1, [replacement, noteRead]);
+    expect(observeResponseBody).toHaveBeenNthCalledWith(1, [replacement, noteRead]);
+  });
+
+  it.each(["plugin", "host"].flatMap((stage) => [null, [taskRead], false].map((replacement) => ({ stage, replacement }))))(
+    "rejects $replacement from $stage authorization before any read on both transports",
+    async ({ stage, replacement }) => {
+      const { calls, config } = recordRules();
+      const replace = (ctx: RulesContext, payload: unknown) => {
+        if ((payload as typeof noteRead).resource === "note") ctx.parsedBody = replacement;
+      };
+      const { database, server, send } = await start({
+        ...config,
+        authorize(context, _action, payload) {
+          if (stage === "host") replace(context, payload);
+          return true;
+        },
+        plugins: [{
+          name: "replace-note-read",
+          runsOn: ["server"],
+          authorize({ context, payload }) {
+            if (stage === "plugin") replace(context, payload);
+          },
+        }, ...(config.plugins ?? [])],
+      });
+      const findMany = vi.spyOn(database, "findMany");
+      const error = { code: "DFQL_INVALID", details: { path: "[1]" } };
+      await expect(send("query", reads)).resolves.toMatchObject({ status: 400, body: { ok: false, error } });
+      await expect(server.executor.query(reads)).rejects.toMatchObject({ status: 400, ...error });
+      expect(calls.filter(({ rule }) => rule === "before")).toEqual([]);
+      if (stage === "plugin") {
+        expect(calls.filter(({ rule }) => rule === "plugin").map(({ payload }) => payload))
+          .toEqual([taskRead, taskRead]);
+      }
+      expect(findMany).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([undefined, 501])("limits combined reads on both transports (configured limit: %s)", async (maxBatchSize) => {
     const { calls, config } = recordRules();

@@ -191,8 +191,10 @@ Server rules run for each read of a combined request (an array sent to
 `POST /datafn/query`). Plugin authorization runs for all reads, then the host
 `authorize` callback runs for all reads, then `beforeQuery` runs for all reads.
 Each pass runs in request order, one read at a time, and exposes that read as
-`parsedBody` on the shared context. A slow authorization rule adds its cost
-for each read. A refusal stops the whole request before any read executes.
+`parsedBody` on the shared context. Assigning a query object to `parsedBody`
+during authorization replaces the read for subsequent rules and execution.
+A slow authorization rule adds its cost for each read. A refusal stops the
+whole request before any read executes.
 When the host returns a `kvKeys` policy, it applies only to that read.
 
 `afterQuery` receives the transformed read and its own result. Use

@@ -26,6 +26,18 @@ export async function withQueryRuleBody<T>(
   }
 }
 
+export function invalidCombinedRead(
+  read: unknown,
+  index: number | undefined,
+): { code: "DFQL_INVALID"; message: string; details: { path: string } } | undefined {
+  if (index === undefined || (read !== null && typeof read === "object" && !Array.isArray(read))) return;
+  return {
+    code: "DFQL_INVALID",
+    message: "Invalid DFQL: a combined request requires one query object per read",
+    details: { path: `[${index}]` },
+  };
+}
+
 export async function runBeforeQuery(
   query: unknown,
   ctx: { schema: DatafnHookContext["schema"]; context?: unknown },
@@ -38,21 +50,9 @@ export async function runBeforeQuery(
   for (const group of groups) {
     const result = await runBeforeHook(group, "server", "beforeQuery", hookCtx, current);
     if (!result.ok) return result;
-    const replacement = result.value;
-    if (
-      combinedReadIndex !== undefined &&
-      (replacement === null || typeof replacement !== "object" || Array.isArray(replacement))
-    ) {
-      return {
-        ok: false,
-        error: {
-          code: "DFQL_INVALID",
-          message: "Invalid DFQL: a combined request requires one query object per read",
-          details: { path: `[${combinedReadIndex}]` },
-        },
-      };
-    }
-    current = replacement;
+    const error = invalidCombinedRead(result.value, combinedReadIndex);
+    if (error) return { ok: false, error };
+    current = result.value;
   }
   return { ok: true, query: current };
 }
