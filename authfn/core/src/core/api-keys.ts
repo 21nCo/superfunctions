@@ -624,7 +624,7 @@ async function writeUnrevokedApiKey(
 }
 
 /**
- * Runs one write of a key's row, or a lookup by hash. An adapter's error can hold the row,
+ * Runs one write of a key's row, or a lookup or deletion by hash. An adapter's error can hold the row,
  * the secret's hash included, and a failed request reports its error in an
  * event. So only the error's class and code are kept, as the cause.
  */
@@ -812,20 +812,20 @@ export function createApiKeyCredentialPlacementSource(
     },
     async removeOrphaned(credential) {
       // A root key's credential names no user, because it is never indexed; its row does.
-      const userId = credential.userId ?? (await config.database.findOne<AuthFnApiKeyRecord>({
+      const userId = credential.userId ?? (await keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
         model: 'api_keys',
         where: [{ field: 'secretHash', operator: 'eq', value: credential.credentialHash }],
         namespace: namespace(config)
-      }))?.userId;
+      }), 'The API key could not be read'))?.userId;
       if (userId == null || await findUserById(config, userId)) return false;
-      const removed = await config.database.deleteMany({
+      const removed = await keepRowOutOfErrors(() => config.database.deleteMany({
         model: 'api_keys',
         where: [
           { field: 'secretHash', operator: 'eq', value: credential.credentialHash },
           { field: 'userId', operator: 'eq', value: userId }
         ],
         namespace: namespace(config)
-      });
+      }), 'The API key could not be deleted');
       return Number.isFinite(removed) && removed > 0;
     }
   };

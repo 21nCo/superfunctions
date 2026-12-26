@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { createRouter, type Router } from '@superfunctions/http';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
@@ -866,6 +867,16 @@ describe('AuthFn API key credential placements', () => {
       .toMatchObject({ apiKeys: 2, users: 1 });
     // A row whose owner went without it: the next backfill deletes it.
     await us.config.database.deleteMany({ model: 'users', where: [{ field: 'id', operator: 'eq', value: bob.user.id }], namespace: 'authfn' });
+    for (const method of ['findOne', 'deleteMany'] as const) {
+      const fail = async (args: { model: string; where: unknown }) => {
+        if (args.model === 'api_keys') throw new Error(JSON.stringify(args.where));
+        return null;
+      };
+      const failing = { ...us.config, database: { ...us.config.database, [method]: fail } as never };
+      const error = await backfillAuthFnCredentialPlacements(failing, { now }).then(() => null, (thrown) => thrown);
+      expect(error).toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR' });
+      expect(inspect(error, { depth: 9 })).not.toContain(bob.root.record.secretHash);
+    }
     expect(await backfillAuthFnCredentialPlacements(us.config, { now })).toMatchObject({ removed: 1, skipped: { 'orphaned:api_key': 1 } });
     expect(await us.config.database.findMany({ model: 'api_keys', where: [], namespace: 'authfn' })).toEqual([]);
   });
