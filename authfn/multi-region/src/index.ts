@@ -45,6 +45,7 @@ export type {
   AuthFnMultiRegionRegionConfig,
   AuthFnMultiRegionRegistrationInput,
   AuthFnRegionLookupRecord,
+  AuthFnRoutingCellConfig,
   MultiRegionPluginConfig,
   MultiRegionPluginRuntimeConfig
 } from 'authfn/plugin-types';
@@ -53,6 +54,7 @@ export {
   classifyAuthFnRoute,
   createAuthFnCanonicalGateway,
   createAuthFnCellPlacementMiddleware,
+  createAuthFnVerifiedCallerReader,
   createInMemoryAuthFnPlacementDirectory,
   createInMemoryAuthFnRoutingReplayStore,
   createStoreBackedAuthFnPlacementDirectory,
@@ -84,6 +86,7 @@ interface AuthFnOwnedDeletionFence {
   epoch: number;
 }
 export type {
+  AuthFnCallerRefusal,
   AuthFnCanonicalGateway,
   AuthFnCanonicalGatewayOptions,
   AuthFnCellPlacementMiddlewareOptions,
@@ -95,7 +98,9 @@ export type {
   AuthFnIdentityMoveCallbacks,
   AuthFnRouteClassification,
   AuthFnRouteScope,
-  AuthFnRoutingRequestBinding
+  AuthFnRoutingRequestBinding,
+  AuthFnVerifiedCallerReaderOptions,
+  AuthFnVerifiedCallerResult
 } from 'authfn/core/gateway-routing';
 export {
   createAuthFnBearerIdentityResolver,

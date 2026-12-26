@@ -1527,7 +1527,12 @@ describe("CLI OAuth authentication", () => {
       const file = credentials();
       const write = file.setProfile.bind(file);
       vi.spyOn(file, "setProfile").mockImplementation((name, profile) => {
-        const saved = credentials().listProfiles().includes(name) ? credentials().getProfile(name) : undefined;
+        let saved: credentialModule.CredentialProfile | undefined;
+        try {
+          saved = file.getProfile(name);
+        } catch (error) {
+          if (!(error instanceof credentialModule.MissingProfileError)) throw error;
+        }
         if (fails(pendingOf(saved), pendingOf(profile))) throw new Error("test-credential-write-failure");
         write(name, profile);
       });
@@ -1972,6 +1977,7 @@ describe("CLI OAuth authentication", () => {
       await expectLoggedOutAndRevoked(auth, initialAccessToken, rotated);
     });
 
+    // The full journal recovery sequence has taken 5.7 s on Windows CI (#832).
     it("keeps a reissued bearer protected after a same-grant login whose install write fails", async () => {
       // A0 is installed until 80 s, retained until 60 s, and a crashed reissue holds it until 100 s.
       const { at, auth } = await crashedReissue({ reinstall: true });
@@ -1992,7 +1998,7 @@ describe("CLI OAuth authentication", () => {
       expect(provider.state.revocationAttempts).not.toContain(initialAccessToken);
       expect(await provider.tokenStatus(initialAccessToken)).toBe(204);
       await expectLoggedOutAndCleared(auth, initialAccessToken);
-    });
+    }, process.platform === "win32" ? 10_000 : undefined);
 
     it("records a protected bearer an unstaged failed login reissued after one failed write, so grant end revokes it", async () => {
       const at = steppedClock();
