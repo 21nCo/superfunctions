@@ -115,7 +115,7 @@ describe("walkjson-unbounded-container-expansion", () => {
     ["an array's hole", () => Object.assign(new Array(2), [neighbor]), (shared) => { shared[1] = marker; }, REDACTED, false],
     ["the value of a pair", () => ["client_secret", neighbor], (shared) => { shared[1] = marker; }, REDACTED, false],
     ["a list that becomes a pair", () => ["display", neighbor], (shared) => { shared[0] = "client_secret"; shared[1] = marker; }, neighbor, false],
-    ["a large array it shortens", () => new Array(600_000).fill(neighbor), (shared) => { shared.length = 1; shared[0] = marker; }, neighbor, true],
+    ["a large array it shortens", () => new Array(600_000).fill(1), (shared) => { shared.length = 1; shared[0] = marker; }, neighbor, true],
   ])("captures what a sibling writes between two names into %s", (_kind, make, write, first, incomplete) => {
     const body = () => {
       const shared = make();
