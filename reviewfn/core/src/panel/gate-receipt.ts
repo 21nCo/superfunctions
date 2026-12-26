@@ -16,6 +16,7 @@ interface GateReceiptContext {
   readonly commit: string;
   /** A private key with at least 32 random bytes, retained by the trusted verifier for later checks. */
   readonly receiptBindingKey: KeyObject;
+  readonly secrets?: readonly string[];
 }
 
 export interface DisplayGateReceipt {
@@ -55,14 +56,15 @@ export async function verifyAndDeriveGateReceipt(
   if (verified.status === "failed") return verified;
 
   const live = verified.proof.receipt;
+  const secrets = Array.isArray(expected.secrets) ? expected.secrets : [];
   const receipt: DisplayGateReceipt = {
     kind: "display-gate-receipt",
-    gateId: redactDisplayText(live.gateId),
-    runId: redactDisplayText(live.runId),
-    attemptId: redactDisplayText(live.attemptId),
+    gateId: redactDisplayText(live.gateId, secrets),
+    runId: redactDisplayText(live.runId, secrets),
+    attemptId: redactDisplayText(live.attemptId, secrets),
     policyDigest: receiptBinding(receiptBindingKey, "policy", policyDigest),
     commit: live.commit,
-    command: redactArgv(live.argv),
+    command: redactArgv(live.argv, secrets),
     // Match the representation JSON uses for a negative zero exit code.
     terminal: { status: "completed", exitCode: Math.abs(live.terminal.exitCode) },
     stdout: live.stdout,

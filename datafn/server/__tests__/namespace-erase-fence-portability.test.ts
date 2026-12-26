@@ -1182,6 +1182,8 @@ describe.skipIf(!postgresUrl)("namespace fence on PostgreSQL", { timeout: 15_000
 });
 
 const mysqlUrl = process.env.DATAFN_TEST_MYSQL_URL;
+/** The tables an erase writes to in the step that records a planned change. */
+const replayTables = ["__datafn_idempotency", "__datafn_changes"] as const;
 
 describe.skipIf(!mysqlUrl)("namespace fence on MySQL", { timeout: 15_000 }, () => {
   const schemaName = `data175_${process.pid}_${Date.now()}`;
@@ -1364,21 +1366,21 @@ describe.skipIf(!mysqlUrl)("namespace fence on MySQL", { timeout: 15_000 }, () =
     await expectNoMutation(owner);
   });
 
-  it("refuses an erase before its hooks when the receipt table, which holds the erase's plan, is not InnoDB", async () => {
+  it.each(replayTables)("refuses an erase before its hooks when %s, which its replay step writes to, is not InnoDB", async (table) => {
     await seedHookTables(owner);
-    await owner.rawSql!.execute("ALTER TABLE __datafn_idempotency ENGINE=MyISAM");
+    await owner.rawSql!.execute(`ALTER TABLE ${table} ENGINE=MyISAM`);
     server = await serve(owner, { plugins: [addOn()] });
     await expect(server.eraseNamespace(namespace)).rejects.toMatchObject({
       code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED",
-      message: expect.stringContaining('table "__datafn_idempotency" must use the InnoDB engine; run ALTER TABLE __datafn_idempotency ENGINE=InnoDB'),
+      message: expect.stringContaining(`table "${table}" must use the InnoDB engine; run ALTER TABLE ${table} ENGINE=InnoDB`),
     });
     expect(await hookRows(owner)).toEqual(["a", "a2", "other"]);
     expect(await namespaceEraseGeneration(owner, namespace)).toBe(0);
-    await owner.rawSql!.execute("ALTER TABLE __datafn_idempotency ENGINE=InnoDB");
+    await owner.rawSql!.execute(`ALTER TABLE ${table} ENGINE=InnoDB`);
     await expect(server.eraseNamespace(namespace)).resolves.toMatchObject({ deleted: { test_hook: 2 } });
   });
 
-  it("keeps a planned change when the receipt table stops using InnoDB during an erase", async () => {
+  it.each(replayTables)("records a planned change once when %s stops using InnoDB during an erase", async (table) => {
     const other = "org:other";
     const grants = "__datafn_permissions_global";
     const plan = "datafn.namespace-erase.plan";
@@ -1398,25 +1400,26 @@ describe.skipIf(!mysqlUrl)("namespace fence on MySQL", { timeout: 15_000 }, () =
         ...tx,
         internal: {
           ...tx.internal,
-          // The replay step fails after it dropped its plan row, a drop that MyISAM does not roll back.
-          async delete(table, where) {
-            const removed = await tx.internal.delete(table, where);
+          // The replay step fails after its writes, which MyISAM does not roll back.
+          async delete(target, where) {
+            const removed = await tx.internal.delete(target, where);
             if (failing && where.some(({ value }) => value === `${plan}:test-part`)) throw new Error("test connection lost");
             return removed;
           },
         },
       }), options),
     }, { plugins: [addOn(async () => {
-      if (failing) await owner.rawSql!.execute("ALTER TABLE __datafn_idempotency ENGINE=MyISAM");
+      if (failing) await owner.rawSql!.execute(`ALTER TABLE ${table} ENGINE=MyISAM`);
     })] });
 
     const refusal = await server.eraseNamespace(namespace).then(() => "completed", (error: Error) => error.message);
     expect(await planned()).toHaveLength(1);
     expect(await recorded()).toEqual([]);
     expect(refusal).toContain("must use InnoDB");
+    expect(refusal).toContain(`run ALTER TABLE ${table} ENGINE=InnoDB`);
 
     failing = false;
-    await owner.rawSql!.execute("ALTER TABLE __datafn_idempotency ENGINE=InnoDB");
+    await owner.rawSql!.execute(`ALTER TABLE ${table} ENGINE=InnoDB`);
     await expect(server.eraseNamespace(namespace)).resolves.toMatchObject({ pendingPlanParts: 0 });
     expect(await planned()).toEqual([]);
     expect(await recorded()).toHaveLength(1);

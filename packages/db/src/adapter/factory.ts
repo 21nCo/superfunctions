@@ -19,12 +19,14 @@ import type {
   AdapterContext,
   AdapterImplementation,
   DeleteManyParams,
+  FindManyParams,
   LibraryOptions,
   Logger,
   TransactionAdapter,
+  UpsertParams,
   WhereNode,
 } from './types.js';
-import { assertNoWhereGroups, listSupportedWhereClauses } from './where-groups.js';
+import { assertNoWhereGroups, isWhereGroup, listSupportedWhereClauses, MAX_WHERE_GROUP_DEPTH } from './where-groups.js';
 import {  NamespaceManager } from '../utils/namespace.js';
 import {
   registerAdapterCodecs,
@@ -63,9 +65,9 @@ export function wrapDeleteManyReturning(
   execute: (params: DeleteManyParams) => Promise<unknown[]>,
 ): NonNullable<TransactionAdapter['deleteManyReturning']> {
   return async (params) => {
-    context.log.debug('deleteManyReturning', params);
     const where: WhereNode[] | undefined = params.where;
     assertNoWhereGroups(where, 'deleteManyReturning');
+    logQuery(context, 'deleteManyReturning', params);
     rejectJsonArrayMembershipInDeleteReturning(where);
     rejectIcontainsInDeleteReturning(where);
     validateExactTextWhere(where);
@@ -227,14 +229,14 @@ function wrapAdapter(
 
     // CRUD operations with transformation
     async create(params) {
-      context.log.debug('create', params);
+      logQuery(context, 'create', params);
       const transformed = await context.transformInput(params.data, params.model, 'create');
       const result = await implementation.create({ ...params, data: transformed });
       return context.transformOutput(result, params.model);
     },
 
     async findOne(params) {
-      context.log.debug('findOne', params);
+      logQuery(context, 'findOne', params);
       const result = await implementation.findOne({
         ...params,
         where: prepareWhere(params.model, params.where),
@@ -243,7 +245,7 @@ function wrapAdapter(
     },
 
     async findMany(params) {
-      context.log.debug('findMany', params);
+      logQuery(context, 'findMany', params);
       const results = await implementation.findMany({
         ...params,
         where: prepareWhere(params.model, params.where),
@@ -265,7 +267,7 @@ function wrapAdapter(
     }),
 
     async update(params) {
-      context.log.debug('update', params);
+      logQuery(context, 'update', params);
       const transformed = await context.transformInput(params.data, params.model, 'update');
       const result = await implementation.update({
         ...params,
@@ -276,7 +278,7 @@ function wrapAdapter(
     },
 
     async delete(params) {
-      context.log.debug('delete', params);
+      logQuery(context, 'delete', params);
       return implementation.delete({
         ...params,
         where: prepareWhere(params.model, params.where),
@@ -285,7 +287,7 @@ function wrapAdapter(
 
     // Batch operations
     async createMany(params) {
-      context.log.debug('createMany', params);
+      logQuery(context, 'createMany', params);
       const transformed = await Promise.all(
         params.data.map((d) => context.transformInput(d, params.model, 'create'))
       );
@@ -294,7 +296,7 @@ function wrapAdapter(
     },
 
     async updateMany(params) {
-      context.log.debug('updateMany', params);
+      logQuery(context, 'updateMany', params);
       const transformed = await context.transformInput(params.data, params.model, 'update');
       return implementation.updateMany({
         ...params,
@@ -304,7 +306,7 @@ function wrapAdapter(
     },
 
     async deleteMany(params) {
-      context.log.debug('deleteMany', params);
+      logQuery(context, 'deleteMany', params);
       return implementation.deleteMany({
         ...params,
         where: prepareWhere(params.model, params.where),
@@ -313,7 +315,7 @@ function wrapAdapter(
 
     // Advanced operations
     async upsert(params) {
-      context.log.debug('upsert', params);
+      logQuery(context, 'upsert', params);
       const transformedCreate = await context.transformInput(
         params.create,
         params.model,
@@ -334,7 +336,7 @@ function wrapAdapter(
     },
 
     async count(params) {
-      context.log.debug('count', params);
+      logQuery(context, 'count', params);
       return implementation.count({
         ...params,
         where: prepareWhere(params.model, params.where),
@@ -398,6 +400,51 @@ function wrapAdapter(
   };
 }
 
+const noop = () => {};
+
+type LoggedQueryParams = Pick<FindManyParams, 'model' | 'select' | 'join' | 'orderBy' | 'limit' | 'offset'>
+  & Pick<UpsertParams, 'conflictTarget'>
+  & { where?: WhereNode[]; data?: Record<string, unknown> | Record<string, unknown>[] }
+  & Partial<Record<'create' | 'update', Record<string, unknown>>>;
+
+/**
+ * Logs the shape of a query. Record and filter values stay out, because they
+ * can be secrets such as password hashes and session token hashes. So does the
+ * namespace, which can name a tenant.
+ */
+function logQuery(context: AdapterContext, operation: string, params: LoggedQueryParams): void {
+  if (context.log.debug === noop) return;
+  const { model, select, join, orderBy, limit, offset, conflictTarget, where, data, create, update } = params;
+  const query = {
+    model,
+    select,
+    join,
+    orderBy,
+    limit,
+    offset,
+    conflictTarget,
+    where: where && describeWhere(where),
+    rows: Array.isArray(data) ? data.length : undefined,
+    data: data && fieldNames(data),
+    create: create && fieldNames(create),
+    update: update && fieldNames(update),
+  };
+  context.log.debug(operation, Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined)));
+}
+
+function fieldNames(data: Record<string, unknown> | Record<string, unknown>[]): string[] {
+  return [...new Set((Array.isArray(data) ? data : [data]).flatMap((record) => Object.keys(record)))];
+}
+
+/** Strings such as `userId eq`. Groups nested deeper than any query may be are left out. */
+function describeWhere(where: WhereNode[], depth = 0): unknown[] {
+  return where.map((node) => {
+    if (!isWhereGroup(node)) return `${node.connector === 'OR' ? 'OR ' : ''}${node.field} ${node.operator}`;
+    const nested = depth < MAX_WHERE_GROUP_DEPTH && Array.isArray(node.clauses);
+    return { [node.group]: nested ? describeWhere(node.clauses, depth + 1) : '...' };
+  });
+}
+
 /**
  * Create logger based on debug configuration
  */
@@ -405,8 +452,6 @@ function createLogger(
   debug?: boolean | { logQueries?: boolean; logResults?: boolean; logTransactions?: boolean }
 ): Logger {
   const isDebug = typeof debug === 'boolean' ? debug : debug?.logQueries ?? false;
-
-  const noop = () => {};
 
   if (!isDebug) {
     return {

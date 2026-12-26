@@ -122,10 +122,17 @@ export interface AuthFnApiKeyRecord {
   userId?: string | null;
   name?: string | null;
   externalIdentity?: string | null;
+  role?: 'customer' | 'root';
+  /** What a root key covers; null for a customer key. */
+  rootScope?: { type: 'tenant'; userId: string | null; externalIdentity: string } | { type: 'installation' } | null;
   /** Leading characters of the secret, for telling keys apart; null on older keys. */
   displayPrefix?: string | null;
   enabled?: boolean;
   status?: 'active' | 'disabled' | 'expired' | 'revoked';
+  /** The key this one replaces, after a rotation. */
+  replacesKeyId?: string | null;
+  /** The key that replaces this one, after a rotation. */
+  replacedByKeyId?: string | null;
   scopes?: string[] | null;
   metadata?: Record<string, unknown> | null;
   expiresAt?: Date | string | null;

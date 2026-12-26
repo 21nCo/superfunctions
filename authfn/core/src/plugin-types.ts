@@ -270,6 +270,21 @@ export interface AuthFnDirectRoutingConfig extends AuthFnCanonicalRoutingBase {
   cell?: never;
 }
 
+/** How a regional cell verifies the gateway's routing assertions. */
+export interface AuthFnRoutingCellConfig {
+  regionId: string;
+  audience: string;
+  keyring: AuthFnRoutingKeyring;
+  replayStore: AuthFnRoutingReplayStore;
+  clockSkewSeconds?: number;
+  /**
+   * Accepts assertions from gateways that still send the legacy request binding (clear path
+   * and query plus an unkeyed body digest). Defaults to true; set false once every gateway
+   * sends the keyed binding.
+   */
+  acceptLegacyRequestBinding?: boolean;
+}
+
 export interface AuthFnGatewayRoutingConfig extends AuthFnCanonicalRoutingBase {
   mode: 'gateway';
   publicAuthority: string;
@@ -280,19 +295,7 @@ export interface AuthFnGatewayRoutingConfig extends AuthFnCanonicalRoutingBase {
   /** Resolves persisted user IDs to the exact stable placement key used by the gateway. */
   identityKeyForUserId: (userId: string) => string | Promise<string>;
   /** Required by a regional cell to validate gateway assertions. */
-  cell?: {
-    regionId: string;
-    audience: string;
-    keyring: AuthFnRoutingKeyring;
-    replayStore: AuthFnRoutingReplayStore;
-    clockSkewSeconds?: number;
-    /**
-     * Accepts assertions from gateways that still send the legacy request binding (clear path
-     * and query plus an unkeyed body digest). Defaults to true; set false once every gateway
-     * sends the keyed binding.
-     */
-    acceptLegacyRequestBinding?: boolean;
-  };
+  cell?: AuthFnRoutingCellConfig;
 }
 
 export type AuthFnCanonicalRoutingConfig =

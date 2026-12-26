@@ -231,7 +231,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
 
       const executeMutation = async () => {
         // Get existing value
-        const existing = await this.get<Record<string, unknown>>(key);
+        const existing = storage ? await this.get<Record<string, unknown>>(key) : null;
 
         // Validate existing value is an object
         if (
@@ -286,8 +286,9 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
             params.debounceMs,
             async (mutation) => {
               // Validate existing value is an object (before mutation)
-              const existing = await this.get<Record<string, unknown>>(key);
-              
+              const needsRead = storage || mutation.mutationId?.startsWith(KV_SET_MUTATION_ID_PREFIX);
+              const existing = needsRead ? await this.get<Record<string, unknown>>(key) : null;
+
               if (
                 existing !== null &&
                 (typeof existing !== "object" || Array.isArray(existing))
@@ -298,11 +299,11 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
                   details: { path: "value" },
                 };
               }
-              
+
               // mutation.record now contains the accumulated patch fields
               // Wrap it in { value: patch } and let deep merge handle it
               const patchValue = mutation.record as Record<string, unknown>;
-              
+
               // Execute the mutation with patch wrapped in value field
               const sent = await sendMutation(key, {
                 ...mutation,

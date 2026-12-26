@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.42
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- Dragging a scroll-area thumb keeps the grabbed point under the pointer, also in RTL. The position used to be measured against the moving thumb itself, so it jumped. The thumb stays with the pointer when its track or content changes size during a drag.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
+
+## 0.0.41
+
+- Update exact UIfn dependency pins for the switched-off elevation shadow fix.
+
 ## 0.0.40
 
 - Add `createUIFnStickyHeaderAdapterBinding`, which publishes a sticky header row's rendered height on the scrolling root.

@@ -17,6 +17,7 @@ The HTTP framework middleware (`http/express`, `http/fastify`, `http/hono`,
 | `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below (compatible with the `next` package) |
 | `@logfn/core/browser` | Everything runtime-neutral plus `captureBrowserErrors` and `attachFlushHooks`; no server code |
 | `@logfn/core/server` | Everything runtime-neutral plus `registerProcessHandlers` |
+| `@logfn/core/conformance/key-decision-events.json` | Key-decision event fixtures for producers and consumers |
 | `@logfn/core/conformance/redaction-vectors.json` | Shared redaction vectors (also used by the Python package) |
 
 Each entry ships ESM (`.js`), CommonJS (`.cjs`) and type declarations. No
@@ -53,7 +54,8 @@ when `url` is given.
 
 - Levels: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. The default is
   `info` when `NODE_ENV` is `production`, otherwise `debug`.
-- `child({ name, level, ctx, trustedContext, tags })` inherits sinks, pipeline and context.
+- `child({ name, level, ctx, trustedContext, tags, correlation })` inherits sinks, pipeline,
+  context and correlation ids.
 - An `Error` context is logged as `ctx.error`; any other non-record context
   (string, array, `Date`, `String` wrapper, bytes) as `ctx.value`, never
   spread. Non-array tags (also `baseTags` and child `tags`) are ignored; a child without `ctx` adds none.
@@ -107,6 +109,21 @@ when `url` is given.
   sink throws at once or its promise rejects later (also through child
   loggers or another logger's `onError`); that failure goes to
   `console.error` instead, so one error cannot start a loop.
+- `stats()` shows what was lost, for the logger, its parent and its children
+  together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
+  - The outer `dropped` counts events lost before any sink, because a pipeline
+    stage or the logger failed. Sampled events are not counted.
+  - `sinks` has one entry per distinct configured sink. Its `dropped` counts events by reason:
+    `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
+    `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
+    cover every logger that uses that sink. A custom sink can report those too,
+    from a synchronous `stats()` that returns `droppedByReason`. It must leave
+    out events whose call threw or rejected: the logger counts those.
+  - `pending` counts async calls that have not settled. It keeps rising when a
+    custom sink never settles, so bound the queue of such a sink yourself.
+  - Reasons are a fixed list and values are numbers, so the counts hold no event
+    content and do not grow with traffic. Read them from a health check or a
+    metrics job; they start at zero with each process.
 - `registerProcessHandlers(logger)` (server entry): on SIGTERM or SIGINT it
   logs the signal, flushes once, logs nothing after that flush and exits
   with 143 or 130 (128 + the signal number). A second signal while that
@@ -130,6 +147,20 @@ when `url` is given.
   for `ctx` replaces it. A `trusted` over `MAX_TRAVERSAL` gets that marker
   already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
+
+### Correlation and per-sink event copies
+
+```typescript
+const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
+requestLog.info("request accepted"); // requestId and userId are top-level event fields
+```
+
+- `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
+  `createLogger` or `child()`, is copied from the object's own fields. A child's
+  values are merged over its parent's, and `undefined` clears an inherited
+  value. IDs are strings. Other values are written as text, like tags.
+  `userId` and `tenantId` are hidden only by the pipeline's or sinks' redaction.
+- Each sink receives its own copy of an event, so a sink may change it.
 
 ## Key-decision events
 
@@ -168,6 +199,29 @@ that has more than 28 characters left without its separators and readable parts
 `KeyDecisionEventError`, so catch it where an event must not affect a decision;
 `validateKeyDecisionEvent` returns the issues. Neither repeats the refused
 input.
+
+Send the event through a logger, not by calling a sink yourself. A logging call
+never throws and never awaits a sink's promise, so a sink that fails or hangs
+asynchronously cannot change or hold up the decision, and `logger.stats()`
+counts what was lost. Synchronous work of a sink still runs inside the call:
+
+```ts
+const { requestId, traceId, spanId } = event.correlation;
+const { userId, tenantId } = event.identity;
+const log = logger.child({ correlation: { requestId, traceId, spanId, userId, tenantId } });
+log[event.decision === "deny" ? "warn" : "info"](event.eventType, { keyDecision: event });
+```
+
+The logger writes its own `name`, `ts` and tags around the event, so a consumer
+must rely only on `ctx.keyDecision`, read with `fromKeyDecisionLogEvent`.
+
+`@logfn/core/conformance/key-decision-events.json` holds fixtures for both sides.
+`logEvent` is what `toKeyDecisionLogEvent(event)` returns, and a consumer reads
+the same `event` back from it (or `received`, where `sinkHttp` redacts scopes).
+`refused` lists
+events a consumer must refuse. The contract has no minor versions: an older
+consumer refuses any newer version and any added field, so upgrade consumers
+before producers.
 
 A scope whose owner is an HTTP auth header name (`authorization`, `cookie`,
 `apikey`, `x-…`, or a name ending in `-key`, `-token`, `-secret`, `-session` and the
@@ -314,7 +368,7 @@ Posts `{"events": [...]}` to `url` in batches.
   retries as that takes, and never rejects; events logged while it waits keep
   their interval timer. `close()` drops later events and settles everything
   accepted before it. `stats()` returns
-  `{ queued, inFlight, sent, dropped, failedBatches }`; `onDrop(count, reason)`
+  `{ queued, inFlight, sent, dropped, droppedByReason, failedBatches }`; `onDrop(count, reason)`
   and `onError(error)` report losses.
 - Background timers are unref'd so they do not keep a Node process alive;
   while a caller awaits `flush()` or `close()` the retry backoff and request

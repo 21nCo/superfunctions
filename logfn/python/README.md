@@ -45,7 +45,8 @@ adds an HTTP sink only when `url` is given.
   parameters of those names. An exception passed as the context is logged as
   `ctx["error"]`.
   Any other non-dict context (call, `base_context` or child `ctx`) is logged as `ctx["value"]`, never merged; tags that are not a list or tuple (also `base_tags` and child `tags`) are ignored, never split into characters.
-- `child(name=, level=, ctx=, tags=)` inherits sinks, pipeline and context.
+- `child(name=, level=, ctx=, tags=, correlation=)` inherits sinks, pipeline,
+  context and correlation ids.
 - Logging calls and `await logger.flush()` never raise. Pipeline and sink
   failures go to `on_error(error, context)` (default: stderr). `flush()`
   first waits for async sink calls scheduled before it (also those made
@@ -83,6 +84,19 @@ adds an HTTP sink only when `url` is given.
   removed; then the message is shortened. A custom sink receives the
   sanitized event without a size bound.
 - Timestamps are RFC3339 UTC with milliseconds (`2026-01-14T12:00:00.000Z`).
+
+### Correlation ids
+
+```python
+request_log = logger.child(correlation={"requestId": "request-123", "userId": "user-7"})
+request_log.info("request accepted")  # requestId and userId are top-level event fields
+```
+
+- `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
+  `create_logger`, `Logger` or `child()`, is copied. A child's values are merged
+  over its parent's; `None` clears an inherited one. Ids are strings; any other
+  value is written as text, like a tag. `userId` and `tenantId` are not hidden
+  by default: only the pipeline's and sinks' own redaction applies.
 
 ## Redaction
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseDtcgTokens, validateTokenTheme } from '@uifn/tokens';
 import { createBrandTheme } from '../brand';
 import { createThemeProvider, FIRST_PARTY_THEMES, listFirstPartyThemes } from '../provider';
-import { UIFnThemeError, mountTheme, themeToCSS, type ThemeStyleSheet } from '../mount';
+import { UIFnThemeError, mountTheme, themeToCSS, themeToVars, type ThemeStyleSheet } from '../mount';
 
 describe('runtime theme mounting', () => {
   it('exposes required first-party themes', () => {
@@ -124,6 +124,40 @@ describe('runtime theme mounting', () => {
     expect(mounted.css).toContain('--uifn-density-compact:1;');
     expect(themeToCSS(theme)).toBe(mounted.css);
     expect(density).toMatchObject({ compact: { $value: '{density.comfortable}' } });
+  });
+
+  it('writes a switched-off elevation shadow as a value that fits a box-shadow list', () => {
+    const theme = structuredClone(FIRST_PARTY_THEMES['uifn-light']);
+    const unchanged = themeToVars(theme);
+    const raised = '0 1px 2px rgb(0 0 0 / 10%)';
+    const $extensions = { uifn: { fallbackValue: raised } };
+    theme.tokens.elevation = {
+      shadow: {
+        sm: { $type: 'shadow', $value: 'none' },
+        md: { $type: 'shadow', $value: '{elevation.shadow.sm}', $extensions },
+        lg: { $type: 'shadow', $value: '{effect.off}', $extensions },
+        overlay: { $type: 'shadow', $value: raised },
+      },
+    };
+    theme.tokens.effect = { off: { $type: 'shadow', $value: 'none' } };
+
+    const vars = themeToVars(theme);
+    expect(vars).toEqual({
+      ...unchanged,
+      '--uifn-elevation-shadow-sm': '0 0 transparent',
+      '--uifn-elevation-shadow-md': '0 0 transparent',
+      '--uifn-elevation-shadow-lg': '0 0 transparent',
+      '--uifn-elevation-shadow-overlay': raised,
+      '--uifn-effect-off': 'none',
+    });
+
+    const css = themeToCSS(theme);
+    for (const size of ['sm', 'md', 'lg']) {
+      expect(css).toContain(`--uifn-elevation-shadow-${size}:0 0 transparent;`);
+    }
+    expect(css).toContain(`--uifn-elevation-shadow-overlay:${raised};`);
+    expect(css).toContain('--uifn-effect-off:none;');
+    expect(mountTheme(theme)).toMatchObject({ vars, css });
   });
 
   it('TV-STYLE-002 supports runtime root mounting and cleanup', () => {

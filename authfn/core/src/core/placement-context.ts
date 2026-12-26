@@ -26,7 +26,7 @@ import {
   AuthFnValidationError,
   toAuthFnError
 } from './errors.js';
-import { findActiveApiKeyOwner, isApiKeyEnabled } from './api-keys.js';
+import { findActiveApiKeyOwner, findApiKeyById, isApiKeyEnabled } from './api-keys.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
 import { getMultiRegionPluginConfig } from './regions.js';
 import { readStoredScopeGrant } from './scopes.js';
@@ -462,6 +462,14 @@ function principalFromCookieState(
   return principalFromSession(cookieState.sessionRecord, cookieState.user, cookieState.session.methods);
 }
 
+function assertApiKeyUsable(record: AuthFnApiKeyRecord, now: Date): void {
+  if (record.revokedAt) throw new AuthFnApiKeyRevokedError();
+  if (!isApiKeyEnabled(record)) throw new AuthFnUnauthenticatedError();
+  if (record.expiresAt && record.expiresAt.getTime() <= now.getTime()) {
+    throw new AuthFnUnauthenticatedError();
+  }
+}
+
 async function resolveApiKeyPrincipal(
   config: AuthFnRuntimeConfig,
   secret: string,
@@ -471,23 +479,23 @@ async function resolveApiKeyPrincipal(
     // Same keyed lookup AuthFn uses for API keys (not password storage).
     // codeql[js/insufficient-password-hash]
     const secretHash = hashSecret(secret);
-    const record = await config.database.findOne<AuthFnApiKeyRecord>({
+    const found = await config.database.findOne<AuthFnApiKeyRecord>({
       model: 'api_keys',
       where: [{ field: 'secretHash', operator: 'eq', value: secretHash }],
       namespace: namespace(config)
     });
-    if (!record) return null;
-    if (record.revokedAt) throw new AuthFnApiKeyRevokedError();
-    if (!isApiKeyEnabled(record)) throw new AuthFnUnauthenticatedError();
-    if (record.expiresAt && record.expiresAt.getTime() <= now().getTime()) {
-      throw new AuthFnUnauthenticatedError();
-    }
-    const userId = typeof record.userId === 'string' ? record.userId : undefined;
+    if (!found) return null;
+    assertApiKeyUsable(found, now());
+    const userId = typeof found.userId === 'string' ? found.userId : undefined;
     if (!userId) throw new AuthFnUnauthenticatedError();
     // Same owner-eligibility rule as authenticateApiKey: a deleted or
     // disabled owner leaves the key authenticating as no one.
     const user = await findActiveApiKeyOwner(config, userId);
     if (!user) throw new AuthFnUnauthenticatedError();
+    // The key may have been disabled or revoked since it was read above.
+    const record = await findApiKeyById(config, found.id);
+    if (!record) throw new AuthFnUnauthenticatedError();
+    assertApiKeyUsable(record, now());
     // Same grant authenticateApiKey gives session.scopes: only stored scopes
     // the current registry can grant reach the derived and signed context.
     const scopes = readStoredScopeGrant(config.scopes, record.scopes);

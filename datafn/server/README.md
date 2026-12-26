@@ -115,11 +115,12 @@ interface DatafnServerConfig<TContext = any> {
   /** Database adapter (e.g. drizzleAdapter, memoryAdapter) */
   database?: Adapter;
 
-  /** Server-side plugins */
-  plugins?: DatafnPlugin[];
+  /** Server-side plugins. Import DatafnServerComposablePlugin from @datafn/server. */
+  plugins?: DatafnServerComposablePlugin[];
 
   /**
-   * Authorization callback. Called on every request after JSON parsing.
+   * Authorization callback. Called after JSON parsing, once per read for
+   * a nonempty combined query and once per request elsewhere.
    * Return true to allow, false to reject with 403 FORBIDDEN.
    */
   authorize?: (
@@ -185,6 +186,23 @@ interface DatafnServerConfig<TContext = any> {
   dbMapping?: DbMapping;
 }
 ```
+
+Server rules run for each read of a combined request (an array sent to
+`POST /datafn/query`). Plugin authorization runs for all reads, then the host
+`authorize` callback runs for all reads, then `beforeQuery` runs for all reads.
+Each pass runs in request order, one read at a time, and exposes that read as
+`parsedBody` on the shared context. Assigning a query object to `parsedBody`
+during authorization replaces the read for subsequent rules and execution.
+A slow authorization rule adds its cost for each read. A refusal stops the
+whole request before any read executes.
+When the host returns a `kvKeys` policy, it applies only to that read.
+
+`afterQuery` receives the transformed read and its own result. Use
+`afterQueryList` to transform the full result list after the per-read hooks.
+A list of one still returns a list by default. An empty list is authorized
+once by the plugins and host and returns an empty list without query hooks.
+Rate limiting and route response hooks still run once for the request.
+Successful query envelopes include `rulesPerRead: true` beside `ok` and `result`.
 
 ### DbMapping
 
@@ -871,14 +889,24 @@ Behavior:
   namespace: earlier releases do not read the new rows, so they do not see an
   erase that a newer worker runs.
 - With a transactional adapter and row-level namespace isolation, mutations,
-  pushes and atomic transacts take the namespace fence before applying changes. A failure to take it (a lock or connection
+  pushes, atomic transacts and creating a public link take the namespace fence
+  before applying changes. A failure to take it (a lock or connection
   timeout, a lost connection, an exhausted serialization retry) is retryable
   and leaves no mutation receipt. An erase generation change returns
   `CONFLICT`. These transactions and the transactional erase require a SQL
   adapter that exposes its dialect. On MySQL, `__datafn_meta` must use
   InnoDB, and so must `__datafn_idempotency` for a write with a `clientId` and
   a `mutationId`, whose receipt it holds. A database that cannot provide the fence refuses writes with
-  `retryable: false`.
+  `retryable: false`, and so does an adapter that reports transactions but has
+  no `rawSql`.
+  A public link, its grant and its activation commit together, and its
+  directory entry follows. `POST /datafn/public-links` answers 409 `CONFLICT`
+  with `retryable: true` while an erase is unfinished, or when one starts before
+  the entry is written; the erase removes a link committed before it. It answers
+  500 when the entry cannot be written, also if an erase started before. An erase
+  that starts later removes the link and its entry. If the erase state cannot be
+  read after the entry is written, the link stays and a warning is logged.
+  Revoking a link takes no fence.
   A push that spans a completed erase gives its later changes sequences above
   those the erase wrote.
   A push fails as a whole, with nothing written, when such an adapter's
@@ -898,8 +926,9 @@ Behavior:
   can never finish is refused before it blocks writes, where DataFn can tell
   in advance (a legacy grant table without the expected columns, or the SQLite
   cycle below, a missing internal table that cannot be created, or on MySQL a
-  `__datafn_idempotency` table, which holds the erase's plan, that is not
-  InnoDB). If a call fails later with
+  `__datafn_idempotency` table, which holds the erase's plan, or a
+  `__datafn_changes` table, which holds its delete changes, that is not
+  InnoDB; the error gives the `ALTER TABLE` statement). If a call fails later with
   `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`, or an earlier release left such an
   erase unfinished, correct the rows or the table directly in the database,
   not through DataFn, then call the erase again.

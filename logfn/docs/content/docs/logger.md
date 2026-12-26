@@ -5,7 +5,8 @@ description: "Create a logger, log at each level, add child loggers and flush pe
 
 - Levels: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. The default is
   `info` when `NODE_ENV` is `production`, otherwise `debug`.
-- `child({ name, level, ctx, trustedContext, tags })` inherits sinks, pipeline and context.
+- `child({ name, level, ctx, trustedContext, tags, correlation })` inherits sinks, pipeline,
+  context and correlation ids.
 - An `Error` context is logged as `ctx.error`; any other non-record context
   (string, array, `Date`, `String` wrapper, bytes) as `ctx.value`, never
   spread. Non-array tags (also `baseTags` and child `tags`) are ignored; a child without `ctx` adds none.
@@ -60,6 +61,21 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   sink throws at once or its promise rejects later (also through child
   loggers or another logger's `onError`); that failure goes to
   `console.error` instead, so one error cannot start a loop.
+- `stats()` shows what was lost, for the logger, its parent and its children
+  together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
+  - The outer `dropped` counts events lost before any sink, because a pipeline
+    stage or the logger failed. Sampled events are not counted.
+  - `sinks` has one entry per distinct configured sink. Its `dropped` counts events by reason:
+    `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
+    `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
+    cover every logger that uses that sink. A custom sink can report those too,
+    from a synchronous `stats()` that returns `droppedByReason`. It must leave
+    out events whose call threw or rejected: the logger counts those.
+  - `pending` counts async calls that have not settled. It keeps rising when a
+    custom sink never settles, so bound the queue of such a sink yourself.
+  - Reasons are a fixed list and values are numbers, so the counts hold no event
+    content and do not grow with traffic. Read them from a health check or a
+    metrics job; they start at zero with each process.
 - `registerProcessHandlers(logger)` (server entry): on SIGTERM or SIGINT it
   logs the signal, flushes once, logs nothing after that flush and exits
   with 143 or 130 (128 + the signal number). A second signal while that
@@ -83,3 +99,17 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   for `ctx` replaces it. A `trusted` over `MAX_TRAVERSAL` gets that marker
   already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
+
+## Correlation and per-sink event copies
+
+```typescript
+const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
+requestLog.info("request accepted"); // requestId and userId are top-level event fields
+```
+
+- `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
+  `createLogger` or `child()`, is copied from the object's own fields. A child's
+  values are merged over its parent's, and `undefined` clears an inherited
+  value. IDs are strings. Other values are written as text, like tags.
+  `userId` and `tenantId` are hidden only by the pipeline's or sinks' redaction.
+- Each TypeScript sink receives its own copy of an event, so a sink may change it.
