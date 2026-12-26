@@ -14,7 +14,12 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
     CaddyProxyController: class extends actual.CaddyProxyController {
       // The command stub stands in for a Caddy that holds its listeners and
       // serves the committed configuration until the test says otherwise.
-      constructor(stateDir: string) { super(stateDir, undefined, undefined, async () => listeners.accepting, async () => listeners.accepting); }
+      constructor(stateDir: string) {
+        // A timed-out test's cleanup can still change process.env.PATH. Resolve
+        // only this state's stub, including when Caddy reloads or rolls back.
+        const env = { ...process.env, PATH: path.join(stateDir, "..", "tools"), XDG_DATA_HOME: stateDir };
+        super(stateDir, undefined, undefined, async () => listeners.accepting, async () => listeners.accepting, { env });
+      }
       // Physical owner and listener preflight is covered by the proxy suites.
       override async assertActivationReady(): Promise<void> {}
     },
@@ -26,7 +31,7 @@ import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isPort
 import { ComposeController } from "@devfn/compose";
 import { ProcessSupervisor, processBirthSignature } from "@devfn/processes";
 import { CaddyProxyController } from "@devfn/proxy";
-import { CADDY_STUB, SERVER, stubbedProxy } from "./proxy-fixture.js";
+import { CADDY_STUB, SERVER, createProxyStub } from "./proxy-fixture.js";
 import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../src/index.js";
 import { closeListener, tryListen } from "../../test-support/proxy-test-listeners.mjs";
 
@@ -45,7 +50,7 @@ async function exitedProcess(): Promise<{ pid: number; birthSignature: string }>
 }
 
 it("reports degraded for a dead Caddy owner, a lost listener or an interrupted route switch, and up repairs the switch", async () => {
-  const { root, stateDir, ownerFile, birthSignature, restore } = await stubbedProxy("devfn-proxy-readiness-");
+  const { root, stateDir, ownerFile, birthSignature } = await createProxyStub("devfn-proxy-readiness-");
   const orchestrator = new DevFnOrchestrator();
   const config = processConfig(true);
   try {
@@ -74,13 +79,12 @@ it("reports degraded for a dead Caddy owner, a lost listener or an interrupted r
   } finally {
     listeners.accepting = true;
     await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
-    restore();
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
 
 it("removes routes preactivated by an interrupted replacement when the profile no longer selects a proxy", async () => {
-  const { root, stateDir, restore } = await stubbedProxy("devfn-proxy-reverted-");
+  const { root, stateDir } = await createProxyStub("devfn-proxy-reverted-");
   const orchestrator = new DevFnOrchestrator();
   const config = processConfig(false);
   try {
@@ -98,13 +102,12 @@ it("removes routes preactivated by an interrupted replacement when the profile n
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
   } finally {
     await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
-    restore();
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
 
 it("keeps the original error when a replacement's route activation fails without changing route state", async () => {
-  const { root, stateDir, caddy, restore } = await stubbedProxy("devfn-proxy-unchanged-rollback-");
+  const { root, stateDir, caddy } = await createProxyStub("devfn-proxy-unchanged-rollback-");
   const orchestrator = new DevFnOrchestrator();
   const config = processConfig(true);
   try {
@@ -122,13 +125,12 @@ it("keeps the original error when a replacement's route activation fails without
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready", urls: first.urls });
   } finally {
     await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
-    restore();
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
 
 it("removes routes only for instances with conclusive no-lifecycle evidence", async () => {
-  const { root, stateDir, birthSignature, restore } = await stubbedProxy("devfn-proxy-orphans-");
+  const { root, stateDir, birthSignature } = await createProxyStub("devfn-proxy-orphans-");
   const orphan = createServer((socket) => socket.destroy());
   const running = createServer((socket) => socket.destroy());
   try {
@@ -157,7 +159,6 @@ it("removes routes only for instances with conclusive no-lifecycle evidence", as
     expect(committed.routes.map((route) => route.instanceId).sort()).toEqual(["live", "running"]);
     expect((await sibling())[0].port).toBe(ports.orphan);
   } finally {
-    restore();
     try { await Promise.all([orphan, running].filter((server) => server.listening).map(closeListener)); }
     finally { await rm(root, { recursive: true, force: true }); }
   }
@@ -232,7 +233,6 @@ for (const { kind, gated } of interruptions) {
     const root = await mkdtemp(path.join(tmpdir(), "devfn-proxy-interrupted-owner-"));
     const stateDir = path.join(root, "state");
     const toolsDir = path.join(root, "tools");
-    const originalPath = process.env.PATH;
     const markActive = FilePortRegistry.prototype.markActive;
     const config = validateDevFnConfig(kind === "process"
       ? { version: 1, project: { id: "fixture" }, ports: { app: {} },
@@ -247,7 +247,6 @@ for (const { kind, gated } of interruptions) {
       await writeFile(path.join(root, "server.mjs"), SERVER);
       await writeFile(path.join(root, "compose.yaml"), "services:\n  api:\n    image: busybox\n    command: [httpd, -f, -p, '80']\n");
       await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
-      process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
       const birthSignature = await processBirthSignature(process.pid);
       if (!birthSignature) throw new Error("Fixture process has no birth signature.");
       await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
@@ -283,7 +282,6 @@ for (const { kind, gated } of interruptions) {
       FilePortRegistry.prototype.markActive = markActive;
       for (const managed of receipt?.processes ?? []) await new ProcessSupervisor().stop(managed).catch(() => undefined);
       for (const managed of receipt?.services ?? []) await new ComposeController().stop(managed).catch(() => undefined);
-      if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
       if (kind === "Compose" && receipt?.services[0]) {
         await promisify(execFile)("docker", ["network", "rm", `${receipt.services[0].projectName}_default`]).catch(() => undefined);
       }
@@ -293,7 +291,7 @@ for (const { kind, gated } of interruptions) {
 }
 
 it("recovers the routes of a ready lifecycle whose owner died after an earlier reconcile collected its leases", async () => {
-  const { root, stateDir, restore } = await stubbedProxy("devfn-proxy-dead-ready-");
+  const { root, stateDir } = await createProxyStub("devfn-proxy-dead-ready-");
   const orchestrator = new DevFnOrchestrator();
   const config = processConfig(true);
   try {
@@ -310,7 +308,6 @@ it("recovers the routes of a ready lifecycle whose owner died after an earlier r
     expect(await routedInstances(stateDir)).toEqual([]);
   } finally {
     await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
-    restore();
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 60_000);
