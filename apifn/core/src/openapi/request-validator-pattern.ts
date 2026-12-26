@@ -1,0 +1,197 @@
+/** The longest value, in characters, that a parameter with a `pattern` accepts. */
+export const MAX_PATTERN_VALUE_LENGTH = 1000;
+
+/** The most match steps an accepted pattern may need on a value of that length: a few milliseconds of work. */
+const MAX_STEPS = 5_000_000;
+/** The most sequences the alternatives of one pattern may expand to. */
+const MAX_SEQUENCES = 1000;
+/** The largest character class that can count as the required character between two repetitions. */
+const MAX_MEMBERS = 1000;
+
+/**
+ * One character position. `cost` is its share of the step limit: engines test Unicode property sets and long
+ * classes far more slowly than one character. `members` lists every character it matches, when that is a
+ * short, known list.
+ */
+interface Atom {
+  matcher: RegExp;
+  cost: number;
+  members?: readonly string[];
+}
+
+/** Atoms repeated a variable number of times, taking up to `longest` characters. */
+interface Repetition {
+  repeated: readonly Atom[];
+  longest: number;
+}
+
+type Item = Atom | Repetition | "^" | "$";
+
+const ESCAPE =
+  /\\(?:[dDwWsS]|[pP]\{[^}]+\}|[tnvfr0]|c[A-Za-z]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|u\{[\da-fA-F]+\}|[\^$\\.*+?()[\]{}|/-])/uy;
+const QUANTIFIER = /[*+?]|\{(\d+)(?:(,)(\d*))?\}/uy;
+const CONTROL_ESCAPES: Record<string, string> = { t: "\t", n: "\n", v: "\v", f: "\f", r: "\r", "0": "\0" };
+
+function charactersBetween(first: string, last: string): string[] | undefined {
+  const start = first.codePointAt(0)!;
+  const size = last.codePointAt(0)! - start + 1;
+  return size > MAX_MEMBERS ? undefined : Array.from({ length: size }, (_, index) => String.fromCodePoint(start + index));
+}
+
+const DIGITS = charactersBetween("0", "9")!;
+const SHORT_CLASSES: Record<string, readonly string[]> = {
+  d: DIGITS,
+  w: [...DIGITS, ...charactersBetween("A", "Z")!, ...charactersBetween("a", "z")!, "_"],
+  s: [..."\t\n\v\f\r \u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff", ...charactersBetween("\u2000", "\u200a")!],
+};
+
+/** The characters an escape matches, or undefined when they are too many to list. */
+function escapeMembers(escape: string): readonly string[] | undefined {
+  const kind = escape[1]!;
+  if (/[dws]/.test(kind)) return SHORT_CLASSES[kind];
+  if (/[DWSpP]/.test(kind)) return undefined;
+  if (kind === "c") return [String.fromCharCode(escape.charCodeAt(2) % 32)];
+  if (kind === "x" || kind === "u") {
+    const code = Number.parseInt(escape.slice(2).replace(/[{}]/g, ""), 16);
+    // Two surrogate escapes in a row are one character, which this reader does not join.
+    if (code >= 0xd800 && code <= 0xdfff) throw new Error("uses a surrogate escape; write the character itself");
+    return [String.fromCodePoint(code)];
+  }
+  return [CONTROL_ESCAPES[kind] ?? kind];
+}
+
+/** Reads a valid Unicode-mode pattern into the sequences its alternatives expand to. Throws on any other syntax. */
+function readSequences(source: string): Item[][] {
+  let at = 0;
+  const eat = (text: string) => {
+    if (!source.startsWith(text, at)) return false;
+    at += text.length;
+    return true;
+  };
+  const eatMatch = (expression: RegExp) => {
+    expression.lastIndex = at;
+    const match = expression.exec(source);
+    if (match) at += match[0].length;
+    return match;
+  };
+  /** Reads one literal or escape. */
+  const readMember = (): readonly string[] | undefined => {
+    if (source[at] === "\\") {
+      const escape = eatMatch(ESCAPE);
+      if (!escape) throw new Error("uses an escape other than a character or character class, such as a backreference");
+      return escapeMembers(escape[0]);
+    }
+    const literal = String.fromCodePoint(source.codePointAt(at)!);
+    at += literal.length;
+    return [literal];
+  };
+  /** Reads a character class after its `[`. */
+  const readClass = (): string[] | undefined => {
+    let members: string[] | undefined = eat("^") ? undefined : [];
+    while (!eat("]")) {
+      let next = readMember();
+      if (next?.length === 1 && source[at] === "-" && source[at + 1] !== "]") {
+        at += 1;
+        next = charactersBetween(next[0]!, readMember()![0]!);
+      }
+      members = members && next && members.length + next.length <= MAX_MEMBERS ? [...members, ...next] : undefined;
+    }
+    return members;
+  };
+  const readTerm = (): Item[][] => {
+    if (eat("^")) return [["^"]];
+    if (eat("$")) return [["$"]];
+    if (eat("(")) {
+      if (source[at] === "?" && !eat("?:")) throw new Error("uses a lookahead, lookbehind, named group or inline flag");
+      const group = readAlternatives();
+      at += 1;
+      return group;
+    }
+    const start = at;
+    const members = eat("[") ? readClass() : eat(".") ? undefined : readMember();
+    const text = source.slice(start, at);
+    const cost = 1 + 10 * (text.match(/\\p\{/gi)?.length ?? 0) + Math.floor(text.length / 20);
+    return [[{ matcher: new RegExp(`^${text}$`, "u"), cost, members }]];
+  };
+  const readQuantified = (): Item[][] => {
+    const term = readTerm();
+    const quantifier = eatMatch(QUANTIFIER);
+    if (!quantifier) return term;
+    if (source[at] === "?") throw new Error("uses a lazy repetition");
+    if (term.length > 1) throw new Error("repeats a group that holds alternatives");
+    const atoms = term[0]!.filter((item): item is Atom => typeof item === "object" && "matcher" in item);
+    if (atoms.length < term[0]!.length) throw new Error("repeats a group that holds a variable repetition or an anchor");
+    if (atoms.length === 0) throw new Error("repeats an empty group");
+
+    const [symbol, least, comma, most] = quantifier;
+    if (least !== undefined && (comma === undefined || Number(least) === Number(most || Infinity))) {
+      if (atoms.length * Number(least) > MAX_PATTERN_VALUE_LENGTH) {
+        throw new Error(`needs a value longer than ${MAX_PATTERN_VALUE_LENGTH} characters`);
+      }
+      return [Array.from({ length: Number(least) }, () => atoms).flat()];
+    }
+    const times = symbol === "?" ? 1 : Number(most || Infinity);
+    return [[{ repeated: atoms, longest: Math.min(atoms.length * times, MAX_PATTERN_VALUE_LENGTH) }]];
+  };
+  const readAlternatives = (): Item[][] => {
+    const alternatives: Item[][] = [];
+    do {
+      let sequences: Item[][] = [[]];
+      while (at < source.length && source[at] !== "|" && source[at] !== ")") {
+        const next = readQuantified();
+        if (sequences.length * next.length > MAX_SEQUENCES) throw new Error("combines too many alternatives");
+        sequences = sequences.flatMap((head) => next.map((tail) => [...head, ...tail]));
+      }
+      alternatives.push(...sequences);
+      if (alternatives.length > MAX_SEQUENCES) throw new Error("combines too many alternatives");
+    } while (eat("|"));
+    return alternatives;
+  };
+  return readAlternatives();
+}
+
+/**
+ * The most steps one sequence takes on a value of the longest accepted length. After a repetition, every
+ * length it can take is tried until a character that neither it nor anything since can match; from there only
+ * one of those lengths is left, so the steps of two repetitions add up instead of multiplying.
+ */
+function countSteps(sequence: readonly Item[]): number {
+  let steps = 1;
+  let open: { lengths: number; passed: Set<Atom> } | undefined;
+  for (const item of sequence) {
+    if (typeof item === "string") continue;
+    if ("repeated" in item) {
+      if (open) {
+        throw new Error("has two variable repetitions without a required character between them that the first cannot match");
+      }
+      open = { lengths: item.longest, passed: new Set(item.repeated) };
+      // Each character is matched once and given back once.
+      steps += 2 * item.longest * Math.max(...item.repeated.map(({ cost }) => cost));
+      continue;
+    }
+    steps += item.cost * (open ? open.lengths : 1);
+    if (!open) continue;
+    const passed = [...open.passed];
+    if (item.members?.every((character) => !passed.some(({ matcher }) => matcher.test(character)))) open = undefined;
+    else open.passed.add(item);
+  }
+  // Without a leading ^, the search starts again at every character.
+  return sequence[0] === "^" ? steps : steps * MAX_PATTERN_VALUE_LENGTH;
+}
+
+/**
+ * Compiles a contract `pattern` whose matching time is bounded for every value of up to
+ * MAX_PATTERN_VALUE_LENGTH characters. This is a conservative rule, not a general analysis: a pattern it
+ * cannot place in the accepted syntax is refused. Throws an Error whose message continues "pattern '…'".
+ */
+export function compileBoundedPattern(source: string): RegExp {
+  let pattern: RegExp;
+  try {
+    pattern = new RegExp(source, "u");
+  } catch {
+    throw new Error("is not a valid Unicode regular expression");
+  }
+  const steps = readSequences(source).reduce((total, sequence) => total + countSteps(sequence), 0);
+  if (steps > MAX_STEPS) throw new Error("can take too long on a long value; anchor it with ^ or shorten it");
+  return pattern;
+}
