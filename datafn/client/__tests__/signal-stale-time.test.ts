@@ -81,6 +81,16 @@ async function comeBack(signal: any) {
 
 const fresh = { cache: { staleTimeMs: 30_000 } };
 
+function holdNextRead(): () => void {
+  let answer!: () => void;
+  vi.mocked(DefaultHttpTransport.prototype.query).mockImplementationOnce(
+    () => new Promise((resolve) => {
+      answer = () => resolve({ ok: true, result: { data: [], nextCursor: null } } as any);
+    }),
+  );
+  return () => answer();
+}
+
 describe("cache.staleTimeMs", () => {
   it("serves the cached result while fresh and re-reads once it is stale", async () => {
     const list = createClient().table("note").signal({ sort: ["label"] }, fresh);
@@ -117,6 +127,20 @@ describe("cache.staleTimeMs", () => {
     await visit(lookUp());
     expect((await comeBack(lookUp())).requests).toBe(0);
     expect((await comeBack(lookUp(0))).requests).toBe(1);
+  });
+
+  it.each([
+    ["per-signal option", {}, fresh, 1],
+    ["client default", { signals: { staleTimeMs: 30_000 } }, undefined, 1],
+    ["disabled option", { signals: { staleTimeMs: 30_000 } }, { cache: { staleTimeMs: 0 } }, 0],
+    ["no option", {}, undefined, 0],
+  ] as const)("honors the %s for a relation signal", async (_name, config, options, requests) => {
+    const relation = createClient(config).table("note").relation("tags");
+    const list = relation.signal("note:a", {}, options);
+    await visit(list);
+    expect((await comeBack(list)).requests).toBe(0);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect((await comeBack(list)).requests).toBe(requests);
   });
 
   it("re-reads after a failed refresh", async () => {
@@ -175,6 +199,7 @@ describe("local writes while no one subscribes", () => {
 
   it.each([
     ["only queries", [{ query: { resource: "note", version: 1 } }]],
+    ["a bare query", [{ resource: "note", version: 1 }]],
     ["no steps", []],
   ])("a transaction with %s causes none", async (_name, steps) => {
     const client = createClient();
@@ -246,19 +271,60 @@ describe("local writes while no one subscribes", () => {
     const client = createClient();
     const list = client.table("note").signal({ sort: ["label"] }, fresh);
     await visit(list);
-    let answer!: () => void;
-    vi.mocked(DefaultHttpTransport.prototype.query).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          answer = () => resolve({ ok: true, result: { data: [], nextCursor: null } } as any);
-        }),
-    );
+    const answer = holdNextRead();
     const reading = (list as any).raw.refresh();
     await settle();
     await client.table("tag").mutate(insert());
     answer();
     await reading;
     expect((await comeBack(list)).requests).toBe(1);
+  });
+
+  it("a read during a pending write stays stale until the write settles", async () => {
+    let finishMutation!: () => void;
+    const holdAfterMutation = new Promise<void>((resolve) => { finishMutation = resolve; });
+    const afterMutation = vi.fn(() => holdAfterMutation);
+    const client = createClient({
+      plugins: [{ name: "hold-after-save", runsOn: ["client"], afterMutation }] as any,
+    });
+    let commit!: () => void;
+    vi.mocked(DefaultHttpTransport.prototype.mutation).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        commit = () => resolve({ ok: true, result: { ok: true, affectedIds: [], errors: [] } } as any);
+      }),
+    );
+    const write = client.table("note").mutate(insert({ silent: true }));
+    const list = client.table("note").signal({}, fresh);
+    try {
+      await visit(list);
+      commit();
+      await settle();
+      expect(afterMutation).toHaveBeenCalledOnce();
+      expect((await comeBack(list)).requests).toBe(1);
+    } finally {
+      finishMutation();
+      await write;
+    }
+    expect((await comeBack(list)).requests).toBe(1);
+    expect((await comeBack(list)).requests).toBe(0);
+  });
+
+  it("queues a return read when the read in flight predates a silent write", async () => {
+    const client = createClient();
+    const list = client.table("note").signal({}, fresh);
+    await visit(list);
+    const answer = holdNextRead();
+    const reading = (list as any).raw.refresh();
+    await settle();
+    await client.table("tag").mutate(insert({ silent: true }));
+    const leave = list.subscribe(() => {});
+    await settle();
+    expect(queried).toEqual([]);
+    answer();
+    await reading;
+    await settle();
+    expect(queried).toEqual(["note"]);
+    leave();
   });
 
   it("clear() makes a cached result stale", async () => {
@@ -274,7 +340,60 @@ describe("local writes while no one subscribes", () => {
   });
 });
 
+describe("pulling into storage", () => {
+  it.each([
+    ["an empty per-table pull", { records: { note: [], other: [] }, deleted: {}, cursors: { note: "1" } }, 0],
+    ["a per-table deletion", { records: {}, deleted: { other: ["other:a"] }, cursors: { other: "1" } }, 1],
+    ["a global-cursor change", { changes: [
+      { serverSeq: 1, resource: "other", id: "other:a", op: "upsert", record: { id: "other:a", label: "new" } },
+    ], nextCursor: "1" }, 1],
+  ])("handles %s", async (_name, result, requests) => {
+    const client = createClient({ storage: new MemoryStorageAdapter() });
+    const list = client.table("note").signal({}, fresh);
+    await visit(list);
+    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
+      ok: true,
+      result: { ok: true, ...result },
+    });
+    await client.sync.pull({});
+    expect((await comeBack(list)).requests).toBe(requests);
+    expect((await comeBack(list)).requests).toBe(0);
+  });
+
+  it("invalidates a result after an applied page followed by a failed pull", async () => {
+    const storage = new MemoryStorageAdapter();
+    await storage.setCursor("other", "0");
+    const client = createClient({ storage, sync: { remote: "http://example.com", offlinability: true } });
+    const list = client.table("note").signal({}, fresh);
+    await visit(list);
+    const pull = vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ok: true,
+        records: { other: [{ id: "other:a", label: "new" }] },
+        deleted: {},
+        cursors: { other: "1" },
+        hasMore: true,
+      },
+    }).mockRejectedValueOnce(new Error("next page failed"));
+    await client.sync.pullNow();
+    expect(pull).toHaveBeenCalledTimes(2);
+    expect(await storage.getRecord("other", "other:a")).toMatchObject({ label: "new" });
+    expect((await comeBack(list)).requests).toBe(1);
+  });
+});
+
 describe("staleTimeMs above idleTtlMs", () => {
+  it("warns for a table signal even after an unsupported KV signal", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = createClient({ signals: { staleTimeMs: 2_000 } });
+    const cache = { idleTtlMs: 1_000 };
+    client.kv.signal("example-key", { cache });
+    expect(warn).not.toHaveBeenCalled();
+    client.table("note").signal({}, { cache });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("staleTimeMs"));
+  });
+
   it.each([
     ["is reported once per client", { staleTimeMs: 2000, idleTtlMs: 1000 }, "test", 1],
     ["is not reported for a signal kept alive", { staleTimeMs: 2000, idleTtlMs: 1000, keepAlive: true }, "test", 0],

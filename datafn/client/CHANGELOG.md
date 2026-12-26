@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0
+## 0.3.1
 
 ### Added
 
@@ -10,10 +10,10 @@
   `refreshing` meanwhile. Configure it with `sync.readRateLimitRetry`, which takes
   the same fields as `sync.cloneRateLimitRetry`; `maxRetries: 0` restores the
   earlier behaviour (DATA-216).
-- `cache.staleTimeMs` on a signal, and `signals.staleTimeMs` as the client's
-  default: a reader that returns within this time after the last successful read
-  gets the cached result without a request, unless this client wrote anything
-  since. The default, 0, re-reads on every return as before (DATA-219).
+- Table and relation query signals accept `cache.staleTimeMs`, with a client
+  default at `signals.staleTimeMs`. A returning reader can use the last
+  successful result within that time unless a write or sync change may have
+  made it stale. A value of 0 keeps the existing return behavior (DATA-219).
 
 ### Changed
 

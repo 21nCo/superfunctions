@@ -10,8 +10,8 @@ import type { DatafnRemoteAdapter } from "./client.js";
 import type { DatafnStorageAdapter } from "./storage.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { createClientError } from "./errors.js";
-import { applyCloneResult, applyPullResult } from "./sync/apply.js";
-import type { CloneResult, PullResult } from "./sync/apply.js";
+import { applyCloneResult, applyPullResult, pullChangedResources } from "./sync/apply.js";
+import type { ApplyPullWrite, CloneResult, PullResult } from "./sync/apply.js";
 import { cloneUp as executeCloneUp } from "./sync/cloneUp.js";
 import type { CloneUpOptions, CloneUpResult, CloneUpDeps } from "./sync/cloneUp.js";
 import type { DatafnPlugin, DatafnSchema, DatafnSignal } from "@datafn/core";
@@ -65,6 +65,7 @@ export function createSyncFacade(
   e2ee?: DatafnE2eeConfig,
   withLocalWrite: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
   repairEpoch: () => Promise<string> = async () => "0",
+  duringPullWrite?: ApplyPullWrite,
 ): SyncFacade {
   // Helper to get current timestamp
   const timestamp = getTimestamp || (() => Date.now());
@@ -180,10 +181,7 @@ export function createSyncFacade(
       if (result.cursors) {
         context.cursors = result.cursors;
       }
-      if (result.records) {
-        const resources = Object.keys(result.records).sort();
-        context.resources = resources;
-      }
+      context.resources = pullChangedResources(result);
       // Calculate cursor delta (difference between new and old cursors)
       if (result.cursors) {
         const cursorDeltas: Record<string, number> = {};
@@ -245,7 +243,8 @@ export function createSyncFacade(
       const epoch = await repairEpoch();
       return wrapSyncMethod("pull", "pull", payload, async (result) => {
         if (storage) {
-          await withLocalWrite(() => applyUnlessRepaired(epoch, () => applyPullResult(storage, result as PullResult)));
+          await withLocalWrite(() => applyUnlessRepaired(epoch, () =>
+            applyPullResult(storage, result as PullResult, duringPullWrite)));
         }
       });
     },

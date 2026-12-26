@@ -529,6 +529,7 @@ export function createTable<S extends DatafnSchema>(
               ...rest,
             },
             options,
+            { refreshOnReturn: true },
           );
         },
       };

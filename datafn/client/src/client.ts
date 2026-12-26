@@ -19,6 +19,7 @@ import {
   evaluateFilter as coreEvaluateFilter,
   normalizeFilterOps,
   normalizeTemporalQuery,
+  parseDatafnRequest,
   resolveEndpointResource,
 } from "@datafn/core";
 import { EventBus, type EventHandler } from "./events/bus.js";
@@ -604,8 +605,9 @@ const storageUsers = new WeakMap<object, number>();
 
 /** Whether every step of a transaction is a query, so it writes nothing. */
 function isReadOnlyTransact(payload: unknown): boolean {
-  const steps = (payload as { steps?: unknown } | null)?.steps;
-  return Array.isArray(steps) && steps.every((step) => step?.query && !step.mutation);
+  const parsed = parseDatafnRequest("transact", payload);
+  return parsed.ok && parsed.result.kind === "transact" &&
+    parsed.result.steps.every((step) => step.type === "query");
 }
 
 function _buildRawClient<S extends DatafnSchema>(
@@ -1298,6 +1300,7 @@ function _buildRawClient<S extends DatafnSchema>(
 
   lifecycle.remote = remote;
   const debouncerMap = new DebouncerMap();
+  const duringSignalWrite = <T>(write: () => Promise<T>) => signalRegistry.duringWrite(write);
 
   // Create SyncEngine (for offline push)
   let syncEngine: SyncEngine | undefined;
@@ -1318,6 +1321,7 @@ function _buildRawClient<S extends DatafnSchema>(
       config.searchProvider,
       config.searchIndexVersion,
       config.e2ee,
+      duringSignalWrite,
     );
     lifecycle.suspendOutbox = () => syncEngine!.suspendOutbox();
   }
@@ -1354,6 +1358,7 @@ function _buildRawClient<S extends DatafnSchema>(
     config.e2ee,
     syncEngine?.withLocalWrite.bind(syncEngine),
     syncEngine?.repairEpoch,
+    duringSignalWrite,
   );
 
   // Enhanced sync facade with start/stop/pullNow/cloneNow/reconcileNow
@@ -2514,6 +2519,7 @@ function _buildRawClient<S extends DatafnSchema>(
     runQuery,
     lifetime.signal,
     (query) => canQueryRunLocally(query, schema, resolvedStorage, nativeSyncConfig?.remoteMode),
+    config.signals?.staleTimeMs,
   );
 
   // Create table registry with client and signal registry (CLIENT-REG-001)

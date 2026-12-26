@@ -55,6 +55,7 @@ export type PullResultCanonical = {
 };
 
 export type PullResult = PullResultGlobalCursor | PullResultCanonical;
+export type ApplyPullWrite = (write: () => Promise<void>) => Promise<void>;
 
 /**
  * Apply clone result to local storage.
@@ -158,6 +159,24 @@ function isGlobalCursorPullResult(result: PullResult): result is PullResultGloba
   return "changes" in result && Array.isArray((result as any).changes);
 }
 
+/** Row changes, excluding empty table entries and cursor-only progress. */
+export function pullChangedResources(result: PullResult): string[] {
+  if (!result.ok) return [];
+  const resources = new Set<string>();
+  if (isGlobalCursorPullResult(result)) {
+    for (const change of result.changes) {
+      if (change.op === "delete" || change.record) resources.add(change.resource);
+    }
+  } else {
+    for (const rows of [result.records, result.merged, result.deleted]) {
+      for (const [resource, changes] of Object.entries(rows ?? {})) {
+        if (changes.length > 0) resources.add(resource);
+      }
+    }
+  }
+  return [...resources].sort();
+}
+
 /**
  * Apply pull result to local storage.
  * Supports both global-cursor and canonical per-table cursor formats.
@@ -165,16 +184,22 @@ function isGlobalCursorPullResult(result: PullResult): result is PullResultGloba
 export async function applyPullResult(
   storage: DatafnStorageAdapter,
   result: PullResult,
+  duringWrite?: ApplyPullWrite,
 ): Promise<void> {
   if (!result.ok) {
     return; // Don't apply failed results
   }
 
-  if (isGlobalCursorPullResult(result)) {
-    await applyPullResultGlobalCursor(storage, result);
-  } else {
-    await applyPullResultCanonical(storage, result as PullResultCanonical);
+  const apply = () => isGlobalCursorPullResult(result)
+    ? applyPullResultGlobalCursor(storage, result)
+    : applyPullResultCanonical(storage, result);
+  const hasJoinChanges = !isGlobalCursorPullResult(result) &&
+    Object.values(result.joins ?? {}).some((delta) => delta.upsert.length > 0 || delta.delete.length > 0);
+  if (duringWrite && (hasJoinChanges || pullChangedResources(result).length > 0)) {
+    await duringWrite(apply);
+    return;
   }
+  await apply();
 }
 
 /**

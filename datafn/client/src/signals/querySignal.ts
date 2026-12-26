@@ -24,6 +24,13 @@ export type QuerySignalInternalOptions = {
    * for `count: true`) instead of its records.
    */
   value?: "records" | "count";
+  /** Relation handles expose the raw signal and manage return reads here. */
+  refreshOnReturn?: boolean;
+};
+
+type QuerySignal<T> = DatafnSignal<T> & {
+  markChanged(): void;
+  setReturnStaleTime(staleTimeMs?: number, defaultStaleTimeMs?: number): void;
 };
 
 /**
@@ -78,7 +85,8 @@ function toDatafnError(error: any): DatafnError {
  * Signal registry for caching signals by dfqlKey
  */
 export class SignalRegistry {
-  private signals = new Map<string, DatafnSignal<any>>();
+  private signals = new Map<string, QuerySignal<any>>();
+  private pendingWrites = 0;
   private client: any;
   private eventBus: EventBus;
   private schema: DatafnSchema;
@@ -105,6 +113,7 @@ export class SignalRegistry {
     observedQuery?: ObservedQueryRunner,
     clientLifetime?: AbortSignal,
     canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
+    private defaultStaleTimeMs?: number,
   ) {
     this.client = client;
     this.eventBus = eventBus;
@@ -125,8 +134,12 @@ export class SignalRegistry {
       : dfqlKey(fullQuery);
 
     // Return cached signal if exists
-    if (this.signals.has(key)) {
-      return this.signals.get(key) as DatafnSignal<T>;
+    const cached = this.signals.get(key);
+    if (cached) {
+      if (internal?.refreshOnReturn) {
+        cached.setReturnStaleTime(options?.cache?.staleTimeMs, this.defaultStaleTimeMs);
+      }
+      return cached;
     }
 
     // Create new signal. It keeps its own copy of the query, so every later
@@ -144,7 +157,11 @@ export class SignalRegistry {
       this.observedQuery,
       this.clientLifetime,
       this.canReadLocally,
+      () => this.pendingWrites > 0,
     );
+    if (internal?.refreshOnReturn) {
+      signal.setReturnStaleTime(options?.cache?.staleTimeMs, this.defaultStaleTimeMs);
+    }
     this.signals.set(key, signal);
     return signal;
   }
@@ -158,20 +175,21 @@ export class SignalRegistry {
 
   /** Makes every signal re-read when a reader returns; see isFresh(). */
   markAllChanged(): void {
-    this.signals.forEach((signal) => (signal as { markChanged?: () => void }).markChanged?.());
+    this.signals.forEach((signal) => signal.markChanged());
   }
 
   /**
    * Runs a write made through this client. Its events may come later, as for
    * a debounced write, or never, as for a silent one, so signals are told
-   * here: before it, for a return while it runs, and once it has settled,
-   * for a read that ran meanwhile. A failed write may still have been applied.
+   * here: while any write is still running and once one settles, for a read
+   * that ran meanwhile. A failed write may still have been applied.
    */
   async duringWrite<T>(write: () => Promise<T>): Promise<T> {
-    this.markAllChanged();
+    this.pendingWrites++;
     try {
       return await write();
     } finally {
+      this.pendingWrites--;
       this.markAllChanged();
     }
   }
@@ -625,11 +643,13 @@ function createQuerySignal<T>(
   observedQuery?: ObservedQueryRunner,
   clientLifetime?: AbortSignal,
   canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
-): DatafnSignal<T> {
+  writePending?: () => boolean,
+): QuerySignal<T> {
   const countValue = internal?.value === "count";
   let currentValue: T | undefined;
   let currentCursor: string | null = null;
   const subscribers = new Set<(value: T) => void>();
+  let returnStaleTimeMs: number | undefined;
   let inFlight = false;
   let fullFetchSeq = 0;
   let isRefresh = false;
@@ -1061,7 +1081,7 @@ function createQuerySignal<T>(
       const phase = ctx?.phase;
       if (phase === "clone" || phase === "pull" || phase === "reconcile") {
         const affectedResources: string[] = ctx?.resources ?? [];
-        if (affectedResources.length > 0) changedSinceRead = true;
+        if (phase !== "pull" && affectedResources.length > 0) changedSinceRead = true;
         // Only refresh when specific resources that overlap with this signal's footprint
         // changed.  Removing the "length === 0" broadcast avoids refreshing all signals
         // (including KV) on every pull that returns no records (RC-3 / issue 2026-03-02-k7m4x9r8).
@@ -1225,6 +1245,7 @@ function createQuerySignal<T>(
 
   const signal = {
     subscribe(fn: (value: T) => void): () => void {
+      const returning = subscribers.size === 0;
       subscribers.add(fn);
 
       // Lazy fetch on first subscribe
@@ -1236,7 +1257,9 @@ function createQuerySignal<T>(
         // A write arrived while no one subscribed: re-read once. Decided
         // before delivering, since the handler may subscribe others. Queues
         // behind a read already in flight, which may predate the write.
-        if (staleWhileIdle && !disposed) {
+        const returnNeedsRead = returning && returnStaleTimeMs !== undefined && returnStaleTimeMs > 0 &&
+          (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(returnStaleTimeMs);
+        if (!disposed && (staleWhileIdle || returnNeedsRead)) {
           staleWhileIdle = false;
           fetchQuery(true).catch(() => {});
         }
@@ -1287,15 +1310,23 @@ function createQuerySignal<T>(
      */
     isFresh(staleTimeMs: number): boolean {
       if (lastReadAt === undefined || currentError !== null) return false;
-      if (staleWhileIdle || changedSinceRead) return false;
+      if (staleWhileIdle || signal.hasReadInvalidation()) return false;
       const age = Date.now() - lastReadAt;
       // A clock set back says nothing about the age.
       return age >= 0 && age < staleTimeMs;
     },
 
+    hasReadInvalidation(): boolean {
+      return changedSinceRead || writePending?.() === true;
+    },
+
     /** See SignalRegistry.markAllChanged(). */
     markChanged(): void {
       changedSinceRead = true;
+    },
+
+    setReturnStaleTime(staleTimeMs?: number, defaultStaleTimeMs?: number): void {
+      returnStaleTimeMs = staleTimeMs ?? returnStaleTimeMs ?? defaultStaleTimeMs;
     },
 
     /** See cancelIdleWait() in derived.ts. */

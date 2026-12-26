@@ -155,6 +155,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   subscribe(handler: (value: T) => void): () => void {
     if (this.disposed) return () => {};
     const wasIdle = this.subscribers.size === 0;
+    const readAlreadyRunning = (this.raw as any)?.fullReadRunning === true;
     this.touch();
     this.readersLeft = false;
     const hadValue = this.lastValue !== undefined;
@@ -172,8 +173,10 @@ export class LiveSignal<T> implements DatafnSignal<T> {
         // while idle). A re-read of changed records only is not enough.
         const raw = this.raw as any;
         const reading = raw?.fullReadRunning ?? (raw?.refreshing || raw?.loading);
-        const fresh = raw?.isFresh?.(this.cacheOptions?.staleTimeMs ?? 0) === true;
-        if (!this.disposed && this.subscribers.size > 0 && !reading && !fresh) {
+        const staleTimeMs = this.cacheOptions?.staleTimeMs ?? 0;
+        const fresh = raw?.isFresh?.(staleTimeMs) === true;
+        const readNeedsRetry = staleTimeMs > 0 && readAlreadyRunning && raw?.hasReadInvalidation?.();
+        if (!this.disposed && this.subscribers.size > 0 && (!reading || readNeedsRetry) && !fresh) {
           void raw?.refresh?.();
         }
       });
@@ -228,6 +231,10 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 
   get staleTimeMs(): number | undefined {
     return this.cacheOptions?.staleTimeMs;
+  }
+
+  get supportsStaleTime(): boolean {
+    return typeof (this.raw as { isFresh?: unknown } | null)?.isFresh === "function";
   }
 
   get loading(): boolean {
@@ -389,7 +396,7 @@ export class LiveSignalRegistry {
   private warnIfDroppedWhileFresh(signal: LiveSignal<any>): void {
     const staleTimeMs = signal.staleTimeMs ?? 0;
     const idleTtlMs = this.idleTtlOf(signal);
-    if (this.warnedStaleTime || signal.keepAlive || staleTimeMs <= idleTtlMs) return;
+    if (this.warnedStaleTime || !signal.supportsStaleTime || signal.keepAlive || staleTimeMs <= idleTtlMs) return;
     if (isProduction()) return;
     this.warnedStaleTime = true;
     console.warn(

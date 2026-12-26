@@ -20,6 +20,8 @@ import { enumerateJoinStoreKeys, getJoinStoreKey, getRelationKeyName } from "@da
 import {
   applyCloneResult,
   applyPullResult,
+  pullChangedResources,
+  type ApplyPullWrite,
   setCursorMonotonically,
   GLOBAL_CURSOR_KEY,
   type CloneResult,
@@ -501,6 +503,7 @@ export class SyncEngine {
     searchProvider?: SearchProvider,
     searchIndexVersion?: string,
     private e2ee?: DatafnE2eeConfig,
+    private duringPullWrite?: ApplyPullWrite,
   ) {
     this.config = config;
     this.pushBatchSize = config?.pushBatchSize ?? 100;
@@ -1577,6 +1580,7 @@ export class SyncEngine {
       let hasMore = true;
       let iterations = 0;
       let lastResult: any = null;
+      const changedResources = new Set<string>();
 
       while (hasMore && iterations < maxIterations) {
         iterations++;
@@ -1622,7 +1626,8 @@ export class SyncEngine {
           const applying = this.withLocalWrite(async () => {
             // A repair applied since this response was read would be overwritten with older rows.
             if (await this.repairEpoch() !== repairsBefore) return false;
-            await applyPullResult(this.storage, lastResult);
+            await applyPullResult(this.storage, lastResult, this.duringPullWrite);
+            for (const resource of pullChangedResources(lastResult)) changedResources.add(resource);
             return true;
           });
           const applied = applying.then(
@@ -1731,9 +1736,7 @@ export class SyncEngine {
           phase: "pull",
           cursors: lastResult.cursors || {},
           cursorDelta,
-          resources: lastResult.records
-            ? Object.keys(lastResult.records).sort()
-            : [],
+          resources: [...changedResources].sort(),
         },
       });
     } catch (err: any) {

@@ -150,6 +150,8 @@ const recent = client.table("todos").signal({ limit: 10 }, { cache: { staleTimeM
 
 Any write made through this client, to any resource, causes a re-read on return. Changes made on another device are not seen until the time passes, unless sync brings them in first. Keep `idleTtlMs` at least as long as `staleTimeMs`. Set a default for all signals with the client's [`signals`](/docs/reference/client/config) option.
 
+Relation signals accept the same option. With a positive stale time, a relation signal re-reads on return once the result expires. With zero or no stale time, it keeps its usual write-driven refresh behavior. Relation signals do not use the idle TTL.
+
 `cache` options also apply when re-fetching an existing cached signal. KV signals accept the same `cache` option (see [KV](/docs/documentation/client/kv)).
 
 ## Cursor-Based Pagination
