@@ -83,10 +83,9 @@ storage keys are what they were before: `keyPrefix` followed by the key.
   punctuation or other characters.
 - If you build a namespace from several values, join them so that different
   values never give the same text.
-- A namespace needs a `keyPrefix` that is not empty and that a storage key
-  starting with `@ns:` cannot be confused with. Prefixes such as `''`, `'@'` or
-  `'@ns:x'` reject with `RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT`. Other limiters
-  that share the store must not use such a prefix either.
+- A namespace needs a `keyPrefix` that is not empty and does not start with
+  `@`; otherwise the call rejects with `RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT`.
+  Other limiters that share the store must not use such a prefix either.
 
 `reset` clears exactly one bucket, and clearing an empty bucket does nothing.
 With epoch-aligned windows it clears the window that is current when you call it,

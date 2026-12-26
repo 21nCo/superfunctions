@@ -287,8 +287,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     if (typeof namespace !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(namespace)) {
       throw new Error('RATE_LIMIT_NAMESPACE_INVALID');
     }
-    const foldedPrefix = keyPrefix.toLowerCase();
-    if (foldedPrefix.startsWith(NAMESPACE_MARKER) || NAMESPACE_MARKER.startsWith(foldedPrefix)) {
+    if (keyPrefix === '' || keyPrefix.startsWith(NAMESPACE_MARKER[0])) {
       throw new Error('RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT');
     }
     const encoded = namespace.replace(/[A-Z^]/g, (character) => `^${character.toLowerCase()}`);

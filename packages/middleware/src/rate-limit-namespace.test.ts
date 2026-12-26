@@ -166,7 +166,7 @@ describe('rate-limit namespaces', () => {
     expect([...new Set(keys)]).toEqual(['@ns:7:^org^^1:ratelimit:User']);
   });
 
-  it.each(['', '@', '@ns:', '@NS:', '@ns:4:acme:'])('refuses a namespace with key prefix "%s", where a plain key could forge it', async (keyPrefix) => {
+  it.each(['', '@', '@ns:', '@NS:', '@n\u017f:', '@other:', '@ns:4:acme:'])('refuses a namespace with key prefix "%s", where a plain key could forge it', async (keyPrefix) => {
     const { config, keys } = viaPersistence({ keyPrefix })();
     const limiter = createRateLimiter(config);
     const input = { key: 'user', namespace: 'acme' };
