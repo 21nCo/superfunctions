@@ -42,6 +42,18 @@ function slowAnswer(delayMs: number): typeof fetch {
   }));
 }
 
+/** The response of a fetch package that brings its own class, with a web stream as its body. */
+class OtherResponse {
+  readonly #response: Response;
+  constructor(response: Response) { this.#response = response; }
+  get ok() { return this.#response.ok; }
+  get status() { return this.#response.status; }
+  get headers() { return this.#response.headers; }
+  get body() { return this.#response.body; }
+  get bodyUsed() { return this.#response.bodyUsed; }
+  json() { return this.#response.json(); }
+}
+
 /** The testing entry as another test worker sees it, with its own list of flows. */
 async function loadWorker(): Promise<typeof import("../src/testing/index.js")> {
   vi.resetModules();
@@ -373,21 +385,46 @@ describe("request budgets", () => {
     expect(counts.query).toBe(2);
   });
 
-  it("waits for a Node body the app reads itself, and not for one it never reads", async () => {
-    const fetch = (async () => {
-      const body = new PassThrough();
-      setTimeout(() => body.end("done"), 120);
-      return { ok: true, status: 200, body };
-    }) as unknown as typeof globalThis.fetch;
-    const options = { quietMs: 30, timeoutMs: 1000, fetch, sessionPath: "/api/session", max: 2 };
-    const read = await expectRequests(async (measured) => {
-      const { body } = await measured(session);
-      const stream = body as unknown as PassThrough;
-      stream.on("end", () => void measured(session)).resume();
-    }, options);
-    expect(read.session).toBe(2);
-    const unread = await expectRequests(async (measured) => { await measured(session); }, options);
-    expect(unread.session).toBe(1);
+  it("follows a web stream of another Response class, also when the body is looked at first", async () => {
+    const answer = slowAnswer(120);
+    const fetch = (async (input, init) => new OtherResponse(await answer(input, init))) as unknown as typeof globalThis.fetch;
+    const counts = await expectRequests((measured) => {
+      void measured(session).then(async (response) => {
+        expect(response.body).toBeTruthy();
+        expect(await response.json()).toEqual({ ok: true, result: [] });
+        await measured(session);
+      });
+    }, { quietMs: 30, timeoutMs: 2000, fetch, sessionPath: "/api/session", max: 2 });
+    expect(counts.session).toBe(2);
+  });
+
+  it.each([
+    ["no global Response", undefined],
+    ["a global Response without web streams", class { body = new PassThrough(); }],
+  ])("works with %s", async (_kind, globalResponse) => {
+    const body = new PassThrough();
+    const answer = Object.assign(globalResponse ? new globalResponse() : {}, {
+      ok: true, body, json: async () => ({ ok: true, result: [] }),
+    });
+    vi.stubGlobal("Response", globalResponse);
+    try {
+      const counts = await expectRequests(async (fetch) => {
+        expect(await new DefaultHttpTransport(endpoint, { fetch }).query(query)).toEqual({ ok: true, result: [] });
+      }, { ...timers, fetch: (async () => answer) as unknown as typeof fetch, max: 1 });
+      expect(counts.query).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not wait for a Node body that is only looked at, and reads a frozen stub", async () => {
+    const stub = Object.freeze({ ok: true, body: new PassThrough(), json: async () => "read" });
+    const counts = await expectRequests(async (fetch) => {
+      const response = await fetch(session);
+      expect(response.body).toBe(stub.body);
+      expect(await response.json()).toBe("read");
+    }, { ...fetchOptions, timeoutMs: 200, fetch: (async () => stub) as unknown as typeof fetch, max: 1 });
+    expect(counts.session).toBe(1);
   });
 
   it("names the table of a clone page when the request lists no tables", async () => {

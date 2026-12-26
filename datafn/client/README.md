@@ -990,8 +990,9 @@ The helper waits for the flow to finish and observed requests to end. It then
 keeps counting until no request has started or ended for `quietMs` (default
 1000), so a request caused by a slow answer or by the last step of the flow is
 counted. A fetch request ends when its response body has arrived in full, has
-failed or was cancelled. When a fetch stub returns something other than a
-`Response`, each read of its body, such as `json()`, is awaited. A page request
+failed or was cancelled. When a fetch stub returns something without a web stream,
+each read of it, such as `json()`, is awaited instead. The helper does not wait for
+a Node stream that the app reads directly through `response.body`. A page request
 ends on its `requestfinished` or `requestfailed` event. The deadline for the whole
 measurement is `timeoutMs` (default 25000).
 

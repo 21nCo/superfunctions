@@ -30,38 +30,22 @@ function forwardBody(body: ReadableStream<Uint8Array>, finished: () => void): Re
 
 const bodyReaders = new Set<PropertyKey>(["arrayBuffer", "blob", "bytes", "formData", "json", "text"]);
 
-interface NodeBody {
-  once(event: "end" | "close", listener: () => void): unknown;
-}
-
 /**
- * A test double or a fetch polyfill has no web stream to follow. Each read the
- * app makes of it counts as activity instead, until the read has settled.
+ * A test stub or a fetch polyfill may have no web stream to follow. Each read
+ * the app makes of it counts as activity instead, until the read has settled.
  */
 function followReads(response: Response, started: Started): Response {
-  let body: unknown;
-  const followBody = (source: unknown): unknown => {
-    if (source === null || typeof source !== "object") return source;
-    if (source instanceof ReadableStream) return source.locked ? source : forwardBody(source, started());
-    if (typeof (source as Partial<NodeBody>).once === "function") {
-      const finished = started();
-      // No "error" listener: it would hide a failure the app does not handle.
-      for (const event of ["end", "close"] as const) (source as NodeBody).once(event, finished);
-    }
-    return source;
-  };
-
-  return new Proxy(response, {
-    get(target, key) {
-      const value: unknown = Reflect.get(target, key, target);
-      if (key === "body") return body ??= followBody(value);
+  // The target has no properties of its own, so a frozen response works too.
+  return new Proxy<Response>(Object.create(response), {
+    get(_target, key) {
+      const value: unknown = Reflect.get(response, key, response);
       if (typeof value !== "function" || key === "constructor") return value;
-      if (key === "clone") return () => followReads(value.call(target), started);
-      if (!bodyReaders.has(key)) return value.bind(target);
+      if (key === "clone") return () => followReads(value.call(response), started);
+      if (!bodyReaders.has(key)) return value.bind(response);
       return async () => {
         const finished = started();
         try {
-          return await value.call(target);
+          return await value.call(response);
         } finally {
           finished();
         }
@@ -76,19 +60,19 @@ function followReads(response: Response, started: Started): Response {
  * does, so an answer the app never reads still finishes.
  */
 export function onResponseEnd(response: Response, finished: () => void, started: Started): Response {
-  if (response === null || typeof response !== "object" || !(response instanceof Response)) {
+  const body = response?.body;
+  // Go by the body: a polyfill has its own Response class, a test environment may have none.
+  const streams = typeof body?.getReader === "function" &&
+    typeof Response !== "undefined" && typeof ReadableStream !== "undefined";
+  if (!streams || body.locked || response.bodyUsed) {
     finished();
-    return response !== null && typeof response === "object" ? followReads(response, started) : response;
-  }
-  const body = response.body;
-  if (!body || body.locked || response.bodyUsed) {
-    finished();
-    return response;
+    return streams || !response ? response : followReads(response, started);
   }
 
   // A constructed response has no address of its own; keep the original's.
-  const { status, statusText, headers, url, redirected, type } = response;
+  const { ok, status, statusText, headers, url, redirected, type } = response;
   const describe = (copy: Response): Response => Object.defineProperties(copy, {
+    ok: { value: ok },
     url: { value: url },
     redirected: { value: redirected },
     type: { value: type },
