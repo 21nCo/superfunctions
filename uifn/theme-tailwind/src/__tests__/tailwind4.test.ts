@@ -37,6 +37,25 @@ describe('themeToTailwind4Css', () => {
     })).toThrow('Multiple token paths map to the same CSS variable.');
   });
 
+  it.each([
+    ['component accent', {
+      component: { accent: { $type: 'color', $value: '#ffffff' } },
+      'component-accent': { $type: 'color', $value: '#000000' },
+    }],
+    ['solid accent', {
+      'color-accent': { solid: { $type: 'color', $value: '#ffffff' } },
+      'color-accent-solid': { $type: 'color', $value: '#000000' },
+    }],
+  ])('rejects a collision on the focus ring %s fallback', (_name, tokens) => {
+    expect(() => themeToTailwind4Css({
+      name: 'test-theme',
+      tokens: {
+        ...tokens,
+        color: { focus: { ring: { $type: 'color', $value: 'initial' } } },
+      },
+    })).toThrow('Multiple token paths map to the same CSS variable.');
+  });
+
   it('compiles token-backed utilities with Tailwind v4', async () => {
     const aliases = themeToTailwind4Css(getTheme('uifn-light'));
     const compiler = await compile(`@tailwind utilities;\n${aliases}`);
