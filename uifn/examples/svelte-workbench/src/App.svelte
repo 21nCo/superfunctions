@@ -43,6 +43,7 @@
     getScenarioBySlug,
     scenarioModelHtml,
     stripCatalogBasePath,
+    syncRootTheme,
     updateCatalogDocumentMetadata,
     withCatalogBasePath,
     workbenchComponents,
@@ -79,6 +80,7 @@
   let path = $state(initialPath());
   let search = $state(window.location.search);
   let theme = $state(resolveCatalogTheme(window.location.search));
+  untrack(() => syncRootTheme(theme));
   let buttonToastOpen = $state(false);
   let shellElement: HTMLElement;
   const route = $derived(parseWorkbenchPath(path));
@@ -115,6 +117,7 @@
       path = stripCatalogBasePath(window.location.pathname, basePath);
       search = window.location.search;
       theme = resolveCatalogTheme(search);
+      syncRootTheme(theme);
       if (shellElement) applyCatalogTheme(shellElement, theme);
     };
     window.addEventListener("popstate", syncLocation);

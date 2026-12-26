@@ -1,9 +1,24 @@
 import path from "node:path";
 import { svelte, vitePreprocess } from "@uifn/vite-plugin-svelte";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+import { workbenchBootScript, workbenchFirstPaintCss } from "../shared/src/workbench-head";
+
+/** Applies the saved appearance before the first paint, which must not wait for the app's JavaScript or CSS. */
+function appearanceHead(): Plugin {
+  return {
+    name: "uifn-workbench-appearance-head",
+    transformIndexHtml: () => [
+      // The charset has to come within the first 1024 bytes, so it goes ahead of the script.
+      { tag: "meta", attrs: { charset: "UTF-8" }, injectTo: "head-prepend" },
+      { tag: "script", children: workbenchBootScript(), injectTo: "head-prepend" },
+      { tag: "style", children: workbenchFirstPaintCss(), injectTo: "head-prepend" },
+    ],
+  };
+}
 
 export default defineConfig({
   plugins: [
+    appearanceHead(),
     svelte({
       // script:true so esbuild strips TS that Svelte 5's native stripper leaves
       // behind (e.g. `basePath?: string` → `basePath?`).
