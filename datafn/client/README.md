@@ -944,6 +944,77 @@ const client = createDatafnClient({
 
 ---
 
+## Request budgets in tests
+
+Import `expectRequests` from `@datafn/client/testing`. For a unit test, give the
+instrumented `fetch` to the transport under test. Supply a fetch stub to avoid
+making a network call.
+
+```typescript
+import { DefaultHttpTransport } from "@datafn/client";
+import { expectRequests } from "@datafn/client/testing";
+
+await expectRequests(async (fetch) => {
+  const remote = new DefaultHttpTransport("https://example.test/datafn", { fetch });
+  await remote.query({ resource: "tasks", version: 1 });
+}, {
+  name: "read tasks",
+  max: { query: 1 },
+  fetch: async () => Response.json({ ok: true, result: [] }),
+});
+```
+
+For a browser test, give the helper the page before performing the action.
+
+```typescript
+import { expectRequests } from "@datafn/client/testing";
+
+await expectRequests(async () => {
+  await page.getByRole("button", { name: "Refresh tasks" }).click();
+}, {
+  page,
+  name: "refresh tasks",
+  max: { query: 2, session: 1 },
+  sessionPath: "/api/session",
+});
+```
+
+A numeric `max` limits the total. A map limits the types it lists. The types are
+`query`, `search`, `mutation`, `transact`, `push`, `pull`, `clone`, `reconcile` and
+`session`. Requests to the `seed`, `status` and public-link routes do not count
+toward any `max`. Each HTTP request counts once, including a request that carries a
+batch. The default DataFn path is `/datafn`. Set `datafnPath` to the path where the
+app mounts DataFn and `sessionPath` to the pathname of its session check. A value
+with an origin, a query or a fragment is refused, because no request could match it.
+A slash at the end of an address makes no difference, as on the server.
+
+The helper waits for the flow to finish and observed requests to end. It then
+keeps counting until no request has started or ended for `quietMs` (default
+1000), so a request caused by a slow answer or by the last step of the flow is
+counted. A fetch request ends when its response body has arrived in full, has
+failed or was cancelled. A page request ends on its `requestfinished` or
+`requestfailed` event. The deadline for the whole measurement is `timeoutMs`
+(default 25000).
+
+Return a real `Response` from a fetch stub, as `Response.json()` does. Any other
+answer, such as a plain object or the response of node-fetch or the undici package,
+counts as ended when its headers arrive, and so does every answer in a test
+environment without a global `ReadableStream`. A request that such an answer causes after
+more than `quietMs` can be missed.
+
+Use `eachStorageMode(({ storage, expectRequests }) => ...)` to run the same unit
+test with no storage and with a fresh `MemoryStorageAdapter`. Pass `storage` to
+the client and return the counts from the supplied `expectRequests`, which labels
+each result with its storage mode. When a mode exceeds its budget, the test fails
+after both modes have run, and the message shows the counts of both.
+
+In Node, call `writeRequestCounts()` after the runs to save counts and limits to
+`.superfunctions/request-counts.json`. The call adds its flows to the report that
+is already there, so test workers and separate suites can share one path. Delete
+the report before each test run, or it keeps the flows of earlier runs. Use static
+labels for flow names. Request bodies, filters, and record IDs are omitted from
+the report.
+
 ## Exports
 
 ```typescript

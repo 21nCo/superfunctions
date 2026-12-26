@@ -32,7 +32,7 @@ Rejections return `413 Payload Too Large` with envelope `{ ok: false, error: { c
 | `maxSortFields` | 10 | Max sort fields per query. |
 | `maxAggregations` | 20 | Max aggregation definitions per query. |
 | `maxIdLength` | 255 | Max characters in a record id. |
-| `maxBatchSize` | 500 | Max items in batch `/datafn/push` or `/datafn/mutation`. |
+| `maxBatchSize` | 500 | Max items in batch `/datafn/query`, `/datafn/push`, or `/datafn/mutation`. |
 | `maxBatchQueryConcurrency` | 20 | Max concurrent in-flight queries for batch `/datafn/query`. |
 
 Exceeding any limit returns `LIMIT_EXCEEDED` with `details` indicating the cap.
