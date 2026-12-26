@@ -1019,6 +1019,8 @@ async function createDatafnPublicLink(input: {
       input.actorId,
       undefined,
       permissionDirectoryRuntime,
+      // With the fence, the clean-up waits for the end of the transaction: it calls the directory.
+      { compensate: !fence },
     );
     if (!fence) return shareResult;
     // Thrown, so the transaction does not keep the link row.

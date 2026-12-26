@@ -884,7 +884,8 @@ Behavior:
   A public link, its grant and its activation commit together, and its
   directory entry follows. `POST /datafn/public-links` answers 409 `CONFLICT`
   with `retryable: true` while an erase is unfinished, or when one starts before
-  the entry is written; the erase removes a link committed before it. An erase
+  the entry is written; the erase removes a link committed before it. It answers
+  500 when the entry cannot be written, also if an erase started before. An erase
   that starts later removes the link and its entry. If the erase state cannot be
   read after the entry is written, the link stays and a warning is logged.
   Revoking a link takes no fence.

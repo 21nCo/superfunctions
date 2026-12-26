@@ -479,6 +479,31 @@ describe.each(dialects)("public links and a namespace erase on %s", { timeout: 3
     await expectNothingStored();
   });
 
+  it.skipIf(skipped)("cleans up the directory once, after the transaction, when the grant cannot be written", async () => {
+    const calls: Array<{ key: string; open: boolean }> = [];
+    let open = false;
+    const database = aroundLinkSteps(owner, async (step) => { if (step === "grant") await unavailable(); });
+    const server = await serve({
+      ...database,
+      transaction: async (work, options) => {
+        open = true;
+        try {
+          return await database.transaction(work, options);
+        } finally {
+          open = false;
+        }
+      },
+    }, {
+      ...directory,
+      put: async (record) => { calls.push({ key: record.key, open }); return directory.put(record); },
+      delete: async (key) => { calls.push({ key, open }); return directory.delete(key); },
+    });
+    await server.insert("first");
+    expect((await server.createLink()).status).toBe(500);
+    expect(calls).toEqual([{ key: expect.stringContaining("datafn:permission:"), open: false }]);
+    await expectNothingStored();
+  });
+
   it.skipIf(skipped)("answers that a record is missing without a write to the directory, and rolls the link row back", async () => {
     const server = await serve(owner);
     const outage = directoryOutage();

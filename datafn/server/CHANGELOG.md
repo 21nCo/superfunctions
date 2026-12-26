@@ -38,7 +38,8 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
   link, its grant and its activation commit together. While an erase of the
   namespace is unfinished, or when one starts before the link's directory entry
   is written, `POST /datafn/public-links` returns 409 `CONFLICT` with
-  `retryable: true` and no link is left once the erase is done. An adapter that reports
+  `retryable: true` and no link is left once the erase is done. It returns 500 when
+  the entry cannot be written, also if an erase started before. An adapter that reports
   transactions but has no `rawSql` gets `INTERNAL` with `retryable: false` and
   a message that says so (DATA-259).
 - `eraseNamespace` checks what it can refuse before it runs a plugin's
