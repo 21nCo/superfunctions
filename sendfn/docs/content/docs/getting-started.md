@@ -10,7 +10,7 @@ npm install sendfn @superfunctions/db@0.4.3 zod@4
 ```
 
 For Cloudflare Workers that use `sendfn/edge` and the Cloudflare Email Service binding,
-`npm install sendfn` is enough.
+`npm install sendfn` is enough. The Cloudflare provider needs `sendfn` 0.0.8 or later.
 
 Create a client with a database adapter and a provider for each channel you use. This example
 uses the in-memory database and the console SMS adapter, so it runs without any credentials:

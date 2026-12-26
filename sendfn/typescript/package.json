@@ -175,6 +175,9 @@
   },
   "typesVersions": {
     "*": {
+      "edge": [
+        "dist/edge.d.ts"
+      ],
       "errors": [
         "dist/errors.d.ts"
       ],
