@@ -108,12 +108,15 @@ it("publishes the pre-start public URL after readiness and withdraws only its ow
     expect(await response.text()).toBe("ready");
   } });
   const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true }).catch(async (error: unknown) => {
-    const { instanceId } = await resolveInstanceIdentity("fixture", root);
-    const receipt = await readReceipt(config, root, instanceId).catch(() => undefined);
+    const receipt = await resolveInstanceIdentity("fixture", root)
+      .then(({ instanceId }) => readReceipt(config, root, instanceId))
+      .catch(() => undefined);
     const app = receipt?.processes.find((process) => process.name === "web");
-    const log = app && await readFile(app.logPath, "utf8").catch(() => undefined);
-    if (!log) throw error;
-    throw new Error(`${error instanceof Error ? error.message : String(error)} Web process log: ${log.trim()}`, { cause: error });
+    if (!app) throw error;
+    const port = receipt?.allocations.find((allocation) => allocation.service === "web")?.port;
+    const log = await readFile(app.logPath, "utf8").then((text) => text.trim() || "(empty)", () => "(unavailable)");
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message} Web fixture (pid ${app.pid}, port ${port ?? "unknown"}) log: ${log}`, { cause: error });
   });
   expect(started).toMatchObject({ state: "ready", publicUrls: planned.urls, tunnel: { binding: "preview", hostnames: [hostname] } });
   // The public origin route never becomes the local URL, though its ID sorts first.
