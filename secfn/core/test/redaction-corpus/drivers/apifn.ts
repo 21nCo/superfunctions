@@ -2,7 +2,7 @@ import { runCollection } from "../../../../../apifn/collections/src/runner/runne
 import type { Collection, HttpClientResponse } from "../../../../../apifn/collections/src/types.js";
 import { formDecode, percentDecode } from "../../../../../apifn/core/src/redact-keys.js";
 import {
-  REDACTED, contextOf, createCredentialRegistry, finalUrl, headerValue, redactBodyIn, redactHeaderMap, redactJsonValue, redactTextIn, urlIn, walkJson,
+  REDACTED, WITHHELD, contextOf, createCredentialRegistry, finalUrl, headerValue, redactBodyIn, redactHeaderMap, redactJsonValue, redactTextIn, urlIn, walkJson,
   type Context, type CredentialRegistry,
 } from "../../../../../apifn/core/src/redact.js";
 import { workInputs, type Work } from "../cases/apifn-families.js";
@@ -45,8 +45,26 @@ interface ApiFnOptions {
   member?: Array<boolean | "within">;
   /** Whether every exchange's collectors finish without reporting it incomplete (`details.complete` says this holds). */
   complete?: boolean;
-  /** Report whether each exchange's echo is captured exactly when one of its `controls` captures it (`details.parity`). */
-  parity?: boolean;
+  /**
+   * Report whether each exchange's echo is captured exactly when one of its `controls` captures it (`true`), or whether
+   * it and each control scrub to exactly this text, per input (`details.parity`).
+   */
+  parity?: boolean | string[];
+  /** What each exchange's scrubbed echo is (`details.echoed`). */
+  echoed?: string[];
+  /** Per input, the output field (a dot path) that `keeps` and `expected` read. */
+  shown?: string[];
+  /** Per input, a pattern its text output matches; "" asks nothing (`details.matches`). */
+  matches?: string[];
+  /**
+   * Apply the run report's rule, as the source's report helper does: a hop without its URL or Location, or a collector
+   * that throws, withholds every emitted field (`details.withheld` says every exchange is withheld).
+   */
+  withheld?: boolean;
+  /** Per input, the values its own registry holds. */
+  registers?: string[][];
+  /** A response body the registry collects before the run. */
+  collected?: string;
   /** Report whether each output holds this text as often as its input (`details.sameCount`). */
   sameCount?: string;
 }
@@ -109,7 +127,7 @@ function registryOf(names: readonly string[], known: readonly string[]): Credent
  * The registry's collect-then-scrub over one exchange: everything is collected first, then each field is emitted by
  * its own pass and the echo is scrubbed. A source the registry reports incomplete (it throws) keeps what it collected.
  */
-function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, names: readonly string[]): Record<string, unknown> {
+function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, names: readonly string[], report = false): Record<string, unknown> {
   const { url, request, response, diagnostics = [], echo } = exchange;
   const requestUrl = request?.url ?? url;
   let complete = true;
@@ -125,6 +143,9 @@ function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, name
   if (request) attempt(() => registry.collectRequest({ ...request, url: requestUrl }));
   if (response) attempt(() => registry.collectResponse({ ...response, url: response.url ?? requestUrl }));
   for (const item of diagnostics) attempt(() => registry.collectResponse({ body: [item] }));
+  if (report && (!complete || response?.redirects?.some((hop) => typeof hop.url !== "string" || typeof hop.location !== "string"))) {
+    return { complete, withheld: true, url: WITHHELD, request: WITHHELD, response: WITHHELD, echo: echo === undefined ? undefined : registry.scrub(echo) };
+  }
   const ctx = contextOf({ registry, redactHeaders: names });
   const link = (ref: string | undefined, base?: string) => (ref === undefined ? undefined : urlIn(ref, ctx, base));
   const body = (value: unknown, headers: unknown) => (typeof value === "string"
@@ -145,6 +166,14 @@ function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, name
   };
 }
 
+function scrubSequence(registry: CredentialRegistry, add: string[], interleave: string | undefined, texts: string[]): string[] {
+  for (const value of add) {
+    registry.add(value);
+    if (interleave !== undefined) registry.scrub(interleave);
+  }
+  return texts.map((text) => registry.scrub(text));
+}
+
 /** What a header map or an emitted exchange is compared as. */
 const textOf = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value, (_key, item: unknown) => (typeof item === "bigint" ? String(item) : item)));
 
@@ -163,18 +192,33 @@ const parses = (value: unknown): boolean => {
   }
 };
 
-function maskedMember(out: unknown, rule: true | "within"): boolean {
-  const body = bodyOf(out);
-  if (body === REDACTED) return true;
-  if (!parses(out)) return false;
-  const parsed = JSON.parse(body as string) as unknown;
-  const { value } = (Array.isArray(parsed) ? parsed[0] : parsed) as { value?: unknown };
-  return rule === "within" ? textOf(value ?? null).includes(REDACTED) : value === REDACTED;
+/** An emitted or input body's `value` member (an array body's first). */
+function memberOf(out: unknown): unknown {
+  const parsed = JSON.parse(bodyOf(out) as string) as unknown;
+  return ((Array.isArray(parsed) ? parsed[0] : parsed) as { value?: unknown }).value;
 }
 
-/** Whether a registry that collected the exchange scrubbed its later echo. */
-const captured = (one: Exchange, names: readonly string[]): boolean =>
-  collectThenScrub(one, createCredentialRegistry(names), names).echo !== one.echo;
+/** `true` asks for the marker itself. `"within"` also takes a withheld body, or a marked member without the input's value. */
+function maskedMember(input: unknown, out: unknown, rule: true | "within"): boolean {
+  if (rule === "within" && bodyOf(out) === REDACTED) return true;
+  if (!parses(out)) return false;
+  const value = memberOf(out);
+  if (rule === true) return value === REDACTED;
+  const shown = textOf(value ?? null);
+  return shown.includes(REDACTED) && !shown.includes(textOf(memberOf(input)));
+}
+
+/** The echo a registry of its own, having collected the exchange, scrubs. */
+const echoFrom = (one: Exchange, names: readonly string[]): unknown => collectThenScrub(one, createCredentialRegistry(names), names).echo;
+
+function parity(rows: Exchange[], names: readonly string[], rule: true | string[]): boolean {
+  const captured = (one: Exchange): boolean => echoFrom(one, names) !== one.echo;
+  return rows.every((one, i) => (rule === true
+    ? captured(one) === one.controls!.some(captured)
+    : [one, ...one.controls!].every((each) => echoFrom(each, names) === rule[i])));
+}
+
+const fieldAt = (out: unknown, path: string): unknown => path.split(".").reduce((at, key) => (at as Record<string, unknown> | undefined)?.[key], out);
 
 /** Segment for segment, the URL an output resolves to is the input's, but for masked segments and those holding a hidden span. */
 function sameSegments(input: unknown, output: unknown, base: string | undefined, hidden: readonly string[]): boolean {
@@ -187,12 +231,13 @@ function sameSegments(input: unknown, output: unknown, base: string | undefined,
 
 /** The per-output facts a case's options ask for. */
 function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hidden: readonly string[]): Record<string, unknown> {
-  const texts = outputs.map(textOf);
+  const read = options.shown ? outputs.map((out, i) => fieldAt(out, options.shown![i])) : outputs;
+  const texts = read.map(textOf);
   const count = (text: string): number => text.split(options.sameCount!).length - 1;
   const details: Record<string, unknown> = {};
   if (options.expected) details.expected = texts.length === options.expected.length && texts.every((text, i) => text === options.expected![i]);
   if (options.keeps) {
-    details.keeps = texts.length === options.keeps.length && outputs.every((out, i) => {
+    details.keeps = texts.length === options.keeps.length && read.every((out, i) => {
       const shown = typeof out === "string" ? out : flatten(out);
       return [options.keeps![i]].flat().every((kept) => shown.includes(kept));
     });
@@ -204,7 +249,9 @@ function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hid
   }
   if (options.parses) details.parses = outputs.every(parses);
   if (options.segments) details.segments = outputs.every((out, i) => sameSegments(inputs[i], out, options.base, options.segments === "masked" ? [] : hidden));
-  if (options.member) details.member = outputs.length === options.member.length && outputs.every((out, i) => !options.member![i] || maskedMember(out, options.member![i]));
+  if (options.member) details.member = outputs.length === options.member.length && outputs.every((out, i) => !options.member![i] || maskedMember(inputs[i], out, options.member![i]));
+  if (options.echoed) details.echoed = outputs.length === options.echoed.length && outputs.every((out, i) => (out as { echo?: unknown }).echo === options.echoed![i]);
+  if (options.matches) details.matches = outputs.length === options.matches.length && outputs.every((out, i) => new RegExp(options.matches![i]).test(out as string));
   if (options.sameCount !== undefined) details.sameCount = outputs.every((out, i) => count(out as string) === count(inputs[i] as string));
   return details;
 }
@@ -288,28 +335,26 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
   if (testCase.entry === "apifn.collectThenScrub") {
     const rows = each<Exchange>(input);
     // Each exchange has a registry of its own.
-    const outputs = rows.map((one) => collectThenScrub(one, registryOf(names, known), names));
+    const outputs = rows.map((one) => collectThenScrub(one, registryOf(names, known), names, options.withheld));
     const details = facts(rows, outputs, options, hidden);
     if (options.complete !== undefined) details.complete = outputs.every((out) => out.complete === options.complete);
-    if (options.parity) details.parity = rows.every((one) => captured(one, names) === one.controls!.some((control) => captured(control, names)));
-    // The driver's own completeness flag is not part of the redactor's output.
-    const emitted = outputs.map(({ complete: _complete, ...out }) => out);
+    if (options.withheld !== undefined) details.withheld = outputs.every((out) => (out.withheld === true) === options.withheld);
+    if (options.parity) details.parity = parity(rows, names, options.parity);
+    // The driver's own flags are not part of the redactor's output.
+    const emitted = outputs.map(({ complete: _complete, withheld: _withheld, ...out }) => out);
     return { output: flatten(emitted), value: emitted, details };
   }
   if (testCase.entry === "apifn.registry") {
     const { add, interleave, texts } = input as Sequence;
-    const registry = createCredentialRegistry(names);
-    for (const value of add) {
-      registry.add(value);
-      if (interleave !== undefined) registry.scrub(interleave);
-    }
-    const outputs = texts.map((text) => registry.scrub(text));
+    const outputs = scrubSequence(createCredentialRegistry(names), add, interleave, texts);
     return { output: flatten(outputs), value: outputs, details: facts(texts, outputs, options, hidden) };
   }
   // The public entries are these emitters in a fresh context (redactText is redactTextIn(text, contextOf(options)), and so on).
   const emit = emitter(testCase.entry, options);
-  const registry = known.length ? registryOf(names, known) : undefined;
-  const redact = (one: unknown): unknown => emit(one, contextOf({ redactHeaders: names, registry }));
+  const shared = known.length || options.collected !== undefined ? registryOf(names, known) : undefined;
+  if (options.collected !== undefined) shared!.collectResponse({ headers: { "content-type": "application/json" }, body: options.collected });
+  const redact = (one: unknown, index: number): unknown =>
+    emit(one, contextOf({ redactHeaders: names, registry: options.registers ? registryOf(names, options.registers[index]) : shared }));
   // A parsed value is one input, a root array included.
   const rows = testCase.entry === "apifn.redactJsonValue" ? [input] : each<unknown>(input);
   const outputs = rows.map(redact);
@@ -324,8 +369,33 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
     details.provenance = rows.every((one) => fields(one).every(([text, run]) => provenance(text, run, names)));
   }
   if (options.unchanged) details.unchanged = rows.every((one, index) => outputs[index] === one);
-  if (options.stable) details.stable = outputs.every((out) => JSON.stringify(redact(out)) === JSON.stringify(out));
+  if (options.stable) details.stable = outputs.every((out, index) => JSON.stringify(redact(out, index)) === JSON.stringify(out));
   return { output: flatten(value), value, details };
+}
+
+/** The redactor operation a work block times, its setup done here, outside the timing. */
+function operation(testCase: RedactionCase, input: unknown, options: ApiFnOptions, only: Work["only"]): () => void {
+  const names = options.redactHeaders ?? [];
+  const known = testCase.context?.knownSecrets ?? [];
+  if (testCase.entry === "apifn.registry") {
+    const { add, interleave, texts } = input as Sequence;
+    return () => void scrubSequence(createCredentialRegistry(names), add, interleave, texts);
+  }
+  const registry = known.length || testCase.entry === "apifn.collectThenScrub" ? registryOf(names, known) : undefined;
+  if (testCase.entry === "apifn.collectThenScrub") {
+    const exchange = input as Exchange;
+    if (!only) return () => void collectThenScrub(exchange, registry!, names);
+    return () => {
+      try {
+        if (only === "request") registry!.collectRequest(exchange.request!);
+        else registry!.collectResponse(exchange.response!);
+      } catch {
+        // Incomplete by contract; only the time matters here.
+      }
+    };
+  }
+  const emit = emitter(testCase.entry, options);
+  return () => void emit(input, contextOf({ redactHeaders: names, registry }));
 }
 
 /**
@@ -333,11 +403,11 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
  * quadratic about 64). Load only adds time, so the smaller size counts its fastest of three runs, and the larger one
  * passes on any of up to five.
  */
-function linear(testCase: RedactionCase, options: ApiFnOptions, { sizes: [small, big], at }: Work): boolean {
-  const bare: ApiFnOptions = { redactHeaders: options.redactHeaders, base: options.base, contentType: options.contentType, provenance: false };
+function linear(testCase: RedactionCase, options: ApiFnOptions, { sizes: [small, big], at, only }: Work): boolean {
   const elapsed = (input: unknown): number => {
+    const run = operation(testCase, input, options, only);
     const started = performance.now();
-    execute(testCase, input, bare);
+    run();
     return performance.now() - started;
   };
   const larger = each(at(big));
