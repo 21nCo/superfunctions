@@ -697,8 +697,7 @@ interface ContractNumber {
 type ContractNumbers = ReadonlyMap<number, ContractNumber | null>;
 
 /** The number literals of a JSON text, in one pass that never goes back: strings are skipped, not matched. */
-function jsonNumberLiterals(text: string): string[] {
-  const literals: string[] = [];
+function* jsonNumberLiterals(text: string): Generator<string> {
   let i = 0;
   while (i < text.length) {
     const start = i;
@@ -709,10 +708,9 @@ function jsonNumberLiterals(text: string): string[] {
       i += 1;
     } else if (char === "-" || (char >= "0" && char <= "9")) {
       while (i < text.length && "0123456789.eE+-".includes(text[i]!)) i += 1;
-      literals.push(text.slice(start, i));
+      yield text.slice(start, i);
     }
   }
-  return literals;
 }
 
 function isJson(text: string): boolean {
