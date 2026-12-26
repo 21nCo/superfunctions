@@ -12,7 +12,7 @@ import type {
   Sink,
 } from "../types.js";
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
-import { mergeContext, sanitizeEvent } from "../validation.js";
+import { mergeContext, sanitizeEvent, sanitizeValue, trustedFacts, trustedField, type TrustedFacts } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
 import { isErrorValue, isRecord, toError } from "../pipeline/redact.js";
 
@@ -66,6 +66,9 @@ export class Logger {
   // Unsettled async sink calls, shared with child loggers so flush() on any
   // of them waits for every call made through the shared sinks.
   private pending = new Set<Promise<void>>();
+  // Kept uncut for child loggers, which apply the size limit to their own merged facts; never put into an event.
+  private facts: TrustedFacts;
+  private trusted?: Record<string, unknown>;
 
   constructor(options: LoggerOptions) {
     // An own-key check: `in` would accept inherited names such as "toString".
@@ -90,6 +93,8 @@ export class Logger {
       baseTags: normalizeTags(options.baseTags),
       onError: options.onError ?? defaultErrorHandler,
     };
+    this.facts = trustedFacts({}, normalizeContext(options.trustedContext));
+    this.trusted = trustedField(this.facts);
   }
 
   /**
@@ -160,6 +165,11 @@ export class Logger {
     const callContext = normalizeContext(ctx);
     if (this.options.baseContext || callContext) {
       event.ctx = mergeContext(this.options.baseContext, callContext);
+    }
+
+    // A copy per event, so a stage that changes one event changes no later one.
+    if (this.trusted) {
+      event.trusted = sanitizeValue(this.trusted) as Record<string, unknown>;
     }
 
     // Like the Python logger, an event without tags has no tags field.
@@ -271,6 +281,8 @@ export class Logger {
       onError: this.options.onError,
     });
     child.pending = this.pending;
+    child.facts = trustedFacts(this.facts, normalizeContext(overrides.trustedContext));
+    child.trusted = trustedField(child.facts);
     return child;
   }
 

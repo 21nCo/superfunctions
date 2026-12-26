@@ -64,11 +64,21 @@ export interface RedactionOptions {
 
   /**
    * Paths that skip redaction: ctx paths such as `user.email` or `items[0]`,
-   * and other event fields by name, such as `userId` or `tenantId`. Only the
+   * and other event fields by name, such as `userId`. Only the
    * exact path is exempt. Both kinds share one namespace: `userId` exempts the
-   * `userId` field and `ctx.userId`, but not `ctx.user.userId`.
+   * `userId` field and `ctx.userId`, but not `ctx.user.userId`. The checked
+   * facts in `trusted` are not among them: see trustedAllowlist.
    */
   allowlist?: string[];
+
+  /**
+   * Paths in the `trusted` field that skip redaction, such as `trusted.region`.
+   * A path names nested fields only: none exempts a fact whose own key contains
+   * `.` or `[`, nor anything inside it, and the usual rules apply there.
+   * Apart from allowlist, so an exemption for a checked fact never covers what
+   * a caller put into `ctx.trusted`, nor the other way round.
+   */
+  trustedAllowlist?: string[];
 
   /** Extra key names to treat as sensitive (compared after normalization) */
   keys?: string[];
@@ -193,7 +203,10 @@ interface CompiledRedactor {
   replacement: string;
   patterns: RegExp[];
   allowlist: Set<string>;
+  trustedAllowlist: Set<string>;
   isSensitive(key: string): boolean;
+  /** Whether no path exempts a key that itself reads as a path, nor anything inside it */
+  nestedPathsOnly?: boolean;
   /** Whether the rules keep the replacement itself */
   settled?: boolean;
 }
@@ -211,6 +224,7 @@ function compile(options: RedactionOptions): CompiledRedactor {
       pattern.global ? pattern : new RegExp(pattern.source, `${pattern.flags}g`)
     ),
     allowlist: new Set(options.allowlist ?? []),
+    trustedAllowlist: new Set(options.trustedAllowlist ?? []),
     isSensitive: (key) => isSensitiveKey(key) || extraKeys.has(normalizeKey(key)),
   };
   // A marker such as `SECRET` would read as a credential name, so `SECRET: word` loses the word on the next call.
@@ -563,6 +577,13 @@ function uniqueKey(target: Record<string, unknown>, key: string, used: Map<strin
   return `${key}#${index}`;
 }
 
+// The field `trusted` keeps its name, so it is masked as a whole, whatever its value, also when only the name the
+// rules would give it is sensitive, with or without the number of a taken name. A copy of `used` keeps later numbers.
+function namesOfTrusted(target: Record<string, unknown>, used: Map<string, number>, redactor: CompiledRedactor): string[] {
+  const rewritten = redactText("trusted", redactor);
+  return rewritten === "trusted" ? [rewritten] : ["trusted", rewritten, uniqueKey(target, rewritten, new Map(used), OWN_BUDGET)];
+}
+
 function redactNode(
   value: unknown,
   redactor: CompiledRedactor,
@@ -598,7 +619,8 @@ function redactNode(
     const used = new Map<string, number>();
     for (const [key, item] of Object.entries(value)) {
       const itemPath = childPath(path, key);
-      const allowed = redactor.allowlist.has(itemPath);
+      const rules = redactor.nestedPathsOnly && /[.[]/.test(key) ? { ...redactor, allowlist: new Set<string>() } : redactor;
+      const allowed = rules.allowlist.has(itemPath);
       // Keys are text too: a map keyed by URL or email must not leak them.
       const outputKey = uniqueKey(result, allowed ? key : redactText(key, redactor), used);
       setOwn(
@@ -606,13 +628,22 @@ function redactNode(
         outputKey,
         !allowed && (redactor.isSensitive(key) || redactor.isSensitive(outputKey))
           ? redactor.replacement
-          : redactNode(item, redactor, itemPath, ancestors, depth + 1)
+          : redactNode(item, rules, itemPath, ancestors, depth + 1)
       );
     }
     return result;
   } finally {
     ancestors.delete(value);
   }
+}
+
+// Like ctx, a record in trusted is redacted inside, by its own allowlist. The size marks LogFn sets keep
+// their names, whatever the rules match: their values are fixed, so they carry no caller text.
+function redactTrusted(value: Record<string, unknown>, redactor: CompiledRedactor): unknown {
+  const allowlist = new Set(redactor.trustedAllowlist);
+  if (value._truncated === true) allowlist.add("trusted._truncated");
+  if (value._reason === "size_limit") allowlist.add("trusted._reason");
+  return redactNode(value, { ...redactor, allowlist, nestedPathsOnly: true }, "trusted", new Set(), 0);
 }
 
 // Every top-level field is redacted, including fields outside the LogEvent
@@ -627,15 +658,21 @@ function redactWith(event: LogEvent, redactor: CompiledRedactor): LogEvent {
       redacted.msg = redactor.allowlist.has(key) ? String(value) : redactText(String(value), redactor);
     } else if (key === "ctx") {
       redacted.ctx = redactNode(value, redactor, "", new Set(), 0);
+    } else if (key === "trusted" && !redactor.allowlist.has(key) && namesOfTrusted(redacted, used, redactor).some(redactor.isSensitive)) {
+      redacted.trusted = redactor.replacement;
+    } else if (key === "trusted" && isRecord(value)) {
+      redacted.trusted = redactTrusted(value, redactor);
     } else if (key === "tags" && Array.isArray(value)) {
       redacted.tags = redactNode(Array.from({ length: value.length }, (_, index) => tagText(value[index])), redactor, key, new Set(), 0);
     } else {
       // Field names are text too, exactly like nested keys; an allowlisted name is kept, and any collision keeps both values.
       // A schema field keeps its name, and no other field takes a schema name.
-      // A value is replaced when the written name is sensitive too, so redacting the output again keeps it.
+      // A value is replaced when the written name is sensitive too, so redacting the output again keeps it, and
+      // always, allowlisted or not, when redaction gives the field a numbered `trusted` name: a rule for `trusted` would not match that.
       const allowed = redactor.allowlist.has(key);
       const name = OWN_BUDGET.has(key) ? key : uniqueKey(redacted, allowed ? key : redactText(key, redactor), used, OWN_BUDGET);
-      setOwn(redacted, name, !allowed && (redactor.isSensitive(key) || redactor.isSensitive(name)) ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0));
+      const sensitive = !allowed && (redactor.isSensitive(key) || redactor.isSensitive(name));
+      setOwn(redacted, name, sensitive || (name !== key && /^trusted(#\d+)+$/.test(name)) ? redactor.replacement : redactNode(value, redactor, key, new Set(), 0));
     }
   }
   return redacted as unknown as LogEvent;
