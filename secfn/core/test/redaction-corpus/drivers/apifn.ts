@@ -2,7 +2,7 @@ import { runCollection } from "../../../../../apifn/collections/src/runner/runne
 import type { Collection, HttpClientResponse } from "../../../../../apifn/collections/src/types.js";
 import { formDecode, percentDecode } from "../../../../../apifn/core/src/redact-keys.js";
 import {
-  REDACTED, contextOf, createCredentialRegistry, redactBodyIn, redactHeaderMap, redactTextIn, urlIn, type Context,
+  REDACTED, contextOf, createCredentialRegistry, redactBodyIn, redactHeaderMap, redactText, redactTextIn, urlIn, type Context,
 } from "../../../../../apifn/core/src/redact.js";
 import { flatten, resolveSpan, type Driver, type DriverRun } from "../evaluate.js";
 
@@ -117,15 +117,15 @@ function emitter(entry: string, options: ApiFnOptions): (one: unknown, ctx: Cont
 }
 
 /**
- * The ApiFn report redactor in `@apifn/core` (`apifn/core/src/redact.ts` on dev, unchanged since `linear/api-60` at
- * `93b96d34b`; unreleased, since `@apifn/core` 0.3.0 has no redaction), and the collection runner's own redactor
+ * The ApiFn report redactor in `@apifn/core` (`apifn/core/src/redact.ts` on dev, `linear/api-60` at `93b96d34b`
+ * with the API-80 repairs; unreleased, since `@apifn/core` 0.3.0 has no redaction), and the collection runner's own redactor
  * (`@apifn/collections` 0.0.8, unchanged on dev).
  */
 export const apifnDriver: Driver = {
   product: "apifn",
   mode: "redact",
   entries: ["apifn.redactText", "apifn.redactUrl", "apifn.redactBody", "apifn.redactHeaders", "apifn.collect", "apifn.runCollection"],
-  implementation: "@apifn/core 0.4.0 (apifn/core/src/redact.ts on dev = linear/api-60@93b96d34b, unreleased) and @apifn/collections 0.0.8 (runner)",
+  implementation: "@apifn/core 0.4.1 (apifn/core/src/redact.ts on dev = linear/api-60@93b96d34b with API-80, unreleased) and @apifn/collections 0.0.8 (runner)",
   available: async () => true,
   run: async (testCase, input) => {
     const options = (testCase.context?.options ?? {}) as ApiFnOptions;
@@ -136,9 +136,13 @@ export const apifnDriver: Driver = {
       const value = collect(input as Exchange, echo, options);
       return { output: value, value, details: { unchanged: value === echo } };
     }
-    // The public entries are these emitters in a fresh context (redactText is redactTextIn(text, contextOf(options)), and so on).
+    // The public entries are these emitters in a fresh context, except redactText: it also masks the copies of a value it masked.
     const emit = emitter(testCase.entry, options);
-    const redact = (one: unknown): unknown => emit(one, contextOf({ redactHeaders: names }));
+    const redact = (one: unknown): unknown => {
+      const ctx = contextOf({ redactHeaders: names });
+      for (const value of testCase.context?.knownSecrets ?? []) ctx.registry.add(value);
+      return testCase.entry === "apifn.redactText" ? redactText(one as string, { redactHeaders: names, registry: ctx.registry }) : emit(one, ctx);
+    };
     const outputs = each<unknown>(input).map(redact);
     const value = Array.isArray(input) ? outputs : outputs[0];
     // As the capture test checks a header: each field on its own, in its own context, its value as the input and its own output.
