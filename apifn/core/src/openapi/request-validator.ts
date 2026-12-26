@@ -1470,8 +1470,15 @@ async function readRequestBody(
   if (bodyUsed === true || (body as { locked?: unknown } | null | undefined)?.locked === true) {
     return undefined;
   }
-  // Only a Request tells whether its body was read. A Response refuses a stream that was, and does not read it itself.
-  if (bodyUsed === undefined && body instanceof ReadableStream) new Response(body as ReadableStream<Uint8Array>);
+  if (body instanceof ReadableStream) {
+    try {
+      // Refuses a stream that was read before, which `bodyUsed` of a plain input need not tell, and does not read it itself.
+      new Response(body as ReadableStream<Uint8Array>);
+    } catch {
+      void body.cancel().catch(() => undefined);
+      return undefined;
+    }
+  }
 
   const contentType = readContentType(header("content-type"));
   const rule = contentType === undefined ? undefined : content.get(contentType);

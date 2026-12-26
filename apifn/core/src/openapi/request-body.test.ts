@@ -196,6 +196,18 @@ describe("results", () => {
     }
   });
 
+  it("cancels a stream that was read before, whatever bodyUsed says", async () => {
+    const validator = await create(jsonBody({ type: "integer" }));
+    for (const extra of [{}, { bodyUsed: false }]) {
+      const { stream, seen } = countedStream(3);
+      const reader = stream.getReader();
+      await reader.read();
+      reader.releaseLock();
+      expect(await validator.validateRequest({ ...send(stream), ...extra })).toMatchObject({ valid: false, code: "invalid_request" });
+      expect(seen).toEqual({ bytes: 10, cancelled: true });
+    }
+  });
+
   it("reads bytes of another realm and keeps its own copy", async () => {
     const validator = await create(jsonBody({ type: "string" }), { maxBodyBytes: 8 });
     const foreign = runInNewContext("new Uint8Array([34, 97, 34])") as Uint8Array;
