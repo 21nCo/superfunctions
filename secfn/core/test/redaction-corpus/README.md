@@ -233,4 +233,5 @@ The test fails if a source below has no cases or a different count, or if a case
 | `apifn:redaction-vectors.json:structured` | The same file's `structured` cases through the Layer 1 function their kind names; a second pass changes nothing | 41 |
 | `apifn:redact-capture.test.ts` | `apifn/core/__tests__/redact-capture.test.ts` at `93b96d34b`: round 20-25 strong and weak-name header shapes, URL shapes on every URL position, the weak-name registry gate | 66 |
 | `apifn:runner.test.ts` | `apifn/collections/__tests__/runner.test.ts` (`@apifn/collections` 0.0.8): header and body redaction in the run report | 2 |
+| `apifn:API-80` | Joined header values and decoded Basic passwords in free text | 2 |
 <!-- coverage:end -->

@@ -138,7 +138,11 @@ export const apifnDriver: Driver = {
     }
     // The public entries are these emitters in a fresh context (redactText is redactTextIn(text, contextOf(options)), and so on).
     const emit = emitter(testCase.entry, options);
-    const redact = (one: unknown): unknown => emit(one, contextOf({ redactHeaders: names }));
+    const redact = (one: unknown): unknown => {
+      const ctx = contextOf({ redactHeaders: names });
+      for (const value of testCase.context?.knownSecrets ?? []) ctx.registry.add(value);
+      return emit(one, ctx);
+    };
     const outputs = each<unknown>(input).map(redact);
     const value = Array.isArray(input) ? outputs : outputs[0];
     // As the capture test checks a header: each field on its own, in its own context, its value as the input and its own output.

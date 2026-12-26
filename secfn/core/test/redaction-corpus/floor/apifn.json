@@ -320,6 +320,8 @@
     "apifn/capture/weak-header-ratelimit": {"hidden":["31-37"],"missed":[],"kept":[],"lost":[],"details":{"provenance":true}},
     "apifn/capture/weak-names": {"hidden":[],"missed":[],"kept":["68-75","109-115"],"lost":[],"details":{"unchanged":true}},
     "apifn/runner/redact-headers": {"hidden":["95-107"],"missed":[],"kept":[],"lost":[],"details":{"authorization":"[REDACTED]","requestBodyMarked":false}},
-    "apifn/runner/redact-bodies": {"hidden":["124-137","148-166","258-277"],"missed":[],"kept":["92-110"],"lost":[],"details":{"requestBodyMarked":true}}
+    "apifn/runner/redact-bodies": {"hidden":["124-137","148-166","258-277"],"missed":[],"kept":["92-110"],"lost":[],"details":{"requestBodyMarked":true}},
+    "apifn/api80/header-join": {"hidden":["exact:left field, right field","[REDACTED]:masked"],"missed":[],"kept":["77-86"],"lost":[],"details":{"provenance":true}},
+    "apifn/api80/basic-password": {"hidden":["18-50","exact:test-shape-value"],"missed":[],"kept":["51-59"],"lost":[],"details":{"unchanged":false}}
   }
 }

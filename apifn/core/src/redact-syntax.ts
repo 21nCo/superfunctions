@@ -1,9 +1,16 @@
 /**
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
- * tokenizing it, and the auth-scheme and auth-param vocabulary of credential headers. Pure functions, no registry.
+ * tokenizing it, the auth vocabulary of credential headers, and bounded traversal of JSON slots.
  */
 import { ownSlots, sameWidth, slotValue, type Slot } from "./header-map.js";
-import { NAME_KEYS, REDACTED, VALUE_KEYS, formDecode, isBaseBodyKey, isOpaqueValue, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
+import { NAME_KEYS, REDACTED, VALUE_KEYS, formDecode, isBaseBodyKey, isOpaqueValue, capturePolicy, credentialNameOf, isCount, isCredentialMember, isCredentialPair, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
+
+import type { Context, mask } from "./redact.js";
+
+export const WITHHELD = "[REDACTED: withheld because it could not be sanitized]";
+export const TOO_DEEP = "[REDACTED: nesting too deep]";
+export const REPEATED = "[REDACTED: repeated reference]";
+export const TOO_LARGE = "[REDACTED: too many values]";
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
 export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
@@ -640,27 +647,186 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 }
 
 /** A container's own slots, snapshotted once at admission (ownSlots): every later read comes from it, never the prototype chain. */
-export type Shape = Slot[] & { drift?: true };
+export type Shape = Slot[] & { drift?: true; unreadable?: true; readEntries?: Array<[string | number, unknown]> };
 
-/** One walk's slot budget: a container's width (an array's length, an object's own key count) is read once and reserved before its slots are snapshotted; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. A width that shifts by the snapshot's end (sameWidth) is marked drift: the caller withholds it from output and reads its admitted slots only for capture. stable() reads every admitted width again (once the walk's getters and traps have run): false when one moved. */
-export function slotBudget(limit: number, lost: () => void): ((value: object) => Shape | undefined) & { stable(): boolean } {
-  const rejected = new Set<object>();
-  let used = 0; const admitted: Array<[object, Shape]> = [];
+/** Reserve the width on every visit. Output reuses the first snapshot (or rejection); a capture reads the container again under each owner. */
+export function slotBudget(limit: number, lost: () => void, capturing = false): ((value: object) => Shape | undefined) & { recheck(drifted: (shape: Shape) => void): void } {
+  const shapes = new Map<object, { slots: Shape; width: number } | undefined>();
+  const admitted: Array<[object, { slots: Shape; width: number }]> = [];
+  let used = 0;
   return Object.assign((value: object): Shape | undefined => {
-    const keys = rejected.has(value) ? undefined : safe((): unknown => (Array.isArray(value) ? value.length : Reflect.ownKeys(value)), undefined);
-    const width = typeof keys === "number" ? keys : Array.isArray(keys) && !Array.isArray(value) ? keys.length : NaN;
-    if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void rejected.add(value);
-    const slots = ((used += width), ownSlots(value, keys as number | string[], lost));
-    return sameWidth(value, slots) ? (admitted.push([value, slots]), slots) : Object.assign(slots, { drift: true as const });
-  }, { stable: (): boolean => admitted.every(([value, slots]) => sameWidth(value, slots)) });
+    const saved = shapes.get(value);
+    if (shapes.has(value) && (!saved || !capturing)) {
+      if (!saved || used + saved.width > limit) return undefined;
+      used += saved.width;
+      return saved.slots;
+    }
+    const array = safe(() => Array.isArray(value), undefined);
+    shapes.set(value, undefined);
+    if (array === undefined) return undefined;
+    const keys = safe(() => array ? (value as unknown[]).length : Reflect.ownKeys(value), undefined);
+    const width = typeof keys === "number" ? keys : Array.isArray(keys) && !array ? keys.length : NaN;
+    if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return undefined;
+    used += width;
+    let losses = 0;
+    const slots: Shape = ownSlots(value, keys!, () => { losses += 1; lost(); });
+    // An accessor marks capture incomplete even when it returns normally. Other snapshot losses mean an unreadable slot.
+    for (const [, slot] of slots) if (slot && !("value" in slot)) losses -= 1;
+    if (losses > 0) slots.unreadable = true;
+    if (!sameWidth(value, slots, width)) slots.drift = true;
+    shapes.set(value, { slots, width });
+    admitted.push([value, { slots, width }]);
+    return slots;
+  }, { recheck(drifted: (shape: Shape) => void): void {
+    for (const [value, { slots, width }] of admitted) if (!slots.drift && !sameWidth(value, slots, width)) drifted(slots);
+  } });
 }
 
-/** The admitted slots' values, each from its snapshot (a getter run once; a throwing getter still ends the walk): a hole keeps its position, undefined. */
-export const entriesOf = (value: object, shape: Shape): Array<[string | number, unknown]> => shape.map(([key, slot]) => [key, slotValue(value, slot)]);
+/** Read each admitted getter once. Keep reading the remaining slots when one throws, including after an array hole. */
+export function entriesOf(value: object, shape: Shape, failed: (error: unknown) => void): Array<[string | number, unknown]> {
+  return shape.readEntries ??= shape.map(([key, slot]) => {
+    try {
+      return [key, slotValue(value, slot)];
+    } catch (error) {
+      shape.unreadable = true;
+      failed(error);
+      return [key, undefined];
+    }
+  });
+}
 
 /** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once). */
 export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
   let name = scrub(key);
   for (const masked = name; masked !== key && (keys.has(name) || used.names.has(name)); ) name = scrub(`${masked} (${(used.n += 1)})`);
   return name === key ? key : (used.names.add(name), name);
+}
+
+const MAX_JSON_DEPTH = 200;
+/** Most objects and arrays walkJson copies; each object is visited once, so shared references and cycles stay linear. */
+const MAX_JSON_NODES = 100_000;
+/** Most slots one walkJson reads: a container's shape is read once and reserved before its admitted slots are read; one past the budget is withheld (capture incomplete). */
+export const MAX_JSON_MEMBERS = 1_000_000;
+/** A count's spellings the registry would match: as written, trimmed (" 123 "), and the integer it denotes. */
+const countSpellings = (value: unknown): string[] => ((text) => [String(value), text, ...(/^\d+$/.test(text) ? numberForms(text) : [])])(String(value).trim());
+
+/** Redact a snapshotted JSON graph with the caller’s text and credential rules. */
+export function walkJsonSlots(
+  root: unknown, ctx: Context, budget: ReturnType<typeof slotBudget>,
+  maskValue: typeof mask, redactText: (text: string, ctx: Context) => string,
+  recovery: { unreadable?: Set<object>; onLimit?: () => void },
+): unknown {
+  const leaf = (value: unknown, key?: string): unknown => {
+    ctx.capture?.leaf?.(value);
+    if (key !== undefined) ctx.capture?.found(key, [value], "nested");
+    if (typeof value === "string") return redactText(value, ctx);
+    if ((typeof value === "number" || typeof value === "bigint") && ctx.registry.has(value)) return maskValue(ctx, undefined, [value]);
+    if (typeof value === "function" || typeof value === "symbol") return undefined;
+    return typeof value === "bigint" ? String(value) : value;
+  };
+  if (root === null || typeof root !== "object") return leaf(root);
+  const used = { names: new Set<string>(), n: 1 };
+  const limit = (): void => { recovery.onLimit?.(); ctx.capture?.unparsed(); };
+  const admit = (value: object, shape = budget(value)): Shape | undefined => {
+    if (shape === undefined) limit();
+    else if (shape.drift) {
+      if (!ctx.capture && shape.unreadable) recovery.unreadable?.add(value);
+      // An unreadable shape was already withheld. Echo recovery uses only its admitted slots.
+      if (!recovery.onLimit || !shape.unreadable) ctx.capture?.unparsed();
+    }
+    return shape;
+  };
+  const rootShape = admit(root);
+  if (rootShape === undefined || (rootShape.drift && !ctx.capture)) return TOO_LARGE;
+  let output: unknown = Array.isArray(root) ? [] : {};
+  const replace = new Map<Shape, (marker: string) => void>([[rootShape, (marker) => { output = marker; }]]);
+  let failure: { error: unknown } | undefined;
+  /** The readings a getter threw in: what they read is used again under every later owner, so no getter runs after one that threw. */
+  const failed = new Map<object, Shape>();
+  const seen = new Set<object>([root]);
+  // The owners each object was walked under (capture only), apart from seen, which de-duplicates the output: a weak owner
+  // (an unconfigured code) never stops a later, stronger one (client_secret) from walking it. Bounded in total by the node cap.
+  const ownedBy = new Map<object, Set<string>>();
+  let ownedCount = 0;
+  // Owners are told apart by the capture gate's policy (classified once per owner string), so each object is walked at most a few times.
+  const policies = new Map<string, string>();
+  const policy = (owner: string): string => policies.get(owner) ?? policies.set(owner, capturePolicy(owner, ctx.names)).get(owner)!;
+  const owns = (value: object, owner: string): boolean => ownedBy.get(value)?.has(policy(owner)) ?? false;
+  const own = (value: object, owner: string): void => void (ownedBy.set(value, (ownedBy.get(value) ?? new Set<string>()).add(policy(owner))), (ownedCount += 1));
+  const pending: Array<{ source: object; target: unknown; depth: number; shape: Shape; key?: string }> = [{ source: root, target: output, depth: 1, shape: rootShape }];
+  // Queues a capture-only read under owner when the node cap and slot budget admit it. Two keys masked alike are both kept (memberName).
+  const walkAs = (value: object, owner: string, depth: number): void => {
+    if (owns(value, owner)) return;
+    const shape = ownedCount < MAX_JSON_NODES ? admit(value) : void limit();
+    if (shape === undefined) return;
+    own(value, owner);
+    pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth, shape, key: owner });
+  };
+  while (pending.length > 0) {
+    const [{ source, target, depth, shape, key: inherited }] = [pending.pop()!, (used.names = new Set<string>())];
+    const isArray = Array.isArray(source);
+    const aliases: string[] = [];
+    const entries = entriesOf(source, failed.get(source) ?? shape, (error) => { failure ??= { error }; failed.set(source, shape); ctx.capture?.unparsed(); });
+    const keys = new Set(isArray ? [] : shape.map(([key]) => key as string));
+    if (!ctx.capture && shape.unreadable) {
+      recovery.unreadable?.add(source);
+      replace.get(shape)?.(WITHHELD);
+    }
+    const slots: unknown[] = isArray ? entries.map(([, value]) => value) : [];
+    const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);
+    const container = isArray ? isCredentialPair(slots, ctx.names) : named !== undefined;
+    for (const [key, value] of entries) {
+      let next: unknown;
+      let emittedShape: Shape | undefined;
+      const credential = isArray ? container && key === 1 : isCredentialMember(key as string, container, ctx.names);
+      // The name a value is reported under: its member's own credential name, a name/value object's or pair's name, or an enclosing masked member's.
+      const owner = credential ? (isArray ? (slots[0] as string) : isParamName(key as string, ctx.names, true) ? (key as string) : named) : inherited;
+      const object = value !== null && typeof value === "object";
+      // A masked container's owner covers every leaf whatever weaker name a descendant carries ({"access_token":{"code":V}}): reported under both.
+      const outer = ctx.capture && credential && inherited !== undefined && policy(inherited) !== policy(owner!) ? inherited : undefined;
+      if (outer !== undefined && !object) ctx.capture!.found(outer, [value], "nested");
+      if (outer !== undefined && object && !owns(value, outer)) walkAs(value, outer, depth + 1);
+      if (credential && (!object || !ctx.capture)) {
+        // A configured name (X-Credential-Count) is a credential before the count rule, as collectable reads it.
+        next = isCount(String(key), value) && policy(String(key)) !== "configured" && !countSpellings(value).some((form) => ctx.registry.has(form)) ? value : maskValue(ctx, owner, [value], "member");
+        // A pair is captured under each of its aliases ({"name":"state","param":"code"} in a code exchange), whatever their order.
+        if (owner === named && !isArray) aliases.forEach((alias) => alias !== owner && next !== value && ctx.capture?.found(alias, [value], "member"));
+      } else if (object) {
+        if (seen.has(value)) {
+          next = REPEATED;
+          // A shared object first reached outside a credential is walked again (once, under the same node cap) for capture under one.
+          if (ctx.capture && owner !== undefined && !owns(value, owner)) walkAs(value, owner, depth + 1);
+        } else {
+          const deep = !credential && depth >= MAX_JSON_DEPTH;
+          const read = (!credential && !deep) || ctx.capture;
+          const shape = seen.size >= MAX_JSON_NODES ? void limit() : read ? admit(value) : [];
+          next = shape === undefined || shape.drift ? TOO_LARGE : credential ? maskValue(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
+          if (read && shape !== undefined && (!shape.drift || ctx.capture)) {
+            seen.add(value);
+            if (!ctx.capture && next && typeof next === "object") emittedShape = shape;
+            if (ctx.capture && owner !== undefined) own(value, owner);
+            pending.push({ source: value, target: credential || deep || shape.drift ? (Array.isArray(value) ? [] : {}) : next, depth: depth + 1, shape, key: owner });
+          }
+        }
+      } else {
+        next = leaf(value, owner);
+      }
+      // Each alias of a pair owns an object or array value as the first does ({"name":"state","param":"code","value":{...}}).
+      for (const alias of object && ctx.capture && owner === named && !isArray ? aliases : []) if (alias !== owner && !owns(value as object, alias)) walkAs(value as object, alias, depth + 1);
+      if (isArray) {
+        (target as unknown[])[key as number] = next;
+        if (emittedShape) replace.set(emittedShape, (marker) => { (target as unknown[])[key as number] = marker; });
+      } else if (next !== undefined) {
+        const name = memberName(key as string, (text) => ctx.registry.scrub(text), keys, used);
+        setMember(target as Record<string, unknown>, name, next);
+        if (emittedShape) replace.set(emittedShape, (marker) => setMember(target as Record<string, unknown>, name, marker));
+      }
+    }
+  }
+  if (!recovery.onLimit) {
+    budget.recheck((shape) => ctx.capture ? ctx.capture.unparsed() : replace.get(shape)?.(shape.unreadable ? WITHHELD : TOO_LARGE));
+    if (failure && ctx.capture) throw failure.error;
+  }
+  if (rootShape.drift) return TOO_LARGE;
+  return output;
 }

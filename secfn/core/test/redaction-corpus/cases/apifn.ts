@@ -176,6 +176,19 @@ const runnerCases = [
   }, ["test-password", "test-request-token", "test-response-token"], ["person@example.com"], { status: "shipped", expect: { requestBodyMarked: true } }),
 ];
 
+const API80 = { source: "apifn:API-80", file: "apifn/core/__tests__/redact-api60-report-fields.test.ts" };
+const joinNames = [fake("test-", "first-header"), fake("test-", "second-header")];
+const joined = "left field, right field";
+const repairCases = [
+  apifn("api80/header-join", { ...API80, test: "header-join-rebuilds-registered-credential" }, "apifn.redactHeaders",
+    { [joinNames[0]]: "left field", [joinNames[1]]: "right field", "x-note": "safe note" },
+    [{ text: joined, exact: true }, { path: "[REDACTED]", scoped: true, maskedAs: "[REDACTED]" }], ["safe note"],
+    { context: { knownSecrets: [...joinNames, joined] } }),
+  apifn("api80/basic-password", { ...API80, test: "free-text-basic-decoded-password-not-registered" }, "apifn.collect",
+    { body: `sent bAsIc ${basic} upstream`, headers: { "content-type": "text/plain" } },
+    [basic, { text: SV, exact: true }], ["upstream"]),
+];
+
 export const apifnCases: RedactionCase[] = [
-  ...shapeCases, ...configuredCases, ...combinationCases, ...urlCases, ...structuredCases, ...captureCases, ...runnerCases,
+  ...shapeCases, ...configuredCases, ...combinationCases, ...urlCases, ...structuredCases, ...captureCases, ...runnerCases, ...repairCases,
 ];
