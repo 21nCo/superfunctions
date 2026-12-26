@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AuthFnConfigError } from 'authfn';
 import {
   createAuthFnCanonicalGateway,
@@ -96,6 +96,25 @@ function resigned(request: Request, change: (payload: Record<string, unknown>) =
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const signature = createHmac('sha256', SECRET).update(body).digest('base64url');
   return withHeaders(request, (headers) => headers.set(ASSERTION, `${body}.${signature}`));
+}
+
+/** A cell whose handler returns what `read` finds behind the real cell middleware. */
+function createMiddlewareCell() {
+  const cell = cellConfig();
+  const readWithCell = createAuthFnVerifiedCallerReader(cell);
+  const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
+    routing: {
+      mode: 'gateway',
+      publicAuthority: AUTHORITY,
+      placementDirectory: directory,
+      identityKeyForIdentifier: (identifier) => identifier,
+      identityKeyForUserId: (userId) => userId,
+      cell
+    }
+  }, { unsignedGlobalRoutes: 'none' })!;
+  const handle = async (request: Request, read = readWithCell) =>
+    (await middleware(request, {} as never, async () => Response.json(await read(request)))).json();
+  return { handle, readWithCell };
 }
 
 const refused = (reason: string) => ({ status: 'refused', reason });
@@ -240,20 +259,7 @@ describe('AuthFn direct backend access', () => {
   });
 
   it('reads the caller behind the cell middleware, which already used the assertion', async () => {
-    const cell = cellConfig();
-    const readWithCell = createAuthFnVerifiedCallerReader(cell);
-    const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
-      routing: {
-        mode: 'gateway',
-        publicAuthority: AUTHORITY,
-        placementDirectory: directory,
-        identityKeyForIdentifier: (identifier) => identifier,
-        identityKeyForUserId: (userId) => userId,
-        cell
-      }
-    }, { unsignedGlobalRoutes: 'none' })!;
-    const handle = async (request: Request, read = readWithCell) =>
-      (await middleware(request, {} as never, async () => Response.json(await read(request)))).json();
+    const { handle, readWithCell } = createMiddlewareCell();
 
     expect(await handle(await gatewayRequest({ caller: CALLER }))).toEqual({ status: 'verified', caller: CALLER });
     expect(await handle(await gatewayRequest())).toEqual({ status: 'none' });
@@ -273,12 +279,30 @@ describe('AuthFn direct backend access', () => {
     for (const strict of [
       { acceptLegacyRequestBinding: false },
       { keyring: { active: { keyId: 'routing-other', secret: SECRET } } },
+      { keyring: { active: { keyId: 'routing-test', secret: 'test-another-routing-secret-with-entropy' } } },
       { audience: 'cell:other' }
     ]) {
       expect(await handle(
         await gatewayRequest({ caller: CALLER, requestBinding: 'legacy' }),
         createAuthFnVerifiedCallerReader(cellConfig(strict))
       )).toEqual(refused('assertion-invalid'));
+    }
+    const late = { caller: CALLER, now: () => new Date(Date.now() - 23_000) };
+    expect(await handle(await gatewayRequest(late))).toEqual({ status: 'verified', caller: CALLER });
+    expect(await handle(await gatewayRequest(late), createAuthFnVerifiedCallerReader(cellConfig({ clockSkewSeconds: 0 }))))
+      .toEqual(refused('assertion-invalid'));
+  });
+
+  it('reads the caller again in a handler that outlives the assertion', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { handle, readWithCell } = createMiddlewareCell();
+      expect(await handle(await gatewayRequest({ caller: CALLER }), async (request) => {
+        vi.setSystemTime(Date.now() + 60_000);
+        return readWithCell(request);
+      })).toEqual({ status: 'verified', caller: CALLER });
+    } finally {
+      vi.useRealTimers();
     }
   });
 

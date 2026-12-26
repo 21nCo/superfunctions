@@ -8701,9 +8701,9 @@ import { createAuthFnVerifiedCallerReader } from '@authfn/multi-region';
 
 const readVerifiedCaller = createAuthFnVerifiedCallerReader({
   regionId: process.env.REGION_ID!,
-  audience: `authfn-cell:${process.env.REGION_ID}`,
+  audience: `authfn-cell:${process.env.REGION_ID}`, // what resolveCell returns for this region
   keyring,
-  replayStore, // atomic and shared by every instance of the backend
+  replayStore, // atomic, and shared by everything that verifies this audience
 });
 
 export async function handleNotes(request: Request): Promise<Response> {
@@ -8727,7 +8727,7 @@ export async function handleNotes(request: Request): Promise<Response> {
 - The function never throws for a request and never returns part of a caller. Refuse the request on `refused`; whether `none` is allowed is up to the route.
 - Without the cell middleware, call it once per request, before you read the body. It claims the assertion's nonce, so a second call for the same request is refused as a replay. The body of an accepted request stays readable. Bodies over 64 KiB are refused; pass `{ maxBodyBytes }` as the second argument when the gateway's `resourceRoutes.maxBodyBytes` is higher.
 - Behind `createAuthFnCellPlacementMiddleware`, call it in the handler with the same `Request` object the middleware passed on. You can call it again until the handler finishes, also after reading the body. The middleware has already claimed the nonce, so a copy of the request is refused as a replay.
-- Give each service its own `audience`, both in the cell the gateway's `resolveCell` returns and here, and let everything that verifies that audience share one replay store. Two services with the same audience and separate stores would each accept the same assertion once.
+- Use the `audience` the gateway's `resolveCell` returns for the region. A gateway signs one audience per region, whichever service `dispatch` picks there, so every service it reaches in a region must share one replay store, the cell included. With separate stores, each service would accept the same assertion once. A service that cannot share the store needs its own gateway configuration with its own audience.
 - On its own it does not read the placement directory. Use the cell middleware as well when the backend must refuse an identity that has moved to another region.
 
 Roll it out in this order, after the [request binding](#request-binding) steps:

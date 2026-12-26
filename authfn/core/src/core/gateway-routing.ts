@@ -67,7 +67,7 @@ const MAX_RESOURCE_LABEL_LENGTH = 64;
 const KEYED_REQUEST_BINDING_LABEL = 'authfn-routing-request-binding-v2';
 const KEYED_REQUEST_BINDING_VERSION = 2;
 /** Requests the cell middleware verified, while their handler runs. */
-const verifiedRoutingAssertions = new WeakMap<Request, RoutingAssertion>();
+const verifiedRoutingAssertions = new WeakMap<Request, { assertion: RoutingAssertion; verifiedAt: Date }>();
 
 export type AuthFnRouteScope = 'global' | 'identity';
 
@@ -1158,6 +1158,7 @@ export function createAuthFnCellPlacementMiddleware(
       await claimAssertion(assertion, cell.replayStore, skew);
       unclaimed = false;
       verified = true;
+      const verifiedAt = new Date();
       let placement: AuthFnIdentityPlacement | null;
       try {
         placement = await directory.get(assertion.identityKey);
@@ -1202,7 +1203,7 @@ export function createAuthFnCellPlacementMiddleware(
         outcome: 'validated',
         metadata: { epoch: placement.epoch, requestBinding: requestBindingOf(assertion) }
       });
-      verifiedRoutingAssertions.set(request, assertion);
+      verifiedRoutingAssertions.set(request, { assertion, verifiedAt });
       handlerStarted = true;
       return next()
         .then(withoutInactiveMarker)
@@ -1304,7 +1305,7 @@ function isUnroutedAuthFnGlobalRequest(request: Request, basePath: string | unde
 
 /** Returns the identity key cryptographically bound to this routed request. */
 export function authFnVerifiedRoutingIdentityKey(request?: Request): string | null {
-  return request ? verifiedRoutingAssertions.get(request)?.identityKey ?? null : null;
+  return request ? verifiedRoutingAssertions.get(request)?.assertion.identityKey ?? null : null;
 }
 
 /** Why a request's caller is refused. */
@@ -1362,20 +1363,25 @@ export function createAuthFnVerifiedCallerReader(
       if (!token) return { status: 'refused', reason: 'assertion-missing' };
       const callerHeaders = readCallerHeaders(request.headers);
       const routed = verifiedRoutingAssertions.get(request);
-      const { payload: assertion, key } = routed
-        ? { payload: routed, key: null }
-        : verifyPayloadAndKey(token, cell.keyring, () => new Date(), skew);
+      // Always checked with this reader's own keys and skew, which can differ from the
+      // middleware's. The handler may run past the window, so the time is the middleware's.
+      const { payload: assertion, key } = verifyPayloadAndKey(
+        token,
+        cell.keyring,
+        () => routed?.verifiedAt ?? new Date(),
+        skew
+      );
       if (
         assertion.kind !== 'request'
         || assertion.audience !== cell.audience
         || assertion.regionId !== cell.regionId
-        // The middleware may be configured apart from this reader and accept more.
         || (requestBindingOf(assertion) === 'legacy' && !acceptLegacyRequestBinding)
-        || !routingKey(cell.keyring, assertion.keyId)
       ) {
         return { status: 'refused', reason: 'assertion-invalid' };
       }
-      if (key) {
+      // The middleware already checked this request's body and claimed this nonce.
+      const claimed = routed?.assertion.nonce === assertion.nonce;
+      if (!claimed) {
         await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
         await validateRequestAssertion(assertion, request, cell.audience, key, acceptLegacyRequestBinding);
       }
@@ -1387,7 +1393,7 @@ export function createAuthFnVerifiedCallerReader(
       if (!caller && (callerHeaders.length > 0 || signed !== undefined)) {
         return { status: 'refused', reason: 'caller-mismatch' };
       }
-      if (key) await claimAssertion(assertion, cell.replayStore, skew);
+      if (!claimed) await claimAssertion(assertion, cell.replayStore, skew);
       return caller ? { status: 'verified', caller } : { status: 'none' };
     } catch (error) {
       return {
@@ -1780,7 +1786,7 @@ function verifyPayloadAndKey(
     throw new AuthFnRoutingAssertionInvalidError();
   }
   if (!isSignedRoutingPayload(payload)) throw new AuthFnRoutingAssertionInvalidError();
-  const key = routingKey(keyring, payload.keyId);
+  const key = [keyring.active, ...(keyring.previous ?? [])].find((candidate) => candidate.keyId === payload.keyId);
   if (!key) throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion key is unknown');
   const expected = createHmac('sha256', key.secret).update(encoded).digest();
   const actual = Buffer.from(signature, 'base64url');
@@ -1792,10 +1798,6 @@ function verifyPayloadAndKey(
     throw new RoutingAssertionOutsideWindowError(payload.kind);
   }
   return { payload, key };
-}
-
-function routingKey(keyring: AuthFnRoutingKeyring, keyId: string): AuthFnRoutingKeyring['active'] | undefined {
-  return [keyring.active, ...(keyring.previous ?? [])].find((candidate) => candidate.keyId === keyId);
 }
 
 /** An authentic routing payload used outside its validity window. */
