@@ -115,16 +115,10 @@ function isIOS(window: Window): boolean {
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
-function isElement(target: EventTarget): target is Element {
-  return (target as Node).nodeType === 1;
-}
-
-function touchCanScroll(scope: UIFnDomScope, event: TouchEvent, protectedElements: readonly Element[]): boolean {
-  const path = event.composedPath();
-  for (const target of path) {
-    if (!isElement(target)) continue;
-    if (!protectedElements.some((allowed) => allowed === target || allowed.contains(target))) continue;
+function touchCanScroll(event: TouchEvent, protectedElements: readonly Element[]): boolean {
+  for (const target of event.composedPath()) {
     const element = target as HTMLElement;
+    if (element.nodeType !== 1 || !protectedElements.some((allowed) => allowed.contains(element))) continue;
     const style = element.ownerDocument.defaultView?.getComputedStyle(element);
     const overflowY = style?.overflowY ?? '';
     const overflowX = style?.overflowX ?? '';
@@ -256,7 +250,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
         const current = top();
         if (!current) return;
         if (current.options.allowPinchZoom && event.touches.length > 1) return;
-        if (!touchCanScroll(scope, event, activeProtected(current))) event.preventDefault();
+        if (!touchCanScroll(event, activeProtected(current))) event.preventDefault();
       };
       scope.document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
       snapshot.releases.push(scope.track('listener', () => {
