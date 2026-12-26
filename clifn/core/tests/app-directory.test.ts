@@ -35,6 +35,8 @@ const mkdirFailure = vi.hoisted(() => {
 });
 /** The synchronous directory calls made, which would block a command running beside them. */
 const syncCalls = vi.hoisted((): unknown[] => []);
+/** The files read with `readFile` from `node:fs/promises`, as the update check reads its cache. */
+const asyncReads = vi.hoisted((): unknown[] => []);
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -59,7 +61,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     mkdirFailure.check(path);
     return (actual.mkdir as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
   }) as typeof actual.mkdir;
-  return { ...actual, mkdir, default: { ...actual, mkdir } };
+  const readFile = (async (path: unknown, ...rest: unknown[]) => {
+    asyncReads.push(path);
+    return (actual.readFile as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
+  }) as typeof actual.readFile;
+  const mocked = { ...actual, mkdir, readFile };
+  return { ...mocked, default: mocked };
 });
 
 const posix = process.platform !== "win32";
@@ -284,13 +291,14 @@ describe("update check with a linked state directory", () => {
   const tty = { isTTY: true };
 
   async function run() {
+    asyncReads.length = 0;
     const fetch = vi.fn<UpdateCheckFetch>(async () => new Response(JSON.stringify({ latest: "1.3.0" })));
     const notice = await startUpdateCheck({
       name: APP, currentVersion: "1.2.0", appName: APP, env: appEnv(), fetch, now: () => now,
       terminal: { stdin: tty, stdout: tty, stderr: tty },
     }).notice();
     await settleCacheWrites();
-    return { notice, requests: fetch.mock.calls.length };
+    return { notice, requests: fetch.mock.calls.length, reads: asyncReads.length };
   }
 
   it.each(["linked", "dangling"])("skips a %s cache directory and still gives the notice", async (kind) => {
@@ -305,12 +313,19 @@ describe("update check with a linked state directory", () => {
       writeFileSync(join(target, "update-check.json"), cached);
     }
 
-    expect(await run()).toEqual({ notice: expect.stringContaining("1.2.0 → 1.3.0"), requests: 1 });
+    expect(await run()).toEqual({ notice: expect.stringContaining("1.2.0 → 1.3.0"), requests: 1, reads: 0 });
     if (kind === "linked") {
       expect(readdirSync(target)).toEqual(["update-check.json"]);
       expect(readFileSync(join(target, "update-check.json"), "utf8")).toBe(cached);
     } else {
       expect(existsSync(target)).toBe(false);
     }
+  });
+
+  it("reads and writes the cache of a real directory", async () => {
+    const { reads } = await run();
+
+    expect(reads).toBeGreaterThan(0);
+    expect(existsSync(join(resolveAppPaths(APP, { env: appEnv() }).state, "update-check.json"))).toBe(true);
   });
 });

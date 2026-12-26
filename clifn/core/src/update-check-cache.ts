@@ -94,7 +94,7 @@ function serialized(dir: string, task: () => Promise<void>): Promise<void> {
   return next;
 }
 
-/** Whether the cache directory is a symbolic link: its cache is not read, as `ensureAppDir` rejects it on a write. */
+/** Whether the cache directory is a symbolic link: its cache is then neither read nor written. */
 export async function isLinkedDirectory(dir: string): Promise<boolean> {
   try {
     return (await lstat(dir)).isSymbolicLink();
