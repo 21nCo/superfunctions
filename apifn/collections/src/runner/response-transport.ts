@@ -540,7 +540,8 @@ function createGraphEncoder(live: object[], meter: Meter, collectingEdits = fals
     if (kind === "map") {
       const entries = readMapEntries.call(node);
       for (let entry = nextMapEntry.call(entries); !entry.done; entry = nextMapEntry.call(entries)) {
-        const [key, value] = entry.value;
+        const key = entry.value[0];
+        const value = entry.value[1];
         const encoded = encodeMember(key);
         yield isLost(key, encoded) ? undefined : ["M", id, encoded, encodeMember(value)];
       }
