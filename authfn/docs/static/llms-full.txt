@@ -2726,7 +2726,7 @@ interface AuthFnEvent {
 
 ## Redaction
 
-The kernel redacts before emitting. Anything keyed `token`, `secret`, `authorization`, `bearer`, `password`, or `key` (case-insensitive) in the metadata is replaced with `[REDACTED]`. Nested objects are walked recursively. This matches the redaction applied to OAuth error details when they bubble out as `AuthFn*Error`.
+The kernel redacts before emitting. Any value whose key contains `password`, `secret`, `token`, `code`, `hash`, `access` or `refresh` (case-insensitive) is replaced with `[redacted]`, except `errorCode`. A key named `key` is not redacted: on `authfn.rate_limited` it holds a [hash](./rate-limiting#observability). Nested objects are walked recursively.
 
 If you add to `metadata` from a hook, follow the same rule: never include secrets. The kernel won't redact secrets you pass under unrecognized keys.
 
@@ -3341,7 +3341,13 @@ If you're multi-region and want a shared global limit (so that a credential-stuf
 
 ## Observability
 
-Every `429` response emits `authfn.rate_limited`. The event carries `metadata` with the route, the limiter that fired, and any `retryAfterMs`.
+Every request the built-in limiter refuses emits one `authfn.rate_limited` event with `outcome: 'rejected'`. Its `metadata` has:
+
+- `scope`: the route category, such as `password` or `otp-send`.
+- `dimension`: the limit that refused the request, `ip` or `identifier`.
+- `key`: the SHA-256 hash (hex) of the client IP or the identifier, so you can group refusals without the raw value. The hash is unsalted, so someone with the event can still test a guessed IP or email against it. Treat it as pseudonymous, not anonymous.
+
+A sink that fails doesn't change the `429`. AuthFn doesn't await this event, but like every failed request the refusal also emits `authfn.request.failed`, which it does await. A slow sink, or one that writes events one after another, can therefore still delay the response. A `429` thrown by your own hook, or by a used-up OTP or two-factor challenge, doesn't emit this event.
 
 ## Related
 
@@ -8644,10 +8650,16 @@ The gateway:
 1. Classifies the route and derives a stable identity key from trusted request material. Email/password and OTP flows may use a normalized, keyed email digest; session, refresh, revoke, API-key, OAuth-callback, handoff, deletion, and email-change flows should use a verified opaque routing handle.
 2. Reads or atomically claims `{ identityKey, regionId, epoch, state }` in the placement directory.
 3. Resolves the region through a private cell registry. The registry owns the destination handle; placement never contains a URL or service binding.
-4. Removes every incoming `x-authfn-routing-*` header and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, audience, and nonce. The path, query, and body are bound by a keyed request MAC instead of appearing in the assertion (see [Request binding](#request-binding)).
+4. Removes every incoming `x-authfn-routing-*` and `x-authfn-caller-*` header (see [Reserved headers](#reserved-headers)) and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, audience, and nonce. The path, query, and body are bound by a keyed request MAC instead of appearing in the assertion (see [Request binding](#request-binding)).
 5. Dispatches internally. A cell verifies the assertion, atomically claims its nonce, and rereads placement before rate limiting, authentication hooks, database reads/writes, OTP delivery, token issuance, or any other auth side effect.
 
 The cell returns a signed mismatch only when it can prove `executionStarted: false`. The gateway refreshes placement and retries exactly once. Other failures, an unsigned mismatch, a second mismatch, or any response after execution began are returned without retry.
+
+### Reserved headers
+
+Only a gateway may set request headers that start with `x-authfn-routing-` or `x-authfn-caller-`. The TypeScript and Python gateways remove every such header a client sends, in any letter case and with `_` in place of any `-` (`x_authfn_caller_key_id`), before the identity resolver, the global handler or a cell sees the request. There is no setting to turn this off. If your clients or an ingress proxy already send a header of your own under either prefix, rename it, or it will not reach the cell. This removal touches no other header: `authorization`, `x-api-key`, cookies and `x-authfn-csrf` still reach the cell.
+
+The two gateways differ in what they set: when its identity resolver returns a verified caller, the TypeScript gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, while the Python gateway only removes these headers and never sets them.
 
 ## TypeScript setup
 
@@ -10240,6 +10252,7 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - `GET /auth/api-keys` returns at most 100 keys per page, oldest first, with a `nextCursor`; before, it returned every key. An owner with more keys needs `limit` and `cursor`, which `client.listApiKeys({ limit, cursor })` also takes. The new `GET /auth/api-keys/:keyId` returns one of the caller's keys. Both return each key's `status` and never its secret or hash. Trusted server code has `listApiKeys` and `getApiKey` with an owner or operator scope. The Python kernel still returns every key and has no detail route. See [Listing and reading keys](../plugins/api-keys#listing-and-reading-keys).
 - The two-factor plugin takes an optional `pluginRuntime.twoFactor.authorizeEnrollment` callback that decides which signed-in users may enroll an authenticator. It runs on `/2fa/enroll` and `/2fa/confirm`; anything but `true`, including an error, refuses the request with the new error code `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). Sign-in, recovery codes and disabling two-factor are not affected, and without the callback nothing changes. See [Restricting enrollment](../plugins/two-factor#restricting-enrollment).
 - `POST /2fa/confirm` checks the submitted code on every call, also when the enrollment is already confirmed. A wrong code is refused with `AUTHFN_2FA_INVALID_CODE`, counts as a failed attempt and does not add `two-factor` to the session's methods; each code works once, so a repeated request needs a new code. A right code gets the same answer as before, and `confirmedAt` keeps its first value.
+- Every request the built-in rate limiter refuses now emits one `authfn.rate_limited` event with the route category, the limit that refused it (`ip` or `identifier`) and a hashed key, never the raw IP or identifier. See [Rate limiting](../core-concepts/rate-limiting#observability).
 
 ### Migration
 
@@ -10740,7 +10753,7 @@ type AuthFnEvent = {
 | `authfn.handoff.started` | A handoff code was issued. | success | `kind` (`native` / `web`) |
 | `authfn.handoff.exchanged` | A handoff code was exchanged for a session. | success | `kind` |
 | `authfn.handoff.failed` | Handoff exchange failed. | failure | `kind`, `errorCode` |
-| `authfn.rate_limited` | A rate limiter rejected a request. | failure | `route`, `key`, `retryAfter` |
+| `authfn.rate_limited` | The built-in rate limiter refused a request. | rejected | `scope`, `dimension` (`ip` or `identifier`), hashed `key` |
 | `authfn.request.failed` | A request failed with a non-domain error (e.g., AUTHFN_INTERNAL_ERROR). | failure | `route`, `errorCode` |
 | `authfn.plugin.failed` | A plugin or config hook threw outside the domain envelope. Operator alarm. | failure | `pluginName`, `hookName`, `metadata.errorCode` |
 
