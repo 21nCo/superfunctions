@@ -7,6 +7,8 @@ import type {
   HttpTransportErrorEvent
 } from "@superfunctions/http";
 
+let keepaliveBytes = 0;
+
 export type DatafnHttpHeaders =
   | HeadersInit
   | null
@@ -95,6 +97,12 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     return this.post("transact", t);
   }
 
+  mutationKeepalive = (payload: unknown) =>
+    this.post("mutation", payload, undefined, false, false, undefined, undefined, true);
+
+  transactKeepalive = (payload: unknown) =>
+    this.post("transact", payload, undefined, false, false, undefined, undefined, true);
+
   async seed(payload: unknown): Promise<unknown> {
     return this.post("seed", payload);
   }
@@ -145,7 +153,9 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
     canRetryRoute = true,
     serializedBody = this.serializeBody(body),
     beforeSend = typeof body === "object" && body !== null ? this.outboxGuards.get(body) : undefined,
+    keepalive = false,
   ): Promise<unknown> {
+    let reserved = 0;
     try {
       const headers = await this.resolveHeaders();
       const route = await this.regionalRoutes?.get();
@@ -158,6 +168,11 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
       }
       const credentials = route ? "omit" : await this.resolveCredentials();
       await beforeSend?.();
+      const bytes = keepalive ? new TextEncoder().encode(serializedBody).byteLength : 0;
+      if (bytes && keepaliveBytes + bytes <= 64 * 1024) {
+        reserved = bytes;
+        keepaliveBytes += bytes;
+      }
       const response = await this.customFetch(url, {
         method: "POST",
         headers,
@@ -166,6 +181,7 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         ...(route ? { cache: "no-store" as const } : {}),
         body: serializedBody,
         signal,
+        ...(reserved ? { keepalive: true } : {}),
       }).catch(error => {
         if (route && error?.name !== "AbortError") throw new DatafnRegionalTransportError("DATAFN_REGIONAL_ENDPOINT_UNAVAILABLE");
         throw error;
@@ -239,6 +255,8 @@ export class DefaultHttpTransport implements DatafnRemoteAdapter {
         };
       }
       throw err;
+    } finally {
+      keepaliveBytes -= reserved;
     }
   }
 

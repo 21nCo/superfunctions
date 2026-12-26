@@ -1,0 +1,304 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DatafnPlugin } from "@datafn/core";
+import { createDatafnClient, MemoryStorageAdapter, type DatafnClientConfig } from "../src/index.js";
+
+const schema = {
+  resources: [{
+    name: "task",
+    version: 1,
+    fields: [
+      { name: "title", type: "string", required: false },
+      { name: "status", type: "string", required: false },
+    ],
+  }],
+  relations: [{ from: "task", to: "task", type: "many-many", relation: "links", inverse: "linkedBy" }],
+} as const;
+
+const pauseMs = 100;
+const mutation = (operation: string, extra: Record<string, unknown> = {}) =>
+  ({ resource: "task", version: 1, operation, id: "task:a", ...extra });
+const edit = (record: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+  mutation("merge", { record, debounceKey: "typing", debounceMs: pauseMs, ...extra });
+
+function deferred() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  return { release, wait };
+}
+
+const settle = () => vi.advanceTimersByTimeAsync(0);
+const advanceWindow = () => vi.advanceTimersByTimeAsync(pauseMs);
+const succeeded = { ok: true, result: { ok: true } };
+const hook = (hooks: Partial<DatafnPlugin>): DatafnPlugin => ({ name: "test-hook", runsOn: ["client"], ...hooks });
+
+describe("direct-mode debounced writes", () => {
+  let client: ReturnType<typeof createDatafnClient<typeof schema>>;
+  let send: ReturnType<typeof vi.fn>;
+  let transact: ReturnType<typeof vi.fn>;
+  let rows: Map<string, Record<string, unknown>>;
+  let events: unknown[];
+
+  const stubPage = () => {
+    const window = new EventTarget();
+    const document = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+    vi.stubGlobal("window", window);
+    vi.stubGlobal("document", document);
+    return { window, document };
+  };
+  const create = (overrides: Partial<DatafnClientConfig<typeof schema>> = {}) => {
+    client = createDatafnClient({
+      schema,
+      clientId: "test-client",
+      sync: { mode: "sync", remoteAdapter: { mutation: send, transact, query: vi.fn() } as any },
+      ...overrides,
+    });
+    client.subscribe((event) => events.push(event), { type: ["mutation_applied", "mutation_rejected"] });
+  };
+
+  function apply(write: any) {
+    if (write.operation === "delete") rows.delete(write.id);
+    if (write.operation === "merge" || write.operation === "replace") {
+      rows.set(write.id, { ...rows.get(write.id), ...write.record });
+    }
+    return { ok: true, mutationId: "test-save", affectedIds: [write.id] };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    rows = new Map();
+    events = [];
+    send = vi.fn(async (write) => ({ ok: true, result: Array.isArray(write) ? write.map(apply) : apply(write) }));
+    transact = vi.fn(async () => succeeded);
+  });
+
+  afterEach(async () => {
+    await client?.destroy();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("joins 30 edits and settles all callers after one answer and one event", async () => {
+    const inFlight = deferred();
+    const applyWrite = send.getMockImplementation()!;
+    send.mockImplementationOnce(async (write) => { await inFlight.wait; return applyWrite(write); });
+    const before = vi.fn((_ctx, write) => {
+      expect(write).not.toHaveProperty("mutationId");
+      return write;
+    });
+    const after = vi.fn();
+    create({ plugins: [hook({ beforeMutation: before, afterMutation: after })] });
+    const done = vi.fn();
+    const edits = Array.from({ length: 30 }, (_, index) =>
+      client.mutate(edit(index % 2 ? { title: `title-${index}` } : { status: `status-${index}` })).then(done),
+    );
+    await vi.advanceTimersByTimeAsync(pauseMs - 1);
+    expect(send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      record: { title: "title-29", status: "status-28" },
+    }));
+    expect(done).not.toHaveBeenCalled();
+    inFlight.release();
+    await Promise.all(edits);
+    expect(done).toHaveBeenCalledTimes(30);
+    expect(before).toHaveBeenCalledTimes(30);
+    expect(after).toHaveBeenCalledTimes(30);
+    expect(after.mock.calls[0][1].record).toEqual({ status: "status-0" });
+    expect(events).toMatchObject([{ type: "mutation_applied", record: { title: "title-29", status: "status-28" } }]);
+  });
+
+  it("starts immediate sends independently while the client holds nothing", async () => {
+    const running = deferred();
+    const ordinary = send.getMockImplementation()!;
+    send.mockImplementationOnce(async (write) => { await running.wait; return ordinary(write); });
+    create();
+    const first = client.mutate(mutation("replace", { record: { title: "running" } }));
+    const second = client.mutate(mutation("delete", { id: "task:b" }));
+    await settle();
+    const callsWhileWaiting = send.mock.calls.length;
+    running.release();
+    await Promise.all([first, second]);
+    expect(callsWhileWaiting).toBe(2);
+  });
+
+  it("sends an app transaction as soon as the held merge answers", async () => {
+    const running = deferred();
+    const ordinary = send.getMockImplementation()!;
+    send.mockImplementationOnce(async (write) => { await running.wait; return ordinary(write); });
+    create();
+    const held = client.mutate(edit({ title: "held" }));
+    const transaction = client.transact({ atomic: true, steps: [mutation("delete")] });
+    await settle();
+    const sendsBeforeAnswer = [send.mock.calls.length, transact.mock.calls.length];
+    running.release();
+    await Promise.all([held, transaction]);
+    expect(sendsBeforeAnswer).toEqual([1, 0]);
+    expect(transact).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the newest fields when two keys interleave on one record", async () => {
+    create();
+    const writes = [
+      client.mutate(edit({ title: "old", status: "first" })),
+      client.mutate(edit({ title: "middle" }, { debounceKey: "second" })),
+      client.mutate(edit({ title: "new" })),
+      client.mutate(edit({ status: "last" })),
+    ];
+    await advanceWindow();
+    await Promise.all(writes);
+    expect(send.mock.calls.map(([write]) => write.record)).toEqual([
+      { title: "old", status: "first" }, { title: "middle" }, { title: "new", status: "last" },
+    ]);
+    expect(rows.get("task:a")).toEqual({ title: "new", status: "last" });
+  });
+
+  it("flushes an edit before relating to its new record", async () => {
+    const ordinary = send.getMockImplementation()!;
+    send.mockImplementation(async (write) => {
+      if (write.operation === "relate") expect(rows.has("task:a")).toBe(true);
+      return ordinary(write);
+    });
+    create();
+    const held = client.mutate(edit({ title: "new" }));
+    const link = client.mutate(mutation("relate", { id: "task:b", relations: { links: ["task:a"] } }));
+    await settle();
+    expect(send.mock.calls.map(([write]) => write.operation)).toEqual(["merge", "relate"]);
+    await Promise.all([held, link]);
+  });
+
+  it("keeps a delete behind a keyed edit that an async hook moves", async () => {
+    const moved = deferred();
+    create({ plugins: [hook({
+      async beforeMutation(_ctx, input) {
+        const write = input as { operation: string };
+        if (write.operation !== "merge") return write;
+        await moved.wait;
+        return { ...write, id: "task:b" };
+      },
+    })] });
+    const held = client.mutate(edit({ title: "moved" }));
+    const remove = client.mutate(mutation("delete", { id: "task:b" }));
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    moved.release();
+    await Promise.all([held, remove]);
+    expect(send.mock.calls.map(([write]) => [write.operation, write.id])).toEqual([["merge", "task:b"], ["delete", "task:b"]]);
+    expect(rows.has("task:b")).toBe(false);
+  });
+
+  it("drains a running save and accepts more writes while switching to offline storage", async () => {
+    const running = deferred();
+    const ordinary = send.getMockImplementation()!;
+    send.mockImplementationOnce(async (write) => { await running.wait; return ordinary(write); });
+    create();
+    const first = client.mutate(edit({ title: "running" }));
+    await advanceWindow();
+    const held = client.mutate(edit({ status: "held" }));
+    const storage = new MemoryStorageAdapter();
+    const switchDone = client.switchContext({ storage, sync: { mode: "local-only", offlinability: true } });
+    const remove = client.task.delete("task:a");
+    await settle();
+    expect(send).toHaveBeenCalledTimes(1);
+    running.release();
+    await Promise.all([first, held, switchDone, remove]);
+    expect(send.mock.calls.map(([write]) => write.operation)).toEqual(["merge", "merge", "delete"]);
+    expect(rows.has("task:a")).toBe(false);
+    await client.mutate(mutation("merge", { id: "task:offline", record: { title: "offline" } }));
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it("sends a recordless merge separately and preserves its refusal", async () => {
+    create();
+    send.mockResolvedValueOnce(succeeded).mockResolvedValueOnce({
+      ok: false, error: { code: "DFQL_INVALID", message: "Record required" },
+    });
+    const held = client.mutate(edit({ title: "valid" }));
+    const refused = expect(client.mutate(edit({}, { record: undefined }))).rejects.toMatchObject({ code: "DFQL_INVALID" });
+    await Promise.all([held, refused]);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the server answer for the event before an after-hook changes its copy", async () => {
+    create({ plugins: [hook({
+      afterMutation(_ctx, _write, outcome) { Object.assign(outcome as object, { ok: false }); },
+    })] });
+    const call = client.mutate(edit({ title: "saved" }));
+    await client.flush();
+    expect(await call).toMatchObject({ ok: false });
+    expect(events).toMatchObject([{ type: "mutation_applied" }]);
+  });
+
+  it.each([{ if: { status: "open" } }, { clientId: "test-explicit-client" }, { mutationId: "test-explicit-save" }, { silent: true }])(
+    "keeps edits independent when options differ after hooks (%j)", async (options) => {
+      create({ plugins: [hook({
+        beforeMutation(_ctx, input) {
+          const write = input as ReturnType<typeof edit>;
+          expect(write).not.toHaveProperty("mutationId");
+          return write.record.title === "separate" ? { ...write, ...options } : write;
+        },
+      })] });
+      const held = client.mutate(edit({ title: "held" }));
+      const separate = client.mutate(edit({ title: "separate" }));
+      await client.flush();
+      await Promise.all([held, separate]);
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["flush", "destroy"] as const)("%s sends the held write once without waiting for the window", async (method) => {
+    create();
+    const held = client.mutate(edit({ title: "last" }));
+    await client[method]();
+    await held;
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["pagehide", "last", true],
+    ["visibilitychange", "last", true],
+    ["pagehide", "🙂".repeat(17_000), false],
+  ] as const)("uses one HTTP request when %s releases an idle hold", async (event, title, keepalive) => {
+    const { window, document } = stubPage();
+    const fetch = vi.fn(async (_url, init: RequestInit) => {
+      const writes = JSON.parse(init.body as string);
+      return Response.json({ ok: true, result: writes.map(apply) });
+    });
+    create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
+    const held = client.mutate(edit({ title }));
+    await settle();
+    (event === "pagehide" ? window : document).dispatchEvent(new Event(event));
+    await held;
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1].keepalive === true).toBe(keepalive);
+    expect(rows.get("task:a")).toEqual({ title });
+  });
+
+  it("batches the held edit and delete after the running save answers on page hide", async () => {
+    const { window } = stubPage();
+    const running = deferred();
+    const fetch = vi.fn(async (_url, init: RequestInit) => {
+      const writes = JSON.parse(init.body as string);
+      if (!Array.isArray(writes)) {
+        await running.wait;
+        return Response.json({ ok: true, result: apply(writes) });
+      }
+      return Response.json({ ok: true, result: writes.map(apply) });
+    });
+    create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
+    const first = client.mutate(edit({ title: "running" }));
+    await advanceWindow();
+    const held = client.mutate(edit({ status: "held" }));
+    const remove = client.task.delete("task:a");
+    await settle();
+    window.dispatchEvent(new Event("pagehide"));
+    const callsBeforeAnswer = fetch.mock.calls.length;
+    running.release();
+    await Promise.all([first, held, remove]);
+    expect(callsBeforeAnswer).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [, options] = fetch.mock.calls[1];
+    expect(options.keepalive).toBe(true);
+    expect(JSON.parse(options.body as string).map((write: any) => write.operation)).toEqual(["merge", "delete"]);
+    expect(rows.has("task:a")).toBe(false);
+  });
+});

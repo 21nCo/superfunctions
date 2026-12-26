@@ -1,3 +1,4 @@
+import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 /**
  * DataFn client factory
  */
@@ -64,7 +65,7 @@ import {
   TIMEZONE_CHANGE_RESOURCE_NAME,
 } from "@datafn/core";
 import { ExtensionSubscriptionManager } from "./extension/subscriptionManager.js";
-import { DebouncerMap } from "./debounce.js";
+import { DebouncerMap, DirectWriteQueue, type DispatchDirectWrite } from "./debounce.js";
 import {
   exportData,
   importData,
@@ -116,6 +117,8 @@ export interface DatafnRemoteAdapter {
   query(q: unknown): Promise<unknown>;
   mutation(m: unknown): Promise<unknown>;
   transact(t: unknown): Promise<unknown>;
+  mutationKeepalive?(payload: unknown): Promise<unknown>;
+  transactKeepalive?(payload: unknown): Promise<unknown>;
   seed(payload: unknown): Promise<unknown>;
   clone(payload: unknown): Promise<unknown>;
   pull(payload: unknown): Promise<unknown>;
@@ -591,6 +594,7 @@ type ClientLifecycle = {
   storage?: DatafnStorageAdapter;
   remote?: DatafnRemoteAdapter;
   suspendOutbox?: () => () => void;
+  directWrites?: DirectWriteQueue;
   retainedBy?: ClientLifecycle;
 };
 
@@ -1288,6 +1292,14 @@ function _buildRawClient<S extends DatafnSchema>(
 
   lifecycle.remote = remote;
   const debouncerMap = new DebouncerMap();
+  const directWrites = lifecycle.directWrites = resolvedStorage ? undefined : new DirectWriteQueue(remote);
+  const pageHide = (event: Event) => {
+    if (event.type === "pagehide" || document.visibilityState === "hidden") directWrites?.pageHide();
+  };
+  if (directWrites && typeof window !== "undefined" && typeof document !== "undefined") {
+    window.addEventListener("pagehide", pageHide);
+    document.addEventListener("visibilitychange", pageHide);
+  }
 
   // Create SyncEngine (for offline push)
   let syncEngine: SyncEngine | undefined;
@@ -1707,11 +1719,13 @@ function _buildRawClient<S extends DatafnSchema>(
      */
     async transact(payload: unknown) {
       guardDestroyed();
-      await awaitNativeBridgeReady();
-      return executeTransact(
-        remote,
-        await prepareTransactPayloadForE2ee(schema, config.e2ee, payload),
-      );
+      const run = async (dispatch?: DispatchDirectWrite) => {
+        await awaitNativeBridgeReady();
+        const prepared = await prepareTransactPayloadForE2ee(schema, config.e2ee, payload);
+        return dispatch ? unwrapRemoteSuccess(await dispatch({ kind: "transact", payload: prepared })) :
+          executeTransact(remote, prepared);
+      };
+      return directWrites ? directWrites.run(undefined, run) : run();
     },
 
     /**
@@ -1719,27 +1733,31 @@ function _buildRawClient<S extends DatafnSchema>(
      */
     async mutate(mutation: unknown | unknown[]) {
       guardDestroyed();
-      await awaitNativeBridgeReady();
-      await searchProviderInitPromise;
-      await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
-      await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
-      return executeMutation(
-        remote,
-        eventBus,
-        getTimestamp,
-        mutation,
-        resolvedStorage,
-        config.plugins || [],
-        schema,
-        schedulePush,
-        config.sync?.offlinability,
-        config.clientId,
-        debouncerMap,
-        config.searchProvider,
-        config.e2ee,
-        syncEngine?.withLocalWrite.bind(syncEngine),
-        syncEngine?.maxPushAgeMs,
-      );
+      const run = async (dispatch?: DispatchDirectWrite) => {
+        await awaitNativeBridgeReady();
+        await searchProviderInitPromise;
+        await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
+        await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
+        return executeMutation(
+          remote,
+          eventBus,
+          getTimestamp,
+          mutation,
+          resolvedStorage,
+          config.plugins || [],
+          schema,
+          schedulePush,
+          config.sync?.offlinability,
+          config.clientId,
+          debouncerMap,
+          config.searchProvider,
+          config.e2ee,
+          syncEngine?.withLocalWrite.bind(syncEngine),
+          syncEngine?.maxPushAgeMs,
+          dispatch,
+        );
+      };
+      return directWrites ? directWrites.run(mutation, run) : run();
     },
 
     /**
@@ -1802,6 +1820,7 @@ function _buildRawClient<S extends DatafnSchema>(
 
       try {
         // 1. Flush all pending debounced mutations (DEB-001)
+        if (directWrites) await directWrites.flush();
         await debouncerMap.flushAll();
 
         // 2. Stop sync engine
@@ -1858,6 +1877,10 @@ function _buildRawClient<S extends DatafnSchema>(
           }
         }
       } finally {
+        if (directWrites && typeof window !== "undefined" && typeof document !== "undefined") {
+          window.removeEventListener("pagehide", pageHide);
+          document.removeEventListener("visibilitychange", pageHide);
+        }
         syncEngine?.stop();
         if (remote instanceof DefaultHttpTransport && lifecycle.retainedBy?.remote !== remote) remote.dispose();
         // Mark the client unusable even if a cleanup step throws.
@@ -1892,6 +1915,7 @@ function _buildRawClient<S extends DatafnSchema>(
      */
     async flush(key?: string) {
       guardDestroyed();
+      if (directWrites) await directWrites.flush();
       if (key !== undefined) {
         await debouncerMap.flush(key);
       }
@@ -1902,6 +1926,7 @@ function _buildRawClient<S extends DatafnSchema>(
      */
     async flushAll() {
       guardDestroyed();
+      if (directWrites) await directWrites.flush();
       await debouncerMap.flushAll();
     },
 
@@ -2698,6 +2723,7 @@ export function createDatafnClient<S extends DatafnSchema>(
     overrides: SwitchContextOverride,
   ): Promise<void> {
     const previousClient = realClient;
+    if (lifecycle.directWrites) await lifecycle.directWrites.flush();
     const resumePreviousOutbox = lifecycle.suspendOutbox?.();
     const nextLifecycle: typeof lifecycle = {};
     const storageOverride =
@@ -2743,6 +2769,7 @@ export function createDatafnClient<S extends DatafnSchema>(
       throw error;
     }
 
+    if (lifecycle.directWrites) await lifecycle.directWrites.flush();
     currentConfig = newConfig;
     realClient = nextClient;
     lifecycle.retainedBy = nextLifecycle;

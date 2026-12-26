@@ -422,6 +422,14 @@ await client.mutate({
 - **Optimistic concurrency**: `if` guards prevent conflicts
 - **Context**: pass arbitrary context data to plugins and events
 
+#### Debounced writes in direct mode
+
+Without offline storage, adjacent merges of the same record with the same `debounceKey` and options share a save after `debounceMs` (1500 ms by default).
+Each caller waits for the save and rejects on refusal. Other writes release the hold and follow its answer. Flush with `await client.flush()`. Destroying the client or switching context also drains writes in order.
+
+When the page closes, ready writes travel together, and a write the schema never allows can cause the batch to be refused. Transactions travel in separate requests started in call order, and those requests may arrive in a different order. HTTP uses keepalive within the browser's 64 KiB budget and sends larger payloads as ordinary requests.
+When an HTTP save is already in flight, the client waits for its answer before sending the remaining writes because replay can race the original save. If the page stops running first, those writes may remain unsent.
+
 ### table.signal(fragment)
 
 Create a reactive signal — a live query that auto-refreshes when data changes.
