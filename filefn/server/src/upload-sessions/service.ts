@@ -12,7 +12,7 @@ import {
   type PolicyRegistry,
 } from '../policies.js';
 import type { FileFnEventEmitter } from '../events.js';
-import type { Logger } from '../observability/logger.js';
+import { redactSecrets, type Logger } from '../observability/logger.js';
 import type { DeduplicationService } from '../dedup/service.js';
 import type { ProcessingService } from '../processing/service.js';
 import * as errors from '../errors.js';
@@ -21,6 +21,7 @@ import { generateClaimNonce, generateFileFnId, generateFileGenerationId, isUploa
 import { parseRequestedFileId, SERIALIZED_WAIT_TIMEOUT_MS } from './file-id.js';
 import { assertValidUploadInit, type UploadInitInput } from './input.js';
 import { createFileCommitLock, runFileFnSerialized } from '../files/file-commit-lock.js';
+import { isDuplicateKeyError } from '../files/import.js';
 import { isAnonymousContext } from '../authz/ownership.js';
 import { findImportedKeys, findStorageRefUse, isObjectAbsent, isUploadAbsent, storageRef, type StorageRefUse } from '../storage-references.js';
 import {
@@ -155,7 +156,7 @@ export interface UploadSession {
    * (see revisedClaim). Conditional writes match on it.
    */
   completionClaim?: string | null;
-  /** What a 'publishing' (and then 'completed') session publishes. */
+  /** The init's target row, or the work a publication must finish. */
   completionPublication?: CompletionPublication | null;
   uploadSessionToken?: string | null;
   uploadSessionTokenHash?: string | null;
@@ -173,8 +174,12 @@ export interface CompletionPublication {
   storageKey: string;
   checksumSha256Base64: string | null;
   baseVersionId: string | null;
-  /** Generation of the replacement base, or null for an unstamped or absent base. */
+  /** Null means an unstamped base. Omitted in journals from before generations. */
   baseGenerationId?: string | null;
+  /** At init, the base identifies the target row but no publication has begun. */
+  targetAtInit?: true;
+  /** Chosen and journaled before the first attempt to insert the file row. */
+  createdGenerationId?: string;
   unusedKeys: string[];
   /** The call that completed the session. */
   finishedBy?: string;
@@ -249,6 +254,11 @@ function isAbortedStatus(status: string): boolean {
 // A completed session whose file a delete marked (see CompletionPublication.fileDeleted).
 function isFileDeletedSession(session: Pick<UploadSession, 'completionPublication'>): boolean {
   return Boolean(session.completionPublication?.fileDeleted || session.completionPublication?.fileDeletedAt);
+}
+
+function recordedPublication(session: Pick<UploadSession, 'completionPublication'>): CompletionPublication | undefined {
+  const record = session.completionPublication;
+  return record && !record.targetAtInit ? record : undefined;
 }
 
 // How often a completion call polls a session another process is completing.
@@ -1174,7 +1184,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     const fenced = await updateSessionIf(
       uploadSessionId,
       { status: 'completing', completionClaim: claim },
-      { status: 'refused' },
+      { status: 'refused', completionPublication: null },
       (row) => row.status === 'refused' && !isRecordedExpiry(row),
     );
     return fenced.applied;
@@ -1184,7 +1194,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // publication recorded.
   function refusedAttemptKeys(session: UploadSession): string[] {
     if (session.uploadMode !== 'proxy') return [];
-    const publication = session.completionPublication;
+    const publication = recordedPublication(session);
     const keys = new Set([
       ...(session.completionClaim ? claimStitchKeys(session, session.completionClaim) : []),
       ...(publication ? [publication.storageKey, ...publication.unusedKeys] : []),
@@ -1302,7 +1312,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     const versionId = session.completionVersionId;
     if (
       !versionId ||
-      session.completionPublication ||
+      recordedPublication(session) ||
       session.status === 'publishing' ||
       session.status === 'completed' ||
       isAbortedStatus(session.status)
@@ -1356,19 +1366,25 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return moved.applied ? { ...session, ...adopted } : moved.current;
   }
 
-  // Removes the files row still pointing at a publication's version and its
-  // version row: what a completion call that resumed late wrote for a
-  // publication nothing may keep (refused, or completed and its file deleted
-  // since, see rollForward).
-  async function deletePublicationRows(fileId: string, versionId: string): Promise<void> {
-    await db.deleteMany({
-      model: 'files',
-      where: [
-        { field: 'fileId', operator: 'eq', value: fileId },
-        { field: 'currentVersionId', operator: 'eq', value: versionId },
-      ],
-      namespace,
-    });
+  // A late publisher may leave its own rows after refusal or deletion.
+  // A replacement only owns its version, and a live file must keep the
+  // version it points at (including when an older worker already applied it).
+  async function deletePublicationRows(fileId: string, publication: CompletionPublication): Promise<void> {
+    const { versionId, createdGenerationId, fileDeleted } = publication;
+    const currentVersionWhere: WhereClause[] = [
+      { field: 'fileId', operator: 'eq', value: fileId },
+      { field: 'currentVersionId', operator: 'eq', value: versionId },
+    ];
+    if (createdGenerationId || fileDeleted) {
+      await db.deleteMany({
+        model: 'files',
+        where: createdGenerationId
+          ? [...currentVersionWhere, { field: 'generationId', operator: 'eq', value: createdGenerationId }]
+          : currentVersionWhere,
+        namespace,
+      });
+    }
+    if (await db.findOne({ model: 'files', where: currentVersionWhere, namespace })) return;
     await db.deleteMany({
       model: 'fileVersions',
       where: [{ field: 'versionId', operator: 'eq', value: versionId }],
@@ -1422,9 +1438,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       }
     };
     for (;;) {
-      const publication = session.completionPublication!;
-      const claim = session.completionClaim ?? null;
-      const { versionId, baseVersionId } = publication;
+      let publication = session.completionPublication!;
+      let claim = session.completionClaim ?? null;
+      const { versionId, baseVersionId, baseGenerationId, createdGenerationId } = publication;
       const findOwnVersion = () => db.findOne<{ storageKey: string }>({
         model: 'fileVersions',
         where: [{ field: 'versionId', operator: 'eq', value: versionId }],
@@ -1437,7 +1453,17 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const now = await readNow();
         if (now?.status !== 'publishing' || now.completionClaim !== claim) throw new PublicationMoved(now);
       };
-      // Both return whether this call's insert created the row.
+      const revise = (target: Partial<UploadSession>) => updateSessionIf(
+        uploadSessionId,
+        { status: 'publishing', completionClaim: claim },
+        target,
+        (row) => row.status === (target.status ?? 'publishing') && row.completionClaim === target.completionClaim,
+      );
+      const withPublication = (record: CompletionPublication) => ({
+        completionClaim: revisedClaim(claim),
+        completionPublication: record,
+      });
+      // Returns whether this call's insert created the row.
       const ensureVersion = async (generationId: string): Promise<boolean> => {
         if (await findOwnVersion()) return false;
         await assertHeld();
@@ -1464,37 +1490,29 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           return false;
         }
       };
-      // Creates the file at this version; a failed insert rethrows unless a
-      // row exists after all (another writer's, or this session's).
-      const createFile = async (): Promise<boolean> => {
+      const createFile = async (generationId: string): Promise<void> => {
         await assertHeld();
         const now = new Date().toISOString();
-        try {
-          await db.create({
-            model: 'files',
-            data: {
-              fileId,
-              generationId: generateFileGenerationId(),
-              currentVersionId: versionId,
-              originVersionId: versionId,
-              ownerId: session.ownerId,
-              tenantId: session.tenantId,
-              visibility: policies.get(session.policy)?.visibility || 'private',
-              policy: session.policy,
-              mimeType: session.mimeType,
-              size: session.size,
-              name: session.fileName,
-              metadata: session.metadata ?? {},
-              createdAt: now,
-              updatedAt: now,
-            },
-            namespace,
-          });
-          return true;
-        } catch (err) {
-          if (!(await findFile())) throw err;
-          return false;
-        }
+        await db.create({
+          model: 'files',
+          data: {
+            fileId,
+            generationId,
+            currentVersionId: versionId,
+            originVersionId: versionId,
+            ownerId: session.ownerId,
+            tenantId: session.tenantId,
+            visibility: policies.get(session.policy)?.visibility || 'private',
+            policy: session.policy,
+            mimeType: session.mimeType,
+            size: session.size,
+            name: session.fileName,
+            metadata: session.metadata ?? {},
+            createdAt: now,
+            updatedAt: now,
+          },
+          namespace,
+        });
       };
       // A write in flight while another call completed the session and the
       // file was deleted since (deleteFile marks the completed session first),
@@ -1509,33 +1527,62 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // A session gone meanwhile was refused (or aborted) and swept: no
         // publishing or completed session is ever deleted.
         if (now && now.status !== 'refused' && !now.completionPublication?.fileDeleted) return undefined;
-        await deletePublicationRows(fileId, versionId);
+        await deletePublicationRows(fileId, { ...publication, fileDeleted: now?.completionPublication?.fileDeleted });
         return now;
       };
 
-      const file = await findFile();
+      let file = await findFile();
       const refuse = () => ({ status: 'refused', completionClaim: revisedClaim(claim) } as const);
-      const ownFile = file?.currentVersionId === versionId || file?.originVersionId === versionId;
+      const targetRival = async (rival: NonNullable<typeof file>) => (await canWriteFileNow(fileId, ctx))
+        ? withPublication({
+            ...publication, baseVersionId: rival.currentVersionId, baseGenerationId: rival.generationId ?? null,
+          })
+        : refuse();
       let rewrite: Partial<UploadSession> | undefined;
-      let undone: UploadSession | null | undefined;
-      if (baseVersionId !== null && (!file || !matchesFileGeneration(publication.baseGenerationId ?? null, file.generationId))) {
+      // Older workers left this field absent, including on already-applied
+      // publications. An explicit null still fences an unstamped base.
+      const baseChanged = baseGenerationId !== undefined && !matchesFileGeneration(baseGenerationId, file?.generationId);
+      if (baseVersionId !== null && (!file || baseChanged)) {
         // A reused file ID (and possibly reused import version ID) cannot
         // carry a replacement decided for the earlier row.
         rewrite = refuse();
       } else if (!file) {
-        undone = await undoAfterDelete(await createFile());
-        if (undone !== undefined) return { kind: 'other', current: undone };
-        continue;
-      } else if (baseVersionId === null && !ownFile) {
-        // Another writer created the file first.
-        rewrite = (await canWriteFileNow(fileId, ctx))
-          ? {
-              completionClaim: revisedClaim(claim),
-              completionPublication: {
-                ...publication, baseVersionId: file.currentVersionId, baseGenerationId: file.generationId ?? null,
-              },
+        const generationId = createdGenerationId ?? generateFileGenerationId();
+        if (!createdGenerationId) {
+          const reserved = withPublication({ ...publication, createdGenerationId: generationId });
+          const next = await revise(reserved);
+          if (!next.applied) throw new PublicationMoved(next.current);
+          claim = reserved.completionClaim;
+          publication = reserved.completionPublication;
+          session = { ...session, ...reserved };
+        }
+        try {
+          await createFile(generationId);
+        } catch (error) {
+          if (error instanceof PublicationMoved) throw error;
+          file = await findFile();
+          if (file?.generationId === generationId) continue;
+          if (!createdGenerationId && file && isDuplicateKeyError(error)) {
+            // This call's first insert lost the unique-key race. The winner's
+            // row can be used only after checking write permission on it.
+            rewrite = await targetRival(file);
+          } else {
+            if (!createdGenerationId && !file) {
+              // Leave a failed insert retryable when the store has no row.
+              await revise(withPublication({ ...publication, createdGenerationId: undefined }));
             }
-          : refuse();
+            throw error;
+          }
+        }
+        if (!rewrite) {
+          const undone = await undoAfterDelete(true);
+          if (undone !== undefined) return { kind: 'other', current: undone };
+          continue;
+        }
+      } else if (baseVersionId === null && createdGenerationId && file.generationId !== createdGenerationId) {
+        rewrite = refuse();
+      } else if (baseVersionId === null && !createdGenerationId && file.currentVersionId !== versionId && file.originVersionId !== versionId) {
+        rewrite = await targetRival(file);
       } else {
         const { generationId } = file;
         if (!generationId) {
@@ -1560,7 +1607,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           }
           continue;
         }
-        undone = await undoAfterDelete(await ensureVersion(generationId));
+        const undone = await undoAfterDelete(await ensureVersion(generationId));
         if (undone !== undefined) return { kind: 'other', current: undone };
         if (file.currentVersionId === baseVersionId && file.currentVersionId !== versionId) {
           await assertHeld();
@@ -1598,8 +1645,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         }
       }
 
-      if (undone !== undefined) return { kind: 'other', current: undone };
-
       // A version insert could have been in flight across a delete. It used
       // the old mark, and must not finalize or emit effects for the new row.
       const published = rewrite ? undefined : await findFile();
@@ -1610,14 +1655,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // replaces (even one rewritten within the same millisecond) writes
         // nothing more; then the row as written decides.
         const target = rewrite;
-        const next = await updateSessionIf(
-          uploadSessionId,
-          { status: 'publishing', completionClaim: claim },
-          target,
-          (row) => row.status === (target.status ?? 'publishing') && row.completionClaim === (target.completionClaim ?? claim),
-        );
+        const next = await revise(target);
         if (next.applied && target.status === 'refused') {
-          await deletePublicationRows(fileId, versionId);
+          await deletePublicationRows(fileId, publication);
           return { kind: 'refused' };
         }
         const current = next.applied ? await readNow() : next.current;
@@ -2101,6 +2141,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // A client-chosen ID that names an existing file needs write permission on
       // it. A new ID is accepted without reserving anything: the first completion
       // that inserts the `files` row owns the file (see completeSession).
+      const target = requestedFileId
+        ? await db.findOne<{ currentVersionId: string; generationId?: string | null }>({
+            model: 'files',
+            where: [{ field: 'fileId', operator: 'eq', value: requestedFileId }],
+            namespace,
+          })
+        : null;
       if (requestedFileId && fileWriteChecker) {
         const canWrite = await fileWriteChecker.canWriteFile(requestedFileId, ctx);
         if (!canWrite) {
@@ -2244,6 +2291,17 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           completionVersionId: versionId,
           // Never claimed; the first completion claims it conditional on null.
           completionClaim: null,
+          ...(target && {
+            completionPublication: {
+              targetAtInit: true,
+              versionId,
+              storageKey,
+              checksumSha256Base64: null,
+              baseVersionId: target.currentVersionId,
+              baseGenerationId: target.generationId ?? null,
+              unusedKeys: [],
+            } satisfies CompletionPublication,
+          }),
           ownerId: ctx.principalId || 'anonymous',
           tenantId: ctx.tenantId || null,
           metadata: input.metadata ?? {},
@@ -2918,7 +2976,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // before another principal created the file). Nothing the session uploaded
         // is kept, including a final object an interrupted attempt left.
         const original = session.fileId ? await findFile() : null;
-        if (original && !isOwnRow(original) && !(await canWriteFileNow(fileId, ctx))) {
+        const initTarget = session.completionPublication?.targetAtInit ? session.completionPublication : undefined;
+        const targetChanged = (file: Awaited<ReturnType<typeof findFile>>) =>
+          initTarget && (!file || !matchesFileGeneration(initTarget.baseGenerationId ?? null, file.generationId));
+        if (targetChanged(original) || (original && !isOwnRow(original) && !(await canWriteFileNow(fileId, ctx)))) {
           // Refused only while this call still holds the session: one
           // whose claim was taken over refuses and deletes nothing.
           if (!(await fenceRefusedSession(uploadSessionId, claim))) return lostClaimResult(uploadSessionId);
@@ -3118,7 +3179,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const decision = await runSerialized(fileKey, async (): Promise<'publishing' | 'refused' | 'lost'> => {
           const current = await findFile();
           const replaced = original && (!current || !matchesFileGeneration(original.generationId ?? null, current.generationId));
-          if (replaced || (current && !isOwnRow(current) && !(await canWriteFileNow(fileId, ctx)))) {
+          if (replaced || targetChanged(current) || (current && !isOwnRow(current) && !(await canWriteFileNow(fileId, ctx)))) {
             // Fenced under the key; its storage deletes run after release.
             return (await fenceRefusedSession(uploadSessionId, claim)) ? 'refused' : 'lost';
           }
@@ -3244,7 +3305,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // A refused publication is cleaned up once the completion timeout
             // has passed since the refusal (its claim time, see rollForward);
             // its record is kept for good (see below).
-            if (session.status === 'refused' && session.completionPublication && !isStaleClaim(session)) continue;
+            if (session.status === 'refused' && recordedPublication(session) && !isStaleClaim(session)) continue;
             let adopted: UploadSession | null | undefined;
             try {
                 adopted = await adoptLegacyPublication(session, () => confirmedTarget(session));
@@ -3262,7 +3323,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             await publishSession(session, ownerCtx, { cleanUp: false }).catch((err: unknown) => {
                 logger?.warn('Expired upload session publication not finished; the next sweep retries it', {
                     uploadSessionId: session.uploadSessionId,
-                    error: err instanceof Error ? err.message : String(err),
+                    ...redactSecrets({ error: err instanceof Error ? err.message : String(err) }),
                 });
             });
         }
@@ -3332,9 +3393,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         for (const session of expiredSessions) {
             // A refused publication's rows a completion call created and did
             // not remove again (see rollForward). They name no bucket.
-            const refusedVersionId = session.status === 'refused' ? session.completionPublication?.versionId : undefined;
-            if (refusedVersionId && session.fileId) {
-                await deletePublicationRows(session.fileId, refusedVersionId);
+            const refusedPublication = session.status === 'refused' ? recordedPublication(session) : undefined;
+            if (refusedPublication && session.fileId) {
+                await deletePublicationRows(session.fileId, refusedPublication);
             }
             const storageTarget = confirmedTarget(session);
             if (storageTarget === undefined) {
@@ -3348,7 +3409,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // an abort on the policy's target succeeds or that target answers
             // that this upload is gone (a finalized one is gone too), and the
             // policy still names that target afterwards.
-            if (session.storageUploadId && storage.abortMultipartUpload && !(session.status === 'refused' && session.completionPublication)) {
+            if (session.storageUploadId && storage.abortMultipartUpload && !refusedPublication) {
                 let released = false;
                 try {
                     await storage.abortMultipartUpload({
@@ -3390,7 +3451,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // A refused publication's record is never deleted: a completion
             // call may resume after any delay and write its rows, which every
             // later sweep removes (above). Its parts and objects are deleted.
-            if (session.status === 'refused' && session.completionPublication) {
+            if (refusedPublication) {
                 await db.deleteMany({
                     model: 'uploadParts',
                     where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
@@ -3467,11 +3528,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         for (const session of deletedPublications) {
             const publication = session.completionPublication;
             try {
-                if (publication && session.fileId) await deletePublicationRows(session.fileId, publication.versionId);
+                if (publication && session.fileId) await deletePublicationRows(session.fileId, publication);
             } catch (err) {
                 logger?.warn('Deleted file\'s late publication rows not removed; the next sweep retries it', {
                     uploadSessionId: session.uploadSessionId,
-                    error: err instanceof Error ? err.message : String(err),
+                    ...redactSecrets({ error: err instanceof Error ? err.message : String(err) }),
                 });
             }
         }
