@@ -259,6 +259,73 @@ describe('stored file generations', () => {
     expect(Array.from(objects.get(publication.storageKey) ?? [])).toEqual(Array.from(bytes));
   });
 
+  it('refuses a remade file after the first insert landed without a journal confirmation', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId } } = await importNote();
+    await fileFn.services.files.deleteFile(fileId, owner);
+    const finish = await stageUpload(fileFn, fileId);
+    const update = database.update.bind(database);
+    const confirmation = vi.spyOn(database, 'update').mockImplementation(async (params) => {
+      const publication = params.data.completionPublication as CompletionPublication | undefined;
+      if (params.model === 'uploadSessions' && publication?.fileCreationConfirmed) {
+        throw new Error('test interrupted insert confirmation');
+      }
+      return update(params);
+    });
+
+    await expect(finish()).rejects.toThrow('test interrupted insert confirmation');
+    const unfinished = await storedFile(database, fileId);
+    expect(unfinished?.generationId).toMatch(/^gen_/);
+    confirmation.mockRestore();
+
+    await database.delete({ model: 'files', where: fileWhere(fileId), namespace });
+    const replacement = await importNote();
+    const current = await storedFile(database, fileId);
+    expect(current?.generationId).not.toBe(unfinished?.generationId);
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    expect(await storedFile(database, fileId)).toEqual(current);
+    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId: replacement.version.versionId }]);
+  });
+
+  it.each([null, 'another-mark'])('sweeps a late file from a deleted publication without touching another generation (%s)', async (generationId) => {
+    const { database, fileFn } = setup();
+    const { fileId } = await (await stageUpload(fileFn))();
+    const { id: _id, ...file } = (await storedFile(database, fileId))!;
+    await fileFn.services.files.deleteFile(fileId, owner);
+    // An earlier worker's files insert can arrive after the delete.
+    await database.create({ model: 'files', namespace, data: { ...file, generationId } });
+
+    await fileFn.services.uploads.cleanupExpiredSessions();
+
+    if (generationId === null) {
+      expect(await storedFile(database, fileId)).toBeNull();
+    } else {
+      expect(await storedFile(database, fileId)).toMatchObject({ generationId });
+    }
+  });
+
+  it('stamps a replacement version left by an older worker when the journal binds its generation', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId } } = await importNote();
+    const finish = await stageUpload(fileFn, fileId);
+    const insert = vi.spyOn(database, 'create').mockRejectedValueOnce(new Error('test version insert interrupted'));
+    await expect(finish()).rejects.toThrow('test version insert interrupted');
+    insert.mockRestore();
+
+    const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+    const generationId = (await storedFile(database, fileId))!.generationId!;
+    const { versionId, storageKey, baseGenerationId } = session.completionPublication!;
+    expect(baseGenerationId).toBe(generationId);
+    const { id: _id, ...imported } = (await storedVersions(database, fileId))[0];
+    await database.create({
+      model: 'fileVersions', data: { ...imported, versionId, storageKey, generationId: null }, namespace,
+    });
+
+    await expect(finish()).resolves.toMatchObject({ fileId, versionId });
+    expect(await storedFile(database, fileId)).toMatchObject({ currentVersionId: versionId, generationId });
+    expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({ versionId, generationId }));
+  });
+
   it.each([
     'file only', 'version inserted', 'version moved',
   ])('finishes a reservation when an older worker inserted its unmarked file (%s)', async (phase) => {

@@ -180,6 +180,8 @@ export interface CompletionPublication {
   targetAtInit?: true;
   /** Chosen and journaled before the first attempt to insert the file row. */
   createdGenerationId?: string;
+  /** An insert may have landed even if its confirmation has not been saved. */
+  fileCreationAttempted?: true;
   /** The file insert succeeded, or this publication's own row was read back. */
   fileCreationConfirmed?: true;
   unusedKeys: string[];
@@ -1385,6 +1387,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           : currentVersionWhere,
         namespace,
       });
+      if (createdGenerationId && fileDeleted) {
+        // A worker predating generations can leave the deleted publication's
+        // own file behind. Its version ID identifies it even without a mark.
+        await db.deleteMany({
+          model: 'files',
+          where: [...currentVersionWhere, { field: 'generationId', operator: 'eq', value: null }],
+          namespace,
+        });
+      }
     }
     if (await db.findOne({ model: 'files', where: currentVersionWhere, namespace })) return;
     await db.deleteMany({
@@ -1442,7 +1453,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     for (;;) {
       let publication = session.completionPublication!;
       let claim = session.completionClaim ?? null;
-      const { versionId, baseVersionId, baseGenerationId, createdGenerationId, fileCreationConfirmed } = publication;
+      const { versionId, baseVersionId, baseGenerationId, createdGenerationId, fileCreationAttempted, fileCreationConfirmed } = publication;
       const findOwnVersion = () => db.findOne<{ storageKey: string; generationId?: string | null }>({
         model: 'fileVersions',
         where: [{ field: 'versionId', operator: 'eq', value: versionId }],
@@ -1501,7 +1512,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             if (!existing) throw err;
           }
         }
-        if (fileCreationConfirmed && existing.generationId == null) {
+        if ((fileCreationConfirmed || baseGenerationId === generationId) && existing.generationId == null) {
           // An old worker can also leave the version unmarked. The file and
           // this upload's unique version ID identify the row to repair.
           await assertHeld();
@@ -1576,25 +1587,32 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         rewrite = refuse();
       } else if (!file) {
         const generationId = createdGenerationId ?? generateFileGenerationId();
-        if (!createdGenerationId) await savePublication({ ...publication, createdGenerationId: generationId });
+        const reservation = { ...publication, createdGenerationId: generationId };
+        await savePublication({ ...reservation, fileCreationAttempted: true });
         try {
           await createFile(generationId);
         } catch (error) {
           if (error instanceof PublicationMoved) throw error;
           file = await findFile();
           if (file?.generationId !== generationId) {
-            if (file && isDuplicateKeyError(error)) continue;
-            throw error;
+            if (!file || !isDuplicateKeyError(error)) {
+              if (!file && !fileCreationAttempted) await savePublication(reservation);
+              throw error;
+            }
+            if (file.currentVersionId === versionId || file.originVersionId === versionId) continue;
+            rewrite = fileCreationAttempted ? refuse() : await targetRival(file);
           }
         }
-        const undone = await undoAfterDelete(true);
-        if (undone !== undefined) return { kind: 'other', current: undone };
-        await savePublication({ ...publication, fileCreationConfirmed: true });
-        continue;
+        if (!rewrite) {
+          const undone = await undoAfterDelete(true);
+          if (undone !== undefined) return { kind: 'other', current: undone };
+          await savePublication({ ...publication, fileCreationConfirmed: true });
+          continue;
+        }
       } else if (baseVersionId === null && !fileCreationConfirmed && file.currentVersionId !== versionId && file.originVersionId !== versionId) {
-        // A reservation alone does not prove an insert. A rival can win while
-        // this worker is down, and its row still requires write permission.
-        rewrite = await targetRival(file);
+        // A rival can win before our insert begins. Once the insert starts,
+        // a different row could also be a recreation after our insert landed.
+        rewrite = fileCreationAttempted ? refuse() : await targetRival(file);
       } else {
         const { generationId } = file;
         if (!generationId) {
