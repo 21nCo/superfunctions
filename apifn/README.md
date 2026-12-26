@@ -9,7 +9,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | Package | Description |
 |---------|-------------|
 | [`@apifn/core`](./core) | Route introspection, schema conversion (Zod/TypeBox → JSON Schema), OpenAPI 3.1 generation, diff, and ecosystem integrations. The other ApiFn npm packages build on it. |
-| [`@apifn/cli`](./cli) | The `apifn` command — generate, check, export, import, validate, diff, test, mock, serve, snippet, sdk, mcp. |
+| [`@apifn/cli`](./cli) | The `apifn` command — generate, check, export, import, validate, diff, test, mock, serve, snippet, sdk. The prepared 0.2.0 workspace release adds `mcp`. |
 | [`@apifn/collections`](./collections) | OpenCollection YAML read/write/run: portable request collections with assertions, scripting, and reporters. |
 | [`@apifn/mock`](./mock) | Framework-free mock server from any OpenAPI spec, with schema/example/random responses and request validation. |
 | [`@apifn/snippets`](./snippets) | Generate request code snippets for 11 languages/clients (curl, fetch, axios, Python, Go, Java, …). |

@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { tempDir } from "./temp-dirs.js";
 
@@ -338,9 +338,23 @@ function checkDocsConsistency(
   if (!releaseSection) {
     errors.push(`${readmeRel} is missing "### Release notes and npm release dependency order" section`);
   } else {
+    // A release entry starts with the package(s) being released. Later mentions are dependencies.
+    const packageVersion = /`(@apifn\/[^`\r\n]+)`[ \t]+\*\*([^*\r\n]+)\*\*/g;
+    const releaseItem = new RegExp(
+      `^[ \\t]*(?:\\d+\\.|-)[ \\t]+((?:${packageVersion.source})(?: and ${packageVersion.source})*)`,
+      "gm",
+    );
+    const releaseVersions = new Map<string, string>();
+    for (const [, packages] of releaseSection.matchAll(releaseItem)) {
+      for (const [, pkgName, version] of packages!.matchAll(packageVersion)) {
+        if (releaseVersions.has(pkgName!)) {
+          errors.push(`${readmeRel} release notes have multiple entries for ${pkgName}`);
+        }
+        releaseVersions.set(pkgName!, version!);
+      }
+    }
     for (const [pkgName, manifest] of metadata.manifests.entries()) {
-      const pattern = new RegExp(`\`${escapeRegExp(pkgName)}\`\\s+\\*\\*${escapeRegExp(manifest.version)}\\*\\*`);
-      if (!pattern.test(releaseSection)) {
+      if (releaseVersions.get(pkgName) !== manifest.version) {
         errors.push(`${readmeRel} release notes do not record prepared ${pkgName} **${manifest.version}**`);
       }
     }
@@ -393,20 +407,23 @@ function writeFixtureFile(rootDir: string, relPath: string, content: string): vo
   writeFileSync(abs, content, "utf8");
 }
 
-function createValidFixture(rootDir: string): void {
+function loadFixtureFiles(): Map<string, string> {
   const files = [
     ...WORKFLOW_DOCS,
     "apifn/cli/README.md",
     "apifn/examples/ci-cd/github-actions.yml",
     "apifn/python/pyproject.toml",
-    ".github/workflows/apifn-api-check.yml",
-    WORKFLOW_INSTALL_MANIFEST,
-    WORKFLOW_INSTALL_LOCK,
     ...discoverPublishablePackages(REPO_ROOT).map((dir) => `apifn/${dir}/package.json`),
   ];
-  for (const rel of files) {
-    writeFixtureFile(rootDir, rel, readUtf8(REPO_ROOT, rel));
+  const contents = new Map(files.map((rel) => [rel, readUtf8(REPO_ROOT, rel)]));
+  const { ref, workflowPath } = checkCanonicalExample(REPO_ROOT, readWorkflowFileAtRevision);
+  if (!ref || !workflowPath) throw new Error("The canonical CI example has no resolvable workflow pin");
+  for (const rel of [workflowPath, WORKFLOW_INSTALL_MANIFEST, WORKFLOW_INSTALL_LOCK]) {
+    const content = readWorkflowFileAtRevision(ref, rel);
+    if (content === null) throw new Error(`Missing fixture source ${rel} at @${ref}`);
+    contents.set(rel, content);
   }
+  return contents;
 }
 
 function readWorkflowFileAtRevision(ref: string, relativePath: string): string | null {
@@ -419,6 +436,18 @@ function readWorkflowFileAtRevision(ref: string, relativePath: string): string |
 }
 
 describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-07 / N-08)", () => {
+  let fixtureFiles: Map<string, string>;
+
+  beforeAll(() => {
+    fixtureFiles = loadFixtureFiles();
+  });
+
+  function createValidFixture(rootDir: string): void {
+    for (const [rel, content] of fixtureFiles) {
+      writeFixtureFile(rootDir, rel, content);
+    }
+  }
+
   it("repository example, metadata, workflow pins, and README release notes are consistent", () => {
     expect(checkDocsConsistency(REPO_ROOT, readWorkflowFileAtRevision)).toEqual([]);
   });
@@ -530,6 +559,26 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       expected: /@apifn\/core \*\*0\.9\.9\*\*/,
     },
     {
+      name: "rejects a missing Core release entry even when dependents still mention its version",
+      mutate: (rootDir) => {
+        const rel = "apifn/README.md";
+        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace(/^1\. `@apifn\/core`.*\n/m, ""));
+      },
+      expected: /release notes do not record prepared @apifn\/core/,
+    },
+    {
+      name: "rejects a wrong Svelte version in the shared renderer entry even when DocsFn lists the correct pin",
+      mutate: (rootDir) => {
+        const rel = "apifn/README.md";
+        const text = readUtf8(rootDir, rel).replace(
+          /(`@apifn\/svelte` )\*\*[^*]+\*\*(?= \(workspace manifests)/,
+          "$1**0.0.0-test**",
+        );
+        writeFixtureFile(rootDir, rel, text);
+      },
+      expected: /release notes do not record prepared @apifn\/svelte/,
+    },
+    {
       name: "rejects Python version drift against README",
       mutate: (rootDir) => {
         const rel = "apifn/python/pyproject.toml";
@@ -540,8 +589,11 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
     {
       name: "rejects workflow default diverging from CLI install lockfile",
       mutate: (rootDir) => {
-        const rel = ".github/apifn-cli-install/package.json";
-        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace('"0.1.2"', '"0.1.9"'));
+        const installPackage = JSON.parse(readUtf8(rootDir, WORKFLOW_INSTALL_MANIFEST)) as {
+          dependencies: Record<string, string>;
+        };
+        installPackage.dependencies["@apifn/cli"] = "0.0.0-test";
+        writeFixtureFile(rootDir, WORKFLOW_INSTALL_MANIFEST, JSON.stringify(installPackage));
       },
       expected: /workflow pin mismatch/,
     },
