@@ -316,6 +316,19 @@ export function validateDefectPolicy(policy) {
   return failures;
 }
 
+// Record class (evidence.schema.json) to policy keys (defect-policy.json). A class with several keys uses the smallest window.
+const evidenceClassPolicyKeys = new Map([
+  ['governance', ['governance']],
+  ['automated-unit-contract', ['automatedUnitAndContract']],
+  ['browser-compatibility', ['browserCompatibility']],
+  ['security-dependency-license', ['securityDependencyLicense']],
+  ['performance-leak', ['performanceAndLeak']],
+  ['manual-assistive-technology', ['manualAssistiveTechnology']],
+  ['independent-accessibility-review', ['independentAccessibilityReview']],
+  ['manual-assistive-technology-and-independent-review', ['manualAssistiveTechnology', 'independentAccessibilityReview']],
+  ['release-manifest', ['releaseManifest']],
+]);
+
 const requiredEvidenceFields = [
   'schemaVersion',
   'evidenceId',
@@ -364,9 +377,12 @@ export function validateEvidence(evidence, options = {}) {
   const completedAt = new Date(evidence.timing?.completedAt).getTime();
   const now = new Date(options.now ?? Date.now()).getTime();
   const policy = options.policy ?? readJson(contractPath('defect-policy.json'));
-  const expiryHours = policy.evidenceExpiryHours?.[evidence.evidenceClass];
-  const maximumExpiry = completedAt + expiryHours * 60 * 60 * 1000;
-  if (!Number.isFinite(expiresAt) || !Number.isFinite(completedAt) || !Number.isFinite(expiryHours)) failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  const policyKeys = evidenceClassPolicyKeys.get(evidence.evidenceClass);
+  const classExpiryHours = policyKeys?.map((key) => policy.evidenceExpiryHours?.[key]) ?? [];
+  const maximumExpiry = completedAt + Math.min(...classExpiryHours) * 60 * 60 * 1000;
+  if (!policyKeys) failures.push(issue('UIFN_EVIDENCE_MALFORMED', { reason: 'evidence-class-unknown' }));
+  else if (!classExpiryHours.every(Number.isFinite)) failures.push(issue('UIFN_EVIDENCE_MALFORMED', { reason: 'evidence-class-expiry-policy-missing' }));
+  else if (!Number.isFinite(expiresAt) || !Number.isFinite(completedAt)) failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
   else if (expiresAt <= now) failures.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
   else if (expiresAt > maximumExpiry) failures.push(issue('UIFN_EVIDENCE_STALE', {
     expiresAt: evidence.expiresAt,

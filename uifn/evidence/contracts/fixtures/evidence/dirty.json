@@ -3,6 +3,7 @@
   "base": "complete.json",
   "set": {
     "evidenceClass": "release-manifest",
+    "expiresAt": "2026-07-24T13:00:01Z",
     "source.dirty": true,
     "source.dirtyReason": "Uncommitted implementation changes"
   },
