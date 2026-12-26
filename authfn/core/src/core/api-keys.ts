@@ -808,31 +808,24 @@ async function checkApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   secretHashes: string[],
   options?: { now?: () => Date },
-  rootScope: RootApiKeyScope = { type: 'installation' }
+  rootScope?: RootApiKeyScope
 ): Promise<ApiKeyCheck> {
-  const tenant = rootScope.type === 'tenant' ? rootScope : null;
-  if (tenant ? typeof tenant.externalIdentity !== 'string' || tenant.userId === undefined : rootScope.type !== 'installation') {
-    return { code: 'invalid' };
-  }
-  const record = await keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
+  const find = (select?: string[]) => keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
-    where: [
-      secretHashes.length === 1
-        ? { field: 'secretHash', operator: 'eq', value: secretHashes[0] }
-        : { field: 'secretHash', operator: 'in', value: secretHashes },
-      // In the query, so that a foreign row is not even decoded, which could fail.
-      ...(tenant
-        ? [
-            { field: 'userId', operator: 'eq' as const, value: tenant.userId },
-            { field: 'externalIdentity', operator: 'eq' as const, value: tenant.externalIdentity }
-          ]
-        : [])
-    ],
+    where: [secretHashes.length === 1
+      ? { field: 'secretHash', operator: 'eq', value: secretHashes[0] }
+      : { field: 'secretHash', operator: 'in', value: secretHashes }],
+    select,
     namespace: namespace(config)
   }), 'The API key could not be read');
 
-  // Compared here too: MySQL's default collation also matches another case.
-  if (!record || (tenant && (record.externalIdentity !== tenant.externalIdentity || (record.userId ?? null) !== tenant.userId))) {
+  if (rootScope && rootScope.type !== 'installation') {
+    // Only what decides the scope: decoding the rest of a foreign row could fail, and show that it exists.
+    const owned = await find(['userId', 'externalIdentity']);
+    if (!owned || !coversTenantKey(rootScope, owned)) return { code: 'invalid' };
+  }
+  const record = await find();
+  if (!record) {
     return { code: 'invalid' };
   }
 
@@ -879,6 +872,17 @@ async function checkApiKey(
   return updatedStatus === 'active'
     ? { code: 'allowed', record: updatedRecord, owner }
     : { code: updatedStatus, record: updatedRecord };
+}
+
+/** A tenant is one owner's identity, compared exactly. A key without an identity belongs to no tenant. */
+function coversTenantKey(
+  scope: Extract<RootApiKeyScope, { type: 'tenant' }>,
+  key: Pick<AuthFnApiKeyRecord, 'userId' | 'externalIdentity'>
+): boolean {
+  return scope.type === 'tenant'
+    && key.externalIdentity != null
+    && key.externalIdentity === scope.externalIdentity
+    && (key.userId ?? null) === scope.userId;
 }
 
 export { isAuthFnUserDisabled } from './users.js';
