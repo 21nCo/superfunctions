@@ -5548,7 +5548,7 @@ The first of these that exists applies, as a whole:
 4. The bounds themselves: `maxLimit` requests in `minWindowSeconds`.
 
 - **The bounds always hold.** The result is lowered to `maxLimit` and its window raised to `minWindowSeconds`, so bounds that you tighten later apply to every key at once, without a change of its row. `createServer` refuses a `default` outside the bounds with `AUTHFN_CONFIG_INVALID`.
-- **A failing `ownerDefault` never removes the limit.** When it throws or returns anything but a limit or null, `default` applies, or the bounds without one. AuthFn does not report that, so log failures in the function. It is called, and waited for, each time the limit of a key without its own setting is read.
+- **A failing `ownerDefault` never removes the limit.** When it throws or returns anything but a limit or null, `default` applies, or the bounds without one. AuthFn does not report that, so log failures in the function. It is called, and waited for, each time the limit of an owned key without its own setting is read.
 - **Without `apiKeyRateLimit`** no key has a limit in force, and setting one fails with `AUTHFN_CONFIG_INVALID`.
 
 ### Reading and changing it
@@ -5565,14 +5565,14 @@ PUT /auth/api-keys/managed/key_1/rate-limit  {"limit": 20, "windowSeconds": 60}
 PUT /auth/api-keys/managed/key_1/rate-limit  null
 ```
 
-`null` removes the key's own setting. Trusted server code calls `getApiKeyRateLimit(config, scope, keyId)` and `setApiKeyRateLimit(config, scope, keyId, setting)` from `authfn/core/api-keys`, with an owner or operator scope, or with what `authenticateRootApiKey` returned.
+`null` removes the key's own setting. If `express.json()` runs before AuthFn, it refuses that body unless you pass `{ strict: false }`; see [Express](../frameworks/express). Trusted server code calls `getApiKeyRateLimit(config, scope, keyId)` and `setApiKeyRateLimit(config, scope, keyId, setting)` from `authfn/core/api-keys`, with an owner or operator scope, or with what `authenticateRootApiKey` returned.
 
 - **Who may.** The key's owner, and the holder of a [root key](#root-keys) that covers the key. For a root key, a key outside its scope and any root key, itself included, look like a missing key (`AUTHFN_NOT_FOUND`, 404).
 - **Both change the same setting.** The last write wins, so an owner can raise a limit that an operator lowered, up to the bounds. Only the bounds hold against the owner.
 - **A setting outside the bounds is refused**, never adjusted: `AUTHFN_VALIDATION_ERROR` (400), and nothing is stored. So are fractions, one of the two fields alone, and other fields. `windowSeconds` is at most 2,147,483,647.
 - **A root key has no rate limit**, and the limit of a revoked key cannot be changed (`AUTHFN_CONFLICT`).
 - **[Rotation](#rotating-a-key) carries the setting over.** From then on, the two keys' settings change separately.
-- **Every change emits `authfn.api_key.rate_limit_updated`** with the key's ID, the user or root key that made it, and the new and the previous setting. When two changes overlap, both can name the same previous one.
+- **Every change emits `authfn.api_key.rate_limit_updated`** with the key's ID, who made it (the owner, the root key, or `operator` for trusted server code), and the new and the previous setting. When two changes overlap, both can name the same previous one.
 
 ### Using it in the admission step
 
@@ -5589,7 +5589,7 @@ apiKeyAdmission: async ({ key }) => {
 }
 ```
 
-Pass a `config` with the same `apiKeyRateLimit` as the server. `limiter` is one that you create once, such as `createRateLimiter` of `@superfunctions/middleware/rate-limit` with a shared store. The answer of `verifyApiKey` does not contain the limit.
+Pass a `config` with the same `apiKeyRateLimit` as the server. `limiter` is one that you create once, such as `createRateLimiter` of `@superfunctions/middleware/rate-limit` with its `atomicStore` option. When several servers check the same keys, they need one shared `atomicStore`: with only a shared `persistence`, two servers can admit more requests than the limit. The answer of `verifyApiKey` does not contain the limit.
 
 ## Rotating a key
 
@@ -11180,7 +11180,7 @@ type AuthFnEvent = {
 | `authfn.api_key.rotated` | A key was issued to replace an API key, which still works. | success | `keyId` (the old key), `replacedByKeyId` (the new key), `scopes`, `role` (`root`) for a root key |
 | `authfn.api_key.revoked` | An API key was revoked. | success | `apiKeyId`, `cause` |
 | `authfn.api_key.verified` | `verifyApiKey` or `POST /auth/api-keys/verify` checked a key for the holder of a root key. | `allowed` / `disabled` / `expired` / `revoked` / `invalid`, and `rate_limited` / `usage_exceeded` with `apiKeyAdmission` | `rootKeyId`, `keyId` unless the outcome is `invalid` |
-| `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. | `updated` | `keyId`, `rateLimit` and `previousRateLimit` (`{ limit, windowSeconds }` or null), `rootKeyId` when a root key made the change, `operator` (`true`) when trusted server code did; otherwise `actorId` is the owner |
+| `authfn.api_key.rate_limit_updated` | A key's own rate limit was set or removed. | `updated` | `keyId`, `rateLimit` and `previousRateLimit` (`{ limit, windowSeconds }` or null), `rootKeyId` when a root key made the change, `operator` (`true`) when trusted server code did; for the owner, neither, and the event's own `actorId` and `userId` name them |
 | `authfn.api_key.last_used_failed` | Storing the time of a key's use failed. Only with `apiKeyVerificationCache`; without it the check fails. It is no proof that the key was accepted: the key is read once more afterwards and can still be refused. | failure | `keyId`, `errorType`, `errorCode` |
 | `authfn.2fa.enabled` | 2FA was enrolled and confirmed. | success | `userId` |
 | `authfn.2fa.challenged` | A 2FA challenge was completed (or failed). | success / failure | `errorCode` |
