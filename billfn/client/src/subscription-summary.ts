@@ -60,11 +60,11 @@ export interface BillFnSubscriptionSummaryData {
 }
 
 /**
- * - `succeeded`: the account is on the new price.
+ * - `succeeded`: a running subscription matches the target plan, price and provider.
  * - `scheduled`: accepted for the next renewal; the current price stays until then.
  * - `requires_action`: the host runs the `clientAction` of `change`, such as a payment page, and then refreshes.
- * - `unconfirmed`: the change may have been applied, but nothing shows it yet. `change` holds an error envelope that
- *   leaves this open, or an accepted reply whose subscription is not on the new price.
+ * - `unconfirmed`: the change may have been applied. `change` holds an inconclusive error envelope or an accepted reply
+ *   without a running subscription on the target plan, price and provider.
  * - `failed`: the change was refused; `change` holds the error envelope.
  */
 export type BillFnPlanChangeStatus =
@@ -106,8 +106,8 @@ export interface BillFnSubscriptionSummary {
    *
    * It sends nothing and leaves the state as it was while another change is running, requires action or is unconfirmed
    * (`BILLFN_CHANGE_NOT_AVAILABLE`), during a refresh (`BILLFN_SUBSCRIPTION_LOADING`), and after a failed refresh (that
-   * refresh's error). An unconfirmed change blocks until a refresh shows the account on the new price or `clearChange()`
-   * dismisses it: a refresh that shows the old price proves nothing, because the server may learn of the change later.
+   * refresh's error). An unconfirmed change blocks until a refresh shows a running subscription on the target or
+   * `clearChange()` dismisses it.
    */
   change(input: BillFnPlanChangeInput): Promise<BillFnChangeSubscriptionResponse | BillFnClientErrorEnvelope>;
   /**
@@ -185,10 +185,8 @@ export function createBillFnSubscriptionSummary(
       loaded = next;
       loadError = null;
       const { subscription } = next.entitlements;
-      // A replacement subscription can be on the target price before it is paid, so it must also be running.
       const confirmed = held !== null && held.reason !== 'change_running'
-        && subscription && isOnTarget(subscription, held.target)
-        && subscription.status !== 'pending' && subscription.status !== 'paused';
+        && subscription && confirmsChange(subscription, held.target);
       if (confirmed) held = null;
       update({
         ...summary, loading: false, error: null, usage, ...(confirmed ? { changeStatus: 'succeeded', change: null } : {})
@@ -332,9 +330,10 @@ function findChangeTarget(
   return { subscriptionId: subscription.id, planKey: plan.planKey, priceId, provider: price.provider };
 }
 
-/** Not by subscription id: a change can replace the subscription. */
-function isOnTarget({ planKey, priceId, provider }: BillFnSubscription, target: ChangeTarget): boolean {
-  return planKey === target.planKey && priceId === target.priceId && provider === target.provider;
+/** A change can replace the subscription, so confirm it by the target and its status. */
+function confirmsChange({ planKey, priceId, provider, status }: BillFnSubscription, target: ChangeTarget): boolean {
+  const running = status === 'active' || status === 'trialing' || status === 'grace' || status === 'past_due';
+  return running && planKey === target.planKey && priceId === target.priceId && provider === target.provider;
 }
 
 function toChangeStatus(
@@ -344,8 +343,8 @@ function toChangeStatus(
   if (!change.ok) return isRefusal(change) ? 'failed' : 'unconfirmed';
   if (change.data.operationStatus === 'requires_action') return 'requires_action';
   if (change.data.changeRequest?.effectiveAt === 'next_renewal') return 'scheduled';
-  // Without a state from the provider, the reply has the stored subscription, still on the old price.
-  return isOnTarget(change.data.subscription, target) ? 'succeeded' : 'unconfirmed';
+  // An applied reply can still show the old price or a target subscription awaiting payment.
+  return confirmsChange(change.data.subscription, target) ? 'succeeded' : 'unconfirmed';
 }
 
 /** Whether an error proves that the change was not applied; any other one may have followed an applied change. */

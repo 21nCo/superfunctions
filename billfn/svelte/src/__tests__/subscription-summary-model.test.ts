@@ -2,11 +2,10 @@ import { createBillFnClient } from '@billfn/client';
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createBillFnSubscriptionSummaryStore } from '../index.js';
+import { deferred, meta, success } from './helpers.js';
 
-const meta = { timestamp: '2026-01-01T00:00:00.000Z' };
 const periodEnd = '2026-02-01T00:00:00.000Z';
 const futureEnd = '2999-02-01T00:00:00.000Z';
-const success = <T>(data: T) => ({ ok: true, data, meta });
 const failure = (code: string, status: number, details?: Record<string, unknown>) => ({
   ok: false, error: { code, message: 'Example failure', status, retryable: status >= 500, ...(details ? { details } : {}) }, meta
 });
@@ -65,12 +64,6 @@ function setup() {
     }
   });
   return { store: createBillFnSubscriptionSummaryStore(client), replies, requests, changes };
-}
-
-function deferred() {
-  let resolve!: (reply: unknown) => void;
-  const promise = new Promise((settle) => { resolve = settle; });
-  return { promise, resolve };
 }
 
 describe('BillFn subscription summary', () => {
@@ -339,6 +332,23 @@ describe('BillFn subscription summary', () => {
       replies['/entitlements'] = onPro;
       await store.refresh();
       expect(get(store)).toMatchObject({ changeStatus: 'succeeded', change: null, plan: { planKey: 'pro' } });
+    });
+
+    it.each(['pending', 'paused', 'expired'])('holds an applied change to a %s subscription on the new price', async (status) => {
+      const { store, replies, changes } = context;
+      const target = subscription({ planKey: 'pro', priceId: 'pro_month', status });
+      const entitlements = snapshot('pro', 'inactive');
+      const accepted = changed({ subscription: target, entitlements });
+      replies['/subscriptions/change'] = accepted;
+      replies['/entitlements'] = account(target, entitlements);
+      await expect(store.change(toPro)).resolves.toEqual(accepted);
+      expect(get(store)).toMatchObject({ changeStatus: 'unconfirmed', change: accepted });
+      await expect(store.change(toPro)).resolves.toMatchObject({ ok: false, error: { details: { reason: 'outcome_unknown' } } });
+      expect(changes).toHaveLength(1);
+
+      replies['/entitlements'] = onPro;
+      await store.refresh();
+      expect(get(store)).toMatchObject({ changeStatus: 'succeeded', change: null });
     });
 
     it('allows another change after the required action is dismissed', async () => {
