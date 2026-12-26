@@ -106,6 +106,9 @@ const LOADED_QUERY_READS = (["size", "toString"] as const).map((key) => [key, in
 /**
  * Whether a function is the platform's own member of a class: its source begins as that member does and is part of
  * the source of the class. That of a replacement is not, whatever its own toString says. Runs neither.
+ * Known limit: a replacement whose source reads as the platform's cannot be told from it: an exact copy, or any
+ * function once a program has replaced Function.prototype.toString. A program that does this before the module loads
+ * already controls the process.
  */
 function isNativeMember(owner: object, member: unknown, start: string): boolean {
   if (typeof member !== "function") return false;
@@ -285,6 +288,9 @@ const PLATFORM_CLASSES = [
 /**
  * The whole source, but for its spacing, of the getters with which Node.js loads some of those classes on first use.
  * No other getter is run here.
+ * Known limit: a replacement whose source reads as the platform's cannot be told from it: an exact copy, or any
+ * function once a program has replaced Function.prototype.toString. A program that does this before the module loads
+ * already controls the process.
  * Node.js itself looks up URLSearchParams, Event and EventTarget when it loads its fetch classes that way.
  */
 const NODE_LAZY_GETTERS = new Set([
@@ -574,12 +580,12 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
  *
  * Carried are primitives, arrays, Maps, Sets, dates, URLs, and the enumerable properties of other objects,
  * whose class is lost. Anything else arrives as undefined: functions, symbols, accessors, proxies, binary data,
- * regular expressions, errors, promises, URLs whose search parameters were given another prototype or a size or
- * text conversion of their own, and objects without properties of the engine's own kinds, such as Intl formats, or
- * of the platform classes listed above, such as Headers. The few other classes that Node.js writes in JavaScript,
- * such as net.BlockList, cannot be told from a caller's class and arrive as an object with the properties they
- * show. An object is listed in one go, because the engine cannot list only some of its properties, and at most
- * twice.
+ * regular expressions, errors, promises, URLs whose search parameters were given another prototype or, from
+ * Node.js 20.12, a size or text conversion of their own, and objects without properties of the engine's own kinds,
+ * such as Intl formats, or of the platform classes listed above, such as Headers. The few other classes that
+ * Node.js writes in JavaScript, such as net.BlockList, cannot be told from a caller's class and arrive as an object
+ * with the properties they show. An object is listed in one go, because the engine cannot list only some of its
+ * properties, and at most twice.
  */
 export async function encodeGraph(
   roots: unknown[], send: (ops: TransportOp[]) => void, turn: () => Promise<void>,
