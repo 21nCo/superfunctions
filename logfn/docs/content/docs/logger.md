@@ -61,6 +61,21 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   sink throws at once or its promise rejects later (also through child
   loggers or another logger's `onError`); that failure goes to
   `console.error` instead, so one error cannot start a loop.
+- `stats()` shows what was lost, for the logger, its parent and its children
+  together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
+  - The outer `dropped` counts events lost before any sink, because a pipeline
+    stage or the logger failed. Sampled events are not counted.
+  - `sinks` has one entry per distinct configured sink. Its `dropped` counts events by reason:
+    `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
+    `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
+    cover every logger that uses that sink. A custom sink can report those too,
+    from a synchronous `stats()` that returns `droppedByReason`. It must leave
+    out events whose call threw or rejected: the logger counts those.
+  - `pending` counts async calls that have not settled. It keeps rising when a
+    custom sink never settles, so bound the queue of such a sink yourself.
+  - Reasons are a fixed list and values are numbers, so the counts hold no event
+    content and do not grow with traffic. Read them from a health check or a
+    metrics job; they start at zero with each process.
 - `registerProcessHandlers(logger)` (server entry): on SIGTERM or SIGINT it
   logs the signal, flushes once, logs nothing after that flush and exits
   with 143 or 130 (128 + the signal number). A second signal while that
