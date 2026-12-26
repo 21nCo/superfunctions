@@ -38,23 +38,29 @@ describe('themeToTailwind4Css', () => {
     })).toThrow('Multiple token paths map to the same CSS variable.');
   });
 
-  it.each<[string, DesignTokenTheme['tokens']]>([
+  it.each<[string, DesignTokenTheme['tokens'], string]>([
     ['component accent', {
       component: { accent: { $type: 'color', $value: '#ffffff' } },
       'component-accent': { $type: 'color', $value: '#000000' },
-    }],
+    }, 'Multiple token paths map to the same CSS variable.'],
     ['solid accent', {
       'color-accent': { solid: { $type: 'color', $value: '#ffffff' } },
       'color-accent-solid': { $type: 'color', $value: '#000000' },
-    }],
-  ])('rejects a collision on the focus ring %s fallback', (_name, tokens) => {
+    }, 'Multiple token paths map to the same CSS variable.'],
+    ['component accent with only a noncanonical path', {
+      'component-accent': { $type: 'color', $value: '#000000' },
+    }, 'A noncanonical token path maps to the same CSS variable.'],
+    ['solid accent with only a noncanonical path', {
+      'color-accent-solid': { $type: 'color', $value: '#000000' },
+    }, 'A noncanonical token path maps to the same CSS variable.'],
+  ])('rejects an invalid focus ring fallback for %s', (_name, tokens, message) => {
     expect(() => themeToTailwind4Css({
       name: 'test-theme',
       tokens: {
         ...tokens,
         color: { focus: { ring: { $type: 'color', $value: 'initial' } } },
       },
-    })).toThrow('Multiple token paths map to the same CSS variable.');
+    })).toThrow(message);
   });
 
   it('compiles token-backed utilities with Tailwind v4', async () => {

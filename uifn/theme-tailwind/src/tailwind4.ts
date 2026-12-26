@@ -10,8 +10,10 @@ const themeNamespaces = [
   ['font', ['typography', 'family'], typography.family],
 ] as const;
 
-const componentAccentVariable = cssVariableName(['component', 'accent']);
-const accentSolidVariable = cssVariableName(['color', 'accent', 'solid']);
+const componentAccentPath = ['component', 'accent'];
+const accentSolidPath = ['color', 'accent', 'solid'];
+const componentAccentVariable = cssVariableName(componentAccentPath);
+const accentSolidVariable = cssVariableName(accentSolidPath);
 
 /** Themes may leave the focus ring at `initial`, so it falls back to the accent colour. */
 export const FOCUS_RING_COLOR =
@@ -27,14 +29,17 @@ export function themeToTailwind4Css(theme: DesignTokenTheme): string {
     pathsByVariable.set(variable, paths);
   }
 
-  function assertUnambiguousVariable(cssVariable: string, tokenPath: string): void {
+  function assertCanonicalVariable(cssVariable: string, path: string[]): void {
     const paths = pathsByVariable.get(cssVariable);
-    if (paths && paths.length > 1) {
-      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Multiple token paths map to the same CSS variable.', {
-        cssVariable,
-        tokenPath,
-      });
-    }
+    if (!paths || (paths.length === 1 && paths[0] === JSON.stringify(path))) return;
+
+    const message = paths.length > 1
+      ? 'Multiple token paths map to the same CSS variable.'
+      : 'A noncanonical token path maps to the same CSS variable.';
+    throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', message, {
+      cssVariable,
+      tokenPath: path.join('.'),
+    });
   }
 
   const lines = ['@theme inline {'];
@@ -45,14 +50,13 @@ export function themeToTailwind4Css(theme: DesignTokenTheme): string {
       const cssVariable = cssVariableName(path);
       const paths = pathsByVariable.get(cssVariable);
       if (!paths?.includes(JSON.stringify(path))) continue;
-      const tokenPath = path.join('.');
-      assertUnambiguousVariable(cssVariable, tokenPath);
+      assertCanonicalVariable(cssVariable, path);
       const suffix = namespace === 'color' ? `${prefix[1]}-${name}` : name;
       const alias = `--${namespace}-uifn-${suffix}`;
       let value = `var(${cssVariable})`;
       if (alias === '--color-uifn-focus-ring') {
-        assertUnambiguousVariable(componentAccentVariable, tokenPath);
-        assertUnambiguousVariable(accentSolidVariable, tokenPath);
+        assertCanonicalVariable(componentAccentVariable, componentAccentPath);
+        assertCanonicalVariable(accentSolidVariable, accentSolidPath);
         value = FOCUS_RING_COLOR;
       }
       lines.push(`  ${alias}: ${value};`);
