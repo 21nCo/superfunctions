@@ -9,16 +9,26 @@ same names and vectors against the installed package.
 """
 
 import importlib
+import random
+import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Set, Tuple
+from urllib.parse import unquote
 
 if __name__ == "__main__":
     # -I leaves the tests directory out of the import path.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stdlib_checks import sec44_check
+
+# The database URL pattern as SEC-44 left it, written out so that a later change
+# to the package's own pattern does not change what it is compared with.
+_SCHEME = r"(?i)\b(?:postgres|postgresql|mysql|mongodb|mongodb\+srv|redis|rediss)"
+_CREDENTIALS = r"://[^:\s/@]*:(?P<secret>[^@\s]+)@[^\s'\"]*"
+REFERENCE_PATTERN = re.compile(_SCHEME + r"(?:\+(?!srv://)[a-z0-9_]+)?" + _CREDENTIALS)
+REFERENCE_WITHOUT_DRIVER = re.compile(_SCHEME + _CREDENTIALS)
 
 OWN_NAMES = (
     "events.json",
@@ -91,6 +101,34 @@ def check_passwordless_runs(scan: Callable[[str], List[Any]]) -> None:
     assert "\nbefore [redacted] after" in context, "the text beside the echo is lost"
 
 
+def _reference_values(line: str) -> Set[str]:
+    """Return everything the reference pattern learns from line, and nothing else."""
+    learned = {match[0] for match in REFERENCE_PATTERN.finditer(line)}
+    # A driver URL in front does not hide the full text of the match behind it.
+    learned |= {match[0] for match in REFERENCE_WITHOUT_DRIVER.finditer(line)}
+    for start in range(len(line)):
+        match = REFERENCE_PATTERN.match(line, start)
+        if match:
+            learned |= {match["secret"], unquote(match["secret"])}
+    return learned
+
+
+def check_learned_values_are_exact(scanner_class: Any, runs: int = 4000) -> None:
+    """Matches and learned values equal the reference's: none missing, none added."""
+    rng = random.Random(43)
+    learned_runs = 0
+    for _ in range(runs):
+        line = sec44_check._random_line(rng)
+        values: Set[str] = set()
+        endings: Dict[str, Set[int]] = {}
+        matches = scanner_class._find_database_urls(line, [], values, endings)
+        values |= {text[-length:] for text, lengths in endings.items() for length in lengths}
+        assert matches == [m.span() for m in REFERENCE_PATTERN.finditer(line)], repr(line)
+        assert values == _reference_values(line), repr(line)
+        learned_runs += bool(values)
+    assert learned_runs > runs // 2, "the sample has too few database URLs"
+
+
 def main() -> None:
     patterns, scanner = sec44_check._load_scanning()
     file_storage = importlib.import_module("secfn.storage.file_storage")
@@ -103,8 +141,8 @@ def main() -> None:
     checks: Tuple[Tuple[Callable[..., None], Tuple[Any, ...]], ...] = (
         (check_storage_names, (file_storage._is_storage_file,)),
         (check_passwordless_runs, (scan,)),
-        # Spans and learned passwords equal the published pattern's on 4,000 random runs.
         (sec44_check.check_against_base_pattern, (scanner.SecretScanner, patterns)),
+        (check_learned_values_are_exact, (scanner.SecretScanner,)),
     )
     failed = False
     for check, arguments in checks:

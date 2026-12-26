@@ -82,3 +82,7 @@ def test_rejected_empty_matches_are_not_kept(file_storage: FileStorage) -> None:
 
 def test_a_password_after_a_long_run_of_passwordless_urls_is_learned(scan: Scan) -> None:
     sec43_check.check_passwordless_runs(scan)
+
+
+def test_learned_values_are_exactly_those_of_the_reference_pattern() -> None:
+    sec43_check.check_learned_values_are_exact(SecretScanner)
