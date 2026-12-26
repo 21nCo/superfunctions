@@ -19,22 +19,32 @@ interface RedisDirectoryFence extends DirectoryFence {
   indexKeys?: string[];
 }
 
-// Validate all key types before mutating: Redis scripts do not roll back on a command error.
+// Validate key types and permissions before mutating: Redis does not roll back script errors.
 const MUTATE_DIRECTORY = `
 if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1]
     or (redis.call('GET', KEYS[2]) or '') ~= ARGV[2] then return 0 end
+local recordWrite = {'DEL', KEYS[1]}
+if ARGV[3] ~= '' then
+  recordWrite = {'SET', KEYS[1], ARGV[3]}
+  if ARGV[4] ~= '' then
+    table.insert(recordWrite, 'EX')
+    table.insert(recordWrite, ARGV[4])
+  end
+end
+if not redis.acl_check_cmd(unpack(recordWrite))
+    or not redis.acl_check_cmd('SET', KEYS[2], ARGV[7]) then
+  return redis.error_reply('NOPERM directory record or fence write')
+end
+local lastOldIndex = 2 + tonumber(ARGV[5])
 for i = 3, #KEYS do
   local kind = redis.call('TYPE', KEYS[i]).ok
   if kind ~= 'set' and kind ~= 'none' then return redis.error_reply('Invalid directory index type') end
+  local command = i <= lastOldIndex and 'SREM' or 'SADD'
+  if not redis.acl_check_cmd(command, KEYS[i], ARGV[6]) then
+    return redis.error_reply('NOPERM directory index write')
+  end
 end
-if ARGV[3] == '' then
-  redis.call('DEL', KEYS[1])
-elseif ARGV[4] == '' then
-  redis.call('SET', KEYS[1], ARGV[3])
-else
-  redis.call('SET', KEYS[1], ARGV[3], 'EX', ARGV[4])
-end
-local lastOldIndex = 2 + tonumber(ARGV[5])
+redis.call(unpack(recordWrite))
 for i = 3, lastOldIndex do redis.call('SREM', KEYS[i], ARGV[6]) end
 for i = lastOldIndex + 1, #KEYS do redis.call('SADD', KEYS[i], ARGV[6]) end
 redis.call('SET', KEYS[2], ARGV[7])
@@ -50,6 +60,9 @@ for i = 2, #KEYS do
 end
 return 1
 `;
+
+// A keyed script routes every scan page to the shard that holds the directory's hash slot.
+const SCAN_DIRECTORY_INDEXES = "return redis.call('SCAN', ARGV[1], 'MATCH', ARGV[2], 'TYPE', 'set')";
 
 export function redisStoreProvisioningPlan(options: RedisStoreOptions = {}): StoreProvisioningPlan {
   return {
@@ -201,6 +214,9 @@ export function redisIndexedDirectoryStore(
       };
       const recordJson = input.record ? JSON.stringify(input.record) : '';
       const ttl = input.record?.ttlSeconds;
+      if (ttl !== undefined && ttl > 0 && !Number.isSafeInteger(Math.ceil(ttl))) {
+        throw new Error('Invalid Redis directory TTL');
+      }
       const expiration = ttl && ttl > 0 ? String(Math.max(1, Math.floor(ttl))) : '';
       for (let attempt = 0; attempt < 8; attempt++) {
         const pair = await command(client, ['MGET', recordStorageKey, fenceStorageKey]);
@@ -209,9 +225,12 @@ export function redisIndexedDirectoryStore(
         const current: RedisDirectoryFence | undefined = rawFence === null ? undefined : JSON.parse(rawFence);
         const decision = directoryFenceDecision(current, next);
         if (decision) return decision;
-        const oldRecord = rawRecord === null ? null : parseRecord(rawRecord);
-        const oldIndexes = new Set([...directoryIndexKeys(prefix, oldRecord), ...(current?.indexKeys ?? [])]);
-        const removed = [...oldIndexes].filter((key) => !newIndexes.includes(key));
+        // Legacy expiry can remove the only reverse lookup. Another fenced writer
+        // that changes membership during discovery also changes the CAS below.
+        const oldIndexes = current
+          ? current.indexKeys ?? []
+          : await findLegacyDirectoryIndexes(client, prefix, recordStorageKey, input.key);
+        const removed = oldIndexes.filter((key) => !newIndexes.includes(key));
         const keys = [recordStorageKey, fenceStorageKey, ...removed, ...newIndexes];
         const result = await command(client, [
           'EVAL', MUTATE_DIRECTORY, String(keys.length), ...keys,
@@ -243,10 +262,11 @@ export function redisIndexedDirectoryStore(
       }
       if (stale.length > 0) {
         const keys = [queriedIndexKey, ...stale.map(({ key }) => recordKey(prefix, key))];
+        // Cleanup is optional on legacy clusters or clients without scripting permissions.
         await command(client, [
           'EVAL', PRUNE_DIRECTORY_INDEX, String(keys.length), ...keys,
           ...stale.flatMap(({ key, raw }) => [key, raw ?? '']),
-        ]);
+        ]).catch(() => undefined);
       }
       const start = input.cursor ? Number(input.cursor) : 0;
       const limit = input.limit ?? liveRecords.length;
@@ -259,6 +279,28 @@ export function redisIndexedDirectoryStore(
 
 export const createRedisAtomicKVStore = redisAtomicKVStore;
 export const createRedisIndexedDirectoryStore = redisIndexedDirectoryStore;
+
+async function findLegacyDirectoryIndexes(
+  client: RedisCommandClient,
+  prefix: string,
+  recordStorageKey: string,
+  key: string,
+): Promise<string[]> {
+  const pattern = `${`${prefix}dir:index:`.replace(/[\\*?\[\]]/g, '\\$&')}*`;
+  const indexes = new Set<string>();
+  let cursor = '0';
+  do {
+    const page = await command(client, ['EVAL', SCAN_DIRECTORY_INDEXES, '1', recordStorageKey, cursor, pattern]);
+    if (!Array.isArray(page) || typeof page[0] !== 'string' || !Array.isArray(page[1])) {
+      throw new Error('Invalid Redis directory index scan');
+    }
+    cursor = page[0];
+    for (const index of page[1] as string[]) {
+      if (await command(client, ['SISMEMBER', index, key]) === 1) indexes.add(index);
+    }
+  } while (cursor !== '0');
+  return [...indexes];
+}
 
 async function writeRecord(
   client: RedisCommandClient,

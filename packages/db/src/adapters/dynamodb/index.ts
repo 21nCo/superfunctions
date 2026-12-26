@@ -5,6 +5,7 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  ScanCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type {
@@ -271,16 +272,20 @@ export function dynamoDbIndexedDirectoryStore(
         const decision = directoryFenceDecision(current, next);
         if (decision) return decision;
 
-        // Read after the fence. A concurrent fenced mutation changes the
-        // condition below, whether or not this read sees its new record.
-        const existing = fromDirectoryItem(await readItem(input.key), true);
-        const previousIndexes = fence?.indexKeys as string[] | undefined;
-        const oldIndexKeys = [...indexEdges(existing).map(({ pk }) => pk), ...(previousIndexes ?? [])];
+        // Legacy TTL removes the payload independently of the index items.
+        // A concurrent fenced writer changes the condition below if discovery races it.
+        const oldIndexKeys = current
+          ? (fence?.indexKeys as string[] | undefined) ?? []
+          : await findLegacyDirectoryIndexes(client, tableName, input.key);
         const expiresAt = ttlEpochSeconds(input.record?.ttlSeconds);
         const recordItem = input.record && toDirectoryItem({
           ...input.record,
           indexes: normalizeIndexes(input.record.indexes ?? {}),
         }, expiresAt);
+        const edgeChanges = directoryEdgeChanges(tableName, input.key, oldIndexKeys, newEdges, expiresAt);
+        if (edgeChanges.length > 98) {
+          throw new Error('DynamoDB fenced directory mutation supports at most 98 distinct changed index edges');
+        }
         try {
           await client.send(new TransactWriteCommand({
             TransactItems: [
@@ -305,12 +310,12 @@ export function dynamoDbIndexedDirectoryStore(
               recordItem
                 ? { Put: { TableName: tableName, Item: recordItem } }
                 : { Delete: { TableName: tableName, Key: { PK: pk, SK: DIRECTORY_RECORD_SORT_KEY } } },
-              ...directoryEdgeChanges(tableName, input.key, oldIndexKeys, newEdges, expiresAt),
+              ...edgeChanges,
             ],
           }));
           return 'applied';
         } catch (error) {
-          if (!isConditionalCheckFailed(error)) throw error;
+          if (!isConditionalCheckFailed(error) && !hasCancellationReason(error, 'TransactionConflict')) throw error;
         }
       }
       throw new Error('DynamoDB fenced directory mutation did not settle after concurrent writes');
@@ -397,6 +402,29 @@ async function writeDirectoryRecord(
   }));
 }
 
+async function findLegacyDirectoryIndexes(
+  client: DynamoDBDocumentClient,
+  tableName: string,
+  key: string,
+): Promise<string[]> {
+  const indexes: string[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+  do {
+    const page = await client.send(new ScanCommand({
+      TableName: tableName,
+      ConsistentRead: true,
+      FilterExpression: '#kind = :kind AND #sk = :key AND begins_with(#pk, :prefix)',
+      ProjectionExpression: '#pk',
+      ExpressionAttributeNames: { '#kind': 'itemType', '#pk': 'PK', '#sk': 'SK' },
+      ExpressionAttributeValues: { ':kind': 'directoryIndex', ':key': `R#${key}`, ':prefix': 'IDX#' },
+      ExclusiveStartKey: exclusiveStartKey,
+    }));
+    for (const item of page.Items ?? []) indexes.push(item.PK as string);
+    exclusiveStartKey = page.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+  return indexes;
+}
+
 function directoryEdgeChanges(
   tableName: string,
   key: string,
@@ -458,8 +486,8 @@ function toDirectoryItem(record: IndexedDirectoryRecord, expiresAt?: number): Re
   };
 }
 
-function fromDirectoryItem(item: Record<string, unknown> | undefined, includeExpired = false): IndexedDirectoryRecord | null {
-  if (!item || (!includeExpired && isExpired(item.expiresAt))) return null;
+function fromDirectoryItem(item: Record<string, unknown> | undefined): IndexedDirectoryRecord | null {
+  if (!item || isExpired(item.expiresAt)) return null;
   if (typeof item.dirKey !== 'string' || typeof item.value !== 'string') return null;
   return {
     key: item.dirKey,
@@ -520,15 +548,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isConditionalCheckFailed(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
+  return (error as { name?: unknown } | null)?.name === 'ConditionalCheckFailedException'
+    || hasCancellationReason(error, 'ConditionalCheckFailed');
+}
+
+function hasCancellationReason(error: unknown, code: string): boolean {
   const candidate = error as {
     name?: unknown;
     CancellationReasons?: Array<{ Code?: unknown }>;
-  };
-  if (candidate.name === 'ConditionalCheckFailedException') return true;
-  return candidate.name === 'TransactionCanceledException'
+  } | null;
+  return candidate?.name === 'TransactionCanceledException'
     && Array.isArray(candidate.CancellationReasons)
-    && candidate.CancellationReasons.some((reason) => reason.Code === 'ConditionalCheckFailed');
+    && candidate.CancellationReasons.some((reason) => reason.Code === code);
 }
 
 function kvPk(key: string): string {

@@ -474,10 +474,20 @@ gets and index queries see only live records.
 
 Coordinate adoption across every writer of the affected keys before relying on
 the fence. The ordinary put, update, and delete methods remain available to
-legacy consumers. Redis requires scripting and a shared hash slot for all
-directory keys when using a cluster. Keep ordering keys in durable,
-non-evicting storage. DynamoDB uses one transaction for the fence, record, and
-index edges. A Durable Object must expose transactional storage.
+legacy consumers. Fenced writes need Redis 7 or later (or a compatible
+server with script ACL checks), scripting permissions, and a shared hash slot
+for all directory keys when using a cluster. Keep ordering keys in durable,
+non-evicting storage. On the first fenced mutation for a key, Redis scans the
+directory's index sets and DynamoDB scans the table for matching index items.
+This finds old memberships that outlived a legacy payload. Allow those read
+commands when granting the fenced adapter permissions.
+
+DynamoDB uses one transaction for the fence, record, and index edges. It
+rejects a mutation before writing if more than 98 distinct index edges would
+change. Before adopting a legacy key with a live record, count its distinct
+existing edges together with any new edges. If the count exceeds 98, reduce
+the legacy memberships through the unfenced adapter before switching writers.
+A Durable Object must expose transactional storage.
 
 The package test suite runs Memory and PGlite conformance checks. Point
 `SUPERFUNCTIONS_DB_TEST_POSTGRES_URL` to an empty disposable PostgreSQL

@@ -137,6 +137,86 @@ contract('Redis indexed directory', redisDirectoryFixture);
 contract('DynamoDB indexed directory', dynamoDirectoryFixture);
 contract('Cloudflare Durable Object indexed directory', durableObjectDirectoryFixture);
 
+it.each([
+  ['Redis', redisDirectoryFixture],
+  ['DynamoDB', dynamoDirectoryFixture],
+] as const)('%s removes a legacy record’s remaining index entries after payload expiry', async (_name, create) => {
+  const fixture = create();
+  const directory = fixture.open();
+  const legacy = write(0, 0, 'test-expired');
+  const neighbor = write(0, 0, 'test-expired', 'test-scope-b');
+  await directory.put(legacy.record!);
+  await directory.put(neighbor.record!);
+  fixture.expireRecord(legacy.key);
+  expect(fixture.indexMembers('status', 'test-expired')).toEqual([legacy.key, neighbor.key]);
+
+  const deletion = write(1, 0, null);
+  await expect(directory.mutateFenced(deletion)).resolves.toBe('applied');
+  await expect(fixture.reopen().mutateFenced(deletion)).resolves.toBe('replayed');
+  expect(fixture.indexMembers('status', 'test-expired')).toEqual([neighbor.key]);
+});
+
+it('keeps Memory index values isolated from both the writer and readers', async () => {
+  const directory = memoryDirectoryFixture().open();
+  const mutation = write(1, 0, 'test-value');
+  const supplied = ['test-original'];
+  mutation.record!.indexes = { status: supplied };
+  await expect(directory.mutateFenced(mutation)).resolves.toBe('applied');
+  supplied.push('test-uncommitted');
+  const record = await directory.get(mutation.key);
+  (record!.indexes!.status as string[]).splice(0);
+  await expect(directory.query({ index: 'status', value: 'test-original' })).resolves.toMatchObject({
+    records: [{ indexes: { status: ['test-original'] } }],
+  });
+  await expect(directory.query({ index: 'status', value: 'test-uncommitted' })).resolves.toEqual({ records: [] });
+});
+
+it.each(['CROSSSLOT', 'NOPERM'])('returns Redis query results when pruning fails with %s', async (error) => {
+  const fixture = redisDirectoryFixture();
+  const directory = fixture.open();
+  const expired = write(0, 0, 'test-shared');
+  const live = write(0, 0, 'test-shared', 'test-scope-b');
+  await directory.put(expired.record!);
+  await directory.put(live.record!);
+  fixture.expireRecord(expired.key);
+  const withoutPruning = fixture.open(undefined, async () => { throw new Error(error); });
+
+  await expect(withoutPruning.query({ index: 'status', value: 'test-shared' })).resolves.toEqual({
+    records: [live.record],
+  });
+  expect(fixture.indexMembers('status', 'test-shared')).toEqual([expired.key, live.key]);
+});
+
+it('retries a DynamoDB transaction conflict and observes the winner’s stamp', async () => {
+  const fixture = dynamoDirectoryFixture();
+  const winner = write(2, 0, 'test-winner');
+  const directory = fixture.open(async () => {
+    await fixture.open().mutateFenced(winner);
+    throw Object.assign(new Error('test transaction conflict'), {
+      name: 'TransactionCanceledException',
+      CancellationReasons: [{ Code: 'TransactionConflict' }],
+    });
+  });
+
+  await expect(directory.mutateFenced(write(1, 0, null))).resolves.toBe('stale');
+  await expect(directory.get(winner.key)).resolves.toMatchObject(winner.record!);
+});
+
+it('refuses a DynamoDB fenced delete that exceeds the transaction action limit before changing state', async () => {
+  const fixture = dynamoDirectoryFixture();
+  const directory = fixture.open();
+  const legacy = write(0, 0, 'test-wide');
+  const indexes = Array.from({ length: 99 }, (_, index) => `test-index-${index}`);
+  legacy.record!.indexes = { status: indexes };
+  await directory.put(legacy.record!);
+  const deletion = write(1, 0, null);
+  await expect(directory.mutateFenced(deletion)).rejects.toThrow('98 distinct changed index edges');
+  await expect(directory.get(legacy.key)).resolves.toMatchObject(legacy.record!);
+  expect(fixture.indexMembers('status', indexes[0]!)).toEqual([legacy.key]);
+  await directory.update({ ...legacy.record!, indexes: { status: indexes.slice(1) } });
+  await expect(directory.mutateFenced(deletion)).resolves.toBe('applied');
+});
+
 it('rolls back the Durable Object payload and index changes when the guard write fails', async () => {
   const fixture = durableObjectDirectoryFixture();
   const live = fixture.open();

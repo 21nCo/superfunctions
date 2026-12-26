@@ -1,6 +1,7 @@
 import {
   GetCommand,
   QueryCommand,
+  ScanCommand,
   TransactWriteCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb';
@@ -52,9 +53,11 @@ export function redisDirectoryFixture() {
       case 'SET': values.set(key, args[1]!); return 'OK';
       case 'DEL': return Number(values.delete(key));
       case 'SMEMBERS': return [...members(key)];
+      case 'SISMEMBER': return Number(members(key).has(args[1]!));
       case 'SADD': members(key).add(args[1]!); return 1;
       case 'SREM': return args.slice(1).filter((item) => members(key).delete(item)).length;
       case 'EVAL': {
+        if (key.includes("redis.call('SCAN'")) return ['0', [...sets.keys()]];
         const argStart = 2 + Number(args[1]);
         const [primary, guard, ...indexes] = args.slice(2, argStart);
         const scriptArgs = args.slice(argStart);
@@ -80,7 +83,7 @@ export function redisDirectoryFixture() {
   }
   const open = (boundary = sendDirectly, prune = sendDirectly) => redisIndexedDirectoryStore({
     async sendCommand(args) {
-      if (args[0] !== 'EVAL') return execute(args);
+      if (args[0] !== 'EVAL' || args[1]?.includes("redis.call('SCAN'")) return execute(args);
       const intercept = args[1]?.includes('local lastOldIndex') ? boundary : prune;
       return intercept(async () => execute(args));
     },
@@ -93,18 +96,22 @@ export function redisDirectoryFixture() {
   } satisfies DirectoryFixture & { expireRecord(key: string): void };
 }
 
-export function dynamoDirectoryFixture(): DirectoryFixture {
+export function dynamoDirectoryFixture() {
   const items = new Map<string, Record<string, unknown>>();
   const itemId = (item: Record<string, unknown>) => JSON.stringify([item.PK, item.SK]);
   const open = (boundary = sendDirectly) => dynamoDbIndexedDirectoryStore({
     tableName: 'test-directory',
     documentClient: {
-      async send(command: GetCommand | QueryCommand | TransactWriteCommand) {
+      async send(command: GetCommand | QueryCommand | ScanCommand | TransactWriteCommand) {
         if (command instanceof GetCommand) {
           return { Item: items.get(itemId(command.input.Key!)) };
         }
         if (command instanceof QueryCommand) {
           return { Items: [...items.values()].filter((item) => item.PK === command.input.ExpressionAttributeValues?.[':pk']) };
+        }
+        if (command instanceof ScanCommand) {
+          const key = command.input.ExpressionAttributeValues?.[':key'];
+          return { Items: [...items.values()].filter((item) => item.itemType === 'directoryIndex' && item.SK === key) };
         }
         const transaction = command.input.TransactItems!;
         const commit = async () => {
@@ -133,10 +140,11 @@ export function dynamoDirectoryFixture(): DirectoryFixture {
   return {
     open,
     reopen: open,
+    expireRecord: (key: string) => { items.delete(itemId({ PK: `DIR#${key}`, SK: 'RECORD' })); },
     indexMembers: (index, value) => [...items.values()]
       .filter((item) => item.PK === `IDX#${index}#${value}`)
       .map((item) => String(item.dirKey)),
-  };
+  } satisfies DirectoryFixture & { expireRecord(key: string): void };
 }
 
 export function durableObjectDirectoryFixture() {

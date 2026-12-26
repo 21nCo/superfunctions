@@ -81,7 +81,7 @@ export function createMemoryIndexedDirectoryStore(now: () => number = Date.now):
   const normalize = (record: IndexedDirectoryRecord): IndexedDirectoryRecord & { expiresAt?: number } => ({
     key: record.key,
     value: record.value,
-    ...(record.indexes ? { indexes: { ...record.indexes } } : {}),
+    ...(record.indexes ? { indexes: copyIndexes(record.indexes) } : {}),
     ...(record.ttlSeconds ? { ttlSeconds: record.ttlSeconds, expiresAt: now() + record.ttlSeconds * 1000 } : {}),
   });
 
@@ -156,9 +156,17 @@ function stripRuntimeFields(record: IndexedDirectoryRecord & { expiresAt?: numbe
   return {
     key: record.key,
     value: record.value,
-    ...(record.indexes ? { indexes: { ...record.indexes } } : {}),
+    ...(record.indexes ? { indexes: copyIndexes(record.indexes) } : {}),
     ...(record.ttlSeconds ? { ttlSeconds: record.ttlSeconds } : {}),
   };
+}
+
+function copyIndexes(
+  indexes: NonNullable<IndexedDirectoryRecord['indexes']>,
+): NonNullable<IndexedDirectoryRecord['indexes']> {
+  return Object.fromEntries(Object.entries(indexes).map(([name, value]) => [
+    name, Array.isArray(value) ? [...value] : value,
+  ]));
 }
 
 function indexMatches(record: IndexedDirectoryRecord, index: string, value: string): boolean {
