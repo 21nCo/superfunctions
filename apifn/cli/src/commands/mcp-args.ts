@@ -6,7 +6,7 @@
  *   apifn [global options] mcp [routerPath] [--spec <path>] [--base-url <url>]
  *     [--include <selector>]... [--exclude <selector>]... [--allow-mutations] [--include-deprecated]
  *     [--prefix <prefix>] [--header-env <Header>=<ENV_VAR>]... [--timeout <ms>]
- *     [--max-response-bytes <n>] [--list]
+ *     [--max-response-bytes <n>] [--http <port>] [--list]
  *
  * The token rules are check's (argv.ts). The option reader is its own: options here can repeat,
  * and no error repeats an argument's value, which may be a credential passed by mistake.
@@ -17,7 +17,8 @@ import { attachSeparateValues, isSeparateValue, kebab, SHORT_FLAGS } from "./arg
 
 export class McpUsageError extends Error {}
 
-export const SERVING_UNAVAILABLE = "apifn mcp: serving is not available yet; pass --list to print the tools";
+export const NO_MODE =
+  "apifn mcp: stdio serving is not available yet; pass --list to print the tools or --http <port> to serve Streamable HTTP on 127.0.0.1";
 
 export interface McpArgs {
   routerPath?: string;
@@ -32,12 +33,13 @@ export interface McpArgs {
   headerEnv?: Array<[header: string, variable: string]>;
   timeout?: string;
   maxResponseBytes?: string;
+  http?: string;
   list: boolean;
   /** The global --config, read literally too. */
   configPath?: string;
 }
 
-type SingleField = "specPath" | "baseUrl" | "prefix" | "timeout" | "maxResponseBytes" | "configPath";
+type SingleField = "specPath" | "baseUrl" | "prefix" | "timeout" | "maxResponseBytes" | "http" | "configPath";
 
 const SINGLE_OPTIONS: Record<string, SingleField> = {
   spec: "specPath",
@@ -45,6 +47,7 @@ const SINGLE_OPTIONS: Record<string, SingleField> = {
   prefix: "prefix",
   timeout: "timeout",
   "max-response-bytes": "maxResponseBytes",
+  http: "http",
   config: "configPath",
 };
 

@@ -23,9 +23,41 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
   (source-breaking for callers treating `id` as `string`) and results include a
   physical `locator` when quarantining malformed non-string SQLite grant IDs
   (DATA-157).
+- With a SQL adapter that supports transactions and row-level namespace
+  isolation, mutations, pushes and atomic transacts take the namespace's erase
+  fence. They need the adapter's `rawSql` (Kysely or Drizzle) and, on MySQL, `__datafn_meta` with the InnoDB
+  engine. A write with a `clientId` and `mutationId` also needs InnoDB for
+  `__datafn_idempotency`, which holds its receipt. Without these they fail with
+  `INTERNAL` and `retryable: false`. While an erase of the namespace is
+  unfinished they return a retryable `CONFLICT`. The fence does not work with
+  adapters that cannot take it: the Prisma adapter, an adapter that reports no
+  transactions, and a driver that refuses to start one. With these, stop the
+  namespace's requests first and run one erase at a time. Upgrade every worker that
+  shares the database before you erase a namespace (DATA-175).
+- Creating a public link takes the same fence and has the same requirements. The
+  link, its grant and its activation commit together. While an erase of the
+  namespace is unfinished, or when one starts before the link's directory entry
+  is written, `POST /datafn/public-links` returns 409 `CONFLICT` with
+  `retryable: true` and no link is left once the erase is done. It returns 500 when
+  the entry cannot be written, also if an erase started before. An adapter that reports
+  transactions but has no `rawSql` gets `INTERNAL` with `retryable: false` and
+  a message that says so (DATA-259).
+- `eraseNamespace` checks what it can refuse before it runs a plugin's
+  `eraseNamespace` hook. On MySQL it refuses a `__datafn_idempotency` or
+  `__datafn_changes` table that is not InnoDB, and names the `ALTER TABLE`
+  statement to run (DATA-259). It deletes from DataFn's own tables, public links
+  included, under a lock. A plugin's own tables are not covered by that lock:
+  stop the namespace's requests first and run one erase at a time. If another
+  erase claims the namespace while the hooks run, the call fails with
+  `DATAFN_NAMESPACE_ERASE_SUPERSEDED` ("another erase has claimed this
+  namespace") and deletes nothing more; repeat it to complete the erase
+  (DATA-175).
 
 ### Fixed
 
+- A merge through `/mutation` or `/transact` that creates a record now sets its
+  creation timestamp and actor, matching `/push`. Merging into an existing
+  record preserves its creation fields (DATA-256).
 - Closed legacy grant classifier edge cases: exact SQLite `REAL` timestamp
   compare-and-set guards, memory field-presence and `Object.is` compare-and-set
   semantics, physical-locator quarantine for malformed SQLite grant IDs, lossy
