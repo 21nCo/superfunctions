@@ -65,7 +65,7 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
   - The outer `dropped` counts events lost before any sink, because a pipeline
     stage or the logger failed. Sampled events are not counted.
-  - `sinks` has one entry per configured sink. Its `dropped` counts events by reason:
+  - `sinks` has one entry per distinct configured sink. Its `dropped` counts events by reason:
     `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
     `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
     cover every logger that uses that sink. A custom sink can report those too,

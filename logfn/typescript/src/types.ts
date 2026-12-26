@@ -192,7 +192,7 @@ export interface LoggerSinkStats {
 export interface LoggerStats {
   /** Events lost before any sink: a pipeline stage or the logger failed. Sampled events are not counted. */
   dropped: number;
-  /** One entry per sink, in the order of the `sinks` option */
+  /** One entry per distinct sink, in the order of the `sinks` option; entries that are not functions share `invalidSink` */
   sinks: LoggerSinkStats[];
 }
 

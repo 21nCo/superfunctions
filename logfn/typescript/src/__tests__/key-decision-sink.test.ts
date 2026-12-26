@@ -7,7 +7,6 @@ import {
   createKeyDecisionEvent,
   createLogger,
   fromKeyDecisionLogEvent,
-  redactSecFn,
   sample,
   serverLogger,
   sinkHttp,
@@ -67,7 +66,7 @@ describe("key-decision fixtures", () => {
         return { ok: true, status: 200 };
       },
     });
-    const logger = createLogger({ name: "producer", pipeline: [redactSecFn()], sinks: [sink] });
+    const logger = createLogger({ name: "producer", sinks: [sink] });
     decide(logger, event);
     await logger.flush();
     const { events } = JSON.parse(bodies[0]) as { events: LogEvent[] };
@@ -151,6 +150,13 @@ describe("telemetry loss", () => {
     for (let index = 0; index < 500; index++) decide(logger, { ...DENIED, category: `category_${index}` });
     expect(sink.stats().dropped).toBeGreaterThan(0);
     expect(shape()).toBe(before);
+  });
+
+  it("counts events for entries that are not functions, and a repeated sink once", () => {
+    const fine: Sink = () => {};
+    const logger = createLogger({ name: "producer", sinks: [undefined, fine, {}, fine] as unknown as Sink[], onError: () => {} });
+    decide(logger);
+    expect(logger.stats().sinks.map(({ sink, dropped }) => [sink, dropped.sink_failed])).toEqual([["invalidSink", 2], ["fine", 0]]);
   });
 
   it("reads the counts of a custom sink, and survives one whose stats fail", async () => {

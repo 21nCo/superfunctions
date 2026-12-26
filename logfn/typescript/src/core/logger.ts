@@ -84,6 +84,11 @@ function copyPlain<T>(value: T): T {
   return copy as T;
 }
 
+// Untyped callers can configure a sink that is not a function. Every call to it
+// fails; all such entries share one set of counts, under this name.
+const invalidSink: Sink = () => {};
+const countable = (sink: Sink): Sink => (typeof sink === "function" ? sink : invalidSink);
+
 /** Loss counters: a fixed set of numbers per sink, so they hold nothing about the events. */
 interface Losses {
   dropped: number;
@@ -347,12 +352,9 @@ export class Logger {
   }
 
   private countsOf(sink: Sink) {
-    let counts = this.losses.sinks.get(sink);
-    if (!counts) {
-      counts = { pending: 0, failed: 0, failedFlushes: 0 };
-      // Anything but a function cannot be a weak key; calling it fails and is reported as usual.
-      if (typeof sink === "function") this.losses.sinks.set(sink, counts);
-    }
+    const key = countable(sink);
+    let counts = this.losses.sinks.get(key);
+    if (!counts) this.losses.sinks.set(key, (counts = { pending: 0, failed: 0, failedFlushes: 0 }));
     return counts;
   }
 
@@ -363,7 +365,7 @@ export class Logger {
    * A sink whose stats() fails is reported to onError.
    */
   stats(): LoggerStats {
-    return { dropped: this.losses.dropped, sinks: Array.from(new Set(this.options.sinks), (sink) => this.sinkStats(sink)) };
+    return { dropped: this.losses.dropped, sinks: Array.from(new Set(Array.from(this.options.sinks, countable)), (sink) => this.sinkStats(sink)) };
   }
 
   private sinkStats(sink: Sink): LoggerSinkStats {
