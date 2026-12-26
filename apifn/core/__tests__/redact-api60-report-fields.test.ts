@@ -122,6 +122,29 @@ describe("walkjson-unbounded-container-expansion", () => {
     expect(JSON.stringify(redactJsonValue(body()))).not.toContain(marker);
   });
 
+  it.each([
+    ["first state is a pair", ["client_secret", marker], [["display", neighbor]], marker],
+    ["present state is a pair", ["display", neighbor], [["client_secret", marker]], marker],
+    // The first state and the one present at each owner's visit are captured, each on its own.
+    ["state is a pair and it changes twice", ["client_secret", marker], [["client_secret", neighbor], ["client_secret", "test-third-value"]],
+      `${marker} / ${neighbor} / test-third-value`],
+  ])("captures a shared list under weak owners when its %s", (_shape, first, later, captured) => {
+    const body = () => {
+      const shared = [...first];
+      const change = (next: string[] = shared) => new Proxy({}, { ownKeys: () => (Object.assign(shared, next), []) });
+      return { plain: shared, once: change(later[0]), code: shared, twice: change(later[1]), auth: shared };
+    };
+    expectEcho(() => bodyAt(body(), "application/json"), captured, captured.replace(/[^ /]+/g, REDACTED), true);
+  });
+
+  it("captures a large shared array that changes between two owners within the budget", () => {
+    const body = () => {
+      const shared: unknown[] = new Array(400_000).fill(1);
+      return { plain: shared, trigger: new Proxy({}, { ownKeys: () => ((shared[0] = marker), []) }), password: shared };
+    };
+    expectEcho(() => bodyAt(body(), "application/json"), marker, REDACTED, true);
+  });
+
   it("measures an oversized shared array once and never reads its indices", () => {
     const length = vi.fn(() => 1_000_001);
     const descriptor = vi.fn(Reflect.getOwnPropertyDescriptor);
