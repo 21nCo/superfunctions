@@ -8,7 +8,7 @@ import { createSuccessEnvelope } from '@probefn/contracts/envelopes';
 import { ArtifactStore, ArtifactCapTracker } from '@probefn/storage';
 
 import { redactCheckpointHtml, type CheckpointTextCredential } from './checkpoint-html.js';
-import { createCheckpointValueRedactor, createSnapshotRedactor, serializeCheckpointSnapshot } from './checkpoint-redaction.js';
+import { createCheckpointValueRanges, createCheckpointValueRedactor, createSnapshotRedactor, serializeCheckpointSnapshot } from './checkpoint-redaction.js';
 import type { EventDeltaSummary } from './deltas.js';
 
 export { sensitiveCheckpointFormSelector } from './checkpoint-html.js';
@@ -114,7 +114,7 @@ export async function createCheckpoint(
     const sensitiveFields = { present: false };
     const redactKeys = options.redactSensitiveSnapshotKeys;
     const dom = serializeCheckpointSnapshot(
-      domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials),
+      domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials, createCheckpointValueRanges),
     );
     const accessibility = await source.accessibilitySnapshot();
     const boundAccessibility = accessibility instanceof CapturedCheckpointAccessibility ? accessibility : undefined;

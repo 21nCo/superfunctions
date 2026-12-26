@@ -271,6 +271,9 @@ describe('browser checkpoint source', () => {
       expect(artifact.redactionCount).toBe(contents.split('[REDACTED]').length - 1);
       const data = JSON.parse(contents);
       if (artifact.kind === 'dom') {
+        expect(data.html).toContain('<label>[REDACTED]<input value="[REDACTED]" name="label-otp" data-testid="label-fixture"></label>');
+        expect(data.html).toContain('<input title="[REDACTED]" value="[REDACTED]" name="title-otp" data-testid="title-fixture">');
+        expect(data.html).toContain('<input aria-label="1" name="ordinary" data-testid="public-same-label" value="public-field">');
         expect(data.html).toContain(fallbackMarkup.replace(fallbackValue, '[REDACTED]'));
         expect(data.html).toContain('<noscript><img alt="</noscript>"&gt;<input type="password" value="[REDACTED]">');
         for (const { tag, wrapped } of serializedControls) {
@@ -372,6 +375,10 @@ describe('browser checkpoint source', () => {
       await page.setContent(`
         <label for="labelled-otp">6<span>7</span></label><input id="labelled-otp" name="otp" value="67">
         <label for="ordinary">67</label><input id="ordinary" value="public-field">
+        <label>6<span>8</span><textarea name="otp">68</textarea></label>
+        <input name="otp" aria-label="92" title="92" alt="92" placeholder="92" id="92" data-testid="92" value="92">
+        <p title="Copy test-dom &amp; sample">Copy <span>test-dom &amp;</span> sample</p>
+        <input type="password" value="test-dom &amp; sample">
         <input id="runtime-otp" name="otp"><button>Public notice</button>
       `);
       const source = createPageCheckpointSource(page, {
@@ -394,7 +401,7 @@ describe('browser checkpoint source', () => {
       });
 
       const manifest = await readCheckpointJson<CheckpointManifest>(projectRoot, result.manifestPath);
-      const snapshot = async (kind: 'ax' | 'layout' | 'styles') => {
+      const snapshot = async (kind: 'dom' | 'ax' | 'layout' | 'styles') => {
         const artifact = manifest.artifacts.find(entry => entry.kind === kind)!;
         const contents = await readFile(path.resolve(projectRoot, artifact.path), 'utf8');
         expect(artifact.redactionCount).toBe(contents.split('[REDACTED]').length - 1);
@@ -404,6 +411,15 @@ describe('browser checkpoint source', () => {
       expect(aria).toMatch(/textbox "67"(?: \[ref=[^\]]+\])?: public-field/);
       // Playwright omits the textbox value when it equals the accessible name.
       expect(aria).toMatch(/^ *- textbox "\[REDACTED\]"(?: \[ref=[^\]]+\])?$/m);
+      expect(aria).not.toMatch(/textbox "68"/);
+      const { html: dom } = JSON.parse(await snapshot('dom'));
+      expect(dom).toContain('<label for="labelled-otp">[REDACTED]<span>[REDACTED]</span></label>');
+      expect(dom).toContain('<label for="ordinary">67</label>');
+      expect(dom).toContain('<label>[REDACTED]<span>[REDACTED]</span><textarea name="otp">[REDACTED]</textarea></label>');
+      expect(dom).toContain('<input name="otp" ' +
+        ['aria-label', 'title', 'alt', 'placeholder', 'id', 'data-testid', 'value'].map(key => `${key}="[REDACTED]"`).join(' ') + '>');
+      expect(dom).toContain('title="Copy [REDACTED]"');
+      expect(dom).not.toContain('test-dom');
       for (const [kind, value] of [['layout', layoutValue], ['styles', stylesValue]] as const) {
         const contents = await snapshot(kind);
         expect(contents).toContain('Current code [REDACTED] valid');

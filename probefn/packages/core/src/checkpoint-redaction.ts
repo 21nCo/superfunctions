@@ -181,9 +181,9 @@ function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge:
 // Layout, ARIA and DOM can join the same text nodes differently. Long values
 // are distinctive enough to find anywhere. A short value must occupy an entire
 // field, follow its credential prefix, or match its observed text-node edge.
-export function createCheckpointValueRedactor(
+export function createCheckpointValueRanges(
   formValues: Set<string>, textCredentials: readonly CheckpointTextCredential[] = [],
-): ValueRedactor {
+): (text: string, allowShort?: boolean) => RedactionRange[] {
   const longValues = createMatcher();
   const shortContexts = createMatcher();
   const exactShortValues = new Set<string>();
@@ -272,12 +272,12 @@ export function createCheckpointValueRedactor(
   return (text, allowShort = true) => {
     const normalized = allowShort && hasShortValues ? normalizeAriaText(text) : '';
     if (exactShortValues.has(normalized)) {
-      return { value: REDACTED, redactionCount: 1 };
+      return [{ start: 0, end: text.length }];
     }
     const initialLength = shortFragmentLength(normalized, startFragments, 'start');
     const finalLength = shortFragmentLength(normalized, endFragments, 'end');
     const matchContext = normalized ? short : undefined;
-    if (!long && !large.length && !matchContext && !initialLength && !finalLength) return redactSnapshotText(text);
+    if (!long && !large.length && !matchContext && !initialLength && !finalLength) return [];
     let matches: RedactionRange[] = [];
     let longState = 0;
     let shortState = 0;
@@ -331,8 +331,15 @@ export function createCheckpointValueRedactor(
       scan(text, start, text.length, escapedMatches);
       matches = mergeRedactions(matches, escapedMatches);
     }
-    return redactSnapshotText(text, matches);
+    return matches;
   };
+}
+
+export function createCheckpointValueRedactor(
+  formValues: Set<string>, textCredentials: readonly CheckpointTextCredential[] = [],
+): ValueRedactor {
+  const ranges = createCheckpointValueRanges(formValues, textCredentials);
+  return (text, allowShort) => redactSnapshotText(text, ranges(text, allowShort));
 }
 
 const SNAPSHOT_TEXT_FIELDS = new Set(['name', 'text', 'label', 'value']);

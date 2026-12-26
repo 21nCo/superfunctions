@@ -28,6 +28,20 @@ describe('semantic layout diff with masked identifiers', () => {
     expect(findings).toEqual([]);
   });
 
+  it.each([
+    { title: 'moved', current: row('field', '[REDACTED]', 'field', '[REDACTED]', 80), category: 'moved-element' },
+    { title: 'missing', current: row('replacement', '', '', '[REDACTED]', 0), category: 'missing-element' },
+  ])('reports a masked row as $title', ({ current, category }) => {
+    const privateText = 'test-legacy-private-text';
+    const findings = diffSemanticLayouts({
+      baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+      baselineLayout: { elements: [row('field', '', 'field', privateText, 0)] },
+      currentLayout: { elements: [current] },
+    });
+    expect(findings.map(finding => finding.category)).toEqual([category]);
+    expect(JSON.stringify(findings)).not.toContain(privateText);
+  });
+
   it('pairs controls whose IDs collapse to one mask one-to-one by test ID and keeps masked IDs out of evidence', () => {
     const base = { baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json' };
     const masked = [row('el_redacted_button', '[REDACTED]', 'first', 'A', 0), row('el_redacted_button_2', '[REDACTED]', 'second', 'B', 300)];

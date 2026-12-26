@@ -164,6 +164,17 @@ function publicTestId(element: LayoutElement): string | undefined {
   return testId && !isProtected(testId) ? testId : undefined;
 }
 
+function stationaryIdentity({ elementId, role, bounds }: LayoutElement): string | undefined {
+  if (!elementId || isProtected(elementId) || isProtected(role)) return undefined;
+  return JSON.stringify([elementId, role, bounds.x, bounds.y, bounds.width, bounds.height]);
+}
+
+function canPairLegacyLabel(baseline: LayoutElement, current: LayoutElement): boolean {
+  const fields = (['name', 'text'] as const).filter(key => baseline[key] !== current[key]);
+  return fields.length > 0 && fields.every(key =>
+    baseline[key].trim() && current[key].trim().toLowerCase() === '[redacted]');
+}
+
 function pairMaskedSelectors(
   baseline: LayoutElement[],
   current: LayoutElement[],
@@ -174,14 +185,17 @@ function pairMaskedSelectors(
   // An unchanged public test ID is a stronger match than a label, which can be
   // empty or shared when the primary ID is masked.
   const passes = [
-    [indexUniqueBy(baseline, publicTestId), indexUniqueBy(current, publicTestId)],
-    [indexUniqueLabels(baseline), indexUniqueLabels(current)],
+    [indexUniqueBy(baseline, publicTestId), indexUniqueBy(current, publicTestId), canPairMaskedSelector],
+    [indexUniqueLabels(baseline), indexUniqueLabels(current), canPairMaskedSelector],
+    [indexUniqueBy(baseline, stationaryIdentity), indexUniqueBy(current, stationaryIdentity),
+      (row: LayoutElement, candidate: LayoutElement) =>
+        !hasConflictingPublicSelector(row, candidate) && canPairLegacyLabel(row, candidate)],
   ] as const;
-  for (const [baselineIndex, currentIndex] of passes) {
+  for (const [baselineIndex, currentIndex, canPair] of passes) {
     for (const [key, row] of baselineIndex) {
       const candidate = currentIndex.get(key);
       if (row && candidate && !pairs.has(row) && !currentByIdentity.has(semanticIdentity(row)) &&
-        !matched.has(candidate) && canPairMaskedSelector(row, candidate)) {
+        !matched.has(candidate) && canPair(row, candidate)) {
         pairs.set(row, candidate);
         matched.add(candidate);
       }
