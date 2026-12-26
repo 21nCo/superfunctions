@@ -19,7 +19,11 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/authfn/core/src/core/api-keys.ts",
         "$TURBO_ROOT$/authfn/core/src/core/errors.ts",
-        "$TURBO_ROOT$/authfn/core/src/core/scopes.ts"
+        "$TURBO_ROOT$/authfn/core/src/core/scopes.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/key-decision.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/pipeline/redact.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/types.ts",
+        "$TURBO_ROOT$/logfn/typescript/src/validation.ts"
       ]
     }
   }
