@@ -4,8 +4,8 @@
 
 ### Changed
 
-- Server rules run for each read of a combined request. Successful query
-  responses include `rulesPerRead: true`.
+- Server rules run for each read of a combined request. Every successful query
+  response includes `rulesPerRead: true`, for single and combined requests.
 - The server now validates partial KV saves. A direct partial KV save into stored
   text, a number, or a list returns `DFQL_INVALID` at `value`, including requests
   from programs that do not use the DataFn client. Update `@datafn/server` before
@@ -16,7 +16,8 @@
 
 Rename server hooks that transform the whole combined result from
 `afterQuery` to `afterQueryList`. Keep using `afterQuery` to transform one
-read's result. For example, a hook that reverses the result list becomes:
+read's result. Import `DatafnServerComposablePlugin` from `@datafn/server` if
+you annotate the plugin. For example, a hook that reverses the result list becomes:
 
 ```ts
 afterQueryList(_ctx, _reads, results) {

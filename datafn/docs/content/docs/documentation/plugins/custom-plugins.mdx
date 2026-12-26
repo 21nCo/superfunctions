@@ -104,7 +104,9 @@ request order. Each rule can read that read from the shared context's
 `parsedBody`. A `beforeQuery` hook must return a single query object when
 replacing a read. The server runs `afterQuery` for each result, then runs
 `afterQueryList(ctx, reads, results)` once to let a server plugin transform
-the whole list. A list of one follows the same rules. An empty list reaches
+the whole list. Import `DatafnServerComposablePlugin` from `@datafn/server`
+to annotate a plugin that implements this hook. A list of one follows the
+same rules. An empty list reaches
 authorization once and skips query hooks.
 
 ## Hook Utilities

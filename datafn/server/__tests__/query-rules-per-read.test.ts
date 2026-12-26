@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { kvId, type DatafnSchema } from "@datafn/core";
 import { createMemoryIndexedDirectoryStore, memoryAdapter } from "@superfunctions/db/adapters";
-import { createDatafnPublicLinksPlugin, type DatafnPublicLinkPrincipal } from "../src/index.js";
+import {
+  createDatafnPublicLinksPlugin,
+  datafn,
+  type DatafnPublicLinkPrincipal,
+  type DatafnServerComposablePlugin,
+} from "../src/index.js";
 import type { DataFnEvent } from "../src/events.js";
 import { createDatafnServer, type DatafnServer, type DatafnServerConfig } from "../src/server.js";
 import { mutationRoutes } from "./helpers/mutation-routes.js";
@@ -61,7 +66,7 @@ describe("server rules for combined reads", () => {
       afterQueryList({ context }, queries) {
         record("list", context, queries);
       },
-    } satisfies NonNullable<DatafnServerConfig["plugins"]>[number];
+    } satisfies DatafnServerComposablePlugin;
     const config: Partial<DatafnServerConfig<RulesContext>> = {
       plugins: [plugin],
       async authorize(context, _action, payload) {
@@ -78,6 +83,33 @@ describe("server rules for combined reads", () => {
     };
     return { calls, config };
   }
+
+  it("runs inline list hooks declared on the app and its server", async () => {
+    const calls: string[] = [];
+    const app = datafn({
+      schema,
+      plugins: [{
+        name: "app-list-hook",
+        runsOn: ["server"],
+        afterQueryList() {
+          calls.push("app");
+        },
+      }],
+    });
+    const server = await app.createServer({
+      database: memoryAdapter(),
+      plugins: [{
+        name: "runtime-list-hook",
+        runsOn: ["server"],
+        afterQueryList() {
+          calls.push("runtime");
+        },
+      }],
+    });
+    servers.push(server);
+    expect((await mutationRoutes(server).send("query", [taskRead])).status).toBe(200);
+    expect(calls).toEqual(["app", "runtime"]);
+  });
 
   it.each([{ input: reads }, { input: [taskRead] }, { input: [] }])(
     "runs the ordered rule passes for $input",
@@ -237,7 +269,14 @@ describe("server rules for combined reads", () => {
     ]);
     expect(combined).toMatchObject({ status: 200, body: { result: [{ data: [] }, { data: [task] }] } });
     expect(logError).toHaveBeenCalledTimes(2);
-    expect((await send("query", taskRead)).status).toBe(200);
+    expect(await send("query", taskRead)).toMatchObject({
+      status: 200,
+      body: { result: { data: [task], later: true } },
+    });
+    expect(logError).toHaveBeenLastCalledWith("Plugin afterQuery error", expect.objectContaining({
+      plugin: "throws-in-result-hooks",
+    }));
+    expect(logError).toHaveBeenCalledTimes(3);
     expect((await send("query", [])).body.result).toEqual([]);
     expect(failList).toHaveBeenCalledOnce();
     expect(list).toHaveBeenCalledOnce();
