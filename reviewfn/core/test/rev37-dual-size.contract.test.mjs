@@ -176,7 +176,8 @@ test("a member that closes a cycle is refused even when its own separator or nam
 });
 
 test("the keys of a member are not listed when its name passes the limit", t => {
-  const limit = assertExact(report(whole => { whole.extra = {}; })).json;
+  // Two more bytes let the indentation and the opening quote fit, so that the name itself passes the limit.
+  const limit = assertExact(report(whole => { whole.extra = {}; })).json + 2;
   const child = { a: 1, b: 2 };
   const value = report(whole => { whole.extra = { ["k".repeat(1000)]: child }; });
   const listed = [];
