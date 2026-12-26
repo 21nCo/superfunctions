@@ -124,7 +124,11 @@ type CallerHeaders = readonly (readonly [name: string, value: string])[];
 export interface AuthFnGatewayCell<TTarget> {
   regionId: string;
   audience: string;
-  /** Adapter-owned destination; never serialized into placement or public responses. */
+  /**
+   * Adapter-owned destination; never serialized into placement or public responses. The gateway
+   * cannot copy it, so do not change a target after `resolveCell` returns it: the request would
+   * reach a backend other than the one whose region was checked.
+   */
   target: TTarget;
 }
 
@@ -173,6 +177,9 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
    *
    * The routing assertion does not cover these headers, so they mean nothing on a request that
    * can reach the backend without passing through the gateway.
+   *
+   * A dispatch built on `fetch` must pass `redirect: 'manual'`: a followed redirect sends the
+   * request's headers, the caller headers included, to wherever the backend points.
    */
   dispatch(target: TTarget, request: Request): Promise<Response>;
   /**
@@ -1822,17 +1829,24 @@ function validatePlacement(placement: AuthFnIdentityPlacement): void {
   }
 }
 
-/** Copies each field by name: object spread would drop one that a record's prototype provides. */
+/**
+ * Copies each field by name: object spread would drop one that a record's prototype provides.
+ * The `satisfies` check fails to compile when the placement gains a field this does not copy.
+ */
 function clonePlacement(placement: AuthFnIdentityPlacement): AuthFnIdentityPlacement {
-  const { identityKey, regionId, epoch, state, movingToRegionId, previousRegionId, updatedAt } = placement;
+  const { movingToRegionId, previousRegionId, ...copy } = {
+    identityKey: placement.identityKey,
+    regionId: placement.regionId,
+    epoch: placement.epoch,
+    state: placement.state,
+    movingToRegionId: placement.movingToRegionId,
+    previousRegionId: placement.previousRegionId,
+    updatedAt: placement.updatedAt
+  } satisfies Record<keyof AuthFnIdentityPlacement, unknown>;
   return {
-    identityKey,
-    regionId,
-    epoch,
-    state,
+    ...copy,
     ...(movingToRegionId === undefined ? {} : { movingToRegionId }),
-    ...(previousRegionId === undefined ? {} : { previousRegionId }),
-    updatedAt
+    ...(previousRegionId === undefined ? {} : { previousRegionId })
   };
 }
 
