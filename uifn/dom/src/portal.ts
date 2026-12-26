@@ -163,24 +163,9 @@ function warnPortalTarget(
   channel.warn({ code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND', component: 'Portal', message, details });
 }
 
-function resolveDefaultPortalTarget(
-  root: UIFnDomRoot,
-  scope: UIFnDomScope | null,
-  environment?: UIFnPortalEnvironment,
-): Element | ShadowRoot | null {
-  const target = (environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as UIFnPortalTarget | null | undefined)
-    ?? scope?.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
-  if (!target) return null;
-  const resolved = typeof target === 'function' ? target() : typeof target === 'string' ? queryUIFnSelector(root, target) : target;
-  if (!resolved) {
-    warnPortalTarget(
-      scope,
-      environment,
-      `The environment's default portal container${typeof target === 'string' ? ` "${target}"` : ''} was not found. Portals mount in the root's default container instead.`,
-      typeof target === 'string' ? { selector: target } : {},
-    );
-  }
-  return resolved;
+function resolveContainer(root: UIFnDomRoot, target: UIFnPortalTarget | null | undefined): Element | ShadowRoot | null {
+  if (typeof target === 'string') return queryUIFnSelector(root, target);
+  return typeof target === 'function' ? target() : target ?? null;
 }
 
 /**
@@ -218,19 +203,29 @@ function findPortalTarget(
   target?: UIFnPortalTarget | null,
   environment?: UIFnPortalEnvironment,
 ): Element | ShadowRoot | null {
-  if (typeof target === 'function') return target();
+  const explicit = resolveContainer(root, target);
+  if (explicit || typeof target === 'function') return explicit;
   if (typeof target === 'string') {
-    const match = queryUIFnSelector(root, target);
-    if (match) return match;
     warnPortalTarget(
       scope,
       environment,
       `The portal container "${target}" matches nothing in the scope root. The portal mounts in the default container instead.`,
       { selector: target },
     );
-  } else if (target) return target;
-  const defaultTarget = resolveDefaultPortalTarget(root, scope, environment);
+  }
+
+  const fallback = (environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as UIFnPortalTarget | null | undefined)
+    ?? scope?.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
+  const defaultTarget = resolveContainer(root, fallback);
   if (defaultTarget) return defaultTarget;
+  if (fallback) {
+    warnPortalTarget(
+      scope,
+      environment,
+      `The environment's default portal container${typeof fallback === 'string' ? ` "${fallback}"` : ''} was not found. Portals mount in the root's default container instead.`,
+      typeof fallback === 'string' ? { selector: fallback } : {},
+    );
+  }
   if (root.nodeType === 11) return root as ShadowRoot;
   const document = scope?.document ?? (root.nodeType === 9 ? root as Document : root.ownerDocument);
   return document?.body ?? document?.documentElement ?? null;
