@@ -91,7 +91,7 @@ interface PointerOptions {
   aliases?: Set<object>;
   directAlias?: object;
   importSite?: ReferenceSite;
-  /** For documents the parser has resolved: it followed every `$ref` on the way, also one that looks like data here. */
+  /** Follow every `$ref` on the way, also one that looks like data here. */
   resolved?: boolean;
 }
 
@@ -420,9 +420,9 @@ function prepareReferences(
           let lookup: PointerLookup;
           try {
             const alias = location(source, value.$ref);
-            lookup = lookupPointer(alias.source, alias.fragment, { aliases: chain, directAlias: value, importSite: site, resolved });
+            const options = { aliases: chain, directAlias: value, importSite: site };
+            lookup = (resolved ? lookupResolved : lookupPointer)(alias.source, alias.fragment, options);
           } catch (error) {
-            if (resolved) return unresolved(index, "reference");
             throw errorAtReference(site?.path, error);
           }
           if (!lookup.target || lookup.target === "reference") return unresolved(index, "reference");
@@ -504,6 +504,22 @@ function prepareReferences(
     return pointerTarget(source, tokens, options);
   }
 
+  /**
+   * For documents the parser has resolved. Where preparing them found a target, the parser took that one. Where not,
+   * it can have followed a `$ref` that looks like data here. A pointer that leads nowhere either way has no target.
+   */
+  function lookupResolved(source: ReferenceDocument, fragment: string, options: PointerOptions = {}): PointerLookup {
+    for (const resolved of [false, true]) {
+      try {
+        const lookup = lookupPointer(source, fragment, { ...options, resolved });
+        if (typeof lookup.target === "object") return lookup;
+      } catch {
+        // A circular or unknown reference on the way.
+      }
+    }
+    return { tokens: [], target: undefined };
+  }
+
   function rewriteReference(
     ref: string, { source, mode, value, inSchema }: PreparedReferenceTarget, site?: ReferenceSite
   ): string {
@@ -558,7 +574,7 @@ function prepareReferences(
       chain.add(current.value);
       refSiblings.push(...Object.keys(current.value).filter((key) => key !== "$ref" && key !== "__proto__"));
       const destination = location(current.source, current.value.$ref);
-      const { target } = lookupPointer(destination.source, destination.fragment, { resolved: true });
+      const { target } = lookupResolved(destination.source, destination.fragment);
       notObject ??= notObjectAt(current, target);
       if (!target || target === "reference") break;
       current = target;

@@ -593,6 +593,17 @@ describe("a $ref that does not lead to an object", () => {
     expect((await refusal(build([to("#/x-a/0")], parts))).message).toBe(refused("#/x-a"));
   });
 
+  it.each<[string, Json, Json, Json]>([
+    ["a schema", query(to("#/x-m/a%2Fb/N")), { "x-m": { "a/b": to(url), a: { b: { N: int10 } } } }, {}],
+    ["a parameter", to("#/x-m/a%2Fb/P"), { "x-m": { "a/b": to(url), a: { b: { P: query(int10) } } } }, {}],
+    ["a schema of an external document", query(to(`${url}#/x-m/a%2Fb/N`)), {}, { "x-m": { "a/b": to("#"), a: { b: { N: int10 } } } }],
+  ])("leads to what the parser took where a pointer has two readings, for %s", async (_label, parameter, parts, external) => {
+    const other = { N: { type: "integer", minimum: 1 }, P: query({ type: "integer", minimum: 1 }) };
+    const validator = await build([parameter], parts, { ...other, ...external });
+    expect(["/v?q=5", "/v?q=10"].map((path) => get(validator, path).valid)).toEqual([false, true]);
+    expect(validator.document.paths?.["/v"]?.get?.parameters).toEqual([query(int10)]);
+  });
+
   it("is judged behind an external $ref that has an extension's name in one place and a schema's in another", async () => {
     const schemas = { Carrier: { paths: to("#/components/schemas/Container/$defs") }, Container: { $defs: { "x-link": to(url) } } };
     const at = (name: string) => to(`#/components/schemas/Carrier/paths/x-link/${name}`);
