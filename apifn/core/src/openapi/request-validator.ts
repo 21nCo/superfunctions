@@ -1143,16 +1143,22 @@ function compileScalar(schema: Record<string, unknown>, where: string, facts: Co
 
 /**
  * Compiles a body schema and those it refers to. Each schema object of the documents is compiled once, from a work list,
- * so a recursive schema gives a rule that refers to itself and the work is bounded by the size of the documents.
+ * so a recursive schema gives a rule that refers to itself and the work is bounded by the size of the documents. `known`
+ * holds the rules of earlier calls and takes those of this one when all its schemas are supported.
+ *
+ * As for parameters, a schema states its `type`, or implies it with scalar `const` or `enum` values; a list states its
+ * `items`; `const` and `enum` do not go with an object or list type; and beside a `$ref` stand only annotations. Every
+ * other schema is refused, so none is applied in part.
  */
 export function compileBodySchema(root: OpenAPISource, rootName: string, facts: ContractFacts, known: Map<unknown, BodyRule>): BodyRule {
   const pending: Array<{ source: OpenAPISource; where: string; rule: BodyRule }> = [];
+  const added = new Map<unknown, BodyRule>();
   const ruleOf = (source: OpenAPISource, where: string): BodyRule => {
     refuseRefSiblings(source, BODY_REF_SIBLINGS, `schema for ${where}`);
-    let rule = known.get(source.value);
+    let rule = known.get(source.value) ?? added.get(source.value);
     if (!rule) {
       rule = { expected: "" };
-      known.set(source.value, rule);
+      added.set(source.value, rule);
       pending.push({ source, where, rule });
     }
     return rule;
@@ -1200,6 +1206,7 @@ export function compileBodySchema(root: OpenAPISource, rootName: string, facts: 
     }
     rule.expected = `Expected type ${[...(rule.scalar?.types ?? []), ...(isObject ? ["object"] : []), ...(isList ? ["array"] : [])].join(" | ")}`;
   }
+  for (const [schema, rule] of added) known.set(schema, rule);
   return compiled;
 }
 
@@ -1313,6 +1320,8 @@ export function readJsonBody(text: string, root: BodyRule): { value: unknown; is
       eat(",");
     }
     for (const name of rule?.object?.required ?? []) {
+      // Each name is then either in the text or an issue, which keeps the work linear in the text.
+      if (issues.length === MAX_BODY_ISSUES) break;
       if (!Object.hasOwn(value, name)) report(place, `Required property '${name}' is missing`);
     }
     return value;

@@ -10,10 +10,14 @@ const describeBody = (schema: unknown, components: Json = {}): Json => ({
   components,
   paths: { "/items": { post: { requestBody: { content: { "application/json": { schema } } }, responses: { 200: { description: "ok" } } } } },
 });
-const compile = async (schema: unknown, components?: Json, externalReferences?: ReadonlyMap<string, string>) => {
+const compile = async (schema: unknown, components?: Json, externalReferences?: ReadonlyMap<string, string>) =>
+  (await compiler(schema, components, externalReferences))();
+/** Compiles the same schema at each call, sharing the known rules. */
+const compiler = async (schema: unknown, components?: Json, externalReferences?: ReadonlyMap<string, string>) => {
   const { facts } = await loadContract(JSON.stringify(describeBody(schema, components)), { externalReferences });
   const place = ["paths", "/items", "post", "requestBody", "content", "application/json", "schema"];
-  return compileBodySchema(place.reduce((source, key) => source.member(key), facts.source), "body", facts, new Map());
+  const known = new Map();
+  return () => compileBodySchema(place.reduce((source, key) => source.member(key), facts.source), "body", facts, known);
 };
 const read = async (schema: unknown, text: string, components?: Json) => readJsonBody(text, await compile(schema, components));
 const issuesOf = async (schema: unknown, text: string, components?: Json) =>
@@ -132,6 +136,10 @@ describe("JSON values", () => {
     expect(await issuesOf(ref, '{"next":{"next":{"n":"x"}}}', { schemas: tree })).toEqual([["/next/next/n", "Expected type integer"]]);
     expect(await accepts({ type: "object" }, `{"a":${"[".repeat(100_000)}${"]".repeat(100_000)}}`)).toBe(false);
     expect(await issuesOf({ type: "array", items: { type: "string" } }, `[${"1,".repeat(500)}1]`)).toHaveLength(100);
+    const required = Array.from({ length: 1000 }, (_, index) => `field${index}`);
+    const start = performance.now();
+    expect(await issuesOf({ type: "array", items: { type: "object", required } }, `[${"{},".repeat(100_000)}{}]`)).toHaveLength(100);
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });
 
@@ -160,6 +168,16 @@ describe("schemas refused at creation", () => {
     { type: "object", properties: { $ref: "#/components/schemas/Map", a: S } }, { type: "string", maxLength: 1.5 },
   ])("%j", async (schema) => {
     await expect(compile(schema)).rejects.toBeInstanceOf(OpenAPIRequestValidatorContractError);
+  });
+});
+
+describe("known rules", () => {
+  it("are shared between calls, but not after a refusal", async () => {
+    const supported = await compiler(USER);
+    expect(supported()).toBe(supported());
+    const refused = await compiler({ type: "object", properties: { a: { allOf: [{ type: "string" }] } } });
+    expect(refused).toThrow("'allOf'");
+    expect(refused).toThrow("'allOf'");
   });
 });
 
