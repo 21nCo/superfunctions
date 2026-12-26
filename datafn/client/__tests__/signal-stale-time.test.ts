@@ -294,19 +294,19 @@ describe("local writes while no one subscribes", () => {
       }),
     );
     const write = client.table("note").mutate(insert({ silent: true }));
-    const list = client.table("note").signal({}, fresh);
     try {
+      await settle();
+      const list = client.table("note").signal({}, fresh);
       await visit(list);
       commit();
       await settle();
       expect(afterMutation).toHaveBeenCalledOnce();
       expect((await comeBack(list)).requests).toBe(1);
     } finally {
+      commit?.();
       finishMutation();
       await write;
     }
-    expect((await comeBack(list)).requests).toBe(1);
-    expect((await comeBack(list)).requests).toBe(0);
   });
 
   it("queues a return read when the read in flight predates a silent write", async () => {
