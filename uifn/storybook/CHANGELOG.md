@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.43
+
+- Update the theme and registry pins and regenerated stories for the switched-off elevation shadow fix.
+
 ## 0.0.42
 
 - Update exact UIfn pins for the styled table accessibility fixes.

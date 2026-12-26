@@ -13,6 +13,9 @@ export interface OpenAPIValidationOptions {
   externalReferences?: ReadonlyMap<string, string>;
 }
 
+/** The reported keywords beside the `$ref`s that an object of the dereferenced document was merged from. */
+export type OpenAPIRefSiblings = ReadonlyMap<object, readonly string[]>;
+
 const EXTERNAL_REF_ERROR = "External OpenAPI $ref requires an explicit allowlist entry";
 
 function referenceChildMode(
@@ -239,28 +242,56 @@ function isStandaloneExample(value: unknown): boolean {
     Object.keys(value).every((key) => EXAMPLE_FIELDS.has(key) || key.startsWith("x-"));
 }
 
-function restoreReferenceCopies(document: object, { field, targets, originals }: ReferenceCopies): void {
-  if (!originals.size) return;
+/** Each object of a graph once, before its children, so a caller may change it first. */
+function* objectsOf(root: object): Generator<object> {
   const seen = new WeakSet<object>();
-  const pending: unknown[] = [document];
+  const pending: unknown[] = [root];
   while (pending.length) {
     const value = pending.pop();
     if (typeof value !== "object" || value === null || seen.has(value)) continue;
     seen.add(value);
+    yield value;
+    for (const child of Object.values(value)) pending.push(child);
+  }
+}
+
+/**
+ * Carries the keywords found beside a `$ref` through dereferencing, which merges the siblings into a new object. The
+ * field gets a name that no object and no pointer of the document has, so nothing can hide a mark or point at one.
+ */
+const REF_SIBLINGS_FIELD = "x-apifn-ref-siblings";
+
+function takeRefSiblings(document: object, field: string | undefined): OpenAPIRefSiblings {
+  const found = new Map<object, readonly string[]>();
+  if (field === undefined) return found;
+  for (const value of objectsOf(document)) {
+    if (!Object.hasOwn(value, field)) continue;
+    found.set(value, Reflect.get(value, field) as readonly string[]);
+    Reflect.deleteProperty(value, field);
+  }
+  return found;
+}
+
+function restoreReferenceCopies(document: object, { field, targets, originals }: ReferenceCopies): void {
+  if (!originals.size) return;
+  for (const value of objectsOf(document)) {
     // A reference to the root with sibling fields can copy the temporary slot.
     if (Reflect.get(value, field) === targets) Reflect.deleteProperty(value, field);
     if ("$ref" in value && typeof value.$ref === "string") {
       const original = originals.get(value.$ref);
       if (original !== undefined) value.$ref = original;
     }
-    for (const child of Object.values(value)) pending.push(child);
   }
 }
 
-function prepareReferences(document: OpenAPIDocument, externalReferences?: ReadonlyMap<string, string>) {
+function prepareReferences(
+  document: OpenAPIDocument, externalReferences?: ReadonlyMap<string, string>, refSiblingKeywords?: ReadonlySet<string>
+) {
   const root: ReferenceDocument = { value: document, location: workingDirectoryLocation() };
   const supplied = new Map<string, ReferenceDocument>();
   const literalReferences = new Map<object, string>();
+  const refSiblingMarks = new Map<object, string[]>();
+  const takenFields = new Set<string>();
   const seen = new WeakMap<object, Map<OpenAPIReferenceMode, object>>();
   const pending: PreparedReferenceTarget[] = [];
   let field = "x-apifn-reference-copies";
@@ -310,6 +341,7 @@ function prepareReferences(document: OpenAPIDocument, externalReferences?: Reado
     source: ReferenceDocument, tokens: string[],
     { aliases = new Set<object>(), directAlias, importSite: outerSite }: PointerOptions
   ): PointerLookup {
+    for (const token of tokens) if (token.startsWith(REF_SIBLINGS_FIELD)) takenFields.add(token);
     let value = source.value;
     let mode: OpenAPIReferenceMode = "node";
     let path: ReferencePath | undefined;
@@ -418,6 +450,19 @@ function prepareReferences(document: OpenAPIDocument, externalReferences?: Reado
     return pointerTarget(source, tokens, options);
   }
 
+  /** The reported keywords beside the `$ref` of a value. */
+  function refSiblings(value: object): string[] {
+    return refSiblingKeywords ? Object.keys(value).filter((key) => refSiblingKeywords.has(key)) : [];
+  }
+
+  /** A second pointer to a reference's target, so the parser cannot answer it from its cache, without the siblings. */
+  function isolate(preparedRef: string, original: string): string {
+    const alias = "#/" + field + "/" + referenceCopies.targets.length;
+    referenceCopies.targets.push({ $ref: preparedRef });
+    referenceCopies.originals.set(alias, original);
+    return alias;
+  }
+
   function rewriteReference(
     ref: string, { source, mode, value }: PreparedReferenceTarget, site?: ReferenceSite
   ): string {
@@ -434,7 +479,8 @@ function prepareReferences(document: OpenAPIDocument, externalReferences?: Reado
     }
     if (isLocal && target.source === root &&
         (target.mode !== "literal" || typeof target.value !== "object" || target.value === null)) {
-      return throughLiteralAlias ? encodePointer(pathKeys(target.path)) : canonical;
+      const pointer = throughLiteralAlias ? encodePointer(pathKeys(target.path)) : canonical;
+      return refSiblings(value).length ? isolate(pointer, canonical) : pointer;
     }
 
     // Place imported targets and schemas that refer into a literal payload in
@@ -452,11 +498,8 @@ function prepareReferences(document: OpenAPIDocument, externalReferences?: Reado
     }
     // Isolate the parser's cache entry for siblings while keeping exactly one
     // canonical position for self-references within the target.
-    if (target.source !== root && Object.keys(value).length > 1) {
-      const alias = "#/" + field + "/" + referenceCopies.targets.length;
-      referenceCopies.targets.push({ $ref: preparedRef });
-      referenceCopies.originals.set(alias, isLocal ? canonical : ref);
-      return alias;
+    if ((target.source !== root && Object.keys(value).length > 1) || refSiblings(value).length) {
+      return isolate(preparedRef, isLocal ? canonical : ref);
     }
     return preparedRef;
   }
@@ -480,14 +523,22 @@ function prepareReferences(document: OpenAPIDocument, externalReferences?: Reado
       }
     }
     for (const [key, child] of Object.entries(value)) {
+      if (key.startsWith(REF_SIBLINGS_FIELD)) takenFields.add(key);
       if (key === "$ref" && typeof child === "string") continue;
       Reflect.set(copy, key, enqueue({
         value: child, mode: referenceChildMode(value, mode, key, child), source, path: { key, parent: path }, importSite,
       }));
     }
+    if (mode !== "literal" && "$ref" in value && typeof value.$ref === "string") {
+      const mark = refSiblings(value);
+      if (mark.length) refSiblingMarks.set(copy, mark);
+    }
   }
   if (referenceCopies.targets.length) Reflect.set(copy, field, referenceCopies.targets);
-  return { copy, referenceCopies, literalReferences };
+  let refSiblingsField = refSiblingMarks.size ? REF_SIBLINGS_FIELD : undefined;
+  while (refSiblingsField && takenFields.has(refSiblingsField)) refSiblingsField += "-";
+  if (refSiblingsField) for (const [marked, mark] of refSiblingMarks) Reflect.set(marked, refSiblingsField, mark);
+  return { copy, referenceCopies, literalReferences, refSiblingsField };
 }
 
 function toValidationErrors(error: unknown): ValidationError[] {
@@ -526,18 +577,32 @@ export async function validateAndDereferenceOpenAPI(
   document: OpenAPIDocument,
   options?: OpenAPIValidationOptions
 ): Promise<{ document: OpenAPIDocument; errors: [] } | { document: null; errors: ValidationError[] }> {
+  const result = await dereferenceWithRefSiblings(document, options);
+  return result.document ? { document: result.document, errors: [] } : result;
+}
+
+/**
+ * For callers inside this package: also reports which of `refSiblingKeywords` stood beside a `$ref`, where they
+ * replace those of its target, by the dereferenced object they were merged into.
+ */
+export async function dereferenceWithRefSiblings(
+  document: OpenAPIDocument,
+  options?: OpenAPIValidationOptions,
+  refSiblingKeywords?: ReadonlySet<string>
+): Promise<{ document: OpenAPIDocument; refSiblings: OpenAPIRefSiblings } | { document: null; errors: ValidationError[] }> {
   try {
-    const { copy, referenceCopies, literalReferences } = prepareReferences(
-      structuredClone(document), options?.externalReferences,
+    const { copy, referenceCopies, literalReferences, refSiblingsField } = prepareReferences(
+      structuredClone(document), options?.externalReferences, refSiblingKeywords,
     );
     // Prepared pointers address the copy and need a parser base independent
     // of filesystem characters in the working directory.
     const validated = await SwaggerParser.validate("/apifn-validation/openapi.json", copy as never, {
       resolve: { external: false, file: false, http: false },
     });
+    const refSiblings = takeRefSiblings(validated, refSiblingsField);
     restoreReferenceCopies(validated, referenceCopies);
     for (const [literal, ref] of literalReferences) Reflect.set(literal, "$ref", ref);
-    return { document: validated as unknown as OpenAPIDocument, errors: [] };
+    return { document: validated as unknown as OpenAPIDocument, refSiblings };
   } catch (error) {
     return { document: null, errors: toValidationErrors(error) };
   }
