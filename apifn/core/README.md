@@ -106,7 +106,7 @@ if (errors.length > 0) {
 
 ### createOpenAPIRequestValidator
 
-Check a request's method, route and parameters against an OpenAPI 3.1 document. `validate` never throws: it returns the matched operation with the parsed parameters, or a typed invalid result whose `issues` name each failing location. It does not check request bodies.
+Check a request's method, route and parameters against an OpenAPI 3.1 document. `validate` never throws: it returns the matched operation with the parsed parameters, or a typed invalid result whose `issues` name each failing location. `validateRequest` makes the same checks and then checks the request body (see [Request bodies](#request-bodies)).
 
 ```typescript
 import { createOpenAPIRequestValidator } from "@apifn/core";
@@ -143,6 +143,33 @@ Each result holds its own copy of the matched operation and of `allowedMethods`,
 - **Methods** — `DELETE`, `GET`, `HEAD`, `OPTIONS`, `POST` and `PUT` match in any letter case, as in Fetch. Other methods are case-sensitive, so `patch` does not match `PATCH`.
 - **Paths** — A relative or absolute URL string whose path holds a dot segment (`..`, `%2e%2e`) or a backslash is `invalid_request`. A Fetch `Request` has already resolved these in its `url`.
 - **Headers** — A header name that is not an HTTP token, or a value with characters HTTP does not allow (such as a line break), makes the whole request `invalid_request`, whether or not the document declares that header.
+
+#### Request bodies
+
+`validateRequest` checks what `validate` checks, then reads and checks the body the operation declares. It resolves to a typed result and never rejects.
+
+```typescript
+const validator = await createOpenAPIRequestValidator(doc, { maxBodyBytes: 65_536 }); // default 1 MiB (1,048,576)
+
+const result = await validator.validateRequest(request); // a Fetch Request, or { method, url, headers, body }
+if (!result.valid) return Response.json({ issues: result.issues }, { status: result.status });
+if (result.body.kind === "json") save(result.body.value);
+```
+
+Creation throws `OpenAPIRequestValidatorContractError` for the whole description when one operation declares a request body outside the lists below, also for a caller that uses only `validate`. A host that validates only some routes builds the validator from a description that holds only those operations.
+
+- **Content types** — `application/json` and exact types that end in `+json` are read and checked against their schema. `application/octet-stream`, with no schema or with `{ "type": "string", "format": "binary" }`, is left to the caller. Creation throws for every other declared type: ranges such as `*/*`, types with parameters, text, forms and multipart.
+- **Matching** — The request's `Content-Type` must name a declared type exactly, ignoring case. Its parameters have no effect, except that `charset` must be `utf-8`. A missing, malformed or repeated header counts as unsupported unless the body is empty; a Fetch `Headers` object joins repeated headers into one value, which is then read as one. A body with a `Content-Encoding` must be decoded before it is passed in.
+- **`result.body`** — For a valid request, one of these kinds:
+  - `json`: `value` is the parsed body and `bytes` the bytes received, to forward or to verify a signature. The request's own body has been read, so do not read it again.
+  - `unread`: an `application/octet-stream` body, still in the request. Its size was not checked, and it may be empty.
+  - `absent`: the body is optional and the request has none.
+  - `undeclared`: the operation declares no body. One that the request may still have was neither read nor checked.
+- **Size** — `maxBodyBytes` limits the encoded bytes of a JSON body. The bytes a stream delivers are counted, whatever `Content-Length` says, and the stream is cancelled at the chunk that passes the limit. A stream may itself fetch ahead of what it delivers. When `Content-Length` is one whole number over the limit, the stream is cancelled before any read. There is no time limit: a host that needs one ends the stream itself.
+- **Failures** — `missing_body`, `malformed_body` and `invalid_body` (400), `body_too_large` (413) and `unsupported_content_type` (415). Each issue has the location `body` and a JSON Pointer as `path` (`""` is the whole body). A pointer stops above a name the schema does not declare, so no part of the body is repeated. At most 100 issues are reported. An invalid parameter is reported first and leaves the body untouched. A body that was already read, is locked or fails while it is read gives `invalid_request` with the location `request`.
+- **Schema keywords** — `type` (one or a list, so nullable is `["string", "null"]`), scalar `enum` and `const`, `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `items`, `minItems`, `maxItems`, `uniqueItems` (scalar items only), `properties`, `required`, `additionalProperties`, and `format` with `uuid`, `email`, `date`, `date-time`, `uri`, `ipv4`, `ipv6`, `int32` or `int64`. Annotations such as `title`, `description`, `default`, `examples`, `$defs` and `x-` extensions have no effect. Creation throws for every other keyword, by name, including `allOf`, `anyOf`, `oneOf`, `not`, `if`, `patternProperties`, `$id`, `$dynamicRef` and `readOnly: true`.
+- **Schema form** — A schema states its `type` or implies it with `const` or `enum`, a list states its `items`, `const` and `enum` do not go with an object or list type, and only annotations may stand beside a `$ref`. Schemas may refer to themselves.
+- **Values** — The rules for numbers, patterns and URIs above hold in a body too, and a number JavaScript cannot hold exactly is refused even in an undeclared property. An object may not repeat a property name, and a body may nest objects and lists 64 levels deep.
 
 ### upconvertFrom3_0
 
