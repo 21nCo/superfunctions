@@ -9298,7 +9298,7 @@ const todos = toSvelteStore(
 );
 ```
 
-If the store is unsubscribed before the deferral fires, the signal is never created. A store that is opened again starts at once.
+If the store is unsubscribed before the deferral fires, the signal is never created. A store that has started before starts at once when it is opened again.
 
 ### Lifecycle
 
@@ -13419,7 +13419,7 @@ Live queries follow the client to the new namespace. When the namespace changes:
 - After that, a signal gives only values of the new namespace. If the first read fails, subscribers are called once more and `error` reports it; a KV signal then gives its default and a count signal gives `0`.
 - `mapSignal` and `combineSignals` give `undefined` as well, without calling your function, until every signal they read has an answer again.
 - A disposed signal gives `undefined` too. One made with `combineSignals` still computes its value from its sources when you call `get()`.
-- Stores made with `toSvelteStore` and `toSvelteDataStore` show `initialData`, or `undefined` without it.
+- Stores made with `toSvelteStore` and `toSvelteDataStore` show `initialData`, or `undefined` without it, while their signal has no value.
 
 Handle `undefined` in your subscribers, for example by showing a loading state:
 
