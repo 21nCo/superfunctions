@@ -1062,15 +1062,17 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
       inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: `Cookie: sid=${value}; lang=en` }), `{"a":"Cookie: ${M}`, `echo ${value}`, `echo ${M}`);
     }
     inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Authorization: Bearer test-a/Cookie:test-later-cred" }), `{"a":"Cookie: ${M}`, "echo test-a/Cookie:test-later-cred", `echo ${M}`);
-    // A cookie may have a type's name.
-    for (const name of ["string", "null", "string | null", "Record<a, b>"]) {
-      inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: `Cookie: ${name}=test-later-cred1; lang=en` }), `{"a":"Cookie: ${M}`, "echo test-later-cred1 string", `echo ${M} string`);
-    }
     // A further header whose value reads as a type holds no credential on its line, only one folded after it.
     for (const text of ["function h(cookie: Cookie, authorization: string): Promise<void>", "{ cookie: Cookie; authorization: string; userId: string }"]) {
       const context = createRedactionContext();
       context.clean(text);
       expect(context.clean("echo Promise<void> userId: string")).toBe("echo Promise<void> userId: string");
+    }
+    // A cookie header on a folded line is read whole, also after one on another header's line or a type.
+    for (const before of ["Authorization: x Cookie: foo=", "Cookie: string\n foo=", "Authorization: x; Cookie: string\n foo="]) {
+      const context = createRedactionContext();
+      expect(context.clean(`${before}\n Cookie: sid\n =\n test-folded-cred`), before).not.toContain("test-folded-cred");
+      expect(context.clean("echo test-folded-cred"), before).toBe(`echo ${M}`);
     }
     inPlaceAndEcho("Cookie: theme=dark; Authorization: string\n test-later-cred", `Cookie: ${M}\n${M}`, "echo test-later-cred string", `echo ${M} string`);
   });

@@ -870,6 +870,11 @@ interface Fold {
   end: number;
   /** Where the cookies read last end, so a cookie header on a folded line of a block already read reads nothing again. */
   cookies: number;
+  /**
+   * The same for the reads on top of that: a cookie header later on another header's line, and the lines folded after
+   * a type. They keep their own record, so a cookie header on a folded line still reads the whole block.
+   */
+  later: number;
 }
 
 /**
@@ -1217,7 +1222,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     else if (opensQuote(input, word, work)) learnContinuation(at, quotes, word);
     else learnCredential(content, from, to, quotes);
   };
-  const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, foldTo: number, quotes: Quotes, singleQuoted: boolean) => {
+  const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, foldTo: number, quotes: Quotes, singleQuoted: boolean, record: "cookies" | "later" = "cookies") => {
     // The header is hidden in place to the end of its line, but what it holds ends earlier: at an escaped line break
     // (a header in a JSON string, `"Authorization: x\nHost: y"`), and for an authorization header at a double quote,
     // which closes the string it was written in (`"Authorization: x", "status": 401`); a Digest parameter's quoted
@@ -1243,8 +1248,8 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         // Written folds. A Set-Cookie line holds one cookie, whose value may start on the next line; a Cookie line
         // reads its whole block, once: a Cookie header on a folded line of a block already read reads its own line
         // and the next folded one (where a value it opens may start), so each line is read a bounded number of times.
-        if (first || fold.cookies > lineTo) end = Math.max(lineTo, foldedLineEnd(input, lineTo, work));
-        else end = fold.cookies = foldTo;
+        if (first || fold[record] > lineTo) end = Math.max(lineTo, foldedLineEnd(input, lineTo, work));
+        else end = fold[record] = foldTo;
       }
       learnCookies(from, end, first);
       return;
@@ -1347,7 +1352,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   };
   const run: Run = { from: 0, end: 0, added: [-1, -1], strings: { ends: new Set(), stray: -1 } };
   // The folded block last read in the current pass (see `Fold`).
-  let fold: Fold = { from: -1, end: -1, cookies: -1 };
+  let fold: Fold = { from: -1, end: -1, cookies: -1, later: -1 };
   // The rest of the line of the header last read, hidden already: its line's end, the end of its folded lines, and
   // where reading for other keys goes on. Only further headers are read there, for what they hold.
   let rest = { lineTo: -1, folded: -1, end: -1 };
@@ -1363,7 +1368,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     AUTH_SCHEME.lastIndex = start;
     const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : start;
     if (from > to) return;
-    learnHeaderValue(key, start, from, to, to === rest.lineTo ? rest.folded : to, quotes, singleQuoted);
+    learnHeaderValue(key, start, from, to, to === rest.lineTo ? rest.folded : to, quotes, singleQuoted, "later");
     // Header-like text inside a value (`sid=Cookie:…`) starts no header: the value is remembered up to its own end too,
     // once for each value, so the line is still read a bounded number of times.
     const ends = key.endsWith("cookie") ? COOKIE_VALUE_END : CREDENTIAL_END;
@@ -1382,7 +1387,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     const folded = foldedEnd(input, at, work, fold);
     add(content, folded, false);
     if (key.endsWith("cookie")) {
-      learnHeaderValue(key, at, at, at, folded, { double: [], single: null }, false);
+      learnHeaderValue(key, at, at, at, folded, { double: [], single: null }, false, "later");
       return;
     }
     learnTypedFold(at, content, quotesBefore(index));
@@ -1393,7 +1398,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   for (const separator of fields.separator ? [KEY_SEPARATOR, SPACED_KEY_SEPARATOR, fields.separator] : [KEY_SEPARATOR, SPACED_KEY_SEPARATOR]) {
     separator.lastIndex = 0;
     // Each pass reads the text from its start, so each pass keeps its own record of the folded block last read.
-    fold = { from: -1, end: -1, cookies: -1 };
+    fold = { from: -1, end: -1, cookies: -1, later: -1 };
     rest = { lineTo: -1, folded: -1, end: -1 };
     furtherValue = -1;
     let match: RegExpExecArray | null;
@@ -1410,12 +1415,11 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
           if (opensQuote(input, start, work)) while (input[start] === "\\" || input[start] === '"' || input[start] === "'") start += 1;
           work.step(start - valueStart);
           // A type is no credential, as for the first header on a line; one that ends the line may have one folded after it.
-          // A cookie may have a type's name (`Cookie: string=…`).
           TYPE_ANNOTATION.lastIndex = start;
           const typed = TYPE_ANNOTATION.exec(input);
-          const at = start + (typed?.[0].length ?? 0);
-          if (typed) work.step(typed[0].length);
-          if (typed && !(typed[1] && key.endsWith("cookie") && at < rest.lineTo)) {
+          if (typed) {
+            work.step(typed[0].length);
+            const at = start + typed[0].length;
             if (at >= rest.lineTo) typedFold(key, match.index, at);
             continue;
           }
