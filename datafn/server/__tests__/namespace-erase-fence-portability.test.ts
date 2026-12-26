@@ -929,10 +929,8 @@ describe("namespace fence without database services", () => {
     const refusing: Adapter = { ...db, transaction: async () => { throw new Error(refusal); } };
     server = await serve(refusing, { plugins: [addOn(async () => { hooked = true; })] });
     await db.rawSql!.execute("INSERT INTO note (id, __ns, title) VALUES (?, ?, 'test note')", [recordId, namespace]);
-    if (refusal.includes("not supported")) {
-      const push = { clientId: mutation.clientId, mutations: [{ ...mutation, id: "note:pushed" }] };
-      expect(await post(server, "push", push)).toMatchObject({ ok: true, result: { errors: [] } });
-    }
+    const push = { clientId: mutation.clientId, mutations: [{ ...mutation, id: "note:pushed" }] };
+    expect(await post(server, "push", push)).toMatchObject({ ok: true, result: { applied: [mutation.mutationId], errors: [] } });
     const notes = (await noteIds(db)).length;
     expect(await post(server, "mutation", { ...mutation, id: "note:second", mutationId: "test-second" }))
       .toMatchObject({ result: { ok: false, errors: [{ message: "Transaction failed" }] } });

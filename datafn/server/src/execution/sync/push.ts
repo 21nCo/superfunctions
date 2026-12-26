@@ -386,7 +386,8 @@ export async function executePush(
         !requiresNamespaceEraseFence(db) && (
           txMsg.includes("cannot return a promise") ||
           txMsg.includes("not supported") ||
-          txMsg.includes("not implemented")
+          txMsg.includes("not implemented") ||
+          txMsg.startsWith("no transactions support in ")
         )
       ) {
         hasTransaction = false;
