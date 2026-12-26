@@ -1,8 +1,18 @@
 # Changelog
 
-## 0.0.43
+## 0.0.45
 
 - Update the exact `@uifn/registry` pin for the contained rollback of failed project writes.
+
+## 0.0.44
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
+
+## 0.0.43
+
+- Update the theme and registry pins and regenerated stories for the switched-off elevation shadow fix.
 
 ## 0.0.42
 

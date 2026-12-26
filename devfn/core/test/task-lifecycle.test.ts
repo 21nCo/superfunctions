@@ -12,7 +12,7 @@ import { FilePortRegistry, withFileLock } from "@devfn/ports";
 import { processBirthSignature, ProcessError, processExists, ProcessSupervisor, type ProcessRunResult, type RunProcessInput } from "@devfn/processes";
 import { describe, expect, it, vi } from "vitest";
 
-import { createPlan, DevFnOrchestrator, planResources, readReceipt, readTaskJournal, resolveEndpointTemplates, resolveInstanceIdentity, runtimeDirectory, taskInputRevision, taskScope, type TaskJournal } from "../src/index.js";
+import { createPlan, DevFnError, DevFnOrchestrator, planResources, readReceipt, readTaskJournal, resolveEndpointTemplates, resolveInstanceIdentity, runtimeDirectory, taskInputRevision, taskScope, type TaskJournal } from "../src/index.js";
 import { preflightTasks, runTask, type RunTaskContext } from "../src/tasks.js";
 
 const execFileAsync = promisify(execFile);
@@ -1011,13 +1011,47 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
   }, 90_000);
 
   it("runs a task once for duplicate concurrent starts and keeps secrets out of logs, receipts and journals", async () => {
-    const env = await fixture("concurrent", {}, { sleepMs: 1_000 });
+    const env = await fixture("concurrent");
     const previous = process.env.SETUP_TOKEN;
     process.env.SETUP_TOKEN = "setup-secret-value-123";
     try {
-      const outcomes = await Promise.allSettled([1, 2].map(async () => await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir })));
+      const start = { config: env.config, root: env.root, stateDir: env.stateDir };
+      const releaseTask = Promise.withResolvers<void>();
+      const ownerFile = path.join(await realpath(env.root), ".devfn", "receipts", "outputs", `lifecycle-${env.identity.instanceId}.lock`, "owner.json");
+      let contended = false;
+      const first = env.orchestrator.up({ ...start, whileTaskRuns: async (run) => {
+        const [result] = await Promise.all([run(), releaseTask.promise]);
+        return result;
+      } });
+      const duplicate = (async () => {
+        await expect.poll(() => exists(path.join(env.root, "task.pid")), { timeout: 20_000 }).toBe(true);
+        const originalRead = fs.readFile;
+        const readSpy = vi.spyOn(fs, "readFile").mockImplementation((async (file, options) => {
+          const result = await originalRead(file, options);
+          // The lock reads its current owner after the duplicate's mkdir fails with EEXIST.
+          if (typeof file === "string" && path.normalize(file) === ownerFile) {
+            contended = true;
+            releaseTask.resolve();
+          }
+          return result;
+        }) as typeof fs.readFile);
+        try {
+          syncBuiltinESMExports();
+          return await env.orchestrator.up(start);
+        } finally {
+          readSpy.mockRestore();
+          syncBuiltinESMExports();
+        }
+      })().finally(releaseTask.resolve);
+      const outcomes = await Promise.allSettled([first, duplicate]);
       // Both return the one lifecycle; only one of them started it.
-      const receipts = outcomes.map((item) => { if (item.status === "rejected") throw item.reason; return item.value; });
+      const receipts = outcomes.map((item) => {
+        if (item.status === "fulfilled") return item.value;
+        const error: unknown = item.reason;
+        if (!(error instanceof DevFnError) || error.details?.causeCode === undefined) throw error;
+        throw new Error(`${error.code} (causeCode: ${error.details.causeCode}): ${error.message}`, { cause: error });
+      });
+      expect(contended, "Duplicate start did not encounter the held lifecycle lock").toBe(true);
       expect(new Set(receipts.map((item) => item.invocationId)).size).toBe(1);
       expect(receipts.filter((item) => item.alreadyRunning)).toHaveLength(1);
       expect(await env.runs()).toHaveLength(1);

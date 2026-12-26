@@ -401,24 +401,22 @@ paths:
       url: `/users/${TEST_UUID}?limit=10&limit=20`,
       headers: { "x-tenant-id": TEST_UUID },
     });
-    expect(duplicate.valid).toBe(false);
-    if (!duplicate.valid && duplicate.code === "invalid_parameters") {
-      expect(duplicate.issues).toEqual([
-        expect.objectContaining({ code: "invalid_parameter", location: "query", name: "limit" }),
-      ]);
-    }
+    expect(duplicate).toMatchObject({
+      valid: false,
+      code: "invalid_parameters",
+      issues: [{ code: "invalid_parameter", location: "query", name: "limit" }],
+    });
 
     // Malformed percent-encoding in path segment returns typed result without throwing
     const badPercent = validator.validate({
       method: "GET",
       url: "/files/%E0%A4%A",
     });
-    expect(badPercent.valid).toBe(false);
-    if (!badPercent.valid && badPercent.code === "invalid_parameters") {
-      expect(badPercent.issues).toEqual([
-        expect.objectContaining({ code: "invalid_parameter", location: "path", name: "name" }),
-      ]);
-    }
+    expect(badPercent).toMatchObject({
+      valid: false,
+      code: "invalid_parameters",
+      issues: [{ code: "invalid_parameter", location: "path", name: "name" }],
+    });
 
     // Invalid calendar date, exclusive bound, multipleOf, date-time, and integer type
     const invalidSearch = validator.validate({
@@ -481,11 +479,12 @@ paths:
 
     // Concrete /users/me takes precedence over /users/{id} and rejects POST with 405
     const concreteWrongMethod = validator.validate({ method: "POST", url: "/users/me" });
-    expect(concreteWrongMethod.valid).toBe(false);
-    if (!concreteWrongMethod.valid && concreteWrongMethod.code === "method_not_allowed") {
-      expect(concreteWrongMethod.pathTemplate).toBe("/users/me");
-      expect(concreteWrongMethod.allowedMethods).toEqual(["GET"]);
-    }
+    expect(concreteWrongMethod).toMatchObject({
+      valid: false,
+      code: "method_not_allowed",
+      pathTemplate: "/users/me",
+      allowedMethods: ["GET"],
+    });
 
     // Arbitrary unknown HTTP method token returns 405, never throws
     const customMethod = validator.validate({ method: "PURGE", url: "/users/me" });
@@ -583,13 +582,14 @@ paths:
   });
 
   it("matches multi-placeholder segments in linear time and skips path extensions", async () => {
+    const inPath = (...names: string[]) => names.map((name) => ({ name, in: "path", required: true, schema: { type: "string" } }));
     const validator = await createOpenAPIRequestValidator({
       openapi: "3.1.0",
       info: { title: "Partial Route API", version: "1.0.0" },
       paths: {
         "x-internal": { note: "extension objects are not routes" },
         "/a/{x}-{y}-{z}.json": {
-          get: { responses: { "200": { description: "OK" } } },
+          get: { parameters: inPath("x", "y", "z"), responses: { "200": { description: "OK" } } },
         },
       },
     } as unknown as OpenAPIDocument);
@@ -603,8 +603,8 @@ paths:
       openapi: "3.1.0",
       info: { title: "Escape API", version: "1.0.0" },
       paths: {
-        "/e/{name}20{revision}": { get: { responses: { "200": { description: "OK" } } } },
-        "/t/{name}20": { get: { responses: { "200": { description: "OK" } } } },
+        "/e/{name}20{revision}": { get: { parameters: inPath("name", "revision"), responses: { "200": { description: "OK" } } } },
+        "/t/{name}20": { get: { parameters: inPath("name"), responses: { "200": { description: "OK" } } } },
       },
     });
     const split = escaped.validate({ method: "GET", url: "/e/a%20b20c" });
@@ -622,7 +622,7 @@ paths:
       createOpenAPIRequestValidator({
         openapi: "3.1.0",
         info: { title: "Adjacent API", version: "1.0.0" },
-        paths: { "/a/{x}{y}": { get: { responses: { "200": { description: "OK" } } } } },
+        paths: { "/a/{x}{y}": { get: { parameters: inPath("x", "y"), responses: { "200": { description: "OK" } } } } },
       }),
     ).rejects.toThrow(OpenAPIRequestValidatorContractError);
   });
@@ -695,7 +695,8 @@ paths:
     ["a label path style", { in: "path", required: true, style: "label", schema: { type: "string" } }],
     ["a matrix path style", { in: "path", required: true, style: "matrix", schema: { type: "string" } }],
   ])("refuses a parameter with %s at creation", async (_label, declaration) => {
-    await expect(createQueryValidator([{ name: "p", in: "query", ...declaration }], "/v/{p}")).rejects.toThrow(
+    const path = "in" in declaration ? "/v/{p}" : "/v";
+    await expect(createQueryValidator([{ name: "p", in: "query", ...declaration }], path)).rejects.toThrow(
       OpenAPIRequestValidatorContractError,
     );
   });
@@ -1089,8 +1090,10 @@ paths:
     });
 
     const started = performance.now();
-    validator.validate({ method: "GET", url: "/v", headers: { "x-list": `a${" ".repeat(200_000)}b` } });
+    const spaced = `a${" ".repeat(200_000)}b`;
+    const long = validator.validate({ method: "GET", url: "/v", headers: { "x-list": spaced } });
     expect(performance.now() - started).toBeLessThan(1_000);
+    expect(long).toMatchObject({ valid: true, parameters: { header: { "X-List": [spaced] } } });
   });
 
   it.each([

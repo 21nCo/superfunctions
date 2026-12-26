@@ -5,6 +5,8 @@ import type {
   AuthFnIdentityPlacement,
   AuthFnIdentityPlacementDirectoryAdapter,
   AuthFnIdentityPlacementState,
+  AuthFnMultiRegionRegionConfig,
+  AuthFnRoutingCellConfig,
   AuthFnRoutingKeyring,
   AuthFnRoutingReplayStore,
   MultiRegionPluginRuntimeConfig
@@ -64,7 +66,12 @@ const MAX_RESOURCE_LABEL_LENGTH = 64;
  */
 const KEYED_REQUEST_BINDING_LABEL = 'authfn-routing-request-binding-v2';
 const KEYED_REQUEST_BINDING_VERSION = 2;
-const verifiedRoutingIdentityKeys = new WeakMap<Request, string>();
+/** Requests the cell middleware verified, while their handler runs, and when it did. */
+const verifiedRoutingAssertions = new WeakMap<Request, {
+  assertion: RoutingAssertion;
+  checkedAt: Date;
+  claimedAt: Date;
+}>();
 
 export type AuthFnRouteScope = 'global' | 'identity';
 
@@ -93,7 +100,7 @@ export interface AuthFnGatewayIdentity {
   allowInitialPlacement?: boolean;
   /**
    * The caller, only when the resolver verified the request's credential. The gateway sends it
-   * to the cell as `x-authfn-caller-*` headers. Omit it when nothing was verified: the request
+   * as `x-authfn-caller-*` headers to the regions `callerIdentity` trusts. Omit it when nothing was verified: the request
    * is routed without those headers. Null means verification failed: the request is refused.
    */
   verifiedCaller?: AuthFnGatewayVerifiedCaller | null;
@@ -123,8 +130,28 @@ type CallerHeaders = readonly (readonly [name: string, value: string])[];
 export interface AuthFnGatewayCell<TTarget> {
   regionId: string;
   audience: string;
-  /** Adapter-owned destination; never serialized into placement or public responses. */
+  /**
+   * Adapter-owned destination; never serialized into placement or public responses. The gateway
+   * cannot copy it, so do not change a target after `resolveCell` returns it: the request would
+   * reach a backend other than the one whose region was checked.
+   */
   target: TTarget;
+}
+
+/** Which regions' backends receive the verified caller. */
+export interface AuthFnGatewayCallerIdentityOptions {
+  /**
+   * Every region the gateway routes to, such as the `regions` given to
+   * `authFnMultiRegionEnvironment`. A trusted region missing from this list is refused at
+   * startup, so a misspelled name cannot go unnoticed. Listing a region here does not trust it,
+   * and a region may be listed more than once, as for several product domains.
+   */
+  regions: readonly Pick<AuthFnMultiRegionRegionConfig, 'regionId'>[];
+  /**
+   * The regions whose backends receive the `x-authfn-caller-*` headers. It covers everything
+   * `dispatch` can reach in the region. An empty list forwards the caller nowhere.
+   */
+  trustedRegionIds: readonly string[];
 }
 
 export interface AuthFnCanonicalGatewayOptions<TTarget> {
@@ -148,15 +175,25 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
    * other client header is removed, including a host's own identity header, so a backend must
    * not trust one. `x-request-id` is replaced when it is missing or invalid.
    *
-   * When the resolver returned a `verifiedCaller`, the request carries:
+   * When the resolver returned a `verifiedCaller` and `callerIdentity.trustedRegionIds` names
+   * the cell's region, the request carries:
    * - `x-authfn-caller-identity`: the session's `actorId`, percent-encoded (`encodeURIComponent`);
    * - `x-authfn-caller-key-id`: the API key ID, percent-encoded; absent without an API key;
    * - `x-authfn-caller-scopes`: the granted scopes separated by spaces; absent when there are none.
    *
-   * The routing assertion does not cover these headers, so they mean nothing on a request that
-   * can reach the backend without passing through the gateway.
+   * The routing assertion carries a digest of these headers. A backend that can be reached
+   * without passing through the gateway reads them with `createAuthFnVerifiedCallerReader`,
+   * which refuses headers the gateway did not send with this request.
+   *
+   * A dispatch built on `fetch` must pass `redirect: 'manual'`: a followed redirect sends the
+   * request's headers, the caller headers included, to wherever the backend points.
    */
   dispatch(target: TTarget, request: Request): Promise<Response>;
+  /**
+   * Names the regions whose backends may trust the verified caller. Without it, no backend
+   * receives an `x-authfn-caller-*` header, whatever the resolver returns.
+   */
+  callerIdentity?: AuthFnGatewayCallerIdentityOptions;
   /**
    * Global discovery/lookup routes terminate at the gateway and never reveal placement. The
    * request has the same client headers removed as one passed to `dispatch`.
@@ -241,6 +278,11 @@ interface RoutingAssertionBase {
   issuedAt: number;
   expiresAt: number;
   nonce: string;
+  /**
+   * Digest of the `x-authfn-caller-*` headers the gateway sent with the request. Absent when it
+   * sent none. A cell from an earlier release ignores it.
+   */
+  callerSha256?: string;
 }
 
 /** Binds the request with a keyed MAC; carries no path, query, or body digest. */
@@ -464,19 +506,14 @@ export function createAuthFnCanonicalGateway<TTarget>(
   if (!Number.isSafeInteger(clockSkewSeconds) || clockSkewSeconds < 0 || clockSkewSeconds > 60) {
     throw new AuthFnConfigError('AuthFn clockSkewSeconds must be between 0 and 60');
   }
+  const trustedCallerRegionIds = readTrustedCallerRegionIds(options.callerIdentity);
   const resourceRoutes = options.resourceRoutes;
   const resourceMaxBodyBytes = resourceRoutes?.maxBodyBytes ?? AUTHFN_MAX_BODY_BYTES;
   if (resourceRoutes) {
     if (basePath === '/') {
       throw new AuthFnConfigError('AuthFn resource routes require a basePath other than /');
     }
-    if (
-      !Number.isSafeInteger(resourceMaxBodyBytes)
-      || resourceMaxBodyBytes < 1
-      || resourceMaxBodyBytes > MAX_RESOURCE_BODY_BYTES
-    ) {
-      throw new AuthFnConfigError(`AuthFn resource maxBodyBytes must be between 1 and ${MAX_RESOURCE_BODY_BYTES}`);
-    }
+    validateMaxBodyBytes(resourceMaxBodyBytes, 'resource');
   }
   const cache = new Map<string, CachedPlacement>();
 
@@ -713,9 +750,13 @@ export function createAuthFnCanonicalGateway<TTarget>(
     fail: (error: unknown, dispatched?: boolean) => Promise<Response> | Response,
     ingress: Request
   ): Promise<Response> {
+    // The host may own and later change both records. The copies keep the region that was
+    // checked, the backend that gets the request and its caller headers together.
+    placement = clonePlacement(placement);
     let cell: AuthFnGatewayCell<TTarget> | null;
     try {
-      cell = await options.resolveCell(placement.regionId);
+      const resolved = await options.resolveCell(placement.regionId);
+      cell = resolved && { regionId: resolved.regionId, audience: resolved.audience, target: resolved.target };
     } catch {
       cell = null;
     }
@@ -727,6 +768,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
       });
       return fail(new AuthFnRoutingCellUnavailableError());
     }
+    // Decided for each dispatch: a stale-placement retry can reach a region that is not trusted.
+    const callerHeaders = trustedCallerRegionIds.has(placement.regionId) ? identity.callerHeaders : [];
     const issuedAt = Math.floor(now().getTime() / 1000);
     const requestId = resolveRequestId(request);
     const assertion = await createRequestAssertion({
@@ -740,13 +783,14 @@ export function createAuthFnCanonicalGateway<TTarget>(
       audience: cell.audience,
       issuedAt,
       expiresAt: issuedAt + assertionTtlSeconds,
-      nonce: randomBytes(16).toString('base64url')
+      nonce: randomBytes(16).toString('base64url'),
+      ...(callerHeaders.length > 0 ? { callerSha256: callerHeadersDigest(callerHeaders) } : {})
     }, request, options.keyring.active.secret, requestBinding);
     const routedRequest = withRoutingAssertion(
       request,
       signPayload(assertion, options.keyring),
       requestId,
-      identity.callerHeaders
+      callerHeaders
     );
     let response: Response;
     try {
@@ -982,6 +1026,39 @@ export function createAuthFnCanonicalGateway<TTarget>(
   };
 }
 
+/** Copies the trusted regions, so a later change to the options cannot widen them. */
+function readTrustedCallerRegionIds(
+  callerIdentity: AuthFnGatewayCallerIdentityOptions | undefined
+): ReadonlySet<string> {
+  if (callerIdentity === undefined) return new Set();
+  const { regions, trustedRegionIds } = callerIdentity ?? {};
+  if (!Array.isArray(regions)) {
+    throw new AuthFnConfigError('AuthFn callerIdentity.regions must be an array of regions');
+  }
+  if (!Array.isArray(trustedRegionIds)) {
+    throw new AuthFnConfigError('AuthFn callerIdentity.trustedRegionIds must be an array of region IDs');
+  }
+  const known = new Set<string>();
+  for (const region of regions) known.add(requireRegionId(region?.regionId, 'regions'));
+  const trusted = new Set<string>();
+  for (const value of trustedRegionIds) {
+    const regionId = requireRegionId(value, 'trustedRegionIds');
+    if (trusted.has(regionId) || !known.has(regionId)) {
+      const problem = known.has(regionId) ? 'names a region twice' : 'names a region missing from callerIdentity.regions';
+      throw new AuthFnConfigError(`AuthFn callerIdentity.trustedRegionIds ${problem}: ${JSON.stringify(regionId)}`);
+    }
+    trusted.add(regionId);
+  }
+  return trusted;
+}
+
+function requireRegionId(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new AuthFnConfigError(`AuthFn callerIdentity.${field} must contain only non-empty region IDs`);
+  }
+  return value;
+}
+
 async function checkGatewayBody(
   request: Request,
   pathname: string,
@@ -1057,21 +1134,7 @@ export function createAuthFnCellPlacementMiddleware(
       ? next()
       : jsonError(request, new AuthFnRoutingCellUnavailableError());
   }
-  validateKeyring(cell.keyring);
-  if (!cell.regionId.trim() || !cell.audience.trim()) {
-    throw new AuthFnConfigError('Gateway-mode AuthFn cells require regionId and audience');
-  }
-  const skew = cell.clockSkewSeconds ?? 5;
-  if (!Number.isSafeInteger(skew) || skew < 0 || skew > 60) {
-    throw new AuthFnConfigError('AuthFn cell clockSkewSeconds must be between 0 and 60');
-  }
-  // Only an omitted setting defaults to accepting; null or any other non-boolean is refused.
-  const acceptLegacyRequestBinding = cell.acceptLegacyRequestBinding === undefined
-    ? true
-    : cell.acceptLegacyRequestBinding;
-  if (typeof acceptLegacyRequestBinding !== 'boolean') {
-    throw new AuthFnConfigError('AuthFn cell acceptLegacyRequestBinding must be a boolean');
-  }
+  const { skew, acceptLegacyRequestBinding } = readCellSettings(cell);
   return async (request, _context, next) => {
     if (isUnroutedGlobalRequest(request)) return next();
     // Set once the assertion is verified and its nonce claimed; every later refusal is marked
@@ -1087,8 +1150,9 @@ export function createAuthFnCellPlacementMiddleware(
       if (!token) throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion is required');
       let assertion: SignedRoutingPayload;
       let signingKey: AuthFnRoutingKeyring['active'];
+      const checkedAt = new Date();
       try {
-        ({ payload: assertion, key: signingKey } = verifyPayloadAndKey(token, cell.keyring, () => new Date(), skew));
+        ({ payload: assertion, key: signingKey } = verifyPayloadAndKey(token, cell.keyring, () => checkedAt, skew));
       } catch (error) {
         unclaimed = error instanceof RoutingAssertionOutsideWindowError && error.kind === 'request';
         throw error;
@@ -1096,16 +1160,7 @@ export function createAuthFnCellPlacementMiddleware(
       if (assertion.kind !== 'request') throw new AuthFnRoutingAssertionInvalidError();
       await validateRequestAssertion(assertion, request, cell.audience, signingKey, acceptLegacyRequestBinding);
       unclaimed = true;
-      // Retain the claim one second past the last second the cell accepts this assertion, so a
-      // store that expires a claim at its expiry second still fences every accepted redelivery.
-      if (!await cell.replayStore.claim(assertion.nonce, assertion.expiresAt + skew + 1)) {
-        throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion was replayed');
-      }
-      // The window can close while the body is validated; a claim made after it closed cannot
-      // prove an earlier delivery's claim never existed, so the nonce stays unclaimed.
-      if (assertion.expiresAt + skew < Math.floor(Date.now() / 1000)) {
-        throw new RoutingAssertionOutsideWindowError('request');
-      }
+      const claimedAt = await claimAssertion(assertion, cell.replayStore, skew);
       unclaimed = false;
       verified = true;
       let placement: AuthFnIdentityPlacement | null;
@@ -1152,13 +1207,13 @@ export function createAuthFnCellPlacementMiddleware(
         outcome: 'validated',
         metadata: { epoch: placement.epoch, requestBinding: requestBindingOf(assertion) }
       });
-      verifiedRoutingIdentityKeys.set(request, assertion.identityKey);
+      verifiedRoutingAssertions.set(request, { assertion, checkedAt, claimedAt });
       handlerStarted = true;
       return next()
         .then(withoutInactiveMarker)
-        .finally(() => verifiedRoutingIdentityKeys.delete(request));
+        .finally(() => verifiedRoutingAssertions.delete(request));
     } catch (error) {
-      verifiedRoutingIdentityKeys.delete(request);
+      verifiedRoutingAssertions.delete(request);
       const code = readErrorCode(error);
       await emitAuthEvent(config, {
         type: code === 'AUTHFN_ROUTING_ASSERTION_INVALID'
@@ -1188,6 +1243,55 @@ export function createAuthFnCellPlacementMiddleware(
   };
 }
 
+function validateMaxBodyBytes(value: number, label: string): void {
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_RESOURCE_BODY_BYTES) {
+    throw new AuthFnConfigError(`AuthFn ${label} maxBodyBytes must be between 1 and ${MAX_RESOURCE_BODY_BYTES}`);
+  }
+}
+
+function readCellSettings(cell: AuthFnRoutingCellConfig): { skew: number; acceptLegacyRequestBinding: boolean } {
+  validateKeyring(cell.keyring);
+  if (!cell.regionId.trim() || !cell.audience.trim()) {
+    throw new AuthFnConfigError('Gateway-mode AuthFn cells require regionId and audience');
+  }
+  const skew = cell.clockSkewSeconds ?? 5;
+  if (!Number.isSafeInteger(skew) || skew < 0 || skew > 60) {
+    throw new AuthFnConfigError('AuthFn cell clockSkewSeconds must be between 0 and 60');
+  }
+  // Only an omitted setting defaults to accepting; null or any other non-boolean is refused.
+  const acceptLegacyRequestBinding = cell.acceptLegacyRequestBinding === undefined
+    ? true
+    : cell.acceptLegacyRequestBinding;
+  if (typeof acceptLegacyRequestBinding !== 'boolean') {
+    throw new AuthFnConfigError('AuthFn cell acceptLegacyRequestBinding must be a boolean');
+  }
+  return { skew, acceptLegacyRequestBinding };
+}
+
+/** Claims a verified assertion's nonce, so the assertion is accepted once. Returns when it was claimed. */
+async function claimAssertion(
+  assertion: RoutingAssertion,
+  replayStore: AuthFnRoutingReplayStore,
+  skew: number
+): Promise<Date> {
+  // Retain the claim one second past the last second the cell accepts this assertion, so a
+  // store that expires a claim at its expiry second still fences every accepted redelivery.
+  if (!await replayStore.claim(assertion.nonce, assertion.expiresAt + skew + 1)) {
+    throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion was replayed');
+  }
+  // The window can close while the body is validated; a claim made after it closed cannot
+  // prove an earlier delivery's claim never existed, so the nonce stays unclaimed.
+  const claimedAt = new Date();
+  assertUnexpired(assertion, skew, claimedAt);
+  return claimedAt;
+}
+
+function assertUnexpired(assertion: RoutingAssertion, skew: number, at: Date): void {
+  if (assertion.expiresAt + skew < Math.floor(at.getTime() / 1000)) {
+    throw new RoutingAssertionOutsideWindowError('request');
+  }
+}
+
 /** A handler or proxied upstream cannot claim a pre-execution routing refusal. */
 function withoutInactiveMarker(response: Response): Response {
   if (!response.headers.has(INACTIVE_HEADER)) return response;
@@ -1211,7 +1315,105 @@ function isUnroutedAuthFnGlobalRequest(request: Request, basePath: string | unde
 
 /** Returns the identity key cryptographically bound to this routed request. */
 export function authFnVerifiedRoutingIdentityKey(request?: Request): string | null {
-  return request ? verifiedRoutingIdentityKeys.get(request) ?? null : null;
+  return request ? verifiedRoutingAssertions.get(request)?.assertion.identityKey ?? null : null;
+}
+
+/** Why a request's caller is refused. */
+export type AuthFnCallerRefusal =
+  /** No routing assertion: the request did not come through the gateway. */
+  | 'assertion-missing'
+  /** The assertion is forged, expired, replayed, or belongs to another request or cell. */
+  | 'assertion-invalid'
+  /** The caller headers are not the ones the gateway sent with this request. */
+  | 'caller-mismatch'
+  /**
+   * The check could not finish: the replay store failed, or the body was already read, is over
+   * `maxBodyBytes` or did not arrive in time.
+   */
+  | 'unavailable';
+
+export interface AuthFnVerifiedCallerReaderOptions {
+  /**
+   * Body-size limit for a request the cell middleware did not verify. Defaults to the AuthFn
+   * limit (64 KiB); match the gateway's `resourceRoutes.maxBodyBytes` when that is higher.
+   */
+  maxBodyBytes?: number;
+}
+
+export type AuthFnVerifiedCallerResult =
+  /** The gateway verified this caller. */
+  | { status: 'verified'; caller: AuthFnGatewayVerifiedCaller }
+  /** The request came through the gateway, which sent no caller. */
+  | { status: 'none' }
+  /** Nothing about the caller can be trusted. */
+  | { status: 'refused'; reason: AuthFnCallerRefusal };
+
+/**
+ * Creates the function a backend uses to read the caller from a request that may not have come
+ * through the gateway. It checks the routing assertion as the cell does, then that the
+ * `x-authfn-caller-*` headers are the ones the gateway signed. It never throws for a request.
+ *
+ * Behind `createAuthFnCellPlacementMiddleware`, pass the `Request` the middleware passed on: its
+ * assertion is already verified, so its caller can be read again until the handler finishes. Any
+ * other request has its assertion claimed in `replayStore`, so read the caller once, before the
+ * body. That check does not read the placement directory.
+ */
+export function createAuthFnVerifiedCallerReader(
+  cell: AuthFnRoutingCellConfig,
+  { maxBodyBytes = AUTHFN_MAX_BODY_BYTES }: AuthFnVerifiedCallerReaderOptions = {}
+): (request: Request) => Promise<AuthFnVerifiedCallerResult> {
+  const { skew, acceptLegacyRequestBinding } = readCellSettings(cell);
+  validateMaxBodyBytes(maxBodyBytes, 'verified caller reader');
+  if (typeof cell.replayStore?.claim !== 'function') {
+    throw new AuthFnConfigError('AuthFn verified caller reader requires a replayStore');
+  }
+  return async (request) => {
+    try {
+      const token = request.headers.get(ASSERTION_HEADER);
+      if (!token) return { status: 'refused', reason: 'assertion-missing' };
+      const callerHeaders = readCallerHeaders(request.headers);
+      const routed = verifiedRoutingAssertions.get(request);
+      // Always checked with this reader's own keys and skew, which can differ from the
+      // middleware's. The handler may run past the window, so the times are the middleware's.
+      const { payload: assertion, key } = verifyPayloadAndKey(
+        token,
+        cell.keyring,
+        () => routed?.checkedAt ?? new Date(),
+        skew
+      );
+      if (
+        assertion.kind !== 'request'
+        || assertion.audience !== cell.audience
+        || assertion.regionId !== cell.regionId
+        || (requestBindingOf(assertion) === 'legacy' && !acceptLegacyRequestBinding)
+      ) {
+        return { status: 'refused', reason: 'assertion-invalid' };
+      }
+      // The middleware already checked this request's body and claimed this nonce.
+      const claimed = routed?.assertion.nonce === assertion.nonce;
+      if (claimed) {
+        assertUnexpired(assertion, skew, routed.claimedAt);
+      } else {
+        await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
+        await validateRequestAssertion(assertion, request, cell.audience, key, acceptLegacyRequestBinding);
+      }
+      const signed = assertion.callerSha256;
+      const caller = callerHeaders.length > 0 && signed === callerHeadersDigest(callerHeaders)
+        ? decodeCallerHeaders(callerHeaders, assertion.identityKey)
+        : null;
+      // Refused before the claim, so an altered copy cannot use up the genuine request.
+      if (!caller && (callerHeaders.length > 0 || signed !== undefined)) {
+        return { status: 'refused', reason: 'caller-mismatch' };
+      }
+      if (!claimed) await claimAssertion(assertion, cell.replayStore, skew);
+      return caller ? { status: 'verified', caller } : { status: 'none' };
+    } catch (error) {
+      return {
+        status: 'refused',
+        reason: error instanceof AuthFnRoutingAssertionInvalidError ? 'assertion-invalid' : 'unavailable'
+      };
+    }
+  };
 }
 
 export interface AuthFnIdentityMoveCallbacks {
@@ -1648,6 +1850,46 @@ function verifiedCallerHeaders(identity: AuthFnGatewayIdentity, identityKey: str
   return headers;
 }
 
+/** Every header under the caller prefix, in any spelling a backend could read as one of them. */
+function readCallerHeaders(input: Headers): CallerHeaders {
+  const headers: [string, string][] = [];
+  input.forEach((value, key) => {
+    if (gatewayHeaderName(key).startsWith(CALLER_HEADER_PREFIX)) headers.push([key.toLowerCase(), value]);
+  });
+  return headers;
+}
+
+/** SHA-256 over each caller header's name and value, length-prefixed, in name order. */
+function callerHeadersDigest(callerHeaders: CallerHeaders): string {
+  const digest = createHash('sha256');
+  for (const header of [...callerHeaders].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    for (const field of header) digest.update(lengthPrefixed(Buffer.from(field, 'utf8')));
+  }
+  return digest.digest('base64url');
+}
+
+/** The caller `verifiedCallerHeaders` encoded; null when a value is not exactly its encoding. */
+function decodeCallerHeaders(callerHeaders: CallerHeaders, identityKey: string): AuthFnGatewayVerifiedCaller | null {
+  const values = new Map(callerHeaders);
+  const keyId = values.get(CALLER_KEY_ID_HEADER);
+  const scopes = values.get(CALLER_SCOPES_HEADER);
+  try {
+    const caller: AuthFnGatewayVerifiedCaller = {
+      identityKey,
+      session: {
+        actorId: decodeURIComponent(values.get(CALLER_IDENTITY_HEADER) ?? ''),
+        ...(keyId === undefined ? {} : { credential: { type: 'api-key', id: decodeURIComponent(keyId) } }),
+        scopes: scopes === undefined ? [] : scopes.split(' ')
+      }
+    };
+    const encoded = verifiedCallerHeaders({ identityKey, verifiedCaller: caller }, identityKey);
+    return encoded && callerHeadersDigest(encoded) === callerHeadersDigest(callerHeaders) ? caller : null;
+  } catch {
+    // Not percent-encoded text.
+    return null;
+  }
+}
+
 /**
  * Whether AuthFn threw because it refused the credential, not because it could not check it.
  * Matched by code, so a verifier using another installed copy of the package counts too.
@@ -1690,11 +1932,15 @@ function strippedGatewayHeaders(input: Headers): Headers {
   const keys: string[] = [];
   headers.forEach((_value, key) => keys.push(key));
   for (const key of keys) {
-    // CGI and WSGI backends read `_` and `-` in a header name as the same character.
-    const name = key.toLowerCase().replace(/_/g, '-');
+    const name = gatewayHeaderName(key);
     if (GATEWAY_OWNED_REQUEST_HEADER_PREFIXES.some((prefix) => name.startsWith(prefix))) headers.delete(key);
   }
   return headers;
+}
+
+/** CGI and WSGI backends read `_` and `-` in a header name as the same character. */
+function gatewayHeaderName(key: string): string {
+  return key.toLowerCase().replace(/_/g, '-');
 }
 
 /** Releases a body nobody will read, without waiting on the stream's cancel handler. */
@@ -1759,8 +2005,25 @@ function validatePlacement(placement: AuthFnIdentityPlacement): void {
   }
 }
 
+/**
+ * Copies each field by name: object spread would drop one that a record's prototype provides.
+ * The `satisfies` check fails to compile when the placement gains a field this does not copy.
+ */
 function clonePlacement(placement: AuthFnIdentityPlacement): AuthFnIdentityPlacement {
-  return { ...placement };
+  const { movingToRegionId, previousRegionId, ...copy } = {
+    identityKey: placement.identityKey,
+    regionId: placement.regionId,
+    epoch: placement.epoch,
+    state: placement.state,
+    movingToRegionId: placement.movingToRegionId,
+    previousRegionId: placement.previousRegionId,
+    updatedAt: placement.updatedAt
+  } satisfies Record<keyof AuthFnIdentityPlacement, unknown>;
+  return {
+    ...copy,
+    ...(movingToRegionId === undefined ? {} : { movingToRegionId }),
+    ...(previousRegionId === undefined ? {} : { previousRegionId })
+  };
 }
 
 function placementKey(identityKey: string): string {
@@ -1816,7 +2079,8 @@ function isSignedRoutingPayload(value: unknown): value is SignedRoutingPayload {
       && (payload.epoch as number) >= 1
       && typeof payload.requestId === 'string'
       && typeof payload.method === 'string'
-      && typeof payload.audience === 'string';
+      && typeof payload.audience === 'string'
+      && (payload.callerSha256 === undefined || typeof payload.callerSha256 === 'string');
     if (!common) return false;
     // Exactly one binding: a keyed assertion carries no clear path or body digest, and a
     // legacy one carries no binding version.

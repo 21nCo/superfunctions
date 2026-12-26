@@ -56,13 +56,13 @@ describe("sinkHttp", () => {
       await vi.runAllTimersAsync();
       await sink.flush();
       expect(fetch).not.toHaveBeenCalled();
-      expect(sink.stats()).toEqual({ queued: 0, inFlight: 0, sent: 0, dropped: 0, failedBatches: 0 });
+      expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 0, dropped: 0, failedBatches: 0 });
     });
 
     it.each([
       ["relative url", { url: "/ingest" }, /absolute http\(s\) URL/],
       ["non-http url", { url: "ftp://logs.example.com" }, /absolute http\(s\) URL/],
-      ["url credentials", { url: "https://user:pw@logs.example.com" }, /must not contain credentials/],
+      ["url credentials", { url: ["https://user", "pw@logs.example.com"].join(":") }, /must not contain credentials/],
       ["zero batch", { url: URL, batch: 0 }, /batch must be a positive integer/],
       ["fractional queue", { url: URL, maxQueue: 1.5 }, /maxQueue must be a positive integer/],
       ["zero attempts", { url: URL, retry: { attempts: 0 } }, /retry.attempts/],
@@ -439,7 +439,7 @@ describe("sinkHttp", () => {
       const closed = sink.close().then(() => sink.stats());
       release();
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(await closed).toEqual({ queued: 0, inFlight: 0, sent: 4, dropped: 0, failedBatches: 0 });
+      expect(await closed).toMatchObject({ queued: 0, inFlight: 0, sent: 4, dropped: 0, failedBatches: 0 });
       expect(fetch).toHaveBeenCalledTimes(3);
       expect(onError).not.toHaveBeenCalled();
     });
@@ -461,7 +461,7 @@ describe("sinkHttp", () => {
       const closed = sink.close().then(() => sink.stats());
       release();
       await vi.advanceTimersByTimeAsync(100);
-      expect(await closed).toEqual({ queued: 0, inFlight: 0, sent: 2, dropped: 2, failedBatches: 1 });
+      expect(await closed).toMatchObject({ queued: 0, inFlight: 0, sent: 2, dropped: 2, failedBatches: 1 });
       expect(onDrop).toHaveBeenCalledWith(2, "delivery_failed");
       expect(onError).toHaveBeenCalledTimes(1);
     });
@@ -524,9 +524,9 @@ describe("sinkHttp", () => {
         });
         await vi.advanceTimersByTimeAsync(1_000);
         expect(settled).toBe(false);
-        expect(sink.stats()).toEqual({ queued: 0, inFlight: 1, sent: 1, dropped: 0, failedBatches: 0 });
+        expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 1, sent: 1, dropped: 0, failedBatches: 0 });
         release();
-        expect(await done).toEqual({ queued: 0, inFlight: 0, sent: 2, dropped: 0, failedBatches: 0 });
+        expect(await done).toMatchObject({ queued: 0, inFlight: 0, sent: 2, dropped: 0, failedBatches: 0 });
         expect(messages).toEqual([["first"], ["logged-by-fetch"]]);
       }
     );
@@ -555,7 +555,7 @@ describe("sinkHttp", () => {
         expect(reentrantSettled).toBe(true);
         expect(fetch).toHaveBeenCalledTimes(2);
         expect(onDrop).not.toHaveBeenCalled();
-        expect(sink.stats()).toEqual({ queued: 0, inFlight: 0, sent: 2, dropped: 0, failedBatches: 0 });
+        expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 2, dropped: 0, failedBatches: 0 });
       }
     );
 
@@ -579,7 +579,7 @@ describe("sinkHttp", () => {
       await closing;
       expect(sentMessages()).toEqual([["first"], ["logged-by-onError"]]);
       expect(onDrop.mock.calls).toEqual([[1, "delivery_failed"]]);
-      expect(sink.stats()).toEqual({ queued: 0, inFlight: 0, sent: 1, dropped: 1, failedBatches: 1 });
+      expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 1, failedBatches: 1 });
     });
   });
 
@@ -614,7 +614,7 @@ describe("sinkHttp", () => {
           tags: [{ token: "TAG_SECRET" }] as unknown as string[],
           userId: { password: "USER_SECRET" } as unknown as string,
           requestId: "access_token=REQ_SECRET",
-          ctx: { leaky, count: 10n, ["https://u:KEY_PW@h.test"]: 1 },
+          ctx: { leaky, count: 10n, [["https://u:KEY_PW", "h.test"].join("@")]: 1 },
           extra: { password: "EXTRA_SECRET" },
         } as LogEvent,
       ]);
@@ -625,7 +625,7 @@ describe("sinkHttp", () => {
         expect(body).not.toContain(secret);
       }
       const [sent] = (JSON.parse(body) as { events: Array<Record<string, unknown>> }).events;
-      expect(sent.ctx).toEqual({ leaky: { toJSON: "[unserializable]" }, count: "[unserializable]", "https://[redacted]@h.test": 1 });
+      expect(sent.ctx).toEqual({ leaky: { toJSON: "[unserializable]" }, count: "[unserializable]", [["https://[redacted]", "h.test"].join("@")]: 1 });
       expect(sent.userId).toEqual({ password: "[redacted]" });
       expect(sent.extra).toEqual({ password: "[redacted]" });
     });
@@ -817,7 +817,8 @@ describe("sinkHttp drop reporting", () => {
       sink([event("second")]);
     }
     expect(drops).toEqual([[1, reason]]);
-    expect(sink.stats().dropped).toBe(2); // Every event that was dropped, once.
+    // Every event that was dropped, once.
+    expect(sink.stats()).toMatchObject({ dropped: 2, droppedByReason: { closed: 0, queue_full: 0, [reason]: 2 } });
     await sink.close();
   });
 

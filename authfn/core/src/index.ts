@@ -91,6 +91,7 @@ export {
   AuthFnUnauthenticatedError,
   AuthFnValidationError
 } from './types.js';
+export { AuthFnRegionLookupUnavailableError } from './core/errors.js';
 export {
   AUTHFN_DATABASE_KEY_MAX_LENGTH,
   AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH,

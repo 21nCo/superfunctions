@@ -1,8 +1,18 @@
 # Changelog
 
+## 0.0.44
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
+
+## 0.0.43
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
+
 ## 0.0.42
 
-- Update exact UIfn pins for `@uifn/core` 0.0.42; no code changes.
+- Update exact UIfn dependency pins for the switched-off elevation shadow fix.
 
 ## 0.0.41
 

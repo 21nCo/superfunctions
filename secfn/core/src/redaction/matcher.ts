@@ -120,3 +120,27 @@ export function spansOf(text: string, automaton: Automaton, work: Work): Span[] 
   }
   return intervals;
 }
+
+/** The merged ranges of one long value in text (Knuth-Morris-Pratt), in work linear in both and without an automaton. */
+export function occurrencesOf(text: string, value: string, work: Work): Span[] {
+  const spans: Span[] = [];
+  if (value.length === 0 || value.length > text.length) return spans;
+  work.step(2 * (value.length + text.length));
+  // For each prefix of the value, the length of the longest shorter prefix it ends with.
+  const borders = new Int32Array(value.length);
+  for (let i = 1, matched = 0; i < value.length; i += 1) {
+    while (matched > 0 && value[i] !== value[matched]) matched = borders[matched - 1];
+    if (value[i] === value[matched]) matched += 1;
+    borders[i] = matched;
+  }
+  for (let i = 0, matched = 0; i < text.length; i += 1) {
+    while (matched > 0 && (matched === value.length || text[i] !== value[matched])) matched = borders[matched - 1];
+    if (text[i] === value[matched]) matched += 1;
+    if (matched < value.length) continue;
+    const start = i + 1 - value.length;
+    const last = spans[spans.length - 1];
+    if (last && start <= last[1]) last[1] = i + 1;
+    else spans.push([start, i + 1]);
+  }
+  return spans;
+}

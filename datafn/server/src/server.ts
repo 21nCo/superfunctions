@@ -73,6 +73,7 @@ import {
   type Spv2MigrationRuntimeConfig,
 } from "./execution/migration/spv2.js";
 import {
+  isPublicLinkErase,
   PUBLIC_LINK_RESOLVE_PATH,
   preparePublicLinkResolveRequest,
   publicLinkResolveBodyMiddleware,
@@ -88,6 +89,7 @@ import {
   type DatafnNamespaceEraseOptions,
   type DatafnNamespaceEraseResult,
 } from "./namespace-erase.js";
+import { enableNamespaceEraseFence } from "./namespace-erase-state.js";
 import {
   DATAFN_ROUTING_ASSERTION_HEADER,
   DatafnRoutingError,
@@ -1238,6 +1240,7 @@ export async function createDatafnServer<TContext = any>(
       kind: "db",
     });
   }
+  if (db && namespaceIsolated) enableNamespaceEraseFence(db);
   const stores: RuntimeStores = {
     kv: config.stores?.kv && observabilityScope
       ? instrumentKVStore(config.stores.kv, {
@@ -2738,11 +2741,23 @@ export async function createDatafnServer<TContext = any>(
       schema: schemaWithBuiltins,
       searchProvider: config.searchProvider,
       searchRegionId: multiRegionRuntime?.regionId,
-      pluginHooks: plugins.flatMap((plugin) =>
-        plugin.eraseNamespace ? [plugin.eraseNamespace.bind(plugin)] : []),
+      pluginHooks: plugins.flatMap((plugin) => plugin.eraseNamespace
+        ? [{ run: plugin.eraseNamespace.bind(plugin), publicLinks: isPublicLinkErase(plugin.eraseNamespace) }] : []),
       directories: permissionDirectoryRetryRuntimes,
-      recordDeletes: async (changeNamespace, changes) => {
-        const changeTracking = new ChangeTrackingService(db!, changeNamespace, sequenceStore);
+      recordDeletes: async function recordDeletes(
+        changeNamespace,
+        changes,
+        within,
+        changeTracking = new ChangeTrackingService(db!, changeNamespace, sequenceStore),
+      ): Promise<void> {
+        if (within) {
+          // Before the transaction: creating a table would commit it on MySQL,
+          // and its snapshot shows no sequence row another write creates
+          // meanwhile (ensureReady creates the namespace's row).
+          await changeTracking.ensureReady();
+          await changeTracking.ensureRevisionsReady();
+          return within((tx) => recordDeletes(changeNamespace, changes, undefined, changeTracking.withDb(tx, false, true)));
+        }
         const seqs = await changeTracking.getNextServerSeqBatch(changes.length);
         // Counted before the write: a batch that fails part way may have stored some.
         const last = seqs[seqs.length - 1];
