@@ -52,9 +52,16 @@ export class FcmProvider implements PushProvider {
       void sdk.app.deleteApp(app).catch(() => undefined);
       throw error;
     }
+    let deleteAttempted = false;
     this.app = {
       messaging: () => sdk.messaging.getMessaging(app),
-      delete: () => sdk.app.deleteApp(app),
+      delete: () => {
+        // A failed deleteApp has already unregistered the app, so another deleteApp cannot find it: retry on the app itself.
+        const { delete: retryDelete } = app as { delete?: () => Promise<void> };
+        if (deleteAttempted && retryDelete) return retryDelete.call(app);
+        deleteAttempted = true;
+        return sdk.app.deleteApp(app);
+      },
     };
   }
 
@@ -161,8 +168,11 @@ export class FcmProvider implements PushProvider {
   }
 
   async close(): Promise<void> {
-    // Firebase Admin 12 rejects a second delete of the same app, so share one deletion.
-    this.closing ??= this.app.delete();
+    // Firebase Admin 12 rejects a second delete of the same app, so share one deletion. Forget a failed one so close() can retry.
+    this.closing ??= this.app.delete().catch((error) => {
+      this.closing = undefined;
+      throw error;
+    });
     await this.closing;
   }
 }
