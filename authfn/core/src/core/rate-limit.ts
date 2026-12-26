@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { AtomicKVStoreAdapter, KVStoreAdapter } from '@superfunctions/db';
 import { createMemoryAtomicKVStore } from '@superfunctions/db/adapters/memory';
 import type { Middleware } from '@superfunctions/http';
@@ -134,7 +135,7 @@ export function createAuthFnRateLimitMiddleware(
         : await readIdentifier(request.clone());
     }
     const ip = (await rateLimit.resolveClientIp?.(request))?.trim() || 'unknown';
-    const identifierHash = identifier && policy.identifierLimit ? await hashIdentifier(identifier) : null;
+    const identifierHash = identifier && policy.identifierLimit ? hashIdentifier(identifier) : null;
     const windowMs = policy.windowSeconds * 1000;
     // One clock reading per request, taken after every asynchronous step above,
     // so every check counts in the same window even when a store call crosses
@@ -178,9 +179,9 @@ export function createAuthFnRateLimitMiddleware(
         counted = false;
         const result = await limiter.check({ key: check.key, limit: limiterLimit(check.limit) });
         if (!result.allowed) {
-          const key = check.dimension === 'ip' ? await hashIdentifier(ip) : identifierHash;
-          // Not awaited, so a slow event sink cannot hold up the refusal. The
-          // path is left out because it can carry ids.
+          const key = check.dimension === 'ip' ? hashIdentifier(ip) : identifierHash;
+          // Not awaited, so this event adds no wait to the refusal. The path is
+          // left out because it can carry ids.
           void emitAuthEvent(config, {
             type: 'authfn.rate_limited',
             requestId: eventRequestId(request),
@@ -431,11 +432,8 @@ function hashKeyPart(value: string): string {
   return value.replace(/[^a-zA-Z0-9_.:-]/g, '_').slice(0, 128);
 }
 
-async function hashIdentifier(identifier: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identifier));
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
+function hashIdentifier(identifier: string): string {
+  return createHash('sha256').update(identifier).digest('hex');
 }
 
 async function readIdentifier(request: Request): Promise<string | null> {

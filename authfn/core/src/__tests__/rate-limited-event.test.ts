@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryAtomicKVStore } from '../../../../packages/db/src/adapters/memory/index.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { createAuthFnRateLimitMiddleware } from '../core/rate-limit.js';
@@ -55,6 +55,10 @@ function signOut(server: AuthFnServer): Promise<Response> {
   }));
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('authfn.rate_limited event', () => {
   it.each((['strict', 'best-effort', 'local'] as const).flatMap((mode) => [
     { mode, dimension: 'ip', limits: { ip: 2, identifier: 50 }, value: IP },
@@ -104,6 +108,18 @@ describe('authfn.rate_limited event', () => {
     expect(JSON.stringify(events)).not.toContain(SESSION_TOKEN);
   });
 
+  it('still answers 429 on a runtime without the global crypto', async () => {
+    vi.stubGlobal('crypto', undefined);
+    const { config, events } = createServer('local', { ip: 0, identifier: 50 });
+
+    await expect(createAuthFnRateLimitMiddleware(config)!(
+      new Request('https://account.example.com/auth/session'), {} as never, async () => new Response('ok')
+    )).rejects.toMatchObject({ code: 'AUTHFN_RATE_LIMITED' });
+    expect(events).toHaveLength(1);
+  });
+
+  // The sink misbehaves for this event only: the router awaits the separate
+  // authfn.request.failed event of every failed request.
   it.each<[string, Sink]>([
     ['throws', () => { throw new Error('sink failed'); }],
     ['rejects', () => Promise.reject(new Error('sink failed'))],
