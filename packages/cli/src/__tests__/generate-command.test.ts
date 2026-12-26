@@ -525,7 +525,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(stderr).not.toContain('already exists');
         expect(process.exitCode).toBeUndefined();
         expect(stdout).toMatch(/File: \d+_plugfn_v2\.sql/);
-        expect(stdout).not.toMatch(/File: \d+_authfn/);
+        expect(stdout).not.toMatch(new RegExp(`File: \\d+_${authNamespace}_v`));
       } finally {
         db.close();
       }
