@@ -9,7 +9,7 @@
 import type { LogEvent, LogLevel } from "./types.js";
 import { DEFAULT_VERSION, LOG_LEVEL_VALUES } from "./types.js";
 import { dateText, isDateValue, isRecord, redactEvent } from "./pipeline/redact.js";
-import { isValidLogEvent } from "./validation.js";
+import { OWN_BUDGET, isValidLogEvent } from "./validation.js";
 
 export const KEY_DECISION_EVENT_TYPE = "logfn.key_decision";
 export const KEY_DECISION_EVENT_VERSION = "1";
@@ -115,6 +115,8 @@ const CREDENTIAL_SHAPES: readonly RegExp[] = [
   /_(?=[A-Za-z0-9_-]{0,31}[A-Z])(?=[A-Za-z0-9_-]{0,31}[a-z])[A-Za-z0-9_-]{32}$/,
   // Compact JWTs after a prefix; holdsEncodedJson finds the other forms
   /[-_]eyJ[A-Za-z0-9_-]{12,}\./,
+  // Google OAuth client secrets and Slack tokens, whose fixed parts read as words and numbers
+  /(?<![A-Za-z0-9])(?:GOCSPX|xox[a-z])-[A-Za-z0-9_-]{10}/,
   // Long hex
   /[0-9a-fA-F]{40}/,
 ];
@@ -220,8 +222,8 @@ function inspect(value: unknown, fill: boolean): KeyDecisionValidationResult {
     if ("keyRole" in identity) check("identity.keyRole", identity.keyRole, oneOf(KEY_DECISION_KEY_ROLES));
     if ("scopes" in identity) {
       const scopes = identity.scopes;
-      const length = Array.isArray(scopes) ? scopes.length : Infinity;
-      if (!Array.isArray(scopes) || length > MAX_SCOPES) {
+      const length: unknown = Array.isArray(scopes) ? scopes.length : undefined;
+      if (!Array.isArray(scopes) || typeof length !== "number" || !(length >= 0 && length <= MAX_SCOPES)) {
         refuse("identity.scopes", `must be an array of at most ${MAX_SCOPES} scopes`);
       } else {
         // By own index, so no iterator, method or prototype of the array decides what is checked.
@@ -311,8 +313,9 @@ export function toKeyDecisionLogEvent(event: KeyDecisionEvent, options: { name?:
 /** Reads and validates the key-decision event inside a LogEvent. */
 export function fromKeyDecisionLogEvent(logEvent: unknown): KeyDecisionValidationResult {
   return guarded(() => {
-    // One read per field, so an accessor cannot change ctx after its check.
-    const copy: unknown = { ...(logEvent as object) };
+    // Reads each schema field once, so an accessor cannot change ctx after its check.
+    const source = typeof logEvent === "object" && logEvent !== null ? (logEvent as Record<string, unknown>) : {};
+    const copy: unknown = Object.fromEntries(Array.from(OWN_BUDGET, (field) => [field, source[field]]));
     return isValidLogEvent(copy)
       ? inspect(copy.ctx?.keyDecision, false)
       : { valid: false, issues: [{ code: "INVALID_EVENT", path: "", message: "must be a valid LogEvent" }] };

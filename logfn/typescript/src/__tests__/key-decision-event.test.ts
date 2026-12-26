@@ -120,6 +120,8 @@ const LEAKS: ReadonlyArray<readonly [string, string]> = [
   ["opaque base64", base64Url("test opaque session value 1")],
   ["opaque base64url with separators", `${mixed(20)}-${mixed(11)}_${mixed(10)}`],
   ["opaque base64url after readable parts", `acme-prod-${mixed(43)}`],
+  ["Google client secret", ["GOCSPX", mixed(28)].join("-")],
+  ["Slack bot token", ["xoxb", "0".repeat(12), "0".repeat(12), mixed(24)].join("-")],
   ["SHA-256 hex", "0a".repeat(32)],
   ["line break", "req-1\n"],
   ["control character", "req-1\u0000"],
@@ -315,6 +317,11 @@ describe("key-decision event validator", () => {
     });
     const result = validateKeyDecisionEvent({ ...VALID, identity: { scopes } });
     expect(result.valid && result.event.identity.scopes).toHaveLength(100);
+  });
+
+  it.each([undefined, Number.NaN, -1, { valueOf: () => 1 }])("refuses scopes whose length is %s", (length) => {
+    const scopes = new Proxy([null], { get: (target, key) => (key === "length" ? length : Reflect.get(target, key)) });
+    expect(issuesOf({ ...VALID, identity: { scopes } })).toEqual([{ code: "INVALID_FIELD", path: "identity.scopes" }]);
   });
 
   it("reads ctx once, so an accessor cannot swap the event after its check", () => {
