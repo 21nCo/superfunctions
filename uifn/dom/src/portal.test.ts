@@ -1,0 +1,175 @@
+// @vitest-environment jsdom
+import type { UIFnEnvironmentMode, UIFnEnvironmentWarning } from '@uifn/core/environment';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createUIFnPortal,
+  resolveUIFnPortalTarget,
+  UIFN_PORTAL_CONTAINER_CAPABILITY,
+  type UIFnPortalOptions,
+  type UIFnPortalTarget,
+} from './portal';
+import { createUIFnDomScope, type UIFnDomRoot, type UIFnDomScope } from './scope';
+
+let partContainer: HTMLElement;
+let defaultContainer: HTMLElement;
+let source: HTMLElement;
+let node: HTMLElement;
+let scopes: UIFnDomScope[] = [];
+let warnings: UIFnEnvironmentWarning[] = [];
+
+function appendElement(id: string, parent: ParentNode = document.body): HTMLElement {
+  const element = document.createElement('div');
+  element.id = id;
+  parent.append(element);
+  return element;
+}
+
+function scopeWith(
+  defaultTarget?: UIFnPortalTarget,
+  { mode = 'development', root = document }: { mode?: UIFnEnvironmentMode; root?: UIFnDomRoot } = {},
+): UIFnDomScope {
+  const scope = createUIFnDomScope({
+    root,
+    environment: {
+      mode,
+      warn: (warning) => warnings.push(warning),
+      capabilities: defaultTarget === undefined ? {} : { [UIFN_PORTAL_CONTAINER_CAPABILITY]: defaultTarget },
+    },
+  });
+  scopes.push(scope);
+  return scope;
+}
+
+function mount(scope: UIFnDomScope, options: Partial<UIFnPortalOptions> = {}) {
+  return createUIFnPortal(scope, { id: 'test-portal', node, ...options });
+}
+
+beforeEach(() => {
+  partContainer = appendElement('part-container');
+  defaultContainer = appendElement('default-container');
+  source = appendElement('source');
+  node = appendElement('content', source);
+});
+
+afterEach(() => {
+  scopes.forEach((scope) => scope.destroy());
+  scopes = [];
+  warnings = [];
+  document.body.replaceChildren();
+});
+
+const containerForms: ReadonlyArray<[string, (element: HTMLElement) => UIFnPortalTarget]> = [
+  ['an element', (element) => element],
+  ['a selector', (element) => `#${element.id}`],
+  ['a function', (element) => () => element],
+];
+
+describe('portal container', () => {
+  it.each(containerForms)('mounts in a container given as %s, ahead of the environment default', (_form, toTarget) => {
+    const portal = mount(scopeWith(defaultContainer), { target: toTarget(partContainer) });
+
+    expect(node.parentElement).toBe(partContainer);
+    expect(portal.target).toBe(partContainer);
+    expect(warnings).toEqual([]);
+
+    portal.destroy();
+    expect(node.parentElement).toBe(source);
+  });
+
+  it.each(containerForms)('mounts in an environment default given as %s when the part has no container', (_form, toTarget) => {
+    mount(scopeWith(toTarget(defaultContainer)));
+
+    expect(node.parentElement).toBe(defaultContainer);
+    expect(warnings).toEqual([]);
+  });
+
+  it('mounts in the body without a container or an environment default', () => {
+    mount(scopeWith());
+
+    expect(node.parentElement).toBe(document.body);
+  });
+
+  it("mounts in the scope's document after the scope root moves to another document", () => {
+    const root = appendElement('scope-root');
+    const scope = scopeWith(undefined, { root });
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    frame.contentDocument!.body.append(root);
+    expect(root.ownerDocument).toBe(frame.contentDocument);
+
+    mount(scope);
+    expect(node.parentElement).toBe(document.body);
+  });
+
+  it('prefers the environment default over the shadow root of a shadow-rooted scope', () => {
+    const shadow = appendElement('host').attachShadow({ mode: 'open' });
+
+    expect(resolveUIFnPortalTarget(scopeWith(undefined, { root: shadow }))).toBe(shadow);
+    expect(resolveUIFnPortalTarget(scopeWith(defaultContainer, { root: shadow }))).toBe(defaultContainer);
+  });
+
+  it('calls a function when the portal mounts, and not while the portal is disabled', () => {
+    const target = vi.fn(() => partContainer);
+    const portal = mount(scopeWith(), { target, disabled: true });
+    expect(target).not.toHaveBeenCalled();
+    expect(node.parentElement).toBe(source);
+
+    portal.update({ disabled: false });
+    expect(target).toHaveBeenCalledOnce();
+    expect(node.parentElement).toBe(partContainer);
+  });
+
+  it('rejects a function that returns null and leaves the node in place', () => {
+    expect(() => mount(scopeWith(defaultContainer), { target: () => null }))
+      .toThrowError(expect.objectContaining({ code: 'UIFN_DOM_SCOPE_INVALID' }));
+    expect(node.parentElement).toBe(source);
+  });
+});
+
+describe('portal container that is not found', () => {
+  it('falls back from an unmatched selector to the environment default with one development warning', () => {
+    const scope = scopeWith(defaultContainer);
+    const portal = mount(scope, { target: '#missing' });
+    portal.update({});
+    portal.destroy();
+    mount(scope, { target: '#missing' });
+
+    expect(node.parentElement).toBe(defaultContainer);
+    expect(warnings).toEqual([expect.objectContaining({
+      code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND',
+      component: 'Portal',
+      message: expect.stringContaining('"#missing"'),
+      details: { selector: '#missing' },
+    })]);
+  });
+
+  it('falls back from an unmatched selector to the body without an environment default', () => {
+    mount(scopeWith(), { target: '#missing' });
+
+    expect(node.parentElement).toBe(document.body);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it.each<[string, UIFnPortalTarget]>([
+    ['selector', '#missing-default'],
+    ['function', () => null],
+  ])('falls back from an environment default %s that finds nothing to the body with one warning', (_form, target) => {
+    const portal = mount(scopeWith(target));
+    portal.update({});
+
+    expect(node.parentElement).toBe(document.body);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('does not warn in production', () => {
+    mount(scopeWith(defaultContainer, { mode: 'production' }), { target: '#missing' });
+
+    expect(node.parentElement).toBe(defaultContainer);
+    expect(warnings).toEqual([]);
+  });
+
+  it('falls back to the body for a bare root, which has no environment', () => {
+    expect(resolveUIFnPortalTarget(document, '#missing')).toBe(document.body);
+    expect(resolveUIFnPortalTarget(document, '#part-container')).toBe(partContainer);
+  });
+});

@@ -46,6 +46,12 @@ export interface LogEvent {
   /** Arbitrary context (JSON-serializable after validation) */
   ctx?: Record<string, unknown>;
 
+  /**
+   * Facts the program checked itself: filled from trustedContext only, never from ctx. The redaction
+   * replacement text when the app lists `trusted` as a sensitive key.
+   */
+  trusted?: Record<string, unknown> | string;
+
   /** Tags for categorization (<= 20 entries) */
   tags?: string[];
 
@@ -122,6 +128,13 @@ export interface LoggerOptions {
   /** Base context to include in all events */
   baseContext?: Record<string, unknown>;
 
+  /**
+   * Facts the program has checked itself, for the `trusted` field of all
+   * events. Read once, at construction, into a JSON-safe copy of at most
+   * MAX_TRUSTED_SIZE bytes. Never merged with ctx.
+   */
+  trustedContext?: Record<string, unknown>;
+
   /** Base tags to include in all events */
   baseTags?: string[];
 
@@ -142,6 +155,9 @@ export interface ChildLoggerOptions {
   /** Additional context to merge */
   ctx?: Record<string, unknown>;
 
+  /** Additional checked facts; for the same key they win over the inherited ones */
+  trustedContext?: Record<string, unknown>;
+
   /** Additional tags to merge */
   tags?: string[];
 }
@@ -154,6 +170,11 @@ export interface ChildLoggerOptions {
  * Maximum event size in UTF-8 bytes after serialization
  */
 export const MAX_EVENT_SIZE = 64 * 1024; // 64KB
+
+/**
+ * Maximum size of trustedContext in UTF-8 bytes of JSON
+ */
+export const MAX_TRUSTED_SIZE = 8 * 1024; // 8KB
 
 /**
  * Maximum number of tags per event

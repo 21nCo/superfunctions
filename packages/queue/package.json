@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/queue",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Queue adapters for Superfunctions: in-memory and durable SQL (SQLite, D1, Postgres)",
   "type": "module",
   "main": "./dist/index.js",

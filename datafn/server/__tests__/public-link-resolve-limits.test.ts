@@ -194,6 +194,165 @@ describe("public link resolve limits", () => {
     expect(headerOnly.body.result.resource).toBe("linkTag");
   });
 
+  describe("with a configured limit above 1 MiB", () => {
+    const limit = 2 * 1_048_576;
+    const cases = [
+      { framing: "declared", firstReader: "handler" },
+      { framing: "declared", firstReader: "middleware" },
+      { framing: "streamed", firstReader: "handler" },
+      { framing: "streamed", firstReader: "middleware" },
+    ];
+
+    async function resolvePadded(firstReader: string, framing: string, bytes: number) {
+      const server = await start({ limits: { maxPayloadBytes: limit } });
+      const token = await createToken(server);
+      let parsed: unknown;
+      if (firstReader === "middleware") {
+        server.router.use(async (_request, context, next) => {
+          parsed = await context.json();
+          return next();
+        });
+      }
+      const unpadded = JSON.stringify({ token, padding: "" }).length;
+      const payload = new TextEncoder().encode(
+        JSON.stringify({ token, padding: "x".repeat(bytes - unpadded) }),
+      );
+      expect(payload.byteLength).toBe(bytes);
+      let offset = 0;
+      const init: RequestInit & { duplex: "half" } = {
+        method: "POST",
+        headers: framing === "declared" ? { "content-length": String(bytes) } : {},
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (offset === bytes) return controller.close();
+            const chunk = payload.slice(offset, offset + 65_536);
+            offset += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+        }),
+        duplex: "half",
+      };
+      const response = await server.router.handle(
+        new Request("http://localhost/datafn/public-links/resolve", init),
+      );
+      return { result: await read(response), token, parsed };
+    }
+
+    it.each(cases)("resolves a $framing body at the limit read first by the $firstReader", async ({ framing, firstReader }) => {
+      const { result, token, parsed } = await resolvePadded(firstReader, framing, limit);
+      expect(result.status).toBe(200);
+      expect(result.body.result.resource).toBe("linkTag");
+      if (firstReader === "middleware") expect(parsed).toMatchObject({ token });
+    });
+
+    it.each(cases)("rejects a $framing body over the limit read first by the $firstReader", async ({ framing, firstReader }) => {
+      const { result, parsed } = await resolvePadded(firstReader, framing, limit + 1);
+      expect(result.status).toBe(413);
+      expect(result.body.error).toMatchObject({ code: "LIMIT_EXCEEDED", details: { path: "$", max: limit } });
+      expect(parsed).toBeUndefined();
+    });
+  });
+
+  it.each([
+    { parser: "json", body: "{}" },
+    { parser: "text", body: "{}" },
+    { parser: "formData", body: "{}" },
+    { parser: "json", body: null },
+    { parser: "text", body: null },
+    { parser: "formData", body: null },
+  ] as const)("keeps the limit error when middleware calls $parser on a huge declared length with body $body", async ({ parser, body }) => {
+    const server = await start({ limits: { maxPayloadBytes: 32 } });
+    server.router.use(async (_request, context, next) => {
+      await context[parser]();
+      return next();
+    });
+    const result = await read(await server.router.handle(new Request("http://localhost/datafn/public-links/resolve", {
+      method: "POST",
+      headers: { "content-length": "9007199254740993" },
+      body,
+    })));
+    expect(result.status).toBe(413);
+    expect(result.body.error).toMatchObject({ code: "LIMIT_EXCEEDED", details: { path: "$", max: 32 } });
+  });
+
+  it.each(["context factory", "middleware"])("rejects a body partly read by the %s", async (firstReader) => {
+    const readPrefix = async (request: Request) => {
+      if (!request.url.endsWith("/resolve")) return;
+      const reader = request.body!.getReader();
+      expect((await reader.read()).done).toBe(false);
+      reader.releaseLock();
+    };
+    const server = await start({
+      context: async (request: Request) => {
+        if (firstReader === "context factory") await readPrefix(request);
+        return {};
+      },
+    });
+    const token = await createToken(server);
+    if (firstReader === "middleware") {
+      server.router.use(async (request, _context, next) => {
+        await readPrefix(request);
+        return next();
+      });
+    }
+    const chunks = ["ignored prefix", JSON.stringify({ token })];
+    const init: RequestInit & { duplex: "half" } = {
+      method: "POST",
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const chunk = chunks.shift();
+          if (chunk === undefined) return controller.close();
+          controller.enqueue(new TextEncoder().encode(chunk));
+        },
+      }),
+      duplex: "half",
+    };
+    const result = await read(await server.router.handle(new Request("http://localhost/datafn/public-links/resolve", init)));
+    expect(result.status).toBe(400);
+    expect(result.body.error.code).toBe("DFQL_INVALID");
+  });
+
+  it("shares one body read between text and json parsers", async () => {
+    const server = await start();
+    const token = await createToken(server);
+    server.router.use(async (_request, context, next) => {
+      expect(await context.text()).toBe(JSON.stringify({ token }));
+      expect(await context.json()).toBe(await context.json());
+      return next();
+    });
+    const result = await resolve(server, token);
+    expect(result.status).toBe(200);
+    expect(result.body.result.resource).toBe("linkTag");
+  });
+
+  it.each([
+    ["formData", "text"],
+    ["text", "formData"],
+  ] as const)("shares one body read when middleware calls %s then %s", async (...parsers) => {
+    const server = await start();
+    const token = await createToken(server);
+    const fileBytes = new Uint8Array([0, 255, 128, 10]);
+    const form = new FormData();
+    form.set("label", "example");
+    form.set("file", new Blob([fileBytes]), "example.bin");
+    const parsed: { text?: string; formData?: FormData } = {};
+    server.router.use(async (_request, context, next) => {
+      for (const parser of parsers) Object.assign(parsed, { [parser]: await context[parser]() });
+      return next();
+    });
+    const result = await read(await server.router.handle(new Request("http://localhost/datafn/public-links/resolve", {
+      method: "POST",
+      headers: { "x-datafn-public-link-token": token },
+      body: form,
+    })));
+    expect(result.status).toBe(200);
+    expect(result.body.result.resource).toBe("linkTag");
+    expect(parsed.text).toContain("example.bin");
+    expect(parsed.formData?.get("label")).toBe("example");
+    const file = parsed.formData?.get("file") as File;
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(fileBytes);
+  });
+
   it("forwards cancellation when middleware discards a body without reading it", async () => {
     const server = await start();
     let canceled = false;

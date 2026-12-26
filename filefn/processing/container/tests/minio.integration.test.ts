@@ -13,13 +13,12 @@
  */
 import { fileURLToPath } from 'node:url';
 import { createOCRProcessor, createPdfPreviewProcessor, createThumbnailProcessor } from '@filefn/processing';
-import { createFileFn } from '@filefn/server';
 import type { StorageAdapter } from '@superfunctions/storage';
 import { createR2StorageAdapter } from '@superfunctions/storage-r2';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startContainer, type RunningContainer } from '../src/main.js';
-import { sharedDatabase } from './fixtures/shared-database.js';
+import { createProducer, postJob, put } from './helpers.js';
 
 const endpoint = process.env.STORAGE_R2_S3_ENDPOINT;
 const withOcr = process.env.FILEFN_CONTAINER_IT_OCR === '1';
@@ -63,13 +62,6 @@ function onePagePdf(): Uint8Array {
   return new TextEncoder().encode(pdf);
 }
 
-async function put(storage: StorageAdapter, key: string, data: Uint8Array, contentType: string): Promise<void> {
-  const upload = await storage.signUploadUrl!({ key, expiresInSeconds: 300, constraints: { contentType, contentLength: data.length } });
-  const response = await fetch(upload.url, { method: 'PUT', headers: upload.headers, body: new Uint8Array(data) });
-  await response.arrayBuffer();
-  expect(response.status).toBe(200);
-}
-
 async function readObject(storage: StorageAdapter, key: string): Promise<Uint8Array> {
   return new Uint8Array(await new Response(await storage.openDownloadStream!({ key })).arrayBuffer());
 }
@@ -77,41 +69,8 @@ async function readObject(storage: StorageAdapter, key: string): Promise<Uint8Ar
 describe.skipIf(!endpoint)('processing container against MinIO and an in-memory database', () => {
   let container: RunningContainer;
   let storage: StorageAdapter;
-  const jobs: Record<string, unknown>[] = [];
+  const jobs: unknown[] = [];
   const written: string[] = [];
-
-  /** The producer side: a FileFn on the same database and bucket that enqueues jobs instead of running them. */
-  const producer = () => createFileFn({
-    database: sharedDatabase,
-    storage,
-    policies: [{ name: 'media', contentTypes: ['image/png', 'application/pdf'], visibility: 'shared' }],
-    processing: {
-      enabled: true,
-      processors: [
-        createThumbnailProcessor(),
-        createPdfPreviewProcessor(),
-        ...(withOcr ? [createOCRProcessor()] : []),
-      ],
-      flowFn: {
-        getQueue: () => ({
-          name: 'filefn.processing',
-          async add(job: unknown) {
-            jobs.push(JSON.parse(JSON.stringify(job)));
-            return { jobId: `job_${jobs.length}` };
-          },
-        }),
-      },
-    },
-  });
-
-  async function postJob(job: unknown, attempts = 1) {
-    const response = await fetch(`http://127.0.0.1:${container.port}/jobs`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` },
-      body: JSON.stringify({ job, attempts }),
-    });
-    return { status: response.status, body: (await response.json()) as { outcome: { status: string; artifactsCreated?: number } } };
-  }
 
   beforeAll(async () => {
     storage = createR2StorageAdapter({
@@ -136,7 +95,11 @@ describe.skipIf(!endpoint)('processing container against MinIO and an in-memory 
   });
 
   it('produces a thumbnail and a first-page PDF preview in the bucket and the database', async () => {
-    const fileFn = producer();
+    const fileFn = createProducer(storage, [
+      createThumbnailProcessor(),
+      createPdfPreviewProcessor(),
+      ...(withOcr ? [createOCRProcessor()] : []),
+    ], jobs);
     const png = new Uint8Array(await sharp({ create: { width: 640, height: 480, channels: 3, background: '#3366cc' } }).png().toBuffer());
     const pdf = onePagePdf();
     const sources = [
@@ -162,7 +125,7 @@ describe.skipIf(!endpoint)('processing container against MinIO and an in-memory 
     expect(jobs).toHaveLength(2);
 
     for (const job of jobs) {
-      const { status, body } = await postJob(job);
+      const { status, body } = await postJob(container, TOKEN, job);
       expect(status).toBe(200);
       expect(body.outcome).toMatchObject({ status: 'completed' });
       expect(body.outcome.artifactsCreated).toBeGreaterThan(0);
@@ -200,6 +163,6 @@ describe.skipIf(!endpoint)('processing container against MinIO and an in-memory 
     }
 
     // A redelivery of a finished job runs nothing again.
-    expect((await postJob(jobs[0], 2)).body.outcome).toEqual({ status: 'duplicate' });
+    expect((await postJob(container, TOKEN, jobs[0], 2)).body.outcome).toEqual({ status: 'duplicate' });
   });
 });

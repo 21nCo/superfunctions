@@ -24,20 +24,21 @@ export interface CliResult { code: number; json: Record<string, any> }
 /** The project ID of every generic fixture manifest. */
 export const QUALIFICATION_PROJECT_ID = "qualification";
 
-const LIFECYCLE_STATES: ReadonlySet<unknown> = new Set(["planning", "starting", "ready", "degraded", "failed", "stopped"]);
+/** The exit code devfn status gives each lifecycle state. */
+const STATUS_EXIT_CODES: ReadonlyMap<unknown, number> = new Map([["ready", 0], ["stopped", 0], ["degraded", 2], ["failed", 2], ["planning", 3], ["starting", 3], ["stopping", 3]]);
 
 /** A devfn status that answered for the owner it was asked about. */
-export type OwnedStatus = Record<string, any> & { state: "planning" | "starting" | "ready" | "degraded" | "failed" | "stopped"; instanceId: string };
+export type OwnedStatus = Record<string, any> & { state: "planning" | "starting" | "ready" | "stopping" | "degraded" | "failed" | "stopped"; instanceId: string };
 
 /**
- * The status result when it is a readable answer for owner: exit 0 with a
- * lifecycle state and that owner's instance ID. DevFn answers every state so,
- * degraded and failed ones with ok false too. An unparseable, timed-out or
+ * The status result when it is a readable answer for owner: a lifecycle
+ * state with the exit code DevFn gives it (0 for ready and stopped, 2 for
+ * degraded and failed, 3 for a transition) and that owner's instance ID. An unparseable, timed-out or
  * killed command, or another owner's answer, reads nothing: no negative or
  * not-ready claim rests on it.
  */
 export function ownedStatus(result: CliResult, owner: string): OwnedStatus | undefined {
-  return result.code === 0 && LIFECYCLE_STATES.has(result.json.state) && result.json.instanceId === owner ? result.json as OwnedStatus : undefined;
+  return STATUS_EXIT_CODES.get(result.json.state) === result.code && result.json.instanceId === owner ? result.json as OwnedStatus : undefined;
 }
 
 /**
@@ -48,8 +49,8 @@ export function ownedStatus(result: CliResult, owner: string): OwnedStatus | und
 export const SHIPPED_ERRORS = {
   /** A start whose node exits before it is healthy. */
   startupFailure: ["DEVFN_START_FAILED"],
-  /** The losing one of two concurrent starts: it found the winner's ready lifecycle, or timed out waiting for its lock. */
-  concurrentStart: ["DEVFN_ALREADY_RUNNING", "DEVFN_REGISTRY_LOCK_TIMEOUT"],
+  /** A concurrent start that timed out waiting for the other's lock; one that waited returns the other's lifecycle. */
+  concurrentStart: ["DEVFN_REGISTRY_LOCK_TIMEOUT"],
 } as const satisfies Record<string, readonly string[]>;
 
 /** Whether result is DevFn's own report of one of codes. */
@@ -490,7 +491,8 @@ export class LiveHost {
       await delay(15_000);
       result = await this.devfn(cwd, ["down"]);
     }
-    if (result.code !== 0 && result.json.error?.code !== "DEVFN_NOT_RUNNING") throw new Error(`devfn down failed: ${JSON.stringify(result.json.error)}`);
+    // Exit 2 is a stop that left something behind, which the read-back after it names.
+    if (result.code !== 0 && result.code !== 2) throw new Error(`devfn down failed: ${JSON.stringify(result.json.error)}`);
   }
 
   /** A committed generic fixture repository named for the run. */
@@ -518,7 +520,11 @@ export class LiveHost {
   }
 
   /** Trust the run's own fixture manifest at this checkout, in the run state directory only. */
-  public async trust(cwd: string): Promise<void> { await this.must(cwd, ["status", "--trust"]); }
+  public async trust(cwd: string): Promise<void> {
+    // The approval is recorded whatever state status then reports, also one with a nonzero exit code.
+    const result = await this.devfn(cwd, ["status", "--trust"]);
+    if (STATUS_EXIT_CODES.get(result.json.state) !== result.code) throw new Error(`devfn status --trust failed: ${JSON.stringify(result.json.error ?? result.json).slice(0, 2000)}`);
+  }
 
   private async git(cwd: string, args: readonly string[]): Promise<void> {
     const result = await this.exec("git", args, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });

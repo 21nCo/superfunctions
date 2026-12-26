@@ -11,6 +11,154 @@ import {
 } from "../src/index.js";
 
 describe("OpenAPI generation", () => {
+  it.each(["internal", "hidden"] as const)("omits routes and private schemas with meta.%s set to true", (flag) => {
+    const sharedSchema = { type: "string", title: "UserId" };
+    const privateSchema = { type: "integer", title: "AdminStats" };
+    const handler = () => Response.json({});
+    const router = createRouter({
+      routes: [
+        {
+          method: "GET",
+          path: "/admin/stats",
+          handler,
+          meta: apiSchema({
+            [flag]: true,
+            tags: ["admin"],
+            responses: {
+              200: { description: "Admin stats", schema: privateSchema },
+              404: { description: "User not found", schema: sharedSchema },
+            },
+          }),
+        },
+        {
+          method: "GET",
+          path: "/users",
+          handler,
+          meta: apiSchema({
+            internal: false,
+            hidden: false,
+            responses: { 200: { description: "OK", schema: sharedSchema } },
+          }),
+        },
+      ],
+    });
+
+    const doc = fromRouter(router, { info: { title: "Test API", version: "1.0.0" } });
+
+    expect(Object.keys(doc.paths)).toEqual(["/users"]);
+    expect(doc.paths["/users"]?.get?.responses["200"]).toMatchObject({
+      content: { "application/json": { schema: sharedSchema } },
+    });
+    expect(JSON.stringify(doc)).not.toContain(privateSchema.title);
+    expect(doc.tags).toBeUndefined();
+  });
+
+  it("applies metadata and prefix exclusions together, even when include matches", () => {
+    const handler = () => Response.json({});
+    const router = createRouter({
+      routes: [
+        { method: "GET", path: "/admin/stats", handler, meta: { internal: true } },
+        { method: "GET", path: "/debug/info", handler },
+        { method: "GET", path: "/users", handler },
+        { method: "POST", path: "/users", handler, meta: { hidden: true } },
+      ],
+    });
+
+    const doc = fromRouter(router, {
+      info: { title: "Test API", version: "1.0.0" },
+      basePath: "/v1",
+      include: ["/v1/"],
+      exclude: ["/v1/debug/"],
+    });
+
+    expect(Object.keys(doc.paths)).toEqual(["/v1/users"]);
+    expect(Object.keys(doc.paths["/v1/users"] ?? {})).toEqual(["get"]);
+  });
+
+  it("applies route metadata to descriptions passed directly to generateOpenAPI", () => {
+    const doc = generateOpenAPI(
+      [{
+        method: "GET",
+        path: "/admin/stats",
+        tags: ["admin"],
+        parameters: [],
+        responses: { 200: { description: "OK" } },
+        meta: { internal: true },
+      }],
+      { info: { title: "Test API", version: "1.0.0" } }
+    );
+
+    expect(doc.paths).toEqual({});
+    expect(doc.tags).toBeUndefined();
+  });
+
+  describe("a published route that references an internal route", () => {
+    const handler = () => Response.json({});
+    const info = { title: "Test API", version: "1.0.0" };
+    const internalRef = { $ref: "#/paths/~1admin~1{id}/get/responses/200/content/application~1json/schema" };
+    const routerWith = (body: Record<string, unknown>, flag = "internal") =>
+      createRouter({
+        routes: [
+          {
+            method: "GET",
+            path: "/admin/:id",
+            handler,
+            meta: { [flag]: true, responses: { 200: { description: "OK", schema: { type: "string" } } } },
+          },
+          { method: "POST", path: "/users", handler, meta: { body } },
+        ],
+      });
+
+    it.each([
+      ["internal", internalRef],
+      ["hidden", internalRef],
+      ["internal", { type: "object", properties: { name: { type: "array", items: internalRef } } }],
+      ["internal", { $ref: internalRef.$ref.replace("{id}", "%7Bid%7D") }],
+    ])("fails and names both routes (%s, %j)", (flag, body) => {
+      expect(() => fromRouter(routerWith(body, flag), { info })).toThrow(
+        /Published route POST \/users references a schema of internal route GET \/admin\/\{id\}.*Define the shared schema/
+      );
+    });
+
+    it("fails for descriptions passed directly and for an internal route outside the prefixes", () => {
+      expect(() => fromRouter(routerWith(internalRef), { info, include: ["/users"] })).toThrow(/internal route GET/);
+      const response = { 200: { description: "OK" } };
+      const content = { "application/json": { schema: internalRef } };
+      expect(() =>
+        generateOpenAPI(
+          [
+            { method: "GET", path: "/admin/{id}", parameters: [], responses: response, meta: { internal: true } },
+            { method: "POST", path: "/users", parameters: [], requestBody: { content }, responses: response, meta: {} },
+          ],
+          { info }
+        )
+      ).toThrow(/internal route GET/);
+    });
+
+    it.each([
+      ["example data", { type: "object", example: internalRef }],
+      ["a schema with its own $id", { $id: "https://example.com/user", properties: { name: internalRef } }],
+      ["a published route", { $ref: "#/paths/~1users/post/responses/200" }],
+    ])("does not fail for %s", (_label, body) => {
+      expect(Object.keys(fromRouter(routerWith(body), { info }).paths)).toEqual(["/users"]);
+    });
+
+    it("does not read the metadata of an internal route", () => {
+      const router = createRouter({
+        routes: [
+          { method: "GET", path: "/admin", handler, meta: { internal: true, responses: { 200: null } } },
+          { method: "GET", path: "/users", handler },
+        ],
+      });
+      expect(Object.keys(fromRouter(router, { info }).paths)).toEqual(["/users"]);
+    });
+
+    it("keeps exclude as it is: a reference into an excluded route does not fail", () => {
+      const doc = fromRouter(routerWith(internalRef, "published"), { info, exclude: ["/admin/"] });
+      expect(Object.keys(doc.paths)).toEqual(["/users"]);
+    });
+  });
+
   it("TV-OPENAPI-001: generates a valid OpenAPI 3.1 document", async () => {
     const routes: IntrospectedRoute[] = [
       {

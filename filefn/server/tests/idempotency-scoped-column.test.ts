@@ -232,6 +232,20 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
     expect((await server.init(ALICE, KEY)).uploadSessionId).not.toBe(done.uploadSessionId);
   });
 
+  it('keeps an expired legacy session until the sweep can confirm its storage target', async () => {
+    const server = makeServer();
+    const { uploadSessionId } = await server.upload(ALICE, KEY);
+    await server.storeAsLegacy(uploadSessionId, KEY, { expiresAt: past(), policy: 'test-unregistered-policy' });
+
+    expect(await server.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    expect(await server.session(uploadSessionId)).toMatchObject({ idempotencyKey: KEY });
+
+    server.fileFn.policies.define('test-unregistered-policy', { contentTypes: ['text/plain'], visibility: 'private' });
+    expect(await server.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(await server.session(uploadSessionId)).toBeNull();
+    expect(await server.versions()).toHaveLength(1);
+  });
+
   describe('shared rows fixture', () => {
     const { cases } = JSON.parse(
       readFileSync(new URL('../../python/tests/fixtures/upload_idempotency_rows.json', import.meta.url), 'utf8'),

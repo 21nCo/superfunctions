@@ -58,7 +58,8 @@ async function resolveHeaders(
   return typeof headers === 'function' ? await headers() : headers;
 }
 
-async function resolveToken(
+/** The bearer token as requests send it: resolved and trimmed, `undefined` when empty. */
+export async function resolveToken(
   token: AuthFnBearerTokenProvider | undefined,
 ): Promise<string | undefined> {
   const value = typeof token === 'function' ? await token() : token;

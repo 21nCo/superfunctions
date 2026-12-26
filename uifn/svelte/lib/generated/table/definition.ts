@@ -1,5 +1,6 @@
 import { TableContract, type TableProps } from '@uifn/core/primitives/table';
 import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import { createUIFnStickyHeaderAdapterBinding } from '@uifn/dom';
 
 export const TableDefinition: SveltePrimitiveDefinition<TableProps> = {
   name: 'Table',
@@ -9,4 +10,5 @@ export const TableDefinition: SveltePrimitiveDefinition<TableProps> = {
   inputNames: ["striped"],
   contextKey: Symbol('uifn.Table'),
   contract: TableContract as never,
+  domBindings: [/* @__PURE__ */ createUIFnStickyHeaderAdapterBinding({"header":"header","property":"--uifn-table-header-rendered-size"})],
 };

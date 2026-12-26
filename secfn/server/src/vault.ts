@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { Adapter, WhereClause } from "@superfunctions/db";
 import {
   buildSecretAad,
@@ -19,6 +19,7 @@ import type {
   SecretSetRecord,
   SecretVersionRecord,
   ServiceTokenRecord,
+  SecurityAuditEvent,
   SecurityScanRun,
 } from "@secfn/core";
 import { SecFnForbiddenError, SecFnNotFoundError, SecFnValidationError } from "@secfn/core";
@@ -127,8 +128,12 @@ export interface CreateServiceTokenInput extends SecretScope {
   createdBy: string;
 }
 
+/** The canonical IDs a runtime request resolved to while its token was verified. */
+export type RuntimeAuditScope = Pick<SecretScope, "tenantId" | "namespaceId" | "environmentId">;
+
 export interface VerifiedRuntimeToken {
   token: ServiceTokenRecord;
+  auditScope?: RuntimeAuditScope;
 }
 
 /**
@@ -141,6 +146,7 @@ export class RuntimeTokenBindingError extends SecFnForbiddenError {
     message: string,
     readonly tokenId: string,
     readonly tokenTenantId?: string,
+    readonly auditScope?: RuntimeAuditScope,
   ) {
     super(message);
     this.name = "RuntimeTokenBindingError";
@@ -229,7 +235,54 @@ export class VaultService {
     ];
   }
 
+  /**
+   * Finds one environment without creating anything. An ID matches that
+   * environment of the tenant, unless a namespace other than the given one
+   * owns it. A name matches the namespace's own environment first, then the
+   * inherited one, however many environments the tenant has.
+   */
+  async lookupEnvironment(input: { tenantId: string; namespaceId?: string; environmentId?: string; environment?: string }): Promise<EnvironmentRecord | null> {
+    const { tenantId, namespaceId, environmentId, environment } = input;
+    if (environmentId) {
+      const row = await this.db.findOne<EnvironmentRecord>({ model: "secfn_environments", where: [
+        { field: "id", operator: "eq", value: environmentId },
+        { field: "tenantId", operator: "eq", value: tenantId },
+      ] });
+      const inNamespace = !namespaceId || !row?.namespaceId || row.namespaceId === namespaceId;
+      return row?.id === environmentId && inTenant(row, tenantId) && inNamespace ? row : null;
+    }
+    return this.lookupEnvironmentName({ tenantId, namespaceId, environment });
+  }
+
+  private async lookupEnvironmentName({ namespaceId, ...input }: { tenantId?: string; namespaceId?: string; environment?: string }, tenantless = false): Promise<EnvironmentRecord | null> {
+    const own = namespaceId ? await this.findEnvironment({ ...input, namespaceId }, tenantless) : null;
+    return own ?? this.findEnvironment(input, tenantless);
+  }
+
+  /**
+   * The namespace ID a denial is filed under, found without creating anything
+   * by the namespace's exact slug now; labels do not count. What does not
+   * resolve, or fails to, has no ID: a denial is always audited.
+   */
+  async lookupAuditScope({ tenantId, namespace }: Pick<SecretScope, "tenantId" | "namespace">): Promise<{ namespaceId?: string }> {
+    const slug = normalizeSlug(namespace ?? "");
+    if (!tenantId || !slug) return {};
+    try {
+      const rows = await this.db.findMany<NamespaceRecord>({ model: "secfn_namespaces", where: [
+        { field: "tenantId", operator: "eq", value: tenantId },
+        { field: "slug", operator: "eq", value: slug },
+      ], limit: 1000 });
+      // Some databases also match a slug that only compares equal, so it is checked again.
+      return { namespaceId: rows.find((row) => row.slug === slug && inTenant(row, tenantId))?.id };
+    } catch { return {}; } // Also when the adapter throws before it returns a promise.
+  }
+
   async createEnvironment(input: CreateEnvironmentInput): Promise<EnvironmentRecord> {
+    if (input.namespaceId || input.namespace) return this.insertEnvironment(input);
+    return this.withNameCheck((vault) => vault.insertEnvironment(input));
+  }
+
+  private async insertEnvironment(input: CreateEnvironmentInput): Promise<EnvironmentRecord> {
     const name = normalizeName(input.name);
     if (!name) throw new SecFnValidationError("Environment name is required");
     const namespace = input.namespaceId || input.namespace
@@ -248,7 +301,7 @@ export class VaultService {
     return this.db.create<EnvironmentRecord>({
       model: "secfn_environments",
       data: {
-        id: generateId("env"),
+        id: namespaceId ? generateId("env") : await this.inheritedEnvironmentId(tenantId, name),
         tenantId,
         namespaceId,
         name,
@@ -261,7 +314,58 @@ export class VaultService {
     });
   }
 
+  /**
+   * Returns the tenant's inherited environment of this name, creating it when
+   * missing. Concurrent calls all get the same one.
+   */
+  async provisionInheritedEnvironment(input: { tenantId?: string; name: string; createdBy: string }): Promise<EnvironmentRecord> {
+    const { tenantId, name, createdBy } = input;
+    const find = () => this.findEnvironment({ tenantId, environment: name });
+    const existing = await find();
+    if (existing) return existing;
+    try {
+      return await this.createEnvironment({ tenantId, name, createdBy });
+    } catch (error) {
+      const winner = await find();
+      if (winner) return winner;
+      throw error;
+    }
+  }
+
+  // Runs a check that a name is free together with the write that takes it, so
+  // a create and a rename cannot both take one inherited name. Databases
+  // without serializable transactions keep the plain check.
+  private async withNameCheck<T>(operation: (vault: VaultService) => Promise<T>): Promise<T> {
+    const { configurableIsolation, isolation } = this.db.capabilities.transactions;
+    if (!configurableIsolation || !isolation?.includes("serializable")) return operation(this);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.inTransaction("serializable", operation);
+      } catch (error) {
+        if (attempt === 10 || !isSerializationFailure(error)) throw error;
+      }
+    }
+  }
+
+  // A unique index with a null namespaceId does not stop two inherited
+  // environments of one name, so their ID is derived from the name and the
+  // primary key does. An ID kept by a since renamed environment is not reused:
+  // the next one is derived from it, so concurrent calls still agree.
+  private async inheritedEnvironmentId(tenantId: string | undefined, name: string): Promise<string> {
+    const seed = [tenantId ?? null, name];
+    for (;;) {
+      const id = `env_${createHash("sha256").update(JSON.stringify(seed)).digest("hex").slice(0, 32)}`;
+      const holder = await this.db.findOne<EnvironmentRecord>({ model: "secfn_environments", where: [{ field: "id", operator: "eq", value: id }] });
+      if (!holder || holder.name === name) return id;
+      seed[2] = id;
+    }
+  }
+
   async updateEnvironment(id: string, input: UpdateEnvironmentInput): Promise<EnvironmentRecord> {
+    return input.name === undefined ? this.saveEnvironment(id, input) : this.withNameCheck((vault) => vault.saveEnvironment(id, input));
+  }
+
+  private async saveEnvironment(id: string, input: UpdateEnvironmentInput): Promise<EnvironmentRecord> {
     const existing = await this.getEnvironment(id);
     const data: Partial<EnvironmentRecord> = { updatedAt: nowIso() };
     if (input.name !== undefined) {
@@ -618,6 +722,7 @@ export class VaultService {
       tenantId: existing.tenantId,
       namespaceId: existing.namespaceId,
       namespace: existing.namespace,
+      environmentId: existing.environmentId,
       actorId: input.actorId,
       resource: `secret-set:${existing.name}`,
       action: "update",
@@ -628,19 +733,25 @@ export class VaultService {
 
   private async withSetLock<T>(setId: string, operation: (vault: VaultService) => Promise<T>): Promise<T> {
     if (!this.db.capabilities.transactions.configurableIsolation || !this.db.capabilities.transactions.isolation?.includes("read_committed")) throw new SecFnValidationError("Secret set mutation requires read_committed transaction support");
-    return this.db.transaction(async trx => {
+    return this.inTransaction("read_committed", async (vault) => {
       // Updating the parent takes a database row lock shared by all member writers.
-      await trx.update({ model: "secfn_secret_sets", where: [{ field: "id", operator: "eq", value: setId }], data: { updatedAt: nowIso() } });
+      await vault.db.update({ model: "secfn_secret_sets", where: [{ field: "id", operator: "eq", value: setId }], data: { updatedAt: nowIso() } });
+      return operation(vault);
+    });
+  }
+
+  private inTransaction<T>(isolationLevel: "read_committed" | "serializable", operation: (vault: VaultService) => Promise<T>): Promise<T> {
+    return this.db.transaction(async trx => {
       const scopedDb = new Proxy(trx as unknown as Adapter, {
         get(target, property) {
-          if (property === "transaction") return async () => { throw new SecFnValidationError("Nested secret-set transactions are not supported"); };
+          if (property === "transaction") return async () => { throw new SecFnValidationError("Nested vault transactions are not supported"); };
           if (property === "close") return async () => {};
           const value = Reflect.get(target, property, target);
           return typeof value === "function" ? value.bind(target) : value;
         },
       });
       return operation(new VaultService(scopedDb, this.keyProvider, this.audit));
-    }, { isolationLevel: "read_committed" });
+    }, { isolationLevel });
   }
 
   async addSecretSetMember(setId: string, secretId: string, alias?: string): Promise<SecretSetMemberRecord> {
@@ -745,6 +856,7 @@ export class VaultService {
       tenantId: set.tenantId,
       namespaceId: set.namespaceId,
       namespace: set.namespace,
+      environmentId: set.environmentId,
       actorId,
       resource: `secret-set:${set.name}`,
       action: "delete",
@@ -784,6 +896,7 @@ export class VaultService {
       tenantId: set.tenantId,
       namespaceId: set.namespaceId,
       namespace: set.namespace,
+      environmentId: set.environmentId,
       actorId: input.actorId,
       ip: input.ip,
       userAgent: input.userAgent,
@@ -807,6 +920,8 @@ export class VaultService {
         if (namespace && namespace.id !== environment.namespaceId) throw new SecFnValidationError("Token scope mismatch");
         namespace = await this.ensureNamespace({ tenantId: input.tenantId, namespaceId: environment.namespaceId, createdBy: input.createdBy, create: false });
       }
+      // Without a tenant in the input, the IDs alone could still name two tenants.
+      if (namespace && (namespace.tenantId ?? null) !== (environment.tenantId ?? null)) throw new SecFnNotFoundError("Environment not found");
     }
     const token = `secfn_${randomBytes(24).toString("base64url")}`;
     const record: ServiceTokenRecord = {
@@ -821,6 +936,11 @@ export class VaultService {
       createdBy: input.createdBy,
       createdAt: nowIso(),
     };
+    // A token without a namespace works in every namespace, so its environment
+    // name alone names no single environment.
+    const auditEnvironment = environment ?? (namespace && (record.tenantId || isTenantless(namespace)) && record.environment
+      ? await this.lookupEnvironmentName({ tenantId: record.tenantId, namespaceId: namespace.id, environment: record.environment }, isTenantless(namespace))
+      : undefined);
     // Audit first, then store. The token only becomes usable once its row
     // exists, and the row is written only after the creation audit succeeded,
     // so an audit failure (or a crash at any point) fails closed: at worst an
@@ -831,7 +951,9 @@ export class VaultService {
       // Lifecycle event, not a violation: same severity as token revocation.
       severity: "info",
       tenantId: record.tenantId,
+      namespaceId: namespace?.id,
       namespace: record.namespace,
+      environmentId: auditEnvironment?.id,
       environment: record.environment,
       actorId: input.createdBy,
       resource: `service-token:${record.id}`,
@@ -853,11 +975,26 @@ export class VaultService {
       where: [{ field: "id", operator: "eq", value: id }],
       data: { revokedAt: nowIso() },
     });
+    // A token stores names only, and another namespace may use its slug by now,
+    // so the IDs come from its creation event. Without them the event stays
+    // visible to tenant-wide readers only. The token is revoked by now, so a
+    // failed lookup must not stop the event.
+    let created: SecurityAuditEvent | null = null;
+    try {
+      created = await this.db.findOne<SecurityAuditEvent>({ model: "secfn_audit_events", where: [
+        { field: "type", operator: "eq", value: "policy_violation" },
+        { field: "resource", operator: "eq", value: `service-token:${id}` },
+        { field: "action", operator: "eq", value: "create" },
+        { field: "tenantId", operator: "eq", value: token.tenantId ?? null },
+      ] });
+    } catch { /* Also when the adapter throws before it returns a promise. */ }
     await this.audit.write({
       type: "policy_violation",
       severity: "info",
       tenantId: token.tenantId,
+      namespaceId: created?.namespaceId ?? undefined,
       namespace: token.namespace,
+      environmentId: created?.environmentId ?? undefined,
       environment: token.environment,
       actorId,
       resource: `service-token:${id}`,
@@ -883,18 +1020,33 @@ export class VaultService {
     const environment = scope.environmentId
       ? await this.ensureEnvironment({ ...scope, namespaceId: namespace?.id, createdBy: "system", create: false })
       : undefined;
+    // Fixed here, so a rename before a later denial cannot file that denial
+    // under a sibling. A failed lookup leaves the ID out and stops no read.
+    // Without a namespace the read uses the default one, if that exists. One
+    // that does not exist (null, not undefined) still leaves the inherited environment.
+    const { tenantId } = scope;
+    // The row the request resolved to can prove that the scope has no tenant.
+    const resolved = namespace ?? environment;
+    const tenantless = !tenantId && resolved ? isTenantless(resolved) : false;
+    const auditNamespace = namespace ?? ((tenantId || tenantless) && !scope.namespace
+      ? await this.findNamespace({ tenantId, namespace: DEFAULT_NAMESPACE }, tenantless).catch(() => undefined)
+      : null);
+    const auditEnvironment = environment ?? ((tenantId || tenantless) && auditNamespace !== undefined
+      ? await this.lookupEnvironmentName({ tenantId, namespaceId: auditNamespace?.id, environment: scope.environment ?? DEFAULT_ENVIRONMENT }, tenantless).catch(() => null)
+      : null);
+    const auditScope = { tenantId, namespaceId: auditNamespace?.id, environmentId: auditEnvironment?.id };
     if (token.namespace && token.namespace !== (namespace?.slug ?? normalizeSlug(scope.namespace ?? ""))) {
-      throw new RuntimeTokenBindingError("Runtime token namespace mismatch", token.id, token.tenantId);
+      throw new RuntimeTokenBindingError("Runtime token namespace mismatch", token.id, token.tenantId, auditScope);
     }
     if (token.environment && token.environment !== (environment?.name ?? normalizeName(scope.environment ?? DEFAULT_ENVIRONMENT))) {
-      throw new RuntimeTokenBindingError("Runtime token environment mismatch", token.id, token.tenantId);
+      throw new RuntimeTokenBindingError("Runtime token environment mismatch", token.id, token.tenantId, auditScope);
     }
     await this.db.update({
       model: "secfn_service_tokens",
       where: [{ field: "id", operator: "eq", value: token.id }],
       data: { lastUsedAt: nowIso() },
     });
-    return { token };
+    return { token, auditScope };
   }
 
   async readRuntimeSecret(
@@ -1080,7 +1232,7 @@ export class VaultService {
       if (global) return global;
       if (input.create === false) throw new SecFnNotFoundError("Environment not found", { environment: input.environment });
     }
-    return this.createEnvironment({
+    return this.provisionInheritedEnvironment({
       tenantId: input.tenantId,
       name: input.environment ?? DEFAULT_ENVIRONMENT,
       createdBy: input.createdBy,
@@ -1092,25 +1244,25 @@ export class VaultService {
       model: "secfn_namespaces",
       where: [{ field: "id", operator: "eq", value: id }],
     });
-    if (!row) throw new SecFnNotFoundError("Namespace not found", { id });
+    // Some databases also match an ID or a name that only compares equal, so it is checked again.
+    if (row?.id !== id) throw new SecFnNotFoundError("Namespace not found", { id });
     return row;
   }
 
-  private async findNamespace(input: { tenantId?: string; namespace?: string }): Promise<NamespaceRecord | null> {
+  // Without a tenant, findNamespace and findEnvironment match any tenant's rows.
+  // The audit lookups pass `tenantless` to match only rows stored without one.
+  private async findNamespace(input: { tenantId?: string; namespace?: string }, tenantless = false): Promise<NamespaceRecord | null> {
     const value = normalizeSlug(input.namespace ?? "");
     if (!value) return null;
-    const scope: WhereClause[] = input.tenantId
-      ? [{ field: "tenantId", operator: "eq", value: input.tenantId }]
+    const scope: WhereClause[] = tenantless || input.tenantId
+      ? [{ field: "tenantId", operator: "eq", value: tenantless ? null : input.tenantId }]
       : [];
-    const bySlug = await this.db.findOne<NamespaceRecord>({
+    const find = async (field: "slug" | "label", match: string | undefined) => (await this.db.findMany<NamespaceRecord>({
       model: "secfn_namespaces",
-      where: [...scope, { field: "slug", operator: "eq", value }],
-    });
-    if (bySlug || input.namespace === undefined) return bySlug;
-    return this.db.findOne<NamespaceRecord>({
-      model: "secfn_namespaces",
-      where: [...scope, { field: "label", operator: "eq", value: input.namespace }],
-    });
+      where: [...scope, { field, operator: "eq", value: match }],
+      limit: 1000,
+    })).find((row) => row[field] === match && (tenantless ? isTenantless(row) : inTenant(row, input.tenantId || undefined))) ?? null;
+    return await find("slug", value) ?? find("label", input.namespace);
   }
 
   private async getEnvironment(id: string): Promise<EnvironmentRecord> {
@@ -1118,22 +1270,22 @@ export class VaultService {
       model: "secfn_environments",
       where: [{ field: "id", operator: "eq", value: id }],
     });
-    if (!row) throw new SecFnNotFoundError("Environment not found", { id });
+    if (row?.id !== id) throw new SecFnNotFoundError("Environment not found", { id });
     return row;
   }
 
-  private async findEnvironment(input: { tenantId?: string; namespaceId?: string; environment?: string }): Promise<EnvironmentRecord | null> {
+  private async findEnvironment(input: { tenantId?: string; namespaceId?: string; environment?: string }, tenantless = false): Promise<EnvironmentRecord | null> {
     const name = normalizeName(input.environment ?? "");
     if (!name) return null;
-    const where: WhereClause[] = [];
-    if (input.tenantId !== undefined) where.push({ field: "tenantId", operator: "eq", value: input.tenantId });
-    if (input.namespaceId !== undefined) where.push({ field: "namespaceId", operator: "eq", value: input.namespaceId });
-    const rows = await this.db.findMany<EnvironmentRecord>({
-      model: "secfn_environments",
-      where,
-      limit: 1000,
-    });
-    return rows.find((row) => row.name === name && (input.namespaceId !== undefined ? row.namespaceId === input.namespaceId : !row.namespaceId)) ?? null;
+    // The whole identity is in the query, so no page limit can hide the row.
+    const where: WhereClause[] = [
+      { field: "name", operator: "eq", value: name },
+      { field: "namespaceId", operator: "eq", value: input.namespaceId ?? null },
+    ];
+    if (tenantless || input.tenantId !== undefined) where.push({ field: "tenantId", operator: "eq", value: tenantless ? null : input.tenantId });
+    // Some databases compare text without case, so the whole identity is checked again.
+    const rows = await this.db.findMany<EnvironmentRecord>({ model: "secfn_environments", where, limit: 1000 });
+    return rows.find((row) => row.name === name && (row.namespaceId ?? null) === (input.namespaceId ?? null) && (tenantless ? isTenantless(row) : inTenant(row, input.tenantId))) ?? null;
   }
 
   private async findSecretByKey(key: string, scope: SecretScope): Promise<SecretRecord | null> {
@@ -1360,6 +1512,29 @@ function hasScope(scopes: string[], kind: "secret" | "set", name: string): boole
 function cleanString(value: string | undefined): string | undefined {
   const next = value?.trim();
   return next ? next : undefined;
+}
+
+// Adapters before @superfunctions/db 0.4 pass on the driver's error, often wrapped.
+function isSerializationFailure(error: unknown): boolean {
+  if ((error as Error)?.name === "SerializationFailureError") return true;
+  let cause = error as { code?: unknown; cause?: unknown } | undefined;
+  // A cause chain can be a cycle.
+  for (const seen = new Set<unknown>(); cause && !seen.has(cause); cause = cause.cause as typeof cause) {
+    if (cause.code === "40001") return true;
+    seen.add(cause);
+  }
+  return false;
+}
+
+// Whether a row is exactly in the tenant it was queried by. Some databases
+// compare text without case, so a query alone can return another tenant's row.
+function inTenant(row: { tenantId?: string }, tenantId: string | undefined): boolean {
+  return tenantId === undefined || row.tenantId === tenantId;
+}
+
+// SQL returns null for a missing tenant; other stores leave the field out.
+function isTenantless(row: { tenantId?: string | null }): boolean {
+  return row.tenantId === undefined || row.tenantId === null;
 }
 
 function normalizeSlug(value: string): string {

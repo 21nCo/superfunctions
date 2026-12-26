@@ -11,6 +11,7 @@ const roots = [
   'uifn/adapter-kit/README.md',
   'uifn/components/README.md',
   'uifn/core/README.md',
+  'uifn/design',
   'uifn/examples/README.md',
   'uifn/patterns/README.md',
   'uifn/react/README.md',

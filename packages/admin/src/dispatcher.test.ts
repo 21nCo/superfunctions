@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAdminCapabilityAdapter } from "./adapter.js";
 import { AdminAuditNotPersistedError, MemoryAdminAuditSink } from "./audit.js";
 import { createAdminDispatcher } from "./dispatcher.js";
@@ -1193,7 +1193,7 @@ describe("AdminDispatcher", () => {
     expect(JSON.stringify({ result, events: audit.events })).not.toContain("unexpected-secret");
   });
 
-  it("atomically reserves an idempotency key so concurrent requests execute once", async () => {
+  it.each([["first", 0], ["second", 1]])("atomically reserves an idempotency key so concurrent requests execute once, the %s winning", async (_name, winner) => {
     const base = testManifest().operations[0]!;
     const manifest = testManifest("examplefn", { operations: [{
       ...base,
@@ -1209,14 +1209,31 @@ describe("AdminDispatcher", () => {
     const handler = vi.fn(async () => { await blocked; return { ok: true as const, data: { accepted: true } }; });
     const registry = createAdminRegistry({ adapters: [createAdminCapabilityAdapter(manifest, { "examplefn.records.refresh": handler })], enabledModules: ["examplefn"] });
     const dispatcher = createAdminDispatcher({ registry, audit: new MemoryAdminAuditSink(), idempotency: new MemoryAdminIdempotencyStore() });
+    // Each request hashes its input before it reserves the key, and two hashes started together can finish in either order.
+    // Here both have finished, and the winner goes on just ahead of the other, so both reserve at the same time.
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    let hashed!: () => void;
+    const bothHashed = new Promise<void>((resolve) => { hashed = resolve; });
+    let unfinished = 2;
+    const hashes = vi.spyOn(crypto.subtle, "digest").mockImplementation(async (...input) => {
+      const request = hashes.mock.calls.length - 1;
+      const hash = await digest(...input);
+      unfinished -= 1;
+      if (unfinished === 0) hashed();
+      await bothHashed;
+      if (request !== winner) await Promise.resolve();
+      return hash;
+    });
+    onTestFinished(() => { release(); hashes.mockRestore(); });
     const mutationContext = context({ actor: { id: "user_1", permissions: ["examplefn.records.refresh"] }, idempotencyKey: "atomic" });
     const first = dispatcher.dispatch({ operationId: "examplefn.records.refresh", input: {}, context: mutationContext });
     const second = dispatcher.dispatch({ operationId: "examplefn.records.refresh", input: {}, context: { ...mutationContext, requestId: "req_2" } });
     await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
     release();
-    const [firstResult, secondResult] = await Promise.all([first, second]);
-    expect(firstResult).toMatchObject({ ok: true, data: { accepted: true } });
-    expect(secondResult).toMatchObject({ ok: true, data: { accepted: true }, meta: { idempotencyReplay: true } });
+    const results = await Promise.all([first, second]);
+    expect(results[winner]).toMatchObject({ ok: true, data: { accepted: true } });
+    expect(results[winner]!.meta?.idempotencyReplay).toBeUndefined();
+    expect(results[1 - winner]).toMatchObject({ ok: true, data: { accepted: true }, meta: { idempotencyReplay: true } });
     expect(handler).toHaveBeenCalledTimes(1);
   });
 });

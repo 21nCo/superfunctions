@@ -2,11 +2,11 @@ import { attribution, generatedBy } from "../generate/headers.js";
 import { componentFile } from "./component-file.js";
 import { familyComponentData } from "./family.js";
 import { interactionFiles } from "./interaction.js";
-import { componentIdPrefix, inheritedStrokeProperty, sizeLookup, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
+import { componentIdPrefix, sizeLookup, strokeDeclarations, strokeLookup, svelteStrokeStyle } from "../component-tokens.js";
 import type { Emitter, PreparedIcon } from "./index.js";
 
 function component({
-  name, icon, license, instanceParts, tokenStroke, scopedStroke, revealedParts, visibleScopedStroke, timedIds = false, family,
+  name, icon, license, instanceParts, tokenStroke, scopedStroke, revealedParts, visibleScopedStroke, rootWidth, timedIds = false, family,
 }: PreparedIcon): string {
   const styles = family && familyComponentData(family);
   const details = (styles?.attribution ?? [attribution(license)]).join("\n").replace(/-(?=-)/g, "- ");
@@ -16,7 +16,10 @@ function component({
   const hasIds = styles?.hasIds ?? instanceParts.length > 1;
   const hasTokenStroke = styles?.hasTokenStroke ?? (tokenStroke || scoped);
   const tokenWidth = styles || scoped ? "tokenWidth" : "strokeToken";
-  const rootWidth = styles ? "(interaction ? undefined : tokenWidth)" : tokenWidth;
+  const rootStroke = styles
+    ? '(interaction ? undefined : tokenWidth) ?? rest["stroke-width"]' : 'rest["stroke-width"] ?? strokeToken';
+  const declarations = scoped
+    ? strokeDeclarations(legacyRevealed ? "legacy" : visibleScopedStroke ? "visible" : "revealed", rootWidth) : undefined;
   const idPrefix = componentIdPrefix(name, timedIds);
   const separator = timedIds ? "_" : "-";
   const parts = styles ? "selected.parts" : legacyRevealed
@@ -77,8 +80,8 @@ function component({
     "  stroke={strokeToken ? undefined : stroke}",
     ...(hasTokenStroke ? [
       // Revealed artwork scopes the token, so the root keeps the caller width.
-      ...(scoped ? [] : [`  stroke-width={${rootWidth} ?? rest["stroke-width"]}`]),
-      `  ${svelteStrokeStyle(tokenWidth, revealed && !visibleScopedStroke ? inheritedStrokeProperty : undefined, visibleScopedStroke || !!legacyRevealed)}`,
+      ...(scoped ? [] : [`  stroke-width={${rootStroke}}`]),
+      `  ${svelteStrokeStyle(tokenWidth, declarations)}`,
     ] : []),
     '  role={title ? "img" : rest.role}',
     '  aria-hidden={title ? rest["aria-hidden"] : true}',

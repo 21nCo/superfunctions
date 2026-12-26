@@ -34,6 +34,7 @@ export interface MemoryQueueAdapterOptions {
 
 interface MemoryJob<TPayload> {
   id: number;
+  deliveryId: string;
   queue: string;
   payload: TPayload;
   state: Exclude<QueueJobState, 'dead'>;
@@ -92,7 +93,7 @@ export class MemoryQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     const existing = this.queues.get(queue);
     const duplicate = dedupeKey === null ? undefined : existing?.dedupe.get(dedupeKey);
     if (duplicate) {
-      return { id: String(duplicate.id), deduplicated: true };
+      return { id: String(duplicate.id), deliveryId: duplicate.deliveryId, deduplicated: true };
     }
     if (this.maxSize !== undefined && (existing?.jobs.size ?? 0) >= this.maxSize) {
       throw new QueueError('FLOWFN_QUEUE_FULL');
@@ -101,6 +102,7 @@ export class MemoryQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     const id = this.nextId++;
     const job: MemoryJob<TPayload> = {
       id,
+      deliveryId: globalThis.crypto.randomUUID(),
       queue,
       payload,
       state: 'pending',
@@ -119,7 +121,7 @@ export class MemoryQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     if (dedupeKey !== null) {
       index.dedupe.set(dedupeKey, job);
     }
-    return { id: String(id), deduplicated: false };
+    return { id: String(id), deliveryId: job.deliveryId, deduplicated: false };
   }
 
   async claim(queueName: string, options: ClaimOptions): Promise<ClaimedJob<TPayload> | null> {
@@ -141,7 +143,7 @@ export class MemoryQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     next.attempt += 1;
     next.leaseUntil = now + leaseMs;
     next.updatedAt = now;
-    return { id: String(next.id), payload: next.payload, attempt: next.attempt };
+    return { id: String(next.id), deliveryId: next.deliveryId, payload: next.payload, attempt: next.attempt };
   }
 
   async ack(id: string, fence?: LeaseFence): Promise<void> {
@@ -179,6 +181,7 @@ export class MemoryQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
       .slice(0, normalizedLimit)
       .map((job) => ({
         id: String(job.id),
+        deliveryId: job.deliveryId,
         queue: job.queue,
         payload: job.payload,
         state: job.state,

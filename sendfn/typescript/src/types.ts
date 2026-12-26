@@ -1,4 +1,5 @@
-import { z } from 'zod';
+import { z } from 'zod/v3';
+import type { EdgeEmailTransaction, EdgeWhatsAppTransaction } from './edge-transaction-types';
 import { Adapter } from '@superfunctions/db';
 import { EmailProvider } from './email/provider';
 import { SmsProvider } from './sms/provider';
@@ -21,6 +22,8 @@ export interface SendfnConfig {
   enableApi?: boolean;
   apiConfig?: {
     adminKey?: string;
+    /** Largest request body of the HTTP routes, in bytes. A positive whole number. Default 16 MiB. */
+    maxBodyBytes?: number;
   };
   awsSns?: {
     /** SNS topics authorized to deliver SES lifecycle events. */
@@ -203,7 +206,7 @@ export const EmailTransactionSchema = z.object({
   metadata: z.record(z.any()).default({}),
   createdAt: z.date(),
   updatedAt: z.date(),
-});
+}) satisfies z.ZodType<EdgeEmailTransaction, z.ZodTypeDef, unknown>;
 
 export type EmailTransaction = z.infer<typeof EmailTransactionSchema>;
 
@@ -235,7 +238,7 @@ export const WhatsAppTransactionSchema = z.object({
   metadata: z.record(z.any()).default({}),
   createdAt: z.date(),
   updatedAt: z.date(),
-});
+}) satisfies z.ZodType<EdgeWhatsAppTransaction, z.ZodTypeDef, unknown>;
 
 export type WhatsAppTransaction = z.infer<typeof WhatsAppTransactionSchema>;
 

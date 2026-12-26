@@ -7,13 +7,16 @@ import { exportEntries, matchExport, literalTargets } from "./package-exports.mj
 const root = path.resolve(import.meta.dirname, "../..");
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));
 const releases = readJson(path.join(root, "release-packages.json"));
-const [shardText = "0", countText = "1", only] = process.argv.slice(2);
+// A package name limits the comparison to that package. With its packed tarball (a release), that is the candidate, and
+// nothing is built or packed here.
+const [shardText = "0", countText = "1", only, tarball] = process.argv.slice(2);
 const shard = Number(shardText);
 const count = Number(countText);
 if (!Number.isInteger(shard) || !Number.isInteger(count) || shard < 0 || shard >= count) {
   throw new Error("Expected zero-based shard index and positive shard count");
 }
-const candidates = releases.filter((entry, index) => index % count === shard && (!only || entry.name === only));
+const candidates = tarball ? [{ name: only }]
+  : releases.filter((entry, index) => index % count === shard && (!only || entry.name === only));
 if (!candidates.length) throw new Error("No packages selected");
 
 const totals = { pass: 0, flag: 0, warn: 0 };
@@ -30,6 +33,8 @@ const run = (command, args, { cwd = root, env, timeout = 45_000 } = {}) => execF
   cwd, env, timeout, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024,
 });
 
+const packedManifest = file => JSON.parse(run("tar", ["-xOzf", file, "package/package.json"]));
+
 function packedArtifact(source, destination) {
   // A repository or user npmrc can redirect scoped packages despite --registry.
   const env = Object.fromEntries(Object.entries(process.env)
@@ -40,7 +45,7 @@ function packedArtifact(source, destination) {
     "--globalconfig", path.join(destination, "global.npmrc"),
     "--pack-destination", destination, source,
   ], { cwd: destination, env }));
-  const manifest = JSON.parse(run("tar", ["-xOzf", path.join(destination, pack.filename), "package/package.json"]));
+  const manifest = packedManifest(path.join(destination, pack.filename));
   const legacyRoot = manifest.main ? `./${manifest.main.replace(/^\.\//, "")}` : "./index.js";
   return {
     version: manifest.version,
@@ -106,8 +111,8 @@ function versionParts(version) {
 }
 
 function inspect(entry) {
-  const packagePath = path.join(root, entry.path);
-  const manifest = readJson(path.join(packagePath, "package.json"));
+  const packagePath = tarball ? path.resolve(tarball) : path.join(root, entry.path);
+  const manifest = tarball ? packedManifest(packagePath) : readJson(path.join(packagePath, "package.json"));
   const scratch = mkdtempSync(path.join(tmpdir(), "architecture-api-"));
   try {
     let release;
@@ -129,7 +134,7 @@ function inspect(entry) {
     if (order === 0 && oldPre && pre && oldPre !== pre) {
       return { status: "warn", messages: ["different prerelease versions at the same version tuple"] };
     }
-    if (manifest.scripts?.build) {
+    if (!tarball && manifest.scripts?.build) {
       run(process.execPath, [path.join(root, "node_modules", "turbo", "bin", "turbo"),
         "run", "build", `--filter=${entry.name}...`, "--concurrency=1"], { timeout: 90_000 });
     }

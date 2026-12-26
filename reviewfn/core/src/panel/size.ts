@@ -1,0 +1,117 @@
+import { types } from "node:util";
+
+import { markdownChunks } from "./markdown.js";
+import { panelMarkdownLines } from "./render.js";
+import type { PanelReport } from "./types.js";
+
+/** The largest file ReviewFn stores or reads back, and so the limit of each stored report copy on its own. */
+export const PANEL_REPORT_COPY_MAX_BYTES = 32 * 1024 * 1024;
+
+export interface CopySize {
+  /** The copy's exact UTF-8 size when it fits; otherwise the bytes counted when it passed the limit. */
+  readonly bytes: number;
+  readonly fits: boolean;
+}
+
+export interface PanelReportSize {
+  readonly json: CopySize;
+  /**
+   * Absent when the JSON copy does not fit. That copy holds all of the report's text, so a report whose JSON fits also
+   * bounds what rendering any one Markdown line can take.
+   */
+  readonly markdown?: CopySize;
+  readonly maxBytes: number;
+  /** Whether both copies fit: the larger one decides. */
+  readonly fits: boolean;
+}
+
+/** Add up `chunks`, stopping at the first that passes `maxBytes`, so an oversized copy is never built in full. */
+function measure(chunks: Iterable<string>, maxBytes: number): CopySize {
+  let bytes = 0;
+  for (const chunk of chunks) {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > maxBytes) return { bytes, fits: false };
+  }
+  return { bytes, fits: true };
+}
+
+const STRING_SLICE = 64 * 1024;
+
+/** The pieces of `JSON.stringify(text)`. Escapes can make text six times longer, so long text is escaped in slices. */
+function* jsonStringChunks(text: string): Generator<string> {
+  yield '"';
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + STRING_SLICE, text.length);
+    // Keep a surrogate pair in one slice: a lone half is escaped, a pair is not.
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    yield JSON.stringify(text.slice(start, end)).slice(1, -1);
+    start = end;
+  }
+  yield '"';
+}
+
+/** An array, or an object literal of any realm, whose every member JSON.stringify writes as it is. */
+function isPlainObject(value: object): boolean {
+  if (types.isBoxedPrimitive(value) || typeof (value as { toJSON?: unknown }).toJSON === "function") return false;
+  if (Array.isArray(value)) return true;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return (prototype === null || Object.getPrototypeOf(prototype) === null) && Object.getOwnPropertyNames(value).length === Object.keys(value).length;
+}
+
+/**
+ * Refuse a value that JSON.stringify would convert or drop: the JSON copy would not hold what the Markdown copy renders,
+ * and its size would not bound the text to render.
+ */
+function assertPlain(value: unknown): void {
+  const plain = typeof value === "object" && value !== null ? isPlainObject(value) : !["function", "symbol", "bigint"].includes(typeof value);
+  if (!plain) throw new TypeError("A panel report must be plain JSON data to be measured.");
+}
+
+/** The pieces of `JSON.stringify(value, null, 2)`. Each member is read only when the pieces before it have been taken. */
+function* jsonChunks(value: unknown, indent = "\n"): Generator<string> {
+  assertPlain(value);
+  if (typeof value === "string") {
+    yield* jsonStringChunks(value);
+    return;
+  }
+  if (typeof value !== "object" || value === null) {
+    yield JSON.stringify(value);
+    return;
+  }
+  const inner = `${indent}  `;
+  const isArray = Array.isArray(value);
+  let empty = true;
+  yield isArray ? "[" : "{";
+  for (const key of isArray ? value.keys() : Object.keys(value)) {
+    const member = (value as Record<string | number, unknown>)[key];
+    if (member === undefined && !isArray) continue;
+    yield empty ? inner : `,${inner}`;
+    empty = false;
+    if (!isArray) {
+      yield* jsonStringChunks(String(key));
+      yield ": ";
+    }
+    yield* jsonChunks(member ?? null, inner);
+  }
+  if (!empty) yield indent;
+  yield isArray ? "]" : "}";
+}
+
+/** The JSON report copy: indented, with a final newline. */
+function* panelReportJsonChunks(report: PanelReport): Generator<string> {
+  yield* jsonChunks(report);
+  yield "\n";
+}
+
+/**
+ * Measure both stored copies of `report` as they are written, including escapes, indentation and the metadata every
+ * report has, against one limit. The Markdown and JSON copies escape different characters and Markdown repeats cited
+ * evidence, so neither size can be derived from the other. Throws a TypeError for a report that is not plain JSON data.
+ */
+export function measurePanelReport(report: PanelReport, maxBytes: number = PANEL_REPORT_COPY_MAX_BYTES): PanelReportSize {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > PANEL_REPORT_COPY_MAX_BYTES) throw new RangeError(`The report copy limit must be a whole number of bytes from 1 to ${PANEL_REPORT_COPY_MAX_BYTES}.`);
+  const json = measure(panelReportJsonChunks(report), maxBytes);
+  if (!json.fits) return { json, maxBytes, fits: false };
+  const markdown = measure(markdownChunks(panelMarkdownLines(report)), maxBytes);
+  return { json, markdown, maxBytes, fits: markdown.fits };
+}

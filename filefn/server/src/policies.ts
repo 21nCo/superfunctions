@@ -61,7 +61,8 @@ export function createPolicyRegistry(initialPolicies: Policy[] = []): PolicyRegi
     },
 
     define(name: string, policy: Omit<Policy, 'name'>): void {
-      policies.set(name, { name, ...policy });
+      // The key wins over a name that a copied policy carries, so list() and get() agree.
+      policies.set(name, { ...policy, name });
     },
 
     list(): Policy[] {

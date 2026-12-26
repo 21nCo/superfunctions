@@ -1,0 +1,6 @@
+{
+  "name": "@superfunctions/golden-profile",
+  "version": "1.0.0",
+  "exports": { ".": "./index.mjs" },
+  "superfunctions": { "initFunction": "goldenProfile", "schemaVersion": 2 }
+}

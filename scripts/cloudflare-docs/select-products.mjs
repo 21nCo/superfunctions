@@ -1,6 +1,7 @@
 import process from "node:process";
 import { spawnSync } from "node:child_process";
 import {
+  docsProducts,
   existingProductIds,
   hasHost,
   jsonArray,
@@ -8,6 +9,7 @@ import {
   parseProducts,
   productIds,
 } from "./config.mjs";
+import { ROOT_FILES, sitesAffectedByRootFiles } from "./site-packages.mjs";
 
 const eventName = process.env.EVENT_NAME ?? "";
 const inputEnvironment = process.env.INPUT_ENVIRONMENT ?? "dev";
@@ -28,26 +30,65 @@ if (eventName === "workflow_dispatch") {
   const product = productFromLiveTag(refName);
   if (!product) fail(`Tag '${refName}' does not match a Superfunctions docs deploy target.`);
   products = product === "all" ? existingProductIds("live") : [product];
+} else if (eventName === "schedule") {
+  environment = "dev";
+  products = existingProductIds("dev");
 } else {
   environment = "dev";
-  products = productsFromChangedFiles();
+  products = await productsSinceLastDeployment();
 }
 
 console.log(`environment=${environment}`);
 console.log(`products=${jsonArray(products)}`);
 
-function productsFromChangedFiles() {
-  const before = resolveBeforeRef();
-  const after = process.env.AFTER ?? "HEAD";
-  const changedFiles = git(["diff", "--name-only", before, after]).split("\n").filter(Boolean);
+// A waiting run can have been replaced by this one, so the changes to deploy start at the last push to dev whose run
+// succeeded, not at the previous push. When that push cannot be found, every dev product is deployed.
+async function productsSinceLastDeployment() {
+  const after = git(["rev-parse", "HEAD"]);
+  let deployed;
+  try {
+    deployed = await lastDeployedCommit(after);
+  } catch (error) {
+    console.error(`Cannot read the earlier deployments: ${error.message}`);
+  }
+  console.error(deployed ? `Changes since ${deployed}, the last deployed push.` : "No earlier deployed push found: every product.");
+  return deployed ? productsFromChangedFiles(deployed, after) : existingProductIds("dev");
+}
+
+async function lastDeployedCommit(after) {
+  const { GITHUB_API_URL = "https://api.github.com", GITHUB_REPOSITORY, GITHUB_TOKEN } = process.env;
+  const query = "branch=dev&event=push&status=success&per_page=50";
+  const response = await fetch(
+    `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/superfunctions-docs-cloudflare-deploy.yml/runs?${query}`,
+    {
+      headers: { accept: "application/vnd.github+json", ...(GITHUB_TOKEN ? { authorization: `Bearer ${GITHUB_TOKEN}` } : {}) },
+      signal: AbortSignal.timeout(20_000),
+    },
+  );
+  if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
+  const { workflow_runs: runs } = await response.json();
+  // Deploying the same commit again repeats its changes; a commit that is not behind this one says nothing about it.
+  return runs.map((run) => run.head_sha).find((sha) => sha !== after && isAncestor(sha, after));
+}
+
+function isAncestor(commit, of) {
+  return spawnSync("git", ["merge-base", "--is-ancestor", commit, of], { stdio: "ignore" }).status === 0;
+}
+
+// Every commit's own files, not the net change: a failed deployment can have published a change that was reverted since.
+function productsFromChangedFiles(before, after) {
+  const log = ["log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=", `${before}..${after}`];
+  const changedFiles = [...new Set(git(log).split("\n").filter(Boolean))];
 
   const selected = new Set();
   const selectExisting = (productId) => {
     if (existingProductIds().includes(productId)) selected.add(productId);
   };
 
+  for (const productId of productsFromRootFiles(before, after)) selectExisting(productId);
+
   for (const file of changedFiles) {
-    if (/^(package\.json|package-lock\.json|turbo\.json|scripts\/cloudflare-docs\/|scripts\/docs-site\/|\.github\/workflows\/superfunctions-docs-cloudflare-)/.test(file)) {
+    if (/^(scripts\/cloudflare-docs\/|scripts\/docs-site\/|\.github\/workflows\/superfunctions-docs-cloudflare-)/.test(file)) {
       return existingProductIds();
     }
     if (/^packages\/docs-theme\//.test(file)) {
@@ -91,13 +132,23 @@ function productsFromChangedFiles() {
   return [...selected];
 }
 
-function resolveBeforeRef() {
-  const before = process.env.BEFORE ?? "";
-  if (before && before !== "0000000000000000000000000000000000000000") {
-    return before;
-  }
-  const after = process.env.AFTER ?? "HEAD";
-  return git(["rev-parse", `${after}^`]);
+// A lockfile, root manifest or Turbo change deploys the sites that use what changed, judged commit by commit like the files.
+function productsFromRootFiles(before, after) {
+  const commits = git(["log", "--first-parent", "--format=%H", `${before}..${after}`, "--", ...ROOT_FILES]).split("\n").filter(Boolean);
+  const sites = new Map(existingProductIds().map((productId) => [productId, docsProducts[productId].docsDir]));
+  return commits.flatMap((commit) => {
+    const affected = sitesAffectedByRootFiles({ before: fileAt(`${commit}^1`), after: fileAt(commit), sites, report: (message) => console.error(message) });
+    console.error(`Root files of ${commit}: ${affected.join(", ") || "no site"}.`);
+    return affected;
+  });
+}
+
+function fileAt(commit) {
+  return (file) => {
+    const { status, stdout, stderr } = spawnSync("git", ["show", `${commit}:${file}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (status !== 0) throw new Error(stderr?.trim() || `cannot read ${file} at ${commit}`);
+    return stdout;
+  };
 }
 
 function productFromLiveTag(tag) {

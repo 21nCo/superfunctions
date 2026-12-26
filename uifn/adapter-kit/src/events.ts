@@ -19,6 +19,7 @@ type EventFields = Event & {
   ctrlKey?: unknown;
   metaKey?: unknown;
   shiftKey?: unknown;
+  getModifierState?: (key: string) => boolean;
   relatedTarget?: unknown;
   data?: unknown;
   inputType?: unknown;
@@ -55,6 +56,7 @@ export function toUIFnPartEvent(type: string, event: Event): UIFnNativePartEvent
     ctrlKey: typeof richEvent.ctrlKey === 'boolean' ? richEvent.ctrlKey : undefined,
     metaKey: typeof richEvent.metaKey === 'boolean' ? richEvent.metaKey : undefined,
     shiftKey: typeof richEvent.shiftKey === 'boolean' ? richEvent.shiftKey : undefined,
+    altGraph: richEvent.getModifierState?.('AltGraph'),
     relatedTarget: richEvent.relatedTarget,
     currentTarget,
     isComposing: typeof richEvent.isComposing === 'boolean' ? richEvent.isComposing : undefined,

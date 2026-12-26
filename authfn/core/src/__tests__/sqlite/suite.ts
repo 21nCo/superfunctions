@@ -424,6 +424,35 @@ export function describeAuthFnSqliteConformance(
       expect(JSON.stringify(listed.body)).not.toContain(sha256(secret));
     });
 
+    it('pages API keys of one creation time once each and reads one key', async () => {
+      const owner = await signUp('owner@example.com');
+      const other = await signUp('other@example.com');
+      const ids: string[] = [];
+      for (const { cookies, csrf } of [owner, owner, owner, owner, other]) {
+        const created = await call('POST', '/api-keys', { cookies, csrf, body: { name: 'paged' } });
+        ids.push(created.body.data.keyId as string);
+      }
+      const foreign = ids.pop()!;
+      await harness.exec([
+        'UPDATE "authfn_api_keys" SET "created_at" = 1000',
+        `UPDATE "authfn_api_keys" SET "created_at" = 1001 WHERE "id" = '${ids[0]}'`
+      ]);
+
+      const seen: string[] = [];
+      let query = '?limit=1';
+      for (let page = 0; page < ids.length; page += 1) {
+        const { keys, nextCursor } = (await call('GET', `/api-keys${query}`, { cookies: owner.cookies })).body.data;
+        seen.push(...keys.map(({ id }: Json) => id));
+        query = `?limit=1&cursor=${nextCursor}`;
+        expect(nextCursor === null).toBe(page === ids.length - 1);
+      }
+      expect(seen).toEqual([...ids.slice(1).sort(), ids[0]]);
+
+      const detail = await call('GET', `/api-keys/${ids[0]}`, { cookies: owner.cookies });
+      expect(detail.body.data.key).toMatchObject({ id: ids[0], userId: owner.userId, status: 'active' });
+      expect((await call('GET', `/api-keys/${foreign}`, { cookies: owner.cookies })).status).toBe(404);
+    });
+
     it('validates an API key and records when it was last used', async () => {
       const signedIn = await signUp('owner@example.com');
       const { keyId, secret } = await createKey(signedIn);

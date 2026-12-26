@@ -118,14 +118,14 @@ await client.push({
 > Install the TypeScript SDK and send a first message.
 
 
-Install `sendfn` and the database package it was built against:
+Install the database-backed Node client:
 
 ```sh
-npm install sendfn @superfunctions/db@0.1.4
+npm install sendfn @superfunctions/db@0.4.3 zod@4
 ```
 
-`sendfn` 0.0.6 depends on `@superfunctions/db` 0.1.4 exactly. Install the same version so the
-database adapter you pass in matches the one SendFn uses.
+For Cloudflare Workers that use `sendfn/edge` and the Cloudflare Email Service binding,
+`npm install sendfn` is enough.
 
 Create a client with a database adapter and a provider for each channel you use. This example
 uses the in-memory database and the console SMS adapter, so it runs without any credentials:
@@ -154,6 +154,12 @@ message instead of delivering it. For real sends:
 3. For email, set the default sender with `email: { fromEmail: "noreply@example.com" }`.
 
 ## Send an email
+
+Install the AWS SES SDK for this example:
+
+```sh
+npm install @aws-sdk/client-ses@^3.400.0
+```
 
 ```ts
 import { sendfn, awsSesAdapter } from "sendfn";
@@ -191,6 +197,12 @@ const client = sendfn({ database, enableApi: true, apiConfig: { adminKey: proces
 ```
 
 In an actual deployment, also configure the providers those routes need. Keep the admin key server-side, use TLS, and place the router behind the application's normal ingress controls. The [TypeScript reference](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/reference/typescript.md#2-use-the-api-router) lists the routes.
+
+## Request size limit
+
+All routes share one limit for the size of a request body: 16 MiB (16,777,216 bytes) by default, enough for 10 MiB of attachments as base64 with the message text. Set `apiConfig.maxBodyBytes` to a positive whole number of bytes to change it; any other value fails when the client is created.
+
+A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`, `retryable: false` and the request ID. A body parser in front of the router, such as `express.json`, has its own limit: set both, and parse every content type, because SendFn cannot limit a body that no parser reads.
 
 ---
 
@@ -315,6 +327,12 @@ client.
 
 ## Email: AWS SES
 
+The SendFn suite uses AWS SES SDK 3.1121.0.
+
+```sh
+npm install @aws-sdk/client-ses@^3.400.0
+```
+
 ```ts
 import { sendfn, awsSesAdapter } from "sendfn";
 
@@ -366,7 +384,10 @@ the customer service window; outside it, Meta requires an approved template.
 
 ## Push: APNS and FCM
 
-Push providers are keyed by platform:
+Push providers are keyed by platform. Install the SDK for each one you use:
+
+- APNs on iOS uses `npm install apns2@^11`. The SendFn suite uses 11.8.0.
+- FCM on Android and the web uses `npm install firebase-admin` (version 12 or 14; SendFn calls the modular API). The SendFn suite uses 12.7.0 and the packed check covers 14.6.0.
 
 ```ts
 import { sendfn } from "sendfn";
@@ -693,7 +714,8 @@ an HTTP router. SMS has only a console adapter for development.
 ## Installation
 
 ```bash
-npm install sendfn @superfunctions/db@0.1.4 @superfunctions/http@0.1.2 @superfunctions/http-express@0.1.2 express
+npm install sendfn @superfunctions/db@0.4.3 zod@4 @superfunctions/http-express@0.2.2 express
+npm install @aws-sdk/client-ses@^3.400.0 apns2@^11
 ```
 
 ## Quick Start
@@ -763,6 +785,8 @@ import { toExpress } from '@superfunctions/http-express';
 const app = express();
 // Adapter 0.1.2 serializes req.body: parse JSON, including SNS text/plain.
 app.use(express.json({ type: ['application/json', 'text/plain'], limit: '2mb' }));
+// Limit and forward bodies of every other type too: SendFn cannot limit a body that no parser reads.
+app.use(express.text({ type: () => true, limit: '2mb' }));
 if (!client.router) throw new Error('Set enableApi: true before mounting');
 app.use(toExpress(client.router));
 app.listen(3000);
@@ -780,6 +804,8 @@ app.listen(3000);
 // GET  /events           - Query communication events
 // POST /webhooks/aws-ses - Present only when awsSns.topicArns is configured
 ```
+
+Every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
 
 ## Configuration
 
@@ -803,6 +829,7 @@ interface SendfnConfig {
   enableApi?: boolean;            // default: false
   apiConfig?: {
     adminKey?: string;           // Required if enableApi is true
+    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB)
   };
 }
 ```

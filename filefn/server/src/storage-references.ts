@@ -1,4 +1,5 @@
 import type { Adapter } from '@superfunctions/db';
+import { deriveImportId, isUploadPartKey } from './ids.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from './policies.js';
 import { DISPLACED_OBJECT_KIND, PROCESSING_RUN_KIND, UPLOAD_INTENT_KIND, recordedStorageTarget } from './processing/service.js';
 
@@ -63,6 +64,12 @@ export interface StorageReferenceLookup {
   db: Adapter;
   namespace: string;
   policies?: Pick<PolicyRegistry, 'get'>;
+  /**
+   * Match a candidate by its key alone, whatever target a row resolves to. For
+   * upload cleanup: a session's keys are its own, and a policy that moves
+   * (even during this lookup) must not hide a row that uses one.
+   */
+  anyTarget?: boolean;
 }
 
 /**
@@ -74,17 +81,87 @@ export interface StorageReferenceLookup {
  * that recorded another target references the object there too, since the
  * policy may have changed since it was stored.
  * Rows of the `exclude` file are ignored; with a `versionId`, only that
- * version's rows are.
+ * version's rows are. An unfinished import references nothing (see
+ * `findStorageRefUse`).
  */
 export async function findReferencedStorageRefs(
   lookup: StorageReferenceLookup,
   candidates: ReadonlySet<string>,
   exclude?: { fileId: string; versionId?: string },
 ): Promise<Set<string>> {
+  return (await findStorageRefUse(lookup, candidates, exclude)).referenced;
+}
+
+export interface StorageRefUse {
+  /** Refs a `fileVersions` or `fileArtifacts` row references. */
+  referenced: Set<string>;
+  /**
+   * Refs an unfinished import claims: a `files` row points at the import's
+   * version ID, but no `fileVersions` row has it. The import may still publish
+   * the object, or be deleted without ever naming its key, so upload cleanup
+   * keeps both the object and its own record of it.
+   */
+  claimed: Set<string>;
+}
+
+/** Bound values per query: D1 allows 100. */
+const IMPORT_LOOKUP_BATCH = 90;
+
+/**
+ * The upload part keys among `keys` that a finished import published, whatever
+ * policy target it used. An import's version ID is derived from target and key,
+ * so this reads only the unique `versionId` index, never a whole table: every
+ * completed proxy upload runs it. No import can publish a part between this
+ * lookup and a delete (see `isUploadPartKey`), and dedup never shares one: an
+ * imported version has no checksum. Must read the primary database, as
+ * `findStorageRefUse` must.
+ */
+export async function findImportedKeys(
+  lookup: { db: Adapter; namespace: string; policies?: Pick<PolicyRegistry, 'get'> & Partial<Pick<PolicyRegistry, 'list'>> },
+  keys: Iterable<string>,
+  target?: string,
+): Promise<Set<string>> {
+  const { db, namespace, policies } = lookup;
+  const targets = new Set([target ?? resolveStorageTarget({}), ...[{}, ...(policies?.list?.() ?? [])].map(resolveStorageTarget)]);
+  const keyByVersionId = new Map<string, string>();
+  for (const key of keys) {
+    if (!isUploadPartKey(key)) continue;
+    for (const name of targets) keyByVersionId.set(deriveImportId('ver', storageRef(name, key)), key);
+  }
+  const versionIds = [...keyByVersionId.keys()];
+  const imported = new Set<string>();
+  for (let i = 0; i < versionIds.length; i += IMPORT_LOOKUP_BATCH) {
+    const rows = await db.findMany<{ versionId: string }>({
+      model: 'fileVersions',
+      where: [{ field: 'versionId', operator: 'in', value: versionIds.slice(i, i + IMPORT_LOOKUP_BATCH) }],
+      select: ['versionId'],
+      namespace,
+    });
+    for (const { versionId } of rows) imported.add(keyByVersionId.get(versionId)!);
+  }
+  return imported;
+}
+
+/**
+ * `findReferencedStorageRefs`, with the refs unfinished imports claim reported
+ * apart. With `anyTarget`, a delete that follows is safe against an import that
+ * publishes meanwhile: the files are read before the versions, so this sees the
+ * import's claim or its version, or the file had already left the import. An
+ * import of an upload key never writes its claim again, and reads it once more
+ * after it inserted its version, so it then fails. Both sides must see each
+ * other's latest writes: the reads need the primary database, not a replica
+ * that may lag behind it.
+ */
+export async function findStorageRefUse(
+  lookup: StorageReferenceLookup,
+  candidates: ReadonlySet<string>,
+  exclude?: { fileId: string; versionId?: string },
+): Promise<StorageRefUse> {
   const { db, namespace, policies } = lookup;
   const referenced = new Set<string>();
+  const claimed = new Set<string>();
   if (candidates.size === 0) {
-    return referenced;
+    return { referenced, claimed };
   }
 
   const isExcluded = (row: { fileId: string; versionId: string }) =>
@@ -92,26 +169,59 @@ export async function findReferencedStorageRefs(
     row.fileId === exclude.fileId &&
     (exclude.versionId === undefined || row.versionId === exclude.versionId);
 
-  const allVersions = await db.findMany<{ fileId: string; versionId: string; storageKey: string }>({
+  const readVersions = () => db.findMany<{ fileId: string; versionId: string; storageKey: string }>({
     model: 'fileVersions',
     where: [],
     select: ['fileId', 'versionId', 'storageKey'],
     namespace,
   });
-  const allFiles = await db.findMany<{ fileId: string; policy: string }>({
+  const readFiles = () => db.findMany<{ fileId: string; policy: string; currentVersionId?: string | null }>({
     model: 'files',
     where: [],
-    select: ['fileId', 'policy'],
+    select: ['fileId', 'policy', 'currentVersionId'],
     namespace,
   });
+  // With anyTarget the files come first: an import that publishes in between,
+  // and whose file may already have moved on to a newer version, then has
+  // either its claim or its version seen here. Otherwise the versions come
+  // first: a version's target needs its file's policy.
+  const filesFirst = lookup.anyTarget ? await readFiles() : undefined;
+  const allVersions = await readVersions();
+  const allFiles = filesFirst ?? (await readFiles());
   const policyByFileId = new Map(allFiles.map((entry) => [entry.fileId, entry.policy]));
   const policyFor = (fileId: string) => policies?.get(policyByFileId.get(fileId) ?? '') ?? {};
+  const candidatesByKey = new Map<string, string[]>();
+  for (const candidate of lookup.anyTarget ? candidates : []) {
+    const { key } = parseStorageRef(candidate);
+    candidatesByKey.set(key, [...(candidatesByKey.get(key) ?? []), candidate]);
+  }
+  const noteReference = (target: string, key: string) => {
+    const ref = storageRef(target, key);
+    if (candidates.has(ref)) referenced.add(ref);
+    for (const candidate of candidatesByKey.get(key) ?? []) referenced.add(candidate);
+  };
+
+  // An import's version ID is derived from its ref, so a claim is recognised by
+  // deriving it for each candidate (with anyTarget, on each target in use).
+  const targets = new Set(allFiles.map((entry) => resolveStorageTarget(policyFor(entry.fileId))));
+  const candidatesByImportVersionId = new Map<string, string[]>();
+  for (const candidate of candidates) {
+    const { key } = parseStorageRef(candidate);
+    const refs = lookup.anyTarget ? [...targets].map((target) => storageRef(target, key)) : [];
+    for (const ref of [candidate, ...refs]) {
+      const versionId = deriveImportId('ver', ref);
+      candidatesByImportVersionId.set(versionId, [...(candidatesByImportVersionId.get(versionId) ?? []), candidate]);
+    }
+  }
+  const publishedVersionIds = new Set(allVersions.map((version) => version.versionId));
+  for (const { fileId, currentVersionId } of allFiles) {
+    if (!currentVersionId || publishedVersionIds.has(currentVersionId)) continue;
+    if (isExcluded({ fileId, versionId: currentVersionId })) continue;
+    for (const candidate of candidatesByImportVersionId.get(currentVersionId) ?? []) claimed.add(candidate);
+  }
 
   for (const version of allVersions) {
-    const ref = storageRef(resolveStorageTarget(policyFor(version.fileId)), version.storageKey);
-    if (!isExcluded(version) && candidates.has(ref)) {
-      referenced.add(ref);
-    }
+    if (!isExcluded(version)) noteReference(resolveStorageTarget(policyFor(version.fileId)), version.storageKey);
   }
 
   const allArtifacts = await db.findMany<{
@@ -126,12 +236,9 @@ export async function findReferencedStorageRefs(
     if (referencesNothing(artifact.kind) || isExcluded(artifact)) continue;
     const targets = [resolveArtifactStorageTarget(policyFor(artifact.fileId)), recordedStorageTarget(artifact)];
     for (const target of targets) {
-      const ref = target === undefined ? '' : storageRef(target, artifact.storageKey);
-      if (candidates.has(ref)) {
-        referenced.add(ref);
-      }
+      if (target !== undefined) noteReference(target, artifact.storageKey);
     }
   }
 
-  return referenced;
+  return { referenced, claimed };
 }

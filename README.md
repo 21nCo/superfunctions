@@ -67,7 +67,12 @@ has no completed, successful CI run on that exact SHA
 (`scripts/assert-release-ci.mjs`). On `21nCo/superfunctions` that is a `push` run
 of `.github/workflows/ci.yml`, and every such run on the commit must have
 succeeded (`pull_request` and `workflow_dispatch` runs do not count: one tests a
-merge commit, the other may plan no package jobs); `"ci": {"workflow": "<file>"}`
+merge commit, the other may plan no package jobs). A `push` run that skipped the
+package jobs because a pull request had already tested the same files
+(`scripts/dev-ci-scope.mjs`) does not count either; a commit that changes a
+package version or a `pyproject.toml` never skips them, and re-running all jobs
+of a run runs them.
+`"ci": {"workflow": "<file>"}`
 in `superfunctions.owners.json` names another workflow file; GitHub may report its
 path with an `@<ref>` suffix, which is ignored. On `next`, CI runs on Depot, and
 no GitHub API field shows that a Depot check run came from a full push run of the
@@ -325,11 +330,11 @@ Use a fresh Python 3.12 virtual environment **per package**:
 python3.12 -m venv /tmp/superfunctions-python-release
 /tmp/superfunctions-python-release/bin/python -m pip install build twine packaging
 /tmp/superfunctions-python-release/bin/python -m unittest discover -s scripts -p test_python_release.py
-/tmp/superfunctions-python-release/bin/python scripts/python_release.py resolve python-apifn-v0.0.1
+/tmp/superfunctions-python-release/bin/python scripts/python_release.py resolve python-apifn-v0.1.0
 # Read-only network gate; fails if this version is occupied or regressive:
-/tmp/superfunctions-python-release/bin/python scripts/python_release.py check-registry python-apifn-v0.0.1
+/tmp/superfunctions-python-release/bin/python scripts/python_release.py check-registry python-apifn-v0.1.0
 # Build/test current sources without uploading, even for occupied versions:
-/tmp/superfunctions-python-release/bin/python scripts/python_release.py build python-apifn-v0.0.1 --out-dir /tmp/apifn-release-artifacts
+/tmp/superfunctions-python-release/bin/python scripts/python_release.py build python-apifn-v0.1.0 --out-dir /tmp/apifn-release-artifacts
 ```
 
 The build command requires a nonexistent output directory, builds an sdist and

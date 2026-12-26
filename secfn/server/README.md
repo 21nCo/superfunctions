@@ -63,7 +63,7 @@ export function createSecretsServer(
 }
 ```
 
-The host supplies a durable database and an `authenticate` callback that verifies the request’s session and returns server-owned action grants. Unauthenticated callers get no admin grants; listing audits requires the explicit `audit-events:list` grant. This tenant-scoped example never enables global operator access. Runtime requests from `@secfn/runtime` carry only a bearer token plus `x-secfn-tenant` and `x-secfn-namespace` headers. The router reads runtime scope from the context and query, not from those headers, so the context factory must map them as shown; the token's tenant and namespace bindings are still verified against that scope, and the resulting context has no actor or admin grants. These headers are client-controlled and untrusted, so issue service tokens bound to both a tenant and a namespace; a token without those bindings accepts whatever tenant or namespace the headers name. Namespace-only runtime calls are unsupported: the server rejects a namespace without a tenant, so the example maps the namespace header only when a tenant is present. Also return trusted `ip`, `userAgent`, and `requestId` values from the host's proxy layer in the context; the server uses them for per-IP rate limits and audit events and does not read them from the request itself.
+The host supplies a durable database and an `authenticate` callback that verifies the request’s session and returns server-owned action grants. Unauthenticated callers get no admin grants; listing audits requires the explicit `audit-events:list` grant. This tenant-scoped example never enables global operator access. Runtime requests from `@secfn/runtime` carry only a bearer token plus `x-secfn-tenant` and `x-secfn-namespace` headers. The router reads runtime scope from the context and query, not from those headers, so the context factory must map them as shown; the token's tenant and namespace bindings are still verified against that scope, and the resulting context has no actor or admin grants. These headers are client-controlled and untrusted, so issue service tokens bound to both a tenant and a namespace; a token without those bindings accepts whatever tenant or namespace the headers name. Namespace-only runtime calls are unsupported: the server rejects a namespace without a tenant, so the example maps the namespace header only when a tenant is present. Also return trusted `ip`, `userAgent`, and `requestId` values from the host's proxy layer in the context; the server uses them for per-IP rate limits and audit events and does not read them from the request itself. A rate-limit or admin denial gets a namespace ID only when `context` is a fixed object that names the tenant, with the namespace from that object or from `namespaceProvider`; in that setup the provider must not return a namespace the caller selected. With a `context` function, as in this example, the router cannot tell a verified scope from a selected one, also when an `actorId` is set, so these denials are still recorded, without the ID.
 
 The return value contains:
 
@@ -134,6 +134,53 @@ HAVING count(*) > 1;
 ```
 
 Choose one name per set before rerunning the migration. A deterministic candidate is each conflicting set's unique `id`: verify that no other set in that identity scope already uses the candidate as its name, then rename only the selected conflicting rows by ID in a transaction. Keep the original IDs and member references. If a candidate collides with an existing name, choose a distinct explicit name instead. The migration verifies uniqueness again; abort and review any remaining conflicts rather than dropping data. Migration connections must roll back a failed `BEGIN…COMMIT` script before issuing cleanup or retry statements.
+
+### Upgrading hosts that use `@secfn/admin`
+
+A bound `@secfn/admin` caller reads audit events and environments by ID. This needs the server release that adds the `namespaceId` and `environmentId` audit filters and `vault.lookupEnvironment`, so upgrade the server first. With an older server these calls fail with `dependency_unavailable` instead of returning events of other scopes.
+
+- **Older audit events.** An event stored without a namespace or environment ID is returned to tenant-wide callers only. Earlier secret-set events have no environment ID: on PostgreSQL, `migrations/0005_audit_event_environment.sql` fills it in from sets that still exist and can be run again safely. It takes the schema from `secfn.migration_schema` like migration 4, and the schema version stays 4. Other databases can apply the same update. Events of deleted sets, and earlier token and denial events that name only a slug, stay tenant-wide because their owner is not certain.
+- **Callers bound only by an environment name.** The name means the tenant's inherited environment. If such a caller created records in the `default` namespace's own environment of that name, bind the namespace as well (`namespace: "default"`) to keep reaching them.
+
+## IP policies for keys and APIs
+
+`KeyIpPolicyService` holds an allow and a deny list for a key, for an API, or for both, and checks a request against them.
+
+```ts
+import { createClientAddressResolver } from "@secfn/core";
+import { KeyIpPolicyService } from "@secfn/server";
+import type { KVStoreAdapter } from "@superfunctions/db";
+
+declare const store: KVStoreAdapter; // durable and shared by every instance
+
+const ipPolicies = new KeyIpPolicyService(store);
+const clientAddress = createClientAddressResolver({ trustedProxies: ["10.0.0.0/8"] });
+
+await ipPolicies.set({ owner: "acme", scope: "api", id: "api_orders" }, { allow: ["203.0.113.0/24"] });
+await ipPolicies.set({ owner: "acme", scope: "key", id: "key_ci" }, { deny: ["203.0.113.9"] });
+
+export async function mayCall(
+  caller: { owner: string; keyId: string }, // from the verified key
+  request: { peerAddress: string | undefined; headers: Headers },
+): Promise<boolean> {
+  const decision = await ipPolicies.check({ ...caller, apiId: "api_orders", client: clientAddress(request) });
+  return decision.allowed;
+}
+```
+
+The policy of the key and the policy of the API apply together, in this order:
+
+1. **An unknown client is denied** (`client-unknown`). Pass the resolver's result on as it is, also when it is a failure. This holds even when neither the key nor the API has a policy.
+2. **A deny always wins** (`denied`). An address in the deny list of the key or of the API is refused, whatever either allow list says. A narrower allow does not reopen a broader deny: allowing `203.0.113.9` on a key has no effect while its API denies `203.0.113.0/24`.
+3. **Every allow list that is set must contain the address** (`not-allowed`). With one on the key and one on the API, only addresses in both may call; neither list widens the other.
+4. **Anything else is allowed**, including when there is no policy or there are only deny lists.
+
+- An IPv4 range never matches an IPv6 client, or the reverse. An allow list with only IPv4 ranges refuses every IPv6 client, and a deny list needs the ranges of both families to block a network that uses both. An IPv4-mapped IPv6 address counts as IPv4.
+- `set` replaces the whole policy of that key or API, and the last of two writes wins. It refuses an empty `allow` list, so removing the last entry cannot open a key to everyone by accident: leave `allow` out, or `delete` the policy. Each list holds up to 1,000 entries, stored in normalized form.
+- Every call names the `owner`. Take it from the verified caller, never from the request. `get` returns only that owner's policy: another owner's key or API reads as `undefined`, the same as one without a policy.
+- The `reason` and `scope` of a denial are for the service's own logs. They describe a protected policy, so answer the caller with a plain refusal.
+- The store must keep its entries: a policy lost to eviction or expiry no longer denies anyone. Use durable storage that returns the latest write to every instance, such as `createSqlAtomicKVStore` from `@superfunctions/db/adapters`, not a cache. If the store fails or a stored policy cannot be read, `check` rejects; treat that as a refusal. The error leaves out the store's own message, which can quote the policy, so log store failures in the store adapter.
+- To move an entry between the policy of a key and the policy of its API, add it to one before you remove it from the other. A check that runs during the move then still applies it.
 
 ## Security defaults
 

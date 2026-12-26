@@ -37,6 +37,7 @@ export {
   createClientError,
 } from "./errors.js";
 export { unwrapRemoteSuccess } from "./remote/unwrap.js";
+export type { DatafnRateLimitRetryConfig } from "./remote/rate-limit-retry.js";
 export { type DatafnTable } from "./tables/table.js";
 export { type PermissionEntry } from "./query.js";
 export { type SyncControlMethods } from "./sync.js";

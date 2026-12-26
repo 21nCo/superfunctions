@@ -559,6 +559,9 @@ export class McpFnServer<TContext = undefined> {
   // Increases on every close(), so a request that started before a close
   // cannot create a session after it.
   private closeGeneration = 0;
+  // Set on an HTTP session's own server until its cleanup ends: stops routing
+  // to the session before the server's transport reports the closure.
+  private stopRouting?: (closeSettled?: boolean) => void;
 
   constructor(input: McpFnServerOptions<TContext>) {
     const options: McpFnServerOptions<TContext> = {
@@ -1531,6 +1534,8 @@ export class McpFnServer<TContext = undefined> {
               await notifyClosed();
             }
           } finally {
+            // A closed server that the host keeps must not retain this handler.
+            requestServer.stopRouting = undefined;
             disposed = true;
             releaseSlot();
           }
@@ -1608,6 +1613,10 @@ export class McpFnServer<TContext = undefined> {
         },
       };
       admitted.add(session);
+      requestServer.stopRouting = (closeSettled) => {
+        if (setupPending || closeSettled) expire();
+        else if (acceptedId !== undefined) sessions.delete(acceptedId);
+      };
       this.requestServers.add(requestServer);
       this.httpTransportClosers.set(requestServer, () => stopSession().catch(() => undefined));
 
@@ -1831,6 +1840,7 @@ export class McpFnServer<TContext = undefined> {
 
   async close(): Promise<void> {
     this.closeGeneration += 1;
+    this.stopRouting?.();
     const requestServers = [...this.requestServers];
     this.requestServers.clear();
     const settled = await Promise.allSettled(requestServers.map((server) => {
@@ -1847,6 +1857,8 @@ export class McpFnServer<TContext = undefined> {
       if (!this.protocol.transport) this.connected = false;
       failures.push(error);
     }
+    // Clean the session up even if a host's wrapper never closed the transport.
+    this.stopRouting?.(true);
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, "Failed to close MCP server transports");
   }

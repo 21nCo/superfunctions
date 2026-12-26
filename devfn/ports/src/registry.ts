@@ -358,7 +358,7 @@ function active(allocation: PortAllocation): boolean {
 
 // Lifecycle commands refresh their invocation while they run. Protection
 // that depends on a running command expires when that refresh stops.
-function recentlyRefreshed(invocation: RegistryInvocation): boolean {
+export function recentlyRefreshed(invocation: Pick<RegistryInvocation, "updatedAt">): boolean {
   return Date.now() - Date.parse(invocation.updatedAt) <= ABANDONED_CLAIM_MS;
 }
 
@@ -592,8 +592,9 @@ export class FilePortRegistry {
         });
       }
       state.allocations.push(...planned);
-      state.invocations.push({ id: input.invocationId, projectId: input.projectId, instanceId: input.instanceId, profile: input.profile, state: "planning", createdAt: now, updatedAt: now,
+      state.invocations.push({ id: input.invocationId, projectId: input.projectId, instanceId: input.instanceId, profile: input.profile, state: input.initialState ?? "planning", createdAt: now, updatedAt: now,
         ownerJournal: true,
+        ...(input.owners?.length ? { owners: input.owners.map((owner) => ({ ...owner })) } : {}),
         ...(input.replacingInvocationId ? { replacingInvocationId: input.replacingInvocationId } : {}),
         ...(input.proxyListenerPorts?.length ? { proxyListenerPorts: [...input.proxyListenerPorts] } : {}) });
       return planned;
@@ -813,6 +814,20 @@ export class FilePortRegistry {
       if (await journalMayRun(state, invocation)) return true;
     }
     return false;
+  }
+
+  /**
+   * Whether anything one invocation launched may still run, from its owner
+   * journal alone (see journalMayRun). Unlike instanceMayRun it gives a recent
+   * refresh no weight, so callers hold the instance's lifecycle lock, which
+   * excludes a command still working on the invocation. An unknown invocation
+   * proves nothing and may run. Interrupted launches the caller has since
+   * ended are named in endedLaunches.
+   */
+  public async invocationMayRun(invocationId: string, endedLaunches: readonly string[] = []): Promise<boolean> {
+    const state = await this.read();
+    const invocation = state.invocations.find((item) => item.id === invocationId);
+    return !invocation || await journalMayRun(state, { ...invocation, launching: invocation.launching?.filter((node) => !endedLaunches.includes(node)) });
   }
 
   /**

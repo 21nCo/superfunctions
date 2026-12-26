@@ -382,6 +382,252 @@ describe('authfn rate limiting', () => {
   }, 30_000);
 });
 
+describe('rate limit counting on the shared limiter', () => {
+  const path = '/auth/otp/send';
+
+  /** Status per request: 200 when admitted, the refusal's dimension otherwise. */
+  async function outcomes(requests: Promise<Response>[]): Promise<Array<number | string>> {
+    return Promise.all(requests.map((request) => request.then(
+      (response) => response.status,
+      (error: { name: string; details: { dimension: string } }) => {
+        expect(error.name).toBe('AuthFnRateLimitedError');
+        return error.details.dimension;
+      }
+    )));
+  }
+
+  it.each([
+    { dimension: 'ip', client: (i: number) => ({ ip: '203.0.113.30', email: `parallel${i}@example.com` }) },
+    { dimension: 'identifier', client: (i: number) => ({ ip: `198.51.100.${i}`, email: 'parallel@example.com' }) }
+  ])('strict mode admits exactly the limit by $dimension across two instances in parallel', async ({ dimension, client }) => {
+    freezeClock(WINDOW_START + 5_000);
+    const { config } = createModeConfig('strict', `rate-limit-parallel-${dimension}`, {
+      'otp-send': { ipLimit: 7, identifierLimit: 7, windowSeconds: 60 }
+    });
+    const store = config.stores!.atomicKv!;
+    // Every store call takes a macrotask, so the requests really interleave.
+    const pause = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+    config.stores = {
+      atomicKv: {
+        ...store,
+        async get(key) { await pause(); const value = await store.get(key); await pause(); return value; },
+        async set(input) { await pause(); await store.set(input); },
+        async incr(input) { await pause(); const result = await store.incr(input); await pause(); return result; }
+      }
+    };
+    // Each config object gets its own middleware; both share the one store.
+    const instances = [config, { ...config }];
+
+    const results = await outcomes(Array.from({ length: 40 }, (_, i) =>
+      postRateLimitedRoute(instances[i % 2], path, client(i))));
+
+    expect(results.filter((result) => result === 200)).toHaveLength(7);
+    expect(results.filter((result) => result === dimension)).toHaveLength(33);
+
+    // A restarted instance keeps refusing for the rest of the window.
+    await expect(outcomes([postRateLimitedRoute({ ...config }, path, client(41))])).resolves.toEqual([dimension]);
+  });
+
+  it('best-effort mode needs only get and set, and can over-admit parallel requests', async () => {
+    freezeClock(WINDOW_START + 5_000);
+    const { config } = createModeConfig('best-effort', 'rate-limit-best-effort', {
+      'otp-send': { ipLimit: 2, windowSeconds: 60 }
+    });
+    const { get, set, delete: remove } = config.stores!.kv!;
+    config.stores = { kv: { get, set, delete: remove } };
+    const client = { ip: '203.0.113.31', email: 'best-effort@example.com' };
+
+    const parallel = await outcomes(Array.from({ length: 5 }, () => postRateLimitedRoute(config, path, client)));
+    expect(parallel.filter((result) => result === 200).length).toBeGreaterThan(2);
+
+    const sequential = { ...client, ip: '203.0.113.32' };
+    const results: Array<number | string> = [];
+    for (let i = 0; i < 3; i += 1) {
+      results.push(...await outcomes([postRateLimitedRoute(config, path, sequential)]));
+    }
+    expect(results).toEqual([200, 200, 'ip']);
+  });
+
+  it.each(modes)('%s mode charges the IP for requests refused by identifier', async (mode) => {
+    freezeClock(WINDOW_START + 5_000);
+    const { config } = createModeConfig(mode, `rate-limit-${mode}-charge-ip`, {
+      'otp-send': { ipLimit: 3, identifierLimit: 1, windowSeconds: 60 }
+    });
+    const results: Array<number | string> = [];
+    for (const email of ['a@example.com', 'a@example.com', 'a@example.com', 'b@example.com']) {
+      results.push(...await outcomes([postRateLimitedRoute(config, path, { ip: '203.0.113.33', email })]));
+    }
+    expect(results).toEqual([200, 'identifier', 'identifier', 'ip']);
+  });
+
+  it.each([
+    { ipLimit: 2.5, admitted: 2 },
+    { ipLimit: 0, admitted: 0 },
+    { ipLimit: -1, admitted: 0 },
+    { ipLimit: Number.POSITIVE_INFINITY, admitted: 5 },
+    // Untyped configuration, for example from an environment variable.
+    { ipLimit: '2' as unknown as number, admitted: 2 },
+    { ipLimit: null as unknown as number, admitted: 0 }
+  ])('admits $admitted of 5 requests at ipLimit $ipLimit', async ({ ipLimit, admitted }) => {
+    freezeClock(WINDOW_START + 5_000);
+    const { config } = createModeConfig('strict', `rate-limit-limit-${ipLimit}`, {
+      'otp-send': { ipLimit, windowSeconds: 60 }
+    });
+    const client = { ip: '203.0.113.34', email: 'limit@example.com' };
+    const results = await outcomes(Array.from({ length: 5 }, () => postRateLimitedRoute(config, path, client)));
+    expect(results.filter((result) => result === 200)).toHaveLength(admitted);
+  });
+
+  it('gives local capacity back as soon as a window ends', async () => {
+    freezeClock(WINDOW_START + 1_000);
+    const { config } = createModeConfig('local', 'rate-limit-capacity-release', {
+      account: { ipLimit: 1, windowSeconds: 60 }
+    });
+    const send = (client: number) => postRateLimitedRoute(config, '/auth/account', {
+      ip: `client-${client}`,
+      email: 'capacity@example.com'
+    });
+    for (let i = 0; i < 10_000; i += 1) {
+      await send(i);
+    }
+    await expect(outcomes([send(10_000)])).resolves.toEqual(['ip']);
+
+    vi.setSystemTime(WINDOW_START + 60_000);
+    await expect(outcomes([send(10_000)])).resolves.toEqual([200]);
+  }, 30_000);
+
+  it.each([
+    { mode: 'strict', windowStart: WINDOW_START },
+    { mode: 'best-effort', windowStart: WINDOW_START },
+    { mode: 'strict', windowStart: -60_000 }
+  ] as const)('$mode mode shares counters with versions before the shared limiter (window at $windowStart)', async ({ mode, windowStart }) => {
+    freezeClock(windowStart + 5_000);
+    const namespace = `rate-limit-upgrade-${mode}`;
+    const { config } = createModeConfig(mode, namespace, { 'otp-send': { ipLimit: 3, windowSeconds: 60 } });
+    const store = (config.stores!.atomicKv ?? config.stores!.kv)!;
+    // The key earlier versions write: the window index follows the value directly.
+    const key = `authfn:${namespace}:ratelimit:otp-send:ip:203.0.113.35:${windowStart / 60_000}`;
+    await store.set({ key, value: '2', ttlSeconds: 60 });
+    const send = () => outcomes([postRateLimitedRoute(config, path, { ip: '203.0.113.35', email: 'upgrade@example.com' })]);
+
+    await expect(send()).resolves.toEqual([200]);
+    await expect(store.get(key)).resolves.toBe('3');
+    await expect(send()).resolves.toEqual(['ip']);
+  });
+
+  /** A strict config whose store call for the IP counter moves the clock to `at()`. */
+  function createSlowIpConfig(
+    namespace: string,
+    policy: { ipLimit: number; identifierLimit?: number },
+    at: () => number | undefined
+  ): AuthFnRuntimeConfig {
+    const { config } = createModeConfig('strict', namespace, { 'otp-send': { ...policy, windowSeconds: 60 } });
+    const store = config.stores!.atomicKv!;
+    config.stores = {
+      atomicKv: {
+        ...store,
+        async incr(input) {
+          const result = await store.incr(input);
+          const time = at();
+          if (time !== undefined && input.key.includes(':ip:')) vi.setSystemTime(time);
+          return result;
+        }
+      }
+    };
+    return config;
+  }
+
+  it('counts both dimensions in one window when a store call crosses the window end', async () => {
+    freezeClock(WINDOW_START + 59_000);
+    let moveTo: number | undefined;
+    const config = createSlowIpConfig('rate-limit-window-split', { ipLimit: 10, identifierLimit: 1 }, () => moveTo);
+    const client = { ip: '203.0.113.36', email: 'split@example.com' };
+    await expect(outcomes([postRateLimitedRoute(config, path, client)])).resolves.toEqual([200]);
+
+    moveTo = WINDOW_START + 60_000;
+    await expect(postRateLimitedRoute(config, path, client)).rejects.toMatchObject({
+      details: { dimension: 'identifier', resetAt: new Date(WINDOW_START + 60_000).toISOString() }
+    });
+  });
+
+  it('best-effort mode keeps counters no longer than one window after a write', async () => {
+    freezeClock(WINDOW_START + 5_000);
+    const { config } = createModeConfig('best-effort', 'rate-limit-best-effort-ttl', {
+      'otp-send': { ipLimit: 2, identifierLimit: 2, windowSeconds: 60 }
+    });
+    const set = vi.spyOn(config.stores!.kv!, 'set');
+    await postRateLimitedRoute(config, path, { ip: '203.0.113.39', email: 'ttl@example.com' });
+    expect(set.mock.calls.map(([input]) => input.ttlSeconds)).toEqual([60, 60]);
+  });
+
+  it.each([
+    { client: 'seen', expected: 'ip' },
+    { client: 'unseen', expected: 200 }
+  ])('local mode answers $expected to a $client client when a sweep runs as its window ends', async ({ client, expected }) => {
+    freezeClock(WINDOW_START);
+    const { config } = createModeConfig('local', `rate-limit-sweep-${client}`, { account: { ipLimit: 1, windowSeconds: 60 } });
+    const send = (ip: string) => postRateLimitedRoute(config, '/auth/account', { ip, email: 'sweep@example.com' });
+    await send('seen');
+    // The next increment is the 128th, which sweeps ended windows.
+    for (let i = 1; i < 127; i += 1) {
+      await send(`other-${i}`);
+    }
+    // The request reads the clock in the window's last millisecond; every later reading is past its end.
+    vi.spyOn(Date, 'now').mockReturnValue(WINDOW_START + 60_000).mockReturnValueOnce(WINDOW_START + 59_999);
+    await expect(outcomes([send(client)])).resolves.toEqual([expected]);
+  });
+
+  it('refuses a request whose count arrives after its counter may have expired', async () => {
+    freezeClock(WINDOW_START + 59_000);
+    const config = createSlowIpConfig('rate-limit-late-count', { ipLimit: 10 }, () => WINDOW_START + 120_000);
+    await expect(outcomes([
+      postRateLimitedRoute(config, path, { ip: '203.0.113.37', email: 'late@example.com' })
+    ])).resolves.toEqual(['ip']);
+  });
+
+  it.each([
+    { ipLimit: Number.MAX_SAFE_INTEGER, outcome: 'ip' },
+    { ipLimit: Number.MAX_VALUE, outcome: 'ip' },
+    { ipLimit: Number.POSITIVE_INFINITY, outcome: 200 }
+  ])('answers $outcome to an untracked client at local capacity with ipLimit $ipLimit', async ({ ipLimit, outcome }) => {
+    freezeClock(WINDOW_START + 1_000);
+    const { config } = createModeConfig('local', `rate-limit-capacity-${ipLimit}`, {
+      account: { ipLimit, windowSeconds: 60 }
+    });
+    const send = (client: number) => postRateLimitedRoute(config, '/auth/account', {
+      ip: `client-${client}`,
+      email: 'capacity@example.com'
+    });
+    for (let i = 0; i < 10_000; i += 1) {
+      await send(i);
+    }
+    await expect(outcomes([send(10_000)])).resolves.toEqual([outcome]);
+  }, 30_000);
+
+  it.each(modes)('%s mode enforces the longest allowed window with valid dates', async (mode) => {
+    const windowSeconds = 4_320_000_000_000;
+    freezeClock(WINDOW_START);
+    const { config } = createModeConfig(mode, `rate-limit-${mode}-longest`, {
+      'otp-send': { ipLimit: 1, windowSeconds }
+    });
+    const ttls: number[] = [];
+    const store = config.stores?.atomicKv;
+    if (store) {
+      config.stores = {
+        atomicKv: { ...store, async incr(input) { ttls.push(input.ttlSeconds!); return store.incr(input); } }
+      };
+    }
+    const client = { ip: '203.0.113.38', email: 'longest@example.com' };
+    await expect(outcomes([postRateLimitedRoute(config, path, client)])).resolves.toEqual([200]);
+    await expect(postRateLimitedRoute(config, path, client)).rejects.toMatchObject({
+      details: { dimension: 'ip', resetAt: new Date(windowSeconds * 1000).toISOString() }
+    });
+    for (const ttl of ttls) {
+      expect(Number.isNaN(new Date(WINDOW_START + ttl * 1000).getTime())).toBe(false);
+    }
+  });
+});
+
 describe('rate limit startup warnings (AF-12)', () => {
   it('warns when rate limiting is off, which is the default', () => {
     const warned: string[] = [];

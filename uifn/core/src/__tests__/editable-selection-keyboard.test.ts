@@ -7,8 +7,8 @@ const items = [{ value: 'apple', label: 'Apple' }, { value: 'banana', label: 'Ba
 afterEach(() => { vi.useRealTimers(); });
 
 const factories = [
-  ['Command', createCommandController],
-  ['Combobox', createComboboxController],
+  ['Command', (props: Parameters<typeof createCommandController>[0]) => createCommandController(props, { scopeId: 'test-command' })],
+  ['Combobox', (props: Parameters<typeof createComboboxController>[0]) => createComboboxController(props, { scopeId: 'test-combobox' })],
 ] as const;
 
 function keydown(key: string): UIFnPartEvent & { readonly preventDefault: ReturnType<typeof vi.fn> } {
@@ -430,7 +430,7 @@ describe('closed Combobox destroyed by a subscriber during an edit', () => {
   it('opens nothing and reports nothing afterwards', () => {
     const onOpenChange = vi.fn();
     const onInputValueChange = vi.fn();
-    const combobox = createComboboxController({ items, onOpenChange, onInputValueChange });
+    const combobox = createComboboxController({ items, onOpenChange, onInputValueChange }, { scopeId: 'test-combobox' });
     let armed = false;
     combobox.subscribe(() => { if (armed) combobox.destroy(); });
     armed = true;
@@ -442,7 +442,7 @@ describe('closed Combobox destroyed by a subscriber during an edit', () => {
 
 describe('non-editable selection defaults', () => {
   it('still starts a Select with items on its first enabled item', () => {
-    const select = createSelectController({ items });
+    const select = createSelectController({ items }, { scopeId: 'test-select' });
     expect(select.getState().value).toBe('apple');
     select.destroy();
   });
@@ -451,7 +451,7 @@ describe('non-editable selection defaults', () => {
 describe('closed Combobox', () => {
   it('chooses nothing on Enter while its list is hidden and leaves the key to the form', () => {
     const onValueChange = vi.fn();
-    const combobox = createComboboxController({ items, onValueChange });
+    const combobox = createComboboxController({ items, onValueChange }, { scopeId: 'test-combobox' });
     const event = keydown('Enter');
     combobox.parts.input.getProps().on?.keydown?.(event);
     expect(onValueChange).not.toHaveBeenCalled();
@@ -463,7 +463,7 @@ describe('closed Combobox', () => {
 describe('TagsInput chips', () => {
   it('read the shown draft of a controlled field for Backspace and commit keys', async () => {
     const { createTagsInputController } = await import('../primitives');
-    const tags = createTagsInputController({ defaultValue: ['red'], inputValue: '', onInputValueChange: vi.fn() } as never);
+    const tags = createTagsInputController({ defaultValue: ['red'], inputValue: '', onInputValueChange: vi.fn() } as never, { scopeId: 'test-tags-input' });
     tags.actions.setInputValue('written');
     tags.parts.input.getProps().on?.keydown?.(keydown('Backspace'));
     expect(tags.getState().selectedKeys).toEqual(['red']);
@@ -472,7 +472,7 @@ describe('TagsInput chips', () => {
 
   it('leave unfinished IME text to the IME', async () => {
     const { createTagsInputController } = await import('../primitives');
-    const tags = createTagsInputController({ defaultValue: ['red'] } as never);
+    const tags = createTagsInputController({ defaultValue: ['red'] } as never, { scopeId: 'test-tags-input' });
     tags.actions.compositionStart();
     tags.actions.compositionUpdate('wri');
     const enter = { ...keydown('Enter'), isComposing: true } as ReturnType<typeof keydown>;
@@ -484,7 +484,7 @@ describe('TagsInput chips', () => {
 
   it('keep a roving tab stop after an initial query that matched none of them', async () => {
     const { createTagsInputController } = await import('../primitives');
-    const tags = createTagsInputController({ defaultValue: ['red', 'blue'], defaultInputValue: 'zzz' } as never);
+    const tags = createTagsInputController({ defaultValue: ['red', 'blue'], defaultInputValue: 'zzz' } as never, { scopeId: 'test-tags-input' });
     const keys = tags.getState().items.map((item) => item.id);
     expect(keys.map((key) => tags.parts.item.getProps(key).tabIndex)).toContain(0);
     tags.destroy();
@@ -492,7 +492,7 @@ describe('TagsInput chips', () => {
 
   it('keep their roving tab stop', async () => {
     const { createTagsInputController } = await import('../primitives');
-    const tags = createTagsInputController({ defaultValue: ['one', 'two'] } as never);
+    const tags = createTagsInputController({ defaultValue: ['one', 'two'] } as never, { scopeId: 'test-tags-input' });
     const keys = tags.getState().items.map((item) => item.id);
     expect(keys.map((key) => tags.parts.item.getProps(key).tabIndex)).toContain(0);
     tags.destroy();
@@ -512,7 +512,7 @@ describe('Combobox live inputs', () => {
       defaultOpen: true,
       get filter() { if (destroyed) readsAfterTeardown += 1; return filter; },
     };
-    const controller = createComboboxController(inputs);
+    const controller = createComboboxController(inputs, { scopeId: 'test-combobox' });
     const next = {
       get locale() {
         if (!destroyed) { destroyed = true; controller.destroy(); }
@@ -538,7 +538,7 @@ describe('Combobox live inputs', () => {
         return true;
       },
     };
-    const controller = createComboboxController(inputs);
+    const controller = createComboboxController(inputs, { scopeId: 'test-combobox' });
     controller.actions.setInputValue('a');
     armed = true;
     expect(() => controller.actions.reset()).not.toThrow();

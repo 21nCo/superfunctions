@@ -31,6 +31,12 @@ export type CookieReply =
   | { returnsJar: true }
   | { error: string; name?: string; code?: string };
 
+/** Refuses a cookie call that unawaited work makes once the script's result is posted. */
+export const LATE_COOKIE_CALL = {
+  error: "The script has already finished",
+  code: "ERR_APIFN_LATE_COOKIE_CALL",
+} satisfies CookieReply;
+
 type ScriptArgument = { kind: "value"; value: unknown } | { kind: "url"; href: string };
 
 export function encodeScriptArgument(value: unknown): ScriptArgument {

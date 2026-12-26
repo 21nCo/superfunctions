@@ -46,6 +46,7 @@ All of these options are `pluginRuntime.twoFactor` fields. The factory takes onl
 | `lockoutSeconds` | `900` (15 min) | How long a locked enrollment refuses TOTP codes with `AUTHFN_RATE_LIMITED`. Whole number from 60 to 31536000 (one year): a lock is dated just before it is written, so it must outlast a slow write. Both limits are checked when the server starts; a bad value fails with `AUTHFN_CONFIG_INVALID`. |
 | `encryptionKeyRef` | `'default'` | Identifier passed to your `encryptionKeyResolver`. |
 | `encryptionKeyResolver` | required for production | Returns a `Buffer` used to encrypt the TOTP secret at rest. |
+| `authorizeEnrollment` | unset: every signed-in user may enroll | Decides who may enroll an authenticator. See [Restricting enrollment](#restricting-enrollment). |
 
 The TOTP secret is encrypted at rest using AES-256-GCM with the key returned by `encryptionKeyResolver`. **Do not** hardcode keys; load them from a KMS, Vault, AWS Secrets Manager, or equivalent. Decrypt always uses the currently configured `encryptionKeyRef`; there is no public re-encrypt helper. See [Recipes → Rotating 2FA encryption](../recipes/rotate-2fa-encryption).
 
@@ -82,6 +83,27 @@ sequenceDiagram
 ```
 
 `recoveryCodes` are returned **once** at enrollment. Show them to the user and tell them to save them. The kernel only stores their hashes.
+
+## Restricting enrollment
+
+Set `authorizeEnrollment` to decide which signed-in users may enroll an authenticator, for example during a gradual rollout:
+
+```ts
+pluginRuntime: {
+  twoFactor: {
+    encryptionKeyResolver: async () => loadKeyFromVault(),
+    authorizeEnrollment: async ({ id }) => isInTwoFactorRollout(id),
+  },
+}
+```
+
+The callback receives the user's `id` and `primaryEmail` (absent when the user has none) and returns, or resolves to, a boolean. It runs on `/2fa/enroll` and `/2fa/confirm`, after the session and CSRF checks and before any enrollment is read or written. An enrollment started before a restriction is therefore refused at `/2fa/confirm` when the callback runs after the restriction takes effect. The callback runs at most once per request, so a request it has already allowed can still finish.
+
+Decide by account `id`. `primaryEmail` may be unverified: password sign-up returns a session without verifying the address (see [Unverified accounts](/docs/plugins/password#unverified-accounts)), so a matching address does not prove that the user owns it. If eligibility depends on an email address or domain, also check in the callback that the account's email is verified.
+
+Only `true` allows the request. `false`, any other value, a thrown error or a rejected promise fails it with `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). AuthFn does not report the callback's own error anywhere, so log failures inside the callback.
+
+Users who already enrolled can still sign in with two-factor, use recovery codes and turn it off: sign-in challenges, recovery codes and `/2fa/disable` never call the callback. When the callback refuses an `/2fa/enroll` or `/2fa/confirm` request from such a user, the response is the same 403.
 
 ## Sign-in with 2FA
 
@@ -131,6 +153,7 @@ The recipe in [Recipes → Adding 2FA](../recipes/adding-2fa) walks through both
 
 | Code | When |
 | --- | --- |
+| `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` | `authorizeEnrollment` did not allow this user to enroll or confirm. |
 | `AUTHFN_2FA_INVALID_CODE` | Submitted code is wrong (TOTP or recovery). |
 | `AUTHFN_2FA_REQUIRED` | Sign-in succeeded for the primary method; 2FA challenge needs to complete. |
 | `AUTHFN_RATE_LIMITED` | With `details.reason: 'enrollment-locked'`, the enrollment is locked after too many wrong codes; `details.resetAt` is when the lock ends, and recovery codes still work. With `details.reason: 'attempt-not-recorded'`, this check could not be counted (concurrent requests, or a write the database could not confirm): retry shortly. Without a reason, the HTTP rate limiter refused the route. |

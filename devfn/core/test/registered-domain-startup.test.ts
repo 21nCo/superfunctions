@@ -69,12 +69,12 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
     expect(await readFile(path.join(stateDir, "Caddyfile"), "utf8")).toContain("app.dev.example.test");
     if (tls === "certificate") expect(receipt.routes[0].certificateDigest).toMatch(/^[a-f0-9]{64}$/);
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready", urls: receipt.urls });
-    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+    await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
     if (tls === "internal") {
       receipt.urls.app = `https://${receipt.routes[0].hostname}${port === 443 ? `:${proxyListenerPorts().httpPort}` : ""}`;
       await writeReceipt(receipt);
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
-      const refreshed = await orchestrator.up({ config, root, stateDir });
+      const refreshed = await orchestrator.up({ config, root, stateDir, replace: true });
       expect(refreshed.invocationId).not.toBe(receipt.invocationId);
       expect(refreshed.urls.app).toBe(`https://${refreshed.routes[0].hostname}${port === 443 ? "" : `:${port}`}`);
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready", urls: refreshed.urls });
@@ -365,7 +365,7 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
     expect((await orchestrator.down({ config, root: linked, stateDir })).state).toBe("stopped");
     const fromPrimary = await orchestrator.up({ config, root: primary, stateDir });
     expect(fromPrimary.routes).toMatchObject([{ hostname: "local.example.test", holder: await realpath(primary) }]);
-    await expect(orchestrator.up({ config, root: linked, stateDir })).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { holder: await realpath(primary) } });
+    await expect(orchestrator.up({ config, root: linked, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { holder: await realpath(primary) } });
     // A primary lifecycle whose receipt predates holders on exact registered routes stays ready rather than being replaced.
     const legacy = (await readReceipt(config, primary, fromPrimary.instanceId))!;
     await writeReceipt({ ...legacy, routes: legacy.routes.map(({ holder: _holder, ...route }) => route) });
@@ -373,7 +373,7 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
     const routeState = JSON.parse(await readFile(routesFile, "utf8")) as { routes: Array<Record<string, unknown>> };
     await writeFile(routesFile, JSON.stringify({ ...routeState, routes: routeState.routes.map(({ holder: _holder, ...route }) => route) }));
     expect(await orchestrator.status({ config, root: primary })).toMatchObject({ ok: true, state: "ready", urls: fromPrimary.urls, names: { app: "local.example.test" } });
-    await expect(orchestrator.up({ config, root: primary, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+    await expect(orchestrator.up({ config, root: primary, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
     expect((await orchestrator.down({ config, root: primary, stateDir })).state).toBe("stopped");
   } finally {
     for (const root of roots) await orchestrator.down({ config, root, stateDir }).catch(() => undefined);

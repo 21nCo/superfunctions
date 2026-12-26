@@ -6,7 +6,7 @@ describe('alert-dialog primitive', () => {
     const alertDialog = createAlertDialogController({
       defaultOpen: true,
       returnFocusId: 'alert-trigger',
-    });
+    }, { scopeId: 'test-alert-dialog' });
 
     const handled = alertDialog.actions.onOutsideInteraction();
     expect(handled).toBe(false);
@@ -19,7 +19,7 @@ describe('alert-dialog primitive', () => {
     const alertDialog = createAlertDialogController({
       defaultOpen: true,
       returnFocusId: 'alert-trigger',
-    });
+    }, { scopeId: 'test-alert-dialog' });
 
     expect(alertDialog.state.scrollLock).toBe(true);
     expect(alertDialog.state.leastDestructiveFocusId).toBe(alertDialog.state.ids.cancelId);

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "kind": "reviewfn-panel",
+  "runId": "fixture-run",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "change": {
+    "repositoryId": "fixture", "host": "local", "targetBranch": "main",
+    "baseCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "mergeBaseCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "diffDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "changedPaths": [], "capturedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "panelPolicyDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "slots": [{
+    "id": "alpha", "stage": 1, "lens": "general",
+    "harness": { "adapter": "fake", "version": "1" },
+    "inference": { "provider": "fake", "model": "fixture", "auth": "none" },
+    "budget": { "timeoutMs": 1000, "maxOutputBytes": 1000 }
+  }],
+  "slotRuns": [],
+  "gateReceipts": [],
+  "evidence": [{ "id": "E1", "kind": "code", "description": "Ünïcode \"quoted\" evidence 😀", "code": { "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "path": "src/value.ts", "startLine": 3 } }],
+  "findings": [{
+    "fingerprint": "fixture-finding", "severity": "high", "category": "correctness", "title": "Wrong value",
+    "trigger": "when\nread", "impact": "wrong", "direction": "return it", "evidenceIds": ["E1"], "basis": "inferred",
+    "requirementIds": [], "lifecycle": "new", "origins": [{ "slotId": "alpha", "lens": "general" }],
+    "confidence": 0.5, "ruleIds": [], "disposition": "reported"
+  }],
+  "clusters": [],
+  "coverage": "complete",
+  "coverageReasons": [],
+  "verdict": "needs_changes"
+}

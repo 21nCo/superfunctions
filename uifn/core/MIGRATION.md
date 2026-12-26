@@ -47,7 +47,7 @@ const controller = createSelectController({
   onValueChange(value) {
     // This is a request while value is controlled.
   },
-})
+}, { scopeId: 'settings-root' })
 
 const unsubscribe = controller.subscribe((state, meta) => {
   console.log(state.value, meta?.reason)
@@ -68,7 +68,19 @@ Controllers expose `status`, immutable `state` and `snapshot`, readonly `actions
 
 ## Inject environment scope
 
-Pass an environment as the second controller argument when a non-default scope is needed. It can provide root/document/window resolvers, active element resolution, direction, writing mode, locale, time zone, preferences, deterministic IDs/hydration seed, scheduler/time, scoped query functions, capability doubles, and warning/error/trace sinks. Core never discovers browser globals.
+Pass an environment with an ID source as the second controller argument: `scopeId`, `hydrationSeed` or `generateId`. Core no longer falls back to a process-wide counter, whose IDs depended on everything created earlier in the process; creating a controller, or calling `createUIFnEnvironment`, without an ID source throws `UIFN_CORE_ENVIRONMENT_INVALID`.
+
+```ts
+// Before
+createDialogController({ defaultOpen: true })
+
+// After
+createDialogController({ defaultOpen: true }, { scopeId: 'settings-dialog' })
+```
+
+An overlay with an explicit `idBase` prop needs no other ID source. The React, Svelte and Solid adapters already pass framework IDs, so an `environment` prop such as `{ locale: 'de-DE' }` needs no change; pass it as a plain object, or add an ID source if you resolve it with `createUIFnEnvironment` first. DOM scopes from `@uifn/dom` need none either.
+
+The environment can also provide root/document/window resolvers, active element resolution, direction, writing mode, locale, time zone, preferences, deterministic IDs/hydration seed, scheduler/time, scoped query functions, capability doubles, and warning/error/trace sinks. Core never discovers browser globals.
 
 The machine-readable inventory is in `migrations/removed-apis.json`.
 

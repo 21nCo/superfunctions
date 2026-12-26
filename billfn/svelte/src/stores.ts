@@ -1,4 +1,4 @@
-import type { BillFnClient, BillFnClientErrorEnvelope } from '@billfn/client';
+import { toBillFnSubjectQuery, type BillFnClient, type BillFnClientErrorEnvelope } from '@billfn/client';
 import type { BillableSubject, BillFnEntitlementsResponse } from '@billfn/core';
 import { writable, type Readable } from 'svelte/store';
 
@@ -14,13 +14,7 @@ export function createBillFnEntitlementsStore(client: BillFnClient): BillFnEntit
   return {
     subscribe: store.subscribe,
     async refresh(subject?: BillableSubject) {
-      const query = subject
-        ? Object.fromEntries(
-            Object.entries(subject)
-              .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
-          )
-        : undefined;
-      const response = await client.getEntitlements(query);
+      const response = await client.getEntitlements(subject && toBillFnSubjectQuery(subject));
       store.set(response);
       return response;
     }

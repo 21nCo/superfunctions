@@ -65,6 +65,9 @@ Root inputs and defaults:
 | `defaultOpen` | `boolean` | no | yes | `undefined → false` | Optional reactive defaultOpen input from the canonical Popover contract. |
 | `modal` | `boolean` | no | yes | `undefined → false` | Optional reactive modal input from the canonical Popover contract. |
 | `placement` | `string` | no | yes | `undefined (no public prop override)` | Optional reactive placement input from the canonical Popover contract. |
+| `sideOffset` | `number` | no | yes | `undefined (no public prop override)` | Optional reactive sideOffset input from the canonical Popover contract. |
+| `alignOffset` | `number` | no | yes | `undefined (no public prop override)` | Optional reactive alignOffset input from the canonical Popover contract. |
+| `collisionPadding` | `number` | no | yes | `undefined (no public prop override)` | Optional reactive collisionPadding input from the canonical Popover contract. |
 | `closeOnEscape` | `boolean` | no | yes | `undefined → false` | Optional reactive closeOnEscape input from the canonical Popover contract. |
 | `closeOnInteractOutside` | `boolean` | no | yes | `undefined → false` | Optional reactive closeOnInteractOutside input from the canonical Popover contract. |
 

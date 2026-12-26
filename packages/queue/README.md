@@ -4,8 +4,8 @@ Lease-based job queues for Superfunctions libraries. `MemoryQueueAdapter` keeps 
 
 ```ts
 interface QueueAdapter<T> {
-  enqueue(queue: string, payload: T, options?: { delayMs?: number; dedupeKey?: string }): Promise<{ id: string; deduplicated: boolean }>;
-  claim(queue: string, options: { leaseMs: number }): Promise<{ id: string; payload: T; attempt: number } | null>;
+  enqueue(queue: string, payload: T, options?: { delayMs?: number; dedupeKey?: string }): Promise<{ id: string; deliveryId: string; deduplicated: boolean }>;
+  claim(queue: string, options: { leaseMs: number }): Promise<{ id: string; deliveryId: string; payload: T; attempt: number } | null>;
   ack(id: string, fence?: { attempt?: number }): Promise<void>;
   fail(id: string, options: { retryAt: Date | number; reason?: string; attempt?: number } | { deadLetter: true; reason: string; attempt?: number }): Promise<void>;
   extendLease(id: string, leaseMs: number, fence?: { attempt?: number }): Promise<void>;
@@ -20,10 +20,11 @@ interface QueueAdapter<T> {
 - If the lease expires before `ack` or `fail`, the job can be claimed again with the next `attempt`. Use `extendLease` for long work.
 - Pass `{ attempt: job.attempt }` to `ack`, `fail` and `extendLease`. Without it, a claimer whose lease expired and was reclaimed could act on the new claimer's lease. All three reject with `FLOWFN_QUEUE_JOB_NOT_LEASED` when the job is not leased (or the fence does not match).
 - `ack` removes the job. `fail` with `retryAt` makes it pending again at that time; `fail` with `deadLetter` keeps it in the `dead` state (database adapter only) and it is never claimed again.
-- `dedupeKey`: while a job with the same key is pending or leased in the same queue, `enqueue` is a no-op that returns the existing id with `deduplicated: true`. Acked or dead-lettered jobs release the key.
+- `dedupeKey`: while a job with the same key is pending or leased in the same queue, `enqueue` is a no-op that returns the existing `id` and `deliveryId` with `deduplicated: true`. Acked or dead-lettered jobs release the key.
+- `deliveryId` is an opaque string fixed when the job is enqueued. Every claim of the job returns the same value, including after an expired lease, a retry or an interrupted `ack`, and no other job ever has it.
 - `peek` and `size` cover pending and leased jobs.
 - `delayMs` and `leaseMs` are integer milliseconds up to 100 years; invalid input rejects with a `QueueError` code such as `FLOWFN_QUEUE_LEASE_INVALID` before storage is touched.
-- Delivery is at least once: a claimer can crash after its side effects and before `ack`. Make handlers idempotent.
+- Delivery is at least once: a claimer can crash after its side effects and before `ack`. Make handlers idempotent, and record finished work by `deliveryId`, not `id`: ids restart with a new `MemoryQueueAdapter` or a recreated jobs table, so an `id` alone cannot tell a redelivery from a new job.
 
 ## Durable adapter
 
@@ -80,11 +81,23 @@ Lease times come from the adapter's `now` option (default `Date.now`), not the d
 
 ### Migrations
 
-The `queue_jobs` table (`id`, `queue`, `payload` JSON, `state`, `attempt`, `available_at`, `lease_until`, `dedupe_key`, `last_error`, `created_at`, `updated_at`; times in epoch milliseconds) is created by:
+The `queue_jobs` table (`id`, `queue`, `payload` JSON, `state`, `attempt`, `available_at`, `lease_until`, `dedupe_key`, `last_error`, `created_at`, `updated_at`, `delivery_id`; times in epoch milliseconds) is created by:
 
-- `await queue.migrate()`, which runs idempotent `CREATE … IF NOT EXISTS` statements. Run it once at deploy time, not from many processes at once.
-- The shipped files `@superfunctions/queue/migrations/sqlite/0001_queue_jobs.sql` (SQLite and D1, for example with `wrangler d1 migrations`) and `@superfunctions/queue/migrations/postgres/0001_queue_jobs.sql`.
+- `await queue.migrate()`, which creates what is missing, upgrades a table created by 0.2, and is safe to run again. Run it once at deploy time, not from many processes at once.
+- The shipped files `0001_queue_jobs.sql` and `0002_queue_delivery_id.sql`, applied in order, from `@superfunctions/queue/migrations/sqlite/` (SQLite and D1, for example with `wrangler d1 migrations`) or `@superfunctions/queue/migrations/postgres/`.
 - `queueJobsMigrationSql(dialect, tableName)` for a custom table name, which must match the adapter's `tableName` option.
+
+#### Upgrading a 0.2 table
+
+Add the `delivery_id` column before you deploy the 0.3 adapters; without it their statements fail. Use one of:
+
+- `await queue.migrate()`.
+- The shipped `0002_queue_delivery_id.sql` for your dialect. The SQLite file is a plain `ALTER TABLE … ADD COLUMN`, which fails if the column already exists, so apply it once through your migration tool and do not combine it with `migrate()`.
+- `queueDeliveryIdMigrationSql(dialect, tableName)`, the same upgrade for a custom table name.
+
+0.2 adapters keep working on the upgraded table, so running producers and workers do not need to stop. Jobs they enqueued get a delivery ID the first time a 0.3 adapter claims, peeks or deduplicates against them, and keep it. Claims made before that are not identified retroactively. While such jobs remain, `peek` needs write access to the table, so do not run it on a read-only connection or replica until they are gone.
+
+0.3 needs the Web Crypto global `globalThis.crypto`, which Node 20 or later and Workers have. Browsers offer its `randomUUID()` only in a secure context (HTTPS or `localhost`). Node 18 has it only with `--experimental-global-webcrypto`.
 
 Dead-lettered rows stay in the table with `state = 'dead'` and `last_error`; delete them when they are no longer needed.
 

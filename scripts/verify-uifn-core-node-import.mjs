@@ -24,7 +24,7 @@ const secondAvatar = core.AvatarContract.getParts(
 
 const toast = core.createToastController({
   toasts: [{ id: 'node-import-toast', title: 'Node import smoke', duration: Infinity }],
-});
+}, { scopeId: 'node-import-toast' });
 toast.actions.pause('node-import');
 toast.actions.resume('node-import');
 toast.destroy();

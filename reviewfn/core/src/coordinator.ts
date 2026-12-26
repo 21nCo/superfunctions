@@ -29,6 +29,7 @@ import type {
 } from "./types.js";
 import { validateHarnessPayload } from "./schema.js";
 import { anchorCommitChecker, deriveVerdict, inspectedPathChecker, preflightPublishers, sourceReferenceChecker, validateReport } from "./validator.js";
+import { unknownSources } from "./panel/requirements-artifact.js";
 
 export interface CoordinatorDependencies {
   sourceControl: SourceControlAdapter;
@@ -283,7 +284,7 @@ export interface ReviewReportInput {
  * Build, validate and store a 0.1 review report from normalized harness output. A report that fails validation is
  * stored with incomplete coverage and its verdict re-derived, never discarded.
  */
-export async function assembleReviewReport(dependencies: SharedRunDependencies, input: ReviewReportInput): Promise<{ report: ReviewReport; reportArtifact: string; validation: { warnings: string[] } }> {
+export async function assembleReviewReport(dependencies: SharedRunDependencies, input: ReviewReportInput): Promise<{ report: ReviewReport; reportArtifact: string; reportDigest: string; validation: { warnings: string[] } }> {
   const { request, prepared, output, secrets } = input;
   const redactReason = (reason: string) => redactText(reason, secrets);
   const stored: string[] = [];
@@ -296,14 +297,10 @@ export async function assembleReviewReport(dependencies: SharedRunDependencies, 
   const { change, changeDetail, context, retention, tests, executionErrors, executionPolicy } = prepared;
   const now = dependencies.now ?? (() => new Date());
   output.requirements = output.requirements.map(requirement => ({ ...requirement, extraction: { harness: input.harness.id, promptDigest: input.promptDigest } }));
-  const sourceIds = new Set(context.sources.map((source) => source.id));
-  const unknownSources = [
-    ...output.requirements.flatMap((requirement) => requirement.sources.map((source) => source.sourceId)),
-    ...output.evidence.flatMap((evidence) => evidence.source ? [evidence.source.sourceId] : []),
-  ].filter((sourceId) => !sourceIds.has(sourceId));
-  if (unknownSources.length) output.uninspected.push({
+  const unknown = unknownSources(output, context);
+  if (unknown.length) output.uninspected.push({
     scope: redactReason("context references"),
-    reason: redactReason(`Unknown sources: ${[...new Set(unknownSources)].join(", ")}`),
+    reason: redactReason(`Unknown sources: ${unknown.join(", ")}`),
   });
 
   const eventArtifact = await store("normalized-events", JSON.stringify(redactHarnessEvents(output.events, secrets), null, 2), retention.reportDays);
@@ -358,7 +355,7 @@ export async function assembleReviewReport(dependencies: SharedRunDependencies, 
     report.verdict = deriveVerdict(report, request.policy);
   }
   const reportArtifact = await store("review-report", JSON.stringify(report, null, 2), retention.reportDays);
-  return { report, reportArtifact: reportArtifact.id, validation: { warnings: validation.warnings } };
+  return { report, reportArtifact: reportArtifact.id, reportDigest: reportArtifact.digest, validation: { warnings: validation.warnings } };
 }
 
 export class ReviewCoordinator {

@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { TableContract, type TableProps, type TableContractParts } from '@uifn/core/primitives/table';
+import { createUIFnStickyHeaderAdapterBinding } from '@uifn/dom';
 import {
   ReactPrimitivePart,
   ReactPrimitiveRoot,
@@ -22,6 +23,7 @@ const TableDefinition: ReactPrimitiveDefinition<TableProps> = {
   inputNames: ["striped"],
   context: TableContext,
   contract: TableContract as never,
+  domBindings: [/* @__PURE__ */ createUIFnStickyHeaderAdapterBinding({"header":"header","property":"--uifn-table-header-rendered-size"})],
 };
 
 export type TableRootProps = ReactPrimitiveRootProps<TableProps, 'div'>;

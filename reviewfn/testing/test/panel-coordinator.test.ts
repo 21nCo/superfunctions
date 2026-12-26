@@ -141,6 +141,95 @@ describe("PanelCoordinator quorum", () => {
   });
 });
 
+describe("PanelCoordinator requirements artifact", () => {
+  const panelPolicy = panel([slot("r", 1), slot("s", 1)], { requirementsSlot: "r" });
+  const linked = () => requirementsHarnessOutput([{ ...finding("Linked defect"), requirementIds: ["R1"] }]);
+
+  it("binds the stored requirements report to its completed slot run with the same requirement links", async () => {
+    const setup = coordinator(new FakePanelHarness({ behaviors: { r: linked, s: clean } }));
+    const result = await setup.coordinator.run(request(panelPolicy));
+    const binding = result.requirementsArtifact!;
+    const run = result.report.slotRuns.find(item => item.slotId === "r")!;
+    expect(binding).toMatchObject({ slotId: "r", panelRunId: result.report.runId, slotOutputDigest: run.outputDigest, artifactId: `review-report-${binding.digest}` });
+    expect(sha256((await setup.artifacts.get(binding.artifactId))!)).toBe(binding.digest);
+    const stored = await setup.artifacts.readJson<{ requirements: Array<{ id: string }> }>(binding.artifactId);
+    expect(stored).toEqual(JSON.parse(JSON.stringify(result.report.requirementsReport)));
+    expect(result.report.findings.map(item => item.requirementIds)).toEqual([stored.requirements.map(item => item.id)]);
+    await expectValid(result, setup, panelPolicy);
+  });
+
+  it("binds the report under the ID a store of its own format returns", async () => {
+    class NumberingStore extends MemoryArtifactStore {
+      public override async put(kind: string, content: string | Uint8Array) {
+        const { digest } = await super.put(kind, content);
+        const id = `artifacts/${this.values.size}`;
+        this.values.set(id, Buffer.from(content));
+        return { digest, id };
+      }
+    }
+    const setup = coordinator(new FakePanelHarness({ behaviors: { r: linked, s: clean } }), { artifacts: new NumberingStore() });
+    const result = await setup.coordinator.run(request(panelPolicy));
+    expect(result.requirementsArtifact?.artifactId).toMatch(/^artifacts\/\d+$/);
+    expect(result.report.coverageReasons.join("\n")).not.toContain("could not be bound");
+  });
+
+  it("binds a report whose slot cites a source the context does not have", async () => {
+    const citing = () => { const output = linked(); output.requirements[0].sources = [{ sourceId: "issue:9", anchor: "L1" }]; return output; };
+    const setup = coordinator(new FakePanelHarness({ behaviors: { r: citing, s: clean } }));
+    const result = await setup.coordinator.run(request(panelPolicy));
+    expect(result.report.requirementsReport?.uninspected.at(-1)).toEqual({ scope: "context references", reason: "Unknown sources: issue:9" });
+    expect(result.requirementsArtifact?.slotId).toBe("r");
+  });
+
+  it("names one attempt in the report and in the requirements slot's output only", async () => {
+    for (const attemptId of [undefined, "", "fixture-attempt"]) {
+      const setup = coordinator(new FakePanelHarness({ behaviors: { r: linked, s: clean } }));
+      const result = await setup.coordinator.run(request(panelPolicy, attemptId === undefined ? {} : { attemptId }));
+      const [requirements, other] = await Promise.all(["r", "s"].map(id => slotDocument(setup, result.report.slotRuns.find(run => run.slotId === id)!.outputArtifact) as Promise<{ attemptId?: string }>));
+      expect(requirements.attemptId).toBe(result.report.requirementsReport?.attemptId);
+      expect(requirements.attemptId).toMatch(attemptId ? /^fixture-attempt$/ : /./);
+      expect(other).not.toHaveProperty("attemptId");
+      expect(result.requirementsArtifact?.slotId).toBe("r");
+    }
+  });
+
+  it("records no binding for a requirements slot that did not complete", async () => {
+    const setup = coordinator(new FakePanelHarness({ behaviors: { r: failing(), s: clean } }));
+    const result = await setup.coordinator.run(request(panelPolicy));
+    expect(result.report.requirementsReport?.execution).toBe("failed");
+    expect(result).not.toHaveProperty("requirementsArtifact");
+    expect(result.report.coverageReasons.join("\n")).not.toContain("could not be bound");
+  });
+
+  it("reports incomplete coverage when the stored copy does not read back as written", async () => {
+    class ReplacingStore extends MemoryArtifactStore {
+      public override async get(id: string) { return id.startsWith("review-report-") ? Buffer.from("{}") : super.get(id); }
+    }
+    const setup = coordinator(new FakePanelHarness({ behaviors: { r: linked, s: clean } }), { artifacts: new ReplacingStore() });
+    const result = await setup.coordinator.run(request(panelPolicy));
+    expect(result).not.toHaveProperty("requirementsArtifact");
+    expect(result.report.coverageReasons).toContain("The stored requirements report could not be bound to slot r: digest-mismatch.");
+    expect(result.report.coverage).toBe("incomplete");
+    expect(result.report.verdict).not.toBe("ready");
+  });
+
+  it("stores the canceled report when the read-back never settles", async () => {
+    const controller = new AbortController();
+    class StalledStore extends MemoryArtifactStore {
+      public override async get(id: string) {
+        if (!id.startsWith("review-report-")) return super.get(id);
+        controller.abort();
+        return new Promise<never>(() => {});
+      }
+    }
+    const setup = coordinator(new FakePanelHarness({ behaviors: { r: linked, s: clean } }), { artifacts: new StalledStore() });
+    const result = await setup.coordinator.run(request(panelPolicy, { signal: controller.signal }));
+    expect(result).not.toHaveProperty("requirementsArtifact");
+    expect(result.report.coverageReasons).toContain("The panel run was canceled.");
+    expect(result.supersededArtifacts).toEqual(expect.arrayContaining([expect.stringMatching(/^review-report-/)]));
+  });
+});
+
 function requirementsHarnessOutput(findings: Finding[] = []): SlotHarnessOutput {
   return slotOutput({
     requirements: [{ id: "R1", statement: "Return value", sources: [{ sourceId: "issue:1", anchor: "L1" }], category: "behavior", scope: "api", classification: "mandatory", dependencies: [], extraction: { harness: "fake", promptDigest: "prompt" } }],

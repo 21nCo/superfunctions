@@ -9,6 +9,7 @@
 
 import type { DatafnSignal, DatafnError } from "@datafn/core";
 import { dfqlKey } from "@datafn/core";
+import { cancelIdleWait } from "./derived.js";
 import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./options.js";
 
 type SignalFactory<T> = () => DatafnSignal<T>;
@@ -168,9 +169,10 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     if (wasIdle && hadValue) {
       queueMicrotask(() => {
         // Skip when returning already started a re-read (a write arrived
-        // while idle).
+        // while idle). A re-read of changed records only is not enough.
         const raw = this.raw as any;
-        if (!this.disposed && this.subscribers.size > 0 && !raw?.refreshing && !raw?.loading) {
+        const reading = raw?.fullReadRunning ?? (raw?.refreshing || raw?.loading);
+        if (!this.disposed && this.subscribers.size > 0 && !reading) {
           void raw?.refresh?.();
         }
       });
@@ -235,6 +237,13 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 
   get nextCursor(): string | null {
     return (this.raw as any)?.nextCursor ?? null;
+  }
+
+  /** See cancelIdleWait() in derived.ts. */
+  cancelIdleWait(): void {
+    if (!this.readersLeft || this.subscribers.size > 0) return;
+    this.detachRaw();
+    cancelIdleWait(this.raw);
   }
 
   dispose(): void {

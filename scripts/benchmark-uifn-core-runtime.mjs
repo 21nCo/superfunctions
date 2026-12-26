@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 
 const core = await import(pathToFileURL(resolve('uifn/core/dist/index.mjs')).href);
 const iterations = 50_000;
-const toggle = core.createToggleController();
+const toggle = core.createToggleController({}, { scopeId: 'benchmark-toggle' });
 for (let index = 0; index < 1_000; index += 1) toggle.actions.toggle();
 const startedAt = performance.now();
 for (let index = 0; index < iterations; index += 1) {

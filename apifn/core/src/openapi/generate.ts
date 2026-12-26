@@ -1,4 +1,6 @@
+import { isInternalRouteMeta } from "../introspect.js";
 import { convertSchema } from "../schema/convert.js";
+import { assertNoInternalReferences } from "./internal-references.js";
 import type {
   IntrospectedRoute,
   JsonSchema,
@@ -273,8 +275,10 @@ export function generateOpenAPI(
   routes: IntrospectedRoute[],
   options: OpenAPIGenerateOptions
 ): OpenAPIDocument {
-  const paths = toPaths(routes);
-  const tags = collectTags(routes);
+  const publishedRoutes = routes.filter((route) => !isInternalRouteMeta(route.meta));
+  const paths = toPaths(publishedRoutes);
+  assertNoInternalReferences(paths, routes.filter((route) => isInternalRouteMeta(route.meta)));
+  const tags = collectTags(publishedRoutes);
 
   const document: OpenAPIDocument = {
     openapi: "3.1.0",

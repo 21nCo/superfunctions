@@ -9,6 +9,9 @@ export interface ToolbarItem {
   disabled?: boolean;
 }
 
+type ToolbarPart = 'button' | 'link';
+type MountedToolbarItem = ToolbarItem & { part?: ToolbarPart };
+
 export interface ToolbarProps {
   orientation?: 'horizontal' | 'vertical';
   items?: ToolbarItem[];
@@ -32,6 +35,7 @@ export interface ToolbarState {
 export interface ToolbarActions {
   registerItem: (item: ToolbarItem) => void;
   setItems: (items: ToolbarItem[]) => void;
+  syncMountedItems: (items: MountedToolbarItem[]) => void;
   focusItem: (itemId: string | null) => void;
   handleKeyDown: (key: string, currentItem?: string | null) => string | null;
   getGroupItems: (group: string) => string[];
@@ -40,6 +44,11 @@ export interface ToolbarActions {
 export interface ToolbarRuntime {
   readonly state: ToolbarState;
   readonly actions: ToolbarActions;
+  update: (inputs: Partial<ToolbarProps>) => void;
+  isConfiguredDisabled: (id: string) => boolean;
+  getTabStop: (part: ToolbarPart) => string | null;
+  getTabStopPart: () => ToolbarPart | undefined;
+  getPartVersion: () => string;
   getState: () => ToolbarState;
   subscribe: (callback: (state: ToolbarState) => void) => () => void;
   destroy: () => void;
@@ -70,68 +79,111 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
   const initialCollection = collection(props.items, props.disabled);
   const items = [...initialCollection.items];
   const enabledItems = [...initialCollection.enabledKeys];
-  const store = createStateChannel<ToolbarState>({
+  type Snapshot = ToolbarState & {
+    tabStop: string | null;
+    tabStopPart?: ToolbarPart;
+    mountedItemCount: number | undefined;
+  };
+  const store = createStateChannel<Snapshot>({
     orientation: props.orientation ?? 'horizontal',
     loop: props.loop ?? true,
     dir: props.dir ?? 'ltr',
     disabled: props.disabled ?? false,
     items,
     focusedItem: enabledItems[0] ?? null,
+    tabStop: enabledItems[0] ?? null,
+    mountedItemCount: undefined,
     groups: resolveGroups(items),
     lastError: null,
   });
+  let configuredItems = initialCollection.items;
+  let mountedItems: MountedToolbarItem[] | undefined;
+  const publicSnapshots = new WeakMap<Snapshot, ToolbarState>();
+  function publicState(snapshot: Snapshot) {
+    const cached = publicSnapshots.get(snapshot);
+    if (cached) return cached;
+    const { tabStop: _tabStop, tabStopPart: _tabStopPart, mountedItemCount: _mountedItemCount, ...state } = snapshot;
+    const published = Object.freeze(state);
+    publicSnapshots.set(snapshot, published);
+    return published;
+  }
+
+  const partFor = (id: string | null) => mountedItems?.find((item) => item.id === id)?.part;
+
+  function syncItems(inputs: Partial<ToolbarProps> = {}, configurationChanged = false) {
+    const state = store.getQueuedState();
+    const disabled = inputs.disabled ?? state.disabled;
+    const configuredById = new Map(configuredItems.map((item) => [item.id, item]));
+    const mounted = mountedItems?.map(({ part: _part, ...item }) => {
+      const configured = configuredById.get(item.id);
+      configuredById.delete(item.id);
+      return { ...configured, ...item, disabled: Boolean(configured?.disabled || item.disabled) };
+    });
+    // Configured items can be focused programmatically even while unmounted.
+    const nextCollection = collection([...(mounted ?? []), ...configuredById.values()], disabled);
+    const nextItems = [...nextCollection.items];
+    const itemsChanged = configurationChanged || nextItems.length !== state.items.length || nextItems.some((item, index) => {
+      const previous = state.items[index];
+      return item.id !== previous?.id || item.group !== previous.group || Boolean(item.disabled) !== Boolean(previous.disabled);
+    });
+    const roving = mounted ? collection(mounted, disabled) : nextCollection;
+    const focusedItem = itemsChanged || disabled !== state.disabled
+      ? reconcileCollectionKey(nextCollection, {
+        previousKey: state.focusedItem,
+        previousIndex: state.items.findIndex((item) => item.id === state.focusedItem),
+      })
+      : state.focusedItem;
+    const tabStop = mounted ? reconcileCollectionKey(roving, {
+      previousKey: focusedItem !== null && roving.enabledKeys.includes(focusedItem) ? focusedItem : state.tabStop,
+      previousIndex: state.items.findIndex((item) => item.id === state.tabStop),
+    }) : focusedItem;
+    store.patchState({
+      orientation: inputs.orientation ?? state.orientation,
+      loop: inputs.loop ?? state.loop,
+      dir: inputs.dir ?? state.dir,
+      disabled,
+      items: itemsChanged ? nextItems : state.items,
+      groups: itemsChanged ? resolveGroups(nextItems) : state.groups,
+      focusedItem,
+      tabStop,
+      tabStopPart: partFor(tabStop),
+      mountedItemCount: mounted?.length,
+    });
+  }
 
   const actions: ToolbarActions = {
     registerItem(item) {
-      const state = store.getState();
-      if (state.items.some((entry) => entry.id === item.id)) {
-        return;
-      }
-
-      const nextItems = [...state.items, item];
-      const nextEnabled = [...collection(nextItems, state.disabled).enabledKeys];
-      store.patchState({
-        items: nextItems,
-        groups: resolveGroups(nextItems),
-        focusedItem: state.focusedItem ?? nextEnabled[0] ?? null,
-      });
+      if (!configuredItems.some((entry) => entry.id === item.id)) actions.setItems([...configuredItems, item]);
     },
     setItems(nextItems) {
-      const state = store.getState();
-      const previousIndex = state.focusedItem ? state.items.findIndex((item) => item.id === state.focusedItem) : 0;
-      const nextCollection = collection(nextItems, state.disabled);
-      const normalized = [...nextCollection.items];
-      const nextFocused = reconcileCollectionKey(nextCollection, { previousKey: state.focusedItem, previousIndex });
-      store.patchState({
-        items: normalized,
-        groups: resolveGroups(normalized),
-        focusedItem: nextFocused,
-      });
+      configuredItems = collection(nextItems).items;
+      syncItems({}, true);
+    },
+    syncMountedItems(nextItems) {
+      // Validate first so an invalid update cannot poison the next synchronization.
+      collection(nextItems);
+      mountedItems = [...nextItems];
+      syncItems();
     },
     focusItem(itemId) {
-      const state = store.getState();
-      if (itemId === null) {
-        store.patchState({
-          focusedItem: null,
-        });
-        return;
-      }
+      const state = store.getQueuedState();
+      if (itemId !== null && !collection(state.items, state.disabled).enabledKeys.includes(itemId)) return;
 
-      if (!collection(state.items, state.disabled).enabledKeys.includes(itemId)) {
-        return;
-      }
-
-      store.patchState({
-        focusedItem: itemId,
-      });
+      const isMounted = itemId !== null && state.items
+        .slice(0, state.mountedItemCount)
+        .some((item) => item.id === itemId);
+      const tabStop = state.mountedItemCount === undefined || isMounted ? itemId : state.tabStop;
+      store.patchState({ focusedItem: itemId, tabStop, tabStopPart: partFor(tabStop) });
     },
     handleKeyDown(key, currentItem) {
       const state = store.getState();
-      const currentCollection = collection(state.items, state.disabled);
+      const arrows = state.orientation === 'vertical' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+      if (key !== 'Home' && key !== 'End' && !arrows.includes(key)) return null;
+      const currentCollection = collection(state.items.slice(0, state.mountedItemCount), state.disabled);
       if (currentCollection.enabledKeys.length === 0) {
         return null;
       }
-      const current = currentItem ?? state.focusedItem ?? currentCollection.enabledKeys[0] ?? null;
+      const current = currentItem ?? state.tabStop ?? currentCollection.enabledKeys[0] ?? null;
       const nextItem = getNextCollectionKey({
         collection: currentCollection,
         key,
@@ -140,12 +192,14 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
         direction: state.dir,
         loop: state.loop,
       });
-      if (!nextItem) {
+      if (nextItem === null || !currentCollection.enabledKeys.includes(nextItem)) {
         return null;
       }
 
       store.patchState({
         focusedItem: nextItem,
+        tabStop: nextItem,
+        tabStopPart: partFor(nextItem),
       });
       return nextItem;
     },
@@ -174,11 +228,34 @@ export function createToolbarRuntime(props: ToolbarProps): ToolbarRuntime {
 
   return {
     get state() {
-      return store.getState();
+      return publicState(store.getState());
     },
     actions,
-    getState: store.getState,
-    subscribe: store.subscribe,
+    update(inputs) {
+      if ('items' in inputs) configuredItems = collection(inputs.items).items;
+      syncItems({
+        orientation: 'orientation' in inputs ? inputs.orientation ?? 'horizontal' : undefined,
+        loop: 'loop' in inputs ? inputs.loop ?? true : undefined,
+        dir: 'dir' in inputs ? inputs.dir ?? 'ltr' : undefined,
+        disabled: 'disabled' in inputs ? inputs.disabled ?? false : undefined,
+      }, 'items' in inputs);
+    },
+    isConfiguredDisabled: (id) => Boolean(configuredItems.find((item) => item.id === id)?.disabled),
+    getTabStop(part) {
+      const { tabStop, tabStopPart } = store.getState();
+      return tabStopPart && tabStopPart !== part ? null : tabStop;
+    },
+    getTabStopPart: () => store.getState().tabStopPart,
+    getPartVersion() {
+      const { tabStop, tabStopPart } = store.getState();
+      // Mounted controls report the disabled state they render, so re-enabling a configured item can leave public
+      // state unchanged; the configured flags feed part props and must invalidate them on their own. Only which items
+      // are disabled matters, so their order is left out.
+      const configuredDisabled = configuredItems.filter((item) => item.disabled).map((item) => item.id).sort();
+      return JSON.stringify([tabStop === null ? null : `${tabStopPart ?? ''}:${tabStop}`, configuredDisabled]);
+    },
+    getState: () => publicState(store.getState()),
+    subscribe: (callback) => store.subscribe((snapshot) => callback(publicState(snapshot))),
     destroy: store.destroy,
   };
 }

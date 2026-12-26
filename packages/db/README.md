@@ -186,6 +186,66 @@ index. To narrow an indexed lookup on a text column, callers can add an ordinary
 `eq` clause for the same text alongside `eq_exact`. The exact clause still
 determines whether a collating alias matches.
 
+### Case-insensitive substring filters
+
+Use `operator: 'icontains'` with a string value to select rows whose text field
+contains the value in any letter case. It works with `findOne`, `findMany`,
+`count`, `update`, `updateMany`, `delete`, and `deleteMany`. The older `contains`
+follows each database's own `LIKE` rules, so its case sensitivity varies.
+
+```typescript
+const books = await adapter.findMany({
+  model: 'books',
+  where: [{ field: 'title', operator: 'icontains', value: 'atomic' }],
+});
+```
+
+- `%`, `_`, `!` and `\` in the value match literally. An empty string matches
+  every row whose field holds text.
+- `NULL` and fields that hold no text, such as numbers and dates, never match.
+  A field the adapter schema declares as anything but `string` never matches,
+  even when it is stored as text, such as JSON text. Without that schema, Drizzle goes by the
+  column's own type, so `text({ mode: 'json' })` never matches, and Kysely goes by
+  how the database stores the value.
+- A Drizzle `customType` column, and any field on a Kysely connection whose plugins
+  can change result values (such as `ParseJSONResultsPlugin` or your own plugin),
+  can store a value in another form than the one you read. SQL would search the
+  stored form, so `icontains` throws a `TypeError` there before any query runs, even
+  when an adapter schema declares the field as a string. A field the schema declares
+  as anything else still never matches.
+- When the adapter schema declares the model, name the field exactly as declared.
+  Any other name, including a qualified one such as `books.title`, is rejected
+  with a `TypeError`.
+- Results agree between databases for ASCII letters. Other letters fold as the
+  database's `lower()` does; SQLite's built-in `lower()` folds ASCII only.
+  Accents count: `cafe` does not match `Café`.
+- Cloudflare D1 limits a LIKE pattern to 50 bytes, which leaves 48 for the value;
+  each `%`, `_`, `!` and `\` in it takes one more. Drizzle rejects a longer value
+  with `SchemaValidationError`; with Kysely, D1 itself fails the query.
+- SQLite itself limits a LIKE pattern to 50,000 bytes by default. A longer value
+  makes the query fail before it reads or changes a row.
+- SQLite's `LIKE` reads stored text only up to a NUL character, so a match after
+  one is not found.
+- `icontains` often matches several rows. On the SQL adapters, `update` and `delete`
+  change every matching row, as they do for every operator; memory changes only the
+  first. To change one row, filter on a field that identifies it, such as its ID.
+- On MySQL, `update` reads the row back with the same filter, as it does for every
+  operator. If it changes the searched field so that the filter no longer matches,
+  the write succeeds but the call can throw `NotFoundError` or return another
+  matching row. Filter on a field the update does not change.
+- A value that is not a string, or that has a NUL character or an unpaired
+  surrogate, is rejected with `SchemaValidationError` before any query runs.
+- `upsert` and the transaction-only `deleteManyReturning` reject the operator
+  with `OperationNotSupportedError`. The managed namespace column of
+  `wrapWithRowLevelNamespace` is rejected with a `TypeError`.
+
+Check `adapter.capabilities.operations.caseInsensitiveContains === true` before
+using this operator. Memory, Drizzle and Kysely support it on every dialect.
+Prisma throws `OperationNotSupportedError`.
+
+SQL adapters compile it to `lower(<column>) LIKE lower(?) ESCAPE '!'` with a
+column type check and, on PostgreSQL and MySQL, fixed collations. An ordinary index on the column does not serve it.
+
 ### JSON array membership filters
 
 Use `operator: 'json_array_contains_any'` with a `string[]` value to select rows
@@ -238,6 +298,49 @@ CREATE INDEX record_links_tags_gin ON record_links USING gin (tags);
 
 A `jsonb_path_ops` index (`USING gin (tags jsonb_path_ops)`) does not support
 `?|` and cannot serve this filter.
+
+### Where groups
+
+A where list also accepts nested groups, for conditions that a flat list of
+connectors cannot express:
+
+```typescript
+// status = 'open' AND (priority > 3 OR ownerId = 'u1')
+const tasks = await adapter.findMany({
+  model: 'tasks',
+  where: [
+    { field: 'status', operator: 'eq', value: 'open' },
+    {
+      group: 'or',
+      clauses: [
+        { field: 'priority', operator: 'gt', value: 3 },
+        { field: 'ownerId', operator: 'eq', value: 'u1' },
+      ],
+    },
+  ],
+});
+```
+
+- `and` matches when every member matches, `or` when any member matches, and
+  `not` negates the AND of its members. An empty `and` matches every row; an
+  empty `or` or `not` matches none.
+- In the top-level list a group is joined to everything before it with AND. A
+  clause's `connector` applies only in the top-level list and is ignored inside
+  a group.
+- Groups nest at most 8 levels deep, and a statement that uses them holds at
+  most 256 clauses. An empty group counts as one clause. Beyond either limit the
+  adapter throws `WhereGroupLimitError` before any read or write. Flat lists
+  have no limit.
+- `update` and `delete` refuse a tree without clauses that selects every row, as
+  they refuse an empty list.
+- The row-level namespace wrapper joins the namespace to the whole tree with AND.
+  A group that filters on the namespace column is rejected with a `TypeError`.
+
+Check `adapter.capabilities.operations.whereGroups === true` before using
+groups. Only the memory adapter supports them; Drizzle, Kysely and Prisma throw
+`OperationNotSupportedError`. A custom adapter that handles only flat lists can
+call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
+narrows the list to `WhereClause[]`.
 
 ### Namespace Isolation
 
@@ -372,6 +475,10 @@ const adapter = memoryAdapter({
 });
 ```
 
+A record id is unique per table. When rows are written through
+`wrapWithRowLevelNamespace`, it is unique per namespace, so two namespaces can
+hold the same id.
+
 ### Drizzle Adapter
 
 For Drizzle ORM (PostgreSQL, MySQL, SQLite):
@@ -398,6 +505,7 @@ const adapter = drizzleAdapter({
 - Transactions (async for Postgres/MySQL)
 - Upsert with conflict resolution
 - All where operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, starts_with, ends_with
+- `icontains` on every dialect (see [Case-insensitive substring filters](#case-insensitive-substring-filters))
 - `json_array_contains_any` on PostgreSQL `jsonb` columns (see [JSON array membership filters](#json-array-membership-filters))
 
 ### Prisma Adapter

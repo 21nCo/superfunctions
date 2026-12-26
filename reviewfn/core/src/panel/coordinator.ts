@@ -10,6 +10,7 @@ import {
 import { ReviewFnError } from "../errors.js";
 import { createSlotIdDigest, isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText, type SlotIdDigest } from "../redaction.js";
 import type { Evidence, Finding, HarnessCapabilities, HarnessInput, HarnessOutput, PreflightDiagnostic, PreflightResult, ReviewFnConfig, ReviewPolicy, ReviewReport, ReviewRunRequest } from "../types.js";
+import { bindRequirementsArtifact, requirementsRunId, type RequirementsArtifactBinding } from "./requirements-artifact.js";
 import { defaultLensRegistry, type LensRegistry } from "./lenses.js";
 import { effectiveMaxConcurrentSlots } from "./policy.js";
 import { buildSlotPrompt, PANEL_PROMPT_VERSION, type PriorStageFinding, type SlotScope } from "./prompt.js";
@@ -124,6 +125,8 @@ export interface PanelRunResult {
   slots: SlotOutcome[];
   quorum: PanelQuorumStatus[];
   validation: PanelReportValidationResult;
+  /** Binds the stored requirements report to its completed slot run; absent when there is none, its stored copy could not be confirmed or the run was canceled. */
+  requirementsArtifact?: RequirementsArtifactBinding;
   /**
    * Artifacts stored by a conclusion that a cancellation interrupted, which this report supersedes. Present only on a
    * canceled run's result.
@@ -152,6 +155,8 @@ interface RunContext {
   request: PanelRunRequest;
   prepared: PreparedReview;
   runId: string;
+  /** Names this attempt of the run. Kept for the whole run, so its reports and its requirements slot's output agree. */
+  attemptId: string;
   secrets: string[];
   slotIdDigest: SlotIdDigest;
   resolved: Map<string, PreflightResult["resolved"]>;
@@ -365,7 +370,7 @@ export class PanelCoordinator {
       try {
         // The checkout directory is owned from here: a provider that fails to initialize still leaves nothing behind.
         const provider = (this.dependencies.workspaces ?? (options => new GitSlotWorkspaceProvider(options)))({ objectStore: request.root, headCommit: prepared.change.headCommit, referenceCommits: [prepared.change.mergeBaseCommit, prepared.change.baseCommit, ...(request.since === undefined ? [] : [request.since])], parent });
-        const context: RunContext = owned = { request, prepared, runId, secrets, slotIdDigest, resolved, provider, runSignal: runController.signal, cleanupErrors: [], pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
+        const context: RunContext = owned = { request, prepared, runId, attemptId: request.attemptId || createAttemptId(), secrets, slotIdDigest, resolved, provider, runSignal: runController.signal, cleanupErrors: [], pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
         const stageOne = await this.runStage(1, context, undefined);
         // Stage 2 always runs, whatever stage 1 found, and is told what stage 1 reported.
         const stageTwo = await this.runStage(2, context, await this.priorFindings(stageOne, context, policyDigest));
@@ -737,6 +742,7 @@ export class PanelCoordinator {
     if (result) {
       stored.push(result.reportArtifact);
       if (supersedes.length) result.supersededArtifacts = supersedes;
+      if (requirementsReport.binding) result.requirementsArtifact = requirementsReport.binding;
     }
     return { ...(result ? { result } : {}), stored };
   }
@@ -749,7 +755,10 @@ export class PanelCoordinator {
       const lens = this.lenses.get(record.slot.lens);
       const { output, run } = record;
       const document = {
-        slotId: record.slot.id, stage: record.slot.stage, lens: lens ? { id: lens.id, version: lens.version } : { id: record.slot.lens },
+        slotId: record.slot.id,
+        // The requirements report carries it too, which ties that report to this output. Other slots need no such tie.
+        ...(record.slot.id === context.request.panelPolicy.requirementsSlot ? { attemptId: context.attemptId } : {}),
+        stage: record.slot.stage, lens: lens ? { id: lens.id, version: lens.version } : { id: record.slot.lens },
         ...(record.promptDigest ? { promptDigest: record.promptDigest } : {}),
         terminal: run.terminal, voidReasons: run.voidReasons, reasons: record.reasons, identity: redactStructuredValues(run.identity, context.secrets), startedAt: run.startedAt, finishedAt: run.finishedAt,
         ...(record.transcriptArtifact ? { redactedTranscriptArtifact: record.transcriptArtifact } : {}),
@@ -769,7 +778,7 @@ export class PanelCoordinator {
   }
 
   /** The requirements slot's 0.1 report, built through the shared 0.1 report path from the slot's final outcome. */
-  private async requirementsReport(records: SlotRecord[], context: RunContext, diagnostics: PreflightDiagnostic[], signal: AbortSignal | undefined): Promise<{ report?: ReviewReport; reasons: string[]; stored: string[] }> {
+  private async requirementsReport(records: SlotRecord[], context: RunContext, diagnostics: PreflightDiagnostic[], signal: AbortSignal | undefined): Promise<{ report?: ReviewReport; binding?: RequirementsArtifactBinding; reasons: string[]; stored: string[] }> {
     const slotId = context.request.panelPolicy.requirementsSlot;
     const record = records.find(item => item.slot.id === slotId);
     if (!record) return { reasons: [], stored: [] };
@@ -782,14 +791,21 @@ export class PanelCoordinator {
     const config = this.slotConfig(context.request.config, record.slot, context.request.panelPolicy.profiles);
     const request = { ...context.request, config };
     try {
-      const { report, reportArtifact } = await assembleReviewReport(this.dependencies, {
+      const { report, reportArtifact, reportDigest } = await assembleReviewReport(this.dependencies, {
         request, prepared: context.prepared, output, secrets: context.secrets, diagnostics, ...(signal ? { signal } : {}),
         harness: { id: record.slot.harness.adapter, version: record.run.identity.harnessVersion },
         // Its run identity is the panel run's (which binds the slot's lens and contract version) plus the slot, the
         // version it ran under and the panel prompt it was actually given, not the 0.1 prompt.
-        promptDigest: record.promptDigest, runId: digestJson({ kind: "reviewfn-panel-requirements", panelRunId: context.runId, slotId: record.slot.id, harnessVersion: record.run.identity.harnessVersion, promptDigest: record.promptDigest }), attemptId: context.request.attemptId ?? createAttemptId(),
+        promptDigest: record.promptDigest, runId: requirementsRunId({ panelRunId: context.runId, slotId: record.slot.id, harnessVersion: record.run.identity.harnessVersion, promptDigest: record.promptDigest }), attemptId: context.attemptId,
       });
-      return { report, reasons: [], stored: [report.normalizedEventArtifact, report.redactedTranscriptArtifact, reportArtifact].filter((id): id is string => typeof id === "string") };
+      const stored = [report.normalizedEventArtifact, report.redactedTranscriptArtifact, reportArtifact].filter((id): id is string => typeof id === "string");
+      // A canceled run (no signal) binds nothing, and a cancellation ends the wait for the read-back, so a stalled store
+      // cannot hold the canceled report.
+      if (!signal || !COUNTING.has(record.run.terminal)) return { report, reasons: [], stored };
+      // Assembly keeps using `report`, whose requirement IDs are those of the stored copy the binding names.
+      const { value: bound } = await settle(bindRequirementsArtifact({ id: reportArtifact, digest: reportDigest }, { panelRunId: context.runId, change: context.prepared.change, contextManifest: context.prepared.context, slotRun: record.run }, this.dependencies.artifacts), signal, 0);
+      if (bound?.status !== "bound") return { report, reasons: [`The stored requirements report could not be bound to slot ${record.slot.id}: ${bound?.reason ?? "unavailable"}.`], stored };
+      return { report, binding: bound.binding, reasons: [], stored };
     } catch (error) {
       const partial = error instanceof ReviewFnError && Array.isArray(error.details?.storedArtifacts) ? error.details.storedArtifacts.filter((id): id is string => typeof id === "string") : [];
       return { reasons: [`The requirements report could not be built: ${message(error)}`], stored: partial };

@@ -91,6 +91,11 @@ if (targetManifest.hasPytest || hasTestsDir) {
   run("python", ["-m", "pytest", "."], { cwd: targetCwd });
 }
 
+const logfnCorpusRelativePath = "secfn/core/test/redaction-corpus/test_logfn_python.py";
+if (targetManifest.dir === "logfn/python" && existsSync(path.join(repoRoot, logfnCorpusRelativePath))) {
+  run("python", ["-m", "pytest", logfnCorpusRelativePath], { cwd: repoRoot });
+}
+
 console.log(
   JSON.stringify(
     {

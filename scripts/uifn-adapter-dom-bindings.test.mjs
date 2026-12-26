@@ -43,6 +43,7 @@ const EXPECTED = {
   SignaturePad: ["rangeGestureDomBinding"],
   Slider: ["rangeGestureDomBinding"],
   Splitter: ["rangeGestureDomBinding"],
+  Table: ["stickyHeaderDomBinding"],
   Tabs: ["rovingFocusDomBinding"],
   ToggleGroup: ["rovingFocusDomBinding"],
   Toolbar: ["rovingFocusDomBinding"],

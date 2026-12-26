@@ -17,7 +17,7 @@ export const PopoverDefinition: SolidPrimitiveDefinition<PopoverProps> = {
   family: 'modal-overlay',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["open","defaultOpen","modal","placement","closeOnEscape","closeOnInteractOutside"],
+  inputNames: ["open","defaultOpen","modal","placement","sideOffset","alignOffset","collisionPadding","closeOnEscape","closeOnInteractOutside"],
   context: PopoverContext,
   createController: createPopoverController as never,
   domBindings: [uifnOverlayAdapterBinding],

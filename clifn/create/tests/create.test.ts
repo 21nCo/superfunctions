@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
-import { link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { link, lstat, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { COMMANDER_VERSION, DEFAULT_DESCRIPTION, main, USAGE, type CreateOptions } from "../src/create.js";
 import { readTemplate } from "../src/template.js";
+import { temporaryFolderPerTest } from "./helpers.js";
 
 const corePin = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).dependencies[
   "@clifn/core"
@@ -12,12 +12,8 @@ const corePin = JSON.parse(await readFile(new URL("../package.json", import.meta
 
 let root: string;
 
-beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), "clifn-create-"));
-});
-
-afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+temporaryFolderPerTest("clifn-create-", (folder) => {
+  root = folder;
 });
 
 const tty = { isTTY: true };

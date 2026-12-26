@@ -9,7 +9,8 @@
  * `waitUntil` registration so the test can assert lifetime extension directly.
  * A second mount at /expiring issues sessions that expire at once, which the
  * cron test cleans up. The /sealed-list mount exercises built-in list
- * continuations when a store matches a tenant ID case-insensitively.
+ * continuations when a store matches a tenant ID case-insensitively, and
+ * /authorized-list those of a host with its own authorizer.
  */
 import { Hono } from 'hono';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
@@ -140,6 +141,31 @@ app.all('/sealed-list/*', async (c) => {
   const fileFn = fileFnFor(c.executionCtx, { basePath: '/sealed-list' }, {
     database: looseDatabase,
     namespace: 'sealed',
+    listScanLimit: 1,
+    listCursorKey: 'test-list-cursor-key-not-a-real-secret',
+  });
+  return (await fileFn.router.handle(c.req.raw)) ?? c.notFound();
+});
+const authorizedDatabase = memoryAdapter();
+let authorizedListSeeded: Promise<unknown> | undefined;
+app.all('/authorized-list/*', async (c) => {
+  authorizedListSeeded ??= authorizedDatabase.createMany({
+    model: 'files',
+    namespace: 'authorized',
+    data: [
+      publicListFile('file_denied', 'smoke_tenant', '2026-03-20T00:00:02.000Z'),
+      publicListFile('file_allowed', 'smoke_tenant', '2026-03-20T00:00:01.000Z'),
+    ],
+  });
+  await authorizedListSeeded;
+  const fileFn = fileFnFor(c.executionCtx, { basePath: '/authorized-list' }, {
+    database: authorizedDatabase,
+    namespace: 'authorized',
+    authorizer: {
+      async canRead(file) { return file.fileId === 'file_allowed'; },
+      async canWrite() { return false; },
+      async canDelete() { return false; },
+    },
     listScanLimit: 1,
     listCursorKey: 'test-list-cursor-key-not-a-real-secret',
   });

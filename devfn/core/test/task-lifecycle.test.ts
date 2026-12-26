@@ -512,7 +512,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
         attempts: [{ attempt: 1, outcome: "succeeded", exitCode: 0, effects: "applied" }] }]);
       expect(await env.orchestrator.status({ config: env.config, root: env.root })).toMatchObject({ ok: true, state: "ready",
         tasks: [{ name: "migrate", status: "succeeded", attempts: 1 }] });
-      await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir })).resolves.toMatchObject({ alreadyRunning: true });
       // An explicit rerun on a ready lifecycle names the replacement that runs it.
       await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, rerunTasks: ["migrate"] }))
         .rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING", message: expect.stringContaining("devfn restart --rerun-task migrate") });
@@ -634,7 +634,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
       // A changed input makes the ready lifecycle stale; the replacement reruns the task first.
       await writeFile(path.join(env.root, "migrations", "001.sql"), "create table two;\n");
       expect(await env.orchestrator.status({ config: env.config, root: env.root })).toMatchObject({ ok: false, state: "degraded" });
-      const changed = await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir });
+      const changed = await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, replace: true });
       expect(changed.tasks).toMatchObject([{ status: "succeeded", reason: "input revision changed" }]);
       expect((await env.runs()).at(-1)?.migrations).toBe("create table two;");
     } finally { await env.cleanup(); }
@@ -669,10 +669,10 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
         await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir });
         const changed = validateDevFnConfig({ ...env.config, profiles: { default: { ...env.config.profiles.default, environment: { SEED_MODE: "full" } } } });
         if (rerun === "once") {
-          await expect(env.orchestrator.up({ config: changed, root: env.root, stateDir: env.stateDir })).rejects.toMatchObject({ code: "DEVFN_TASK_INPUT_CHANGED" });
+          await expect(env.orchestrator.up({ config: changed, root: env.root, stateDir: env.stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_TASK_INPUT_CHANGED" });
           expect(await env.runs()).toHaveLength(1);
         } else {
-          expect((await env.orchestrator.up({ config: changed, root: env.root, stateDir: env.stateDir })).tasks).toMatchObject([{ status: "succeeded", reason: "input revision changed" }]);
+          expect((await env.orchestrator.up({ config: changed, root: env.root, stateDir: env.stateDir, replace: true })).tasks).toMatchObject([{ status: "succeeded", reason: "input revision changed" }]);
           expect(await env.runs()).toHaveLength(2);
         }
       } finally { await env.cleanup(); }
@@ -744,12 +744,12 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
     try {
       const first = await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir });
       await writeFile(path.join(env.root, "migrations", "001.sql"), "create table two;\n");
-      await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir })).rejects.toMatchObject({ code: "DEVFN_TASK_INPUT_CHANGED" });
+      await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_TASK_INPUT_CHANGED" });
       // The ready lifecycle was not touched.
       expect(await readReceipt(env.config, env.root, env.identity.instanceId)).toMatchObject({ state: "ready", invocationId: first.invocationId });
       expect(await env.runs()).toHaveLength(1);
-      await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, rerunTasks: ["web"] })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID" });
-      const rerun = await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, rerunTasks: ["migrate"] });
+      await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, rerunTasks: ["web"], replace: true })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID" });
+      const rerun = await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, rerunTasks: ["migrate"], replace: true });
       expect(rerun.tasks).toMatchObject([{ status: "succeeded", reason: "rerun requested" }]);
     } finally { await env.cleanup(); }
   }, 90_000);
@@ -880,7 +880,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
       expect(await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir }))
         .toMatchObject({ state: "ready", processes: [], services: [], tasks: [{ status: "succeeded" }] });
       expect(await env.orchestrator.status({ config: env.config, root: env.root })).toMatchObject({ state: "ready" });
-      await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir })).resolves.toMatchObject({ alreadyRunning: true });
       expect(await env.runs()).toHaveLength(1);
       // Only an explicit replacement runs the always task again.
       expect((await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, replace: true })).tasks).toMatchObject([{ status: "succeeded", reason: "rerun always" }]);
@@ -906,7 +906,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
         expect(await orchestrator.up({ config, root, stateDir })).toMatchObject({ state: "ready", tasks: [{ status: "succeeded" }] });
         // The receipt, task log, journal, lock and environment outputs DevFn just wrote change no revision.
         expect(await orchestrator.status({ config, root })).toMatchObject({ state: "ready" });
-        await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+        await expect(orchestrator.up({ config, root, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
         expect((await orchestrator.up({ config, root, stateDir, replace: true })).tasks).toMatchObject([{ status: "skipped", reason: "succeeded for this input revision" }]);
         expect(await runs()).toBe(1);
         // A user source in the same input still does.
@@ -1016,9 +1016,10 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
     process.env.SETUP_TOKEN = "setup-secret-value-123";
     try {
       const outcomes = await Promise.allSettled([1, 2].map(async () => await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir })));
-      expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
-      const rejected = outcomes.find((item): item is PromiseRejectedResult => item.status === "rejected");
-      expect(["DEVFN_ALREADY_RUNNING", "DEVFN_REGISTRY_LOCK_TIMEOUT"]).toContain((rejected?.reason as { code?: string }).code);
+      // Both return the one lifecycle; only one of them started it.
+      const receipts = outcomes.map((item) => { if (item.status === "rejected") throw item.reason; return item.value; });
+      expect(new Set(receipts.map((item) => item.invocationId)).size).toBe(1);
+      expect(receipts.filter((item) => item.alreadyRunning)).toHaveLength(1);
       expect(await env.runs()).toHaveLength(1);
       expect((await env.runs())[0].token).toBe("setup-secret-value-123");
       const receipt = await readReceipt(env.config, env.root, env.identity.instanceId);
@@ -1823,7 +1824,7 @@ describe("finite setup tasks (real Compose)", () => {
       expect(first.tasks).toMatchObject([{ name: "seed", status: "succeeded" }]);
       expect(await readFile(first.tasks![0].logPath!, "utf8")).toContain("seeded-one");
       await writeFile(path.join(root, "setup", "compose.yaml"), seed("seeded-two"));
-      const second = await orchestrator.up({ config, root, stateDir });
+      const second = await orchestrator.up({ config, root, stateDir, replace: true });
       expect(second.tasks).toMatchObject([{ name: "seed", status: "succeeded" }]);
       expect(second.tasks![0].inputRevision).not.toBe(first.tasks![0].inputRevision);
       expect(await readFile(second.tasks![0].logPath!, "utf8")).toContain("seeded-two");
@@ -1851,9 +1852,9 @@ describe("finite setup tasks (real Compose)", () => {
         expect(first.tasks).toMatchObject([{ name: "seed", status: "succeeded" }]);
         await writeFile(path.join(root, "compose.yaml"), source(volumes[1]));
         if (rerun === "once") {
-          await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_TASK_INPUT_CHANGED" });
+          await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_TASK_INPUT_CHANGED" });
         } else {
-          const second = await orchestrator.up({ config, root, stateDir });
+          const second = await orchestrator.up({ config, root, stateDir, replace: true });
           expect(second.tasks).toMatchObject([{ name: "seed", status: "succeeded", reason: "input revision changed" }]);
           // The rerun seeded the newly selected volume.
           const { stdout } = await execFileAsync("docker", ["run", "--rm", "-v", `${volumes[1]}:/data`, "busybox", "ls", "/data"]);
@@ -1926,7 +1927,7 @@ describe("finite setup tasks (real Compose)", () => {
 
       // A ready lifecycle of only a completed task stays ready: a duplicate start runs nothing.
       expect(await orchestrator.up({ config: config(), root, stateDir, profile: "setup" })).toMatchObject({ state: "ready", services: [], tasks: [{ name: "seed", status: "skipped" }] });
-      await expect(orchestrator.up({ config: config(), root, stateDir, profile: "setup" })).rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING" });
+      await expect(orchestrator.up({ config: config(), root, stateDir, profile: "setup" })).resolves.toMatchObject({ alreadyRunning: true });
       await orchestrator.down({ config: config(), root, stateDir });
 
       // From here on, a failed, timed-out or cancelled seed never lets the dependent's container be created, not even briefly before a rollback.

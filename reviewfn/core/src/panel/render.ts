@@ -1,24 +1,13 @@
 import type { CodeAnchor, Evidence } from "../types.js";
+import { code, escape, joinMarkdownLines } from "./markdown.js";
+import { slotCollapseTargets } from "./slot-identity.js";
 import { PANEL_CANCELED_REASON, type PanelFinding, type PanelFindingSeverity, type PanelReport, type PanelSlot, type SlotRun } from "./types.js";
-import { slotCollapseTargets } from "./validate.js";
 
 const SEVERITIES: readonly PanelFindingSeverity[] = ["critical", "high", "medium", "low"];
 const SEVERITY_TITLES: Readonly<Record<PanelFindingSeverity, string>> = { critical: "Critical (P0)", high: "High (P1)", medium: "Medium (P2)", low: "Low (P3)" };
 const ON_BASE_LABELS = { present: "also present on base", absent: "new in this change", not_checked: "not checked against base" } as const;
 /** Findings without a code anchor are listed after every file. */
 const NO_FILE = "Not anchored to a file";
-
-/** Escape untrusted text for Markdown table cells and inline prose, as the 0.1 renderer does. */
-function escape(value: string): string {
-  return value.replace(/[\\`*_{}[\]()#+.!|<>]/g, "\\$&").replace(/[\r\n\t]/g, " ").replaceAll("@", "&#64;");
-}
-
-/** Inline code that cannot be closed early by the value it shows. */
-function code(value: string): string {
-  const text = value.replace(/[\r\n\t]/g, " ");
-  const fence = "`".repeat(Math.max(0, ...[...text.matchAll(/`+/g)].map(match => match[0].length)) + 1);
-  return `${fence}${fence.length > 1 || text.startsWith("`") || text.endsWith("`") ? ` ${text} ` : text}${fence}`;
-}
 
 /** Whether `value` is a panel report document (by its `kind`), as opposed to a 0.1 review report. */
 export function isPanelReport(value: unknown): value is PanelReport {
@@ -70,60 +59,56 @@ function evidenceLocation(evidence: Evidence): string {
  * One nested line per cited evidence ID (a finding's own, or its verification's, which backs the verdict and the
  * on-base label), resolved against the report's evidence, so an unanchored finding can still be located.
  */
-function evidenceLines(ids: string[], evidence: Map<string, Evidence>): string[] {
-  return ids.map(id => {
+function* evidenceLines(ids: string[], evidence: Map<string, Evidence>): Generator<string> {
+  for (const id of ids) {
     const item = evidence.get(id);
-    return item ? `    - ${escape(id)} (${item.kind}): ${escape(item.description)}; ${evidenceLocation(item)}` : `    - ${escape(id)}: not in this report's evidence`;
-  });
+    yield item ? `    - ${escape(id)} (${item.kind}): ${escape(item.description)}; ${evidenceLocation(item)}` : `    - ${escape(id)}: not in this report's evidence`;
+  }
 }
 
-function findingLines(finding: PanelFinding, evidence: Map<string, Evidence>): string[] {
+function* findingLines(finding: PanelFinding, evidence: Map<string, Evidence>): Generator<string> {
   const onBase = ON_BASE_LABELS[finding.verification?.onBase ?? "not_checked"];
-  const lines = [
-    `- **${escape(finding.title)}** (${escape(finding.category)}; ${onBase})`,
-    `  - Origins: ${originsText(finding)}`,
-    `  - Verification: ${verificationText(finding)}`,
-    // Evidence the finding cites itself is expanded once, under its Evidence line.
-    ...evidenceLines((finding.verification?.evidenceIds ?? []).filter(id => !finding.evidenceIds.includes(id)), evidence),
-    `  - Trigger: ${escape(finding.trigger)}`,
-    `  - Impact: ${escape(finding.impact)}`,
-    `  - Fix: ${escape(finding.direction)}`,
-    `  - Evidence: ${finding.evidenceIds.map(escape).join(", ") || "none"}; ${escape(finding.basis)}`,
-    ...evidenceLines(finding.evidenceIds, evidence),
-  ];
-  if (finding.anchor) lines.push(`  - Anchor: ${anchorText(finding.anchor)}`);
-  return lines;
+  yield `- **${escape(finding.title)}** (${escape(finding.category)}; ${onBase})`;
+  yield `  - Origins: ${originsText(finding)}`;
+  yield `  - Verification: ${verificationText(finding)}`;
+  // Evidence the finding cites itself is expanded once, under its Evidence line.
+  yield* evidenceLines((finding.verification?.evidenceIds ?? []).filter(id => !finding.evidenceIds.includes(id)), evidence);
+  yield `  - Trigger: ${escape(finding.trigger)}`;
+  yield `  - Impact: ${escape(finding.impact)}`;
+  yield `  - Fix: ${escape(finding.direction)}`;
+  yield `  - Evidence: ${finding.evidenceIds.map(escape).join(", ") || "none"}; ${escape(finding.basis)}`;
+  yield* evidenceLines(finding.evidenceIds, evidence);
+  if (finding.anchor) yield `  - Anchor: ${anchorText(finding.anchor)}`;
 }
 
 /** Group `findings` by severity (critical first), then by file in code-point order, findings without a file last. */
-function groupedFindings(findings: PanelFinding[], evidence: Map<string, Evidence>): string[] {
-  const lines: string[] = [];
+function* groupedFindings(findings: PanelFinding[], evidence: Map<string, Evidence>): Generator<string> {
   for (const severity of SEVERITIES) {
     const matching = findings.filter(finding => finding.severity === severity);
     if (!matching.length) continue;
-    lines.push(`### ${SEVERITY_TITLES[severity]}`, "");
+    yield* [`### ${SEVERITY_TITLES[severity]}`, ""];
     // `undefined` keys findings without an anchor, so no anchored path can be mistaken for them.
     const files = new Map<string | undefined, PanelFinding[]>();
     for (const finding of matching) files.set(finding.anchor?.path, [...(files.get(finding.anchor?.path) ?? []), finding]);
     const ordered: Array<string | undefined> = [...files.keys()].filter((file): file is string => file !== undefined).sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
     if (files.has(undefined)) ordered.push(undefined);
-    for (const file of ordered) lines.push(`#### ${file === undefined ? NO_FILE : code(file)}`, "", ...files.get(file)!.flatMap(finding => findingLines(finding, evidence)), "");
+    for (const file of ordered) {
+      yield* [`#### ${file === undefined ? NO_FILE : code(file)}`, ""];
+      for (const finding of files.get(file)!) yield* findingLines(finding, evidence);
+      yield "";
+    }
   }
-  return lines;
 }
 
-function setAsideLines(finding: PanelFinding, evidence: Map<string, Evidence>): string[] {
+function* setAsideLines(finding: PanelFinding, evidence: Map<string, Evidence>): Generator<string> {
   const reference = finding.suppressionReference;
-  const lines = [
-    `- **${escape(finding.title)}** (${finding.severity}; ${finding.disposition})`,
-    `  - Reason: ${escape(finding.dispositionReason ?? "no reason recorded")}`,
-    `  - Origins: ${originsText(finding)}`,
-    `  - Verification: ${verificationText(finding)}`,
-    ...evidenceLines(finding.verification?.evidenceIds ?? [], evidence),
-  ];
-  if (reference) lines.push(`  - Suppressed by: ${escape(`${reference.sourceId}#${reference.anchor}`)}`);
-  if (finding.anchor) lines.push(`  - Anchor: ${anchorText(finding.anchor)}`);
-  return lines;
+  yield `- **${escape(finding.title)}** (${finding.severity}; ${finding.disposition})`;
+  yield `  - Reason: ${escape(finding.dispositionReason ?? "no reason recorded")}`;
+  yield `  - Origins: ${originsText(finding)}`;
+  yield `  - Verification: ${verificationText(finding)}`;
+  yield* evidenceLines(finding.verification?.evidenceIds ?? [], evidence);
+  if (reference) yield `  - Suppressed by: ${escape(`${reference.sourceId}#${reference.anchor}`)}`;
+  if (finding.anchor) yield `  - Anchor: ${anchorText(finding.anchor)}`;
 }
 
 /**
@@ -136,6 +121,11 @@ function setAsideLines(finding: PanelFinding, evidence: Map<string, Evidence>): 
  * pass `panelStructureIssues` or come from the coordinator.
  */
 export function renderPanelMarkdownReport(report: PanelReport): string {
+  return joinMarkdownLines(panelMarkdownLines(report));
+}
+
+/** The lines of `renderPanelMarkdownReport`, one at a time, so a report can be measured without building the whole copy. */
+export function* panelMarkdownLines(report: PanelReport): Generator<string> {
   const slots = new Map(report.slots.map(slot => [slot.id, slot]));
   const runs = new Map(report.slotRuns.map(run => [run.slotId, run]));
   // The collapse targets of every counting run, in policy order, once per report.
@@ -144,7 +134,7 @@ export function renderPanelMarkdownReport(report: PanelReport): string {
   const setAside = report.findings.filter(finding => finding.disposition !== "reported");
   const evidence = new Map(report.evidence.map(item => [item.id, item]));
   const count = (disposition: PanelFinding["disposition"]) => report.findings.filter(finding => finding.disposition === disposition).length;
-  const lines = [
+  yield* [
     "# ReviewFn panel report",
     "",
     `- Run: ${code(report.runId)}`,
@@ -157,39 +147,44 @@ export function renderPanelMarkdownReport(report: PanelReport): string {
     `- Panel policy: ${code(report.panelPolicyDigest)}`,
     "",
   ];
-  if (report.coverageReasons.length) lines.push("## Coverage limits", "", ...report.coverageReasons.map(reason => `- ${escape(reason)}`), "");
-  lines.push("## Slots", "", "| Slot | Stage | Lens | Harness | Model | Terminal | Reason |", "| --- | --- | --- | --- | --- | --- | --- |");
+  if (report.coverageReasons.length) {
+    yield* ["## Coverage limits", ""];
+    for (const reason of report.coverageReasons) yield `- ${escape(reason)}`;
+    yield "";
+  }
+  yield* ["## Slots", "", "| Slot | Stage | Lens | Harness | Model | Terminal | Reason |", "| --- | --- | --- | --- | --- | --- | --- |"];
   for (const slot of report.slots) {
     const run = runs.get(slot.id);
     const harness = run ? `${run.identity.harnessAdapter} ${run.identity.harnessVersion}` : `${slot.harness.adapter} ${slot.harness.version}`;
     const unverified = run?.identity.modelVerified === false ? " (unverified)" : "";
     const model = run ? `${run.identity.provider}/${run.identity.model}${unverified}` : `${slot.inference.provider}/${slot.inference.model}`;
     const reason = run ? [slotRunReason(run, report, targets), ...(run.limitations?.length ? [`limitations: ${run.limitations.join(", ")}`] : [])].filter(Boolean).join("; ") : "";
-    lines.push(`| ${escape(slot.id)} | ${slot.stage} | ${escape(slot.lens)} | ${escape(harness)} | ${escape(model)} | ${run?.terminal ?? "not run"} | ${escape(reason)} |`);
+    yield `| ${escape(slot.id)} | ${slot.stage} | ${escape(slot.lens)} | ${escape(harness)} | ${escape(model)} | ${run?.terminal ?? "not run"} | ${escape(reason)} |`;
   }
-  lines.push("");
+  yield "";
   const requirements = report.requirementsReport;
   if (requirements) {
-    lines.push("## Requirements", "", `Requirements slot execution **${requirements.execution}**, coverage **${requirements.coverage}**.`, "");
+    yield* ["## Requirements", "", `Requirements slot execution **${requirements.execution}**, coverage **${requirements.coverage}**.`, ""];
     if (requirements.requirements.length) {
-      lines.push("| Requirement | Assessment | Evidence / gap |", "| --- | --- | --- |");
+      yield* ["| Requirement | Assessment | Evidence / gap |", "| --- | --- | --- |"];
       for (const requirement of requirements.requirements) {
         const assessment = requirements.assessments.find(item => item.requirementId === requirement.id);
         const detail = assessment ? [...assessment.evidenceIds, ...assessment.gaps.map(gap => `gap: ${gap}`)].join("; ") : "missing assessment";
-        lines.push(`| ${escape(`${requirement.id}: ${requirement.statement}`)} | ${assessment?.status ?? "missing"} | ${escape(detail)} |`);
+        yield `| ${escape(`${requirement.id}: ${requirement.statement}`)} | ${assessment?.status ?? "missing"} | ${escape(detail)} |`;
       }
-      lines.push("");
-    } else lines.push("No requirements were extracted.", "");
+      yield "";
+    } else yield* ["No requirements were extracted.", ""];
   }
-  lines.push("## Findings", "");
-  if (!reported.length) lines.push("No findings were reported.", "");
-  else lines.push(...groupedFindings(reported, evidence));
+  yield* ["## Findings", ""];
+  if (!reported.length) yield* ["No findings were reported.", ""];
+  else yield* groupedFindings(reported, evidence);
   if (setAside.length) {
-    lines.push("## Dropped and suppressed findings", "", "<details>", `<summary>${setAside.length} finding(s) set aside, with reasons</summary>`, "", ...setAside.flatMap(finding => setAsideLines(finding, evidence)), "", "</details>", "");
+    yield* ["## Dropped and suppressed findings", "", "<details>", `<summary>${setAside.length} finding(s) set aside, with reasons</summary>`, ""];
+    for (const finding of setAside) yield* setAsideLines(finding, evidence);
+    yield* ["", "</details>", ""];
   }
-  lines.push("## Verification", "");
-  if (!report.gateReceipts.length) lines.push("No tests were run.");
-  else for (const receipt of report.gateReceipts) lines.push(`- ${escape(receipt.command.join(" "))}: ${receipt.exitCode === 0 && !receipt.timedOut && !receipt.canceled ? "passed" : "did not pass"} in ${receipt.runtimeMs} ms (receipt ${escape(receipt.id)})`);
-  lines.push("", "_Advisory ReviewFn panel output; it cannot merge or push code._", "");
-  return lines.join("\n");
+  yield* ["## Verification", ""];
+  if (!report.gateReceipts.length) yield "No tests were run.";
+  else for (const receipt of report.gateReceipts) yield `- ${escape(receipt.command.join(" "))}: ${receipt.exitCode === 0 && !receipt.timedOut && !receipt.canceled ? "passed" : "did not pass"} in ${receipt.runtimeMs} ms (receipt ${escape(receipt.id)})`;
+  yield* ["", "_Advisory ReviewFn panel output; it cannot merge or push code._", ""];
 }

@@ -1,7 +1,10 @@
-import * as admin from 'firebase-admin';
+import type { ServiceAccount } from 'firebase-admin/app';
+import type { MulticastMessage, Messaging } from 'firebase-admin/messaging';
+import loadSdk from '#sendfn-sdk/fcm';
+import { loadProviderSdk } from '../utils/provider-dependency';
 import { PushProvider, PushProviderCapabilities, SendPushRequest, SendPushResponse } from './provider';
 import { FcmConfig } from '../types';
-import { PushProviderError, ValidationError } from '../errors';
+import { PushProviderError, ValidationError } from 'sendfn/errors';
 
 const MAX_FCM_BATCH_SIZE = 500;
 let nextAppId = 1;
@@ -33,14 +36,26 @@ export class FcmProvider implements PushProvider {
     supportsSilentPush: true,
   };
 
-  private app: admin.app.App;
-  private closed = false;
+  // A small facade over the modular Firebase Admin API, which exists in versions 12 and 14.
+  private app: { messaging(): Messaging; delete(): Promise<void> };
+  private closing: Promise<void> | undefined;
 
   constructor(private config: FcmConfig) {
-    this.app = admin.initializeApp({
-        credential: admin.credential.cert(config.serviceAccountKey as admin.ServiceAccount),
+    const sdk = loadProviderSdk('firebase-admin', loadSdk);
+    const app = sdk.app.initializeApp({
+        credential: sdk.app.cert(config.serviceAccountKey as ServiceAccount),
         projectId: config.projectId,
     }, `sendfn-${nextAppId++}`);
+    try {
+      sdk.messaging.getMessaging(app);
+    } catch (error) {
+      void sdk.app.deleteApp(app).catch(() => undefined);
+      throw error;
+    }
+    this.app = {
+      messaging: () => sdk.messaging.getMessaging(app),
+      delete: () => sdk.app.deleteApp(app),
+    };
   }
 
   async initialize(): Promise<void> {
@@ -55,7 +70,7 @@ export class FcmProvider implements PushProvider {
 
     for (let start = 0; start < params.deviceTokens.length; start += MAX_FCM_BATCH_SIZE) {
       const chunkTokens = params.deviceTokens.slice(start, start + MAX_FCM_BATCH_SIZE);
-      const message: admin.messaging.MulticastMessage = {
+      const message: MulticastMessage = {
       tokens: chunkTokens,
       notification: {
         title: params.title,
@@ -146,9 +161,9 @@ export class FcmProvider implements PushProvider {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
-    await this.app.delete();
-    this.closed = true;
+    // Firebase Admin 12 rejects a second delete of the same app, so share one deletion.
+    this.closing ??= this.app.delete();
+    await this.closing;
   }
 }
 

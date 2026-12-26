@@ -80,6 +80,50 @@ describe("cli commands", () => {
     expect(parsed.info.title).toBe("CLI API");
   });
 
+  it("apifn generate reports the number of published operations", async () => {
+    const cwd = await tempDir("apifn-cli-generate-internal-");
+    const routes = [
+      { method: "GET", path: "/users" },
+      { method: "POST", path: "/users" },
+      { method: "GET", path: "/admin/stats", meta: { internal: true } },
+    ];
+    await writeFile(
+      path.join(cwd, "router.ts"),
+      `export default { getRoutes: () => ${JSON.stringify(routes)} };`
+    );
+
+    let stdout = "";
+    const code = await runCli(["generate", "./router.ts"], {
+      cwd,
+      stdout: (text) => { stdout += text; },
+    });
+
+    expect(code).toBe(0);
+    expect(stdout).toContain("Generated OpenAPI for 2 routes");
+  });
+
+  it("generate and check fail with the same message when a published route references an internal one", async () => {
+    const cwd = await tempDir("apifn-cli-internal-ref-");
+    const body = { $ref: "#/paths/~1admin/get/responses/200/content/application~1json/schema" };
+    const routes = [
+      { method: "GET", path: "/admin", meta: { internal: true, responses: { 200: { schema: { type: "string" } } } } },
+      { method: "POST", path: "/users", meta: { body } },
+    ];
+    await writeFile(path.join(cwd, "router.ts"), `export default { getRoutes: () => ${JSON.stringify(routes)} };`);
+    const message = "Published route POST /users references a schema of internal route GET /admin";
+
+    for (const [args, exitCode] of [
+      [["generate", "./router.ts", "--output", "openapi.yml"], 1],
+      [["check", "./router.ts", "--spec", "openapi.yml", "--write"], 2],
+    ] as const) {
+      let stderr = "";
+      const code = await runCli([...args], { cwd, stdout: () => {}, stderr: (text) => { stderr += text; } });
+      expect(code).toBe(exitCode);
+      expect(stderr).toContain(message);
+      expect(existsSync(path.join(cwd, "openapi.yml"))).toBe(false);
+    }
+  });
+
   it("TV-CLI-009: validate returns 0 for valid spec and 1 for invalid spec", async () => {
     const cwd = await tempDir("apifn-cli-validate-");
     const validPath = path.join(cwd, "valid.yml");

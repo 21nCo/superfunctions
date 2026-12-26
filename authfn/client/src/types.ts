@@ -121,6 +121,11 @@ export interface AuthFnApiKeyRecord {
   id: string;
   userId?: string | null;
   name?: string | null;
+  externalIdentity?: string | null;
+  /** Leading characters of the secret, for telling keys apart; null on older keys. */
+  displayPrefix?: string | null;
+  enabled?: boolean;
+  status?: 'active' | 'disabled' | 'expired' | 'revoked';
   scopes?: string[] | null;
   metadata?: Record<string, unknown> | null;
   expiresAt?: Date | string | null;
@@ -192,9 +197,11 @@ export interface AuthFnClient {
   /**
    * `signal` aborts the request; an aborted request, while its bearer token
    * resolves or before or after the response headers arrived, settles as a
-   * retryable `AUTHFN_NETWORK_ERROR` without waiting further.
+   * retryable `AUTHFN_NETWORK_ERROR` without waiting further. With
+   * `sessionReuse`, a check other callers share goes on without this one, and
+   * `fresh` sends a new request instead of using an earlier answer or check.
    */
-  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  getSession(input?: { signal?: AbortSignal; fresh?: boolean }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   getAccountDetails(): Promise<AuthFnAccountDetailsEnvelope | AuthFnErrorEnvelope>;
   deleteAccount(): Promise<AuthFnDeleteAccountEnvelope | AuthFnErrorEnvelope>;
   signUpWithPassword(input: {
@@ -299,8 +306,15 @@ export interface AuthFnClient {
     secret: string;
     secretReturnedOnce: true;
   }> | AuthFnErrorEnvelope>;
-  listApiKeys(): Promise<AuthFnSuccessEnvelope<{
+  /** One page of the user's keys, oldest first: at most 100, also when `limit` is higher. */
+  listApiKeys(input?: {
+    limit?: number;
+    /** The previous page's `nextCursor`. */
+    cursor?: string;
+  }): Promise<AuthFnSuccessEnvelope<{
     keys: AuthFnApiKeyRecord[];
+    /** Null on the last page; absent on servers that return every key at once. */
+    nextCursor?: string | null;
   }> | AuthFnErrorEnvelope>;
   revokeApiKey(input: {
     keyId: string;
@@ -367,6 +381,15 @@ export interface AuthFnSocialHandoffClient {
   exchangeSocialHandoff: NonNullable<AuthFnClient['exchangeSocialHandoff']>;
 }
 
+/**
+ * The built-in clients always provide `invalidateSession`. With `sessionReuse`
+ * it drops the kept answer and detaches the check in flight, so later
+ * `getSession` calls ask the server again. Without the option it does nothing.
+ */
+export interface AuthFnSessionReuseClient {
+  invalidateSession(): void;
+}
+
 export interface AuthFnRegionalClient extends AuthFnClient {
   prepareEmailAuth(input: {
     email: string;
@@ -402,6 +425,15 @@ export interface AuthFnClientRequestMetric {
   };
 }
 
+export interface AuthFnSessionReuseOptions {
+  /**
+   * How long, in milliseconds from the start of its request, a signed-in
+   * `getSession` answer is used again. A finite number of 0 or more; with 0
+   * only checks in flight are shared.
+   */
+  maxAgeMs: number;
+}
+
 export interface AuthFnClientOptions {
   baseUrl?: string;
   fetch?: typeof fetch;
@@ -409,6 +441,11 @@ export interface AuthFnClientOptions {
   cookieAccessor?: () => string | undefined;
   cookiePrefix?: string;
   credentials?: RequestCredentials;
+  /**
+   * Lets `getSession` calls share one request and use a recent signed-in
+   * answer again. Off by default.
+   */
+  sessionReuse?: AuthFnSessionReuseOptions;
   onRequestMetric?(metric: AuthFnClientRequestMetric): void;
 }
 

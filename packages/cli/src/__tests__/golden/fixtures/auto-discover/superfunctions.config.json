@@ -1,0 +1,4 @@
+{
+  "adapter": { "type": "drizzle", "drizzle": { "dialect": "postgres" } },
+  "autoDiscover": true
+}

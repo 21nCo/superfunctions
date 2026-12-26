@@ -29,6 +29,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function isInternalRouteMeta(meta: unknown): boolean {
+  return isObject(meta) && (meta.internal === true || meta.hidden === true);
+}
+
 function hasSchemaDescriptor(meta: unknown): meta is SchemaDescriptor {
   if (!isObject(meta)) {
     return false;
@@ -214,21 +218,21 @@ function toIntrospectedRoute(
   options: IntrospectOptions
 ): IntrospectedRoute | null {
   const fullPath = withBasePath(route.path, options.basePath);
+  const rawMeta = route.meta;
 
-  if (!shouldIncludePath(fullPath, options.include)) {
-    return null;
-  }
-
-  if (shouldExcludePath(fullPath, options.exclude)) {
+  // Internal routes skip the prefix filters so generation can name one that a published route references.
+  if (
+    !isInternalRouteMeta(rawMeta) &&
+    (!shouldIncludePath(fullPath, options.include) || shouldExcludePath(fullPath, options.exclude))
+  ) {
     return null;
   }
 
   const { path, pathParams } = toOpenApiPath(fullPath);
-  const rawMeta = route.meta;
   const meta = isObject(rawMeta) ? rawMeta : {};
-  const descriptor: SchemaDescriptor | undefined = hasSchemaDescriptor(rawMeta)
-    ? rawMeta
-    : undefined;
+  // An internal route is only ever named in an error, so its schemas are not read.
+  const descriptor: SchemaDescriptor | undefined =
+    !isInternalRouteMeta(rawMeta) && hasSchemaDescriptor(rawMeta) ? rawMeta : undefined;
   const parameters = pathParamsToDescriptors(pathParams);
 
   if (descriptor) {
@@ -253,7 +257,8 @@ function toIntrospectedRoute(
   };
 }
 
-export function introspectRouter(
+/** Published routes, plus the method and path of every internal route; `generateOpenAPI` leaves those out. */
+export function introspectAllRoutes(
   router: Router<unknown>,
   options: IntrospectOptions = {}
 ): IntrospectedRoute[] {
@@ -268,4 +273,11 @@ export function introspectRouter(
   }
 
   return introspected;
+}
+
+export function introspectRouter(
+  router: Router<unknown>,
+  options: IntrospectOptions = {}
+): IntrospectedRoute[] {
+  return introspectAllRoutes(router, options).filter((route) => !isInternalRouteMeta(route.meta));
 }

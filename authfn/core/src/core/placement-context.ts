@@ -26,7 +26,7 @@ import {
   AuthFnValidationError,
   toAuthFnError
 } from './errors.js';
-import { findActiveApiKeyOwner } from './api-keys.js';
+import { findActiveApiKeyOwner, isApiKeyEnabled } from './api-keys.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
 import { getMultiRegionPluginConfig } from './regions.js';
 import { readStoredScopeGrant } from './scopes.js';
@@ -478,6 +478,7 @@ async function resolveApiKeyPrincipal(
     });
     if (!record) return null;
     if (record.revokedAt) throw new AuthFnApiKeyRevokedError();
+    if (!isApiKeyEnabled(record)) throw new AuthFnUnauthenticatedError();
     if (record.expiresAt && record.expiresAt.getTime() <= now().getTime()) {
       throw new AuthFnUnauthenticatedError();
     }

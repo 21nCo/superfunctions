@@ -1,6 +1,6 @@
 {
   "name": "@devfn/processes",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Browser-neutral native process supervision and readiness for DevFn and ProbeFn consumers",
   "repository": {
     "type": "git",

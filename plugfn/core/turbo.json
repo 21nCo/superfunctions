@@ -9,6 +9,7 @@
         "$TURBO_ROOT$/packages/config/src/**",
         "$TURBO_ROOT$/packages/http/src/**",
         "$TURBO_ROOT$/packages/middleware/src/**",
+        "$TURBO_ROOT$/packages/queue/src/**",
         "$TURBO_ROOT$/packages/storage-s3/src/**",
         "$TURBO_ROOT$/plugfn/providers/src/**"
       ]
@@ -21,6 +22,7 @@
         "$TURBO_ROOT$/packages/config/src/**",
         "$TURBO_ROOT$/packages/http/src/**",
         "$TURBO_ROOT$/packages/middleware/src/**",
+        "$TURBO_ROOT$/packages/queue/src/**",
         "$TURBO_ROOT$/packages/storage-s3/src/**",
         "$TURBO_ROOT$/plugfn/providers/src/**"
       ]
@@ -32,6 +34,7 @@
         "$TURBO_ROOT$/packages/config/src/**",
         "$TURBO_ROOT$/packages/http/src/**",
         "$TURBO_ROOT$/packages/middleware/src/**",
+        "$TURBO_ROOT$/packages/queue/src/**",
         "$TURBO_ROOT$/packages/storage-s3/src/**",
         "$TURBO_ROOT$/plugfn/providers/src/**"
       ]

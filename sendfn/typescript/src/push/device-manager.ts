@@ -1,6 +1,6 @@
 import { SendfnDatabaseAdapter } from '../database/adapter';
 import { RegisterDeviceParams, DeviceToken, Platform } from '../types';
-import { ValidationError } from '../errors';
+import { ValidationError } from 'sendfn/errors';
 
 export class DeviceTokenManager {
   constructor(private adapter: SendfnDatabaseAdapter) {}

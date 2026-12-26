@@ -243,6 +243,7 @@ export interface BillFnUsageMeter {
   billingAccountId: string;
   resource: string;
   current: number;
+  reserved?: number | null;
   updatedAt: string;
 }
 
@@ -251,7 +252,25 @@ export interface BillFnUsageLedgerEntry {
   billingAccountId: string;
   resource: string;
   amount: number;
+  idempotencyKey?: string;
   createdAt: string;
+}
+
+export interface BillFnRecordUsageInput {
+  subject: BillableSubject;
+  resource: string;
+  amount: number;
+  idempotencyKey?: string;
+}
+
+export interface BillFnReserveUsageInput extends BillFnRecordUsageInput {
+  idempotencyKey: string;
+  ttlSeconds?: number;
+}
+
+export interface BillFnUsageReservationResult {
+  reservationId: string;
+  granted: boolean;
 }
 
 export interface BillFnWebhookReceipt {
@@ -1455,6 +1474,11 @@ export interface BillFnInstance {
   recomputeEntitlements(billingAccountId: string): Promise<BillFnEntitlementSnapshot | null>;
   getEntitlements(subject: BillableSubject): Promise<BillFnEntitlementsResponse>;
   getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse>;
+  /** Server-side usage accounting in non-negative whole units up to 2,147,483,647. */
+  recordUsage(input: BillFnRecordUsageInput): Promise<void>;
+  reserveUsage(input: BillFnReserveUsageInput): Promise<BillFnUsageReservationResult>;
+  commitUsage(reservationId: string, input?: { amount?: number }): Promise<void>;
+  releaseUsage(reservationId: string): Promise<void>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;
   enqueueReconciliationJob(input: BillFnEnqueueReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;
   getReconciliationJob(input: BillFnGetReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;

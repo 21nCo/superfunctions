@@ -12,7 +12,8 @@ import {
 import {
   createApiKey,
   createApiKeyCredentialPlacementSource,
-  listApiKeysForUser,
+  getApiKey,
+  listApiKeys,
   revokeApiKeyById
 } from 'authfn/core/api-keys';
 import { resolveAuthFnCredentialPlacement } from 'authfn/core/credential-placement-lifecycle';
@@ -58,10 +59,23 @@ export function authFnApiKeyPlugin(
   }
   return {
     name: 'apiKey',
-    schema: () => options.schema ?? createApiKeySchema(),
+    schema: () => (options.schema ? withIdentityFields(options.schema) : createApiKeySchema()),
     routes: (ctx) => createApiKeyRoutes(ctx, options),
     credentialPlacementSource: (runtimeConfig) => createApiKeyCredentialPlacementSource(runtimeConfig)
   };
+}
+
+/**
+ * A schema override written for schema v4 or earlier has no external identity,
+ * display prefix or enabled columns, and creating a key writes them. The
+ * default definitions are added where the override has none; its own fields,
+ * including custom column names, are kept.
+ */
+function withIdentityFields(schemas: AuthFnSchemaDefinition['schemas']): AuthFnSchemaDefinition['schemas'] {
+  const { externalIdentity, displayPrefix, enabled } = createApiKeySchema()[0]!.fields;
+  return schemas.map((table) => table.modelName === 'api_keys'
+    ? { ...table, fields: { externalIdentity: externalIdentity!, displayPrefix: displayPrefix!, enabled: enabled!, ...table.fields } }
+    : table);
 }
 
 function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
@@ -77,7 +91,11 @@ function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
           maxLength: AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH
         },
         name: { type: 'string', required: false, fieldName: 'name' },
+        // Nullable, like the two below: keys created before schema v5 have no value.
+        externalIdentity: { type: 'string', required: false, fieldName: 'external_identity', maxLength: 255 },
         secretHash: { type: 'string', required: true, fieldName: 'secret_hash', maxLength: 255 },
+        displayPrefix: { type: 'string', required: false, fieldName: 'display_prefix' },
+        enabled: { type: 'boolean', required: false, fieldName: 'enabled' },
         scopes: { type: 'json', required: false, fieldName: 'scopes' },
         metadata: { type: 'json', required: false, fieldName: 'metadata' },
         expiresAt: { type: 'date', required: false, fieldName: 'expires_at' },
@@ -87,6 +105,12 @@ function createApiKeySchema(): AuthFnSchemaDefinition['schemas'] {
         updatedAt: { type: 'date', required: true, fieldName: 'updated_at' }
       },
       indexes: [
+        {
+          // Owner-scoped reads also filter on userId, which is too wide to
+          // share an index with another string within MySQL's key limit.
+          name: 'idx_authfn_api_keys_external_identity_created_at',
+          fields: ['externalIdentity', 'createdAt']
+        },
         {
           name: 'idx_authfn_api_keys_secret_hash',
           fields: ['secretHash'],
@@ -171,12 +195,28 @@ function createApiKeyRoutes(
       meta: createAuthFnRouteMeta('listApiKeys', 'List API keys for the current user', {
         mode: 'cookie-session'
       }),
-      handler: async (request) => {
+      handler: async (request, context) => {
         const state = await requireCookieSession(ctx.config, request);
-        const keys = await listApiKeysForUser(ctx.config, state.user.id);
-        return jsonSuccess(request, {
-          keys
+        const page = await listApiKeys(ctx.config, { userId: state.user.id }, {
+          limit: readPageLimit(context.query.get('limit')),
+          cursor: context.query.get('cursor') ?? undefined,
+          now: runtimeConfig.now
         });
+        return jsonSuccess(request, page);
+      }
+    },
+    {
+      method: 'GET',
+      path: '/api-keys/:keyId',
+      meta: createAuthFnRouteMeta('getApiKey', 'Get an API key of the current user', {
+        mode: 'cookie-session'
+      }),
+      handler: async (request, context) => {
+        const state = await requireCookieSession(ctx.config, request);
+        const key = await getApiKey(ctx.config, { userId: state.user.id }, context.params.keyId, {
+          now: runtimeConfig.now
+        });
+        return jsonSuccess(request, { key });
       }
     },
     {
@@ -220,6 +260,14 @@ function createApiKeyRoutes(
       }
     }
   ];
+}
+
+/** Anything but digits becomes NaN, which `listApiKeys` rejects with HTTP 400. */
+function readPageLimit(limit: string | null): number | undefined {
+  if (limit === null) {
+    return undefined;
+  }
+  return /^\d+$/.test(limit) ? Number(limit) : Number.NaN;
 }
 
 /**

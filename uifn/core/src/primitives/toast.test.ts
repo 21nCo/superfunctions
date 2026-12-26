@@ -5,7 +5,7 @@ import { createToastController } from './toast';
 describe('toast primitive', () => {
   it('pauses absolute-deadline timers and promotes its bounded queue', () => {
     const scheduler = createManualRuntimeScheduler();
-    const toast = createToastController({ limit: 1, duration: 100, toasts: [{ id: 'a' }, { id: 'b' }] }, { scheduler, now: scheduler.now });
+    const toast = createToastController({ limit: 1, duration: 100, toasts: [{ id: 'a' }, { id: 'b' }] }, { scopeId: 'test-toast', scheduler, now: scheduler.now });
     expect(toast.state.visible.map((item) => item.id)).toEqual(['a']);
     toast.actions.pause('hover');
     scheduler.advanceBy(300);
@@ -16,7 +16,7 @@ describe('toast primitive', () => {
     toast.destroy();
     expect(scheduler.pending().timeout).toBe(0);
 
-    const route = createToastController({ limit: 1, duration: 100, toasts: [{ id: 'visible' }, { id: 'queued' }] }, { scheduler, now: scheduler.now });
+    const route = createToastController({ limit: 1, duration: 100, toasts: [{ id: 'visible' }, { id: 'queued' }] }, { scopeId: 'test-toast', scheduler, now: scheduler.now });
     route.actions.routeChange();
     expect(route.state.visible).toEqual([]);
     expect(route.state.queued).toEqual([]);

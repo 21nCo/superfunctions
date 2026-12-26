@@ -61,8 +61,9 @@ The interactive [API reference](../api) renders the same data with request / res
 
 | Method | Path | Operation | Notes |
 | --- | --- | --- | --- |
-| `GET` | `/auth/api-keys` | `listApiKeys` | List the current user's API keys. |
+| `GET` | `/auth/api-keys` | `listApiKeys` | List the current user's API keys, at most 100 per page. Query: `limit`, `cursor`. |
 | `POST` | `/auth/api-keys` | `createApiKey` | Create a new API key — secret returned once. |
+| `GET` | `/auth/api-keys/{keyId}` | `getApiKey` | Read one of the current user's API keys. |
 | `DELETE` | `/auth/api-keys/{keyId}` | `revokeApiKey` | Revoke an API key. |
 
 ## Multi-region plugin

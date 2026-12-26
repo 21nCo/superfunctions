@@ -43,3 +43,12 @@ export {
   type AuthFnSessionHintStore,
   type AuthFnSessionHintWrite
 } from './restorable-session.js';
+export {
+  createAuthFnSessionsScreen,
+  type AuthFnSessionDevice,
+  type AuthFnSessionsClient,
+  type AuthFnSessionsScreen,
+  type AuthFnSessionsScreenOptions,
+  type AuthFnSessionsScreenState,
+  type AuthFnSessionView
+} from './sessions-screen.js';

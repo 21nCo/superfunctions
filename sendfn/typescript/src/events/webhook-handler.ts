@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { SendfnDatabaseAdapter } from '../database/adapter';
-import { SendfnError } from '../errors';
+import { SendfnError } from 'sendfn/errors';
 import type { EmailTransaction, CommunicationEvent } from '../types';
 import { SuppressionManager } from '../suppression/manager';
 import { AwsSnsVerifier, type AwsSnsVerifierOptions, type SnsMessage } from './aws-sns-verifier';

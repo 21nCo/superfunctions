@@ -115,6 +115,28 @@
       }
     },
     "/auth/api-keys/{keyId}": {
+      "get": {
+        "operationId": "getApiKey",
+        "summary": "Get an API key of the current user",
+        "tags": [
+          "authfn"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      },
       "delete": {
         "operationId": "revokeApiKey",
         "summary": "Revoke an API key for the current user",
