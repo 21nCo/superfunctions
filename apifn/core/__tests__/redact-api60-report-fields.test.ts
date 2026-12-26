@@ -83,6 +83,47 @@ describe("walkjson-unbounded-container-expansion", () => {
     expect(length).toHaveBeenCalledTimes(1);
     expect(descriptor).not.toHaveBeenCalled();
   });
+
+  it("scrubs echoes of readable credentials beside a throwing getter", () => {
+    const read = vi.fn();
+    const item = failing({ nested: { password: marker } }, "bad", read);
+    expect(redactJsonValue({ before: marker, item, after: marker, note: "safe note" }))
+      .toEqual({ before: REDACTED, item: WITHHELD, after: REDACTED, note: "safe note" });
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("charges the full width of a shared array under each credential owner", () => {
+    const shared = [marker];
+    shared.length = 500_001;
+    const found = vi.fn();
+    const unparsed = vi.fn();
+    walkJson({ password: shared, auth: shared }, { ...contextOf(), capture: { found, unparsed } });
+    expect(unparsed).toHaveBeenCalledOnce();
+    expect(found).toHaveBeenCalledWith("password", [marker], "nested");
+    expect(found).not.toHaveBeenCalledWith("auth", [marker], "nested");
+  });
+
+  it("reads the same getter independently on each receiver", () => {
+    const bad = {};
+    const good = {};
+    const read = vi.fn(function (this: object) {
+      if (this === bad) throw new Error("test unreadable");
+      return marker;
+    });
+    for (const receiver of [bad, good]) Object.defineProperty(receiver, "password", { enumerable: true, get: read });
+    expect(redactJsonValue({ bad, good, note: "safe note" }))
+      .toEqual({ bad: WITHHELD, good: { password: REDACTED }, note: "safe note" });
+    expect(read.mock.contexts).toEqual([good, bad]);
+  });
+
+  it("settles a deferred request code with a grant beside an unreadable slot", () => {
+    const body = { code: neighbor, grant_type: "authorization_code", item: failing({}, "bad", () => undefined) };
+    for (const collect of collectors) {
+      const registry = createCredentialRegistry();
+      expect(() => registry[collect]({ body })).toThrow("A source could not be read completely");
+      expect(registry.scrub(neighbor)).toBe(collect === "collectRequest" ? REDACTED : neighbor);
+    }
+  });
 });
 
 describe("free-text-auth-scheme-case-sensitivity", () => {
@@ -103,6 +144,10 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
   ])("keeps adjacent labels and the token-shape filter", (body, output, candidate) => {
     expect(redactText(body)).toBe(output);
     expectEcho(() => bodyAt(body), `echo ${candidate}`, `echo ${body === output ? candidate : REDACTED}`);
+  });
+
+  it.each(["credentials.", "long-term"])("does not register ordinary prose after an auth label (%s)", (word) => {
+    expectEcho(() => bodyAt(`Missing bearer ${word}`), `Unrelated note: ${word}`, `Unrelated note: ${word}`);
   });
 });
 
@@ -137,6 +182,23 @@ describe("free-text-basic-decoded-password-not-registered", () => {
     expect(redactBody(`${body}\necho ${marker}`, { contentType: "text/plain" })).toBe(`sent ${label} ${REDACTED} upstream\necho ${REDACTED}`);
     expectEcho(() => bodyAt(body), `echo ${marker} and ${encoded}`, `echo ${REDACTED} and ${REDACTED}`);
   });
+
+  it.each(["x", "xy", "xyz"])("masks a short Basic password only at word boundaries (%s)", (password) => {
+    const encoded = Buffer.from(`test-user:${password}`).toString("base64");
+    const body = `Basic ${encoded}\necho ${password} / test${password}test`;
+    const output = `Basic ${REDACTED}\necho ${REDACTED} / test${password}test`;
+    expect(redactText(body)).toBe(output);
+    expectEcho(() => bodyAt(body), `echo ${password} / test${password}test`, `echo ${REDACTED} / test${password}test`);
+  });
+
+  it("withholds a source when its Basic password cannot be retained", () => {
+    const encoded = Buffer.from("test-user:https:").toString("base64");
+    const line = `Basic ${encoded}`;
+    const body = JSON.stringify({ diagnostic: line, echo: "https:" });
+    expect(redactText(`${line}\necho https:`)).toBe(WITHHELD);
+    expect(redactBody(body)).toBe(REDACTED);
+    expectEcho(() => bodyAt(body), encoded, REDACTED, true);
+  });
 });
 
 describe("standalone-redact-body-derived-pieces-not-registered", () => {
@@ -163,5 +225,40 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
 
   it("still refuses an ambiguous body with a masked span the registry cannot hold", () => {
     expect(redactBody("note=<password>abc</password>&ok=1", { contentType: ambiguous })).toBe(REDACTED);
+  });
+
+  it.each([form, ambiguous])("captures the form-decoded parts of a masked field (%s)", (contentType) => {
+    const body = `ok=1&password=prefix+${piece}+suffix&echo=${piece}`;
+    expect(redactBody(body, { contentType })).toBe(`ok=1&password=${REDACTED}&echo=${REDACTED}`);
+    expectEcho(() => bodyAt(body, contentType), piece, REDACTED);
+  });
+
+  it("masks a component of a password dropped by JSON.parse", () => {
+    const body = `{"password":"prefix ${piece} suffix","password":"test-replacement","echo":"${piece}","ok":1}`;
+    expect(redactBody(body)).toBe(JSON.stringify({ password: REDACTED, echo: REDACTED, ok: 1 }, null, 2));
+    expectEcho(() => bodyAt(body, "application/json"), piece, REDACTED);
+  });
+
+  it.each(["dropped", "kept"])("uses the written spelling of a numeric echo from a %s password", (source) => {
+    const written = "123.4500";
+    const duplicate = source === "dropped" ? ',"password":"test-replacement"' : "";
+    const body = `{"password":"prefix ${written} suffix"${duplicate},"echo":${written},"ok":1}`;
+    expect(redactBody(body)).toBe(JSON.stringify({ password: REDACTED, echo: REDACTED, ok: 1 }, null, 2));
+    expectEcho(() => bodyAt(body, "application/json"), written, REDACTED);
+  });
+
+  it("derives a component inside a closing-tag-shaped part of a structured password", () => {
+    const body = JSON.stringify({ password: `prefix </${piece}> suffix`, echo: piece, note: tagged });
+    expect(redactBody(body)).toBe(JSON.stringify({ password: REDACTED, echo: REDACTED, note: taggedOutput }, null, 2));
+    expectEcho(() => bodyAt(body, "application/json"), piece, REDACTED);
+  });
+
+  it("retains a plain credential value masked by an explicit text assignment", () => {
+    const plain = "testpassphrase";
+    const body = `echo ${plain}\npassword: ${plain}\nsafe note`;
+    const output = `echo ${REDACTED}\npassword: ${REDACTED}\nsafe note`;
+    expect(redactText(body)).toBe(output);
+    expect(redactBody(body, { contentType: "text/plain" })).toBe(output);
+    expectEcho(() => bodyAt(body), plain, REDACTED);
   });
 });

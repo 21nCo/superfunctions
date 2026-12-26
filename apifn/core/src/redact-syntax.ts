@@ -340,8 +340,6 @@ function excludedIn(text: string, key: string | undefined): Uint8Array {
   // The quoted value with its quotes (the opening quote, or the content's last character before a closing one); a
   // generated-looking one is still a value (as any opaque auth-param is).
   for (const match of text.matchAll(DESCRIPTIVE_QUOTED)) if (!isOpaqueValue(match[1])) mark(match.index + match[0].length - match[1].length - 1, match.index + match[0].length);
-  // Closing tags inside a masked span can repeat at the actual element boundary.
-  for (const match of text.matchAll(/<\/[A-Za-z_][\w.:-]*(?=[\s>]|$)/g)) mark(match.index!, match.index! + match[0].length);
   let i = 0;
   while (i < text.length - 1) {
     let authority = -1;
@@ -644,12 +642,17 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 /** A container's own slots, snapshotted once at admission (ownSlots): every later read comes from it, never the prototype chain. */
 export type Shape = Slot[] & { drift?: true; unreadable?: true; readEntries?: Array<[string | number, unknown]> };
 
-/** Reserve the width before snapshotting slots. Reuse the same snapshot (or rejection) under every capture owner. */
+/** Reserve the width on every visit, reusing the snapshot (or rejection) under every capture owner. */
 export function slotBudget(limit: number, lost: () => void): ((value: object) => Shape | undefined) & { recheck(drifted: (shape: Shape) => void): void } {
-  const shapes = new Map<object, Shape | undefined>();
+  const shapes = new Map<object, { slots: Shape; width: number } | undefined>();
   let used = 0;
   return Object.assign((value: object): Shape | undefined => {
-    if (shapes.has(value)) return shapes.get(value);
+    if (shapes.has(value)) {
+      const saved = shapes.get(value);
+      if (!saved || used + saved.width > limit) return undefined;
+      used += saved.width;
+      return saved.slots;
+    }
     const array = safe(() => Array.isArray(value), undefined);
     shapes.set(value, undefined);
     if (array === undefined) return undefined;
@@ -663,10 +666,10 @@ export function slotBudget(limit: number, lost: () => void): ((value: object) =>
     for (const [, slot] of slots) if (slot && !("value" in slot)) losses -= 1;
     if (losses > 0) slots.unreadable = true;
     if (!sameWidth(value, slots)) slots.drift = true;
-    shapes.set(value, slots);
+    shapes.set(value, { slots, width });
     return slots;
   }, { recheck(drifted: (shape: Shape) => void): void {
-    for (const [value, shape] of shapes) if (shape && !shape.drift && !sameWidth(value, shape)) drifted(shape);
+    for (const [value, saved] of shapes) if (saved && !saved.slots.drift && !sameWidth(value, saved.slots)) drifted(saved.slots);
   } });
 }
 

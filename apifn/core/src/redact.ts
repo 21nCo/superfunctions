@@ -33,7 +33,7 @@ import { readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
   isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, memberName, slotBudget, entriesOf, type Shape, numberForms, basicPasswords, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
 export { finalUrl, headerValue } from "./redact-syntax.js";
-import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
+import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, outsideTagLabels, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
   isCodeGrant, capturePolicy, collectableBy, isLeafShaped, URL_HEADERS, isBaseBodyKey, collectable, collectableParam, formDecode, isCount,
@@ -69,6 +69,8 @@ export interface Capture {
   leaf?(value: unknown): void;
   /** A masked auth token's label, which remains visible in text output. */
   auth?(scheme: string, token: string): void;
+  /** The value after a recognized text credential key and separator. */
+  explicit?(key: string, value: string): void;
 }
 
 /**
@@ -149,7 +151,7 @@ class Registry implements CredentialRegistry {
     // A host-like value outside ASCII is also spelled as the parser serializes it in a host (Punycode, xn--).
     const host = /[^\x00-\x7f]/.test(text) && !/[\s/\\?#@:%[\]]/.test(text) ? safe(() => new URL(`https://${text}/`).hostname, "") : "";
     for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+"), ...(host.includes("xn--") ? [host] : [])]) {
-      const bounded = form.length < 8 || /^\d+$/.test(form) || typeof value !== "string";
+      const bounded = text.length < MIN_VALUE_LENGTH || form.length < 8 || /^\d+$/.test(form) || typeof value !== "string";
       // A spelling first seen bounded (a number) and later as text that needs every match is upgraded; the pending
       // level matches it unbounded, and the union over levels makes the older bounded entry moot.
       if (!this.values.has(form) || (this.values.get(form) && !bounded)) {
@@ -172,6 +174,14 @@ class Registry implements CredentialRegistry {
    * is not all text, a url, body or redirect list of the wrong type); collectRequest and collectResponse then throw.
    */
   private incompleteSeen = false;
+
+  get incomplete(): boolean { return this.incompleteSeen; }
+
+  private retainExact(value: string): void {
+    if (value === "" || MARKERS.includes(value)) return;
+    this.add(value, 1);
+    this.incompleteSeen ||= !this.has(value);
+  }
 
   /**
    * The one gate a masked value passes before it is recorded (unchanged per kind): a URL, form, matrix, header or
@@ -224,10 +234,17 @@ class Registry implements CredentialRegistry {
       registry: (EMPTY ??= new Registry()),
       capture: {
         auth: (scheme, token) => {
-          this.add(token);
-          if (scheme.toLowerCase() === "basic" && token.length <= MAX_VALUE_LENGTH) {
-            for (const password of basicPasswords(token)) this.add(password);
-          }
+          if (token.length > MAX_VALUE_LENGTH) { this.incompleteSeen = true; return; }
+          const passwords = scheme.toLowerCase() === "basic" ? basicPasswords(token) : [];
+          // A punctuated prose word can pass the scanner's mask rule without carrying an auth token.
+          if (passwords.length || !/^[a-z]+(?:-[a-z]+)*\.?$|^[A-Z]+(?:-[A-Z]+)*\.?$/.test(token)) this.retainExact(token);
+          for (const password of passwords) this.retainExact(password);
+        },
+        explicit: (key, raw) => {
+          if (!isStrongName(key, this.names)) return;
+          const value = raw.trim();
+          const unquoted = /^"([^"\r\n]*)"$|^'([^'\r\n]*)'$/.exec(value);
+          this.retainExact(percentDecode(unquoted ? (unquoted[1] ?? unquoted[2]) : value));
         },
         found: (key, values, kind = "param") => {
           // Refused only because no code grant was read yet: decided once the whole body was read (collectAnyBody).
@@ -386,7 +403,7 @@ class Registry implements CredentialRegistry {
 
   /** Whether a host holds a known value, compared without case (a host is case-insensitive and the parser lowercases it). */
   inHost(host: string): boolean {
-    if (this.values.size === 0 || host.length < MIN_VALUE_LENGTH - 1) return false;
+    if (this.values.size === 0 || host.length === 0) return false;
     const lower = host.toLowerCase();
     return this.automata().some((level) => {
       // Spellings that fold together (1E-10 as text, 1e-10 as a number) stay unbounded if any of them is.
@@ -400,7 +417,7 @@ class Registry implements CredentialRegistry {
    * form-decoded too when a value holds a space), mapped back to where they are written: every carrier, whatever its shape.
    */
   spans(text: string): Array<[number, number]> {
-    if (this.values.size === 0 || text.length < MIN_VALUE_LENGTH - 1) return [];
+    if (this.values.size === 0 || text.length === 0) return [];
     const found = [...this.matches(text)];
     for (const form of [...(/%[0-9a-f]{2}/i.test(text) ? [false] : []), ...(this.spaced && text.includes("+") ? [true] : [])]) {
       const view = View.of(text).decode(form);
@@ -964,6 +981,25 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
  */
 /** @internal Shared with report-redaction.ts. */
 export function walkJson(root: unknown, ctx: Context): unknown {
+  const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed());
+  const unreadable: object[] = [];
+  const value = walkJsonSlots(root, ctx, budget, { unreadable });
+  if (!unreadable.length || value === null || typeof value !== "object") return value;
+
+  // Recover credential echoes from withheld subtrees without running their getters a second time.
+  const local = new Registry([...ctx.names]);
+  let limited = false;
+  walkJsonSlots(unreadable, { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true }, budget, {
+    onLimit: () => { limited = true; },
+  });
+  if (limited) return WITHHELD;
+  return walkJsonSlots(value, { ...ctx, registry: local }, slotBudget(MAX_JSON_MEMBERS, () => undefined));
+}
+
+function walkJsonSlots(
+  root: unknown, ctx: Context, budget: ReturnType<typeof slotBudget>,
+  recovery?: { unreadable?: object[]; onLimit?: () => void },
+): unknown {
   const leaf = (value: unknown, key?: string): unknown => {
     ctx.capture?.leaf?.(value);
     if (key !== undefined) ctx.capture?.found(key, [value], "nested");
@@ -973,9 +1009,13 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
-  const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed());
   const used = { names: new Set<string>(), n: 1 };
-  const admit = (value: object, shape = budget(value)): Shape | undefined => ((shape === undefined || shape.drift) && ctx.capture?.unparsed(), shape);
+  const limit = (): void => { recovery?.onLimit?.(); ctx.capture?.unparsed(); };
+  const admit = (value: object, shape = budget(value)): Shape | undefined => {
+    if (shape === undefined) limit();
+    else if (shape.drift) ctx.capture?.unparsed();
+    return shape;
+  };
   const rootShape = admit(root);
   if (rootShape === undefined || (rootShape.drift && !ctx.capture)) return TOO_LARGE;
   let output: unknown = Array.isArray(root) ? [] : {};
@@ -995,8 +1035,8 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   // Queues a capture-only read under owner when the node cap and slot budget admit it. Two keys masked alike are both kept (memberName).
   const walkAs = (value: object, owner: string, depth: number): void => {
     if (owns(value, owner)) return;
-    const shape = ownedCount < MAX_JSON_NODES ? admit(value) : undefined;
-    if (shape === undefined) return ctx.capture!.unparsed();
+    const shape = ownedCount < MAX_JSON_NODES ? admit(value) : void limit();
+    if (shape === undefined) return;
     own(value, owner);
     pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth, shape, key: owner });
   };
@@ -1006,7 +1046,10 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     const aliases: string[] = [];
     const entries = entriesOf(source, shape, (error) => { failure ??= { error }; ctx.capture?.unparsed(); });
     const keys = new Set(isArray ? [] : shape.map(([key]) => key as string));
-    if (!ctx.capture && shape.unreadable) replace.get(shape)?.(WITHHELD);
+    if (!ctx.capture && shape.unreadable) {
+      recovery?.unreadable?.push(source);
+      replace.get(shape)?.(WITHHELD);
+    }
     const slots: unknown[] = isArray ? entries.map(([, value]) => value) : [];
     const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);
     const container = isArray ? isCredentialPair(slots, ctx.names) : named !== undefined;
@@ -1034,7 +1077,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
         } else {
           const deep = !credential && depth >= MAX_JSON_DEPTH;
           const read = (!credential && !deep) || ctx.capture;
-          const shape = seen.size >= MAX_JSON_NODES ? void ctx.capture?.unparsed() : read ? admit(value) : [];
+          const shape = seen.size >= MAX_JSON_NODES ? void limit() : read ? admit(value) : [];
           next = shape === undefined || shape.drift ? TOO_LARGE : credential ? mask(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
           if (read && shape !== undefined && (!shape.drift || ctx.capture)) {
             seen.add(value);
@@ -1058,8 +1101,10 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       }
     }
   }
-  budget.recheck((shape) => ctx.capture ? ctx.capture.unparsed() : replace.get(shape)?.(shape.unreadable ? WITHHELD : TOO_LARGE));
-  if (failure && ctx.capture) throw failure.error;
+  if (!recovery?.onLimit) {
+    budget.recheck((shape) => ctx.capture ? ctx.capture.unparsed() : replace.get(shape)?.(shape.unreadable ? WITHHELD : TOO_LARGE));
+    if (failure && ctx.capture) throw failure.error;
+  }
   if (rootShape.drift) return TOO_LARGE;
   return output;
 }
@@ -1072,50 +1117,71 @@ export function redactJsonValue(value: unknown, options: RedactionOptions = {}):
 
 /** @internal Shared with report-redaction.ts. */
 export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined): string {
-  let parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
-  // A number is compared by its written spelling and the integer it denotes (a 21-digit one parses rounded), and a known one is masked as a JSON value.
-  const numbers = parsed ? body.replace(/"(?:[^"\\]|\\.)*"?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) => (!token.startsWith('"') && numberForms(token).some((form) => ctx.registry.has(form)) ? JSON.stringify(mask(ctx, undefined, [token])) : token)) : body;
-  if (numbers !== body) parsed = { value: JSON.parse(numbers) as unknown };
+  const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
   if (parsed) {
     // Members the parser drops are on the wire: each is walked as a kept one, and what that masks ({"name":"access_token","value":V,"name":"x"})
     // is masked as a JSON value wherever the output holds it, its keys renamed as walkJson's (memberName); a value the registry cannot hold (abc, https:), or a scan past its bound, withholds the body.
     const [scan, local] = [dropScan(body, ctx.names), new Registry()];
     const derived = new Registry([...ctx.names]);
     let refused = scan.incomplete;
-    const found = (values: readonly unknown[]): void => values.forEach((value) => void (local.add(value), (refused ||= !local.has(value))));
     const capture = derived.collecting().capture;
-    for (const member of scan.dropped) walkJson(member, { ...ctx, capture: { auth: capture.auth, found: (_key, values) => found(values), unparsed: () => void (refused = true) } });
+    const dropped: Capture = { ...capture, found: (key, values, kind) => {
+      for (const value of values) {
+        local.add(value);
+        refused ||= !local.has(value);
+      }
+      capture.found(key, values, kind);
+    }, unparsed: () => { refused = true; } };
+    for (const member of scan.dropped) walkJson(member, { ...ctx, capture: dropped, captureEmittedTextOnly: true });
     const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
-      typeof value === "string" ? derived.scrub(local.scrub(value)) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
-    const value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true });
+      typeof value === "string" ? scrubDerived(local.scrub(value), derived) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
+    let value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true });
+    if (value !== undefined) {
+      // Compare numbers on the wire after capture. Parsing can round an integer or discard trailing decimal zeros.
+      for (const [key, written] of scan.numbers) capture.found(key, [JSON.parse(written) as unknown, written], "member");
+      if (derived.incomplete) return mask(ctx, undefined, [body]);
+      const numbers = body.replace(/"(?:[^"\\]|\\.)*"?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) =>
+        !token.startsWith('"') && numberForms(token).some((form) => ctx.registry.has(form) || local.has(form) || derived.has(form))
+          ? JSON.stringify(mask(ctx, undefined, [token])) : token);
+      if (numbers !== body) value = walkJson(JSON.parse(numbers), ctx);
+    }
     const out = JSON.stringify(value, value !== undefined && (!ctx.capture || scan.dropped.length > 0) ? scrubbed : undefined, 2);
     return out ?? mask(ctx, undefined, [body]);
   }
   const form = isFormBody(body, contentType);
   if (form === false) return redactTextLocally(body, ctx);
   const local = new Registry([...ctx.names]);
+  const whole = new Registry();
+  const capture = local.collecting().capture;
+  const forward: Capture = {
+    auth: (scheme, token) => { capture.auth?.(scheme, token); ctx.capture?.auth?.(scheme, token); },
+    explicit: (key, value) => { capture.explicit?.(key, value); ctx.capture?.explicit?.(key, value); },
+    found: (key, values, kind) => { capture.found(key, values, kind); ctx.capture?.found(key, values, kind); },
+    unparsed: () => ctx.capture?.unparsed(),
+    leaf: ctx.capture?.leaf,
+  };
   const own = { text: body, out: [] as Array<[number, number, string]> };
   let refused = false;
   let spans: UrlRange[] = [];
   if (form === "both") {
-    const capture = local.collecting().capture;
     redactTextIn(body, { ...ctx, edits: own, capture: {
-      auth: (scheme, token) => { capture.auth?.(scheme, token); ctx.capture?.auth?.(scheme, token); },
+      ...forward,
       found: (key, values, kind) => {
-        const policy = kind === "text" ? "param" : kind;
-        ctx.capture?.found(key, values, policy);
-        for (const value of values) if (typeof value === "string" && value !== "") (local.add(value), (refused ||= !local.has(value)));
-        capture.found(key, values, policy);
+        for (const value of values) if (typeof value === "string" && value !== "") {
+          whole.add(value);
+          refused ||= !whole.has(value);
+        }
+        forward.found(key, values, kind === "text" ? "param" : kind);
       },
       unparsed: () => { refused = true; ctx.capture?.unparsed(); },
-      leaf: ctx.capture?.leaf,
     } });
-    spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)), ...local.spans(body), ...knownSpans(ctx.registry, body)];
+    spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)),
+      ...outsideTagLabels(body, mergeSpans([...whole.spans(body), ...local.spans(body)])), ...knownSpans(ctx.registry, body)];
   }
-  const out = form ? emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)),
+  const out = form ? emit(body, readTop(body, { ...ctx, capture: forward }, (view, l) => redactParams(view, l)),
     mergeSpans(spans).map(([start, end]): Edit => [start, end, quiet(ctx), true])) : undefined;
-  if (out !== undefined && !refused) return local.scrub(ctx.registry.scrub(out));
+  if (out !== undefined && !refused && !local.incomplete) return scrubDerived(scrubDerived(ctx.registry.scrub(out), whole), local);
   ctx.capture?.unparsed();
   return mask(ctx, undefined, [body]);
 }
@@ -1136,7 +1202,13 @@ export function redactText(text: string, options: RedactionOptions = {}): string
 function redactTextLocally(text: string, ctx: Context): string {
   if (ctx.capture) return redactTextIn(text, ctx);
   const local = new Registry([...ctx.names]);
-  return local.scrub(redactTextIn(text, { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true }));
+  const out = redactTextIn(text, { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true });
+  return local.incomplete ? WITHHELD : scrubDerived(out, local);
+}
+
+function scrubDerived(text: string, registry: Registry): string {
+  if (registry.has(text)) return registry.scrub(text);
+  return applySpans(text, outsideTagLabels(text, registry.spans(text)));
 }
 
 /**
@@ -1158,7 +1230,7 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
   const masked = (value: string, ranges: Array<[number, number]>): string =>
     applyEdits(value, mergeSpans(ranges).map(([start, end]) => [start, end, mask(ctx, undefined, () => [value.slice(start, end)], "text")]));
   const plain = (value: string, before = value.length, urls: UrlRange[] = [], elements: UrlRange[] = []): Array<[number, number]> =>
-    mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls, elements, ctx.capture?.auth).filter(([start]) => start < before)]);
+    mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls, elements, ctx.capture).filter(([start]) => start < before)]);
   // A token its reading leaves as written, with no query, fragment or userinfo, stays plain text (an attribute's URL).
   const tokens = urlTokenEdits(text, ctx).filter(([start, end, replacement]) => replacement !== text.slice(start, end) || /[@?#]/.test(replacement));
   const known = own?.spans(text) ?? [];
