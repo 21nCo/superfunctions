@@ -135,6 +135,13 @@ for (const [form, prepare] of forms) {
     });
   }
 
+  test(`${form}: a setgid bit inherited from the parent needs no mode change`, { skip: process.platform !== "linux" }, async () => {
+    chmodSync(root, 0o2755);
+    await prepare(join(root, "app"));
+    // A mode change would have cleared the bit.
+    assert.equal(statSync(join(root, "app")).mode & 0o7777, 0o2700);
+  });
+
   test(`${form}: an existing parent is not looked at, so access to the directory alone is enough`, async () => {
     const directory = join(root, "app");
     const entries = new Set();

@@ -13,7 +13,7 @@ Use the same app name for your settings, credentials and update check. Pick one 
 
 Empty or relative overrides fall back to the home-based paths. Windows roots can be drive-absolute or UNC shares. Drive-relative, device and extended-length paths fall back to the defaults. If a fallback needs a home directory and it is unusable, resolution throws `CLIFN_INVALID_HOME_DIRECTORY`.
 
-`resolveAppPaths` only computes names. Call `ensureAppDir` before writing your own files. On POSIX, a directory it creates gets mode `0700`. Missing parents are requested with mode `0700` too, but the system's umask can take rights away from them. It accepts an existing directory without changing its mode and reports `ENOTDIR` for a file at the target.
+`resolveAppPaths` only computes names. Call `ensureAppDir` before writing your own files. On POSIX, a directory it creates gets mode `0700`; the call fails if the umask removes the owner's read right. Missing parents are requested with mode `0700` too, but the system's umask can take rights away from them. It accepts an existing directory without changing its mode and reports `ENOTDIR` for a file at the target.
 
 ## Linked directories
 

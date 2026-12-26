@@ -39,6 +39,8 @@ const mkdirFailure = vi.hoisted(() => {
 const syncCalls = vi.hoisted((): unknown[] => []);
 /** The files read with `readFile` from `node:fs/promises`, as the update check reads its cache. */
 const asyncReads = vi.hoisted((): unknown[] => []);
+/** The paths whose `lstat` from `node:fs/promises` has finished, as the update check looks at its directory. */
+const asyncLooks = vi.hoisted((): unknown[] => []);
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -67,7 +69,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     asyncReads.push(path);
     return (actual.readFile as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
   }) as typeof actual.readFile;
-  const mocked = { ...actual, mkdir, readFile };
+  const lstat = (async (path: unknown, ...rest: unknown[]) => {
+    try {
+      return await (actual.lstat as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
+    } finally {
+      asyncLooks.push(path);
+    }
+  }) as typeof actual.lstat;
+  const mocked = { ...actual, lstat, mkdir, readFile };
   return { ...mocked, default: mocked };
 });
 
@@ -320,14 +329,17 @@ describe("update check with a linked state directory", () => {
 
   async function run(timeoutMs?: number) {
     asyncReads.length = 0;
+    asyncLooks.length = 0;
     const fetch = vi.fn<UpdateCheckFetch>(async () => new Response(JSON.stringify({ latest: "1.3.0" })));
     const notice = await startUpdateCheck({
       name: APP, currentVersion: "1.2.0", appName: APP, env: appEnv(), fetch, now: () => now, timeoutMs,
       terminal: { stdin: tty, stdout: tty, stderr: tty },
     }).notice();
     await settleCacheWrites();
-    // With no time left, notice() answers before the check has looked at the directory.
-    if (timeoutMs === 0) await new Promise((resolve) => setTimeout(resolve, 100));
+    // With no time left, notice() answers before the check has looked at the directory: wait for that look, then for the
+    // steps that follow it without any further I/O.
+    await vi.waitFor(() => expect(asyncLooks).toContain(resolveAppPaths(APP, { env: appEnv() }).state));
+    await new Promise((resolve) => setImmediate(resolve));
     return { notice, requests: fetch.mock.calls.length, reads: asyncReads.length };
   }
 

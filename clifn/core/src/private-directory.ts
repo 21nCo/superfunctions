@@ -64,9 +64,9 @@ function* makePrivate(directory: string, checked: BigIntStats, owner: PrivateDir
       if ((yield* entryAt(directory))?.isSymbolicLink()) throw owner.symlinkError();
       throw new Error(`The ${owner.label} '${directory}' was replaced while it was being created, so it was not used.`);
     }
-    // Usually `mkdir` already gave this mode. Node's permission model refuses every change through a handle, so one is
-    // made only when it is needed.
-    if ((opened.mode & 0o7777n) !== BigInt(PRIVATE_MODE)) yield { call: "chmodHandle", path: directory };
+    // Usually `mkdir` already gave these rights. Node's permission model refuses every change through a handle, so one is
+    // made only when it is needed: a setgid bit inherited from the parent gives nobody access and stays.
+    if ((opened.mode & 0o777n) !== BigInt(PRIVATE_MODE)) yield { call: "chmodHandle", path: directory };
   } finally {
     yield { call: "closeHandle", path: directory };
   }
