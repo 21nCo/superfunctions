@@ -14,7 +14,7 @@ const HOP_BY_HOP_HEADERS = [
 ];
 /** Also what the runtime writes itself, and headers some backends route by instead of the URL. */
 const DROPPED_REQUEST_HEADERS = [
-  ...HOP_BY_HOP_HEADERS, 'content-length', 'expect', 'host',
+  ...HOP_BY_HOP_HEADERS, 'content-length', 'expect', 'host', 'sec-fetch-mode',
   'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-prefix', 'x-forwarded-proto', 'x-http-method',
   'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url'
 ];
@@ -34,7 +34,8 @@ export interface AuthFnGatewayProtectedRoute {
 
 /**
  * Decides whether a protected request may reach its backend. It runs once per request, before the
- * body is read. `request` has the method, the URL and exactly the headers the backend would get.
+ * body is read. `request` has the method, the URL and the headers the gateway would send; the
+ * runtime can add its own defaults, such as `user-agent`.
  * Only `admitted: true` admits. Throw an `AuthFnError` to choose the refusal.
  */
 export type AuthFnGatewayAdmission = (input: {
@@ -99,6 +100,8 @@ export function createProtectedRouteHandler(
       headers.set('x-forwarded-host', authority.host);
       headers.set('x-forwarded-proto', authority.protocol.slice(0, -1));
       headers.set('x-request-id', resolveRequestId(request));
+      // Node's fetch would add `no-cache` to a conditional request, and a backend then never answers 304.
+      if (!headers.has('cache-control') && /(^|,)if-/.test(headerNames(headers).join())) headers.set('cache-control', 'max-age=0');
       const decision = await admit({ request: new Request(request.url, { method, headers }), route });
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
       await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
@@ -121,11 +124,10 @@ export function createProtectedRouteHandler(
   }
 
   return (request, pathname, clientHeaders) => {
-    const { names, ambiguous } = readPath(pathname);
-    // Backends disagree on what an ambiguous path means. Every reading is made of these names in
-    // this order, so a declaration whose literal segments do not occur in them cannot be meant.
+    const { names, ambiguous, fewest } = readPath(pathname);
+    // Backends disagree on what an ambiguous path means, so any declaration it could mean refuses it.
     if (ambiguous) {
-      return !names || routes.some(({ segments }) => couldMean(segments, names))
+      return !names || routes.some(({ segments }) => couldMean(segments, names, fewest))
         ? refuse(request, new AuthFnValidationError('Request path is ambiguous'))
         : null;
     }
@@ -163,7 +165,7 @@ function compileRoutes(options: AuthFnGatewayProtectedRoutesOptions, basePath: s
     }
     const origin = origins.get(backend);
     if (!origin) throw invalid(`${label} names a backend that is not configured`);
-    const methods = declared.methods === undefined ? undefined : Array.from(declared.methods);
+    const methods = declared.methods === undefined ? undefined : Array.isArray(declared.methods) ? [...declared.methods] : [];
     if (methods && (methods.length === 0 || !methods.every((method) => METHOD.test(method)))) {
       throw invalid(`${label} methods must be upper-case HTTP methods`);
     }
@@ -202,20 +204,23 @@ function invalid(problem: string): AuthFnConfigError {
  * The names routes are compared by: percent-decoded, in lower case and without `;parameters` or
  * one trailing slash, so a spelling a lenient backend takes for the route is the route.
  * `ambiguous` marks a path backends split or resolve differently; `names` is null when it has
- * control characters or too many layers of encoding to read.
+ * control characters or too many layers of encoding to read. `fewest` is the least number of
+ * segments any backend can see in it.
  */
-function readPath(pathname: string): { names: string[] | null; ambiguous: boolean } {
+function readPath(pathname: string): { names: string[] | null; ambiguous: boolean; fewest: number } {
   const names: string[] = [];
   let ambiguous = false;
+  let fewest = 0;
   for (const segment of pathname.replace(/\/$/, '').split('/').slice(1)) {
     const once = decodeAscii(segment);
     const decoded = decodeAscii(decodeAscii(decodeAscii(once)));
-    if (decodeAscii(decoded) !== decoded || /[\x00-\x1f\x7f]/.test(decoded)) return { names: null, ambiguous: true };
+    if (decodeAscii(decoded) !== decoded || /[\x00-\x1f\x7f]/.test(decoded)) return { names: null, ambiguous: true, fewest };
     const parts = decoded.split(/[/\\]/).map((part) => part.split(';')[0]!.toLowerCase());
     if (decoded !== once || parts.length > 1 || /^\.{0,2}$/.test(parts[0]!)) ambiguous = true;
+    if (parts.some((part) => !/^\.{0,2}$/.test(part))) fewest += 1;
     names.push(...parts);
   }
-  return { names, ambiguous };
+  return { names, ambiguous, fewest: names.includes('..') ? 0 : fewest };
 }
 
 /** Declared segments are ASCII, so an encoded byte outside it can stay as it is. */
@@ -230,11 +235,19 @@ function matches(segments: readonly string[], names: readonly string[]): boolean
     && fixed.every((segment, index) => segment === '*' || segment === names[index]);
 }
 
-function couldMean(segments: readonly string[], names: readonly string[]): boolean {
-  const literals = segments.filter((segment) => !segment.startsWith('*'));
+/** Every reading of a path is made of some of its names, in their order. */
+function couldMean(segments: readonly string[], names: readonly string[], fewest: number): boolean {
+  const open = segments.at(-1) === '**';
+  const fixed = open ? segments.slice(0, -1) : segments;
   let found = 0;
-  for (const name of names) if (name === literals[found]) found += 1;
-  return found === literals.length;
+  for (const name of names) if (fixed[found] === '*' || fixed[found] === name) found += 1;
+  return found === fixed.length && (open || fixed.length >= fewest);
+}
+
+function headerNames(headers: Headers): string[] {
+  const names: string[] = [];
+  headers.forEach((_value, name) => names.push(name));
+  return names;
 }
 
 /** Copies the headers without `dropped`, the gateway's own and those `Connection` names. */
@@ -243,9 +256,9 @@ function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
   const plain = (key: string) => key.trim().toLowerCase().replace(/_/g, '-');
   const all = [...dropped, ...(input.get('connection') ?? '').split(',').map(plain)];
   const headers = new Headers(input);
-  input.forEach((_value, key) => {
+  for (const key of headerNames(input)) {
     if (all.includes(plain(key)) || /^x-authfn-(routing|caller)-/.test(plain(key))) headers.delete(key);
-  });
+  }
   return headers;
 }
 
@@ -258,22 +271,27 @@ function passOn(response: Response, unavailable: (error: unknown) => Promise<Aut
   const headers = withoutHeaders(response.headers, HOP_BY_HOP_HEADERS);
   const encoding = headers.get('content-encoding');
   const reader = response.body?.getReader();
+  let canceled = false;
   const body = reader && new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
+        if (canceled) return;
         if (done) controller.close();
         else controller.enqueue(value);
       } catch (error) {
-        controller.error(await unavailable(error));
+        if (!canceled) controller.error(await unavailable(error));
       }
     },
-    cancel: (reason) => reader.cancel(reason)
+    cancel(reason) {
+      canceled = true;
+      return reader.cancel(reason);
+    }
   }, { highWaterMark: 0 });
   try {
     if (encoding !== null) {
       // None was asked for. `fetch` decodes gzip on every runtime, and keeps these two headers.
-      if (!/^(gzip|identity)$/i.test(encoding)) throw new TypeError('Unsupported content encoding');
+      if (encoding !== 'gzip' && encoding !== 'identity') throw new TypeError('Unsupported content encoding');
       headers.delete('content-encoding');
       headers.delete('content-length');
     }

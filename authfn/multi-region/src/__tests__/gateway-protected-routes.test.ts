@@ -52,7 +52,7 @@ function startBackend(backend: string): Promise<string> {
 function startRawBackend(bytes: string): Promise<string> {
   return listen(createTcpServer((socket) => {
     socket.on('error', () => undefined);
-    socket.once('data', () => socket.end(bytes));
+    socket.once('data', () => socket.end(bytes, 'latin1'));
   }));
 }
 
@@ -199,6 +199,22 @@ describe('AuthFn gateway protected routes', () => {
     judged!.forEach((value, name) => expect(headers[name], name).toBe(value));
   });
 
+  it('lets a conditional request be answered from the validator', async () => {
+    const gateway = createGateway({});
+    await send(gateway, '/v1/notes/1', { headers: { 'if-none-match': '"a"', 'sec-fetch-mode': 'navigate' } });
+    await send(gateway, '/v1/notes/1', { headers: { 'if-none-match': '"a"', 'cache-control': 'no-cache' } });
+    expect(received.map(({ headers }) => headers['cache-control'])).toEqual(['max-age=0', 'no-cache']);
+  });
+
+  it('leaves a path with an encoded slash alone when no reading fits a declaration', async () => {
+    const gateway = createGateway({ routes: [{ path: '/*', backend: 'notes' }, { path: '/v1/*/admin', backend: 'notes' }] });
+    for (const path of ['/assets/acme%2Flogo.svg', '/v1/admin%2Fx']) expect(await (await send(gateway, path)).text()).toBe('from cell');
+    cells = [];
+    for (const path of ['/acme%2Flogo.svg', '/x/..%2flogo.svg', '/v1//admin']) {
+      await expectRefusal(await send(gateway, path), 400, 'AUTHFN_VALIDATION_ERROR');
+    }
+  });
+
   it('passes redirects and cookies through and drops internal response headers', async () => {
     const gateway = createGateway({});
     const moved = await send(gateway, '/v1/notes/moved');
@@ -211,6 +227,18 @@ describe('AuthFn gateway protected routes', () => {
   it('hands on a body the runtime has decoded without its encoding header', async () => {
     const response = await send(createGateway({}), '/v1/notes/gzip');
     expect([response.headers.get('content-encoding'), await response.text()]).toEqual([null, 'plain text']);
+  });
+
+  it('reports no failure when the client stops reading', async () => {
+    const notes = await listen(createServer((_request, response) => { response.write('first'); }));
+    const response = await send(createGateway({ backends: { notes: { baseUrl: notes } }, routes: [NOTES] }), '/v1/notes');
+    const reader = response.body!.getReader();
+    await reader.read();
+    const pending = reader.read();
+    await reader.cancel();
+    expect((await pending).done).toBe(true);
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    expect(events.map(({ type }) => type)).toEqual(['authfn.routing.forwarded']);
   });
 
   it('streams the response body', async () => {
@@ -290,8 +318,11 @@ describe('AuthFn gateway protected routes', () => {
       await expectUnavailable('http://backend.invalid', expect.stringMatching(/^(ENOTFOUND|EAI_AGAIN)$/));
     });
 
-    it('fails the body with the same error when the backend breaks off inside it', async () => {
-      const baseUrl = await startRawBackend('HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\npart');
+    it.each([
+      ['plain', '', 'part'],
+      ['gzip', 'content-encoding: gzip\r\n', gzipSync('part').toString('latin1').slice(0, 14)]
+    ])('fails a %s body with the same error when the backend breaks off inside it', async (_label, header, part) => {
+      const baseUrl = await startRawBackend(`HTTP/1.1 200 OK\r\n${header}content-length: 50\r\n\r\n${part}`);
       const response = await send(createGateway({ backends: { notes: { baseUrl } }, routes: [NOTES] }), '/v1/notes/1');
       expect(response.status).toBe(200);
       const error = await response.text().catch((reason: unknown) => reason);
@@ -316,7 +347,7 @@ describe('AuthFn gateway protected routes', () => {
     ...['/auth', '/Auth/x', '/auth/**', '/environment', '/.well-known/x', '/regions/lookup'].map(
       (path) => [`AuthFn's path ${path}`, { routes: [{ path, backend: 'notes' }] }] as const
     ),
-    ...[[], ['get'], ['TRACE'], ['']].map(
+    ...[[], ['get'], ['TRACE'], [''], 'GET', null].map(
       (methods) => [`the methods ${JSON.stringify(methods)}`, { routes: [{ ...NOTES, methods }] }] as const
     ),
     ['a route declared twice', { routes: [BILLING, { ...BILLING, path: '/V1/billing/*', methods: ['POST'] }] }],
