@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Update exact UIfn dependency pins for the touch text size of fields.
+
 ## 0.0.43
 
 - Update dependency pins for the controlled Toast list in @uifn/core.

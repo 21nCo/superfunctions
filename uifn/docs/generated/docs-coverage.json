@@ -7,7 +7,7 @@
   "requiredSectionCount": 897,
   "mappedFieldCount": 12415,
   "sampleCount": 414,
-  "definitionSha256": "f28944b07ca9f11a22a82557608b483f8e568c6ef6db012ba738ded2568e83b5",
+  "definitionSha256": "d81aa6087691ff793ea6d12f2bec85d84dc87248e35d57611ae1caeb43d1801b",
   "generatorSha256": "90335f194aec7c30c6550ee026564b0d3dc70f7771c407b14c662155887f754e",
   "pages": [
     {
@@ -11523,8 +11523,8 @@
         "date-input-solid-package",
         "date-input-solid-source"
       ],
-      "markdownSha256": "2ce0ebe63465b78d2876200184dec31a5f60208975003984fc84091b343564fb",
-      "htmlSha256": "40c20d944a701f495e92db5ad56a82ffab0f11a3073c74689708cf1af3121e0b"
+      "markdownSha256": "5fcc7f57183b29b2ccd00c5d02cfde11ef062d302ca71fa8fe2ca84f4c221832",
+      "htmlSha256": "d48c6f6a8c9dd2e71cad94534f954878e96e4f602544b14197348e69711f3a0e"
     },
     {
       "primitive": "date-picker",
@@ -12555,8 +12555,8 @@
         "date-picker-solid-package",
         "date-picker-solid-source"
       ],
-      "markdownSha256": "a932b5606a18a0e2f6a48a6554914aa33494c889b8a7607423d93118e4e0b3c2",
-      "htmlSha256": "35a4762a1027d9c196dc21e4682dad187083c82e40ace274b4d4ac6126cd2c90"
+      "markdownSha256": "82ad0d7e1a5d540f7f5a7136bfdfc02d894e9e520ccbcc9c7c798c14f973d682",
+      "htmlSha256": "e7d7f28dad824607e6b0a6a836fcf54141ca95df1cbb5349da606d0607ad1b49"
     },
     {
       "primitive": "dialog",

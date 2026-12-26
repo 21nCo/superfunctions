@@ -4425,6 +4425,34 @@
     direction: rtl;
   }
 
+  /*
+   * iOS zooms the page when a focused field's text is smaller than 16px, so fields are at least that where the main
+   * pointer is a finger. Each rule keeps the size it has with a mouse as the other side of max(), so a theme with
+   * larger text wins.
+   */
+  @media (pointer: coarse) {
+    :where(
+      [data-uifn-component][data-uifn-part]:is(input, textarea, select),
+      [data-uifn-component="date-picker"][data-uifn-part="input"],
+      :is([data-uifn-component="date-input"], [data-uifn-component="date-picker"])[data-uifn-part="segment"]
+    ) {
+      font-size: max(16px, var(--uifn-typography-size-md, .875rem));
+    }
+
+    :where([data-uifn-component][data-uifn-part="root"][data-uifn-size="sm"]:is(input, textarea, select)) {
+      font-size: max(16px, var(--uifn-typography-size-sm, .8125rem));
+    }
+
+    :where([data-uifn-component][data-uifn-part="root"][data-uifn-size="lg"]:is(input, textarea, select)) {
+      font-size: max(16px, var(--uifn-typography-size-lg, 1rem));
+    }
+
+    /* A native field inside a field control inherits its size. */
+    :where([data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea, select)) {
+      font-size: max(16px, 1em);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     :where([data-uifn-component][data-uifn-part]) {
       animation-duration: .001ms !important;

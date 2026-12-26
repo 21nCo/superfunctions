@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Regenerate the catalog for the touch text size of fields.
+
 ## 0.0.43
 
 - Refresh the catalog for the controlled Toast list in @uifn/core.
