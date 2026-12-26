@@ -241,7 +241,10 @@ export async function rotateApiKey(
   scope: ApiKeyReadScope,
   keyId: string,
   input: RotateApiKeyInput = {},
-  options?: CreateApiKeyOptions
+  options?: CreateApiKeyOptions & {
+    /** The longest lifetime of the new key, counted from now; an expiry it inherits counts too. */
+    maxExpiresInSeconds?: number;
+  }
 ): Promise<CreatedApiKey> {
   const now = options?.now?.() ?? new Date();
   const record = await findApiKeyInScope(config, scope, keyId);
@@ -250,9 +253,10 @@ export async function rotateApiKey(
   if (status !== 'active') {
     throw new AuthFnConflictError('Only an active API key can be rotated', { keyId, status });
   }
+  assertApiKeyLifetime(expiresAt, options?.maxExpiresInSeconds, now);
   // The new ID follows from the old one, so the primary key lets one of two
   // concurrent rotations store its key; the other stores nothing.
-  const newKeyId = nextApiKeyId(keyId);
+  const newKeyId = assertAuthFnDatabaseKeyLength(nextApiKeyId(keyId), 'keyId');
   const alreadyReplaced = () =>
     new AuthFnConflictError('The API key already has a replacement', { keyId, replacedByKeyId: newKeyId });
   if (replacedByKeyId !== null) throw alreadyReplaced();
@@ -265,14 +269,16 @@ export async function rotateApiKey(
     expiresAt: expiresAt ?? undefined
   }, options).catch(async (error: unknown) => {
     const stored = await findApiKeyById(config, newKeyId).catch(() => null);
-    throw stored ? alreadyReplaced() : error;
+    // Another owner's imported key may hold the ID; the caller must not learn of it.
+    throw stored && (stored.userId ?? null) === (record.userId ?? null) ? alreadyReplaced() : error;
   });
 
-  // A key revoked since it was read above must not live on in a replacement.
+  // A key revoked or disabled since it was read above must not live on in a replacement.
   const current = await findApiKeyById(config, keyId);
-  if (!current || current.revokedAt) {
+  const currentStatus = current ? readApiKeyStatus(current, now) : 'revoked';
+  if (currentStatus !== 'active') {
     await revokeApiKeyById(config, newKeyId, options);
-    throw new AuthFnConflictError('Only an active API key can be rotated', { keyId, status: 'revoked' });
+    throw new AuthFnConflictError('Only an active API key can be rotated', { keyId, status: currentStatus });
   }
   return created;
 }
@@ -977,6 +983,24 @@ function expiryTime(expiresAt: Date | null | undefined): number {
 
 function assertValidApiKeyExpiry(expiresAt: Date | undefined): void {
   if (expiresAt) assertValidDate(expiresAt);
+}
+
+/** `from` is when the key was or is being created. Without a maximum, any expiry and none are allowed. */
+export function assertApiKeyLifetime(
+  expiresAt: Date | null | undefined,
+  maxExpiresInSeconds: number | undefined,
+  from: Date
+): void {
+  if (maxExpiresInSeconds === undefined) {
+    return;
+  }
+  const latest = new Date(from).getTime() + maxExpiresInSeconds * 1000;
+  if (!(expiryTime(expiresAt) <= latest)) {
+    throw new AuthFnValidationError('API key expiry exceeds the allowed lifetime', {
+      field: 'expiresAt',
+      maxExpiresInSeconds
+    });
+  }
 }
 
 function assertValidDate(expiresAt: Date): void {

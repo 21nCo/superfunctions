@@ -11,6 +11,7 @@ import {
   updateApiKey,
   type RotateApiKeyInput
 } from '../core/api-keys.js';
+import type { AuthFnRuntimeConfig } from '../index.js';
 import { aroundNextWrite, createDatabase, NOW, setup, signInToApiKeys } from './api-key-helpers.js';
 
 const DAY = 86_400_000;
@@ -136,14 +137,18 @@ describe.each(['memory', 'sqlite'] as const)('api key rotation on %s', (kind) =>
     await expect(authenticate(won[0]!.secret)).resolves.toMatchObject({ type: 'api-key' });
   });
 
-  it('leaves no working replacement for a key revoked while it is rotated', async () => {
+  it.each([
+    ['revoked', (config: AuthFnRuntimeConfig, keyId: string) => revokeApiKeyById(config, keyId, { now })],
+    ['disabled', (config: AuthFnRuntimeConfig, keyId: string) => setApiKeyEnabled(config, { operator: true }, keyId, false)]
+  ] as const)('leaves no working replacement for a key %s while it is rotated', async (status, stop) => {
     const state = await setup({ database: createDatabase(kind) });
     const { config, ada, issue } = state;
     const old = await issue(ada.id);
-    const racing = aroundNextWrite(state, 'before', () => revokeApiKeyById(config, old.keyId, { now }), ['create']);
-    await expect(rotateApiKey(racing, { userId: ada.id }, old.keyId, {}, { now })).rejects.toMatchObject(CONFLICT);
+    const racing = aroundNextWrite(state, 'before', () => stop(config, old.keyId), ['create']);
+    await expect(rotateApiKey(racing, { userId: ada.id }, old.keyId, {}, { now }))
+      .rejects.toMatchObject({ ...CONFLICT, details: { keyId: old.keyId, status } });
     const { keys } = await listApiKeys(config, { userId: ada.id }, { now });
-    expect(keys.map(({ status }) => status)).toEqual(['revoked', 'revoked']);
+    expect(keys.map(({ status }) => status)).toEqual([status, 'revoked']);
   });
 
   it('reports the storage error, not a conflict, when no replacement exists', async () => {
@@ -201,6 +206,10 @@ describe('api key rotation rules', () => {
     expect(keys.map(({ id }) => id)).toEqual(sorted);
     expect(keys.filter(({ replacedByKeyId }) => replacedByKeyId !== null))
       .toEqual([expect.objectContaining({ id: sorted[99], replacedByKeyId: last.keyId })]);
+    // The refusal does not name the other owner's key either.
+    const error = await rotateApiKey(config, { userId: ada.id }, sorted[0]!, {}, { now }).then(() => null, (thrown) => thrown);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toMatchObject(CONFLICT);
   });
 
   it('takes a new expiry, and refuses a past one, any other field and a scope no longer registered', async () => {
@@ -221,12 +230,23 @@ describe('api key rotation rules', () => {
     expect(never.record.expiresAt).toBeNull();
   });
 
+  it('refuses a replacement ID longer than the database allows', async () => {
+    const { config, ada, issue } = await setup();
+    const id = 'k'.repeat(251);
+    const { record } = await issue(ada.id);
+    await config.database.create({ model: 'api_keys', namespace: 'authfn', data: { ...record, id, secretHash: 'test-long-id-hash' } });
+    await expect(rotateApiKey(config, { userId: ada.id }, id, {}, { now })).rejects.toMatchObject(INVALID);
+  });
+
   it('counts the maximum lifetime of the new key from the rotation', async () => {
     const { config, clock, ada, issue } = await setup({ plugin: { maxExpiresInSeconds: DAY / 1000 } });
     const { keyId } = await issue(ada.id);
     const request = await signInToApiKeys(config, ada);
     clock.value += DAY;
     const rotate = (body?: string) => request(`/${keyId}/rotate`, { method: 'POST', body });
+    const other = await issue(ada.id);
+    await setApiKeyEnabled(config, { userId: ada.id }, other.keyId, false);
+    expect((await request(`/${other.keyId}/rotate`, { method: 'POST' })).status).toBe(409);
     // The old key never expires, which the maximum does not allow a new key.
     for (const body of [undefined, 'null', '{"expiresAt":null}', '{"expiresAt":"soon"}', '{"name":"changed"}',
       JSON.stringify({ expiresAt: new Date(clock.value + DAY + 1) })]) {

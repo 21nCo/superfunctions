@@ -10,6 +10,7 @@ import {
   type AuthFnSchemaDefinition
 } from 'authfn';
 import {
+  assertApiKeyLifetime,
   createApiKey,
   createApiKeyCredentialPlacementSource,
   getApiKey,
@@ -304,14 +305,12 @@ function createApiKeyRoutes(
         assertValidCsrf(request, state);
         const now = runtimeConfig.now?.() ?? new Date();
         assertRecentAuthentication(state.sessionRecord, config, now);
-        const scope = { userId: state.user.id };
         const { keyId } = context.params;
-        const { expiresAt } = await getApiKey(ctx.config, scope, keyId);
-        const input: RotateApiKeyInput = readApiKeyUpdate(await readOptionalJson(request), config, now);
-        // The new key's lifetime starts now, also when it keeps the old key's expiry.
-        if (input?.expiresAt === undefined) assertWithinMaxLifetime(expiresAt, config, now);
-        const created = await rotateApiKey(ctx.config, scope, keyId, input, {
+        // rotateApiKey checks the maximum lifetime, also of an expiry the new key inherits.
+        const input: RotateApiKeyInput = readApiKeyUpdate(await readOptionalJson(request), {}, now);
+        const created = await rotateApiKey(ctx.config, { userId: state.user.id }, keyId, input, {
           now: runtimeConfig.now,
+          maxExpiresInSeconds: config.maxExpiresInSeconds,
           secretPrefix: config.secretPrefix,
           credentialPlacement
         });
@@ -422,22 +421,8 @@ function resolveApiKeyExpiry(
     : config.defaultExpiresInSeconds !== undefined
       ? new Date(now.getTime() + config.defaultExpiresInSeconds * 1000)
       : undefined;
-  assertWithinMaxLifetime(expiresAt, config, now);
+  assertApiKeyLifetime(expiresAt, config.maxExpiresInSeconds, now);
   return expiresAt;
-}
-
-/** `createdAt` is when the key was or is being created, so updates cannot add up to a longer life. */
-function assertWithinMaxLifetime(expiresAt: Date | null | undefined, config: ApiKeyPluginConfig, createdAt: Date): void {
-  if (config.maxExpiresInSeconds === undefined) {
-    return;
-  }
-  const latest = new Date(createdAt).getTime() + config.maxExpiresInSeconds * 1000;
-  if (!expiresAt || Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() > latest) {
-    throw new AuthFnValidationError('API key expiry exceeds the allowed lifetime', {
-      field: 'expiresAt',
-      maxExpiresInSeconds: config.maxExpiresInSeconds
-    });
-  }
 }
 
 /** The body of an update or rotation with its expiry as a date; the core call validates the fields. */
@@ -449,7 +434,7 @@ function readApiKeyUpdate(body: unknown, config: ApiKeyPluginConfig, createdAt: 
     throw new AuthFnValidationError('API key expiry must be a valid date', { field: 'expiresAt' });
   }
   const expiresAt = body.expiresAt === null ? null : new Date(body.expiresAt);
-  assertWithinMaxLifetime(expiresAt, config, createdAt);
+  assertApiKeyLifetime(expiresAt, config.maxExpiresInSeconds, createdAt);
   return { ...body, expiresAt };
 }
 
