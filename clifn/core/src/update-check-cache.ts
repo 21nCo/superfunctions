@@ -94,6 +94,15 @@ function serialized(dir: string, task: () => Promise<void>): Promise<void> {
   return next;
 }
 
+/** Whether the cache directory is a symbolic link: its cache is then neither read nor written. */
+export async function isLinkedDirectory(dir: string): Promise<boolean> {
+  try {
+    return (await lstat(dir)).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 export async function readCache(file: string): Promise<CacheEntry | null> {
   try {
     return parseCacheEntry(await readFile(file, "utf8"));

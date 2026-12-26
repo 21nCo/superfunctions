@@ -24,7 +24,7 @@ describe("@logfn/admin", () => {
     const requestContext = { ...context, scope: { ...boundScope } };
     const adapter = createLogFnAdminAdapter(createLogFnAdminService(new Logger({ name: "admin", sinks: [sink] }), boundScope));
     await adapter.invoke("logfn.events.emit", { level: "warn", message: "rotation due", tags: ["operator"] }, requestContext);
-    expect(events).toMatchObject([{ level: "warn", msg: "rotation due", ctx: { adminActorId: "operator_1", environmentId: "env_1" } }]);
+    expect(events).toMatchObject([{ level: "warn", msg: "rotation due", trusted: { adminActorId: "operator_1", environmentId: "env_1" } }]);
     await adapter.invoke("logfn.sinks.flush", {}, requestContext);
     expect(flush).toHaveBeenCalledOnce();
   });
