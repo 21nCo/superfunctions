@@ -79,6 +79,18 @@ function mount(t, script, query = '') {
 const part = (app, primitive, name) => app.querySelector(`[data-uifn-component="${primitive}"][data-uifn-part="${name}"]`);
 const nextTask = () => new Promise((resolve) => setImmediate(resolve));
 
+function designText(element) {
+  // UIfn parts and Iterbar add their own whitespace nodes around the supplied content.
+  const { ownerDocument } = element;
+  const walker = ownerDocument.createTreeWalker(element, ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
+  const chunks = [];
+  while (walker.nextNode()) {
+    const value = walker.currentNode.nodeValue;
+    if (value.trim()) chunks.push(value);
+  }
+  return chunks.join('');
+}
+
 test('the shared design compiles deterministically to Svelte and switches only in development', async (t) => {
   const code = compile(example);
   assert.equal(compile(structuredClone(example)), code);
@@ -91,21 +103,21 @@ test('the shared design compiles deterministically to Svelte and switches only i
   const development = await bundle(directory, 'development');
   const { app, window, errors } = mount(t, development);
   const content = part(app, 'card', 'content');
-  assert.equal(part(app, 'card', 'title').textContent, 'Workspace settings');
-  assert.equal(content.textContent, 'Changes apply to your workspace.Save changesYou can edit these settings again later.Interface density');
+  assert.equal(designText(part(app, 'card', 'title')), 'Workspace settings');
+  assert.equal(designText(content), 'Changes apply to your workspace.Save changesYou can edit these settings again later.Interface density');
   assert.equal(part(app, 'meter', 'root').getAttribute('aria-valuenow'), '1');
   const registry = window.__ITERBAR__;
   const [slot] = registry.getSnapshot().slots;
   assert.deepEqual([slot.slot, [...slot.variants], slot.defaultVariant], ['save-action', ['save', 'apply'], 'save']);
   registry.select({ schemaVersion: 2, slot: 'save-action', variant: 'apply' });
   await nextTask();
-  assert.equal(part(app, 'button', 'label').textContent, 'Apply <changes> {now}');
+  assert.equal(designText(part(app, 'button', 'label')), 'Apply <changes> {now}');
   assert.equal(app.querySelector('changes'), null);
 
   const linked = mount(t, development, '?iterbar=save-action:apply');
-  assert.equal(part(linked.app, 'button', 'label').textContent, 'Apply <changes> {now}');
+  assert.equal(designText(part(linked.app, 'button', 'label')), 'Apply <changes> {now}');
   const production = mount(t, await bundle(directory, 'production'), '?iterbar=save-action:apply');
-  assert.equal(part(production.app, 'button', 'label').textContent, 'Save changes');
+  assert.equal(designText(part(production.app, 'button', 'label')), 'Save changes');
   assert.equal(production.window.__ITERBAR__, undefined);
   assert.equal(production.app.querySelector('template'), null);
   for (const messages of [errors, linked.errors, production.errors]) assert.deepEqual(messages, []);
@@ -130,13 +142,13 @@ test('nested alternatives keep their order, and text and props survive markup an
   const { app, window, errors } = mount(t, await bundle(fixture(t, code), 'development'));
   const parent = window.__ITERBAR__.getSnapshot().slots.find(({ slot }) => slot === 'parent');
   assert.deepEqual([...parent.variants], names);
-  assert.equal(app.textContent, `Before${value}`);
+  assert.equal(designText(app), `Before${value}`);
   assert.equal(app.querySelector('input').value, value);
   assert.equal(app.querySelector('script, tag'), null);
   assert.equal(window.injected, undefined);
   window.__ITERBAR__.select({ schemaVersion: 2, slot: 'nested', variant: 'empty' });
   await nextTask();
-  assert.equal(app.textContent, '');
+  assert.equal(designText(app), '');
   assert.deepEqual(errors, []);
 });
 
@@ -181,6 +193,6 @@ test('the packed design API emits runnable Svelte from both ESM and CJS', { time
   }
   writeFileSync(join(directory, 'Design.svelte'), expected);
   const { app, errors } = mount(t, await bundle(directory, 'production'));
-  assert.equal(part(app, 'button', 'label').textContent, 'Save changes');
+  assert.equal(designText(part(app, 'button', 'label')), 'Save changes');
   assert.deepEqual(errors, []);
 });
