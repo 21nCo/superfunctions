@@ -107,8 +107,8 @@ export interface CredentialRegistry {
 
 /** A plain word after an auth label (credentials., invalid_token) is prose, judged as written: a digit, padding or mixed case can make it generated. */
 function isProseAuthWord(token: string): boolean {
-  // Numeric, hyphenated tokens are also used as Bearer credentials.
-  return (/^[a-z_.=-]*$/i.test(token) || /^[a-z\d_.=]*$/i.test(token)) && !isOpaqueValue(token);
+  // Numeric, hyphenated tokens and ones with two or more inner dots are also used as Bearer credentials.
+  return !/\w\.\w+\.\w/.test(token) && (/^[a-z_.=-]*$/i.test(token) || /^[a-z\d_.=]*$/i.test(token)) && !isOpaqueValue(token);
 }
 
 class Registry implements CredentialRegistry {
@@ -126,7 +126,7 @@ class Registry implements CredentialRegistry {
   private pending = new Map<string, boolean>();
   private readonly names: Set<string>;
 
-  constructor(redactHeaders: readonly string[] = []) {
+  constructor(redactHeaders: readonly string[] = [], private readonly short = false) {
     this.names = new Set(redactHeaders.map((name) => name.trim().toLowerCase()));
   }
 
@@ -261,6 +261,7 @@ class Registry implements CredentialRegistry {
           if (oauth && !(oauth.grant ||= isCodeGrant(values[0])) && !this.passes(key, values[0], kind, false) && this.passes(key, values[0], kind, true)) return void oauth.deferred.push(() => this.collecting(undefined, oauth.grant).capture!.found(key, values, kind));
           const passed = this.passes(key, values[0], kind, exchange || oauth?.grant === true);
           if (!passed && kind !== "param" && kind !== "text-param") return;
+          if (this.short && passed && (kind === "member" || kind === "nested")) for (const value of values) if (/^(?:string|number|bigint)$/.test(typeof value) && /[\p{L}\p{N}]/u.test(String(value))) this.add(value, 1);
           // Each spelling's pieces one short of the floor (Bearer mac, a quoted abc) are recorded, as whole words.
           for (const value of values) if (passed && kind !== "text" && typeof value === "string" && value.length <= MAX_VALUE_LENGTH) shortPieces(blankMarkers(value), key).forEach((piece) => this.add(piece, MIN_VALUE_LENGTH - 1));
           for (const value of values) {
@@ -1016,7 +1017,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   if (!unreadable.size || value === null || typeof value !== "object") return value;
 
   // Recover credential echoes from withheld subtrees without running their getters a second time.
-  const local = new Registry([...ctx.names]);
+  const local = new Registry([...ctx.names], true);
   let limited = false;
   const recovery = { onLimit: () => { limited = true; } };
   walkJsonSlots([...unreadable], { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true }, budget, mask, redactTextIn, recovery);
@@ -1236,7 +1237,7 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
   pieces.forEach(([from, to], q) => edits.push([from, to, redactTextIn(masked(text.slice(from, to), local[q]), ctx, depth + 1)]));
   const marked = rest.map(([start, end]): [number, number, string] => [start, end, mask(ctx, undefined, () => [text.slice(start, end)], "text")]);
   const sorted = [...marked, ...edits].sort((a, b) => a[0] - b[0]); if (depth === 0 && ctx.edits?.text === text) ctx.edits.out = sorted; const output = applyEdits(text, sorted);
-  return ctx.registry.scrub(baseKeywordRule(output, ctx.captureEmittedTextOnly ? { ...ctx, capture: undefined } : ctx));
+  return ctx.registry.scrub(baseKeywordRule(output, ctx));
 }
 
 /** What ends a value the base rule reads: & or whitespace (a URL or prose delimiter does not). */
@@ -1259,15 +1260,16 @@ function baseKeywordRule(text: string, ctx: Context): string {
     const marker = MARKERS.find((item) => text.startsWith(item, start));
     if (marker !== undefined && (start + marker.length === text.length || VALUE_BOUNDARY.test(text[start + marker.length]))) return match;
     // After a marker, the value is what follows it past any delimiter (token=[REDACTED]/V#top holds V#top).
+    const capture = ctx.captureEmittedTextOnly && MARKERS.some((item) => value.includes(item)) ? undefined : ctx.capture;
     const own = marker !== undefined && value.startsWith(marker) ? value.slice(marker.length).replace(/^[#?/\\;,]+/, "") : value;
     // The value's head before a URL or prose delimiter (token=V#top, token=V/path) and the value as the rule masks it,
     // each judged on its own by the weak-name gate (a base64 value with a slash looks generated only whole).
     for (const item of [own, value]) {
       const head = item.split(/[#?/\\;,)"'<>\]}]/)[0];
-      ctx.capture?.found(key, [head, percentDecode(head)], "text-param");
-      if (item !== value) ctx.capture?.found(key, [item, percentDecode(item)], "text-param");
+      capture?.found(key, [head, percentDecode(head)], "text-param");
+      if (item !== value) capture?.found(key, [item, percentDecode(item)], "text-param");
     }
-    return `${key}=${mask(ctx, key, () => [value, percentDecode(value)], "text-param")}`;
+    return `${key}=${mask({ ...ctx, capture }, key, () => [value, percentDecode(value)], "text-param")}`;
   });
 }
 

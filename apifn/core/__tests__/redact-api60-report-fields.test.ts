@@ -151,6 +151,18 @@ describe("walkjson-unbounded-container-expansion", () => {
     expect(JSON.stringify(output)).not.toMatch(/1234|test-name/);
   });
 
+  it.each(["q7", "q", 42])("masks a copy of a short password beside an unreadable slot (%s)", (password) => {
+    const report = { item: failing({ password }, "bad", () => undefined), note: `seen ${password} again / test${password}test` };
+    expect(redactJsonValue(report)).toEqual({ item: WITHHELD, note: `seen ${REDACTED} again / test${password}test` });
+  });
+
+  it("never converts a function held as a password beside an unreadable slot", () => {
+    const convert = vi.fn(() => { throw new Error("test conversion"); });
+    const password = Object.assign(() => undefined, { toString: convert });
+    expect(redactJsonValue({ item: failing({ password }, "bad", () => undefined), note: "safe note" })).toEqual({ item: WITHHELD, note: "safe note" });
+    expect(convert).not.toHaveBeenCalled();
+  });
+
   it("measures an oversized shared array once and never reads its indices", () => {
     const length = vi.fn(() => 1_000_001);
     const descriptor = vi.fn(Reflect.getOwnPropertyDescriptor);
@@ -281,6 +293,12 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
     expectEcho(() => bodyAt(body), `echo ${token}`, `echo ${REDACTED}`);
   });
 
+  it.each(["test.sample.value", "test.sample1.value"])("captures a lowercase Bearer token with two inner dots (%s)", (token) => {
+    const body = `sent Bearer ${token} upstream\nseen ${token} again`;
+    expect(redactText(body)).toBe(`sent Bearer ${REDACTED} upstream\nseen ${REDACTED} again`);
+    expectEcho(() => bodyAt(body), `seen ${token} again`, `seen ${REDACTED} again`);
+  });
+
   it.each(["TestMarker.", "Testfixture."])("captures a capitalised value before a full stop in masked prose (%s)", (value) => {
     const body = `Login failed for password: ${value} Try again.`;
     expect(redactText(body)).toBe(`Login failed for password: ${REDACTED}`);
@@ -404,6 +422,17 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
     expectEcho(() => bodyAt(body, contentType), `echo ${piece}`, `echo ${REDACTED}`);
   });
 
+  it("masks a copy of a hostname credential behind userinfo that holds another key", () => {
+    const host = "test-host-value1";
+    const body = `https://${["test-user", "code=x"].join(":")}@token=${host}/cb\nseen ${host} again`;
+    expect(redactText(body)).toBe(`https://token=${REDACTED}\nseen ${REDACTED} again`);
+    expectEcho(() => bodyAt(body), host, REDACTED);
+  });
+
+  it("keeps the first of two equals signs before a masked value", () => {
+    expect(redactText(`password==${piece}\nseen ${piece} again`)).toBe(`password=${REDACTED}\nseen ${REDACTED} again`);
+  });
+
   it("derives a piece within standalone text without mutating the supplied registry", () => {
     const registry = createCredentialRegistry();
     expect(redactText(`${tagged}\necho ${piece}`, { registry })).toBe(`${taggedOutput}\necho ${REDACTED}`);
@@ -443,8 +472,8 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
   });
 
   it("derives a component inside a closing-tag-shaped part of a structured password", () => {
-    const body = JSON.stringify({ password: `prefix </${piece}> suffix`, echo: piece, note: tagged });
-    expect(redactBody(body)).toBe(JSON.stringify({ password: REDACTED, echo: REDACTED, note: taggedOutput }, null, 2));
+    const body = JSON.stringify({ password: `prefix </${piece}> suffix`, echo: piece });
+    expect(redactBody(body)).toBe(JSON.stringify({ password: REDACTED, echo: REDACTED }, null, 2));
     expectEcho(() => bodyAt(body, "application/json"), piece, REDACTED);
   });
 

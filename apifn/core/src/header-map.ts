@@ -48,8 +48,8 @@ export function ownSlots(value: object, keys: number | ReadonlyArray<string | sy
 
 /**
  * A container's width read again after its snapshot (an array's length, a record's own enumerable keys): a shift between reads (a Proxy)
- * leaves the snapshot's provenance incomplete. One that lists more keys than it was admitted with (width) differs before any descriptor is
- * read, and the first new key ends the comparison, so a recheck never reads more slots than the admission did.
+ * leaves the snapshot's provenance incomplete. The first new enumerable key ends the comparison. With a width (the keys it was admitted with),
+ * one that lists more keys differs before any descriptor is read; without one, each added key that is not enumerable costs a descriptor read.
  */
 export const sameWidth = (value: object, slots: Slot[], width = Infinity): boolean => safeRead(() => {
   if (Array.isArray(value)) return value.length === slots.length;
