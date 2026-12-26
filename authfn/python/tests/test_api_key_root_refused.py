@@ -19,7 +19,7 @@ async def test_root_key_does_not_authenticate(kind: str) -> None:
     db, service, created, request = await _owned_key_setup(owner={"id": "user_owner"})
     row = db.storage["api_keys"][0]
     assert await service.authenticate(request) is not None
-    used_at = row["lastUsedAt"]
+    row["lastUsedAt"] = used_at = None
 
     # What issueRootApiKey stores: the kind in front of the secret's hash.
     row["secretHash"] = f"{kind}:{_hash_secret(created['secret'])}"

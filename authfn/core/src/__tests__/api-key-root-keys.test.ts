@@ -1,5 +1,6 @@
 import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { wrapWithRowLevelNamespace } from '@superfunctions/db';
 import {
   authenticateApiKey,
   authenticateRootApiKey,
@@ -95,7 +96,6 @@ describe.each(['memory', 'sqlite'] as const)('root keys on %s', (kind) => {
     const old = await issueRoot(context, { type: 'installation' });
     const next = await rotateApiKey(context.config, OPERATOR, old.keyId, {}, { now });
     for (const { secret } of [old, next]) await expectRootOnly(context, secret, { type: 'installation' });
-    await expect(authenticateRootApiKey({ ...context.config, namespace: 'other' }, 'test-unknown-secret')).resolves.toBeNull();
     await revokeApiKeyById(context.config, next.keyId);
     await expect(authenticateRootApiKey(context.config, next.secret)).rejects.toMatchObject(REVOKED);
   });
@@ -127,6 +127,13 @@ describe.each(['memory', 'sqlite'] as const)('root keys on %s', (kind) => {
 });
 
 describe('root key authority', () => {
+  it('stays in its installation when two of them share the tables', async () => {
+    const context = await setup({ database: wrapWithRowLevelNamespace(createDatabase('memory'), { enabled: true, columnName: '__ns', mandatory: true }) });
+    const { secret } = await issueRoot(context, { type: 'installation' });
+    await expect(authenticateRootApiKey(context.config, secret, { now })).resolves.toMatchObject({ type: 'root-key' });
+    await expect(authenticateRootApiKey({ ...context.config, namespace: 'other' }, secret, { now })).resolves.toBeNull();
+  });
+
   it('manages no key by presenting itself, its own included', async () => {
     const context = await setup();
     const { config, ada, issue } = context;
