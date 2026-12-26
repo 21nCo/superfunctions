@@ -386,6 +386,7 @@ export const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(bytes.toSt
     damage(({ artifacts }) => { artifacts.at(-1).provenance.generatorSha256 = 'test-fingerprint'; }),
     damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies[0].version = '99.0.0'; }),
     damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies.shift(); }),
+    damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies[0].relationship = 'peer'; }),
   ]) {
     generate('--write', '--unsigned-own-versions');
     const leftover = written(ownVersionsPath);

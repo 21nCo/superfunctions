@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import {
   DELIVERY_GENERATOR_VERSION,
   createCanvasMetadata,
@@ -162,16 +163,16 @@ function recordsPackagePeerRanges(catalog) {
       && isBoundedSemverRange(dependency.version))
   )));
 }
-// Only a catalog that has the opt-in form throughout keeps it: no fingerprint, and each
-// of our packages named without a version. A damaged or mixed one gives the old form.
+// Only a catalog that has the opt-in form throughout keeps it: no fingerprint, and our own
+// packages exactly as that form writes them. A damaged or mixed one gives the old form.
 function recordsUnsignedOwnVersions(catalog) {
   const artifacts = list(catalog?.artifacts);
   return artifacts.length > 0
     && [catalog, ...artifacts, ...artifacts.map((artifact) => artifact?.provenance)].every((entry) => !Object.hasOwn(entry ?? {}, 'generatorSha256'))
-    && artifacts.every((artifact) => frameworks.every((framework) => [...sharedPackages, framework].every((packageDir) => {
-      const entries = list(artifact?.frameworks?.[framework]?.dependencies).filter((dependency) => dependency?.name === `@uifn/${packageDir}`);
-      return entries.length > 0 && entries.every((dependency) => !Object.hasOwn(dependency, 'version'));
-    })));
+    && artifacts.every((artifact) => frameworks.every((framework) => isDeepStrictEqual(
+      list(artifact?.frameworks?.[framework]?.dependencies).filter((dependency) => ownPackages.some((packageDir) => dependency?.name === `@uifn/${packageDir}`)),
+      [...sharedPackages, framework].map((packageDir) => ({ name: `@uifn/${packageDir}`, relationship: 'runtime' })),
+    )));
 }
 const definitionSha256 = sha256(definitionSource);
 const sharedDependencies = sharedPackages.map(runtimeDependency);
