@@ -258,7 +258,6 @@ function* objectsOf(root: object): Generator<object> {
 const COMPONENT_MAPS = [
   "schemas", "responses", "parameters", "examples", "requestBodies", "headers", "securitySchemes", "links", "callbacks", "pathItems",
 ];
-const NESTED_COMPONENTS_POINTER = new RegExp(`#.+/components/(?:${COMPONENT_MAPS.join("|")})(?:/|$)`);
 
 function hasReference(value: unknown): value is { $ref: string } {
   return typeof value === "object" && value !== null && typeof Reflect.get(value, "$ref") === "string";
@@ -267,7 +266,9 @@ function hasReference(value: unknown): value is { $ref: string } {
 /**
  * For callers inside this package: where a document, or an external document supplied with it, has a `$ref` in place of
  * component names, in `components` or in one of its maps. Names beside it would replace definitions of its target.
- * Reads the documents as written: the `components` of each one, and those of every object when a `$ref` can lead there.
+ * Reads the documents as written. A pointer or an alias can lead to any object, so a map counts wherever it is, also in
+ * data. `components` that are a `$ref` themselves count where they can be those of a document: at its root, beside a
+ * map, or, when the root of a document is a `$ref`, in any object but a map of names such as `properties`.
  */
 export function findComponentsReference(document: OpenAPIDocument, externalReferences?: ReadonlyMap<string, string>): string | undefined {
   const documents: Array<[value: object, where: string]> = [[document, ""]];
@@ -279,15 +280,19 @@ export function findComponentsReference(document: OpenAPIDocument, externalRefer
       // Dereferencing reports it if a document refers to it.
     }
   }
-  const leadsElsewhere = documents.some(([root]) => hasReference(root) ||
-    [...objectsOf(root)].some((value) => hasReference(value) && NESTED_COMPONENTS_POINTER.test(decodeFragment(value.$ref))));
+  const rootIsReference = documents.some(([root]) => hasReference(root));
+  const nameMaps = new Set<unknown>();
   for (const [root, where] of documents) {
-    for (const holder of leadsElsewhere ? objectsOf(root) : [root]) {
+    for (const holder of objectsOf(root)) {
+      for (const [key, child] of Object.entries(holder)) {
+        if (openAPIReferenceContext.isMap(openAPIReferenceContext.childMode(key, child))) nameMaps.add(child);
+      }
       const components: unknown = Reflect.get(holder, "components");
       if (typeof components !== "object" || components === null) continue;
       const map = COMPONENT_MAPS.find((name) => hasReference(Reflect.get(components, name)));
       if (map) return `components map '${map}'${where}`;
-      if (hasReference(components)) return `components${where}`;
+      if (hasReference(components) && (holder === root || COMPONENT_MAPS.some((name) => Object.hasOwn(components, name)) ||
+          (rootIsReference && !nameMaps.has(holder)))) return `components${where}`;
     }
   }
   return undefined;

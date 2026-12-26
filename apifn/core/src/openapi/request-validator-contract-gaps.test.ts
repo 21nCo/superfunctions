@@ -405,7 +405,10 @@ describe("a $ref directly inside a components map", () => {
     const externalReferences = new Map([[url, JSON.stringify({ default: part, shared })]]);
     const message = `Unsupported components map 'schemas' of '${url}': a $ref directly inside`;
     expect((await refusal(createOpenAPIRequestValidator({ openapi, info, $ref: `${url}#/default` } as Json, { externalReferences }))).message).toBe(message);
-    expect((await refusal(build(query({ $ref: `${url}#/v1/components/schemas/N` }), {}, { v1: part, shared }))).message).toBe(message);
+    const external = { v1: part, "v\n1": part, alias: { $ref: "#/v1/components" }, shared };
+    for (const pointer of ["#/v1/components/schemas/N", "#/alias/schemas/N", "#/v%0A1/components/schemas/N"]) {
+      expect((await refusal(build(query({ $ref: url + pointer }), {}, external))).message).toBe(message);
+    }
   });
 
   it("reads the document once, so it cannot differ from what is checked", async () => {
@@ -426,18 +429,23 @@ describe("a $ref directly inside a components map", () => {
     }
   });
 
-  it("does not mind a $ref of an entry, a name that only looks like the map, or data", async () => {
-    const payload = { components: { schemas: { $ref: "#/nowhere" } } };
+  it("does not mind a $ref of an entry, or a definition or property named components", async () => {
+    const toN = { $ref: "#/components/schemas/N" };
     const components = {
       parameters: { P: { $ref: "#/x-shared/parameters/P" } },
-      schemas: { N, components: { $ref: "#/components/schemas/N" }, Other: { type: "object", properties: { components: { $ref: "#/components/schemas/N" } }, default: payload } },
+      schemas: { N, components: toN, Product: { type: "object", properties: { components: toN } } },
       "x-note": { $ref: "#/nowhere" },
     };
-    const note = { type: "string", components: { schemas: { $ref: "#/x-shared/schemas" } } };
-    const external = { example: { value: payload }, component: N, components: { type: "array", items: { $ref: "#/component" } } };
-    const validator = await build(viaP, { ...components, schemas: { ...components.schemas, note } }, external, { "x-data": payload });
-    expect(get(validator, "/v?q=5").valid).toBe(false);
-    expect(get(validator, "/v?q=10").valid).toBe(true);
+    const definitions = { component: N, components: { type: "array", items: { $ref: "#/component" } } };
+    const bundle = { v1: { components: { schemas: { N } } } };
+    const rooted = { $ref: "#/$defs/N", $defs: { N, Part: { type: "object", properties: { components: { $ref: "#/$defs/N" } } } } };
+    for (const [parameter, external] of [
+      [viaP, definitions], [query({ $ref: `${url}#/v1/components/schemas/N` }), bundle], [query({ $ref: url }), rooted],
+    ]) {
+      const validator = await build(parameter, components, external);
+      expect(get(validator, "/v?q=5").valid).toBe(false);
+      expect(get(validator, "/v?q=10").valid).toBe(true);
+    }
   });
 });
 
