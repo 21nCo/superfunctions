@@ -23,10 +23,10 @@ const importInput = {
   size: bytes.length,
 };
 
-function setup(options: Partial<FileFnConfig> = {}) {
+function setup(options: Partial<FileFnConfig> = {}, create = createFileFn) {
   const database = memoryAdapter();
   const { storage, objects } = createInspectableMemoryStorage();
-  const fileFn = createFileFn({
+  const fileFn = create({
     database,
     storage,
     namespace,
@@ -38,7 +38,7 @@ function setup(options: Partial<FileFnConfig> = {}) {
     objects.set(importInput.storageKey, bytes);
     return fileFn.services.files.importObject({ ...importInput, principalId });
   };
-  return { database, fileFn, importNote };
+  return { database, fileFn, importNote, objects };
 }
 
 function fileWhere(fileId: string) {
@@ -450,7 +450,10 @@ describe('stored file generations', () => {
     database.capabilities.transactions.supported = false;
     const retryDatabase = { ...database };
     const { fileFn } = setup({ database, storage });
-    const { fileFn: retryWorker } = setup({ database: retryDatabase, storage });
+    // A separate worker has its own process-local session serializer.
+    vi.resetModules();
+    const { createFileFn: createRetryFileFn } = await import('../src/index.js');
+    const { fileFn: retryWorker } = setup({ database: retryDatabase, storage }, createRetryFileFn);
     const fileId = generateFileFnId('file');
     const finish = await stageUpload(fileFn, fileId);
     const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
@@ -537,8 +540,7 @@ describe('stored file generations', () => {
   });
 
   it.each([false, true])('repairs a version with a null base mark only when the older worker applied it (applied: %s)', async (applied) => {
-    const { storage, objects } = createInspectableMemoryStorage();
-    const { database, fileFn, importNote } = setup({ storage });
+    const { database, fileFn, importNote, objects } = setup();
     const { file: { fileId }, version } = await importNote();
     const fields = { model: 'files', where: fileWhere(fileId), namespace };
     if (!applied) await database.update({ ...fields, data: { generationId: null } });
@@ -567,8 +569,7 @@ describe('stored file generations', () => {
   });
 
   it.each(['fresh', 'legacy', 'unmarked'])('refuses a legacy replacement on a recreated file with a %s mark', async (mark) => {
-    const { storage, objects } = createInspectableMemoryStorage();
-    const { database, fileFn, importNote } = setup({ storage });
+    const { database, fileFn, importNote, objects } = setup();
     const { file: { fileId }, version } = await importNote();
     const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, null);
     // An independent writer recreates the rows without updating the journal.
@@ -596,8 +597,7 @@ describe('stored file generations', () => {
   });
 
   it.each(['retry', 'sweep', 'already refused'])('keeps a superseded older-worker replacement and its bytes (%s)', async (path) => {
-    const { storage, objects } = createInspectableMemoryStorage();
-    const { database, fileFn, importNote } = setup({ storage });
+    const { database, fileFn, importNote, objects } = setup();
     objects.set(importInput.storageKey, bytes);
     const { file: { fileId }, version } = await importNote();
     const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, null);

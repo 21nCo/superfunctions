@@ -1738,7 +1738,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         if (baseVersionId === null && !fileCreationConfirmed) {
           // Another worker's insert can win after this journal reserved a
           // new mark. Keep the winning mark and cover late inserts for cleanup.
-          const confirmed = { ...publication, createdGenerationId: generationId, fileCreationConfirmed: true };
+          const confirmed: CompletionPublication = { ...publication, createdGenerationId: generationId, fileCreationConfirmed: true };
           if (createdGenerationId && createdGenerationId !== generationId) {
             const attempted = new Set([...(publication.priorCreationGenerationIds ?? []), createdGenerationId]);
             attempted.delete(generationId);
