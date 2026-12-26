@@ -8,7 +8,17 @@ const credentialMarker = /\b(?:Bearer|token)/;
 const whitespaceAndValue = /\s+[A-Za-z0-9._~+\/-]{8,}/;
 const textCredentialPattern = new RegExp(`(${credentialMarker.source})${whitespaceAndValue.source}`, "gi");
 const displayCredentialPattern = new RegExp(`${credentialMarker.source}(?=(${whitespaceAndValue.source}))`, "gi");
+// A scheme-prefixed value can contain spaces and multiple parameters. Hide the rest of the header line.
+const authHeaderCredentialPattern = /(\b(?:proxy-)?authorization[ \t]*[:=][ \t]*)[\w-]+[ \t]+[^\r\n]+/gi;
+const authSchemePattern = /(\b(?:proxy-)?authorization[ \t]*[:=][ \t]*)[\w-]+[ \t]+(?=\S)/gi;
+const cookieHeaderCredentialPattern = /(\bcookie[ \t]*:[ \t]*)[^ \t\r\n][^\r\n]*/gi;
+const credentialAssignment = /\b(?:password|secret|(?:access[-_]?)?token|(?:proxy-)?authorization|api[-_]?key|cookie)[ \t]*[:=][ \t]*/gi;
+const credentialFlag = /--?(?:(?:access[-_]?)?token|password|secret|authorization|api[-_]?key|cookie)/;
+const flagCredentialPattern = new RegExp(String.raw`(?:^|(?<=\s))${credentialFlag.source}([ \t]+)(?=\S)`, "gi");
+const standaloneCredentialFlag = new RegExp(`^${credentialFlag.source}$`, "i");
+const fullyRedactedValue = /^(?:\s*\[REDACTED\])+$/;
 const skCredentialPattern = /\bsk-[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g;
+const MAX_DISPLAY_SPANS = 65_536;
 
 export function collectSecrets(environment: NodeJS.ProcessEnv, explicit: readonly string[] = []): string[] {
   const values = Object.entries(environment).filter(([key, value]) => keyPattern.test(key) && Boolean(value)).map(([, value]) => value as string);
@@ -23,26 +33,203 @@ export function redactText(input: string, secrets: readonly string[]): string {
   return output;
 }
 
-/** Redact the supported credential forms in public display text, including overlapping matches. */
-export function redactDisplayText(input: string): string {
-  let output = "";
-  let cursor = 0;
-  // A value can end with another credential marker. Match each marker in the original text
-  // without consuming its value so it can still hide the value that follows it.
-  for (const match of input.matchAll(displayCredentialPattern)) {
-    const [marker, value] = match;
-    const valueStart = match.index + marker.length;
-    output += input.slice(cursor, valueStart) + " [REDACTED]";
-    cursor = valueStart + value.length;
-  }
-  return (output + input.slice(cursor)).replace(skCredentialPattern, "[REDACTED]");
+interface RedactionSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly prefixSpace: boolean;
 }
 
-/** Display literal argv with the same credential patterns as text, including across argument boundaries. */
-export function redactArgv(argv: readonly string[]): string[] {
-  const line = redactDisplayText(argv.join(" "));
-  const argumentsForDisplay = argv.map(redactDisplayText);
-  return argumentsForDisplay.join(" ") === line ? argumentsForDisplay : [line];
+function* credentialValueSpans(
+  input: string,
+  marker: RegExp,
+  prefixSpace: boolean,
+  argvEnds?: readonly number[],
+): Generator<RedactionSpan> {
+  const word = /\S+/y;
+  const line = /[^\r\n]*/y;
+  let argIndex = 0;
+  let wordEnd = 0;
+  let lastQuoteOrBackslash = -1;
+  let lineEnd = 0;
+  let previous: RedactionSpan | undefined;
+  for (const match of input.matchAll(marker)) {
+    const valueStart = match.index + match[0].length;
+    if (valueStart === input.length) break;
+    const start = prefixSpace ? valueStart - match[1].length : valueStart;
+    if (valueStart >= wordEnd) {
+      word.lastIndex = valueStart;
+      wordEnd = valueStart + (word.exec(input)?.[0].length ?? 0);
+      lastQuoteOrBackslash = -1;
+      // Overlapping markers share this scan. The last position also describes every suffix of the run.
+      for (let index = wordEnd - 1; index >= valueStart; index -= 1) {
+        const character = input[index];
+        if (character === '"' || character === "'" || character === "\\") {
+          lastQuoteOrBackslash = index;
+          break;
+        }
+      }
+    }
+    let end = wordEnd;
+    if (lastQuoteOrBackslash >= valueStart) {
+      // Multiline quoted values in published text are unsupported (REV-9).
+      // Explicit secrets are still masked wherever they occur.
+      if (argvEnds) {
+        while (argvEnds[argIndex] <= valueStart) argIndex += 1;
+        end = argvEnds[argIndex];
+      } else {
+        if (valueStart >= lineEnd) {
+          line.lastIndex = valueStart;
+          lineEnd = valueStart + (line.exec(input)?.[0].length ?? 0);
+        }
+        end = lineEnd;
+      }
+    }
+    if (end <= start) continue;
+    if (previous && start < previous.end) {
+      if (end > previous.end) previous = { ...previous, end };
+    } else {
+      if (previous) yield previous;
+      previous = { start, end, prefixSpace };
+    }
+  }
+  if (previous) yield previous;
+}
+
+function* displaySpanCandidates(
+  input: string,
+  secrets: readonly string[],
+  argvEnds?: readonly number[],
+  retainedLog = false,
+): Generator<RedactionSpan> {
+  for (const match of input.matchAll(displayCredentialPattern)) {
+    const start = match.index + match[0].length;
+    yield { start, end: start + match[1].length, prefixSpace: true };
+  }
+  // Keep retained diagnostics on the existing Bearer/token and sk- rules plus explicit
+  // secrets. Log echoes in other forms remain as on dev unless listed as secrets (REV-9).
+  if (!retainedLog) {
+    yield* credentialValueSpans(input, credentialAssignment, false, argvEnds);
+    yield* credentialValueSpans(input, flagCredentialPattern, true, argvEnds);
+    if (argvEnds) {
+      let argIndex = 0;
+      for (const match of input.matchAll(authSchemePattern)) {
+        const valueStart = match.index + match[0].length;
+        // For argv, finish the header at the end of the argument carrying the value.
+        while (argvEnds[argIndex] <= valueStart) argIndex += 1;
+        yield { start: match.index + match[1].length, end: argvEnds[argIndex], prefixSpace: false };
+      }
+    } else {
+      for (const pattern of [authHeaderCredentialPattern, cookieHeaderCredentialPattern]) {
+        for (const match of input.matchAll(pattern)) {
+          yield { start: match.index + match[1].length, end: match.index + match[0].length, prefixSpace: false };
+        }
+      }
+    }
+  }
+  for (const match of input.matchAll(skCredentialPattern)) {
+    yield { start: match.index, end: match.index + match[0].length, prefixSpace: false };
+  }
+  for (const secret of [...new Set(secrets)].filter((s): s is string => typeof s === "string" && s.length > 0)) {
+    let start = input.indexOf(secret);
+    while (start !== -1) {
+      let end = start + secret.length;
+      let next = input.indexOf(secret, start + 1);
+      // Merge successive overlaps before allocating a span for this run.
+      while (next !== -1 && next < end) {
+        end = next + secret.length;
+        next = input.indexOf(secret, next + 1);
+      }
+      yield { start, end, prefixSpace: false };
+      start = next;
+    }
+  }
+}
+
+/** Collect the spans to mask, or nothing when there are more than the limit. */
+function boundedSpans(input: string, secrets: readonly string[], argvEnds?: readonly number[], retainedLog?: boolean): RedactionSpan[] | undefined {
+  const spans: RedactionSpan[] = [];
+  for (const span of displaySpanCandidates(input, secrets, argvEnds, retainedLog)) {
+    // Fail closed before sparse matches can build a large array or expand the output.
+    if (spans.length === MAX_DISPLAY_SPANS) return undefined;
+    spans.push(span);
+  }
+  return spans;
+}
+
+function displaySpans(input: string, secrets: readonly string[], argvEnds?: readonly number[]): RedactionSpan[] {
+  return boundedSpans(input, secrets, argvEnds) ?? [{ start: 0, end: input.length, prefixSpace: false }];
+}
+
+function maskSpans(input: string, spans: RedactionSpan[]): string {
+  if (spans.length === 0) return input;
+  spans.sort((a, b) => a.start - b.start || Number(b.prefixSpace) - Number(a.prefixSpace));
+  const merged: RedactionSpan[] = [];
+  for (const span of spans) {
+    const prev = merged.at(-1);
+    if (prev && span.start < prev.end) {
+      if (span.end > prev.end) {
+        merged[merged.length - 1] = { start: prev.start, end: span.end, prefixSpace: prev.prefixSpace };
+      }
+    } else {
+      merged.push(span);
+    }
+  }
+
+  let output = "";
+  let cursor = 0;
+  for (const span of merged) {
+    output += input.slice(cursor, span.start) + (span.prefixSpace ? " [REDACTED]" : "[REDACTED]");
+    cursor = span.end;
+  }
+  return output + input.slice(cursor);
+}
+
+/** Redact display text in one overlap-safe pass. Text with too many places to mask is masked whole. */
+export function redactDisplayText(input: string, secrets: readonly string[] = []): string {
+  return maskSpans(input, displaySpans(input, secrets));
+}
+
+/** Redact a retained log using the narrower credential rules. A log with too many places to mask has no usable result. */
+export function redactRetainedLog(input: string, secrets: readonly string[] = []): string | undefined {
+  const spans = boundedSpans(input, secrets, undefined, true);
+  return spans && maskSpans(input, spans);
+}
+
+/** Display literal argv with the same credential patterns and explicit secrets as text, including across argument boundaries. */
+export function redactArgv(argv: readonly string[], secrets: readonly string[] = []): string[] {
+  const joined = argv.join(" ");
+  let offset = 0;
+  const ends = argv.map(part => {
+    const end = offset + part.length;
+    offset = end + 1;
+    return end;
+  });
+  const spans = displaySpans(joined, secrets, ends);
+  const argumentsForDisplay = argv.map((part, index) => {
+    const localSpans = displaySpans(part, secrets);
+    // Literal argv gives the value an end even when it contains spaces or quotes.
+    const assignment = part.matchAll(credentialAssignment).next().value;
+    const start = assignment ? assignment.index + assignment[0].length : part.length;
+    if (start < part.length) {
+      localSpans.push({ start, end: part.length, prefixSpace: false });
+      spans.push({ start: ends[index] - part.length + start, end: ends[index], prefixSpace: false });
+    } else if (assignment && argv[index + 1]?.length) {
+      spans.push({ start: ends[index] + 1, end: ends[index + 1], prefixSpace: false });
+    }
+    return maskSpans(part, localSpans);
+  });
+  let boundaryMasked = false;
+  for (let i = 0; i < argv.length - 1; i += 1) {
+    if (!standaloneCredentialFlag.test(argv[i]) || argv[i + 1].length === 0) continue;
+    const pairRedacted = redactDisplayText(`${argv[i]} ${argv[i + 1]}`, secrets);
+    const tail = pairRedacted.startsWith(argv[i]) ? pairRedacted.slice(argv[i].length) : "";
+    if (!fullyRedactedValue.test(tail)) {
+      spans.push({ start: ends[i], end: ends[i + 1], prefixSpace: true });
+      boundaryMasked = true;
+    }
+  }
+  const line = maskSpans(joined, spans);
+  return !boundaryMasked && argumentsForDisplay.join(" ") === line ? argumentsForDisplay : [line];
 }
 
 /** Redact JSON values and keys without corrupting JSON syntax. Exact scalar credentials become redaction strings. */

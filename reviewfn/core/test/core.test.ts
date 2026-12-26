@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } from "../src/panel/gate-receipt.js";
-import { gateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
+import { runPanelGates } from "../src/panel/gate-runner.js";
+import { completedGateReceipt, gateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
 function report(): ReviewReport {
   const requirement = { id: "R1", statement: "Return the value", sources: [{ sourceId: "issue:1", anchor: "L1" }], category: "behavior" as const, scope: "public API", classification: "mandatory" as const, dependencies: [], extraction: { harness: "fixture", promptDigest: "p" } };
@@ -560,4 +561,49 @@ it("tells the harness exactly which sources have policy authority", () => {
   const payload = JSON.parse(prompt.split("Frozen review input:\n")[1]);
   expect(payload.authoritativeSourceIds).toEqual(["issue"]);
   expect(payload.context.sources.map((source: { id: string }) => source.id)).toEqual(["issue", "missing"]);
+});
+
+it("runs isolated exit-code gates in policy order against the file artifact store", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "reviewfn-exit-gates-"));
+  try {
+    const store = new FileArtifactStore(root);
+    const gates = [
+      { id: "types", argv: ["fixture-types", "--check"], format: "exit-code" as const, category: "correctness", severity: "high" as const, scope: "all" as const },
+      { id: "checks", argv: ["fixture-checks", "--strict"], format: "exit-code" as const, category: "security", severity: "critical" as const, scope: "all" as const },
+    ];
+    const order: string[] = [];
+    const result = await runPanelGates({
+      root,
+      commit: "b".repeat(40),
+      gates,
+      runId: "fixture-run",
+      attemptId: "fixture-attempt",
+      policyDigest: digestJson("fixture exit gate policy"),
+      receiptBindingKey: generateKeySync("hmac", { length: 256 }),
+      policy: DEFAULT_POLICY,
+      execution: {
+        id: "fixture-isolated",
+        run: async () => { throw new Error("legacy run must not be invoked"); },
+        runGate: async req => {
+          order.push(req.gate.id);
+          const exitCode = req.gate.id === "types" ? 0 : 2;
+          return completedGateReceipt(store.put.bind(store), req, exitCode, {
+            stdout: `${req.gate.id} out\n`,
+            stderr: exitCode === 0 ? "" : `${req.gate.id} err\n`,
+          });
+        },
+      },
+      artifacts: store,
+    });
+    expect(order).toEqual(["types", "checks"]);
+    expect(result.coverage).toBe("complete");
+    expect(result.coverageReasons).toEqual([]);
+    expect(result.receipts).toHaveLength(2);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toMatchObject({ gateId: "checks", basis: "reproduced", exitCode: 2, severity: "critical" });
+    expect(result.evidence).toHaveLength(1);
+    expect(result.findings[0].evidenceIds).toEqual([result.evidence[0].id]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
