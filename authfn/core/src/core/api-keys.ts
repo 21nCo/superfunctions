@@ -1003,17 +1003,18 @@ async function checkApiKey(
   // with a deleted or disabled owner the key fails authentication, no session
   // is issued and the key is not touched.
   let owner: AuthFnUserRecord | null = null;
-  if (record.userId != null) {
-    const { userId } = record;
-    owner = await findApiKeyOwner(config, userId);
-    if (!owner) {
-      // An account deletion revokes or deletes the key before its owner.
-      const current = await find();
-      if (!isCovered(current)) return { code: 'invalid' };
-      const currentStatus = readApiKeyStatus(current, now);
-      return { code: currentStatus === 'active' ? 'disabled' : currentStatus, record: current };
-    }
-  }
+  const refuseWithoutOwner = async (): Promise<ApiKeyCheck | null> => {
+    if (record.userId == null) return null;
+    owner = await findApiKeyOwner(config, record.userId);
+    if (owner) return null;
+    // An account deletion revokes or deletes the key before its owner.
+    const current = await find();
+    if (!isCovered(current)) return { code: 'invalid' };
+    const currentStatus = readApiKeyStatus(current, now);
+    return { code: currentStatus === 'active' ? 'disabled' : currentStatus, record: current };
+  };
+  const orphaned = await refuseWithoutOwner();
+  if (orphaned) return orphaned;
 
   if (refuse) {
     // The key is marked as used at the time its expiry was last checked.
@@ -1021,7 +1022,9 @@ async function checkApiKey(
       now = options?.now?.() ?? new Date();
       return now;
     });
-    if (refused) return refused;
+    // The step can take seconds, and the owner may have been disabled meanwhile.
+    const refusedAfter = refused ?? await refuseWithoutOwner();
+    if (refusedAfter) return refusedAfter;
   }
 
   const updatedRecord = await keepRowOutOfErrors(() => config.database.update<AuthFnApiKeyRecord>({

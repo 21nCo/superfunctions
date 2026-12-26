@@ -197,6 +197,24 @@ describe.each([
     expect(writes).not.toHaveBeenCalled();
   });
 
+  it.each(['disabled', 'deleted'])('answers disabled on a full check whose owner is %s while the step runs', async (change) => {
+    const { config, ada, admission, issue, verify, writes } = context;
+    const { keyId, secret } = await issue();
+    const unused = await findApiKeyById(config, keyId);
+    const owner = { model: 'users', where: [{ field: 'id', operator: 'eq' as const, value: ada.id }], namespace: 'authfn' };
+    admission.mockImplementationOnce(async () => {
+      if (change === 'deleted') await config.database.delete(owner);
+      else await config.database.update({ ...owner, data: { metadata: { disabled: true } } });
+      writes.mockClear();
+      return { code: 'admitted' };
+    });
+    expect((await verify(secret)).code).toBe('disabled');
+    expect(writes).not.toHaveBeenCalled();
+    expect(await findApiKeyById(config, keyId)).toEqual(unused);
+    expect((await verify(secret)).code).toBe('disabled');
+    expect(admission).toHaveBeenCalledTimes(1);
+  });
+
   it('marks the key as used at the time its expiry was last checked', async () => {
     const { config, admission, issue, verify } = context;
     const { keyId, secret } = await issue(at(5_000)());

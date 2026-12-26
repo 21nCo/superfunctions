@@ -5658,7 +5658,7 @@ Return `{ code }` with `admitted`, `rate_limited` or `usage_exceeded`. A refusal
 - **It runs before the key is marked as used.** A refused request changes nothing on the key, `lastUsedAt` included. The key's expiry is checked again after the step, so a key that expires while it runs is `expired`.
 - **It fails closed.** When the step throws, returns anything else or its promise is still pending after 3 seconds, the check throws the retryable `AUTHFN_INTERNAL_ERROR` (HTTP 500) with a fixed message. The step's own error text is dropped. AuthFn cannot interrupt a step that blocks the process, and does not stop one that is still running: its late answer is ignored, but what it counted stays counted.
 - **A count can be spent without an `allowed` answer**: when the key is revoked, disabled or expires while the step runs, or when marking it as used fails.
-- **Keep it fast.** Every check waits for it. A change of the key stored during that time is seen by a full check when it marks the key as used, and by a check from the cache only on the next call.
+- **Keep it fast.** Every check waits for it. A full check still sees a change of the key or its owner stored during that time: it reads the owner once more, then marks the key as used. A check from the cache sees it only on the next call.
 - **It covers nothing else.** Requests that authenticate with the key itself (`authenticateApiKey`, the auth provider) and the root key's own check do not call it. When you call `verifyApiKey` with a `config` of your own, set `apiKeyAdmission` there; without it every allowed key is admitted.
 
 #### Verification cache
