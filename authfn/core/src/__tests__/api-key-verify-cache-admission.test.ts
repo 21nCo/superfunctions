@@ -14,8 +14,7 @@ import {
 } from '../core/api-keys.js';
 import { hashSecret } from '../core/sessions.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
-import { createDatabase, NOW, setup } from './api-key-helpers.js';
-import { createTestServer } from './test-server.js';
+import { createDatabase, NOW, postApiKeyVerification, setup } from './api-key-helpers.js';
 
 const OPERATOR = { operator: true } as const;
 const LATER = new Date(NOW.getTime() + 86_400_000);
@@ -163,7 +162,7 @@ describe.each([
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('refuses a key that expires while the step runs, first and repeated', async () => {
+  it.each(['admitted', 'rate_limited'] as const)('answers expired for a key that expires while the step runs and answers %s, first and repeated', async (code) => {
     const { config, admission, issue, verify, writes } = context;
     for (const warm of [false, true]) {
       const { keyId, secret } = await issue(at(5_000)());
@@ -171,15 +170,31 @@ describe.each([
       const before = await findApiKeyById(config, keyId);
       writes.mockClear();
       let elapsed = 4_999;
-      const now = () => at(elapsed)();
-      admission.mockImplementationOnce(async () => {
+      admission.mockImplementationOnce(async ({ key }) => {
         elapsed = 5_000;
-        return { code: 'admitted' };
+        // What the step does to its input changes nothing.
+        key.expiresAt!.setTime(LATER.getTime());
+        return { code };
       });
-      expect((await verify(secret, now)).code).toBe('expired');
+      expect(await verify(secret, () => at(elapsed)())).toMatchObject({ code: 'expired', key: { expiresAt: at(5_000)() } });
       expect(writes).not.toHaveBeenCalled();
       expect(await findApiKeyById(config, keyId)).toEqual(before);
     }
+  });
+
+  it('is not called for a key that expires while its owner is read', async () => {
+    const { config, admission, issue, verify, writes } = context;
+    const { secret } = await issue(at(5_000)());
+    let elapsed = 4_999;
+    const { findOne } = config.database;
+    vi.spyOn(config.database, 'findOne').mockImplementation(async (params) => {
+      if (params.model === 'users') elapsed = 5_000;
+      return findOne.call(config.database, params) as never;
+    });
+    writes.mockClear();
+    expect((await verify(secret, () => at(elapsed)())).code).toBe('expired');
+    expect(admission).not.toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
   });
 
   it('runs once when a failed read leaves the decision to the full check', async () => {
@@ -201,13 +216,7 @@ describe.each([
 it.each([false, true])('is used by POST /auth/api-keys/verify with the cache %s', async (cache) => {
   const { config, admission, issue, rootKeyId, rootScope, rootSecret } = await start('memory', cache);
   const { keyId, secret } = await issue();
-  const { router } = createTestServer(config);
-  const call = async () => {
-    const response = await router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
-      method: 'POST', headers: { authorization: `Bearer ${rootSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ secret })
-    }));
-    return { status: response.status, body: await response.json() };
-  };
+  const call = () => postApiKeyVerification(config, { authorization: `Bearer ${rootSecret}` }, JSON.stringify({ secret }));
   const key = { keyId, userId: rootScope.type === 'tenant' ? rootScope.userId : null, externalIdentity: 'org_one', expiresAt: LATER.toISOString() };
   for (let index = 0; index < 2; index += 1) {
     expect(await call()).toMatchObject({ status: 200, body: { data: { code: 'allowed', key, scopes: ['docs:read'] } } });
@@ -220,7 +229,7 @@ it.each([false, true])('is used by POST /auth/api-keys/verify with the cache %s'
   admission.mockRejectedValueOnce(new Error('test-private-detail'));
   const failed = await call();
   expect(failed).toMatchObject({ status: 500, body: { ok: false, error: { code: 'AUTHFN_INTERNAL_ERROR', retryable: true } } });
-  expect(JSON.stringify(failed)).not.toContain('test-private');
+  expect(failed.text).not.toContain('test-private');
   expect(await findApiKeyById(config, keyId)).toEqual(used);
   // The root key's own check is no request with a customer key.
   expect(admission).toHaveBeenCalledTimes(4);

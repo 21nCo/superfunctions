@@ -838,7 +838,8 @@ async function checkApiKeyInRootScope(
 
 /**
  * Asks the host's admission step about a key that may act. Null when the key is
- * admitted and has not expired meanwhile. A step that throws, gives another
+ * admitted; one that expires before or while the step runs is refused as
+ * expired. The step gets copies, so it cannot change what is checked. A step that throws, gives another
  * answer or takes too long fails the check, with nothing of its error but the
  * class and code.
  */
@@ -848,22 +849,32 @@ async function refuseApiKey(
   record: AuthFnApiKeyRecord,
   options?: { now?: () => Date }
 ): Promise<RefusedApiKeyCheck | null> {
-  const code = await keepRowOutOfErrors(async () => {
+  const readRefusedStatus = (): RefusedApiKeyCheck | null => {
+    const status = readApiKeyStatus(record, options?.now?.() ?? new Date());
+    return status === 'active' ? null : { code: status, record };
+  };
+  const refused = readRefusedStatus();
+  if (refused) return refused;
+
+  const key = describeVerifiedKey(record);
+  const check = {
+    key: { ...key, expiresAt: key.expiresAt && new Date(key.expiresAt) },
+    root: { keyId, rootScope: { ...rootScope } }
+  };
+  const answer = await keepRowOutOfErrors(async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'ETIMEDOUT' })), AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
     });
     try {
-      const result = await Promise.race([admission({ key: describeVerifiedKey(record), root: { keyId, rootScope } }), timedOut]);
-      if (result.code === 'admitted' || isAdmissionRefusal(result.code)) return result.code;
+      const { code } = await Promise.race([admission(check), timedOut]);
+      if (code === 'admitted' || isAdmissionRefusal(code)) return code;
       throw new TypeError('Unknown admission result');
     } finally {
       clearTimeout(timer);
     }
   }, 'The API key could not be admitted');
-  if (code !== 'admitted') return { code, record };
-  const status = readApiKeyStatus(record, options?.now?.() ?? new Date());
-  return status === 'active' ? null : { code: status, record };
+  return readRefusedStatus() ?? (answer === 'admitted' ? null : { code: answer, record });
 }
 
 function isAdmissionRefusal(code: string): code is ApiKeyAdmissionRefusal {
