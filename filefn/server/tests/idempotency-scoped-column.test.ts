@@ -240,7 +240,7 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
     expect(await server.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
     expect(await server.session(uploadSessionId)).toMatchObject({ idempotencyKey: KEY });
 
-    server.fileFn.policies.define('test-unregistered-policy', { contentTypes: ['text/plain'], visibility: 'private' });
+    server.fileFn.definePolicy('test-unregistered-policy', { contentTypes: ['text/plain'], visibility: 'private' });
     expect(await server.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
     expect(await server.session(uploadSessionId)).toBeNull();
     expect(await server.versions()).toHaveLength(1);

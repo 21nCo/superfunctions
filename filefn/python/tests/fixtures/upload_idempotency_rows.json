@@ -6,7 +6,7 @@
   ],
   "cases": [
     {
-      "name": "new column (0.8.5 and later)",
+      "name": "new column (0.9.0 and later)",
       "caller": { "principalId": "test-owner", "tenantId": "test-tenant" },
       "key": "test-key-new-column",
       "request": { "policy": "doc", "fileName": "a.txt", "size": 5, "mimeType": "text/plain", "fileId": "file_test_new_column" },
