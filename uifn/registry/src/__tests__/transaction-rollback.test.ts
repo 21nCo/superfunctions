@@ -151,6 +151,30 @@ describe('transaction rollback', () => {
     expect(stagingLeft()).toEqual([]);
   });
 
+  it.each([
+    ['rollback', 1],
+    ['successful commit', undefined],
+  ] as const)('skips staging cleanup through a symlinked project root after %s', (_phase, faultAfterWrites) => {
+    const target = 'src/target.ts';
+    seed(target, 'old target\n');
+    const remove = vi.spyOn(fs, 'rmSync');
+    const movedProject = path.join(base, 'moved-project');
+    let stage = '';
+    afterWriting(target, () => {
+      [stage] = stagingLeft();
+      renameOriginal(rootDir, movedProject);
+      symlinkSync(outside, rootDir);
+    });
+    const result = commitTransaction({ rootDir, changes: [change('update', target, 'old target\n')] }, { faultAfterWrites });
+    expect(remove).not.toHaveBeenCalled();
+    expect(readdirSync(movedProject)).toContain(stage);
+    if (faultAfterWrites) {
+      expect(result).toMatchObject({ ok: false, rolledBack: false, notRestored: [target, stage], error: INTERRUPTED });
+    } else {
+      expect(result).toMatchObject({ ok: true, committed: [target], rolledBack: false, stagingLeft: stage });
+    }
+  });
+
   it('runs the remaining restores and removes staging when one restore throws', () => {
     for (const name of ['a', 'b', 'c']) seed(`src/${name}.ts`, `old ${name}\n`);
     // A directory cannot be replaced by renaming a file over it, so this restore throws.

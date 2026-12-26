@@ -112,6 +112,14 @@ function restoreOriginal(rootDir: string, stageRoot: string, relativePath: strin
   renameSync(backup, target);
 }
 
+function removeStaging(stageRoot: string): void {
+  // A symlink in the parent path can redirect recursive removal outside the project.
+  if (!lstatSync(path.dirname(stageRoot)).isDirectory()) {
+    throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Cannot verify the project root for staging cleanup.');
+  }
+  rmSync(stageRoot, { recursive: true, force: true });
+}
+
 /** Undoes a failed commit path by path and returns the paths it had to leave alone. */
 function rollBack(rootDir: string, stageRoot: string, steps: UndoStep[], createdParents: CreatedParents[]): string[] {
   const notRestored = new Set<string>();
@@ -131,7 +139,7 @@ function rollBack(rootDir: string, stageRoot: string, steps: UndoStep[], created
       if (left) notRestored.add(path.relative(rootDir, left).split(path.sep).join('/'));
     });
   }
-  attempt(path.basename(stageRoot), () => rmSync(stageRoot, { recursive: true, force: true }));
+  attempt(path.basename(stageRoot), () => removeStaging(stageRoot));
   return [...notRestored];
 }
 
@@ -193,7 +201,7 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
   }
   // The commit is final here. Removing staging deletes the originals, so a failure must not start a rollback.
   try {
-    rmSync(stageRoot, { recursive: true, force: true });
+    removeStaging(stageRoot);
   } catch {
     return { ok: true, committed, rolledBack: false, stagingLeft: path.basename(stageRoot) };
   }
