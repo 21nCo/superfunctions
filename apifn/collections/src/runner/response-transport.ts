@@ -443,6 +443,12 @@ const isLost = (value: unknown, encoded: TransportValue) => encoded === undefine
 
 const readOwn = (node: object, key: PropKey) => Reflect.getOwnPropertyDescriptor(node, key);
 
+// Keep traversal lazy so each entry is charged before visiting the next one.
+const readMapEntries = Map.prototype.entries;
+const readSetValues = Set.prototype.values;
+const nextMapEntry = readMapEntries.call(new Map()).next;
+const nextSetValue = readSetValues.call(new Set()).next;
+
 /** Encodes graph values and their new nodes, keeping the numbers already assigned to live objects. */
 function createGraphEncoder(live: object[], meter: Meter, collectingEdits = false) {
   /** The number of every object looked at so far, so that none is looked through again. */
@@ -531,16 +537,19 @@ function createGraphEncoder(live: object[], meter: Meter, collectingEdits = fals
     if (kind === "empty") return;
     // A key or member that cannot be carried is left out: as undefined it could replace a real one.
     if (kind === "map") {
-      for (const [key, value] of Map.prototype.entries.call(node)) {
+      const entries = readMapEntries.call(node);
+      for (let entry = nextMapEntry.call(entries); !entry.done; entry = nextMapEntry.call(entries)) {
+        const [key, value] = entry.value;
         const encoded = encodeMember(key);
         yield isLost(key, encoded) ? undefined : ["M", id, encoded, encodeMember(value)];
       }
       return;
     }
     if (kind === "set") {
-      for (const member of Set.prototype.values.call(node)) {
-        const encoded = encodeMember(member);
-        yield isLost(member, encoded) ? undefined : ["a", id, encoded];
+      const values = readSetValues.call(node);
+      for (let member = nextSetValue.call(values); !member.done; member = nextSetValue.call(values)) {
+        const encoded = encodeMember(member.value);
+        yield isLost(member.value, encoded) ? undefined : ["a", id, encoded];
       }
       return;
     }

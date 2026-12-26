@@ -237,6 +237,35 @@ it("copies native Map and Set contents without calling their replaceable iterato
   expect(result).toEqual({ edits: [["J", 0, "second", 2], ["A", 1, "second"]], skipped: 0 });
 });
 
+it("carries newly assigned Map and Set entries through captured native iterators", () => {
+  const worker = { map: new Map<string, number>(), set: new Set<string>() };
+  const live = { ...worker };
+  const collect = snapshotGraph([worker]);
+  worker.map = new Map([["first", 1], ["second", 2]]);
+  worker.set = new Set(["first", "second"]);
+
+  const unexpected = () => { throw new Error("must use the captured collection iterator"); };
+  const mapIterator = Object.getPrototypeOf(worker.map.entries());
+  const setIterator = Object.getPrototypeOf(worker.set.values());
+  const traversal = [
+    vi.spyOn(Map.prototype, "entries").mockImplementation(unexpected),
+    vi.spyOn(Set.prototype, "values").mockImplementation(unexpected),
+    vi.spyOn(mapIterator, "next").mockImplementation(unexpected),
+    vi.spyOn(setIterator, "next").mockImplementation(unexpected),
+  ];
+  let result: CollectedEdits;
+  try {
+    result = collect();
+  } finally {
+    for (const method of traversal) method.mockRestore();
+  }
+
+  expect(result.skipped).toBe(0);
+  expect(applyTransportOps([live], result.edits)).toBe(0);
+  expect([...live.map]).toEqual([["first", 1], ["second", 2]]);
+  expect([...live.set]).toEqual(["first", "second"]);
+});
+
 it("replays hidden indexed values added to an existing array", () => {
   const worker = ["first"];
   const collect = snapshotGraph([worker]);
