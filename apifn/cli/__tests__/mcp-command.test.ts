@@ -352,7 +352,7 @@ describe("apifn mcp --http (built CLI)", () => {
   }, 30_000);
 
   // Node 18 has no global `crypto` by default; this flag takes it away on the versions that still have the flag.
-  it.skipIf(!process.allowedNodeEnvironmentFlags.has("--experimental-global-webcrypto"))("serves where Node has no global crypto", async () => {
+  it.skipIf(!process.allowedNodeEnvironmentFlags.has("--no-experimental-global-webcrypto"))("serves where Node has no global crypto", async () => {
     const { endpoint } = await startHttp(["--base-url", apiUrl], FIXTURE_DIR, ["--no-experimental-global-webcrypto"]);
     const client = await connectClient(endpoint);
     await expectTools(client);
