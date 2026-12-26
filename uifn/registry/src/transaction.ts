@@ -15,6 +15,7 @@ import {
   rmdirSync,
   unlinkSync,
   writeFileSync,
+  type BigIntStats,
 } from 'node:fs';
 import path from 'node:path';
 import { checksumContent } from './lockfile';
@@ -113,34 +114,108 @@ function restoreOriginal(rootDir: string, stageRoot: string, relativePath: strin
   renameSync(backup, target);
 }
 
-function removeStaging(stageRoot: string, assertOriginalRoot: () => void): void {
-  assertOriginalRoot();
-  rmSync(stageRoot, { recursive: true, force: true });
+type Identity = Pick<BigIntStats, 'dev' | 'ino'>;
+
+function isSameDirectory(directory: string, original: Identity): boolean {
+  const current = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+  return Boolean(current?.isDirectory()) && current!.dev === original.dev && current!.ino === original.ino;
 }
 
-/** Undoes a failed commit path by path and returns the paths it had to leave alone. */
-function rollBack(rootDir: string, stageRoot: string, steps: UndoStep[], createdParents: CreatedParents[], assertOriginalRoot: () => void): string[] {
+/** The staging directory of one commit. `original` tells it from a directory or symlink that later took its place. */
+interface Staging { root: string; originals: string; original: Identity; assertOriginalRoot: () => void }
+
+/** False when staging is gone or a symlink took its place; throws when another directory or file did. */
+function isStagingInPlace(staging: Staging): boolean {
+  if (isSameDirectory(staging.root, staging.original)) return true;
+  const current = lstatSync(staging.root, { throwIfNoEntry: false });
+  if (current && !current.isSymbolicLink()) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
+  return false;
+}
+
+function removeStaging(staging: Staging): void {
+  staging.assertOriginalRoot();
+  isStagingInPlace(staging);
+  // On a symlink this removes only the link.
+  rmSync(staging.root, { recursive: true, force: true });
+}
+
+/**
+ * Moves the originals that could not be put back out of staging, into a new folder in the project that keeps their
+ * relative paths. `complete` is false when at least one is still in staging, which must then stay.
+ */
+function keepOriginals(rootDir: string, staging: Staging, steps: UndoStep[]): { folder?: string; complete: boolean } {
+  let folder: string | undefined;
+  let moved = 0;
+  try {
+    if (!lstatSync(staging.originals).isDirectory()) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
+    folder = mkdtempSync(path.join(rootDir, '.uifn-kept-'));
+    for (const step of steps) {
+      if (!lstatSync(step.backup!).isFile()) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
+      const kept = path.join(folder, step.path);
+      mkdirSync(path.dirname(kept), { recursive: true });
+      renameSync(step.backup!, kept);
+      moved += 1;
+    }
+    return { folder, complete: true };
+  } catch {
+    if (folder && moved === 0) {
+      // It holds at most empty directories made above.
+      try { rmSync(folder, { recursive: true, force: true }); } catch { /* An empty folder left behind loses nothing. */ }
+      folder = undefined;
+    }
+    return { folder, complete: false };
+  }
+}
+
+/**
+ * Undoes a failed commit path by path. Returns the paths it had to leave alone and, when the original of one of them
+ * could not be put back, a sentence that says where that original is.
+ */
+function rollBack(rootDir: string, staging: Staging, steps: UndoStep[], createdParents: CreatedParents[]): { notRestored: string[]; keptNote?: string } {
   const notRestored = new Set<string>();
-  const attempt = (relativePath: string, undo: () => void) => {
-    try { undo(); } catch { notRestored.add(relativePath); }
+  const attempt = (relativePath: string, undo: () => void): boolean => {
+    try { undo(); return true; } catch { notRestored.add(relativePath); return false; }
   };
+  const unrestored: UndoStep[] = [];
   for (const step of [...steps].reverse()) {
-    attempt(step.path, () => {
-      assertOriginalRoot();
+    const undone = attempt(step.path, () => {
+      staging.assertOriginalRoot();
       const target = assertContainedPath(rootDir, step.path);
-      if (step.backup) restoreOriginal(rootDir, stageRoot, step.path, step.backup);
+      if (step.backup) restoreOriginal(rootDir, staging.root, step.path, step.backup);
       else if (existsSync(target)) unlinkSync(target);
     });
+    if (!undone && step.backup) unrestored.push(step);
   }
   for (const created of [...createdParents].reverse()) {
     attempt(created.path, () => {
-      assertOriginalRoot();
+      staging.assertOriginalRoot();
       const left = removeEmptyParents(assertContainedPath(rootDir, created.path), created.top);
       if (left) notRestored.add(path.relative(rootDir, left).split(path.sep).join('/'));
     });
   }
-  attempt(path.basename(stageRoot), () => removeStaging(stageRoot, assertOriginalRoot));
-  return [...notRestored];
+
+  const stageName = path.basename(staging.root);
+  // Where the originals of `unrestored` are: staging, unless they leave it or something else took its place.
+  let places = [stageName];
+  attempt(stageName, () => {
+    if (unrestored.length > 0) {
+      staging.assertOriginalRoot();
+      places = [];
+      if (isStagingInPlace(staging)) {
+        const kept = keepOriginals(rootDir, staging, unrestored);
+        places = [...(kept.folder ? [path.basename(kept.folder)] : []), ...(kept.complete ? [] : [stageName])];
+        if (!kept.complete) throw error('UIFN_REGISTRY_TRANSACTION_FAILED', 'Staging still holds originals.');
+      }
+    }
+    removeStaging(staging);
+  });
+  if (unrestored.length === 0) return { notRestored: [...notRestored] };
+  return {
+    notRestored: [...notRestored],
+    keptNote: places.length > 0
+      ? `The originals of files that could not be restored are kept in ${places.join(' and ')}.`
+      : 'The originals of files that could not be restored were not found, because the staging directory was replaced.',
+  };
 }
 
 export function commitTransaction(plan: TransactionPlan, options: TransactionOptions = {}): TransactionResult {
@@ -159,14 +234,14 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
   const canonicalRoot = realpathSync(rootDir);
   const assertOriginalRoot = () => {
     // lstat refuses a symlink at the root itself but follows symlinks in its ancestors.
-    const current = lstatSync(rootDir, { bigint: true });
-    if (!current.isDirectory() || current.dev !== originalRoot.dev || current.ino !== originalRoot.ino || realpathSync(rootDir) !== canonicalRoot) {
+    if (!isSameDirectory(rootDir, originalRoot) || realpathSync(rootDir) !== canonicalRoot) {
       throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Cannot verify the original project root.');
     }
   };
   const stageRoot = mkdtempSync(path.join(rootDir, '.uifn-stage-'));
   const incoming = path.join(stageRoot, 'new');
   const originals = path.join(stageRoot, 'old');
+  const staging: Staging = { root: stageRoot, originals, original: lstatSync(stageRoot, { bigint: true }), assertOriginalRoot };
   const steps: UndoStep[] = [];
   const committed: string[] = [];
   const createdParents: CreatedParents[] = [];
@@ -205,13 +280,14 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
       if (options.faultAfterWrites === count) throw error('UIFN_REGISTRY_TRANSACTION_INTERRUPTED', `Injected interruption after ${count} committed writes.`);
     }
   } catch (cause) {
-    const notRestored = rollBack(rootDir, stageRoot, steps, createdParents, assertOriginalRoot);
+    const { notRestored, keptNote } = rollBack(rootDir, staging, steps, createdParents);
     const code = typeof cause === 'object' && cause && 'code' in cause ? String(cause.code) : 'UIFN_REGISTRY_TRANSACTION_FAILED';
-    return { ok: false, committed: [], rolledBack: notRestored.length === 0, ...(notRestored.length > 0 ? { notRestored } : {}), error: { code, message: cause instanceof Error ? cause.message : String(cause) } };
+    const message = cause instanceof Error ? cause.message : String(cause);
+    return { ok: false, committed: [], rolledBack: notRestored.length === 0, ...(notRestored.length > 0 ? { notRestored } : {}), error: { code, message: keptNote ? `${message} ${keptNote}` : message } };
   }
   // The commit is final here. Removing staging deletes the originals, so a failure must not start a rollback.
   try {
-    removeStaging(stageRoot, assertOriginalRoot);
+    removeStaging(staging);
   } catch {
     return { ok: true, committed, rolledBack: false, stagingLeft: path.basename(stageRoot) };
   }

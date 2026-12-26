@@ -22,6 +22,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  beforeRename = undefined;
   vi.restoreAllMocks();
   syncBuiltinESMExports();
   rmSync(base, { recursive: true, force: true });
@@ -53,10 +54,14 @@ function tree(): string[] {
 
 const stagingLeft = () => readdirSync(rootDir).filter((name) => name.startsWith('.uifn-stage-'));
 
+/** Lets a test refuse a rename that `afterWriting` would pass on. */
+let beforeRename: ((to: string) => void) | undefined;
+
 /** Runs `tamper` right after the commit renames its staged file onto `relative`, before the injected failure. */
 function afterWriting(relative: string, tamper: () => void): void {
   let done = false;
   vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    beforeRename?.(String(to));
     renameOriginal(from, to);
     if (!done && to === inProject(relative)) {
       done = true;
@@ -211,6 +216,88 @@ describe('transaction rollback', () => {
     expect(readFileSync(inProject('src/c.ts'), 'utf8')).toBe('old c\n');
     expect(statSync(inProject('src/b.ts')).isDirectory()).toBe(true);
     expect(stagingLeft()).toEqual([]);
+  });
+
+  /** Commits one update and one delete, and makes the restore of both fail or be skipped. */
+  function commitWithBlockedRestores(blocked: 'fails' | 'is skipped') {
+    seed('src/keep.ts', 'old keep\n');
+    seed('lib/drop.ts', 'old drop\n');
+    afterWriting('src/last.ts', () => {
+      if (blocked === 'fails') {
+        // A directory at the target makes the rename of the original throw.
+        unlinkSync(inProject('src/keep.ts'));
+        for (const name of ['src/keep.ts', 'lib/drop.ts']) mkdirSync(inProject(name));
+      } else {
+        for (const name of ['src', 'lib']) {
+          rmSync(inProject(name), { recursive: true });
+          symlinkSync(outside, inProject(name));
+        }
+      }
+    });
+    return commitTransaction({ rootDir, changes: [
+      change('update', 'src/keep.ts', 'old keep\n'),
+      change('delete', 'lib/drop.ts', 'old drop\n'),
+      change('create', 'src/last.ts'),
+    ] }, { faultAfterWrites: 3 });
+  }
+  const keptFolders = () => readdirSync(rootDir).filter((name) => name.startsWith('.uifn-kept-'));
+
+  it.each(['fails', 'is skipped'] as const)('keeps the originals of an update and a delete when their restore %s', (blocked) => {
+    const result = commitWithBlockedRestores(blocked);
+    expect(result).toMatchObject({ ok: false, rolledBack: false, error: INTERRUPTED });
+    const [folder, ...others] = keptFolders();
+    expect(others).toEqual([]);
+    expect(result.error!.message).toContain(folder);
+    expect(result.notRestored).toEqual(expect.arrayContaining(['src/keep.ts', 'lib/drop.ts']));
+    expect(result.notRestored).not.toContain(folder);
+    expect(readFileSync(inProject(`${folder}/src/keep.ts`), 'utf8')).toBe('old keep\n');
+    expect(readFileSync(inProject(`${folder}/lib/drop.ts`), 'utf8')).toBe('old drop\n');
+    expect(readdirSync(outside)).toEqual([]);
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  // Rollback works backwards, so the deleted file is moved first.
+  it.each([
+    ['the folder cannot be made', []],
+    ['the first move fails', []],
+    ['the second move fails', ['lib/drop.ts']],
+  ])('keeps staging and lists it when %s', (reason, movedOut) => {
+    const refuse = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
+    const makeTemporary = mkdtempSync.bind(fs);
+    vi.spyOn(fs, 'mkdtempSync').mockImplementation(((prefix: string) => {
+      if (reason === 'the folder cannot be made' && prefix.includes('.uifn-kept-')) refuse();
+      return makeTemporary(prefix);
+    }) as typeof mkdtempSync);
+    let moves = 0;
+    beforeRename = (to) => {
+      if (!to.includes('.uifn-kept-')) return;
+      moves += 1;
+      if (moves === (reason === 'the first move fails' ? 1 : 2)) refuse();
+    };
+    const result = commitWithBlockedRestores('fails');
+    const [stage] = stagingLeft();
+    const folders = keptFolders();
+    expect(result).toMatchObject({ ok: false, rolledBack: false, error: INTERRUPTED });
+    expect(result.notRestored).toEqual(expect.arrayContaining(['src/keep.ts', 'lib/drop.ts', stage]));
+    expect(folders).toHaveLength(movedOut.length);
+    for (const name of [stage, ...folders]) expect(result.error!.message).toContain(name);
+    for (const name of movedOut) expect(readFileSync(inProject(`${folders[0]}/${name}`), 'utf8')).toBe('old drop\n');
+    const staged = readdirSync(inProject(`${stage}/old`)).map((name) => readFileSync(inProject(`${stage}/old/${name}`), 'utf8'));
+    expect(staged.sort()).toEqual(movedOut.length > 0 ? ['old keep\n'] : ['old drop\n', 'old keep\n']);
+  });
+
+  it('keeps a directory that took the place of staging', () => {
+    seed('src/target.ts', 'old target\n');
+    let stage = '';
+    afterWriting('src/target.ts', () => {
+      [stage] = stagingLeft();
+      renameOriginal(inProject(stage), path.join(base, 'moved-stage'));
+      seed(`${stage}/mine.txt`, 'mine\n');
+    });
+    const result = commitTransaction({ rootDir, changes: [change('update', 'src/target.ts', 'old target\n')] }, { faultAfterWrites: 1 });
+    expect(result).toMatchObject({ ok: false, rolledBack: false, notRestored: ['src/target.ts', stage] });
+    expect(result.error!.message).toContain('were not found');
+    expect(readFileSync(inProject(`${stage}/mine.txt`), 'utf8')).toBe('mine\n');
   });
 
   it.each(['delete', 'update'] as const)('refuses to %s a file on another filesystem before touching it', (operation) => {
