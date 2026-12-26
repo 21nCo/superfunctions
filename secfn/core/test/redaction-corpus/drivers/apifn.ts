@@ -125,8 +125,12 @@ function registryOf(names: readonly string[], known: readonly string[]): Credent
 /**
  * The registry's collect-then-scrub over one exchange: everything is collected first, then each field is emitted by
  * its own pass and the echo is scrubbed. A source the registry reports incomplete (it throws) keeps what it collected.
+ *
+ * The report boundary is not on dev, so its rule is the one the source's own `engineReport` helper states: a collector
+ * that throws, a header map that is not all text, or a hop without its URL or Location withholds every emitted field.
+ * That depends on the exchange alone, never on what the case expects.
  */
-function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, names: readonly string[], report = false): Record<string, unknown> {
+function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, names: readonly string[]): Record<string, unknown> {
   const { url, request, response, diagnostics = [], siblingError, echo } = exchange;
   const requestUrl = request?.url ?? url;
   let complete = true;
@@ -143,7 +147,8 @@ function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, name
   if (response) attempt(() => registry.collectResponse({ ...response, url: response.url ?? requestUrl }));
   for (const item of diagnostics) attempt(() => registry.collectResponse({ body: [item] }));
   if (siblingError !== undefined) attempt(() => registry.collectResponse({ body: [siblingError] }));
-  const withheld = report && (!complete || response?.redirects?.some((hop) => typeof hop.url !== "string" || typeof hop.location !== "string"));
+  const withheld = !complete || [request, response].some((side) => side && !readHeaderMap(side.headers ?? {}).complete)
+    || (response?.redirects ?? []).some((hop) => typeof hop.url !== "string" || typeof hop.location !== "string");
   const ctx = contextOf({ registry, redactHeaders: names });
   const link = (ref: string | undefined, base?: string) => {
     if (withheld) return WITHHELD;
@@ -350,7 +355,7 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
   if (testCase.entry === "apifn.collectThenScrub") {
     const rows = each<Exchange>(input);
     // Each exchange has a registry of its own.
-    const outputs = rows.map((one) => collectThenScrub(one, registryOf(names, known), names, Boolean(options.withheld)));
+    const outputs = rows.map((one) => collectThenScrub(one, registryOf(names, known), names));
     const details = facts(rows, outputs, options, hidden);
     if (options.complete !== undefined) details.complete = outputs.every((out) => out.complete === options.complete);
     const withheldPaths = options.withheld;
@@ -400,7 +405,7 @@ function operation(testCase: RedactionCase, input: unknown, options: ApiFnOption
   const registry = known.length || testCase.entry === "apifn.collectThenScrub" ? registryOf(names, known) : undefined;
   if (testCase.entry === "apifn.collectThenScrub") {
     const exchange = input as Exchange;
-    if (!only) return () => void collectThenScrub(exchange, registry!, names, Boolean(options.withheld));
+    if (!only) return () => void collectThenScrub(exchange, registry!, names);
     return () => {
       try {
         if (only === "request") registry!.collectRequest(exchange.request!);
