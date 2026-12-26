@@ -145,6 +145,51 @@ test('combined manual and independent review evidence uses the smaller window', 
   }
 });
 
+function evidenceCompletedAfterNow(evidenceClass, secondsAfterNow, hoursAfterCompletion = 1) {
+  const evidence = readJson(`${contracts}/fixtures/evidence/complete.json`);
+  const completedAt = Date.parse(evidenceNow) + secondsAfterNow * 1000;
+  evidence.evidenceClass = evidenceClass;
+  evidence.timing.completedAt = new Date(completedAt).toISOString();
+  evidence.expiresAt = new Date(completedAt + hoursAfterCompletion * 60 * 60 * 1000).toISOString();
+  return evidence;
+}
+
+test('a completion time may be at most five minutes in the future for every evidence class', () => {
+  for (const evidenceClass of Object.keys(evidenceClassHours)) {
+    assert.deepEqual(validateEvidence(evidenceCompletedAfterNow(evidenceClass, 300), { now: evidenceNow }), [], evidenceClass);
+    assert.deepEqual(validateEvidence(evidenceCompletedAfterNow(evidenceClass, 301), { now: evidenceNow }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-completed-in-future' },
+    ], evidenceClass);
+  }
+});
+
+test('a class reason is kept when the completion time is also in the future', () => {
+  const policy = readJson(`${contracts}/defect-policy.json`);
+  delete policy.evidenceExpiryHours.browserCompatibility;
+  for (const [evidenceClass, reason] of [
+    ['not-a-class', 'evidence-class-unknown'],
+    ['browser-compatibility', 'evidence-class-expiry-policy-missing'],
+  ]) {
+    assert.deepEqual(validateEvidence(evidenceCompletedAfterNow(evidenceClass, 301), { now: evidenceNow, policy }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason },
+    ]);
+  }
+});
+
+test('a future completion time is reported next to other malformed fields and a stale expiry', () => {
+  const malformed = evidenceCompletedAfterNow('governance', 301);
+  malformed.schemaVersion = 99;
+  assert.deepEqual(validateEvidence(malformed, { now: evidenceNow }), [
+    { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-completed-in-future' },
+  ]);
+  for (const hoursAfterCompletion of [-1, evidenceClassHours.governance + 1]) {
+    const stale = evidenceCompletedAfterNow('governance', 301, hoursAfterCompletion);
+    const failures = validateEvidence(stale, { now: evidenceNow });
+    assert.deepEqual(failures.map((entry) => entry.code), ['UIFN_EVIDENCE_MALFORMED', 'UIFN_EVIDENCE_STALE']);
+    assert.equal(failures[0].reason, 'evidence-completed-in-future');
+  }
+});
+
 test('every required negative evidence fixture is caught by its intended error code', () => {
   for (const fixtureName of ['missing.json', 'stale.json', 'blocked.json', 'malformed.json', 'unsigned.json', 'dirty.json', 'skipped.json', 'not-applicable.json']) {
     const fixture = materializeEvidenceFixture(fixtureName);

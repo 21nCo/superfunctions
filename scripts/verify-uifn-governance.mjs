@@ -329,6 +329,9 @@ const evidenceClassPolicyKeys = new Map([
   ['release-manifest', ['releaseManifest']],
 ]);
 
+// How far a completion time may be ahead of this clock before it counts as in the future.
+const completedAtClockAllowanceMs = 5 * 60 * 1000;
+
 const requiredEvidenceFields = [
   'schemaVersion',
   'evidenceId',
@@ -379,12 +382,17 @@ export function validateEvidence(evidence, options = {}) {
   const policy = options.policy ?? readJson(contractPath('defect-policy.json'));
   const policyKeys = evidenceClassPolicyKeys.get(evidence.evidenceClass);
   const classExpiryHours = policyKeys?.map((key) => policy.evidenceExpiryHours?.[key]) ?? [];
-  if (!policyKeys || !classExpiryHours.every(Number.isFinite)) {
-    const reason = policyKeys ? 'evidence-class-expiry-policy-missing' : 'evidence-class-unknown';
+  const hasClassWindow = policyKeys !== undefined && classExpiryHours.every(Number.isFinite);
+  let malformedReason;
+  if (!policyKeys) malformedReason = 'evidence-class-unknown';
+  else if (!hasClassWindow) malformedReason = 'evidence-class-expiry-policy-missing';
+  else if (completedAt > now + completedAtClockAllowanceMs) malformedReason = 'evidence-completed-in-future';
+  if (malformedReason) {
     const malformed = failures.find((entry) => entry.code === 'UIFN_EVIDENCE_MALFORMED');
-    if (malformed) malformed.reason = reason;
-    else failures.push(issue('UIFN_EVIDENCE_MALFORMED', { reason }));
-  } else if (!Number.isFinite(expiresAt) || !Number.isFinite(completedAt)) {
+    if (malformed) malformed.reason = malformedReason;
+    else failures.push(issue('UIFN_EVIDENCE_MALFORMED', { reason: malformedReason }));
+  }
+  if (!hasClassWindow || !Number.isFinite(expiresAt) || !Number.isFinite(completedAt)) {
     failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
   } else if (expiresAt <= now) {
     failures.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
