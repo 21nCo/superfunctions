@@ -402,7 +402,8 @@ describe('browser checkpoint source', () => {
       };
       const { snapshot: aria } = JSON.parse(await snapshot('ax'));
       expect(aria).toMatch(/textbox "67"(?: \[ref=[^\]]+\])?: public-field/);
-      expect(aria).toMatch(/textbox "\[REDACTED\]"(?: \[ref=[^\]]+\])?: "\[REDACTED\]"/);
+      // Playwright omits the textbox value when it equals the accessible name.
+      expect(aria).toMatch(/^ *- textbox "\[REDACTED\]"(?: \[ref=[^\]]+\])?$/m);
       for (const [kind, value] of [['layout', layoutValue], ['styles', stylesValue]] as const) {
         const contents = await snapshot(kind);
         expect(contents).toContain('Current code [REDACTED] valid');
