@@ -34,6 +34,15 @@ export function createAuthFnRouter(
     const policy = getOAuthBodyPolicy(route.path);
     return policy !== undefined && route.meta?.openapi?.operationId === policy.operationId;
   }
+  function observeRequests(observability: NonNullable<AuthFnRuntimeConfig['observability']>): Middleware {
+    const observe = createObservabilityMiddleware({ observability, serverTiming: true, headers: { prefix: 'x-authfn' } });
+    const observeOnServer = createObservabilityMiddleware({ observability, serverTiming: false, headers: false });
+    return (request, context, next) => {
+      const route = router.match(request.method, new URL(request.url).pathname)?.route;
+      // How many queries a machine verification took tells a refused root key from an unknown one.
+      return (route?.meta?.openapi?.operationId === 'verifyApiKey' ? observeOnServer : observe)(request, context, next);
+    };
+  }
   const rateLimitMiddleware = createAuthFnRateLimitMiddleware(config, hasRouteBodyLimit);
   const multiRegionConfig = getMultiRegionPluginConfig(config);
   const routes = [...createBaseRoutes(config, _hooks), ...pluginRoutes];
@@ -51,24 +60,7 @@ export function createAuthFnRouter(
   // The HTTP router resolves the route synchronously before creating context.
   let resolvingRouteFor: Request | undefined;
   const middleware: Middleware[] = [
-    ...(config.observability
-      ? [
-          createObservabilityMiddleware({
-            observability: config.observability,
-            serverTiming: true,
-            headers: { prefix: 'x-authfn' },
-            onComplete: ({ request, response }) => {
-              // How many queries a machine verification took tells a refused root key from an unknown one.
-              const route = router.match(request.method, new URL(request.url).pathname)?.route;
-              if (route?.meta?.openapi?.operationId !== 'verifyApiKey') return;
-              // A copy is read: deleting from the headers being read could skip one.
-              new Headers(response.headers).forEach((_value, name) => {
-                if (name === 'server-timing' || name.startsWith('x-authfn-')) response.headers.delete(name);
-              });
-            }
-          })
-        ]
-      : []),
+    ...(config.observability ? [observeRequests(config.observability)] : []),
     async (request, _context, next) => {
       if (!hasRouteBodyLimit(request)) {
         await assertAuthRequestBodyLimit(request);

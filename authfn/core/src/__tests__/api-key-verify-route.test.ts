@@ -8,9 +8,12 @@ import {
   setApiKeyEnabled,
   type RootApiKeyScope
 } from '../core/api-keys.js';
+import { createInMemoryAuthFnRoutingReplayStore } from '../core/gateway-routing.js';
+import { authFnMultiRegionEnvironment } from '../core/regions.js';
 import { hashSecret, issueSession } from '../core/sessions.js';
-import type { AuthFnRuntimeConfig } from '../index.js';
+import type { AuthFnRuntimeConfig, AuthFnServer } from '../index.js';
 import { createDatabase, NOW, setup, signInToApiKeys, type Setup } from './api-key-helpers.js';
+import { AUTHORITY, createHarness, keyring, placement } from './gateway-harness.js';
 import { createTestServer } from './test-server.js';
 
 const LATER = new Date(NOW.getTime() + 86_400_000);
@@ -247,6 +250,47 @@ describe('POST /auth/api-keys/verify', () => {
       headers.forEach((_value, name) => names.push(name));
       expect(names.sort()).toEqual(['content-type', 'x-request-id', ...(status === 200 ? ['cache-control'] : [])].sort());
     }
+  });
+
+  it('lets a gateway follow a root key that its own resolver routes to another cell', async () => {
+    const { config } = await setup();
+    const root = await issueRoot(config, INSTALLATION);
+    const { secret } = await issueCustomer(config, null);
+    const servers = new Map<string, AuthFnServer>();
+    const called: string[] = [];
+    const { directory, send } = createHarness(placement('us-east-1', 1), {
+      resolveIdentity: () => ({ identityKey: 'person:ada' }),
+      dispatch: async (regionId, request) => {
+        called.push(regionId);
+        return servers.get(regionId)!.router.handle(request);
+      }
+    });
+    for (const regionId of ['us-east-1', 'eu-west-1']) {
+      servers.set(regionId, createTestServer({
+        ...config,
+        plugins: [...config.plugins, { name: 'multiRegion' }],
+        environment: authFnMultiRegionEnvironment({
+          routing: {
+            mode: 'gateway',
+            publicAuthority: AUTHORITY,
+            placementDirectory: directory,
+            identityKeyForIdentifier: (identifier) => identifier,
+            identityKeyForUserId: (userId) => userId,
+            cell: { regionId, audience: `cell:${regionId}`, keyring, replayStore: createInMemoryAuthFnRoutingReplayStore() }
+          }
+        })
+      }));
+    }
+    const call = async () => {
+      const response = await send('/auth/api-keys/verify', [['authorization', `Bearer ${root.secret}`]], { method: 'POST', body: JSON.stringify({ secret }) });
+      return { status: response.status, body: await response.json() };
+    };
+    const allowed = { status: 200, body: { data: { code: 'allowed' } } };
+    expect(await call()).toMatchObject(allowed);
+    await directory.compareAndSet({ identityKey: 'person:ada', expectedEpoch: 1, expectedState: 'active', placement: placement('eu-west-1', 2) });
+    // The first cell refuses the cached placement, and its signed answer sends the gateway to the second.
+    expect(await call()).toMatchObject(allowed);
+    expect(called).toEqual(['us-east-1', 'us-east-1', 'eu-west-1']);
   });
 
   it('reports a failed lookup of the caller as an internal error, not as a refusal', async () => {

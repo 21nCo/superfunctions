@@ -330,7 +330,7 @@ Every verification answers 200, with the [result of `verifyApiKey`](#verifying-a
 - **Keep the root key on the server.** The browser client has no method for this route.
 - **Rate limits.** When the [built-in limiter](../core-concepts/rate-limiting) is on, the route counts under the `account` category, per client IP.
 - **On a cell in gateway mode** the request must come through the gateway, like for every key route, and the credential placement index does not know root keys. Unless your own identity resolver routes them, call `verifyApiKey` in the cell's server code instead. A server without gateway mode serves the route directly.
-- **The answer has no timing headers.** AuthFn leaves out the `Server-Timing` and `x-authfn-*` headers that observability adds to its other routes.
+- **The answer has no timing headers.** AuthFn leaves out the `Server-Timing` header and the `x-authfn-*` call counts and durations that observability adds to its other routes.
 
 ### Verifying a key with a root key
 
