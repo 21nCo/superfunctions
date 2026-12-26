@@ -32,6 +32,7 @@ import {
 } from './artifact-keys.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isFileOwner } from '../authz/ownership.js';
+import { withoutFileGeneration } from '../ids.js';
 
 export interface Processor {
   name: string;
@@ -758,7 +759,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         namespace,
       });
 
-    return artifacts;
+    return artifacts.map(withoutFileGeneration);
   }
 
   async function requireReadableFile(fileId: string, ctx: FileProviderContext): Promise<FileRecord> {
@@ -850,7 +851,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
   ): Promise<{ file: FileRecord; version: FileVersionRecord }> {
     const file = await requireReadableFile(fileId, ctx);
     const version = await getVersionChecked(fileId, versionId || file.currentVersionId);
-    return { file, version };
+    return { file: withoutFileGeneration(file), version: withoutFileGeneration(version) };
   }
 
   function getFileStorageTarget(file: Pick<FileRecord, 'policy'>): string {
@@ -2162,7 +2163,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
         kind: upload.kind,
         size,
       });
-      return recorded;
+      return withoutFileGeneration(recorded);
     },
 
     /**
@@ -2240,7 +2241,7 @@ export function createProcessingService(config: ProcessingServiceConfig) {
     ): Promise<{ file: FileRecord; version: FileVersionRecord }> {
       const file = await requireWritableFile(fileId, ctx);
       const version = await getVersionChecked(fileId, versionId || file.currentVersionId);
-      return { file, version };
+      return { file: withoutFileGeneration(file), version: withoutFileGeneration(version) };
     },
 
     async listArtifacts(

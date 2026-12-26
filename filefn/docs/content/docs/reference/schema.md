@@ -29,7 +29,7 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `idempotencyPayloadHash` | string? | |
 | `admission` | string? | `"pending"` while a keyed init has not admitted its session, `"expired"` when expiry fenced it, otherwise null. An expired row stores `status = "refused"` so a 0.7 worker also treats it as terminal. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before serving traffic with 0.8. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
-| `completionPublication` | json? | Set with the move to `publishing`: `{ versionId, storageKey, checksumSha256Base64, baseVersionId, unusedKeys }`, what the completion publishes (`baseVersionId` is the file version it replaces, `null` for a new file), plus `finishedBy` (the call that completed it) and `fileDeleted` and `fileDeletedAt` (set by a file delete). Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
+| `completionPublication` | json? | Set with the move to `publishing`: `{ versionId, storageKey, checksumSha256Base64, baseVersionId, baseGenerationId, unusedKeys }`. The base fields identify the file row and version this upload replaces. They are null for a new file, and `baseGenerationId` can also be null for an unstamped row. The journal adds `finishedBy` at completion and `fileDeleted` and `fileDeletedAt` on delete. Added in `@filefn/server` 0.6.1. |
 | `expiresAt` | string | ISO. |
 | `createdAt` | string | ISO. |
 
@@ -223,6 +223,7 @@ Index: `UNIQUE (uploadSessionId, partNumber)`.
 | `fileId` | string (PK) | |
 | `currentVersionId` | string | |
 | `originVersionId` | string? | The version an upload created the file with; never changed afterwards. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
+| `generationId` | string? | Internal mark for this stored file. The first upload into a row from before schema version 3 gives it a `gen_legacy_` mark. |
 | `ownerId` | string | |
 | `tenantId` | string? | |
 | `visibility` | string | `"public" | "private" | "shared"` |
@@ -242,6 +243,7 @@ Indexes: `(ownerId)`, `(tenantId)`.
 | --- | --- | --- |
 | `versionId` | string (PK) | |
 | `fileId` | string | |
+| `generationId` | string? | Internal mark of the file row this version was published into. |
 | `storageKey` | string | |
 | `mimeType` | string | |
 | `size` | number | |
@@ -258,6 +260,7 @@ Indexes: `(fileId)`, `(checksumSha256Base64, tenantId)` for dedup lookups.
 | `artifactId` | string (PK) | |
 | `fileId` | string | |
 | `versionId` | string | |
+| `generationId` | string? | Reserved for linking artifacts to the stored file. Schema version 3 leaves this column empty. |
 | `kind` | string | e.g. `"thumbnail-thumb"`. |
 | `storageKey` | string | |
 | `mimeType` | string | |
@@ -317,6 +320,10 @@ console.log(version, schemas.map((table) => table.modelName));
 ```
 
 This only reads schema descriptors; it does not apply a migration. Provision the tables and indexes with your host migration pipeline before serving traffic.
+
+### Upgrade to schema version 3
+
+Before running the TypeScript server with schema version 3, add a nullable string `generationId` column to each of `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Use the table and column names mapped by your adapter. Leave existing rows null and apply no default. Record version 3 in your schema tracker after all three columns are in place.
 
 ## See also
 
