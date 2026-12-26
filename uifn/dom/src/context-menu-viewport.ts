@@ -179,17 +179,17 @@ export function createUIFnContextMenuViewport(
     },
   });
 
-  /** The positioner works with layout sizes: moves a menu that a transform draws larger back into the viewport. */
+  /** The rendered scrollport can extend past the viewport due to margins or transforms. */
   const keepInViewport = () => {
     const positioner = options.getPositioner();
     if (!positioner) return;
     const box = content.getBoundingClientRect();
     const { clientWidth, clientHeight } = scope.document.documentElement;
-    for (const [side, start, drawn, layout, room] of [
-      ['left', box.left, box.width, content.offsetWidth, clientWidth],
-      ['top', box.top, box.height, content.offsetHeight, clientHeight],
+    for (const [side, start, drawn, room] of [
+      ['left', box.left, box.width, clientWidth],
+      ['top', box.top, box.height, clientHeight],
     ] as const) {
-      if (getUIFnRenderedScale(drawn, layout) <= 1) continue;
+      if (start >= 0 && start + drawn <= room) continue;
       const target = Math.max(VIEWPORT_PADDING, Math.min(start, room - VIEWPORT_PADDING - drawn));
       positioner.style[side] = `${Number.parseFloat(positioner.style[side]) + target - start}px`;
     }

@@ -391,6 +391,24 @@ it.each([[1.25, '1.25'], [0.75, '']] as const)('caps a list drawn at %s of its h
   expect(content().style.getPropertyValue('--uifn-context-menu-viewport-scale')).toBe(variable);
 });
 
+it.each([[0, 8], [-4, 4], [24, 8]])('keeps a capped slotted list in bounds with a %spx block-start margin', async (margin, expectedTop) => {
+  const measure = vi.mocked(Element.prototype.getBoundingClientRect);
+  const measureWithoutMargin = measure.getMockImplementation()!;
+  measure.mockImplementation(function (this: Element) {
+    const box = measureWithoutMargin.call(this);
+    const menu = this.closest<HTMLElement>('[aria-label="Project actions"]');
+    if (!menu) return box;
+    // The authored margin offsets the fixed positioner and the rows inside it.
+    const top = Number.parseFloat(menu.style.top || '8') + margin;
+    return new DOMRect(box.x, box.y + top - 8, box.width, box.height);
+  });
+  await renderMenu('asChild', { contentStyle: { marginBlockStart: `${margin}px` } });
+  expect(content().hasAttribute(MARKER)).toBe(true);
+  expect(content().getBoundingClientRect().top).toBe(expectedTop);
+  expect(content().getBoundingClientRect().bottom).toBe(expectedTop + CAPPED);
+  expect(content().style.marginBlockStart).toBe(`${margin}px`);
+});
+
 it('keeps percentage sizes of a flyout relative to the menu while it is fixed', async () => {
   // jsdom neither inherits sizes nor resolves percentages; the menu's box is 200 wide.
   const computed = window.getComputedStyle.bind(window);

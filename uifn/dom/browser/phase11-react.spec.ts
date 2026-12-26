@@ -139,6 +139,21 @@ async function openLongContextMenu(page: Page, composition: 'render' | 'asChild'
   return menu;
 }
 
+test('a slotted React ContextMenu with an authored margin reveals its last row inside the viewport', async ({ page }) => {
+  const menu = await openLongContextMenu(page, 'asChild', { marginBlockStart: 24 });
+  await expect(menu).toHaveCSS('overflow-y', 'auto');
+  await expect(menu).toHaveCSS('margin-block-start', '24px');
+  const pageScroll = await page.evaluate(() => window.scrollY);
+  for (const [key, name] of [['End', 'action-12'], ['Home', 'action-1']] as const) {
+    await page.keyboard.press(key);
+    const row = menu.getByRole('menuitem', { name, exact: true });
+    await expect(row).toBeFocused();
+    await expect(row).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+  }
+  await expect.poll(() => menu.evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(350);
+});
+
 for (const composition of ['render', 'asChild'] as const) {
   test(`a long React ContextMenu with scaled ${composition} content reveals the row a key highlights`, async ({ page }) => {
     const menu = await openLongContextMenu(page, composition, { transform: 'scaleY(0.75)' });
