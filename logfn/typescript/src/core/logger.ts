@@ -56,7 +56,7 @@ const CORRELATION_FIELDS = ["traceId", "spanId", "requestId", "userId", "tenantI
 function mergeCorrelation(...layers: Array<ChildLoggerOptions["correlation"]>): LogCorrelation {
   const merged: LogCorrelation = {};
   for (const layer of layers) {
-    if (layer === Object.prototype || !isRecord(layer)) continue;
+    if (layer === null || typeof layer !== "object" || layer === Object.prototype) continue;
     for (const field of CORRELATION_FIELDS) {
       try {
         if (!Object.hasOwn(layer, field)) continue;
