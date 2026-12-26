@@ -107,6 +107,18 @@ describe("walkjson-unbounded-container-expansion", () => {
     expect(slots).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ["record", () => ({ note: "initial" }), "note"],
+    ["array", () => ["initial"], "0"],
+  ] as const)("reports a shared %s as incomplete when a sibling replaces its value between two owners", (_kind, make, slot) => {
+    const body = () => {
+      const shared = make();
+      const trigger = new Proxy({}, { ownKeys: () => (Reflect.set(shared, slot, marker), []) });
+      return { plain: shared, trigger, password: shared };
+    };
+    expectEcho(() => bodyAt(body(), "application/json"), "ordinary", "ordinary", true);
+  });
+
   it("measures an oversized shared array once and never reads its indices", () => {
     const length = vi.fn(() => 1_000_001);
     const descriptor = vi.fn(Reflect.getOwnPropertyDescriptor);
@@ -231,10 +243,16 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
     expectEcho(() => bodyAt(body), echo, echo);
   });
 
-  it.each(["test_1234=", "test_1234."])("captures a Bearer token that looks generated only as written (%s)", (token) => {
+  it.each(["test_1234=", "test_1234.", "test.TEST.", "TestMarker."])("captures a Bearer token that looks generated only as written (%s)", (token) => {
     const body = `Bearer ${token}`;
     expect(redactText(`${body}\necho ${token}`)).toBe(`Bearer ${REDACTED}\necho ${REDACTED}`);
     expectEcho(() => bodyAt(body), `echo ${token}`, `echo ${REDACTED}`);
+  });
+
+  it("captures a mixed-case value before a full stop in masked prose", () => {
+    const body = "Login failed for password: TestMarker. Try again.";
+    expect(redactText(body)).toBe(`Login failed for password: ${REDACTED}`);
+    expectEcho(() => bodyAt(body), "rejected TestMarker.", `rejected ${REDACTED}`);
   });
 
   it("masks a long encoded spelling of a short credential beside word characters", () => {
@@ -483,6 +501,7 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
 
     it.each([
       ["a credential query value before a comma and a tag", "te!s!t", (value: string) => userinfo("te<i>st", "https", `/cb?client_secret=${value},<b>stub`)],
+      ["a value after a tab in the slashes", "te!s!t", (value: string) => userinfo("te<i>st", "https", `/cb?client_secret=${value},<b>stub`).replace("//", "/\t/")],
       ["nested userinfo before a tag and a later at sign", "te!s!t", (value: string) => userinfo("te<i>st", "https", `/cb?next=${userinfo(value, "https", "<br>x@y")}`)],
     ] as const)("masks a local echo of %s", (_shape, value, url) => {
       expectLocalEcho(wrap(url(value)), value, masked);

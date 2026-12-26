@@ -105,14 +105,13 @@ export interface CredentialRegistry {
   has(value: unknown): boolean;
 }
 
-/** A punctuated prose word can pass the text mask's token-shape check. */
+/**
+ * Prose after an auth label. One capitalised word before a full stop (Credentials.) is prose although its punctuation passes the
+ * text mask's token-shape check. Any other token is judged as written: a digit, padding, inner case or an inner dot can make it generated.
+ */
 function isProseAuthWord(token: string): boolean {
-  let end = token.length;
-  while (token[end - 1] === "=") end -= 1;
-  while (token[end - 1] === ".") end -= 1;
-  const word = token.slice(0, end);
-  // Numeric, hyphenated tokens are also used as Bearer credentials, and so is one that looks generated with its padding or a digit.
-  return (/^[a-z_.-]*$/i.test(word) || /^[a-z\d_.]*$/i.test(word)) && !isOpaqueValue(word) && !(/[\d=]/.test(token) && isOpaqueValue(token));
+  // Numeric, hyphenated tokens are also used as Bearer credentials.
+  return /^[A-Z]?[a-z]+\.+$/.test(token) || ((/^[a-z_.=-]*$/i.test(token) || /^[a-z\d_.=]*$/i.test(token)) && !isOpaqueValue(token));
 }
 
 class Registry implements CredentialRegistry {
@@ -1183,7 +1182,7 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
         const read = (part: string): void => { for (const [, , , replay] of urlTokenEdits(part, ctx)) replay?.(true); };
         if (stop === end) captured(true);
         else read(prefix);
-        const host = /^(?:[a-z][a-z\d+.-]*:)?[\\/]*[^\\/?#]*@/i.exec(prefix)?.[0].length ?? 0;
+        const host = /^(?:[a-z][a-z\d+.-]*:)?[\\/\t\r\n]*(?:[^\\/?#\t\r\n][^\\/?#]*)?@/i.exec(prefix)?.[0].length ?? 0;
         for (const from of new Set([0, host])) {
           const tag = firstTagStart(prefix.slice(from));
           if (tag >= 0) read(prefix.slice(0, from + tag));

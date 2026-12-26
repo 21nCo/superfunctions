@@ -2,7 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, the auth vocabulary of credential headers, and bounded traversal of JSON slots.
  */
-import { ownSlots, sameWidth, slotValue, type Slot } from "./header-map.js";
+import { ownSlots, sameValues, sameWidth, slotValue, type Slot } from "./header-map.js";
 import { NAME_KEYS, REDACTED, VALUE_KEYS, formDecode, isBaseBodyKey, isOpaqueValue, capturePolicy, credentialNameOf, isCount, isCredentialMember, isCredentialPair, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
 
 import type { Context, mask } from "./redact.js";
@@ -658,6 +658,8 @@ export function slotBudget(limit: number, lost: () => void): ((value: object) =>
       const saved = shapes.get(value);
       if (!saved || used + saved.width > limit) return undefined;
       used += saved.width;
+      // A value replaced since admission (a sibling's trap or getter that writes) is not in the snapshot: the capture is incomplete.
+      if (!sameValues(value, saved.slots)) lost();
       return saved.slots;
     }
     const array = safe(() => Array.isArray(value), undefined);
