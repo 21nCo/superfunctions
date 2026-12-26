@@ -161,8 +161,30 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
   it.each([
     ["bearer", "credentials."], ["bearer", "credentials..."], ["Bearer", "Credentials."],
     ["bearer", "long-term"], ["Basic", "Authentication"],
+    ["Bearer", "invalid_token"], ["Bearer", "error.not_found"],
   ])("does not register ordinary prose after %s (%s)", (scheme, word) => {
-    expectEcho(() => bodyAt(`Missing ${scheme} ${word}`), `Unrelated note: ${word}`, `Unrelated note: ${word}`);
+    const body = `Missing ${scheme} ${word}`;
+    const echo = `Unrelated note: ${word}`;
+    expect(redactText(`${body}\n${echo}`)).toBe(`Missing ${scheme} ${REDACTED}\n${echo}`);
+    expectEcho(() => bodyAt(body), echo, echo);
+  });
+
+  it("captures mixed-case hyphenated Bearer credentials", () => {
+    const token = "tEst-MaRkEr";
+    const body = `Bearer ${token}\necho ${token}`;
+    const output = `Bearer ${REDACTED}\necho ${REDACTED}`;
+    expect(redactText(body)).toBe(output);
+    expect(redactBody(body, { contentType: "text/plain" })).toBe(output);
+    expectEcho(() => bodyAt(body), token, REDACTED);
+  });
+
+  it.each([
+    ["Unexpected token: X", `Unexpected token: ${REDACTED}`, "X"],
+    ["password: X", `password: ${REDACTED}`, REDACTED],
+    ["<password>X</password>", `<password>${REDACTED}</password>`, REDACTED],
+  ])("registers a short value only from a confirmed field (%s)", (body, masked, echo) => {
+    expect(redactText(`${body}\necho X`)).toBe(`${masked}\necho ${echo}`);
+    expectEcho(() => bodyAt(body), "X", echo);
   });
 
   it("keeps ordinary metrics out of the credential registry", () => {
@@ -292,5 +314,38 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
     expect(redactText(body)).toBe(output);
     expect(redactBody(body, { contentType: "text/plain" })).toBe(output);
     expectEcho(() => bodyAt(body), plain, REDACTED);
+  });
+
+  it.each([
+    [piece, `<${piece}>`, `<${REDACTED}>`, `${REDACTED}>`],
+    [piece, `<user:${piece}>`, `<user:${REDACTED}>`, `${REDACTED}>`],
+    [piece, `<ref-${piece}/>`, `<ref-${REDACTED}/>`, `${REDACTED}>`],
+    [piece, `<note ref-${piece}="safe"/>`, `<note ref-${REDACTED}="safe"/>`, `${REDACTED} ref-${REDACTED}="safe"/>`],
+    [`<${piece}>`, `<${piece}>`, REDACTED, REDACTED],
+  ])("scrubs a credential echoed in markup (%s, %s)", (value, echo, maskedEcho, formEcho) => {
+    const source = `<password>${value}</password>`;
+    const body = `${source}\nrejected ${echo}`;
+    const output = `${taggedOutput}\nrejected ${maskedEcho}`;
+    expect(redactText(body)).toBe(output);
+    expect(redactBody(body, { contentType: "text/plain" })).toBe(output);
+    expect(redactBody(JSON.stringify({ password: value, note: `rejected ${echo}` })))
+      .toBe(JSON.stringify({ password: REDACTED, note: `rejected ${maskedEcho}` }, null, 2));
+    expect(redactBody(`note=${source}&echo=${echo}`, { contentType: ambiguous })).toBe(`note=${taggedOutput}&echo=${formEcho}`);
+    expectEcho(() => bodyAt(body), echo, maskedEcho);
+  });
+
+  it.each([
+    ["inside", "pretend>hidden", (url: string) => `<password>${url}</password>`, taggedOutput],
+    ["before", "plainpass", (url: string) => `${url}${tagged}`, `${REDACTED}${taggedOutput}`],
+  ] as const)("retains URL userinfo masked %s a credential element", (_position, password, wrap, masked) => {
+    const source = wrap(`https://test-user:${password}@example.test/x`);
+    const body = `${source}\necho ${password}`;
+    const output = `${masked}\necho ${REDACTED}`;
+    const json = JSON.stringify({ note: source, echo: password });
+    expect(redactText(body)).toBe(output);
+    expect(redactBody(body, { contentType: "text/plain" })).toBe(output);
+    expect(redactBody(json)).toBe(JSON.stringify({ note: masked, echo: REDACTED }, null, 2));
+    expectEcho(() => bodyAt(body), password, REDACTED);
+    expectEcho(() => bodyAt(json, "application/json"), password, REDACTED);
   });
 });

@@ -62,7 +62,7 @@ export interface Capture {
   /** A masked auth token's label, which remains visible in text output. */
   auth?(scheme: string, token: string): void;
   /** The value after a recognized text credential key and separator. */
-  explicit?(key: string, value: string): void;
+  explicit?(key: string, value: string, confirmed: boolean): void;
 }
 
 /**
@@ -110,12 +110,13 @@ function isProseAuthWord(token: string): boolean {
   let end = token.length;
   while (token[end - 1] === ".") end -= 1;
   const word = token.slice(0, end);
-  return /^[a-z]+(?:-[a-z]+)*$/i.test(word) && (word.includes("-") || !isOpaqueValue(word));
+  return /^[a-z_.-]*$/i.test(word) && !isOpaqueValue(word);
 }
 
 class Registry implements CredentialRegistry {
   private readonly values = new Map<string, boolean>();
   private readonly incidentalLabels = new Set<string>();
+  private independentMatches?: Automaton;
   /** The longest registered spelling (an encoded form may be up to 9 times its value's length). */
   private longest = 0;
   /**
@@ -138,8 +139,6 @@ class Registry implements CredentialRegistry {
     return (typeof value === "string" || typeof value === "number" || typeof value === "bigint") && this.values.has(String(value));
   }
 
-  hasLabel = (label: string): boolean => this.values.has(label) && !this.incidentalLabels.has(label);
-
   /** Records the value as written and its JSON-escaped, percent-encoded and form-encoded (+ for space) spellings. */
   add(value: unknown, floor = MIN_VALUE_LENGTH, incidentalLabel = false): void {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") return;
@@ -154,12 +153,15 @@ class Registry implements CredentialRegistry {
     // A host-like value outside ASCII is also spelled as the parser serializes it in a host (Punycode, xn--).
     const host = /[^\x00-\x7f]/.test(text) && !/[\s/\\?#@:%[\]]/.test(text) ? safe(() => new URL(`https://${text}/`).hostname, "") : "";
     for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+"), ...(host.includes("xn--") ? [host] : [])]) {
-      if (!incidentalLabel) this.incidentalLabels.delete(form);
+      if (!incidentalLabel) {
+        if (this.incidentalLabels.delete(form)) this.independentMatches = undefined;
+      }
       else if (!this.values.has(form)) this.incidentalLabels.add(form);
       const bounded = text.length < MIN_VALUE_LENGTH || form.length < 8 || /^\d+$/.test(form) || typeof value !== "string";
       // A spelling first seen bounded (a number) and later as text that needs every match is upgraded; the pending
       // level matches it unbounded, and the union over levels makes the older bounded entry moot.
       if (!this.values.has(form) || (this.values.get(form) && !bounded)) {
+        if (!this.incidentalLabels.has(form)) this.independentMatches = undefined;
         this.values.set(form, bounded);
         this.pending.set(form, bounded);
         this.longest = Math.max(this.longest, form.length);
@@ -246,11 +248,12 @@ class Registry implements CredentialRegistry {
           if (passwords.length || !isProseAuthWord(token)) this.retainExact(token);
           for (const password of passwords) this.retainExact(password);
         },
-        explicit: (key, raw) => {
+        explicit: (key, raw, confirmed) => {
           if (!isStrongName(key, this.names)) return;
           const value = raw.trim();
           const unquoted = /^"([^"\r\n]*)"$|^'([^'\r\n]*)'$/.exec(value);
           const decoded = percentDecode(unquoted ? (unquoted[1] ?? unquoted[2]) : value);
+          if (!confirmed && decoded.length < MIN_VALUE_LENGTH) return;
           if (!collectableBy(this.policyOf(key), decoded, false) || !/[\p{L}\p{N}]/u.test(decoded)) return;
           // A following mapping key is syntax, even when the fail-closed text mask consumed it.
           if (/^[ \t]*[\r\n]/.test(raw) && BARE_SCHEME.test(decoded)) return;
@@ -432,14 +435,23 @@ class Registry implements CredentialRegistry {
    * The merged [start, end) ranges of known values in text and in its percent-decoded views (any escape, either hex case;
    * form-decoded too when a value holds a space), mapped back to where they are written: every carrier, whatever its shape.
    */
-  spans(text: string): Array<[number, number]> {
+  spans(text: string, automaton?: Automaton): Array<[number, number]> {
     if (this.values.size === 0 || text.length === 0) return [];
-    const found = [...this.matches(text)];
+    const matches = (written: string): UrlRange[] => automaton ? spansOf(written, automaton) : this.matches(written);
+    const found = matches(text);
     for (const form of [...(/%[0-9a-f]{2}/i.test(text) ? [false] : []), ...(this.spaced && text.includes("+") ? [true] : [])]) {
       const view = View.of(text).decode(form);
-      if (view.text !== text) for (const [start, end] of this.matches(view.text)) found.push(view.span(start, end));
+      if (view.text !== text) for (const [start, end] of matches(view.text)) found.push(view.span(start, end));
     }
     return withoutMarkers(text, mergeSpans(found));
+  }
+
+  derivedSpans(text: string): UrlRange[] {
+    const spans = this.spans(text);
+    if (!spans.length || !this.incidentalLabels.size || !text.includes("<")) return spans;
+    // Only incidental captures give way to markup. Restore independent matches even when they overlap a label.
+    this.independentMatches ??= buildAutomaton(new Map([...this.values].filter(([value]) => !this.incidentalLabels.has(value))));
+    return mergeSpans([...outsideTagLabels(text, spans), ...this.spans(text, this.independentMatches)]);
   }
 
   /** Whether a known value holds a space (its form-encoded echo spells it +). */
@@ -1060,7 +1072,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
   const capture = local.collecting().capture;
   const forward: Capture = {
     auth: (scheme, token) => { capture.auth?.(scheme, token); ctx.capture?.auth?.(scheme, token); },
-    explicit: (key, value) => { capture.explicit?.(key, value); ctx.capture?.explicit?.(key, value); },
+    explicit: (key, value, confirmed) => { capture.explicit?.(key, value, confirmed); ctx.capture?.explicit?.(key, value, confirmed); },
     found: (key, values, kind) => { capture.found(key, values, kind); ctx.capture?.found(key, values, kind); },
     unparsed: () => ctx.capture?.unparsed(),
     leaf: ctx.capture?.leaf,
@@ -1081,7 +1093,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       unparsed: () => { refused = true; ctx.capture?.unparsed(); },
     } });
     spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)),
-      ...outsideTagLabels(body, mergeSpans([...whole.spans(body), ...local.spans(body)]), (name) => whole.hasLabel(name) || local.hasLabel(name)), ...knownSpans(ctx.registry, body)];
+      ...whole.spans(body), ...local.derivedSpans(body), ...knownSpans(ctx.registry, body)];
   }
   const out = form ? emit(body, readTop(body, { ...ctx, capture: forward }, (view, l) => redactParams(view, l)),
     mergeSpans(spans).map(([start, end]): Edit => [start, end, quiet(ctx), true])) : undefined;
@@ -1112,7 +1124,7 @@ function redactTextLocally(text: string, ctx: Context): string {
 
 function scrubDerived(text: string, registry: Registry): string {
   if (registry.has(text)) return registry.scrub(text);
-  return applySpans(text, outsideTagLabels(text, registry.spans(text), registry.hasLabel));
+  return applySpans(text, registry.derivedSpans(text));
 }
 
 /**
@@ -1153,25 +1165,30 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
     while (e < elements.length && elements[e][0] < start) e += 1;
     const inside = e > 0 && elements[e - 1][1] > start;
     if (inside || (e < elements.length && elements[e][0] < end)) {
+      const replayPrefix = (bound: number): void => {
+        if (!captured || bound <= start) return;
+        // A markup opener or an attribute's closing quote ends the reading. A '>' may be part of the userinfo.
+        const prefix = text.slice(start, bound);
+        const quote = text[start - 1];
+        const stop = prefix.search(quote === "'" ? /[<']/ : quote === '"' ? /[<"]/ : /</);
+        if (stop < 0 && bound === end) captured();
+        else for (const [, , , replay] of urlTokenEdits(stop < 0 ? prefix : prefix.slice(0, stop), ctx)) replay?.();
+      };
       let from = start;
       if (inside) {
         const bound = Math.min(end, Math.max(start, (closeTags[e - 1] ??= Math.max(elements[e - 1][0], text.lastIndexOf("<", elements[e - 1][1] - 1)))));
         const stop = text.slice(start, bound).indexOf(text[start - 1] === '"' || text[start - 1] === "'" ? text[start - 1] : ">");
         const maskedEnd = stop < 0 ? bound : start + stop;
         kept.push([start, maskedEnd]);
-        if (captured && maskedEnd > start) {
-          const markup = text.slice(start, maskedEnd).search(/[<>]/);
-          const captureEnd = markup < 0 ? maskedEnd : start + markup;
-          if (captureEnd === end) captured();
-          else if (captureEnd > start) {
-            for (const [, , , replay] of urlTokenEdits(text.slice(start, captureEnd), ctx)) replay?.();
-          }
-        }
+        replayPrefix(bound);
         from = Math.min(end, elements[e - 1][1]);
       }
       for (; from < end; e += 1) {
         const to = e < elements.length && elements[e][0] < end ? Math.max(from, text.lastIndexOf("<", elements[e][0])) : end;
-        if (from === start || (depth > 0 && to > from)) kept.push([from, to]);
+        if (from === start || (depth > 0 && to > from)) {
+          kept.push([from, to]);
+          if (from === start) replayPrefix(to);
+        }
         else if (to > from) pieces.push([from, to]);
         if (to === end) break;
         from = Math.min(end, Math.max(to, elements[e][1]));

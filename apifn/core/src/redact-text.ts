@@ -104,12 +104,12 @@ const MASKED_VALUE = /^\[REDACTED(?:: [a-z ]{1,50})?\](?=[&\s]|$)/;
 
 export function keywordSpans(
   text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = [], elements: UrlRange[] = [],
-  capture?: { auth?(scheme: string, token: string): void; explicit?(key: string, value: string): void },
+  capture?: { auth?(scheme: string, token: string): void; explicit?(key: string, value: string, confirmed: boolean): void },
 ): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
-  const credential = (key: string, from: number, to: number): void => {
+  const credential = (key: string, from: number, to: number, confirmed: boolean): void => {
     spans.push([from, to]);
-    capture?.explicit?.(decodeEscapes(key), text.slice(from, to));
+    capture?.explicit?.(decodeEscapes(key), text.slice(from, to), confirmed);
   };
   let url = 0;
   let startFrom = 0;
@@ -213,7 +213,7 @@ export function keywordSpans(
       const baseEnd = text[end] === "=" && valueStart === end + 1 && isBaseBodyKey(token) ? baseValueEnd(text, valueStart) : -1;
       // A value that starts with a marker (token=[REDACTED]V, redacted before) is judged by what follows the marker.
       if (baseEnd > valueStart && (text.startsWith(REDACTED, valueStart) || !/["'{[(<\\]/.test(text.slice(valueStart, baseEnd))) && !(KNOWN_AUTH_SCHEMES.has(text.slice(valueStart, baseEnd).toLowerCase()) && /^[ \t]+\S/.test(text.slice(baseEnd, baseEnd + 2)))) {
-        credential(token, valueStart, baseEnd);
+        credential(token, valueStart, baseEnd, true);
         keyCovered = Math.max(keyCovered, baseEnd);
         continue;
       }
@@ -250,12 +250,18 @@ export function keywordSpans(
           const attributes = text.slice(valueStart, tagEnd + 1); // the tag's own window, never the text before it (linear)
           const quote = valueStart + Math.max(attributes.lastIndexOf('"'), attributes.lastIndexOf("'"));
           if (quote > valueStart && text[separator - 1] === ">") spans.push([valueStart, quote]);
-          if (valueEnd > tagEnd + 1) credential(token, tagEnd + 1, valueEnd);
+          if (valueEnd > tagEnd + 1) credential(token, tagEnd + 1, valueEnd, true);
           keyCovered = Math.max(valueEnd, tagEnd, closeEnd);
           continue;
         }
       }
-      if (valueEnd > valueStart) credential(token, valueStart, valueEnd);
+      if (valueEnd > valueStart) {
+        // A field at the start of a line (or in explicit markup) is stronger evidence than a key word in prose.
+        let lead = word - 1;
+        if (text[lead] === '"' || text[lead] === "'") lead -= 1;
+        while (text[lead] === " " || text[lead] === "\t") lead -= 1;
+        credential(token, valueStart, valueEnd, equals || tag.element === true || lead < 0 || isLineBreak(text.charCodeAt(lead)));
+      }
       // Keep scanning inside the value for credential names in value position, but not for more keys.
       keyCovered = Math.max(valueEnd, closeEnd);
       continue;
@@ -323,30 +329,39 @@ export function applySpans(text: string, spans: Array<[number, number]>): string
 }
 
 const TAG_LABEL = /<(\/?)([\p{L}_][\p{L}\p{N}_.:-]{0,318})(?=[\s/>])/gu;
-export const tagLabelNames = (text: string): Set<string> => new Set(Array.from(text.matchAll(TAG_LABEL), (tag) => tag[2]));
-
-/** Keep incidental markup fragments while masking a label that is itself a known credential. */
-export function outsideTagLabels(text: string, spans: UrlRange[], isCredential: (label: string) => boolean): UrlRange[] {
-  if (!spans.length || !text.includes("<")) return spans;
-  const tags: UrlRange[] = [];
+function* markupLabels(text: string, pairedClosers: boolean): Generator<[string, number, number]> {
   const open = new Set<string>();
   for (const match of text.matchAll(TAG_LABEL)) {
     const [label, closing, name] = match;
-    if (closing && !open.has(name)) continue;
+    if (closing && pairedClosers && !open.has(name)) continue;
     const end = match.index! + label.length;
-    if (!isCredential(name)) tags.push([match.index!, end]);
+    yield [name, match.index!, end];
     if (closing) continue;
-    open.add(name);
+    if (pairedClosers) open.add(name);
     // Read quoted values whole, so a greater-than sign in an attribute does not end the markup.
     const attributes = text.slice(end, end + 640);
     for (const part of attributes.matchAll(/"(?:[^"]*)"|'(?:[^']*)'|\s+([\p{L}_][\p{L}\p{N}_.:-]*)(?=\s*=)|[<>"']/gu)) {
       if (part[0].length === 1) break;
-      if (part[1] && !isCredential(part[1])) {
+      if (part[1]) {
         const start = end + part.index! + part[0].length - part[1].length;
-        tags.push([start, start + part[1].length]);
+        yield [part[1], start, start + part[1].length];
       }
     }
   }
+}
+
+export function tagLabelNames(text: string): Set<string> {
+  const names = new Set<string>();
+  for (const [name, start] of markupLabels(text, false)) {
+    names.add(name);
+    if (text.startsWith("</", start)) names.add(`/${name}`);
+  }
+  return names;
+}
+
+/** The parts of a match that fall outside tag and attribute labels. */
+export function outsideTagLabels(text: string, spans: UrlRange[]): UrlRange[] {
+  const tags = Array.from(markupLabels(text, true), ([, start, end]): UrlRange => [start, end]);
   return partitionSpans(spans, mergeSpans(tags))[0];
 }
 
