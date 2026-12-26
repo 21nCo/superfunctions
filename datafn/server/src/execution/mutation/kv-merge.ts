@@ -175,7 +175,6 @@ export async function updateKvRecordMerging(params: {
   rejectNonObjectValue?: boolean;
 }): Promise<Record<string, unknown>> {
   const { db, resource, id, namespace, data, inTransaction, rejectNonObjectValue } = params;
-  const checkStoredValue = rejectNonObjectValue && isPlainObject(data.value);
   const where: WhereClause[] = [{ field: "id", operator: "eq", value: id }];
   const strictUpdateNotFound =
     db.capabilities?.operations?.strictUpdateNotFound === true;
@@ -188,8 +187,8 @@ export async function updateKvRecordMerging(params: {
     });
     if (!row) throw notFound();
     // A null value can still receive its first object patch.
-    if (checkStoredValue && (row.value ?? null) !== null && !isPlainObject(row.value)) {
-      throw new KvMergeInvalidValueError();
+    if (rejectNonObjectValue && (row.value ?? null) !== null && !isPlainObject(row.value)) {
+      throw new KvMergeInvalidValueError("Invalid KV merge: existing value is not an object");
     }
     return row;
   };

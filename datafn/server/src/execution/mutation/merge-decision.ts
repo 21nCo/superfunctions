@@ -6,24 +6,17 @@ export type MergeExecutionResult =
   | { ok: true; mode: "update" | "create" | "update-retry" }
   | { ok: false; code: "NOT_FOUND" | "DFQL_INVALID" | "INTERNAL"; message: string; path: string; error?: unknown };
 
-export class KvMergeInvalidValueError extends Error {
-  constructor() {
-    super("Invalid KV merge: existing value is not an object");
-  }
-}
+export class KvMergeInvalidValueError extends Error {}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function isNotFoundError(error: any): boolean {
+  if (error instanceof KvMergeInvalidValueError) return false;
   // A KV merge's own failures are never a missing record, whatever key their
   // message names (kv-merge.ts).
-  if (
-    error instanceof KvMergeInvalidValueError ||
-    error?.name === "KvMergeContentionError" ||
-    error?.name === "KvMergeUnsupportedError"
-  ) {
+  if (error?.name === "KvMergeContentionError" || error?.name === "KvMergeUnsupportedError") {
     return false;
   }
   const message = String(error?.message || "").toLowerCase();

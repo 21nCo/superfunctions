@@ -90,10 +90,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
     return { ok: true as const, key };
   }
 
-  async function validateStoredMergeValue(id: string): Promise<void> {
-    // Check the local value when available. The server validates its own value.
-    const record = await storage?.getRecord(KV_RESOURCE_NAME, id);
-    const existing = record?.value ?? null;
+  function validateMergeValue(existing: unknown): asserts existing is Record<string, unknown> | null {
     if (existing !== null && (typeof existing !== "object" || Array.isArray(existing))) {
       throwClientError("DFQL_INVALID", "Invalid KV merge: existing value is not an object", {
         path: "value",
@@ -178,7 +175,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
             debounceKey,
             {
               resource: KV_RESOURCE_NAME,
-              operation: "merge",
+              operation: "replace",
               id,
               record: { value },
               clientId,
@@ -192,6 +189,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
               // set would be applied as a merge.
               const sent = await sendMutation(key, {
                 ...mutation,
+                operation: "merge",
                 record: { value },
                 mutationId,
               });
@@ -242,7 +240,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
       const id = kvId(key);
 
       const executeMutation = async () => {
-        if (storage) await validateStoredMergeValue(id);
+        if (storage) validateMergeValue(await this.get(key));
         // Send patch as { value: patch } and let the deep merge logic handle it
         // The storage adapter's mergeRecord will do one-level deep merge:
         // existing: { id: "kv:k", value: { a: 1, b: 2 } }
@@ -264,6 +262,14 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         // If debounceMs is provided, use the DebouncerMap
         if (params?.debounceMs !== undefined && params.debounceMs > 0) {
           const debounceKey = `kv:${key}`;
+          const pending = debouncerMap.pendingMutation(debounceKey, Date.now());
+          if (pending?.operation === "replace") {
+            // The queued set will replace the value, so merge into its payload.
+            const value = pending.record?.value ?? null;
+            validateMergeValue(value);
+            return await this.set(key, { ...value, ...patch }, params);
+          }
+
           // Store patch fields at the top level of record so they merge correctly
           await debouncerMap.set(
             debounceKey,
@@ -278,7 +284,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
             },
             params.debounceMs,
             async (mutation) => {
-              if (storage) await validateStoredMergeValue(id);
+              if (storage) validateMergeValue(await this.get(key));
 
               // mutation.record now contains the accumulated patch fields
               // Wrap it in { value: patch } and let deep merge handle it

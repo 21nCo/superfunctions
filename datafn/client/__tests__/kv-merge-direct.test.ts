@@ -59,3 +59,33 @@ it.each([undefined, 20])("returns the server's refusal with debounceMs=%s", asyn
     await client.destroy();
   }
 });
+
+it.each([
+  { kind: "an object", value: { order: 1 }, expected: { order: 1, theme: "dark" } },
+  { kind: "text", value: "plain", expected: "plain" },
+])("merges after a pending set of $kind without changing its replace semantics", async ({ value, expected }) => {
+  const { client, remote } = createDirectClient();
+  const options = { debounceMs: 20 };
+  try {
+    const set = client.kv.set("prefs", value, options);
+    const merge = client.kv.merge("prefs", { theme: "dark" }, options);
+    await expect(set).resolves.toEqual({ ok: true, key: "prefs" });
+    if (typeof value === "string") {
+      await expect(merge).resolves.toMatchObject({
+        ok: false,
+        error: { code: "DFQL_INVALID", details: { path: "value" } },
+      });
+    } else {
+      await expect(merge).resolves.toEqual({ ok: true, key: "prefs" });
+    }
+    expect(remote.mutation).toHaveBeenCalledTimes(1);
+    expect(remote.mutation).toHaveBeenCalledWith(expect.objectContaining({
+      operation: "merge",
+      record: { value: expected },
+      mutationId: expect.stringMatching(/^kv-set-/),
+    }));
+    expect(remote.query).not.toHaveBeenCalled();
+  } finally {
+    await client.destroy();
+  }
+});
