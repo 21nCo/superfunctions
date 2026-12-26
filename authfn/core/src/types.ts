@@ -332,6 +332,7 @@ export type AuthFnEventType =
   | 'authfn.routing.assertion_rejected'
   | 'authfn.routing.directory_unavailable'
   | 'authfn.routing.cell_unavailable'
+  | 'authfn.routing.backend_unavailable'
   | 'authfn.placement_context.issued'
   | 'authfn.placement_context.rejected'
   | 'authfn.placement_context.verified'

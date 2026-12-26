@@ -1,0 +1,290 @@
+import type { AuthFnEventInput } from '../types.js';
+import { AuthFnConfigError, AuthFnError, AuthFnUnauthenticatedError, AuthFnValidationError } from './errors.js';
+import { jsonError, resolveRequestId } from '../http/envelopes.js';
+import { AUTHFN_MAX_BODY_BYTES, assertAuthRequestBodyLimit } from '../http/body-limit.js';
+
+/** AuthFn's public routes outside the base path; the gateway serves them before any declaration. */
+const AUTHFN_GLOBAL_PATHS = ['/environment', '/discovery', '/regions/lookup'];
+const LITERAL_SEGMENT = /^(?!\.{1,2}$)[a-z0-9._~-]+$/;
+/** Fetch refuses to send the excluded three. */
+const METHOD = /^(?!(?:CONNECT|TRACE|TRACK)$)[A-Z][A-Z-]*$/;
+const HOP_BY_HOP_HEADERS = [
+  'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
+  'te', 'trailer', 'transfer-encoding', 'upgrade'
+];
+/** Also what the runtime writes itself, and headers some backends route by instead of the URL. */
+const DROPPED_REQUEST_HEADERS = [
+  ...HOP_BY_HOP_HEADERS, 'content-length', 'expect', 'host', 'x-forwarded-port', 'x-forwarded-prefix',
+  'x-http-method', 'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url'
+];
+
+export interface AuthFnGatewayProtectedRoute {
+  /**
+   * An absolute path. A segment is literal text, `*` (any one segment) or, only at the end, `**`
+   * (any number of segments, or none). The most specific path wins: compared from the left,
+   * literal text comes before `*`, which comes before `**`.
+   */
+  path: string;
+  /** Upper-case methods; every method when left out. Any other method on this path is refused. */
+  methods?: readonly string[];
+  /** The ID of a configured backend. */
+  backend: string;
+}
+
+/**
+ * Decides whether a protected request may reach its backend. It runs once per request, before the
+ * body is read. `request` has the method, the URL and exactly the headers the backend would get.
+ * Only `admitted: true` admits. Throw an `AuthFnError` to choose the refusal.
+ */
+export type AuthFnGatewayAdmission = (input: {
+  request: Request;
+  route: Readonly<AuthFnGatewayProtectedRoute>;
+}) => Promise<{ admitted: boolean }> | { admitted: boolean };
+
+export interface AuthFnGatewayProtectedRoutesOptions {
+  /** Backends by ID. `baseUrl` is an http or https origin without a path. */
+  backends: Readonly<Record<string, { baseUrl: string }>>;
+  routes: readonly AuthFnGatewayProtectedRoute[];
+  /** Required: a gateway that declares protected routes without it is refused when it is created. */
+  admit: AuthFnGatewayAdmission;
+  /** Body-size limit for protected routes. Defaults to the AuthFn limit (64 KiB). */
+  maxBodyBytes?: number;
+}
+
+interface CompiledRoute {
+  route: Readonly<AuthFnGatewayProtectedRoute>;
+  origin: string;
+  key: string;
+  segments: string[];
+}
+
+/**
+ * Returns the handler for declared routes. It answers null for a path no declaration owns.
+ * `clientHeaders` come without the headers only the gateway may set.
+ */
+export function createProtectedRouteHandler(
+  options: AuthFnGatewayProtectedRoutesOptions,
+  gateway: {
+    basePath: string;
+    publicAuthority: string;
+    emit(request: Request, type: AuthFnEventInput['type'], metadata: Record<string, unknown>): Promise<void>;
+  }
+): (request: Request, pathname: string, clientHeaders: Headers) => Promise<Response> | Response | null {
+  requireFields(options, ['backends', 'routes', 'admit', 'maxBodyBytes'], 'protectedRoutes');
+  const { admit, maxBodyBytes = AUTHFN_MAX_BODY_BYTES } = options;
+  if (typeof admit !== 'function') throw invalid('protectedRoutes.admit must be a function');
+  if (gateway.basePath === '/') throw invalid('protectedRoutes require a basePath other than /');
+  const routes = compileRoutes(options, gateway.basePath.toLowerCase());
+  const authority = new URL(gateway.publicAuthority);
+
+  function refuse(request: Request, error: unknown): Response {
+    if (request.body && !request.body.locked) void request.body.cancel().catch(() => undefined);
+    return jsonError(request, error);
+  }
+
+  async function serve(request: Request, { route, origin }: CompiledRoute, clientHeaders: Headers): Promise<Response> {
+    const { method, signal } = request;
+    const { pathname, search } = new URL(request.url);
+    const unavailable = async (error: unknown) => {
+      const errorType = signal.aborted ? 'CLIENT_ABORTED' : transportErrorCode(error);
+      await gateway.emit(request, 'authfn.routing.backend_unavailable', {
+        outcome: 'unknown', backendId: route.backend, errorType
+      });
+      return new AuthFnError('AUTHFN_BACKEND_UNAVAILABLE', 'The backend did not return a usable response', { status: 502 });
+    };
+    try {
+      const headers = withoutHeaders(clientHeaders, DROPPED_REQUEST_HEADERS);
+      headers.set('accept-encoding', 'identity');
+      headers.set('x-forwarded-host', authority.host);
+      headers.set('x-forwarded-proto', authority.protocol.slice(0, -1));
+      headers.set('x-request-id', resolveRequestId(request));
+      const decision = await admit({ request: new Request(request.url, { method, headers }), route });
+      if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
+      await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
+      const body = request.body ? await request.arrayBuffer() : undefined;
+      let response: Response;
+      try {
+        // The origin is configured and a pathname starts with `/`, so the request cannot change where this goes.
+        response = passOn(
+          await fetch(`${origin}${pathname}${search}`, { method, headers, body, signal, redirect: 'manual' }),
+          unavailable
+        );
+      } catch (error) {
+        throw await unavailable(error);
+      }
+      await gateway.emit(request, 'authfn.routing.forwarded', { outcome: 'success', backendId: route.backend });
+      return response;
+    } catch (error) {
+      return refuse(request, error);
+    }
+  }
+
+  return (request, pathname, clientHeaders) => {
+    const { names, ambiguous } = readPath(pathname);
+    // Backends disagree on what an ambiguous path means. Every reading is made of these names in
+    // this order, so a declaration whose literal segments do not occur in them cannot be meant.
+    if (ambiguous) {
+      return !names || routes.some(({ segments }) => couldMean(segments, names))
+        ? refuse(request, new AuthFnValidationError('Request path is ambiguous'))
+        : null;
+    }
+    const owner = routes.find(({ segments }) => matches(segments, names!));
+    if (!owner) return null;
+    const declared = routes.filter(({ key }) => key === owner.key);
+    const matched = declared.find(({ route: { methods } }) => !methods || methods.includes(request.method));
+    if (matched) return serve(request, matched, clientHeaders);
+    const response = refuse(request, new AuthFnError('AUTHFN_METHOD_NOT_ALLOWED', 'Method not allowed', { status: 405 }));
+    response.headers.set('allow', declared.flatMap(({ route: { methods } }) => methods ?? []).join(', '));
+    return response;
+  };
+}
+
+/** Validates and copies the declarations, the most specific path first. */
+function compileRoutes(options: AuthFnGatewayProtectedRoutesOptions, basePath: string): CompiledRoute[] {
+  const origins = new Map(Object.entries(options.backends ?? {}).map(([id, backend]) => {
+    requireFields(backend, ['baseUrl'], `backend ${JSON.stringify(id)}`);
+    return [id, readOrigin(id, backend.baseUrl)];
+  }));
+  if (!Array.isArray(options.routes)) throw invalid('protectedRoutes.routes must be an array');
+  const compiled: CompiledRoute[] = [];
+  for (const declared of options.routes as readonly AuthFnGatewayProtectedRoute[]) {
+    requireFields(declared, ['path', 'methods', 'backend'], 'protected route');
+    const { path, backend } = declared;
+    const label = `protected route ${JSON.stringify(path)}`;
+    const key = String(path).toLowerCase();
+    const segments = key === '/' ? [] : key.slice(1).split('/');
+    if (!key.startsWith('/') || !segments.every((segment, index) => segment === '*'
+      || (segment === '**' && index === segments.length - 1) || LITERAL_SEGMENT.test(segment))) {
+      throw invalid(`${label} must be an absolute path of literal, * and final ** segments`);
+    }
+    if (AUTHFN_GLOBAL_PATHS.includes(key) || [basePath, '/.well-known'].some((own) => `${key}/`.startsWith(`${own}/`))) {
+      throw invalid(`${label} belongs to AuthFn`);
+    }
+    const origin = origins.get(backend);
+    if (!origin) throw invalid(`${label} names a backend that is not configured`);
+    const methods = declared.methods === undefined ? undefined : Array.from(declared.methods);
+    if (methods && (methods.length === 0 || !methods.every((method) => METHOD.test(method)))) {
+      throw invalid(`${label} methods must be upper-case HTTP methods`);
+    }
+    if (compiled.some((other) => other.key === key
+      && (!methods || !other.route.methods || methods.some((method) => other.route.methods!.includes(method))))) {
+      throw invalid(`${label} is declared twice for a method`);
+    }
+    compiled.push({ route: Object.freeze({ path, methods: methods && Object.freeze(methods), backend }), origin, key, segments });
+  }
+  // One digit per segment, so the text order of the ranks is the order of precedence.
+  const rank = ({ segments }: CompiledRoute) => segments.map((s) => ['*', '**'].indexOf(s) + 1).join('');
+  return compiled.sort((a, b) => (rank(a) < rank(b) ? -1 : Number(rank(a) > rank(b))));
+}
+
+/** An origin only, so the path a backend receives is always the path that was matched. */
+function readOrigin(id: string, baseUrl: string): string {
+  const url = URL.canParse(baseUrl) ? new URL(baseUrl) : null;
+  if (!url || !/^https?:$/.test(url.protocol) || url.href !== `${url.origin}/`) {
+    // The value is left out: it may hold a credential.
+    throw invalid(`backend ${JSON.stringify(id)} baseUrl must be an http or https origin without a path`);
+  }
+  return url.origin;
+}
+
+function requireFields(value: unknown, allowed: readonly string[], label: string): void {
+  if (!value || typeof value !== 'object' || Object.keys(value).some((key) => !allowed.includes(key))) {
+    throw invalid(`${label} must be an object with only these fields: ${allowed.join(', ')}`);
+  }
+}
+
+function invalid(problem: string): AuthFnConfigError {
+  return new AuthFnConfigError(`AuthFn ${problem}`);
+}
+
+/**
+ * The names routes are compared by: percent-decoded, in lower case and without `;parameters` or
+ * one trailing slash, so a spelling a lenient backend takes for the route is the route.
+ * `ambiguous` marks a path backends split or resolve differently; `names` is null when it has
+ * control characters or too many layers of encoding to read.
+ */
+function readPath(pathname: string): { names: string[] | null; ambiguous: boolean } {
+  const names: string[] = [];
+  let ambiguous = false;
+  for (const segment of pathname.replace(/\/$/, '').split('/').slice(1)) {
+    const once = decodeAscii(segment);
+    const decoded = decodeAscii(decodeAscii(decodeAscii(once)));
+    if (decodeAscii(decoded) !== decoded || /[\x00-\x1f\x7f]/.test(decoded)) return { names: null, ambiguous: true };
+    const parts = decoded.split(/[/\\]/).map((part) => part.split(';')[0]!.toLowerCase());
+    if (decoded !== once || parts.length > 1 || /^\.{0,2}$/.test(parts[0]!)) ambiguous = true;
+    names.push(...parts);
+  }
+  return { names, ambiguous };
+}
+
+/** Declared segments are ASCII, so an encoded byte outside it can stay as it is. */
+function decodeAscii(text: string): string {
+  return text.replace(/%([0-7][0-9a-f])/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+}
+
+function matches(segments: readonly string[], names: readonly string[]): boolean {
+  const open = segments.at(-1) === '**';
+  const fixed = open ? segments.slice(0, -1) : segments;
+  return (open ? names.length >= fixed.length : names.length === fixed.length)
+    && fixed.every((segment, index) => segment === '*' || segment === names[index]);
+}
+
+function couldMean(segments: readonly string[], names: readonly string[]): boolean {
+  const literals = segments.filter((segment) => !segment.startsWith('*'));
+  let found = 0;
+  for (const name of names) if (name === literals[found]) found += 1;
+  return found === literals.length;
+}
+
+/** Copies the headers without `dropped`, the gateway's own and those `Connection` names. */
+function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
+  // CGI and WSGI backends read `_` and `-` in a header name as the same character.
+  const plain = (key: string) => key.trim().toLowerCase().replace(/_/g, '-');
+  const all = [...dropped, ...(input.get('connection') ?? '').split(',').map(plain)];
+  const headers = new Headers(input);
+  input.forEach((_value, key) => {
+    if (all.includes(plain(key)) || /^x-authfn-(routing|caller)-/.test(plain(key))) headers.delete(key);
+  });
+  return headers;
+}
+
+/**
+ * The backend's response for the client. It throws for one that cannot be passed on. The body is
+ * streamed; when the backend breaks off, the stream fails with the gateway's own error.
+ */
+function passOn(response: Response, unavailable: (error: unknown) => Promise<AuthFnError>): Response {
+  const { status, statusText } = response;
+  const headers = withoutHeaders(response.headers, HOP_BY_HOP_HEADERS);
+  const encoding = headers.get('content-encoding');
+  const reader = response.body?.getReader();
+  const body = reader && new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (error) {
+        controller.error(await unavailable(error));
+      }
+    },
+    cancel: (reason) => reader.cancel(reason)
+  }, { highWaterMark: 0 });
+  try {
+    if (encoding !== null) {
+      // None was asked for. `fetch` decodes gzip on every runtime, and keeps these two headers.
+      if (!/^(gzip|identity)$/i.test(encoding)) throw new TypeError('Unsupported content encoding');
+      headers.delete('content-encoding');
+      headers.delete('content-length');
+    }
+    return new Response(body, { status, statusText, headers });
+  } catch (error) {
+    void reader?.cancel().catch(() => undefined);
+    throw error;
+  }
+}
+
+/** The runtime's own code, such as `ECONNREFUSED`, for the operator's event only. */
+function transportErrorCode(error: unknown): string {
+  const code = (error as { cause?: { code?: unknown } } | undefined)?.cause?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'UNKNOWN';
+}
