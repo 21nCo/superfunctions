@@ -255,7 +255,7 @@ describe('stored file generations', () => {
     await expect(finish()).rejects.toMatchObject({ status: 403 });
     expect(insert).toHaveBeenCalledOnce();
     expect(await storedFile(database, fileId)).toMatchObject({ generationId: replacement.generationId, currentVersionId: versionId });
-    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId, generationId: replacement.generationId }]);
+    await expectListed(fileFn, fileId, [versionId]);
   });
 
   it('reads unstamped rows and marks the file at the next upload', async () => {
@@ -955,6 +955,38 @@ describe('stored file generations', () => {
     const [refused] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
     expect(refused).toMatchObject({ status: 'refused', completionPublication: { versionId: '' } });
     expect(await storedFile(database, fileId)).toMatchObject({ currentVersionId: versionId });
+  });
+
+  it.each(['imported again', 'deleted'])('keeps the version of a refused replacement only while a file has its ID (%s)', async (state) => {
+    const { database, fileFn, importNote, objects } = setup();
+    const { file: { fileId } } = await importNote();
+    const finish = await stageUpload(fileFn, fileId);
+    // The call stores its version and stops before it moves the file.
+    const update = database.update.bind(database);
+    const interrupted = vi.spyOn(database, 'update').mockImplementation(async (params) => {
+      if (params.model === 'files') throw new Error('test file update interrupted');
+      return update(params);
+    });
+    await expect(finish()).rejects.toThrow('test file update interrupted');
+    interrupted.mockRestore();
+    const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+    const { versionId, storageKey } = session.completionPublication!;
+    const versionWhere = [{ field: 'versionId', operator: 'eq' as const, value: versionId }];
+    expect(await database.findOne({ model: 'fileVersions', where: versionWhere, namespace })).not.toBeNull();
+    expect(objects.has(storageKey)).toBe(true);
+    // A delete that read the sessions before this one was publishing.
+    await database.delete({ model: 'files', where: fileWhere(fileId), namespace });
+    if (state === 'imported again') await importNote();
+
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    const kept = state === 'imported again';
+    expect(await database.findOne({ model: 'fileVersions', where: versionWhere, namespace }) !== null).toBe(kept);
+    expect(objects.has(storageKey)).toBe(kept);
+    if (!kept) return;
+    // Deleting the file removes what the refusal kept.
+    await fileFn.services.files.deleteFile(fileId, owner);
+    expect(await storedVersions(database, fileId)).toEqual([]);
+    expect(objects.has(storageKey)).toBe(false);
   });
 
   it('keeps the artifacts of a stored version that a processing job cannot match to its file', async () => {
