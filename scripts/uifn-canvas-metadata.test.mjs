@@ -349,8 +349,10 @@ test('one opt-in registry write takes only our own versions and the fingerprint 
   generate('--write', '--unsigned-own-versions');
   const bytes = written(catalogPath);
   assert.ok(bytes.equals(Buffer.from(`${JSON.stringify(expected, null, 2)}\n`)), 'only the named fields leave the catalog');
-  assert.ok(written(catalogModulePath).includes(`export const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(bytes.toString('utf8'))};\n`));
-  assert.ok(!written(catalogModulePath).includes('generatorSha256'));
+  assert.ok(written(catalogModulePath).toString('utf8').endsWith(`
+export const REGISTRY_CATALOG_PAYLOAD: RegistryCatalogPayload = ${JSON.stringify(expected, null, 2)};
+export const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(bytes.toString('utf8'))};
+`), 'the module exports the same catalog');
   assert.deepEqual(JSON.parse(written(ownVersionsPath)), versions);
   const generatorSources = ['uifn-delivery-generator.mjs', 'generate-uifn-phase-16.mjs'].map((name) => read(`scripts/${name}`)).join('\n');
   assert.equal(JSON.parse(written(deliveryManifestPath)).generatorSha256, sha256(generatorSources));
@@ -370,12 +372,29 @@ test('one opt-in registry write takes only our own versions and the fingerprint 
   setVersion('solid', '^99.0.0');
   assert.throws(() => generate('--write'), /Expected @uifn\/solid and an exact SemVer version/);
 
-  // A missing or unreadable catalog carries no opt-in.
+  // A missing, unreadable or mixed catalog carries no opt-in.
   setVersion('solid', '99.0.4');
-  for (const discard of [() => rmSync(file), () => writeFileSync(file, '{')]) {
+  const damage = (change) => () => {
+    const catalog = JSON.parse(bytes);
+    change(catalog);
+    writeFileSync(file, JSON.stringify(catalog));
+  };
+  for (const discard of [
+    () => rmSync(file),
+    () => writeFileSync(file, '{'),
+    damage((catalog) => { catalog.generatorSha256 = 'test-fingerprint'; }),
+    damage(({ artifacts }) => { artifacts.at(-1).provenance.generatorSha256 = 'test-fingerprint'; }),
+    damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies[0].version = '99.0.0'; }),
+    damage(({ artifacts }) => { artifacts.at(-1).frameworks.solid.dependencies.shift(); }),
+  ]) {
     generate('--write', '--unsigned-own-versions');
+    const leftover = written(ownVersionsPath);
     discard();
     generate('--write');
+    assert.throws(() => written(ownVersionsPath), { code: 'ENOENT' });
+    generate('--check');
+    writeFileSync(path.join(path.dirname(file), 'own-versions.json'), leftover);
+    assert.throws(() => generate('--check'), /own-versions\.json/);
     const catalog = JSON.parse(written(catalogPath));
     for (const { generatorSha256, provenance, frameworks } of catalog.artifacts) {
       assert.equal(generatorSha256, catalog.generatorSha256);

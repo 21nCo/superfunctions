@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -136,6 +136,7 @@ const generatorSources = [
 ].join('\n');
 const currentGeneratorSha256 = sha256(generatorSources);
 const catalogPath = 'uifn/registry/generated/catalog.json';
+const ownVersionsPath = 'uifn/registry/generated/own-versions.json';
 const existingCatalog = readExistingCatalog();
 const includeCanvasMetadata = process.argv.includes('--canvas-metadata') || Object.hasOwn(existingCatalog ?? {}, 'canvasMetadataSha256');
 const usePackagePeerRanges = process.argv.includes('--package-peer-ranges') || recordsPackagePeerRanges(existingCatalog);
@@ -161,14 +162,16 @@ function recordsPackagePeerRanges(catalog) {
       && isBoundedSemverRange(dependency.version))
   )));
 }
-// Only the opt-in form has no fingerprint and names our packages without a version.
+// Only a catalog that has the opt-in form throughout keeps it: no fingerprint, and each
+// of our packages named without a version. A damaged or mixed one gives the old form.
 function recordsUnsignedOwnVersions(catalog) {
-  if (Object.hasOwn(catalog ?? {}, 'generatorSha256')) return false;
-  return list(catalog?.artifacts).some((artifact) => frameworks.some((framework) => (
-    list(artifact?.frameworks?.[framework]?.dependencies).some((dependency) => (
-      ownPackages.some((packageDir) => dependency?.name === `@uifn/${packageDir}`) && !Object.hasOwn(dependency, 'version')
-    ))
-  )));
+  const artifacts = list(catalog?.artifacts);
+  return artifacts.length > 0
+    && [catalog, ...artifacts, ...artifacts.map((artifact) => artifact?.provenance)].every((entry) => !Object.hasOwn(entry ?? {}, 'generatorSha256'))
+    && artifacts.every((artifact) => frameworks.every((framework) => [...sharedPackages, framework].every((packageDir) => {
+      const entries = list(artifact?.frameworks?.[framework]?.dependencies).filter((dependency) => dependency?.name === `@uifn/${packageDir}`);
+      return entries.length > 0 && entries.every((dependency) => !Object.hasOwn(dependency, 'version'));
+    })));
 }
 const definitionSha256 = sha256(definitionSource);
 const sharedDependencies = sharedPackages.map(runtimeDependency);
@@ -282,7 +285,7 @@ const payloadJson = stable(payload);
 const catalogType = includeCanvasMetadata ? 'RegistryCatalogPayload & { canvasMetadataSha256: string }' : 'RegistryCatalogPayload';
 outputs[catalogPath] = payloadJson;
 if (unsignedOwnVersions) {
-  outputs['uifn/registry/generated/own-versions.json'] = stable(Object.fromEntries(ownPackages.map((packageDir) => {
+  outputs[ownVersionsPath] = stable(Object.fromEntries(ownPackages.map((packageDir) => {
     const { name, version } = readUifnPackage(packageDir);
     return [name, version];
   })));
@@ -315,6 +318,13 @@ const failures = materializeOutputs(root, outputs, {
     'uifn/registry/generated/templates',
   ],
 });
+
+// The old form has no own-versions.json, so one left behind would go stale unnoticed.
+if (!unsignedOwnVersions) {
+  const leftover = path.join(root, ownVersionsPath);
+  if (mode === 'write') rmSync(leftover, { force: true });
+  else if (existsSync(leftover)) failures.push({ code: 'UIFN_GENERATED_SOURCE_DRIFT', path: ownVersionsPath, reason: 'unexpected-output' });
+}
 
 if (failures.length) {
   console.error(JSON.stringify({ ok: false, command: 'generate:uifn-phase-16:check', definitionSha256, generatorSha256, catalogSha256, failures }, null, 2));
