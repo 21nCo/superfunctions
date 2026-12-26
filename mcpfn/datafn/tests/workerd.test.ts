@@ -19,6 +19,9 @@ import packageJson from "../package.json" with { type: "json" };
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 
+// A semantic version in >=0.7.0 <0.8.0: no leading zeros and no prerelease.
+const peerRangeVersion = /^0\.7\.(?:0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
 const workerSource = `
 import { createDatafnServer } from "@datafn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters";
@@ -176,7 +179,17 @@ describe("a DataFn McpFn server on Cloudflare Workers (workerd)", () => {
       version: string;
     };
     expect(packageJson.peerDependencies["@datafn/server"]).toBe(">=0.7.0 <0.8.0");
-    expect(/^0\.7\.\d+(?:\+.*)?$/.test(version), version).toBe(true);
+    expect(version).toMatch(peerRangeVersion);
+  });
+
+  it.each([
+    ["0.7.0", true],
+    ["0.7.10", true],
+    ["0.7.01", false],
+    ["0.8.0", false],
+    ["0.8.0-rc.1", false],
+  ])("checks whether %s is a release inside the peer range: %s", (version, accepted) => {
+    expect(peerRangeVersion.test(version)).toBe(accepted);
   });
 
   it("lists only the tools a session's scopes allow", async () => {
