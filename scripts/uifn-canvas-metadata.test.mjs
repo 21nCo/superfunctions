@@ -162,14 +162,16 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
 function registryCheckout(t) {
   const directory = temporaryDirectory(t);
   const manifests = ['components', 'recipes', 'react', 'svelte', 'solid'].map((name) => `uifn/${name}/package.json`);
-  for (const relative of ['scripts', 'uifn/catalog/generated', 'uifn/components/src/styles.css', ...manifests]) {
-    cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
-  }
+  const copy = (relative) => cpSync(path.join(root, relative), path.join(directory, relative), { recursive: true });
+  for (const relative of ['scripts', 'uifn/catalog/generated', 'uifn/components/src/styles.css', ...manifests]) copy(relative);
   const file = path.join(directory, catalogPath);
-  const manifestPath = (framework) => path.join(directory, `uifn/${framework}/package.json`);
-  const manifest = (framework) => JSON.parse(readFileSync(manifestPath(framework), 'utf8'));
+  const manifestPath = (name) => path.join(directory, `uifn/${name}/package.json`);
+  const manifest = (name) => JSON.parse(readFileSync(manifestPath(name), 'utf8'));
   return {
     file,
+    copy,
+    written: (relative) => readFileSync(path.join(directory, relative)),
+    setVersion: (name, version) => writeFileSync(manifestPath(name), JSON.stringify({ ...manifest(name), version })),
     generate: (...args) => run(directory, registryGenerator, ...args),
     packagePeers: () => Object.fromEntries(['react', 'svelte', 'solid'].map((framework) => [framework, manifest(framework).peerDependencies])),
     setPackagePeers: (framework, peerDependencies) => writeFileSync(manifestPath(framework), JSON.stringify({ ...manifest(framework), peerDependencies })),
@@ -302,6 +304,87 @@ test('package peer ranges accept only SemVer ranges for the known framework peer
     assert.deepEqual(artifacts[0].frameworks.solid.dependencies.filter(({ relationship }) => relationship === 'peer'), [
       { name: 'solid-js', version: range, relationship: 'peer' },
     ]);
+  }
+});
+
+const ownNames = ['components', 'recipes', 'react', 'svelte', 'solid'];
+const ownVersionsPath = 'uifn/registry/generated/own-versions.json';
+const catalogModulePath = 'uifn/registry/src/generated/catalog.ts';
+const deliveryManifestPath = 'uifn/registry/generated/delivery-manifest.json';
+
+function signedCheckout(t) {
+  const checkout = registryCheckout(t);
+  // The signed catalog also depends on the bindings that the styled Svelte package asks for.
+  for (const relative of [catalogPath, 'uifn/components-svelte/package.json', 'uifn/svelte/lib/generated']) checkout.copy(relative);
+  return checkout;
+}
+
+test('a plain registry write reproduces the signed catalog byte for byte', (t) => {
+  const { generate, written } = signedCheckout(t);
+  generate('--write');
+  for (const relative of [catalogPath, catalogModulePath, deliveryManifestPath]) {
+    assert.ok(written(relative).equals(read(relative)), relative);
+  }
+  assert.throws(() => written(ownVersionsPath), { code: 'ENOENT' });
+  const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
+  const trustRoot = read('uifn/registry/trust/registry-ed25519-public.pem').toString('utf8');
+  assert.equal(verifyRegistrySignatureEnvelope(written(catalogPath), signature, trustRoot).ok, true);
+});
+
+test('one opt-in registry write takes only our own versions and the fingerprint out of the catalog', (t) => {
+  const { file, generate, written, setVersion } = signedCheckout(t);
+  const versions = Object.fromEntries(ownNames.map((name) => [`@uifn/${name}`, JSON.parse(read(`uifn/${name}/package.json`)).version]));
+  const expected = JSON.parse(read(catalogPath));
+  delete expected.generatorSha256;
+  for (const artifact of expected.artifacts) {
+    delete artifact.generatorSha256;
+    delete artifact.provenance.generatorSha256;
+    for (const { dependencies } of Object.values(artifact.frameworks)) {
+      for (const dependency of dependencies) if (Object.hasOwn(versions, dependency.name)) delete dependency.version;
+    }
+  }
+  delete expected.catalogSha256;
+  expected.catalogSha256 = sha256(`${JSON.stringify(expected, null, 2)}\n`);
+
+  generate('--write', '--unsigned-own-versions');
+  const bytes = written(catalogPath);
+  assert.ok(bytes.equals(Buffer.from(`${JSON.stringify(expected, null, 2)}\n`)), 'only the named fields leave the catalog');
+  assert.ok(written(catalogModulePath).includes(`export const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(bytes.toString('utf8'))};\n`));
+  assert.ok(!written(catalogModulePath).includes('generatorSha256'));
+  assert.deepEqual(JSON.parse(written(ownVersionsPath)), versions);
+  const generatorSources = ['uifn-delivery-generator.mjs', 'generate-uifn-phase-16.mjs'].map((name) => read(`scripts/${name}`)).join('\n');
+  assert.equal(JSON.parse(written(deliveryManifestPath)).generatorSha256, sha256(generatorSources));
+  generate('--check');
+
+  // The form carries forward, so a version bump reaches only the unsigned file.
+  const unchanged = [catalogPath, catalogModulePath, deliveryManifestPath].map((relative) => [relative, written(relative)]);
+  for (const [index, name] of ownNames.entries()) {
+    setVersion(name, `99.0.${index}`);
+    versions[`@uifn/${name}`] = `99.0.${index}`;
+    assert.throws(() => generate('--check'), /own-versions\.json/);
+    generate('--write');
+    assert.deepEqual(JSON.parse(written(ownVersionsPath)), versions);
+    for (const [relative, before] of unchanged) assert.ok(written(relative).equals(before), `${relative} after a bump of ${name}`);
+    generate('--check');
+  }
+  setVersion('solid', '^99.0.0');
+  assert.throws(() => generate('--write'), /Expected @uifn\/solid and an exact SemVer version/);
+
+  // A missing or unreadable catalog carries no opt-in.
+  setVersion('solid', '99.0.4');
+  for (const discard of [() => rmSync(file), () => writeFileSync(file, '{')]) {
+    generate('--write', '--unsigned-own-versions');
+    discard();
+    generate('--write');
+    const catalog = JSON.parse(written(catalogPath));
+    for (const { generatorSha256, provenance, frameworks } of catalog.artifacts) {
+      assert.equal(generatorSha256, catalog.generatorSha256);
+      assert.equal(provenance.generatorSha256, catalog.generatorSha256);
+      for (const { dependencies } of Object.values(frameworks)) {
+        for (const { name, version } of dependencies) if (Object.hasOwn(versions, name)) assert.equal(version, versions[name]);
+      }
+    }
+    assert.match(catalog.generatorSha256, /^[0-9a-f]{64}$/);
   }
 });
 

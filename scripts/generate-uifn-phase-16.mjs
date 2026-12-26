@@ -34,7 +34,15 @@ const signedCatalogs = [
   ['53bf50cdacb8fe548024987505c3ca7f1a25dfa00ca4e4c1caed9488fd0c2adb', '103b1433ed0a92acf9775b091404f15a04f43a990b2b34a52f3878302d6fc91e'],
   ['c8cd96978444ec8e2a62b62f0e6e087cb71746823f99e8db4cd5c6f4131064d7', 'ec385d2cc40f0f5b4b92ff80a462389e1e569ca9a55b3165ecc25c262afaa29c'],
   ['2f265c94b3ae4cc3fc1f3898835977345b933269d901e880e8149d97a739b5a3', 'ec385d2cc40f0f5b4b92ff80a462389e1e569ca9a55b3165ecc25c262afaa29c'],
+  ['70f029d347b92f653b5075d8850f4cf86d5934f3099d1a71a4666681e729ff95', '07bea1fafa2104fdefc480d89a4254cb08ffd1eefb21e499b7499bb6d0db29d3'],
 ];
+
+// Our own packages in the catalog's dependencies. --unsigned-own-versions moves their
+// versions to own-versions.json and leaves the generator fingerprint to the delivery
+// manifest, so neither a version bump nor a generator change needs a new signature.
+const frameworks = ['react', 'svelte', 'solid'];
+const sharedPackages = ['components', 'recipes'];
+const ownPackages = [...sharedPackages, ...frameworks];
 
 // The ranges signed before peers were read from the framework manifests. A catalog
 // keeps them until --package-peer-ranges records other ranges. The names stay fixed
@@ -92,7 +100,7 @@ function readUifnPackage(packageDir) {
 
 function runtimeDependency(packageDir) {
   const { name, version } = readUifnPackage(packageDir);
-  return { name, version, relationship: 'runtime' };
+  return unsignedOwnVersions ? { name, relationship: 'runtime' } : { name, version, relationship: 'runtime' };
 }
 
 // npm also accepts aliases, URLs, git and file specs here. Only version ranges may
@@ -131,6 +139,8 @@ const catalogPath = 'uifn/registry/generated/catalog.json';
 const existingCatalog = readExistingCatalog();
 const includeCanvasMetadata = process.argv.includes('--canvas-metadata') || Object.hasOwn(existingCatalog ?? {}, 'canvasMetadataSha256');
 const usePackagePeerRanges = process.argv.includes('--package-peer-ranges') || recordsPackagePeerRanges(existingCatalog);
+const unsignedOwnVersions = process.argv.includes('--unsigned-own-versions') || recordsUnsignedOwnVersions(existingCatalog);
+const fingerprint = unsignedOwnVersions ? {} : { generatorSha256: currentGeneratorSha256 };
 function readExistingCatalog() {
   try {
     return JSON.parse(readFileSync(path.join(root, catalogPath), 'utf8'));
@@ -139,19 +149,29 @@ function readExistingCatalog() {
     throw error;
   }
 }
+function list(value) {
+  return Array.isArray(value) ? value : [];
+}
 // Any range other than the signed one shows an earlier opt-in, also after a manifest
 // has moved on. Malformed entries are ignored.
 function recordsPackagePeerRanges(catalog) {
-  const list = (value) => (Array.isArray(value) ? value : []);
   return list(catalog?.artifacts).some((artifact) => Object.entries(signedPeerRanges).some(([framework, signed]) => (
     list(artifact?.frameworks?.[framework]?.dependencies).some((dependency) => dependency?.relationship === 'peer'
       && Object.entries(signed).some(([name, range]) => dependency.name === name && dependency.version !== range)
       && isBoundedSemverRange(dependency.version))
   )));
 }
+// Only the opt-in form has no fingerprint and names our packages without a version.
+function recordsUnsignedOwnVersions(catalog) {
+  if (Object.hasOwn(catalog ?? {}, 'generatorSha256')) return false;
+  return list(catalog?.artifacts).some((artifact) => frameworks.some((framework) => (
+    list(artifact?.frameworks?.[framework]?.dependencies).some((dependency) => (
+      ownPackages.some((packageDir) => dependency?.name === `@uifn/${packageDir}`) && !Object.hasOwn(dependency, 'version')
+    ))
+  )));
+}
 const definitionSha256 = sha256(definitionSource);
-const frameworks = ['react', 'svelte', 'solid'];
-const sharedDependencies = ['components', 'recipes'].map(runtimeDependency);
+const sharedDependencies = sharedPackages.map(runtimeDependency);
 const dependenciesByFramework = Object.fromEntries(frameworks.map((framework) => [framework, dependencies(framework, sharedDependencies)]));
 const outputs = { ...delivery.outputs };
 
@@ -198,14 +218,14 @@ const artifacts = delivery.primitives.map((primitive) => {
     lockKey: `component:${primitive.id}`,
     artifactDependencies: [],
     definitionSha256,
-    generatorSha256: currentGeneratorSha256,
+    ...fingerprint,
     frameworks: frameworkEntries,
     provenance: {
       source: 'uifn/catalog/generated/anatomy-types.json',
       sourcePolicy: 'clean-room',
       generatedBy: `uifn-delivery-generator@${DELIVERY_GENERATOR_VERSION}`,
       definitionSha256,
-      generatorSha256: currentGeneratorSha256,
+      ...fingerprint,
     },
   };
 });
@@ -218,7 +238,7 @@ const payloadBase = {
   frameworks,
   artifactCount: artifacts.length,
   definitionSha256,
-  generatorSha256: currentGeneratorSha256,
+  ...fingerprint,
   sourcePolicy: 'clean-room',
   licensePolicy: ['MIT'],
   artifacts,
@@ -248,6 +268,7 @@ function createPayload(base) {
 }
 
 function selectPayload() {
+  if (unsignedOwnVersions) return createPayload(payloadBase);
   for (const [catalogDigest, generatorDigest] of signedCatalogs) {
     const candidate = createPayload(withProvenance(generatorDigest));
     if (sha256(stable(candidate)) === catalogDigest) return candidate;
@@ -256,10 +277,16 @@ function selectPayload() {
 }
 
 const payload = selectPayload();
-const { catalogSha256, generatorSha256 } = payload;
+const { catalogSha256, generatorSha256 = currentGeneratorSha256 } = payload;
 const payloadJson = stable(payload);
 const catalogType = includeCanvasMetadata ? 'RegistryCatalogPayload & { canvasMetadataSha256: string }' : 'RegistryCatalogPayload';
 outputs[catalogPath] = payloadJson;
+if (unsignedOwnVersions) {
+  outputs['uifn/registry/generated/own-versions.json'] = stable(Object.fromEntries(ownPackages.map((packageDir) => {
+    const { name, version } = readUifnPackage(packageDir);
+    return [name, version];
+  })));
+}
 outputs['uifn/registry/src/generated/catalog.ts'] = `/* Generated by uifn delivery generator ${DELIVERY_GENERATOR_VERSION}. Do not edit. */\nimport type { RegistryCatalogPayload } from '../schema';\nexport const REGISTRY_CATALOG_PAYLOAD: ${catalogType} = ${JSON.stringify(payload, null, 2)};\nexport const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(payloadJson)};\n`;
 
 const deliveryRecords = Object.entries(outputs)
