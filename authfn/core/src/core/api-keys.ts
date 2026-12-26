@@ -188,7 +188,7 @@ export interface ApiKeyAdmissionResult {
   code: 'admitted' | ApiKeyAdmissionRefusal;
 }
 
-/** Longest `apiKeyAdmission` is awaited; past it the check fails, and a late answer is ignored. */
+/** Longest a pending answer of `apiKeyAdmission` is awaited; past it the check fails, and a late answer is ignored. */
 export const AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS = 3_000;
 
 export interface RotateApiKeyInput {
@@ -815,7 +815,8 @@ async function checkApiKeyInRootScope(
   const { apiKeyAdmission } = config;
   const refuse = apiKeyAdmission === undefined
     ? undefined
-    : (record: AuthFnApiKeyRecord) => refuseApiKey(apiKeyAdmission, root, record, options);
+    : (record: AuthFnApiKeyRecord, clock: () => Date) => refuseApiKey(apiKeyAdmission, root, record, clock);
+  const clock = () => options?.now?.() ?? new Date();
   const check = () => checkApiKey(config, [secretHash], options, covers, within, refuse);
   if (config.apiKeyVerificationCache !== true || !rootScope) return check();
 
@@ -827,7 +828,7 @@ async function checkApiKeyInRootScope(
     ? await checkKnownApiKey(config, secretHash, known, options, covers, within).catch(() => null)
     : null;
   // Outside that catch: a failed admission must not lead to a second one.
-  const checked = warm ? await refuse?.(warm.record) ?? warm : await check();
+  const checked = warm ? await refuse?.(warm.record, clock) ?? warm : await check();
   if (checked.code === 'allowed' && checked.record.lastUsedAt) {
     cache.set(entryKey, { userId: checked.record.userId ?? null, lastUsedAt: new Date(checked.record.lastUsedAt) });
   } else if (!isAdmissionRefusal(checked.code)) {
@@ -847,10 +848,10 @@ async function refuseApiKey(
   admission: ApiKeyAdmission,
   { keyId, rootScope }: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   record: AuthFnApiKeyRecord,
-  options?: { now?: () => Date }
+  clock: () => Date
 ): Promise<RefusedApiKeyCheck | null> {
   const readRefusedStatus = (): RefusedApiKeyCheck | null => {
-    const status = readApiKeyStatus(record, options?.now?.() ?? new Date());
+    const status = readApiKeyStatus(record, clock());
     return status === 'active' ? null : { code: status, record };
   };
   const refused = readRefusedStatus();
@@ -859,7 +860,12 @@ async function refuseApiKey(
   const key = describeVerifiedKey(record);
   const check = {
     key: { ...key, expiresAt: key.expiresAt && new Date(key.expiresAt) },
-    root: { keyId, rootScope: { ...rootScope } }
+    root: {
+      keyId,
+      rootScope: rootScope.type === 'tenant'
+        ? { type: rootScope.type, userId: rootScope.userId, externalIdentity: rootScope.externalIdentity }
+        : { type: rootScope.type }
+    }
   };
   const answer = await keepRowOutOfErrors(async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -972,7 +978,7 @@ async function checkApiKey(
   options?: { now?: () => Date },
   covers?: (key: ApiKeyScopeColumns) => boolean,
   within: WhereClause[] = [],
-  refuse?: (record: AuthFnApiKeyRecord) => Promise<RefusedApiKeyCheck | null>
+  refuse?: (record: AuthFnApiKeyRecord, clock: () => Date) => Promise<RefusedApiKeyCheck | null>
 ): Promise<ApiKeyCheck> {
   const find = (select?: string[]) => findApiKeyByHash(config, secretHashes, select ? [] : within, select);
 
@@ -1010,9 +1016,12 @@ async function checkApiKey(
   }
 
   if (refuse) {
-    const refused = await refuse(record);
+    // The key is marked as used at the time its expiry was last checked.
+    const refused = await refuse(record, () => {
+      now = options?.now?.() ?? new Date();
+      return now;
+    });
     if (refused) return refused;
-    now = options?.now?.() ?? new Date();
   }
 
   const updatedRecord = await keepRowOutOfErrors(() => config.database.update<AuthFnApiKeyRecord>({

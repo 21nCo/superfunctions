@@ -727,7 +727,7 @@ export interface AuthFnServerConfig {
    * Admits or refuses each request with a key that `verifyApiKey` found allowed,
    * such as by a per-key rate limit or a quota. It runs on every such check,
    * also with `apiKeyVerificationCache`, and before the key is marked as used.
-   * The check fails when it throws or takes longer than 3 seconds.
+   * The check fails when it throws or its answer is still pending after 3 seconds.
    */
   apiKeyAdmission?: ApiKeyAdmission;
   /** Resolves request-specific authority, base URL, region, cookie, and OAuth environment values. */

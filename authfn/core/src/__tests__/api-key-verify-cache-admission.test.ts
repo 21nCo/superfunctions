@@ -197,6 +197,19 @@ describe.each([
     expect(writes).not.toHaveBeenCalled();
   });
 
+  it('marks the key as used at the time its expiry was last checked', async () => {
+    const { config, admission, issue, verify } = context;
+    const { keyId, secret } = await issue(at(5_000)());
+    // Every look at the clock takes a millisecond, and the last one before the expiry is the one after the step.
+    let elapsed = 0;
+    admission.mockImplementationOnce(() => {
+      elapsed = 4_998;
+      return { code: 'admitted' };
+    });
+    expect((await verify(secret, () => at(elapsed += 1)())).code).toBe('allowed');
+    expect((await findApiKeyById(config, keyId))!.lastUsedAt).toEqual(at(4_999)());
+  });
+
   it('runs once when a failed read leaves the decision to the full check', async () => {
     const { config, admission, issue, verify } = context;
     const { keyId, secret } = await issue();
