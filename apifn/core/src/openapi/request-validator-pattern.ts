@@ -191,7 +191,7 @@ function readSequences(source: string): Item[][] {
  * one of those lengths is left, so the steps of two repetitions add up instead of multiplying. The
  * comparisons this check itself needs at creation count too.
  */
-function countSteps(sequence: readonly Item[], anchored: boolean): number {
+function countSteps(sequence: readonly Item[], anchored: boolean, budget: number): number {
   let steps = 1;
   let comparisons = 0;
   let largeSets = 0;
@@ -205,7 +205,7 @@ function countSteps(sequence: readonly Item[], anchored: boolean): number {
       if (open) {
         throw new Error("has two variable repetitions without a required character between them that the first cannot match");
       }
-      open = { lengths: item.longest, passed: new Set(item.repeated) };
+      open = { lengths: item.longest + 1, passed: new Set(item.repeated) };
       // Each character is matched once and given back once.
       steps += 2 * item.longest * (item.captures + Math.max(...item.repeated.map(({ cost }) => cost)));
       // Engines write out up to three rounds of a repetition before its loop, so its sets are compiled four times.
@@ -217,7 +217,7 @@ function countSteps(sequence: readonly Item[], anchored: boolean): number {
     if (!open) continue;
     const passed = [...open.passed];
     comparisons += passed.length * (item.members?.length ?? 0);
-    if (comparisons > MAX_STEPS) throw new Error(TOO_SLOW);
+    if (comparisons > budget) throw new Error(TOO_SLOW);
     if (item.members?.every((character) => !passed.some(({ matcher }) => matcher.test(character)))) open = undefined;
     else open.passed.add(item);
   }
@@ -247,7 +247,7 @@ export function compileBoundedPattern(source: string): RegExp {
   // Engines treat a pattern as anchored only when every alternative is.
   const anchored = sequences.every((sequence) => sequence.find((item) => item !== "(") === "^");
   for (const sequence of sequences) {
-    steps += countSteps(sequence, anchored);
+    steps += countSteps(sequence, anchored, MAX_STEPS - steps);
     if (steps > MAX_STEPS) throw new Error(TOO_SLOW);
   }
   return pattern;

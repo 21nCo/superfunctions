@@ -129,7 +129,7 @@ const { path, query, header, cookie } = result.parameters;
   - Between two variable repetitions stands a required character that the first one, and anything between them, cannot match, as in `^[a-z]+-[a-z]+$`. `^-?\d+$` is refused; write `^-?\d\d*$` or `^(?:-\d+|\d+)$`. The required character can be a class of up to 100 characters, but not a negated class, `.`, `\D`, `\W`, `\S` or `\p{…}`.
   - No lookahead, lookbehind, backreference, named group, `\b`, lazy repetition (`+?`) or surrogate escape. `^\uD83D\uDE00$` is refused; write `^\u{1F600}$`.
   - A limit on total work. Without a leading `^` the search restarts at every character, so anchor every alternative of a pattern that is refused as taking too long. `\p{…}`, large classes and capture groups count for more: repeat `\p{…}` only in an anchored pattern, and prefer `(?:…)`.
-  - A limit on size. A pattern longer than 1,000 characters, or one that combines many alternatives, is refused; list many fixed values with `enum`.
+  - A limit on size. A pattern longer than 1,000 UTF-16 code units, or one that combines many alternatives, is refused; list many fixed values with `enum`.
 - **Methods** — `DELETE`, `GET`, `HEAD`, `OPTIONS`, `POST` and `PUT` match in any letter case, as in Fetch. Other methods are case-sensitive, so `patch` does not match `PATCH`.
 - **Paths** — A relative or absolute URL string whose path holds a dot segment (`..`, `%2e%2e`) or a backslash is `invalid_request`. A Fetch `Request` has already resolved these in its `url`.
 - **Headers** — A header name that is not an HTTP token, or a value with characters HTTP does not allow (such as a line break), makes the whole request `invalid_request`, whether or not the document declares that header.
