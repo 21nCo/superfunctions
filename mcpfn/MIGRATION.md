@@ -114,3 +114,24 @@ If you call the profile helpers yourself, pass the registered tool as
 `buildMcpFnEffectiveCatalog`. Without it the helper reads ownership from the
 projected schema, which hides the owned fields, and rejects the call with
 `MCPFN_SERVER_ARGUMENT_NOT_REQUIRED`.
+
+## Upgrading `@mcpfn/core` from 0.4.0 to 0.4.1
+
+0.4.1 changes what happens when a host closes a stateful Streamable HTTP
+session's own server (the one `configureRequestServer` receives). It now ends
+the session as closing the parent server and DELETE already did. No option or
+type changes.
+
+- **The session ends at once.** Its ID stops working as soon as the close
+  starts: later requests receive HTTP 404 and are not dispatched. In 0.4.0 they
+  were dispatched until the transport had closed.
+- **A close that fails still ends the session.** When `close()` rejects, for
+  example because a host's `protocol.close()` wrapper throws, `onsessionclosed`
+  still runs and the slot is freed. In 0.4.0 the session could stay open. The
+  same holds when the wrapper returns without closing the transport.
+- **A close during `configureRequestServer` creates no session.** The request
+  that initializes the session receives HTTP 503. In 0.4.0 it still created one.
+
+As before, `onsessionclosed` runs once per session, also when closes and DELETE
+requests overlap. A close can resolve before that hook has finished; the
+session's slot stays held until it has.
