@@ -3,7 +3,7 @@ import dns from "node:dns";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { Agent, createServer, type RequestListener } from "node:http";
-import { connect, type AddressInfo } from "node:net";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -42,10 +42,10 @@ function withLogin(address: string, username: string, password: string): string 
   return Object.assign(new URL(address), { username, password }).href;
 }
 
-/** Sends plain HTTP connections to the test server on `port`, because not every machine answers on each loopback address. */
-function connectToServer(port: number) {
+/** Opens plain HTTP connections with `open`. Without it nothing here may really connect, so each attempt fails. */
+function stubConnections(open: () => Socket = () => { throw new Error("a connection was attempted"); }) {
   return vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
-    .mockImplementation(() => connect(port, "127.0.0.1"));
+    .mockImplementation(open);
 }
 
 const pull = (...args: string[]) => runSecFnCli(["env", "pull", "--set", "prod", ...args]);
@@ -102,7 +102,6 @@ describe("endpoint check", () => {
     "ftp://localhost",
     "app.test/secfn",
     "http://localhost",
-    "http://app.test:0/secfn",
   ];
 
   it.each(refused)("refuses %s for both commands before any request", async (endpoint) => {
@@ -122,12 +121,9 @@ describe("endpoint check", () => {
     "http://localhost:0/secfn",
     "http://127.0.0.1:0/secfn",
     "http://[::1]:0/secfn",
-    "http://localhost.:0/secfn",
     "http://app.test:0/secfn",
   ])("refuses port 0 in %s for both commands before any connection", async (endpoint) => {
-    // Nothing here may really connect.
-    const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
-      .mockImplementation(() => { throw new Error("a connection was attempted"); });
+    const createConnection = stubConnections();
     vi.stubEnv("SECFN_ENDPOINT", endpoint);
 
     await expect(pull()).rejects.toThrow(/port 0/);
@@ -142,8 +138,7 @@ describe("endpoint check", () => {
     { address, part: "a password", username: "", password: "test-password" },
     { address, part: "a user name and a password", username: "test-user", password: "test-password" },
   ]))("refuses $address with $part for both commands before any request", async ({ address, username, password }) => {
-    const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
-      .mockImplementation(() => { throw new Error("a connection was attempted"); });
+    const createConnection = stubConnections();
     vi.stubEnv("SECFN_ENDPOINT", withLogin(address, username, password));
 
     await expect(pull()).rejects.toThrow(/must not contain a user name or a password/);
@@ -154,25 +149,21 @@ describe("endpoint check", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each(["localhost", "LocalHost", "localhost."])(
-    "refuses http://%s for both commands before any connection and names the address and the port to write",
-    async (host) => {
-      const refusal = /write http:\/\/127\.0\.0\.1 or http:\/\/\[::1\].*not http:\/\/localhost.*give the port it listens on, not port 0/;
-      let requests = 0;
-      await withServer((_request, response) => {
-        requests += 1;
-        response.end(SECRETS_BODY);
-      }, async (port) => {
-        for (const endpoint of [`http://${host}:${port}/secfn`, `http://${host}:0/secfn`]) {
-          await expect(pull("--endpoint", endpoint)).rejects.toThrow(refusal);
-          await expect(expectChildEnv({}, "--endpoint", endpoint)).rejects.toThrow(refusal);
-        }
-      });
+  it.each([
+    "http://localhost:3000/secfn",
+    "http://LocalHost:3000/secfn",
+    "http://localhost.:3000/secfn",
+    "http://localhost.:0/secfn",
+  ])("names the address and the port to write when it refuses %s for both commands", async (endpoint) => {
+    const refusal = /write http:\/\/127\.0\.0\.1 or http:\/\/\[::1\].*not http:\/\/localhost.*give the port it listens on, not port 0/;
+    const createConnection = stubConnections();
 
-      expect(requests).toBe(0);
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
+    await expect(pull("--endpoint", endpoint)).rejects.toThrow(refusal);
+    await expect(expectChildEnv({}, "--endpoint", endpoint)).rejects.toThrow(refusal);
+
+    expect(createConnection).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it("still allows https://localhost", async () => {
     await pull("--endpoint", "https://localhost:3000/secfn");
@@ -180,17 +171,15 @@ describe("endpoint check", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ["http://127.8.9.10:3000/secfn", "127.8.9.10"],
-    ["http://[::1]:3000/secfn", "::1"],
-  ])("allows %s for env run", async (endpoint, host) => {
+  // The real-server test below covers env run on 127.0.0.1.
+  it("allows http://[::1] for env run", async () => {
     await withServer((_request, response) => { response.end(SECRETS_BODY); }, async (serverPort) => {
-      const createConnection = connectToServer(serverPort);
+      const createConnection = stubConnections(() => connect(serverPort, "127.0.0.1"));
 
-      await expectChildEnv({ SERVICE_PASSWORD: "test-password" }, "--endpoint", endpoint);
+      await expectChildEnv({ SERVICE_PASSWORD: "test-password" }, "--endpoint", "http://[::1]:3000/secfn");
 
       expect(createConnection).toHaveBeenCalledOnce();
-      expect(createConnection.mock.calls[0]?.[0]).toMatchObject({ host, port: 3000 });
+      expect(createConnection.mock.calls[0]?.[0]).toMatchObject({ host: "::1", port: 3000 });
     });
   });
 
@@ -215,8 +204,7 @@ describe("endpoint check", () => {
       response.end(SECRETS_BODY);
     }, async (serverPort) => {
       // Not every machine answers on each address, so the connection is made to the test server.
-      const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
-        .mockImplementation(() => connect(serverPort, "127.0.0.1"));
+      const createConnection = stubConnections(() => connect(serverPort, "127.0.0.1"));
 
       await pull("--endpoint", endpoint);
 
@@ -280,8 +268,7 @@ describe("plain HTTP to this machine", () => {
     ["a line break", "example-\n-key"],
     ["a control character", "example-\u0001-key"],
   ])("rejects an API key with %s for both commands before any connection", async (_name, apiKey) => {
-    const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
-      .mockImplementation(() => { throw new Error("a connection was attempted"); });
+    const createConnection = stubConnections();
     vi.stubEnv("SECFN_ENDPOINT", "http://127.0.0.1:3000/secfn");
     vi.stubEnv("SECFN_API_KEY", apiKey);
 
