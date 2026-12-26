@@ -9,7 +9,7 @@ import type {
 } from "../types.js";
 import { parseOpenAPI } from "./parse.js";
 import { compileBoundedPattern, MAX_PATTERN_VALUE_LENGTH } from "./request-validator-pattern.js";
-import { dereferenceWithRefSiblings, type OpenAPIRefSiblings, type OpenAPIValidationOptions } from "./validate.js";
+import { dereferenceWithRefSiblings, findComponentsReference, type OpenAPIRefSiblings, type OpenAPIValidationOptions } from "./validate.js";
 
 export type OpenAPIParameterLocation = "path" | "query" | "header" | "cookie";
 
@@ -1436,7 +1436,9 @@ async function loadContract(
   try {
     // The caller can change its map and document while this waits, so everything is read before the first await.
     const externalReferences = options?.externalReferences && new Map(options.externalReferences);
-    const parsed = parseOpenAPI(input as string | Record<string, unknown>);
+    const parsed = structuredClone(parseOpenAPI(input as string | Record<string, unknown>));
+    const reference = findComponentsReference(parsed, externalReferences);
+    if (reference) throw new OpenAPIRequestValidatorContractError(`Unsupported ${reference}: a $ref directly inside`);
     numbers = collectContractNumbers(input, externalReferences);
     validation = await dereferenceWithRefSiblings(parsed, { externalReferences }, isRefSibling);
   } catch (error) {

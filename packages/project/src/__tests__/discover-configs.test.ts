@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverLibraryConfigs } from '../utils/discover-configs.js';
+import { discoverLibraryConfigs } from '../libraries/configs.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const mockSuperfunctionsPackages = vi.hoisted(() => [
@@ -20,7 +20,7 @@ const mockSuperfunctionsPackages = vi.hoisted(() => [
   },
 ]);
 
-vi.mock('../utils/discover-packages.js', () => ({
+vi.mock('../packages/discover.js', () => ({
   discoverSuperfunctionsPackages: vi.fn(() => mockSuperfunctionsPackages),
 }));
 
@@ -31,7 +31,7 @@ describe('discoverLibraryConfigs', () => {
     // Create a temporary test directory
     testDir = path.join(__dirname, `test-temp-${Date.now()}`);
     fs.mkdirSync(testDir, { recursive: true });
-    const { discoverSuperfunctionsPackages } = await import('../utils/discover-packages.js');
+    const { discoverSuperfunctionsPackages } = await import('../packages/discover.js');
     vi.mocked(discoverSuperfunctionsPackages).mockReturnValue(mockSuperfunctionsPackages);
   });
 
@@ -170,7 +170,7 @@ describe('discoverLibraryConfigs', () => {
   });
 
   it('should only discover configs for installed libraries', async () => {
-    const { discoverSuperfunctionsPackages } = await import('../utils/discover-packages.js');
+    const { discoverSuperfunctionsPackages } = await import('../packages/discover.js');
     
     // Mock to only have conduct installed
     vi.mocked(discoverSuperfunctionsPackages).mockReturnValue([
@@ -250,7 +250,7 @@ describe('discoverLibraryConfigs', () => {
   });
 
   it('should handle multiple config files in nested directories', async () => {
-    const { discoverSuperfunctionsPackages } = await import('../utils/discover-packages.js');
+    const { discoverSuperfunctionsPackages } = await import('../packages/discover.js');
     
     // Reset mock to have both libraries
     vi.mocked(discoverSuperfunctionsPackages).mockReturnValue([
@@ -342,7 +342,7 @@ describe('discoverLibraryConfigs', () => {
       'export const config = {};'
     );
     
-    const { discoverSuperfunctionsPackages } = await import('../utils/discover-packages.js');
+    const { discoverSuperfunctionsPackages } = await import('../packages/discover.js');
     vi.mocked(discoverSuperfunctionsPackages).mockReturnValue([
       {
         packageName: '@superfunctions/conduct',
