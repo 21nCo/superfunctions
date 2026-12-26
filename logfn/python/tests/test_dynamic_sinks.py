@@ -466,6 +466,21 @@ class SlottedLogger(Logger):
     __slots__ = ("region",)
 
 
+class CustomRestoreLogger(Logger):
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+
+
+def test_a_logger_restored_by_its_own_state_hook_still_delivers() -> None:
+    logger = CustomRestoreLogger("app", [Recorder()])
+    vars(logger).pop("correlation", None)
+    vars(logger).pop("_attached", None)
+    restored = pickle.loads(pickle.dumps(logger))
+    restored.info("kept")
+    assert restored.sinks[0].messages == ["kept"]
+    asyncio.run(restored.flush())
+
+
 @pytest.mark.parametrize("kind", [Logger, SlottedLogger])
 def test_a_logger_pickled_before_correlation_and_attached_sinks_still_delivers(kind: type[Logger]) -> None:
     logger = kind("app", [Recorder()])

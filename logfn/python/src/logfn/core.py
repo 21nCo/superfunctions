@@ -232,15 +232,13 @@ class Logger:
             raise TypeError("A sink must be callable")
         return self._attached.attach(sink)
 
-    def __setstate__(self, state: Any) -> None:
-        # A logger pickled before these two attributes existed gets empty ones.
-        # The state is a pair when a subclass adds __slots__.
-        attributes, slots = state if isinstance(state, tuple) else (state, None)
-        self.__dict__.update(attributes or {})
-        for name, value in (slots or {}).items():
-            setattr(self, name, value)
-        self.__dict__.setdefault("correlation", {})
-        self.__dict__.setdefault("_attached", _AttachedSinks())
+    def __getattr__(self, name: str) -> LogCorrelation | _AttachedSinks:
+        # Older pickles have neither field, including after a subclass restores its own state.
+        if name == "correlation":
+            return cast(LogCorrelation, self.__dict__.setdefault(name, {}))
+        if name == "_attached":
+            return cast(_AttachedSinks, self.__dict__.setdefault(name, _AttachedSinks()))
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     def _each_sink(self) -> Iterator[Sink]:
         # The attached sinks are taken once, so attaching or detaching one does not change a

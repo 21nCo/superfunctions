@@ -113,6 +113,32 @@ describe("attached sinks", () => {
     expect(fallback).toHaveBeenCalledOnce();
   });
 
+  it("flushes a configured replacement installed by a synchronous flush failure", async () => {
+    const { events: buffered, sink } = capture();
+    const written: LogEvent[] = [];
+    const replacement = Object.assign(sink, {
+      flush() {
+        written.push(...buffered.splice(0));
+      },
+    });
+    const failing = Object.assign(() => undefined, {
+      flush() {
+        throw new Error("storage unavailable");
+      },
+    });
+    const sinks: Sink[] = [failing, quiet];
+    const logger = new Logger({
+      name: "app",
+      sinks,
+      onError: () => {
+        sinks[1] = replacement;
+        logger.info("switched to the fallback");
+      },
+    });
+    await logger.flush();
+    expect(written.map((event) => event.msg)).toEqual(["switched to the fallback"]);
+  });
+
   it("isolates every configured and attached sink from nested changes by the others", () => {
     const seen: string[] = [];
     const received: LogEvent[] = [];
@@ -242,7 +268,7 @@ describe("attached sinks", () => {
     logger.info("once");
     await logger.flush();
     expect(events).toHaveLength(1);
-    expect(flush).toHaveBeenCalledOnce();
+    expect(flush).toHaveBeenCalledTimes(2);
   });
 
   it("finishes the current delivery when a sink detaches another", () => {
