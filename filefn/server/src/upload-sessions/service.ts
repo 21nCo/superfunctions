@@ -1625,7 +1625,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // The version of a replacement without a mark stays (see
         // deletePublicationRows), so the record an older server's sweep would
         // delete it by no longer names it.
-        ...(baseVersionId !== null && !baseGenerationId && { completionPublication: { ...publication, versionId: '' } }),
+        ...(baseVersionId !== null && (!baseGenerationId || file?.currentVersionId === versionId) && { completionPublication: { ...publication, versionId: '' } }),
       });
       const targetRival = async () => {
         const rival = await requireMarkedFile(fileId);

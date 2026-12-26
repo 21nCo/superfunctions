@@ -926,6 +926,29 @@ describe('stored file generations', () => {
     }));
   });
 
+  it('does not name a current version in the record of a refused replacement', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId }, version: base } = await importNote();
+    const baseGenerationId = (await storedFile(database, fileId))!.generationId;
+    const finish = await stageUpload(fileFn, fileId);
+    const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+    const versionId = session.completionVersionId!;
+    const [{ id: _id, ...baseRow }] = await storedVersions(database, fileId);
+    // The file was imported again, and an older server then applied the replacement to it.
+    await database.create({ model: 'fileVersions', namespace, data: { ...baseRow, versionId, generationId: null } });
+    await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { generationId: 'gen_test_second', currentVersionId: versionId } });
+    await database.update({
+      model: 'uploadSessions', where: fileWhere(fileId), namespace,
+      data: { status: 'publishing', completionPublication: pendingPublication(versionId, { baseVersionId: base.versionId, baseGenerationId }) },
+    });
+
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    // An older server's sweep deletes the file whose current version the record names.
+    const [refused] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+    expect(refused).toMatchObject({ status: 'refused', completionPublication: { versionId: '' } });
+    expect(await storedFile(database, fileId)).toMatchObject({ currentVersionId: versionId });
+  });
+
   it('keeps the artifacts of a stored version that a processing job cannot match to its file', async () => {
     const { database, fileFn, importNote } = setup({
       processing: { enabled: true, processors: [{ name: 'test-reader', supportedMimeTypes: ['text/plain'], process: async () => ({ success: true, artifacts: [] }) }] },
