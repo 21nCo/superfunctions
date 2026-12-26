@@ -1,10 +1,7 @@
+import type { TypescriptUnavailable } from './unavailable.js';
+
 /** The parser and its helpers. They are synchronous, so they exist only once `typescript` is loaded. */
 export type SourceModule = typeof import('./init-calls.js') & typeof import('./ts.js');
-
-export interface TypescriptUnavailable {
-  status: 'typescript-unavailable';
-  cause: unknown;
-}
 
 export type LoadedSource = { status: 'loaded'; source: SourceModule } | TypescriptUnavailable;
 

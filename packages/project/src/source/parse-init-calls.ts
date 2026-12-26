@@ -1,6 +1,7 @@
 import type { PackageRegistry } from '../packages/discover.js';
 import type { ParsedLibraryInit } from './init-calls.js';
-import { loadSource, type TypescriptUnavailable } from './load.js';
+import { loadSource } from './load.js';
+import type { TypescriptUnavailable } from './unavailable.js';
 
 export type InitCallsResult = { status: 'parsed'; inits: ParsedLibraryInit[] } | TypescriptUnavailable;
 

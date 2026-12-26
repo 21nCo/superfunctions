@@ -31,19 +31,34 @@ export function findCalls(
   return calls;
 }
 
-/** Modules named by `import`, `export ... from`, `import x = require()`, `import()` (also as a type) and `require()`. */
+/**
+ * Modules named by `import`, `export ... from`, `import x = require()`, `import()` (also as a type) and `require()`.
+ * In a JavaScript file also those in JSDoc types and `@import` tags.
+ */
 export function findImports(sourceFile: ts.SourceFile): FoundImport[] {
   const imports: FoundImport[] = [];
+  const isJavaScript = (sourceFile.flags & ts.NodeFlags.JavaScriptFile) !== 0;
+  const visitedJSDoc = new Set<number>();
   function add(node: ts.Node, specifier: ts.Node | undefined): void {
     if (specifier && ts.isStringLiteralLike(specifier)) imports.push({ specifier: specifier.text, node });
   }
   function visit(node: ts.Node): void {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) add(node, node.moduleSpecifier);
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isJSDocImportTag(node)) add(node, node.moduleSpecifier);
     else if (ts.isExternalModuleReference(node)) add(node, node.expression);
     else if (ts.isImportTypeNode(node)) add(node, ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined);
     else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) add(node, node.arguments[0]);
+    if (isJavaScript) visitJSDoc(node);
     ts.forEachChild(node, visit);
+  }
+  // `forEachChild` leaves out the JSDoc attached to a node, and the public types do not declare it.
+  // One comment can be attached to two nodes, such as a statement and the arrow function it starts with.
+  function visitJSDoc(node: ts.Node & { jsDoc?: ts.JSDoc[] }): void {
+    for (const comment of node.jsDoc ?? []) {
+      if (visitedJSDoc.has(comment.pos)) continue;
+      visitedJSDoc.add(comment.pos);
+      visit(comment);
+    }
   }
   visit(sourceFile);
   return imports;

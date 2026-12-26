@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -84,12 +84,12 @@ describe('parseInitCalls', () => {
 });
 
 describe('the built package without typescript or jiti', () => {
+  const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
   let project: string;
 
   beforeAll(() => {
     project = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sf-project-built-'));
     const installed = path.join(project, 'node_modules/@superfunctions/project');
-    const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
     execFileSync(process.execPath, [tsc, '-p', packageRoot, '--outDir', path.join(installed, 'dist')]);
     fs.copyFileSync(path.join(packageRoot, 'package.json'), path.join(installed, 'package.json'));
     const glob = createRequire(import.meta.url).resolve('glob/package.json');
@@ -116,6 +116,18 @@ describe('the built package without typescript or jiti', () => {
         console.log(JSON.stringify({ status, code: cause.code }));
       `)).toEqual({ status: 'typescript-unavailable', code: 'ERR_MODULE_NOT_FOUND' });
     });
+
+  it('type-checks a consumer of the root entry, declarations included', () => {
+    const consumer = path.join(project, 'consumer.mts');
+    fs.writeFileSync(consumer, `
+      import { loadConfig, parseInitCalls, type InitCallsResult } from '@superfunctions/project';
+      export const config = loadConfig('superfunctions.config.json');
+      export const result: Promise<InitCallsResult> = parseInitCalls('auth.ts', {});
+    `);
+    const options = ['--noEmit', '--strict', '--skipLibCheck', 'false', '--module', 'nodenext', '--target', 'es2022'];
+    const { status, stdout } = spawnSync(process.execPath, [tsc, ...options, consumer], { cwd: project, encoding: 'utf8' });
+    expect({ status, stdout }).toEqual({ status: 0, stdout: '' });
+  }, 60_000);
 
   it('loadSource returns typescript-unavailable', () => {
     expect(run(`

@@ -32,6 +32,29 @@ describe('source helpers', () => {
     ]);
   });
 
+  it('finds the imports in JSDoc of a JavaScript file, where they are types', () => {
+    const content = `
+      /** @import { A } from 'import-tag' */
+      /** @typedef {import('typedef').B} B */
+      /** @type {import('type-tag').C<import('type-argument').D>} */
+      const c = require('require');
+      /** @param {import('param').E} e */
+      function f(e) {
+        return /** @type {import('cast').G} */ (e);
+      }
+      /** @type {import('arrow').H} */
+      h => h;
+      /** Mentions import('prose') only in text. */
+      export { c };
+      /** @typedef {import('end-of-file').I} I */
+    `;
+    const specifiers = (file: string) => findImports(parseSourceFile(file, content)).map(({ specifier }) => specifier);
+    expect(specifiers('example.js')).toEqual([
+      'import-tag', 'typedef', 'type-tag', 'type-argument', 'require', 'param', 'cast', 'arrow', 'end-of-file',
+    ]);
+    expect(specifiers('example.ts')).toEqual(['require']);
+  });
+
   it('evaluates literals, and identifiers only through a resolver', () => {
     const source = parseSourceFile('example.ts', "run({ a: [1, 'two', null], b: other, c: make(3), d: () => 1 } as const);");
     const [argument] = findCalls(source, (name) => name === 'run')[0].arguments;
