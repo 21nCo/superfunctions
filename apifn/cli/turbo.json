@@ -8,6 +8,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/apifn/README.md",
+        "$TURBO_ROOT$/apifn/docs/content/docs/reference/overview.md",
         "$TURBO_ROOT$/apifn/examples/ci-cd/github-actions.yml",
         "$TURBO_ROOT$/apifn/*/package.json",
         "$TURBO_ROOT$/apifn/python/pyproject.toml",
@@ -20,6 +21,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/apifn/README.md",
+        "$TURBO_ROOT$/apifn/docs/content/docs/reference/overview.md",
         "$TURBO_ROOT$/apifn/examples/ci-cd/github-actions.yml",
         "$TURBO_ROOT$/apifn/*/package.json",
         "$TURBO_ROOT$/apifn/python/pyproject.toml",
@@ -32,6 +34,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/apifn/README.md",
+        "$TURBO_ROOT$/apifn/docs/content/docs/reference/overview.md",
         "$TURBO_ROOT$/apifn/examples/ci-cd/github-actions.yml",
         "$TURBO_ROOT$/apifn/*/package.json",
         "$TURBO_ROOT$/apifn/python/pyproject.toml",

@@ -23,11 +23,11 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 ### Release notes and npm release dependency order
 
 The prepared workspace releases below include the `@apifn/core` run-report
-redaction engine and sanitized LogFn reporting, the `@apifn/collections`
-pre-request script worker deadline, post-completion cookie, and frame-bound
-hardening (see [`apifn/collections/CHANGELOG.md`](./collections/CHANGELOG.md)),
-and the `@apifn/cli` commands for listing MCP tools and serving them over
-localhost HTTP. Exact pins stay aligned across the workspace npm packages.
+redaction engine and sanitized LogFn reporting. The `@apifn/collections` release
+includes a pre-request script worker deadline, frame bounds, and
+[rejection of cookie calls after script completion](./collections/CHANGELOG.md#009).
+The `@apifn/cli` release adds commands for listing MCP tools and serving them
+over localhost HTTP. Exact pins stay aligned across the workspace npm packages.
 The published versions below reflect the npm registry on December 26, 2026.
 Publish in this order:
 
@@ -48,10 +48,10 @@ The prepared workspace builds are **unreleased**. Where a version number above
 is already published, npm still serves the earlier build with its original
 dependency pins.
 
-The reusable GitHub Actions workflow (`.github/workflows/apifn-api-check.yml`)
-currently pins published `@apifn/cli` **`0.1.2`** (matching both its
+The reusable GitHub Actions workflow revision in the examples below pins
+published `@apifn/cli` **`0.1.2`** (matching both its
 `cli_version` default and
-[`.github/apifn-cli-install/package-lock.json`](../.github/apifn-cli-install/package-lock.json)),
+[`.github/apifn-cli-install/package-lock.json`](https://github.com/21nCo/superfunctions/blob/6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf/.github/apifn-cli-install/package-lock.json)),
 rather than the prepared workspace `@apifn/cli` **`0.2.0`** or latest published
 **`0.1.4`**. Moving the workflow to a newer CLI release happens in a separate
 lockfile and workflow-default update after that release is published.
@@ -146,6 +146,9 @@ Without `router_path` it validates a committed spec and diffs it against the bas
 branch, as before (same-repo callers can use `uses: ./.github/workflows/apifn-api-check.yml`):
 
 ```yaml
+permissions:
+  contents: read
+  pull-requests: write
 jobs:
   api-check:
     uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf # dev
@@ -159,7 +162,7 @@ immutable workflow revision; update the SHA when adopting a newer workflow
 revision. Omit `cli_version` to use the workflow's static default (`0.1.2`),
 which must stay equal to that revision's lockfile pin. If you set it
 explicitly, read the version from the same ref in the
-[workflow's CLI lockfile](../.github/apifn-cli-install/package-lock.json); the
+[workflow's CLI lockfile](https://github.com/21nCo/superfunctions/blob/6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf/.github/apifn-cli-install/package-lock.json); the
 input is an assertion, not a package selector. For GitLab/Jenkins/Buildkite,
 run the CLI commands in [Non-GitHub CI](#non-github-ci).
 

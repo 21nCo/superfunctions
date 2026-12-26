@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -11,6 +12,11 @@ const CANONICAL_HTTP_URL = `https://github.com/${CANONICAL_REPO}`;
 const CANONICAL_ISSUES_URL = `${CANONICAL_HTTP_URL}/issues`;
 const WORKFLOW_USE_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml)@([^\s#]+)$/;
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
+const WORKFLOW_INSTALL_MANIFEST = ".github/apifn-cli-install/package.json";
+const WORKFLOW_INSTALL_LOCK = ".github/apifn-cli-install/package-lock.json";
+const WORKFLOW_DOCS = ["apifn/README.md", "apifn/docs/content/docs/reference/overview.md"];
+
+type ReadWorkflowFile = (ref: string, relativePath: string) => string | null;
 
 interface WorkflowDoc {
   on?: {
@@ -93,17 +99,26 @@ function extractSection(markdown: string, heading: string): string | null {
   return (nextHeading ? rest.slice(0, nextHeading.index) : rest).trim();
 }
 
-function readWorkflowPin(rootDir: string): { pin: string | null; errors: string[] } {
+function readWorkflowPin(
+  ref: string,
+  workflowPath: string,
+  readWorkflowFile: ReadWorkflowFile,
+): { pin: string | null; errors: string[] } {
   const errors: string[] = [];
-  const workflowRel = ".github/workflows/apifn-api-check.yml";
-  const workflow = parseYaml(readUtf8(rootDir, workflowRel)) as WorkflowDoc;
+  const workflowText = readWorkflowFile(ref, workflowPath);
+  const packageText = readWorkflowFile(ref, WORKFLOW_INSTALL_MANIFEST);
+  const lockText = readWorkflowFile(ref, WORKFLOW_INSTALL_LOCK);
+  if (workflowText === null || packageText === null || lockText === null) {
+    return { pin: null, errors: [`workflow or CLI install files missing at @${ref}`] };
+  }
+  const workflow = parseYaml(workflowText) as WorkflowDoc;
   const callDefault = workflow.on?.workflow_call?.inputs?.cli_version?.default;
   const dispatchDefault = workflow.on?.workflow_dispatch?.inputs?.cli_version?.default;
 
-  const installPkg = JSON.parse(readUtf8(rootDir, ".github/apifn-cli-install/package.json")) as {
+  const installPkg = JSON.parse(packageText) as {
     dependencies?: Record<string, string>;
   };
-  const installLock = JSON.parse(readUtf8(rootDir, ".github/apifn-cli-install/package-lock.json")) as {
+  const installLock = JSON.parse(lockText) as {
     packages?: Record<string, { version?: string; dependencies?: Record<string, string> }>;
   };
 
@@ -135,7 +150,10 @@ function readWorkflowPin(rootDir: string): { pin: string | null; errors: string[
   return { pin: values.size === 1 ? [...values][0]! : null, errors };
 }
 
-function checkCanonicalExample(rootDir: string): { ref: string | null; workflowPath: string | null; errors: string[] } {
+function checkCanonicalExample(
+  rootDir: string,
+  readWorkflowFile: ReadWorkflowFile,
+): { ref: string | null; workflowPath: string | null; errors: string[] } {
   const errors: string[] = [];
   const exampleRel = "apifn/examples/ci-cd/github-actions.yml";
   const raw = readUtf8(rootDir, exampleRel);
@@ -168,16 +186,17 @@ function checkCanonicalExample(rootDir: string): { ref: string | null; workflowP
     }
     if (!FULL_SHA_RE.test(ref!)) {
       errors.push(`${exampleRel} job ${jobId} must pin a 40-character commit SHA (got @${ref})`);
+      continue;
     }
-    const targetAbs = path.join(rootDir, workflowPath!);
-    if (!existsSync(targetAbs)) {
-      errors.push(`${exampleRel} job ${jobId} names missing workflow ${workflowPath}`);
+    const workflowText = readWorkflowFile(ref!, workflowPath!);
+    if (workflowText === null) {
+      errors.push(`${exampleRel} job ${jobId} names missing workflow ${workflowPath} at @${ref}`);
       continue;
     }
     foundRef = ref!;
     foundWorkflow = workflowPath!;
 
-    const targetWorkflow = parseYaml(readFileSync(targetAbs, "utf8")) as WorkflowDoc;
+    const targetWorkflow = parseYaml(workflowText) as WorkflowDoc;
     const declaredInputs = targetWorkflow.on?.workflow_call?.inputs;
     if (!declaredInputs) {
       errors.push(`${workflowPath} does not declare on.workflow_call.inputs`);
@@ -245,10 +264,16 @@ function checkPackageMetadata(rootDir: string): { manifests: Map<string, Package
   return { manifests, errors };
 }
 
-function checkDocsConsistency(rootDir: string): string[] {
-  const example = checkCanonicalExample(rootDir);
+function checkDocsConsistency(
+  rootDir: string,
+  readWorkflowFile: ReadWorkflowFile = (_ref, relativePath) =>
+    existsSync(path.join(rootDir, relativePath)) ? readUtf8(rootDir, relativePath) : null,
+): string[] {
+  const example = checkCanonicalExample(rootDir, readWorkflowFile);
   const metadata = checkPackageMetadata(rootDir);
-  const workflowPin = readWorkflowPin(rootDir);
+  const workflowPin = example.ref && example.workflowPath
+    ? readWorkflowPin(example.ref, example.workflowPath, readWorkflowFile)
+    : { pin: null, errors: [] };
   const errors = [...example.errors, ...metadata.errors, ...workflowPin.errors];
 
   const readmeRel = "apifn/README.md";
@@ -266,44 +291,43 @@ function checkDocsConsistency(rootDir: string): string[] {
     errors.push(`${cliReadmeRel} still marks an implemented command as "Not yet in the CLI"`);
   }
 
-  // Verify every external reusable workflow reference in apifn/README.md is canonical, exists, and matches the pinned SHA.
-  const readmeUses = [...readme.matchAll(/^\s*uses:\s*([^\s#]+)/gm)]
-    .map((m) => m[1]!)
-    .filter((ref) => !ref.startsWith("./"));
-  if (readmeUses.length === 0) {
-    errors.push(`${readmeRel} has no external reusable workflow uses: example`);
-  }
-  for (const useRef of readmeUses) {
-    const match = WORKFLOW_USE_RE.exec(useRef);
-    if (!match) {
-      errors.push(`${readmeRel} has malformed workflow reference: ${useRef}`);
-      continue;
+  for (const docPath of WORKFLOW_DOCS) {
+    const uses = [...readUtf8(rootDir, docPath).matchAll(/^\s*uses:\s*([^\s#]+)/gm)]
+      .map((m) => m[1]!)
+      .filter((ref) => !ref.startsWith("./"));
+    if (uses.length === 0) {
+      errors.push(`${docPath} has no external reusable workflow uses: example`);
     }
-    const [, repo, wfPath, ref] = match;
-    if (repo !== CANONICAL_REPO) {
-      errors.push(`${readmeRel} uses non-canonical repo ${repo}`);
-    }
-    if (!FULL_SHA_RE.test(ref!)) {
-      errors.push(`${readmeRel} workflow example must pin a 40-character commit SHA (got @${ref})`);
-    }
-    if (!existsSync(path.join(rootDir, wfPath!))) {
-      errors.push(`${readmeRel} names missing workflow ${wfPath}`);
-    }
-    if (example.ref && ref !== example.ref) {
-      errors.push(`${readmeRel} workflow SHA @${ref} disagrees with example SHA @${example.ref}`);
-    }
-    if (example.workflowPath && wfPath !== example.workflowPath) {
-      errors.push(`${readmeRel} workflow path ${wfPath} disagrees with example path ${example.workflowPath}`);
+    for (const useRef of uses) {
+      const match = WORKFLOW_USE_RE.exec(useRef);
+      if (!match) {
+        errors.push(`${docPath} has malformed workflow reference: ${useRef}`);
+        continue;
+      }
+      const [, repo, wfPath, ref] = match;
+      if (repo !== CANONICAL_REPO) {
+        errors.push(`${docPath} uses non-canonical repo ${repo}`);
+      }
+      if (!FULL_SHA_RE.test(ref!)) {
+        errors.push(`${docPath} workflow example must pin a 40-character commit SHA (got @${ref})`);
+      }
+      if (example.ref && ref !== example.ref) {
+        errors.push(`${docPath} workflow SHA @${ref} disagrees with example SHA @${example.ref}`);
+      }
+      if (example.workflowPath && wfPath !== example.workflowPath) {
+        errors.push(`${docPath} workflow path ${wfPath} disagrees with example path ${example.workflowPath}`);
+      }
     }
   }
 
-  // Verify npm packages table covers every published workspace package.
+  // Only package rows count. Release notes also name the packages.
   const npmSection = extractSection(readme, "## npm packages");
   if (!npmSection) {
     errors.push(`${readmeRel} is missing "## npm packages" section`);
   } else {
     for (const pkgName of metadata.manifests.keys()) {
-      if (!npmSection.includes(`\`${pkgName}\``)) {
+      const row = new RegExp(`^\\|\\s+\\[?\`${escapeRegExp(pkgName)}\``, "m");
+      if (!row.test(npmSection)) {
         errors.push(`${readmeRel} "## npm packages" does not list ${pkgName}`);
       }
     }
@@ -371,13 +395,13 @@ function writeFixtureFile(rootDir: string, relPath: string, content: string): vo
 
 function createValidFixture(rootDir: string): void {
   const files = [
-    "apifn/README.md",
+    ...WORKFLOW_DOCS,
     "apifn/cli/README.md",
     "apifn/examples/ci-cd/github-actions.yml",
     "apifn/python/pyproject.toml",
     ".github/workflows/apifn-api-check.yml",
-    ".github/apifn-cli-install/package.json",
-    ".github/apifn-cli-install/package-lock.json",
+    WORKFLOW_INSTALL_MANIFEST,
+    WORKFLOW_INSTALL_LOCK,
     ...discoverPublishablePackages(REPO_ROOT).map((dir) => `apifn/${dir}/package.json`),
   ];
   for (const rel of files) {
@@ -385,9 +409,29 @@ function createValidFixture(rootDir: string): void {
   }
 }
 
+function readWorkflowFileAtRevision(ref: string, relativePath: string): string | null {
+  const result = spawnSync("git", ["show", `${ref}:${relativePath}`], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+  });
+  if (result.error) throw result.error;
+  return result.status === 0 ? result.stdout : null;
+}
+
 describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-07 / N-08)", () => {
   it("repository example, metadata, workflow pins, and README release notes are consistent", () => {
-    expect(checkDocsConsistency(REPO_ROOT)).toEqual([]);
+    expect(checkDocsConsistency(REPO_ROOT, readWorkflowFileAtRevision)).toEqual([]);
+  });
+
+  it("rejects a nonexistent workflow revision even when all examples agree", async () => {
+    const fixtureRoot = await tempDir("apifn-docs-missing-revision-");
+    createValidFixture(fixtureRoot);
+    for (const rel of [...WORKFLOW_DOCS, "apifn/examples/ci-cd/github-actions.yml"]) {
+      const text = readUtf8(fixtureRoot, rel).replace(/@[0-9a-f]{40}/g, `@${"0".repeat(40)}`);
+      writeFixtureFile(fixtureRoot, rel, text);
+    }
+    expect(checkDocsConsistency(fixtureRoot, readWorkflowFileAtRevision).join("\n"))
+      .toMatch(/names missing workflow .* at @0{40}/);
   });
 
   const negativeCases: Array<{
@@ -434,6 +478,22 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
         writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace(/@[0-9a-f]{40}/, `@${"0".repeat(40)}`));
       },
       expected: /disagrees with example SHA/,
+    },
+    {
+      name: "rejects a public reference that uses a moving workflow ref",
+      mutate: (rootDir) => {
+        const rel = "apifn/docs/content/docs/reference/overview.md";
+        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace(/@[0-9a-f]{40}/, "@dev"));
+      },
+      expected: /overview\.md workflow example must pin a 40-character commit SHA/,
+    },
+    {
+      name: "rejects a missing npm table row even when the release notes name that package",
+      mutate: (rootDir) => {
+        const rel = "apifn/README.md";
+        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace(/^\| \[`@apifn\/admin`\].*\n/m, ""));
+      },
+      expected: /"## npm packages" does not list @apifn\/admin/,
     },
     {
       name: "rejects undeclared workflow input in CI example",
