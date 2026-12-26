@@ -126,7 +126,8 @@ function isTransactionUnsupportedError(error: unknown): boolean {
   return (
     message.includes("cannot return a promise") ||
     message.includes("not supported") ||
-    message.includes("not implemented")
+    message.includes("not implemented") ||
+    message.startsWith("no transactions support in ")
   );
 }
 

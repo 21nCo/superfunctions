@@ -919,11 +919,13 @@ describe("namespace fence without database services", () => {
     }
   });
 
-  it.each([
+  const driverRefusals = [
     "Transactions are not supported yet.",
     "No transactions support in neon-http driver",
     "No transactions support in Xata Http driver",
-  ])("writes and erases without a fence when the driver refuses to start a transaction (%s)", async (refusal) => {
+  ];
+
+  it.each(driverRefusals)("writes and erases without a fence when the driver refuses to start a transaction (%s)", async (refusal) => {
     await seedHookTables(db);
     let hooked = false;
     const refusing: Adapter = { ...db, transaction: async () => { throw new Error(refusal); } };
@@ -937,6 +939,20 @@ describe("namespace fence without database services", () => {
     await expect(server.eraseNamespace(namespace)).resolves.toMatchObject({ deleted: { note: notes, test_hook: 2 } });
     expect(hooked).toBe(true);
     expect(await noteIds(db)).toEqual([]);
+  });
+
+  it.each(driverRefusals)("merges pushed KV values when the driver refuses to start a transaction (%s)", async (refusal) => {
+    await db.rawSql!.execute("CREATE TABLE kv (id text, __ns text, value text, PRIMARY KEY (__ns, id))");
+    await db.rawSql!.execute("INSERT INTO kv (id, __ns, value) VALUES ('kv:existing', ?, 'before')", [namespace]);
+    const mapped = kyselyAdapter({ db: connection, dialect: "sqlite", schema: { ...fixtureModels, kv: "kv" } });
+    server = await serve({ ...mapped, transaction: async () => { throw new Error(refusal); } });
+    const mutations = ["kv:existing", "kv:missing"].map((id) => ({
+      ...mutation, resource: "kv", operation: "merge", id, record: { value: "after" }, mutationId: `test-merge-${id}`,
+    }));
+    expect(await post(server, "push", { clientId: mutation.clientId, mutations }))
+      .toMatchObject({ ok: true, result: { applied: mutations.map((merge) => merge.mutationId), errors: [] } });
+    expect(await db.rawSql!.query("SELECT id, value FROM kv ORDER BY id"))
+      .toEqual([{ id: "kv:existing", value: "after" }, { id: "kv:missing", value: "after" }]);
   });
 
   it.each([
