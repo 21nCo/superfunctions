@@ -71,6 +71,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...mocked, default: mocked };
 });
 
+// Links use the type "junction", which Windows creates without extra privileges and other systems ignore.
 const posix = process.platform !== "win32";
 const APP = "my-cli";
 
@@ -119,7 +120,7 @@ describe.each(owners)("$name directory", ({ use, linked, occupied }) => {
   it("rejects a link to a directory and creates nothing in the target", async () => {
     const target = join(root, "elsewhere");
     mkdirSync(target);
-    symlinkSync(target, join(root, APP), "dir");
+    symlinkSync(target, join(root, APP), "junction");
 
     await expect(use(root)).rejects.toMatchObject(linked);
     expect(readdirSync(target)).toEqual([]);
@@ -127,7 +128,7 @@ describe.each(owners)("$name directory", ({ use, linked, occupied }) => {
   });
 
   it("rejects a dangling link without creating its target", async () => {
-    symlinkSync(join(root, "missing"), join(root, APP), "dir");
+    symlinkSync(join(root, "missing"), join(root, APP), "junction");
 
     await expect(use(root)).rejects.toMatchObject(linked);
     expect(existsSync(join(root, "missing"))).toBe(false);
@@ -170,7 +171,7 @@ describe("path spellings that would resolve the link", () => {
   it.each(["/", "/.", "//./"])("ensureAppDir rejects a link followed by %j", async (suffix) => {
     const target = join(root, "elsewhere");
     mkdirSync(target);
-    symlinkSync(target, join(root, APP), "dir");
+    symlinkSync(target, join(root, APP), "junction");
 
     await expect(ensureAppDir(join(root, APP) + suffix)).rejects.toMatchObject({ code: "CLIFN_APP_DIR_SYMLINK" });
   });
@@ -178,7 +179,7 @@ describe("path spellings that would resolve the link", () => {
   it.each(["//", "/./"])("the session lock rejects a linked directory spelled with %j before the lock name", async (spelling) => {
     const target = join(root, "elsewhere");
     mkdirSync(target);
-    symlinkSync(target, join(root, APP), "dir");
+    symlinkSync(target, join(root, APP), "junction");
     const operation = vi.fn(async () => undefined);
 
     const locked = withSessionLock(`${join(root, APP)}${spelling}credentials.oauth.lock`, operation);
@@ -197,7 +198,7 @@ describe("login with a linked credential directory", () => {
       backend: "https://example.test",
       key: "test-api-key",
     });
-    symlinkSync(target, join(root, APP), "dir");
+    symlinkSync(target, join(root, APP), "junction");
     const contacts = { fetch: vi.fn<typeof fetch>(), promptDevice: vi.fn(), openBrowser: vi.fn() };
     const auth = createCliAuth({ appName: APP, paths: { env: appEnv() }, keychain: false, ...contacts });
 
@@ -225,7 +226,7 @@ describe("{ appName, fileName } subdirectories", () => {
     const target = join(root, "elsewhere");
     mkdirSync(target);
     mkdirSync(dirname(join(root, linkedPath)), { recursive: true });
-    symlinkSync(target, join(root, linkedPath), "dir");
+    symlinkSync(target, join(root, linkedPath), "junction");
 
     expect(() => store().write({ theme: "dark" })).toThrow(InvalidConfigError);
     expect(() => store().set("theme", "dark")).toThrow(InvalidConfigError);
@@ -238,7 +239,7 @@ describe("{ appName, fileName } subdirectories", () => {
       const target = join(root, "elsewhere");
       mkdirSync(target);
       mkdirSync(dirname(join(root, linkedPath)), { recursive: true });
-      symlinkSync(target, join(root, linkedPath), "dir");
+      symlinkSync(target, join(root, linkedPath), "junction");
       chmodSync(target, 0o000);
       try {
         expect(() => store().write({ theme: "dark" })).toThrow(InvalidConfigError);
@@ -251,7 +252,7 @@ describe("{ appName, fileName } subdirectories", () => {
 
   it("leaves a project-local file's linked directory accepted", () => {
     mkdirSync(join(root, "elsewhere"));
-    symlinkSync(join(root, "elsewhere"), join(root, "project"), "dir");
+    symlinkSync(join(root, "elsewhere"), join(root, "project"), "junction");
     createProjectConfig({ cwd: join(root, "project"), fileName: "local.json" }).write({ ok: true });
 
     expect(JSON.parse(readFileSync(join(root, "elsewhere", "local.json"), "utf8"))).toEqual({ ok: true });
@@ -271,7 +272,7 @@ describe("cooperating callers", () => {
     await expect(Promise.all([ensureAppDir(directory), ensureAppDir(directory)])).resolves.toEqual([directory, directory]);
   });
 
-  it("lets two processes take the session lock in a missing directory", async () => {
+  it("lets two processes take the session lock in a missing directory", async ({ onTestFinished }) => {
     const directory = join(root, "shared", APP);
     const source = fileURLToPath(new URL("../src/auth/session-lock.ts", import.meta.url));
     // Both load the module first and start together, so they race to create the directory.
@@ -298,6 +299,11 @@ describe("cooperating callers", () => {
       });
       const ready = new Promise<void>((resolve) => child.once("message", () => resolve()));
       return { child, closed, ready };
+    });
+    // Runs after a timeout too, so no worker outlives the test.
+    onTestFinished(async () => {
+      for (const { child } of children) child.kill();
+      await Promise.all(children.map(({ closed }) => closed));
     });
     await Promise.all(children.map(({ ready, closed }) => Promise.race([ready, closed])));
     for (const { child } of children) if (child.connected) child.send("go");
@@ -329,7 +335,7 @@ describe("update check with a linked state directory", () => {
     const target = join(root, "elsewhere");
     const state = resolveAppPaths(APP, { env: appEnv() }).state;
     mkdirSync(dirname(state), { recursive: true });
-    symlinkSync(target, state, "dir");
+    symlinkSync(target, state, "junction");
     // A recent entry that would answer the check without a request if it were read through the link.
     const cached = JSON.stringify({ checkedAt: now, latest: "1.2.0" });
     if (kind === "linked") {
@@ -351,7 +357,7 @@ describe("update check with a linked state directory", () => {
     const state = resolveAppPaths(APP, { env: appEnv() }).state;
     mkdirSync(target);
     mkdirSync(dirname(state), { recursive: true });
-    symlinkSync(target, state, "dir");
+    symlinkSync(target, state, "junction");
 
     expect(await run(0)).toEqual({ notice: null, requests: 0, reads: 0 });
   });

@@ -47,6 +47,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// Links use the type "junction", which Windows creates without extra privileges and other systems ignore.
 // Each spelling names the same final entry; the trailing ones would resolve a link before the check.
 const spellings = [["plain", ""], ["trailing separator", "/"], ["trailing dot", "/."], ["mixed", "//.//"]];
 
@@ -56,7 +57,7 @@ for (const [form, prepare] of forms) {
       const target = join(root, "target");
       const link = join(root, "app");
       mkdirSync(target);
-      symlinkSync(target, link, "dir");
+      symlinkSync(target, link, "junction");
       await assert.rejects(prepare(link + suffix), { code: "TEST_SYMLINK" });
       assert.deepEqual(readdirSync(target), []);
       assert.ok(lstatSync(link).isSymbolicLink());
@@ -65,7 +66,7 @@ for (const [form, prepare] of forms) {
     test(`${form}: a dangling link is rejected and its target is not created (${label})`, async () => {
       const target = join(root, "missing");
       const link = join(root, "app");
-      symlinkSync(target, link, "dir");
+      symlinkSync(target, link, "junction");
       await assert.rejects(prepare(link + suffix), { code: "TEST_SYMLINK" });
       assert.equal(existsSync(target), false);
     });
@@ -81,7 +82,13 @@ for (const [form, prepare] of forms) {
 
   test(`${form}: a missing directory and its missing parents are created with mode 0700`, async () => {
     const directory = join(root, "a", "b", "app");
-    await prepare(directory);
+    // Parents get the requested mode less the umask, so the result must not depend on the one inherited here.
+    const previous = process.umask(0o022);
+    try {
+      await prepare(directory);
+    } finally {
+      process.umask(previous);
+    }
     assert.ok(lstatSync(directory).isDirectory());
     if (!posixOnly.skip) assert.deepEqual([join(root, "a"), join(root, "a", "b"), directory].map(mode), [0o700, 0o700, 0o700]);
   });
@@ -109,7 +116,7 @@ for (const [form, prepare] of forms) {
       const openHandles = readdirSync("/dev/fd").length;
       const exchange = () => {
         renameSync(directory, join(root, "created"));
-        if (kind === "a link") symlinkSync(other, directory, "dir");
+        if (kind === "a link") symlinkSync(other, directory, "junction");
         else renameSync(other, directory);
       };
       await assert.rejects(prepareWithExchange(prepare, directory, exchange), rejection);
@@ -120,7 +127,7 @@ for (const [form, prepare] of forms) {
 
   test(`${form}: a linked parent is followed`, async () => {
     mkdirSync(join(root, "real"));
-    symlinkSync(join(root, "real"), join(root, "parent"), "dir");
+    symlinkSync(join(root, "real"), join(root, "parent"), "junction");
     await prepare(join(root, "parent", "app"));
     assert.ok(lstatSync(join(root, "real", "app")).isDirectory());
   });
