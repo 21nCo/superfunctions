@@ -40,3 +40,9 @@ Adapters implement some or all of:
 - `fetchNotificationHistory()`
 
 The core package decides what is required for a given route based on provider capabilities and returns `BILLFN_PROVIDER_UNSUPPORTED` when an operation is not available.
+
+### Verified catalog and product IDs
+
+Set `verifiedPriceId` when the verified record identifies a BillFn catalog price. BillFn matches it only against the catalog's `priceId`. Set `verifiedProviderProductId` when the record identifies a product in the provider's catalog. BillFn matches it only against the catalog's `providerProductId`. When both are set, the verified price ID determines the price.
+
+The billing state's `providerProductId` field is deprecated. It can mean either kind of ID, and BillFn's event resolution tries it as a price ID first. Subscription imports treat the legacy field as a product ID. BillFn ignores the legacy field when either new field is set. Existing external adapters keep the legacy behavior until they migrate.

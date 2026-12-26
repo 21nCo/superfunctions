@@ -1176,6 +1176,7 @@ function mapAppleNotificationEvent(
   const ignored = nonProduction && !(fullState && TERMINAL_APPLE_STATES.has(fullState.subscriptionStatus));
   const transaction = ignored ? null : decodedTransaction;
   const state = ignored ? undefined : fullState;
+  const catalogPriceId = catalogPriceIdFor(transaction);
 
   const signedAt = millisToIso(readTimestamp(notification, ['signedDate'])) ?? undefined;
   return {
@@ -1185,8 +1186,10 @@ function mapAppleNotificationEvent(
     occurredAt: signedAt,
     providerSubscriptionId: readString(transaction ?? {}, ['originalTransactionId']) ?? undefined,
     providerChargeId: readString(transaction ?? {}, ['transactionId']) ?? undefined,
-    priceId: catalogPriceIdFor(transaction) ?? readString(transaction ?? {}, ['productId']) ?? undefined,
-    billingState: state,
+    priceId: catalogPriceId ?? readString(transaction ?? {}, ['productId']) ?? undefined,
+    billingState: state && catalogPriceId !== undefined
+      ? { ...state, raw: withCatalogPriceId(state.raw ?? {}, catalogPriceId) }
+      : state,
     // Apple's REFUND names no refund id. One that refunds the whole transaction settles that transaction's full
     // refunds awaiting their outcome, dated by Apple's signature time; a partial one settles none of them.
     ...(transaction && notificationType === 'REFUND' && refundsWholeTransaction(transaction, notification.subtype)
@@ -1398,13 +1401,15 @@ function mapAppleSubscriptionResponse(
     throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Apple did not confirm the linked transaction state' });
   }
   const subscriptionStatus = normalizeAppleStatus(statusCode ?? 1);
+  const productId = readString(transaction, ['productId']) ?? undefined;
   return {
     subscriptionStatus,
     checkoutStatus: subscriptionStatus === 'failed' || subscriptionStatus === 'expired' ? 'failed' : 'succeeded',
     providerSubscriptionId: readString(transaction ?? {}, ['originalTransactionId']) ?? undefined,
     providerChargeId,
     // The product is only inside the signed transaction, which BillFn core does not decode.
-    providerProductId: readString(transaction ?? {}, ['productId']) ?? undefined,
+    verifiedProviderProductId: productId,
+    providerProductId: productId,
     currentPeriodStart: millisToIso(readTimestamp(transaction, ['purchaseDate'])) ?? undefined,
     currentPeriodEnd: millisToIso(readTimestamp(transaction, ['expiresDate'])) ?? undefined,
     autoRenew: readNumber(renewalInfo, ['autoRenewStatus']) === 1,
@@ -1426,12 +1431,14 @@ function mapApplePurchaseResponse(
   const isExpired = Boolean(expiresAt && new Date(expiresAt).getTime() < Date.now());
   const revoked = revokedAt && (!expectation.matchCharge || refundsWholeTransaction(transaction, undefined));
   const subscriptionStatus = revoked ? 'canceled' : isExpired ? 'expired' : 'active';
+  const productId = readString(transaction, ['productId']) ?? undefined;
   return {
     subscriptionStatus,
     checkoutStatus: subscriptionStatus === 'expired' ? 'failed' : 'succeeded',
     providerSubscriptionId: readString(transaction, ['originalTransactionId']) ?? undefined,
     providerChargeId: readString(transaction, ['transactionId']) ?? undefined,
-    providerProductId: readString(transaction, ['productId']) ?? undefined,
+    verifiedProviderProductId: productId,
+    providerProductId: productId,
     currentPeriodStart: millisToIso(readTimestamp(transaction, ['purchaseDate'])) ?? undefined,
     currentPeriodEnd: expiresAt,
     autoRenew: false,
@@ -1452,12 +1459,14 @@ function mapTransactionPayload(
     return undefined;
   }
   const statusCode = readNumber(transaction, ['status']) ?? 1;
+  const productId = readString(transaction, ['productId']) ?? undefined;
   return {
     subscriptionStatus: normalizeAppleStatus(statusCode),
     checkoutStatus: statusCode === 2 ? 'failed' : 'succeeded',
     providerSubscriptionId: readString(transaction, ['originalTransactionId']) ?? undefined,
     providerChargeId: readString(transaction, ['transactionId']) ?? undefined,
-    providerProductId: readString(transaction, ['productId']) ?? undefined,
+    verifiedProviderProductId: productId,
+    providerProductId: productId,
     currentPeriodStart: millisToIso(readTimestamp(transaction, ['purchaseDate'])) ?? undefined,
     currentPeriodEnd: millisToIso(readTimestamp(transaction, ['expiresDate'])) ?? undefined,
     autoRenew: readNumber(renewal, ['autoRenewStatus']) === 1,

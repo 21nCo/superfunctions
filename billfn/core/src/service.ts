@@ -3015,7 +3015,7 @@ async function syncSubscriptionByIdForJob(
  * that read fails or returns no state and `candidate` names another catalog
  * price, it reads for that price (a provider such as Apple reads only the live
  * product); such a read counts only when the state it returns names a catalog
- * price (`providerProductId` or the raw record), whatever the stored read's
+ * price (from the adapter's verified IDs or the raw record), whatever the stored read's
  * failure was, else it counts as failed. The catalog price the live record
  * names is the selection applied. Returns null when every read returned no
  * state, and otherwise throws the first failure. After retirement, an opted-in
@@ -3423,9 +3423,8 @@ async function resolveOperatorBillingAccount(
 }
 
 /**
- * The plan's subscription price the provider record's product names. Every reference (the adapter's
- * `providerProductId`, then the record's `product_id`/`productId`) is a provider product id here, so it is matched
- * only against `providerProductId`, never against a catalog `priceId` another plan's product could equal.
+ * The selected plan's subscription price named by the verified state. For legacy adapters, an import
+ * reads both `providerProductId` and the raw product fields as product IDs.
  */
 function requireImportPrice(
   plan: ReturnType<typeof requirePlan>,
@@ -3434,21 +3433,30 @@ function requireImportPrice(
 ): CatalogSelection {
   const raw = asRecord(state.raw);
   const records = [raw, asRecord(raw?.transaction)];
-  const references = [
-    state.providerProductId,
-    ...records.flatMap((record) => (record ? ['product_id', 'productId'].map((key) => readString(record, key)) : []))
-  ].filter((reference): reference is string => Boolean(reference));
+  const { verifiedPriceId, verifiedProviderProductId } = state;
+  const productIds = verifiedPriceId !== undefined
+    ? []
+    : [
+        verifiedProviderProductId ?? state.providerProductId,
+        ...(verifiedProviderProductId === undefined
+          ? records.flatMap((record) => (record ? [readString(record, 'product_id'), readString(record, 'productId')] : []))
+          : [])
+      ].filter((reference): reference is string => Boolean(reference));
   const prices = plan.prices.filter((price) => price.provider === provider && price.kind === 'subscription');
-  for (const reference of references) {
-    const price = prices.find((candidate) => candidate.providerProductId === reference);
-    if (price) {
-      return { plan, price };
-    }
+  if (verifiedPriceId !== undefined) {
+    const price = prices.find((candidate) => candidate.priceId === verifiedPriceId);
+    if (price) return { plan, price };
+  }
+  for (const productId of productIds) {
+    const price = prices.find((candidate) => candidate.providerProductId === productId);
+    if (price) return { plan, price };
   }
   throw createBillFnError({
     code: 'BILLFN_VALIDATION_ERROR',
-    message: `The provider subscription's product is not a ${provider} subscription price of plan ${plan.planKey}`,
-    details: { planKey: plan.planKey, providerProductIds: references }
+    message: verifiedPriceId !== undefined
+      ? `The verified price is not a ${provider} subscription price of plan ${plan.planKey}`
+      : `The provider subscription's product is not a ${provider} subscription price of plan ${plan.planKey}`,
+    details: { planKey: plan.planKey, providerProductIds: productIds, ...(verifiedPriceId !== undefined && { verifiedPriceId }) }
   });
 }
 
@@ -8285,13 +8293,15 @@ function checkoutReferenceMatchesSession(
   const sessionPrice = resolvePlan(deps.catalog, session.planKey)?.prices.find(
     (price) => price.priceId === session.priceId && price.provider === provider
   );
-  // The event must pay for the session's product, as the provider itself reported it; a price id from metadata
-  // proves nothing.
-  // The adapter's providerProductId may name the catalog price itself (see BillFnVerifiedBillingState).
+  if (!sessionPrice) return false;
+  if (state.verifiedPriceId !== undefined) return state.verifiedPriceId === sessionPrice.priceId;
+  if (state.verifiedProviderProductId !== undefined) {
+    return state.verifiedProviderProductId === sessionPrice.providerProductId;
+  }
+  // The provider's record must back the match. The legacy field can also name the catalog price.
   return (
-    sessionPrice !== undefined &&
-    (providerReportedProducts(provider, state).includes(sessionPrice.providerProductId) ||
-      state.providerProductId === sessionPrice.priceId)
+    providerReportedProducts(provider, state).includes(sessionPrice.providerProductId) ||
+    state.providerProductId === sessionPrice.priceId
   );
 }
 
@@ -8371,20 +8381,36 @@ async function resolveProviderEventPriceReference(
   const normalizedType = event.type.toLowerCase();
   const schedulingOnly = normalizedType.includes('change_renewal_pref');
   if (!schedulingOnly) {
-    const raw = asRecord(event.billingState?.raw);
+    const state = event.billingState;
+    if (state?.verifiedPriceId !== undefined) {
+      return findCatalogPriceReference(deps.catalog, provider, [state.verifiedPriceId], undefined, { match: 'price' });
+    }
+    const raw = asRecord(state?.raw);
     // A provider record may carry its product on the transaction it describes (Apple).
     const records = [raw, asRecord(raw?.transaction)];
+    if (state?.verifiedProviderProductId !== undefined) {
+      const productId = state.verifiedProviderProductId;
+      // Some adapters also copy the product to the event's price hint. A separate price hint
+      // can distinguish prices of the same product, as with Apple's app-specific prices.
+      const priceHints = [
+        event.priceId === productId ? undefined : event.priceId,
+        ...records.flatMap((record) => (record ? [readString(record, 'price_id'), readString(record, 'priceId')] : []))
+      ];
+      return selectPaidPriceById(deps.catalog, provider, priceHints, [productId]) ??
+        findCatalogPriceReference(deps.catalog, provider, [productId], subscription?.priceId, { match: 'product' });
+    }
+    const paidProducts = providerReportedProducts(provider, state);
     // A Dodo payment whose cart does not name its product, and that reports no product, names its plan nowhere: a
     // hint an older adapter stored from its cart is not used.
-    const rawCart = asRecord(event.billingState?.raw)?.product_cart;
+    const rawCart = raw?.product_cart;
     const staleCartHint =
       provider === 'dodo' &&
       Array.isArray(rawCart) &&
       rawCart.length > 0 &&
-      !dodoCartNamesProduct(provider, event.billingState) &&
-      providerReportedProducts(provider, event.billingState).length === 0;
+      !dodoCartNamesProduct(provider, state) &&
+      paidProducts.length === 0;
     const references = [
-      event.billingState?.providerProductId,
+      state?.providerProductId,
       staleCartHint ? undefined : event.priceId,
       ...records.flatMap((record) =>
         record ? ['product_id', 'productId', 'price_id', 'priceId'].map((key) => readString(record, key)) : []
@@ -8393,12 +8419,11 @@ async function resolveProviderEventPriceReference(
     // When the provider reported what the event paid for, a price id (which can come from metadata) selects only
     // a catalog price of this provider with that id that sells a reported product; the reported products then
     // select by product id alone, so neither can stand in for the other.
-    const paidProducts = providerReportedProducts(provider, event.billingState);
     const resolved =
       paidProducts.length === 0
         ? findCatalogPriceReference(deps.catalog, provider, references, subscription?.priceId)
-        : (selectPaidPriceById(deps.catalog, provider, references, paidProducts, event.billingState?.providerProductId) ??
-          findCatalogPriceReference(deps.catalog, provider, paidProducts, subscription?.priceId, { productsOnly: true }));
+        : (selectPaidPriceById(deps.catalog, provider, references, paidProducts, state?.providerProductId) ??
+          findCatalogPriceReference(deps.catalog, provider, paidProducts, subscription?.priceId, { match: 'product' }));
     if (resolved) {
       return resolved;
     }
@@ -8457,26 +8482,26 @@ function selectPaidPriceById(
  * a provider product id. A product several prices share names the current
  * price if it is one of them, else the first of them when they are all in one
  * plan; across plans it names none, so the caller keeps its stored selection.
- * With `productsOnly`, only the product-id pass runs.
+ * With `match`, only the specified ID is matched.
  */
 function findCatalogPriceReference(
   catalog: BillFnCatalog,
   provider: BillingProviderName,
   references: Array<string | null | undefined>,
   currentPriceId?: string,
-  options: { productsOnly?: boolean } = {}
+  options: { match?: 'price' | 'product' } = {}
 ): CatalogSelection | null {
   const prices = catalog.plans.flatMap((plan) =>
     plan.prices.filter((price) => price.provider === provider).map((price) => ({ plan, price }))
   );
   const named = references.filter((reference): reference is string => Boolean(reference));
-  for (const reference of options.productsOnly ? [] : named) {
+  for (const reference of options.match === 'product' ? [] : named) {
     const exact = prices.find((candidate) => candidate.price.priceId === reference);
     if (exact) {
       return exact;
     }
   }
-  for (const reference of named) {
+  for (const reference of options.match === 'price' ? [] : named) {
     const products = prices.filter((candidate) => candidate.price.providerProductId === reference);
     const current = products.find((candidate) => candidate.price.priceId === currentPriceId);
     if (current || new Set(products.map((candidate) => candidate.plan.planKey)).size === 1) {
