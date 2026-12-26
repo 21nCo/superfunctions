@@ -316,6 +316,19 @@ export function validateDefectPolicy(policy) {
   return failures;
 }
 
+// Record class (evidence.schema.json) to policy keys (defect-policy.json). A class with several keys uses the smallest window.
+const evidenceClassPolicyKeys = new Map([
+  ['governance', ['governance']],
+  ['automated-unit-contract', ['automatedUnitAndContract']],
+  ['browser-compatibility', ['browserCompatibility']],
+  ['security-dependency-license', ['securityDependencyLicense']],
+  ['performance-leak', ['performanceAndLeak']],
+  ['manual-assistive-technology', ['manualAssistiveTechnology']],
+  ['independent-accessibility-review', ['independentAccessibilityReview']],
+  ['manual-assistive-technology-and-independent-review', ['manualAssistiveTechnology', 'independentAccessibilityReview']],
+  ['release-manifest', ['releaseManifest']],
+]);
+
 const requiredEvidenceFields = [
   'schemaVersion',
   'evidenceId',
@@ -364,15 +377,29 @@ export function validateEvidence(evidence, options = {}) {
   const completedAt = new Date(evidence.timing?.completedAt).getTime();
   const now = new Date(options.now ?? Date.now()).getTime();
   const policy = options.policy ?? readJson(contractPath('defect-policy.json'));
-  const expiryHours = policy.evidenceExpiryHours?.[evidence.evidenceClass];
-  const maximumExpiry = completedAt + expiryHours * 60 * 60 * 1000;
-  if (!Number.isFinite(expiresAt) || !Number.isFinite(completedAt) || !Number.isFinite(expiryHours)) failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
-  else if (expiresAt <= now) failures.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
-  else if (expiresAt > maximumExpiry) failures.push(issue('UIFN_EVIDENCE_STALE', {
-    expiresAt: evidence.expiresAt,
-    maximumExpiresAt: new Date(maximumExpiry).toISOString(),
-    reason: 'evidence-class-expiry-policy',
-  }));
+  const policyKeys = evidenceClassPolicyKeys.get(evidence.evidenceClass);
+  const classExpiryHours = policyKeys?.map((key) => policy.evidenceExpiryHours?.[key]) ?? [];
+  if (!policyKeys || !classExpiryHours.every(Number.isFinite)) {
+    const reason = policyKeys ? 'evidence-class-expiry-policy-missing' : 'evidence-class-unknown';
+    const malformed = failures.find((entry) => entry.code === 'UIFN_EVIDENCE_MALFORMED');
+    if (malformed) malformed.reason = reason;
+    else failures.push(issue('UIFN_EVIDENCE_MALFORMED', { reason }));
+  } else if (!Number.isFinite(expiresAt) || !Number.isFinite(completedAt)) {
+    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  } else if (expiresAt <= now) {
+    failures.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
+  } else {
+    const maximumExpiry = completedAt + Math.min(...classExpiryHours) * 60 * 60 * 1000;
+    if (expiresAt > maximumExpiry) {
+      const maximumExpiryDate = new Date(maximumExpiry);
+      const failure = issue('UIFN_EVIDENCE_STALE', {
+        expiresAt: evidence.expiresAt,
+        reason: 'evidence-class-expiry-policy',
+      });
+      if (Number.isFinite(maximumExpiryDate.getTime())) failure.maximumExpiresAt = maximumExpiryDate.toISOString();
+      failures.push(failure);
+    }
+  }
   if (evidence.source?.dirty === true) failures.push(issue('UIFN_EVIDENCE_DIRTY'));
   if (evidence.status === 'blocked') failures.push(issue('UIFN_EVIDENCE_BLOCKED'));
   if (evidence.status === 'skipped') failures.push(issue('UIFN_EVIDENCE_SKIPPED'));
