@@ -907,6 +907,243 @@ describe("each secret is hidden whole, in place and when echoed later in the sam
     }
   }, 30_000);
 
+  it("hides and remembers a credential folded after an authorization header whose value reads as a type", () => {
+    const M = DEFAULT_MARKER;
+    for (const [value, hidden] of [
+      ["test-typed-cred", M], ["Bearer test-typed-cred", M], ["Basic test-typed-cred", M], ["Custom test-typed-cred", M],
+      ["''test-typed-cred''", M], ["Bearer\n test-typed-cred", `${M}\n${M}`],
+    ]) {
+      inPlaceAndEcho(`Authorization: string\n ${value}\nnext`, `Authorization: string\n ${hidden}\nnext`, "echo test-typed-cred string", `echo ${M} string`);
+    }
+    inPlaceAndEcho("Authorization: string | null\r\n\ttest-typed-cred", `Authorization: string | null\r\n\t${M}`, "echo test-typed-cred", `echo ${M}`);
+    inPlaceAndEcho("Cookie: string\n sid=test-typed-cred; theme=dark", `Cookie: string\n ${M}`, "echo test-typed-cred dark", `echo ${M} dark`);
+    // The credential after a scheme may be quoted, on a written fold and on one in a JSON string.
+    for (const scheme of ["Bearer", "Basic", "Custom"]) {
+      for (const quoted of ["test-typed-cred", '"test-typed-cred"', "'test-typed-cred'", "''test-typed-cred''"]) {
+        const header = `Authorization: string\n ${scheme} ${quoted}`;
+        inPlaceAndEcho(`${header}\nnext`, `Authorization: string\n ${M}\nnext`, "echo test-typed-cred", `echo ${M}`);
+        inPlaceAndEcho(JSON.stringify({ h: header }), `{"h":"Authorization: ${M}`, "echo test-typed-cred", `echo ${M}`);
+      }
+    }
+    inPlaceAndEcho("Proxy-Authorization: string\n Basic 'test pass phrase'", `Proxy-Authorization: string\n ${M}`, "echo test pass phrase", `echo ${M}`);
+    // A declaration's next line is not a folded credential.
+    for (const text of ["interface H {\n  authorization: string\n  cookie?: string\n}", "f(\n  authorization: string\n  ) {", "  authorization: string\n  // the caller's\n", "authorization: string\nnext"]) {
+      expect(redactText(text)).toBe(text);
+    }
+    // Nor is the rest of a type, or any other member or statement: it stays, and so do its words later.
+    for (const line of ["| CustomAuth", "| CustomAuth\n    | OtherAuth;", "& { scheme: CustomAuth }", "| 'CustomAuth'", "private readonly baseUrl: CustomAuth", "static readonly CustomAuth = 1", "constructor(options: CustomAuth) {",
+      "constructor(private readonly options: CustomAuth) {", "constructor(\n    options: CustomAuth", "[key: string]: CustomAuth", "send(): CustomAuth", "send<T>(value: T): CustomAuth", "#CustomAuth: number", "return CustomAuth", "if (CustomAuth) {",
+      "retries = CustomAuth", "@CustomAuth()", "* CustomAuth", "*/", "| readonly CustomAuth[]", "| `Bearer ${CustomAuth}`"]) {
+      const text = `class H {\n  authorization: string\n  ${line}\n  plainMember: number\n}`;
+      inPlaceAndEcho(text, text, "echo CustomAuth readonly plainMember", "echo CustomAuth readonly plainMember");
+    }
+    // A credential holding such punctuation is still hidden.
+    for (const value of ["|test-typed-cred", "test(typed-cred", "test[typed]cred", "privatetest-typed-cred", "private test-typed-cred", "return test-typed-cred"]) {
+      expect(redactText(`Authorization: string\n ${value}`)).toBe(`Authorization: string\n ${M}`);
+    }
+  });
+
+  it("hides a single-quoted value holding an apostrophe up to its closing quote", () => {
+    const M = DEFAULT_MARKER;
+    for (const name of ["token", "token[a][b][c][d]"]) {
+      inPlaceAndEcho(`?${name}='test-it's&also-secret'&q=1`, `?${name}='${M}'&q=1`, "echo test-it's&also-secret", `echo ${M}`);
+      // The part up to the apostrophe, which may be the whole value, is remembered too.
+      inPlaceAndEcho(`?${name}='test-it's&also-secret'&q=1`, `?${name}='${M}'&q=1`, "echo test-it's", `echo ${M}`);
+    }
+    inPlaceAndEcho("--token 'test-it's&also-secret' next", `--token '${M}' next`, "echo test-it's&also-secret", `echo ${M}`);
+    inPlaceAndEcho("cookie='sid=test-it's&also-secret'", `cookie='${M}'`, "echo test-it's&also-secret then test-it's", `echo ${M} then ${M}`);
+    inPlaceAndEcho("password='test-it's a pass phrase' next", `password='${M}' next`, "echo test-it's a pass phrase", `echo ${M}`);
+    // A word of the value may start with a hyphen, as an option does.
+    inPlaceAndEcho("password='test-it's a pass -phrase' next", `password='${M}' next`, "echo test-it's a pass -phrase", `echo ${M}`);
+    // Nor does a double quote in the value, before or after such a word, make its closing quote part of an argument.
+    for (const value of ["test-it's a \"pass -phrase", "test-it's a -word \"phrase", "test-it's a -word \"don't say\" it", "test-it's a -word \"don't say", "test-it's \"a\" -word \"phrase"]) {
+      inPlaceAndEcho(`password='${value}' next`, `password='${M}' next`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(`--token '${value}'`, `--token '${M}'`, `echo ${value}`, `echo ${M}`);
+    }
+    // A value may end in `=` or a blank after such a word, and an apostrophe may end one of its words.
+    for (const value of ["test-it's a -word \"phrase=", "test-it's a \"pass -phrase=", "test-it's a -word \"don't say\" x=", "test-it's a -word ", "test-users' secret words", "test-users' secret words=",
+      "test-users' bob's 'quoted' words", "test-users' -word \"phrase", `test-users'${" it's".repeat(300)} words`]) {
+      inPlaceAndEcho(`password='${value}' next`, `password='${M}' next`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(`--token '${value}' --label 'x y'`, `--token '${M}' --label 'x y'`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(`password='${value}' next`, `password='${M}' next`, "echo test-users", `echo ${value.startsWith("test-users") ? M : "test-users"}`);
+    }
+    inPlaceAndEcho(JSON.stringify({ m: "password='test-users' secret words'" }), `{"m":"password='${M}'"}`, "echo test-users' secret words", `echo ${M}`);
+    // A closing quote before a blank still ends the value where only whole strings and words with apostrophes follow.
+    for (const next of ["user='bob' isn't here", "user='' x", "user=' ' x", "--label 'x y' --other \"it's ready\"", "name='it''s' x", "f('x', 'y')", "user:'bob'"]) {
+      expect(redactText(`password='test-closed' ${next}`)).toBe(`password='${M}' ${next}`);
+    }
+    // A very long one is hidden and remembered whole too, also written in JSON.
+    for (const more of [" long words".repeat(400), " long words".repeat(5_900), "&also'more".repeat(1_000), "&also'more".repeat(6_000)]) {
+      const value = `test-it's${more}`;
+      expect(value.length).toBeGreaterThan(4_096);
+      inPlaceAndEcho(`token='${value}' next`, `token='${M}' next`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(`token='${value}' next`, `token='${M}' next`, JSON.stringify({ m: value }), `{"m":"${M}"}`);
+      const json = JSON.stringify(value);
+      const encoded = encodeURIComponent(value);
+      for (const echo of [json.replace(/&/g, "\\u0026"), json.replace(/&/g, "\\u0026").replace(/'/g, "\\u0027"), `"${encoded}"`, `"${encoded.replace(/%20/g, "+").replace(/'/g, "%27")}"`]) {
+        inPlaceAndEcho(`token='${value}' next`, `token='${M}' next`, `{"m":${echo}}`, `{"m":"${M}"}`);
+      }
+    }
+    // A value inside the text an apostrophe added to an earlier one is remembered up to its own closing quote.
+    for (const value of ["test-it's&also-secret", "test-it's&bob's&more", `test-it's${"&bob's".repeat(12)}`, `test-it's${"&bob's".repeat(300)}`, "test-it's and more:'tail", "test-it's&x,'y", "test-it's (a:'b="]) {
+      inPlaceAndEcho(`?token='test-a'b&password='${value}'&q=1`, `?token='${M}'&q=1`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(`?token='test-a'b&password='${value}'x&api_key='test-c'&q=1`, `?token='${M}'&q=1`, "echo test-c", `echo ${M}`);
+    }
+    inPlaceAndEcho("?token='test-a'b&password='test-users' secret words'&q=1", `?token='${M}'&q=1`, "echo test-users' secret words", `echo ${M}`);
+    // So is the part up to the apostrophe, also where the key is itself in another value.
+    inPlaceAndEcho("token=token='test-it's more' next", `${M}=${M}' next`, "echo test-it's", `echo ${M}`);
+    // Text glued to the first closing quote makes that quote an apostrophe as well, so the value runs on to the last quote
+    // that may close it. A credential in the text hidden with it is remembered on its own.
+    inPlaceAndEcho("--token 'test-a'b --password 'test-second-cred'", `--token '${M}'`, "echo test-second-cred then test-a", `echo ${M} then ${M}`);
+    inPlaceAndEcho("--token 'test-cred'suffix --label 'x y' next", `--token '${M}' next`, "echo test-cred", `echo ${M}`);
+    expect(redactText("--token 'test-cred'suffix --label ready")).toBe(`--token '${M} --label ready`);
+    // A quote that a delimiter follows closes the value, and so does one with no later quote on its line.
+    expect(redactText("{'password': 'test-closed', 'user': 'bob's'}")).toBe(`{'password': '${M}', 'user': 'bob's'}`);
+    expect(redactText("token='test-closed'x y\nz'w")).toBe(`token='${M} y\nz'w`);
+  });
+
+  it("hides a single-quoted value whole whatever punctuation follows its apostrophes and its closing quote", () => {
+    const M = DEFAULT_MARKER;
+    const punctuation = [..."!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", " ", ""];
+    for (const inner of punctuation) {
+      for (const outer of punctuation) {
+        const context = createRedactionContext();
+        const values = [`test-it'${inner}more secret-tail`, `test-users'${inner} secret words`, `test-it's a -word${inner} x='${inner}y last`, `test-users'${inner}secret&more x=`];
+        for (const value of values) {
+          // `x=''` reads as an empty string of its own.
+          if (outer === "'" && value.endsWith("=")) continue;
+          for (const [before, after] of [["password='", " next"], ["?token='", "&q=1"], ["--token '", ""]]) {
+            const cleaned = context.clean(`${before}${value}'${outer}${after}`);
+            expect(cleaned.slice(0, before.length + M.length), value).toBe(before + M);
+            expect(cleaned, value).not.toMatch(/test|more|secret|last|word /);
+          }
+          expect(context.clean(`echo ${value} end`), value).toBe(`echo ${M} end`);
+        }
+      }
+    }
+  }, 30_000);
+
+  it("remembers a single-quoted value up to each quote that may close it", () => {
+    const M = DEFAULT_MARKER;
+    // A later quote on the line may close the value too, so the text up to it is hidden, and either end is remembered.
+    for (const [value, next, rest] of [["test-it's a -word x=", " \"the users' guide\"", " guide\""], ["test-users' secret words", " for the users' list", " list"],
+      ["test-users'-group secret words", ". The users' list", " list"], [`test-users'${" bob's' secret'".repeat(40)} words`, " the users' list", " list"],
+      [`test-it's${" long words".repeat(500)}`, " the users' list", " list"]]) {
+      inPlaceAndEcho(`password='${value}'${next}`, `password='${M}'${rest}`, `echo ${value}`, `echo ${M}`);
+    }
+    inPlaceAndEcho("cookie='sid=test-it'$x' for the users' list", `cookie='${M}' list`, "echo test-it'$x", `echo ${M}`);
+    // Whole strings and words with apostrophes after a closing quote leave no doubt.
+    for (const next of ["user='bob', x='y z'", "&user='bob'&x='c'd'", ", 'user': 'bob's', 'n': ''", "; isn't 'x y'.", "; he's 'x' (it's 'y')", ` ${"x='a b' ".repeat(50)}`]) {
+      expect(redactText(`password='test-closed'${/^\w/.test(next) ? " " : ""}${next}`)).toBe(`password='${M}'${/^\w/.test(next) ? " " : ""}${next}`);
+    }
+  });
+
+  it("counts each spelling of a long value once, however it is seen again", () => {
+    const context = createRedactionContext();
+    const values = [1, 2, 3, 4].map((n) => `test-it's${n}${"&also'more".repeat(5_900)}`);
+    for (const value of values) context.clean(`token='${value}' next`);
+    for (const value of values) context.clean(JSON.stringify({ token: value }));
+    expect(context.clean("plain text")).toBe("plain text");
+    for (const value of values) expect(context.clean(`echo ${value} end`)).toBe(`echo ${DEFAULT_MARKER} end`);
+  }, 30_000);
+
+  it("remembers the credentials of every header on one JSON line", () => {
+    const M = DEFAULT_MARKER;
+    inPlaceAndEcho(JSON.stringify({ h: "Set-Cookie: theme=dark\n Cookie: sid=test-later-cred" }), `{"h":"Set-Cookie: ${M}`, "echo test-later-cred dark", `echo ${M} dark`);
+    inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Cookie: sid=test-later-cred", status: 401 }), `{"a":"Cookie: ${M}`,
+      "echo test-later-cred dark status", `echo ${M} dark status`);
+    inPlaceAndEcho(JSON.stringify({ a: "Authorization: test-first-cred", b: "Proxy-Authorization: Basic test-later-cred", c: "Set-Cookie: sid=test-third-cred; Path=/" }),
+      `{"a":"Authorization: ${M}`, "echo test-first-cred test-later-cred test-third-cred Path", `echo ${M} ${M} ${M} Path`);
+    inPlaceAndEcho(JSON.stringify({ a: "Authorization: test-first-cred", Cookie: "sid=test-later-cred" }), `{"a":"Authorization: ${M}`, "echo test-later-cred", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Authorization: Bearer\n test-later-cred" }), `{"a":"Cookie: ${M}`, "echo test-later-cred", `echo ${M}`);
+    // Header-like text in a value starts no header: the value is remembered whole.
+    for (const value of ["Cookie:test-later-cred", "test-a/Cookie:test-later-cred", "Cookie:Cookie:test-later-cred", "Authorization:test-later-cred"]) {
+      inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: `Cookie: sid=${value}`, c: "x" }), `{"a":"Cookie: ${M}`, `echo ${value}`, `echo ${M}`);
+      inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: `Cookie: sid=${value}; lang=en` }), `{"a":"Cookie: ${M}`, `echo ${value}`, `echo ${M}`);
+    }
+    inPlaceAndEcho(JSON.stringify({ a: "Cookie: theme=dark", b: "Authorization: Bearer test-a/Cookie:test-later-cred" }), `{"a":"Cookie: ${M}`, "echo test-a/Cookie:test-later-cred", `echo ${M}`);
+    // A further header whose value reads as a type holds no credential on its line, only one folded after it.
+    for (const text of ["function h(cookie: Cookie, authorization: string): Promise<void>", "{ cookie: Cookie; authorization: string; userId: string }"]) {
+      const context = createRedactionContext();
+      context.clean(text);
+      expect(context.clean("echo Promise<void> userId: string")).toBe("echo Promise<void> userId: string");
+    }
+    // A cookie header on a folded line is read whole, also after one on another header's line or a type.
+    for (const before of ["Authorization: x Cookie: foo=", "Cookie: string\n foo=", "Authorization: x; Cookie: string\n foo="]) {
+      const context = createRedactionContext();
+      expect(context.clean(`${before}\n Cookie: sid\n =\n test-folded-cred`), before).not.toContain("test-folded-cred");
+      expect(context.clean("echo test-folded-cred"), before).toBe(`echo ${M}`);
+    }
+    inPlaceAndEcho("Cookie: theme=dark; Authorization: string\n test-later-cred", `Cookie: ${M}\n${M}`, "echo test-later-cred string", `echo ${M} string`);
+  });
+
+  it("remembers a folded credential in doubled quotes without them", () => {
+    const M = DEFAULT_MARKER;
+    for (const [quoted, bare] of [["''test-dq''", "test-dq"], ["'''test-dq'''", "test-dq"], ["''test-it's''", "test-it's"], ["''test-dq second''", "test-dq second"],
+      ["''test-it's second third''", "test-it's second third"], ["'''test-it's second third'''", "test-it's second third"], ['""test-a" second third""', 'test-a" second third']]) {
+      inPlaceAndEcho(`Authorization: Bearer\n ${quoted}`, `Authorization: ${M}\n${M}`, `echo ${bare}`, `echo ${M}`);
+      inPlaceAndEcho(`api_key=bearer\n ${quoted}`, `api_key=${M}\n${M}`, `echo ${bare}`, `echo ${M}`);
+      inPlaceAndEcho(JSON.stringify({ m: `api_key=bearer\n ${quoted} next` }), `{"m":"api_key=${M} next"}`, `echo ${bare}`, `echo ${M}`);
+    }
+  });
+
+  it("remembers a plain nameless cookie before a folded `=`", () => {
+    const M = DEFAULT_MARKER;
+    inPlaceAndEcho("Cookie: test-nameless-x\n  =y", `Cookie: ${M}\n${M}`, "echo test-nameless-x", `echo ${M}`);
+    inPlaceAndEcho("Set-Cookie: test-nameless-x\n  =y", `Set-Cookie: ${M}\n${M}`, "echo test-nameless-x", `echo ${M}`);
+    inPlaceAndEcho(JSON.stringify("Cookie: test-nameless-x\n  =y"), `"Cookie: ${M}`, "echo test-nameless-x", `echo ${M}`);
+    // A CRLF fold, and one over blank lines, reads the same, written or escaped in a JSON string.
+    for (const fold of ["\r\n", "\r\n\r\n", "\n\n", "\r\n \r\n"]) {
+      for (const name of ["Cookie", "Set-Cookie"]) {
+        const header = `${name}: test-nameless-x${fold}  =y`;
+        inPlaceAndEcho(JSON.stringify(header), `"${name}: ${M}`, "echo test-nameless-x", `echo ${M}`);
+        const context = createRedactionContext();
+        expect(context.clean(header)).not.toContain("test-nameless-x");
+        expect(context.clean("echo test-nameless-x")).toBe(`echo ${M}`);
+      }
+    }
+    // One that only starts with the marker is a value.
+    for (const header of ["Cookie: -----test-nameless-x1\n  =y", "Set-Cookie: -----test-nameless-x1\n  =y", JSON.stringify("Cookie: -----test-nameless-x1\n  =y")]) {
+      const context = createRedactionContext({ marker: "-----" });
+      expect(context.clean(header)).not.toContain("test-nameless-x1");
+      expect(context.clean("echo -----test-nameless-x1")).toBe("echo -----");
+    }
+    // A plain nameless cookie with no folded `=` after it stays readable later.
+    inPlaceAndEcho("Cookie: plainword", `Cookie: ${M}`, "echo plainword", "echo plainword");
+  });
+
+  it("charges all of a quoted folded credential's tail, and counts each closing quote's own backslashes", () => {
+    const work = (text: string) => {
+      const context = createRedactionContext();
+      context.clean(text);
+      return context.lastWork;
+    };
+    // The text after the closing quote is read for a later one up to the next blank, though there is none.
+    const tail = "b".repeat(20_000);
+    expect(work(`api_key=bearer\n 'a'${tail}`) - work(`api_key=bearer\n a${tail}`)).toBeGreaterThanOrEqual(tail.length);
+    // The JSON string's own quote is not another closing quote, so the backslash before it is not remembered.
+    inPlaceAndEcho(JSON.stringify({ m: 'api_key=bearer\n "test-slash"' }), `{"m":"api_key=${DEFAULT_MARKER}`, "echo test-slash\\ x", `echo ${DEFAULT_MARKER}\\ x`);
+  });
+
+  it("reads typed folds, apostrophes, further headers and doubled quotes in linear work", () => {
+    for (const unit of ["authorization: string\n x ", "authorization: string\n ", " cookie: string\n a=b;\n", "cookie: string\n =", "token='a'b ", "token='a'b'", "token='a'b&",
+      "--token 'a'b ", "cookie='a'b;", '"Cookie: a=b","', '"Authorization: x","', "Cookie: a=b ", "Authorization: x ", "Cookie: a\\n =b", "Set-Cookie: a\\n Cookie: b=\\n ",
+      "'Authorization: Bearer\\n ", '"Cookie":"', "Cookie: [", "Authorization: x=' ", "cooki%65: a ", "token=bearer\n ''a'' ", "token=bearer\n ''''", "Cookie: a\n =\n",
+      "token='a'b --c 'd ", "token='a'b 'c ", "authorization: string\n | a", "authorization: string\n a(", "Cookie: a; Authorization: string;", "Cookie: a; Authorization: string\n b ",
+      "token='a'b&password='it's&", "token='a'b&x==", "Cookie: a\\r\\n =b", "Cookie: a\n\n\n", "\n", "Authorization: string\n Custom 'a' ", "Authorization: string\\n Custom 'a' ", "Authorization: string\\n",
+      "token='a'b --c \"d'e ", "token='a'b --c \"d'e\" ", "token='a'b -c \"d'e\" f'g ", "token='a'b&password='i's's's's's's's's's's&", "token=bearer\n ''a'b c'' ", "token=bearer\n ''a'b ", "token=bearer\n \\'\\'a\\\\",
+      "token='a' b' ", "token='a' 'b ", "token='a' b=' ", "token='a' 'b' ", "token='a' it's ", "token='a'b --c=' ", "token='a'b&password='it's a:'b&", "token='a'b&password='c' d' ", "token='a'b&password='", "--token 'a' b'c ",
+      "token='a'. b'. ", "token='a'-'", "token=''", "token='a' ' b", "token='it's' users' ", "cookie='a=b' c' ", "token='a', 'b' ", "Cookie: a=Cookie:", "Cookie: a=b/Authorization:x", "Authorization: Cookie:"]) {
+      const text = unit.repeat(Math.ceil(250_000 / unit.length));
+      const context = createRedactionContext();
+      const started = performance.now();
+      context.clean(text);
+      expect(context.lastWork, unit).toBeLessThanOrEqual(48 * text.length);
+      // A generous guard against work no count shows.
+      expect(performance.now() - started, unit).toBeLessThan(10_000);
+    }
+  }, 60_000);
+
   it("reads a credential name followed by bracketed segments as that credential", () => {
     const M = DEFAULT_MARKER;
     for (const name of ["token[a]", "token[a][b][c][d]", "token[a][b][c][d][e][f]", "token%5Ba%5D%5Bb%5D%5Bc%5D%5Bd%5D", "user[token][0][x]", "client_secret[key][0]", "id_token[]", "user%5B%61%5D%5Btoken%5D%5B0%5D", "user[%78password][password][0]"]) {
