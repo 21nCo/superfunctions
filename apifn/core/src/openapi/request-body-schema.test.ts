@@ -36,10 +36,10 @@ const USER = {
   },
 };
 
-it("is not used by the package yet", async () => {
+it("is used by the validator but not exported by the package", async () => {
   expect(core).not.toHaveProperty("compileBodySchema");
   expect(core).not.toHaveProperty("readJsonBody");
-  await expect(createOpenAPIRequestValidator(describeBody({ allOf: [{ type: "string" }] }))).resolves.toBeDefined();
+  await expect(createOpenAPIRequestValidator(describeBody({ allOf: [{ type: "string" }] }))).rejects.toThrow("'allOf'");
 });
 
 describe("supported schemas", () => {

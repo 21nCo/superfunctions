@@ -1,6 +1,6 @@
 {
   "name": "@uifn/theme-tailwind",
-  "version": "0.0.21",
+  "version": "0.0.22",
   "description": "Tailwind preset and plugin generation for uifn themes and recipes",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -33,6 +33,7 @@
     "@types/node": "^20.0.0",
     "postcss": "^8.5.26",
     "tailwindcss": "^3.4.0",
+    "tailwindcss-v4": "npm:tailwindcss@4.2.2",
     "tsup": "^8.0.0",
     "typescript": "^5.0.0",
     "vitest": "^1.0.0"

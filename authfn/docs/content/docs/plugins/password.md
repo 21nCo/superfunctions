@@ -176,6 +176,7 @@ The `profile` sent to `/sign-up/password` (and to `/otp/verify` with purpose `si
 | `AUTHFN_EMAIL_NOT_VERIFIED` | Sign-in blocked because `requireEmailVerifiedForSignIn` is on and the password matched. |
 | `AUTHFN_2FA_REQUIRED` | Sign-in succeeded for primary; 2FA challenge needs to complete. |
 | `AUTHFN_REGION_MISMATCH` | Multi-region: this email lives in another region. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | Multi-region: sign-up could not confirm the region of this email (503). Try the sign-up again. |
 | `AUTHFN_OTP_INVALID` / `AUTHFN_OTP_EXPIRED` / `AUTHFN_OTP_REPLAYED` | Password reset OTP failures. |
 
 ## Events

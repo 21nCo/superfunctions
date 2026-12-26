@@ -16,7 +16,7 @@
   "scripts": {
     "build": "node scripts/compile-schema.mjs && tsup",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test test/validation.test.mjs test/pack.test.mjs test/compile-react.test.mjs test/migrations.test.cjs",
+    "test": "npm run build && node --test test/validation.test.mjs test/pack.test.mjs test/compile-react.test.mjs test/compile-svelte.test.mjs test/migrations.test.cjs",
     "prepack": "npm run build"
   },
   "dependencies": {
@@ -24,13 +24,16 @@
   },
   "devDependencies": {
     "@iterbar/react": "0.6.0",
+    "@iterbar/svelte": "0.6.0",
     "@types/react": "^18.2.0",
-    "@uifn/components-react": "0.0.41",
+    "@uifn/components-react": "0.0.42",
+    "@uifn/components-svelte": "0.0.33",
     "ajv": "8.20.0",
     "esbuild": "0.21.5",
     "jsdom": "26.1.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
+    "svelte": "5.59.2",
     "tsup": "^8.0.0",
     "tsx": "4.21.0",
     "typescript": "^5.0.0"

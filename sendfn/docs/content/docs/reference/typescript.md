@@ -1,16 +1,16 @@
 ---
 title: TypeScript SDK reference
-description: Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.0.6.
+description: Configuration, channel calls, the HTTP router and SES webhooks for sendfn 0.0.8.
 ---
 
-Reference for `sendfn` 0.0.6, the TypeScript SDK. It sends email, WhatsApp and push through
+Reference for `sendfn` 0.0.8, the TypeScript SDK. It sends email, WhatsApp and push through
 providers you configure, stores records through a `@superfunctions/db` adapter, and can expose
 an HTTP router. SMS has only a console adapter for development.
 
 ## Features
 
 - **Unified API**: Send emails, SMS, WhatsApp messages, and push notifications through a single interface.
-- **Adapter-Based Providers**: Inject your preferred providers (for example AWS SES for email, Meta WhatsApp Cloud API for WhatsApp, APNS/FCM for push, and the shipped console SMS adapter for development).
+- **Adapter-Based Providers**: Inject your preferred providers (for example AWS SES for email, Meta WhatsApp Cloud API for WhatsApp, APNs or FCM for push, and the console SMS adapter for development). SendFn 0.0.8 uses its own SES SDK 3, `apns2` 11 and Firebase Admin 12. After 0.0.8 or in source builds, these SDKs are optional peers. `firebase-admin@^14` needs Node.js 22 or later and a SendFn release after 0.0.8 or a source build. Use `firebase-admin@^12` on Node.js 20 or with SendFn 0.0.8.
 - **Built-in API Router**: Optional REST API endpoints for remote management.
 - **Template Engine**: Lightweight engine with default templates (Welcome, Password Reset, etc.).
 - **Suppression Management**: Built-in handling for email bounces and complaints.
@@ -20,8 +20,27 @@ an HTTP router. SMS has only a console adapter for development.
 
 ```bash
 npm install sendfn @superfunctions/db@0.4.3 zod@4 @superfunctions/http-express@0.2.2 express
-npm install @aws-sdk/client-ses@^3.400.0 apns2@^11
+npm install @aws-sdk/client-ses@^3.400.0 apns2@^11 firebase-admin@^12
 ```
+
+### Zod schemas
+
+The schemas `sendfn` exports (such as `EmailTransactionSchema`) are zod v3 schemas in every release.
+What that means in a zod 4 project depends on the release.
+
+**After 0.0.8, or built from source:** the schemas come from `zod/v3` in the zod you install. zod 3.25
+and later, including zod 4, ship that API.
+
+- Call `parse` and `safeParse` on them as usual. A failure is a v3 `ZodError`: for `instanceof`,
+  import `ZodError` from `zod/v3`, not from `zod`.
+- Don't nest them in zod 4 schemas (for example in `z.object` from `zod`) or pass them to zod 4
+  helpers such as `z.toJSONSchema`. Compose them with `z` from `zod/v3` instead.
+- For types, use `z.infer` from `zod/v3`, or the types `sendfn` exports.
+
+**In 0.0.8:** the schemas come from SendFn's own zod 3, not from the zod 4 you install. `parse` and
+`safeParse` work, but a failure is not an instance of the `ZodError` class in your `zod` or `zod/v3`:
+use `safeParse`, or check `error.name === 'ZodError'`. Don't combine these schemas with your own, and
+use the types `sendfn` exports.
 
 ## Quick Start
 
@@ -88,7 +107,7 @@ import express from 'express';
 import { toExpress } from '@superfunctions/http-express';
 
 const app = express();
-// Adapter 0.1.2 serializes req.body: parse JSON, including SNS text/plain.
+// Adapter 0.2.2 builds the request from req.body: parse JSON, including SNS text/plain.
 app.use(express.json({ type: ['application/json', 'text/plain'], limit: '2mb' }));
 // Limit and forward bodies of every other type too: SendFn cannot limit a body that no parser reads.
 app.use(express.text({ type: () => true, limit: '2mb' }));
@@ -110,7 +129,7 @@ app.listen(3000);
 // POST /webhooks/aws-ses - Present only when awsSns.topicArns is configured
 ```
 
-Every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
+After 0.0.8, or built from source, every route accepts request bodies up to `apiConfig.maxBodyBytes` (default 16 MiB, enough for 10 MiB of attachments as base64). A larger request gets status 413 with the error code `SENDFN_PAYLOAD_TOO_LARGE`. The framework's own body parser has a separate limit, such as `2mb` in the example above: raise it as well to accept larger emails. A body over the parser's limit is refused by the framework, not by SendFn.
 
 ## Configuration
 
@@ -134,7 +153,7 @@ interface SendfnConfig {
   enableApi?: boolean;            // default: false
   apiConfig?: {
     adminKey?: string;           // Required if enableApi is true
-    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB)
+    maxBodyBytes?: number;       // Largest request body in bytes, default: 16777216 (16 MiB); after 0.0.8
   };
 }
 ```
@@ -208,8 +227,8 @@ For an HTTP host, include this `awsSns` option in the client configured with
 The JSON middleware above accepts both API `application/json` and SNS
 `text/plain` JSON notifications. Malformed JSON and bodies over 2 MB are rejected
 by Express before reaching SendFn. Keep it before `toExpress`: the pinned adapter
-0.1.2 serializes `req.body`, so `express.raw()` would serialize a Buffer wrapper
-instead of the notification. The built-in `POST /webhooks/aws-ses` route verifies
+0.2.2 builds the request from `req.body`, so without a body parser SendFn receives
+an empty body. The built-in `POST /webhooks/aws-ses` route verifies
 the complete SNS envelope before mutating delivery, bounce, or complaint state.
 Do not register a second handler that passes a Buffer directly to
 `handleSnsNotification`, which expects an SNS message object.
