@@ -133,17 +133,20 @@ geometry revealed by host CSS and display animations that target their own
 element. Fixed-colour copies, mask geometry, and inherited width expressions
 keep their widths. A caller-supplied `style` disables the revealed stroke token.
 
-Some icons get no stroke token at all. This happens when all of the following
-are true:
+Some icons get no stroke token at all. Every width stays as authored, and
+`stroke="regular"` and `stroke="strong"` do not change it. This happens when no
+`currentColor` stroke is displayed before host CSS reveals one, two or more
+stroked shapes inherit their width, and the artwork has any of these:
 
-- No `currentColor` stroke is visible before host CSS reveals one.
-- Two or more stroked shapes inherit their width. Fixed-colour shapes count, and
-  so does each `use` copy of a shape.
-- A `use` reaches its path through a group, a symbol or another `use`, instead of
-  referencing the path directly.
+- A `use` that does not point directly at a shape in `defs`, such as one that
+  reaches its shape through a group, a symbol or another `use`.
+- A mask, clip path, gradient or symbol.
+- A group inside `defs`.
 
-Every width in such an icon stays as authored, and `stroke="regular"` and
-`stroke="strong"` do not change it.
+Other complex artwork can also lose the token. For this check, only
+`display: none` hides a stroke; `visibility` and `opacity` do not. Fixed-colour
+shapes count towards the two, and so does each `use` copy of a shape. Shapes
+inside masks or clip paths, and definitions that no `use` shows, do not count.
 
 Style variants and sprites determine token eligibility from visible artwork.
 

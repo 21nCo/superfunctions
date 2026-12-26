@@ -15,6 +15,15 @@ const prepare = (body: string) => ({
   fallback: prepareIconBody(body, "fixture:icon", "FixtureIcon", { ...options, revealDefinitionWidths: true }),
 });
 
+function expectNoToken(artwork: string) {
+  for (const result of Object.values(prepare(artwork))) {
+    expect(result.tokenStroke).toBe(false);
+    expect(result.scopedStroke).toBe(false);
+    expect(result.body).toContain('stroke="currentColor" stroke-width="2"');
+    expect(result.body).not.toMatch(/--iconfn|--uifn/);
+  }
+}
+
 describe("stroke tokens for a nested use copy", () => {
   it("reach the copy beside one inheriting path", () => {
     const { component } = prepare(definitions + inheriting);
@@ -29,7 +38,7 @@ describe("stroke tokens for a nested use copy", () => {
     expect(component.rootWidth?.source).toBe("--iconfn-inherited-stroke-width");
   });
 
-  // A known limit, documented under "Component size and stroke".
+  // Known limits, documented under "Component size and stroke".
   it.each([
     ["a group that holds a use", definitions],
     ["another use", `<defs>${path}<use id="g" href="#p"/></defs>${reference}`],
@@ -37,11 +46,48 @@ describe("stroke tokens for a nested use copy", () => {
     ["a symbol", `<defs><symbol id="g">${path}</symbol></defs>${reference}`],
   ])("are absent from both bodies beside a second inheriting path, through %s", (_name, artwork) => {
     expect(prepare(artwork + inheriting).component.tokenStroke).toBe(true);
-    for (const result of Object.values(prepare(artwork + inheriting + inheriting))) {
-      expect(result.tokenStroke).toBe(false);
-      expect(result.scopedStroke).toBe(false);
-      expect(result.body).toContain('stroke="currentColor" stroke-width="2"/>');
-      expect(result.body).not.toMatch(/--iconfn|--uifn/);
-    }
+    expectNoToken(artwork + inheriting + inheriting);
+  });
+
+  it.each([
+    ["fixed-colour shapes", definitions + '<path stroke="red"/><path stroke="red"/>'],
+    ["use copies of one shape", definitions.replace("<defs>", '<defs><path id="q" stroke="red"/>')
+      + '<use href="#q"/><use href="#q"/>'],
+  ])("are absent when the inherited widths come from %s", (_name, artwork) => {
+    expectNoToken(artwork);
+  });
+
+  it.each([
+    ["shapes in a mask", definitions + '<mask id="m"><path stroke="white"/><path stroke="black"/></mask>'],
+    ["unused definitions", definitions.replace("<defs>", '<defs><path stroke="red"/><path stroke="red"/>')],
+  ])("do not count inherited widths of %s", (_name, artwork) => {
+    expect(prepare(artwork).component.scopedStroke).toBe(true);
+  });
+
+  it.each([
+    ["a displayed path", definitions + inheriting + inheriting + '<path stroke="currentColor"/>'],
+    ["a copy hidden only by visibility", definitions.replace('display="none"', 'visibility="hidden"') + inheriting + inheriting],
+  ])("reach the copy beside two inheriting paths with %s", (_name, artwork) => {
+    expect(prepare(artwork).component.body).toContain('stroke-width="var(--iconfn-stroke-width, 2)"/>');
+  });
+});
+
+describe("stroke tokens for a direct use copy beside two inheriting paths", () => {
+  const direct = (extra = "") => `<defs>${path}${extra}</defs><use href="#p" display="none"/>${inheriting}${inheriting}`;
+
+  it("reach the fallback body", () => {
+    expect(prepare(direct()).fallback.scopedStroke).toBe(true);
+  });
+
+  it.each([
+    ["a mask", direct('<mask id="m"><path/></mask>')],
+    ["a clip path", direct('<clipPath id="c"><path/></clipPath>')],
+    ["a gradient", direct('<linearGradient id="l"/>')],
+    ["a symbol", direct('<symbol id="s"><path/></symbol>')],
+    ["a group in defs", direct("<g><path/></g>")],
+    ["a mask outside defs", direct() + '<mask id="m"><path/></mask>'],
+    ["a use of a shape outside defs", `${path.replace("/>", ' display="none"/>')}<use href="#p" display="none"/>${inheriting}${inheriting}`],
+  ])("are absent from both bodies with %s", (_name, artwork) => {
+    expectNoToken(artwork);
   });
 });
