@@ -115,10 +115,22 @@ const CREDENTIAL_SHAPES: readonly RegExp[] = [
   /_(?=[A-Za-z0-9_-]{0,31}[A-Z])(?=[A-Za-z0-9_-]{0,31}[a-z])[A-Za-z0-9_-]{32}$/,
   // Compact JWTs after a prefix; holdsEncodedJson finds the other forms
   /[-_]eyJ[A-Za-z0-9_-]{12,}\./,
-  // Long opaque base64url (32 characters or more, with capitals, lowercase letters and digits) and hex (40 or more)
-  /(?<![A-Za-z0-9_-])(?=[a-z0-9_-]*[A-Z])(?=[A-Z0-9_-]*[a-z])(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{32}/,
+  // Long hex
   /[0-9a-fA-F]{40}/,
 ];
+
+/** A run of 32 or more base64url characters with a capital, a lowercase letter and a digit */
+const LONG_MIXED_RUN = /(?<![A-Za-z0-9_-])(?=[a-z0-9_-]*[A-Z])(?=[A-Z0-9_-]*[a-z])(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{32,}/g;
+/** A word in one case or with a leading capital, a number, or a hex group such as those of a UUID */
+const READABLE_PART = /^(?:[A-Z]?[a-z]+|[A-Z]+|[0-9a-f]+|[0-9A-F]+)$/;
+/** Longest common mixed-case id: 28 characters (Firebase); KSUIDs, which Clerk uses, have 27. */
+const MAX_OPAQUE_ID = 28;
+
+/** Whether a long mixed run holds more than an id's worth of characters outside its readable parts and separators */
+const holdsOpaqueSecret = (value: string): boolean =>
+  (value.match(LONG_MIXED_RUN) ?? []).some(
+    (run) => run.split(/[_-]/).filter((part) => !READABLE_PART.test(part)).join("").length > MAX_OPAQUE_ID
+  );
 
 /** Whether a part of the value is a base64url JSON object, such as a JWT header, also with leading whitespace */
 const holdsEncodedJson = (value: string): boolean =>
@@ -127,11 +139,14 @@ const holdsEncodedJson = (value: string): boolean =>
     return /^[\w-]+$/.test(whole) && /^\s*\{\s*"/.test(atob(whole.replace(/-/g, "+").replace(/_/g, "/")));
   });
 
-/** A plain object: not a Map, class instance or object with inherited fields, whose content would be dropped unseen */
+/**
+ * A plain object: not a Map, class instance or object with inherited fields, whose content would be dropped unseen.
+ * `isPrototypeOf` tells the Object.prototype of any realm from a custom prototype that itself has none.
+ */
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) return false;
   const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === null || Object.getPrototypeOf(prototype) === null;
+  return prototype === null || (Object.getPrototypeOf(prototype) === null && Object.prototype.hasOwnProperty.call(prototype, "isPrototypeOf"));
 }
 
 const oneOf = (allowed: readonly string[]) => (value: unknown) =>
@@ -139,7 +154,8 @@ const oneOf = (allowed: readonly string[]) => (value: unknown) =>
 
 const matching = (pattern: RegExp, description: string) => (value: unknown) => {
   if (typeof value !== "string" || !pattern.test(value)) return `must be ${description}`;
-  return CREDENTIAL_SHAPES.some((shape) => shape.test(value)) || holdsEncodedJson(value) ? "has the shape of a credential" : undefined;
+  const refused = CREDENTIAL_SHAPES.some((shape) => shape.test(value)) || holdsOpaqueSecret(value) || holdsEncodedJson(value);
+  return refused ? "has the shape of a credential" : undefined;
 };
 
 const checkId = matching(ID, "1 to 255 letters, digits, `_`, `.` or `-`");
@@ -204,11 +220,14 @@ function inspect(value: unknown, fill: boolean): KeyDecisionValidationResult {
     if ("keyRole" in identity) check("identity.keyRole", identity.keyRole, oneOf(KEY_DECISION_KEY_ROLES));
     if ("scopes" in identity) {
       const scopes = identity.scopes;
-      if (!Array.isArray(scopes) || scopes.length > MAX_SCOPES) {
+      const length = Array.isArray(scopes) ? scopes.length : Infinity;
+      if (!Array.isArray(scopes) || length > MAX_SCOPES) {
         refuse("identity.scopes", `must be an array of at most ${MAX_SCOPES} scopes`);
       } else {
-        // By index, so no iterator or method of the array decides what is checked.
-        const copy = Array.from({ length: scopes.length }, (_, index): unknown => scopes[index]);
+        // By own index, so no iterator, method or prototype of the array decides what is checked.
+        const copy = Array.from({ length }, (_, index): unknown =>
+          Object.prototype.hasOwnProperty.call(scopes, index) ? scopes[index] : undefined
+        );
         copy.forEach((scope, index) => check(`identity.scopes[${index}]`, scope, checkScope));
         if (copy.some((scope) => typeof scope === "string" && HEADER_SCOPE.test(scope))) refuse("identity.scopes", "must not name an HTTP header");
         identity.scopes = copy;
@@ -256,7 +275,13 @@ export function createKeyDecisionEvent(input: KeyDecisionEventInput): KeyDecisio
  */
 export function toKeyDecisionLogEvent(event: KeyDecisionEvent, options: { name?: string; level?: LogLevel } = {}): LogEvent {
   const checked = assertValid(event, false);
-  const { name = KEY_DECISION_EVENT_TYPE, level = checked.decision === "deny" ? "warn" : "info" } = options;
+  let name: string;
+  let level: LogLevel;
+  try {
+    ({ name = KEY_DECISION_EVENT_TYPE, level = checked.decision === "deny" ? "warn" : "info" } = options);
+  } catch {
+    throw new KeyDecisionEventError([{ code: "INVALID_FIELD", path: "options", message: "could not be read" }]);
+  }
   const nameIssue = checkId(name);
   if (nameIssue !== undefined) throw new KeyDecisionEventError([{ code: "INVALID_FIELD", path: "name", message: nameIssue }]);
   const levelIssue = oneOf(Object.keys(LOG_LEVEL_VALUES))(level);
@@ -285,9 +310,11 @@ export function toKeyDecisionLogEvent(event: KeyDecisionEvent, options: { name?:
 
 /** Reads and validates the key-decision event inside a LogEvent. */
 export function fromKeyDecisionLogEvent(logEvent: unknown): KeyDecisionValidationResult {
-  return guarded(() =>
-    isValidLogEvent(logEvent)
-      ? inspect(logEvent.ctx?.keyDecision, false)
-      : { valid: false, issues: [{ code: "INVALID_EVENT", path: "", message: "must be a valid LogEvent" }] }
-  );
+  return guarded(() => {
+    // One read per field, so an accessor cannot change ctx after its check.
+    const copy: unknown = { ...(logEvent as object) };
+    return isValidLogEvent(copy)
+      ? inspect(copy.ctx?.keyDecision, false)
+      : { valid: false, issues: [{ code: "INVALID_EVENT", path: "", message: "must be a valid LogEvent" }] };
+  });
 }
