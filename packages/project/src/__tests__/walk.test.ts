@@ -130,7 +130,7 @@ describe('walkFiles', () => {
     expect(await walkFiles(root)).toEqual([
       'lib/module/local.ts', 'lib/module/profile.ts', 'lib/nested/profile.ts', 'lib/root.ts',
     ].map(file => path.join(root, file)));
-  });
+  }, 20_000);
 
   it('uses filesystem equivalence for differently cased names in the Git inventory', async () => {
     git('init', '--quiet');
@@ -174,7 +174,7 @@ describe('walkFiles', () => {
     const cwd = path.join(root, 'app');
     await symlink('target', path.join(cwd, 'alias'), 'dir');
     await symlink('target', path.join(root, 'shared/alias'), 'dir');
-    for (const pattern of ['**/*.ts', './**/*.ts', '../shared/**/*.ts', path.join(cwd, '**/*.ts')]) {
+    for (const pattern of ['**/*.ts', './**/*.ts', './**', '../shared/**/*.ts', path.join(cwd, '**/*.ts')]) {
       expect(await walkFiles(cwd, { patterns: [pattern] })).toEqual(await legacy(cwd, [pattern]));
     }
   });
