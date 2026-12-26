@@ -15,7 +15,7 @@ description: "Full API reference for @mcpfn/datafn: expose approved DataFn opera
 `@mcpfn/datafn` 0.3.1 depends on exactly `@mcpfn/core` 0.4.0. Install that core version with it so the adapter and your server share one `McpFnRegistry` type; with another core version next to it, such as 0.4.1, passing `adapter.registry` to `createMcpFnServer` fails to typecheck. `@datafn/server` is a peer dependency: install a version in `>=0.7.0 <0.8.0`.
 
 ```sh
-npm install @mcpfn/datafn@0.3.1 @mcpfn/core@0.4.0 @datafn/server@0.7.0
+npm install --save-exact @mcpfn/datafn@0.3.1 @mcpfn/core@0.4.0 @datafn/server@0.7.0
 ```
 
 ```ts

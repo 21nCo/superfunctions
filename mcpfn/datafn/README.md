@@ -59,7 +59,7 @@ such as 0.4.1, passing `adapter.registry` to `createMcpFnServer` fails to
 typecheck:
 
 ```sh
-npm install @mcpfn/datafn@0.3.1 @mcpfn/core@0.4.0 @datafn/server@0.7.0
+npm install --save-exact @mcpfn/datafn@0.3.1 @mcpfn/core@0.4.0 @datafn/server@0.7.0
 ```
 
 ## Scope-aware tools
