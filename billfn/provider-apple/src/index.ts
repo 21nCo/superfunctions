@@ -1177,6 +1177,7 @@ function mapAppleNotificationEvent(
   const transaction = ignored ? null : decodedTransaction;
   const state = ignored ? undefined : fullState;
   const catalogPriceId = catalogPriceIdFor(transaction);
+  const productId = readString(transaction ?? {}, ['productId']) ?? undefined;
 
   const signedAt = millisToIso(readTimestamp(notification, ['signedDate'])) ?? undefined;
   return {
@@ -1186,7 +1187,8 @@ function mapAppleNotificationEvent(
     occurredAt: signedAt,
     providerSubscriptionId: readString(transaction ?? {}, ['originalTransactionId']) ?? undefined,
     providerChargeId: readString(transaction ?? {}, ['transactionId']) ?? undefined,
-    priceId: catalogPriceId ?? readString(transaction ?? {}, ['productId']) ?? undefined,
+    priceId: catalogPriceId ?? productId,
+    ...(catalogPriceId === undefined && productId !== undefined ? { priceIdIsProviderProductId: true as const } : {}),
     billingState: state && catalogPriceId !== undefined
       ? { ...state, raw: withCatalogPriceId(state.raw ?? {}, catalogPriceId) }
       : state,

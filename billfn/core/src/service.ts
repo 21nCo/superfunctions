@@ -75,6 +75,7 @@ import type {
   BillFnRecordUsageInput,
   BillFnReserveUsageInput,
   BillFnParsedRefundSettlement,
+  BillFnParsedWebhookEvent,
   BillFnRefundDispatchPhase,
   BillFnRefund,
   BillFnRefundAuthorizationInput,
@@ -354,21 +355,7 @@ type ProjectionResult = {
   providerStateRaced?: { priceId: string };
 };
 type ReconciliationLeaseGuard = () => Promise<void>;
-type ParsedProviderEvent = {
-  providerEventId: string;
-  type: string;
-  signatureVerified: boolean;
-  occurredAt?: string;
-  planKey?: string;
-  priceId?: string;
-  providerSubscriptionId?: string;
-  providerChargeId?: string;
-  checkoutReferenceId?: string;
-  checkoutReferenceSource?: 'provider' | 'metadata';
-  billingState?: VerifiedBillingState;
-  refund?: BillFnParsedRefundSettlement;
-  raw: Record<string, unknown>;
-};
+type ParsedProviderEvent = BillFnParsedWebhookEvent;
 type ProviderProjectionContext = NonNullable<Awaited<ReturnType<typeof resolveProjectionContextForProviderState>>>;
 
 const REFUND_MODES: ReadonlySet<string> = new Set<BillFnRefundMode>(['full', 'prorated_remaining_period', 'custom']);
@@ -8372,11 +8359,7 @@ function buildUnlinkedWebhookEventId(provider: BillingProviderName, providerEven
 async function resolveProviderEventPriceReference(
   deps: ServiceDeps,
   provider: BillingProviderName,
-  event: {
-    type: string;
-    priceId?: string;
-    billingState?: NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
-  },
+  event: Pick<ParsedProviderEvent, 'type' | 'priceId' | 'priceIdIsProviderProductId' | 'billingState'>,
   subscription: BillFnSubscription | null
 ) {
   const normalizedType = event.type.toLowerCase();
@@ -8389,13 +8372,14 @@ async function resolveProviderEventPriceReference(
     });
   }
   const productId = schedulingOnly ? undefined : state?.verifiedProviderProductId;
+  const eventPriceHint = event.priceIdIsProviderProductId ? undefined : event.priceId;
   const raw = asRecord(state?.raw);
   // A provider record may carry its product on the transaction it describes (Apple).
   const records = [raw, asRecord(raw?.transaction)];
   if (productId !== undefined) {
     // A price hint can distinguish prices of the same product, even when both IDs are equal.
     const priceHints = [
-      event.priceId,
+      eventPriceHint,
       ...records.flatMap((record) => (record ? [readString(record, 'price_id'), readString(record, 'priceId')] : []))
     ];
     const resolved =
@@ -8417,7 +8401,7 @@ async function resolveProviderEventPriceReference(
       paidProducts.length === 0;
     const references = [
       state?.providerProductId,
-      staleCartHint ? undefined : event.priceId,
+      staleCartHint ? undefined : eventPriceHint,
       ...records.flatMap((record) =>
         record ? ['product_id', 'productId', 'price_id', 'priceId'].map((key) => readString(record, key)) : []
       )
@@ -8585,21 +8569,7 @@ function buildWebhookReceiptId(provider: BillingProviderName, providerEventId: s
   return `whr_${provider}_${Buffer.from(providerEventId).toString('base64url')}`;
 }
 
-function serializeParsedWebhookEvent(event: {
-  providerEventId: string;
-  type: string;
-  signatureVerified: boolean;
-  occurredAt?: string;
-  planKey?: string;
-  priceId?: string;
-  providerSubscriptionId?: string;
-  providerChargeId?: string;
-  checkoutReferenceId?: string;
-  checkoutReferenceSource?: 'provider' | 'metadata';
-  billingState?: NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
-  refund?: BillFnParsedRefundSettlement;
-  raw: Record<string, unknown>;
-}) {
+function serializeParsedWebhookEvent(event: ParsedProviderEvent) {
   return {
     providerEventId: event.providerEventId,
     type: event.type,
@@ -8607,6 +8577,7 @@ function serializeParsedWebhookEvent(event: {
     occurredAt: event.occurredAt,
     planKey: event.planKey,
     priceId: event.priceId,
+    ...(event.priceIdIsProviderProductId ? { priceIdIsProviderProductId: true } : {}),
     providerSubscriptionId: event.providerSubscriptionId,
     providerChargeId: event.providerChargeId,
     checkoutReferenceId: event.checkoutReferenceId,
@@ -8617,7 +8588,7 @@ function serializeParsedWebhookEvent(event: {
   };
 }
 
-function deserializeParsedWebhookEvent(value: unknown) {
+function deserializeParsedWebhookEvent(value: unknown): ParsedProviderEvent | null {
   const record = asRecord(value);
   if (!record) {
     return null;
@@ -8629,6 +8600,7 @@ function deserializeParsedWebhookEvent(value: unknown) {
     occurredAt: readString(record, 'occurredAt') ?? undefined,
     planKey: readString(record, 'planKey') ?? undefined,
     priceId: readString(record, 'priceId') ?? undefined,
+    priceIdIsProviderProductId: record.priceIdIsProviderProductId === true ? true : undefined,
     providerSubscriptionId: readString(record, 'providerSubscriptionId') ?? undefined,
     providerChargeId: readString(record, 'providerChargeId') ?? undefined,
     checkoutReferenceId: readString(record, 'checkoutReferenceId') ?? undefined,

@@ -111,6 +111,40 @@ describe('verified billing IDs in a catalog with a collision', () => {
     expect(await deliverState({ providerProductId: sharedId })).toMatchObject({ planKey: 'price-plan', priceId: sharedId });
   });
 
+  it('keeps the current plan when the renewal price field only repeats the verified product', async () => {
+    const [pricePlan, productPlan] = catalog.plans;
+    const collisionPlan = {
+      ...pricePlan!,
+      prices: [{ ...pricePlan!.prices[0]!, providerProductId: sharedId }]
+    };
+    const env = await setupRefundTest([], { catalog: { plans: [collisionPlan, productPlan!] } });
+    const checkout = await env.billfn.createCheckout({ subject: SUBJECT, provider: 'dodo', planKey: 'product-plan', interval: 'month' });
+    if (!checkout.ok) throw new Error('expected a checkout');
+    const verified = await env.billfn.verifyCheckout({
+      subject: SUBJECT,
+      checkoutSessionId: checkout.data.checkoutSession.checkoutSessionId
+    });
+    if (!verified.ok) throw new Error('expected a verified checkout');
+
+    await env.deliver([{
+      type: 'subscription.renewed',
+      providerEventId: 'test-product-fallback-renewal',
+      signatureVerified: true,
+      priceId: sharedId,
+      priceIdIsProviderProductId: true,
+      billingState: {
+        subscriptionStatus: 'active',
+        checkoutStatus: 'succeeded',
+        providerSubscriptionId: verified.data.subscription.providerSubscriptionId,
+        verifiedProviderProductId: sharedId
+      },
+      raw: {}
+    }]);
+
+    const entitlements = await env.billfn.getEntitlements(SUBJECT);
+    expect(entitlements.ok && entitlements.data.subscription).toMatchObject({ planKey: 'product-plan', priceId: productPlanPrice });
+  });
+
   it.each([
     { productId: sharedId, expectedPriceId: productPlanPrice },
     { productId: 'test-uncatalogued-product', expectedPriceId: sharedId }

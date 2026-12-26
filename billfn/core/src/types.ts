@@ -587,6 +587,8 @@ export interface BillFnParsedWebhookEvent {
   occurredAt?: string;
   planKey?: string;
   priceId?: string;
+  /** The legacy priceId field carries a provider product ID and should be excluded from price matching. */
+  priceIdIsProviderProductId?: true;
   providerSubscriptionId?: string;
   providerChargeId?: string;
   checkoutReferenceId?: string;

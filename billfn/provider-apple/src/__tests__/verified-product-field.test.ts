@@ -63,3 +63,33 @@ it('reports the signed product on subscription reads, purchase reads and notific
     expect(state).toMatchObject({ providerChargeId: transactionId, verifiedProviderProductId: productId, providerProductId: productId });
   }
 });
+
+it.each([false, true])('distinguishes the product fallback from an equal catalog price (catalog: %s)', async (withCatalog) => {
+  const bundleId = 'test.apple.primary';
+  const otherBundleId = 'test.apple.other';
+  const transaction = Buffer.from(JSON.stringify({ originalTransactionId, transactionId, bundleId, productId })).toString('base64url');
+  const provider = createAppleProvider({
+    bundleIds: [bundleId, otherBundleId],
+    tokenProvider: async () => 'test-storekit-token',
+    ...(withCatalog ? {
+      catalog: {
+        plans: [
+          { ...plan, prices: [{ ...price, priceId: productId, metadata: { appleBundleId: bundleId } }] },
+          { ...plan, planKey: 'test-other-plan', prices: [{ ...price, metadata: { appleBundleId: otherBundleId } }] }
+        ]
+      }
+    } : {}),
+    notificationVerifier: async () => ({
+      notificationType: 'DID_RENEW',
+      data: { environment: 'Production', signedTransactionInfo: `test-header.${transaction}.test-signature` }
+    })
+  });
+
+  const events = await provider.parseWebhook?.({
+    headers: new Headers(),
+    rawBody: JSON.stringify({ signedPayload: 'test-renewal' })
+  });
+
+  expect(events?.[0]?.priceId).toBe(productId);
+  expect(events?.[0]?.priceIdIsProviderProductId).toBe(withCatalog ? undefined : true);
+});
