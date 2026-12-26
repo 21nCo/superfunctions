@@ -453,6 +453,11 @@ function writeFixtureFile(rootDir: string, relPath: string, content: string): vo
   writeFileSync(abs, content, "utf8");
 }
 
+/** Replaces the list of latest published versions, so a case does not depend on what is published today. */
+function withPublishedVersions(readme: string, status: string): string {
+  return readme.replace(/(latest\s+versions\s+published\s+on\s+npm\s+were\s)[\s\S]*?\.(?=\s)/, (_match, head: string) => head + status);
+}
+
 function loadFixtureFiles(): Map<string, string> {
   const files = [
     ...WORKFLOW_DOCS,
@@ -686,8 +691,7 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       mutate: (rootDir) => {
         const rel = "apifn/README.md";
         const { version } = JSON.parse(readUtf8(rootDir, "apifn/sdk/package.json")) as PackageManifest;
-        const text = readUtf8(rootDir, rel).replace(/(published on npm were[\s\S]*?`@apifn\/sdk` \*\*)[^*]+/, `$1${version}`);
-        writeFixtureFile(rootDir, rel, text);
+        writeFixtureFile(rootDir, rel, withPublishedVersions(readUtf8(rootDir, rel), `\`@apifn/sdk\` **${version}**.`));
       },
       expected: /list prepared @apifn\/sdk .* as the latest published version/,
     },
@@ -696,8 +700,8 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       mutate: (rootDir) => {
         const rel = "apifn/README.md";
         const { version } = JSON.parse(readUtf8(rootDir, "apifn/sdk/package.json")) as PackageManifest;
-        const text = readUtf8(rootDir, rel).replace("are already published", `and \`@apifn/sdk\` **${version}** are already published`);
-        writeFixtureFile(rootDir, rel, text);
+        const status = `\`@apifn/sdk\` **0.0.0-test**. \`@apifn/sdk\` **${version}** is already published.`;
+        writeFixtureFile(rootDir, rel, withPublishedVersions(readUtf8(rootDir, rel), status));
       },
       expected: /call @apifn\/sdk already published but list another latest version/,
     },
