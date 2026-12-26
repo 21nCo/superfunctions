@@ -19,7 +19,8 @@ export function* expandBraces(pattern: string): Generator<string> {
 }
 
 export function compilePattern(pattern: string, dot: boolean, followLeadingGlobstar = false): PatternCursor {
-  const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'isu' : 'su';
+  // As in the previous glob matcher, ? consumes one UTF-16 code unit.
+  const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'is' : 's';
   const segments: Segment[] = [];
   const literalPrefix: string[] = [];
   for (const part of pattern.split('/').filter(Boolean)) {

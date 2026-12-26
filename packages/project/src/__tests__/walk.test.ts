@@ -102,8 +102,34 @@ describe('walkFiles', () => {
   });
 
   it('uses the filesystem lookup rules for literal directory prefixes', async () => {
-    await write('Src/init.ts');
-    expect(await walkFiles(root)).toEqual(await legacy(root));
+    await write('Src/init.ts', 'Src/nested/entry.ts');
+    const expected = await legacy(root);
+    expect(await walkFiles(root)).toEqual(expected);
+    git('init', '--quiet');
+    expect(await walkFiles(root)).toEqual(expected);
+  });
+
+  it('discovers initialized submodules and unignored nested repositories', async () => {
+    git('init', '--quiet');
+    await write(
+      'lib/root.ts', 'seed/profile.ts', 'lib/nested/profile.ts', 'lib/nested/ignored.ts',
+      'lib/excluded/profile.ts',
+    );
+    await writeFile(path.join(root, '.gitignore'), '/lib/excluded/\n');
+    await writeFile(path.join(root, 'lib/nested/.gitignore'), 'ignored.ts\n');
+    git('-C', 'lib/nested', 'init', '--quiet');
+    git('-C', 'lib/excluded', 'init', '--quiet');
+    git('-C', 'seed', 'init', '--quiet');
+    git('-C', 'seed', 'add', 'profile.ts');
+    git('-C', 'seed', '-c', 'user.name=Fixture Author', '-c', 'user.email=fixture@example.com',
+      '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add profile');
+    git('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', './seed', 'lib/module');
+    await write('lib/module/ignored.ts', 'lib/module/local.ts');
+    await writeFile(path.join(root, 'lib/module/.gitignore'), 'ignored.ts\n');
+
+    expect(await walkFiles(root)).toEqual([
+      'lib/module/local.ts', 'lib/module/profile.ts', 'lib/nested/profile.ts', 'lib/root.ts',
+    ].map(file => path.join(root, file)));
   });
 
   it('uses filesystem equivalence for differently cased names in the Git inventory', async () => {
@@ -124,6 +150,14 @@ describe('walkFiles', () => {
     const patterns = ['./src/**/a?.{ts,js}', 'src/a1.ts', explicit];
     expect(await walkFiles(cwd, { patterns })).toEqual(await legacy(cwd, patterns));
     expect(await walkFiles(cwd, { patterns: [] })).toEqual([]);
+  });
+
+  it('matches legacy question-mark width for non-BMP filenames', async () => {
+    await write('src/model-a.ts', 'src/model-😀.ts');
+    const patterns = ['src/model-?.ts', 'src/model-??.ts'];
+    for (const pattern of patterns) {
+      expect(await walkFiles(root, { patterns: [pattern] })).toEqual(await legacy(root, [pattern]));
+    }
   });
 
   it('expands brace alternatives before resolving their search roots', async () => {

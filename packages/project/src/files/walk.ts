@@ -64,8 +64,10 @@ async function gitPaths(cwd: string): Promise<GitInventory | null> {
       cwd, env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024,
     });
     const visible = new Set<string>();
-    for (const file of stdout.split('\0')) {
-      if (file === '' || file.endsWith('/')) continue;
+    for (const item of stdout.split('\0')) {
+      if (item === '') continue;
+      // Git prints an untracked nested worktree as a single directory entry.
+      const file = item.endsWith('/') ? item.slice(0, -1) : item;
       for (let name = file; name !== '.' && !visible.has(name); name = path.posix.dirname(name)) visible.add(name);
     }
     const alternateSpellings = new Map<string, string[]>();
@@ -130,20 +132,26 @@ function searchRoots(cwd: string, patterns: readonly string[]): Map<string, Patt
   return roots;
 }
 
-async function alternateLiterals(
+async function literalAliases(
   directory: string,
   candidates: readonly PatternCursor[],
   names: readonly string[],
-): Promise<Set<string> | undefined> {
+): Promise<Map<string, Set<string>> | undefined> {
   if (!filesystemMayFoldCase) return;
-  const result = new Set<string>();
+  const aliases = new Map<string, Set<string>>();
   for (const { segments, literalPrefix, index } of candidates) {
     const literal = literalPrefix[index];
     const segment = segments[index];
-    if (literal === undefined || segment === '**' || result.has(literal) || names.includes(literal)) continue;
-    if (names.some(name => segment.test(name)) && await fileInfo(path.join(directory, literal))) result.add(literal);
+    if (literal === undefined || segment === '**') continue;
+    const name = names.includes(literal) ? literal : names.find(name => segment.test(name));
+    if (name === undefined) continue;
+    let spellings = aliases.get(name);
+    if (spellings?.has(literal)) continue;
+    if (name !== literal && !await fileInfo(path.join(directory, literal))) continue;
+    if (!spellings) aliases.set(name, spellings = new Set());
+    spellings.add(literal);
   }
-  return result;
+  return aliases;
 }
 
 /** List absolute file paths, using Git's tracked and unignored inventory inside a worktree. */
@@ -202,11 +210,13 @@ export async function walkFiles(cwd: string, {
     });
     if (entries.length === 0) return;
     const visible = inventoryRoot === null ? null : await inventory(inventoryRoot);
-    const literalSpellings = await alternateLiterals(directory, candidates, entries.map(entry => entry.name));
+    const aliases = await literalAliases(directory, candidates, entries.map(entry => entry.name));
     for (const entry of entries) {
       const relative = prefix + entry.name;
       if (entry.name === '.git') continue;
-      const file = path.join(directory, entry.name);
+      const literalSpellings = aliases?.get(entry.name);
+      // Glob resolves literal prefixes before it reads directory entries.
+      const file = path.join(directory, literalSpellings?.values().next().value ?? entry.name);
       const symlink = entry.isSymbolicLink();
       const next = advancePatterns(candidates, entry.name, { symlink, literalSpellings });
       if (next.length === 0) continue;
@@ -216,7 +226,12 @@ export async function walkFiles(cwd: string, {
 
       if (descendants.length === 0) continue;
       if (entry.isDirectory()) {
-        await visit(file, descendants, visible ? inventoryRoot : null, relative + '/');
+        if (await fileInfo(path.join(file, '.git'))) {
+          // A submodule or nested repository has its own tracked and ignored paths.
+          await visit(file, descendants, file);
+        } else {
+          await visit(file, descendants, visible ? inventoryRoot : null, relative + '/');
+        }
       } else if (symlink) {
         if (visible === null) {
           await visit(file, descendants, null);
