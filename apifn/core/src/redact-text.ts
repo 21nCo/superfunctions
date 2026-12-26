@@ -326,7 +326,7 @@ export function applySpans(text: string, spans: Array<[number, number]>): string
   return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
 }
 
-/** Keep literal opening labels and their closing labels, even when a masked attribute hid the end of the start tag. */
+/** Keep literal tag and attribute labels, even when a masked attribute hid the end of the start tag. */
 export function outsideTagLabels(text: string, spans: UrlRange[]): UrlRange[] {
   if (!spans.length || !text.includes("<")) return spans;
   const tags: UrlRange[] = [];
@@ -334,10 +334,21 @@ export function outsideTagLabels(text: string, spans: UrlRange[]): UrlRange[] {
   for (const match of text.matchAll(/<(\/?)([\p{L}_][\p{L}\p{N}_.:-]{0,318})(?=[\s/>])/gu)) {
     const [label, closing, name] = match;
     if (closing && !open.has(name)) continue;
-    if (!closing) open.add(name);
-    tags.push([match.index!, match.index! + label.length]);
+    const end = match.index! + label.length;
+    tags.push([match.index!, end]);
+    if (closing) continue;
+    open.add(name);
+    // Read quoted values whole, so a greater-than sign in an attribute does not end the markup.
+    const attributes = text.slice(end, end + 640);
+    for (const part of attributes.matchAll(/"(?:[^"]*)"|'(?:[^']*)'|\s+([\p{L}_][\p{L}\p{N}_.:-]*)(?=\s*=)|[<>"']/gu)) {
+      if (part[0].length === 1) break;
+      if (part[1]) {
+        const start = end + part.index! + part[0].length - part[1].length;
+        tags.push([start, start + part[1].length]);
+      }
+    }
   }
-  return partitionSpans(spans, tags)[0];
+  return partitionSpans(spans, mergeSpans(tags))[0];
 }
 
 /** A run of escaped bytes split as the WHATWG UTF-8 decoder reads it: one character's bytes, or one maximal invalid subpart (one U+FFFD). */
