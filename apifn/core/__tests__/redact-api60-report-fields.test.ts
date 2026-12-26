@@ -181,16 +181,38 @@ describe("walkjson-unbounded-container-expansion", () => {
     for (const output of [registry.scrub(text), redactText(text, { registry }), JSON.stringify(redactJsonValue({ [text]: text }, { registry }))]) expect(output).not.toContain("482913");
   });
 
-  it("names every masked key that holds a marker within the time limit", () => {
-    const registry = maskingAll(marker);
+  /** The naming loop is synchronous, so a time limit is checked where it calls out. */
+  const limited = (registry: CredentialRegistry): CredentialRegistry["scrub"] => {
     const [scrub, end] = [registry.scrub.bind(registry), Date.now() + 2_000];
-    // The naming loop is synchronous, so the limit is checked where it calls out.
-    registry.scrub = (...args) => {
+    return (...args) => {
       if (Date.now() > end) throw new Error("time limit");
       return scrub(...args);
     };
-    expect(redactJsonValue({ [`a${REDACTED}`]: 1, [`b${REDACTED}`]: 2, [`c${REDACTED}`]: 3 }, { registry }))
+  };
+  /** A caller's own registry object around one of ours; it hands on the text alone, as the public type says. */
+  const wrapped = (registry: CredentialRegistry): CredentialRegistry => {
+    const scrub = limited(registry);
+    return {
+      add: (value) => registry.add(value), has: (value) => registry.has(value), scrub: (text) => scrub(text), collectNamed: (values) => registry.collectNamed(values),
+      collectRequest: (request) => registry.collectRequest(request), collectResponse: (response) => registry.collectResponse(response),
+    };
+  };
+
+  it.each([
+    ["our own registry", (registry: CredentialRegistry) => Object.assign(registry, { scrub: limited(registry) })],
+    ["a caller's registry around ours", wrapped],
+  ])("names every masked key that holds a marker within the time limit with %s", (_kind, use) => {
+    expect(redactJsonValue({ [`a${REDACTED}`]: 1, [`b${REDACTED}`]: 2, [`c${REDACTED}`]: 3 }, { registry: use(maskingAll(marker)) }))
       .toEqual({ [`${REDACTED}${REDACTED}`]: REDACTED, [`${REDACTED}${REDACTED} (2)`]: REDACTED, [`${REDACTED}${REDACTED} (3)`]: REDACTED });
+  });
+
+  it("names masked keys alike with a normal registry and a caller's registry around it", () => {
+    const registry = createCredentialRegistry();
+    for (const value of [marker, neighbor]) registry.add(value);
+    const report = { [`a${REDACTED}`]: 1, [`b${REDACTED}`]: 2, [`c${REDACTED}`]: 3, [marker]: 4, [neighbor]: 5, [`${marker}${neighbor}`]: 6 };
+    const output = redactJsonValue(report, { registry: wrapped(registry) });
+    expect(output).toEqual({ [`a${REDACTED}`]: 1, [`b${REDACTED}`]: 2, [`c${REDACTED}`]: 3, [REDACTED]: 4, [`${REDACTED} (2)`]: 5, [`${REDACTED} (3)`]: 6 });
+    expect(output).toEqual(redactJsonValue(report, { registry }));
   });
 
   it.each([["knows some values", () => createCredentialRegistry()], ["masks everything", () => maskingAll(marker)]])("never counts a masked name with a known value when the registry %s", (_kind, make) => {

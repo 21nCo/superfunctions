@@ -699,7 +699,11 @@ export function entriesOf(value: object, shape: Shape, failed: (error: unknown) 
 /** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once): the count is the walk's own text, so there only known values are masked, also by a registry that masks everything. */
 export function memberName(key: string, scrub: (text: string, known?: boolean) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
   let name = scrub(key);
-  for (const masked = name; masked !== key && (keys.has(name) || used.names.has(name)); ) name = scrub(`${masked} (${(used.n += 1)})`, true);
+  for (const masked = name; masked !== key && (keys.has(name) || used.names.has(name)); ) {
+    const next = `${masked} (${(used.n += 1)})`;
+    // A caller's own registry may mask every text whatever it is asked, so every count alike: there the count stays as written, also one that equals a known value.
+    name = scrub("\0", true) === "\0" ? scrub(next, true) : next;
+  }
   return name === key ? key : (used.names.add(name), name);
 }
 
