@@ -1,10 +1,13 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { join, relative } from "node:path";
+import { build } from "tsup";
+import { describe, expect, it, vi } from "vitest";
+import manifest from "../package.json";
 import { DefaultHttpTransport } from "../src/transport/http.js";
 import { eachStorageMode, expectRequests, writeRequestCounts } from "../src/testing/index.js";
+import buildConfig from "../tsup.config.js";
 
 const endpoint = "https://example.test/datafn";
 const session = "https://example.test/api/session";
@@ -24,6 +27,45 @@ function browserRequest(url: string, method: string, body: unknown = null) {
     method: () => method,
     postData: () => body === null ? null : JSON.stringify(body),
   };
+}
+
+/** A fetch whose headers arrive at once and whose body takes `delayMs`. */
+function slowAnswer(delayMs: number): typeof fetch {
+  return async () => new Response(new ReadableStream({
+    async start(controller) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      controller.enqueue(new TextEncoder().encode('{"ok":true,"result":[]}'));
+      controller.close();
+    },
+  }));
+}
+
+/** The testing entry as another test worker sees it, with its own list of flows. */
+async function loadWorker(): Promise<typeof import("../src/testing/index.js")> {
+  vi.resetModules();
+  return import("../src/testing/index.js");
+}
+
+async function inTemporaryFolder(run: (folder: string) => Promise<void>) {
+  const folder = await mkdtemp(join(tmpdir(), "datafn-request-budget-"));
+  try {
+    await run(folder);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+type BuiltFiles = Record<string, { inputs: Record<string, unknown>; imports: { path: string; external?: boolean }[] }>;
+
+/** The testing sources in a built file and in every chunk it loads. */
+function testingSources(outputs: BuiltFiles, entry: string): string[] {
+  const files = new Set([entry]);
+  for (const file of files) {
+    expect(outputs).toHaveProperty([file]);
+    for (const { path, external } of outputs[file].imports) if (!external) files.add(path);
+  }
+  return [...files].flatMap((file) => Object.keys(outputs[file].inputs))
+    .filter((source) => source.startsWith("src/testing/"));
 }
 
 describe("request budgets", () => {
@@ -127,4 +169,165 @@ describe("request budgets", () => {
       await rm(folder, { recursive: true, force: true });
     }
   });
+
+  it("counts a request that a slow answer causes after a timer", async () => {
+    const page = new EventEmitter();
+    const first = browserRequest(endpoint + "/query", "POST", query);
+    const second = browserRequest(endpoint + "/query", "POST", query);
+    const counts = await expectRequests(() => {
+      page.emit("request", first);
+      setTimeout(() => {
+        page.emit("requestfinished", first);
+        setTimeout(() => {
+          page.emit("request", second);
+          page.emit("requestfinished", second);
+        }, 10);
+      }, 80);
+    }, { quietMs: 50, timeoutMs: 2000, page, max: 2 });
+    expect(counts.query).toBe(2);
+  });
+
+  it("keeps a fetch in flight until its body has arrived", async () => {
+    const answer = slowAnswer(120);
+    const counts = await expectRequests((fetch) => {
+      const remote = new DefaultHttpTransport(endpoint, { fetch });
+      void remote.query(query).then(() => remote.query(query));
+    }, { quietMs: 30, timeoutMs: 2000, fetch: answer, max: 2 });
+    expect(counts.query).toBe(2);
+  });
+
+  it("times out while a body never ends, and finishes when it is cancelled or fails", async () => {
+    const endless: typeof fetch = async () => new Response(new ReadableStream());
+    const options = { quietMs: 5, timeoutMs: 60, fetch: endless, sessionPath: "/api/session", max: 1 };
+    await expect(expectRequests(async (fetch) => { await fetch(session); }, options)).rejects.toThrow(
+      "Network did not go quiet within 60 ms.",
+    );
+    const cancelled = await expectRequests(async (fetch) => {
+      await (await fetch(session)).body!.cancel();
+    }, options);
+    expect(cancelled.session).toBe(1);
+
+    const broken: typeof fetch = async () => new Response(new ReadableStream({
+      start: (controller) => controller.error(new Error("connection lost")),
+    }));
+    const failed = await expectRequests(async (fetch) => {
+      await expect((await fetch(session)).text()).rejects.toThrow("connection lost");
+    }, { ...options, fetch: broken });
+    expect(failed.session).toBe(1);
+  });
+
+  it("hands the app the same response, also when it copies it", async () => {
+    const original = Response.json({ ok: true }, { status: 201, statusText: "Made", headers: { "x-test": "kept" } });
+    Object.defineProperty(original, "url", { value: session });
+    await expectRequests(async (fetch) => {
+      const response = await fetch(session);
+      for (const copy of [response.clone(), response]) {
+        expect(copy).toMatchObject({ url: session, status: 201, statusText: "Made", ok: true, redirected: false });
+        expect(copy.headers.get("x-test")).toBe("kept");
+        expect(await copy.json()).toEqual({ ok: true });
+      }
+    }, { ...fetchOptions, fetch: async () => original, max: 1 });
+  });
+
+  it("counts an address with a slash at the end as the server routes it", async () => {
+    const counts = await expectRequests(async (fetch) => {
+      await fetch(endpoint + "/query/", { method: "POST", body: JSON.stringify(query) });
+      await fetch(session + "/");
+      // The router drops one slash only, so this address reaches no action.
+      await fetch(endpoint + "/query//", { method: "POST", body: JSON.stringify(query) });
+    }, { ...fetchOptions, max: 2 });
+    expect(counts).toMatchObject({ query: 1, session: 1 });
+  });
+
+  it("names the tables of clone and reconcile requests that include joins", async () => {
+    await expect(expectRequests(async (fetch) => {
+      const remote = new DefaultHttpTransport(endpoint, { fetch });
+      await remote.clone({ clientId: "test-client", tables: ["tasks", "labels"], includeJoins: true });
+      await remote.clone({
+        clientId: "test-client", tables: ["notes"], includeJoins: true,
+        page: { table: "notes", afterId: "test-record-id", limit: 10 },
+      });
+      await remote.reconcile({ clientId: "test-client", resources: ["tasks", "notes"], includeJoins: true });
+    }, { ...fetchOptions, max: 0 })).rejects.toThrow([
+      "Request budget exceeded (total 3 > 0).",
+      '1. POST clone ["tasks","labels"] (0 queries, 0 saves)',
+      '2. POST clone ["notes"] (0 queries, 0 saves)',
+      '3. POST reconcile ["tasks","notes"] (0 queries, 0 saves)',
+    ].join("\n"));
+  });
+
+  it.each([
+    { over: "direct", directQueries: 2, localQueries: 1 },
+    { over: "local-copy", directQueries: 1, localQueries: 2 },
+    { over: "both", directQueries: 2, localQueries: 3 },
+  ])("shows the counts of both storage modes when over budget: $over", async ({ directQueries, localQueries }) => {
+    const modes: string[] = [];
+    const failure = await eachStorageMode(({ storageMode, storage, expectRequests: measure }) => {
+      modes.push(storageMode);
+      return measure(async (fetch) => {
+        const remote = new DefaultHttpTransport(endpoint, { fetch });
+        for (let i = 0; i < (storage ? localQueries : directQueries); i++) await remote.query(query);
+      }, { ...fetchOptions, max: 1 });
+    }).then(() => undefined, (error: Error) => error);
+    expect(modes).toEqual(["direct", "local-copy"]);
+    expect(failure?.message).toContain(`direct: query ${directQueries}.`);
+    expect(failure?.message).toContain(`local-copy: query ${localQueries}.`);
+    expect(failure?.message).toContain("Request budget exceeded (total 2 > 1).\n1. POST query [\"tasks\"]");
+  });
+
+  it("passes on a storage-mode failure that is not about the budget", async () => {
+    const failure = new Error("setup failed");
+    await expect(eachStorageMode(async () => { throw failure; })).rejects.toBe(failure);
+  });
+
+  it("keeps the flows of every test worker that saves to the same path", async () => {
+    await inTemporaryFolder(async (folder) => {
+      const path = join(folder, "counts.json");
+      const names = ["worker 1", "worker 2", "worker 3", "worker 4"];
+      const workers: Awaited<ReturnType<typeof loadWorker>>[] = [];
+      for (const _ of names) workers.push(await loadWorker());
+      expect(new Set(workers.map((worker) => worker.writeRequestCounts)).size).toBe(names.length);
+      await Promise.all(workers.map(async (worker, i) => {
+        const name = names[i];
+        await worker.expectRequests(async (fetch) => { await fetch(session); }, { ...fetchOptions, name, max: 1 });
+        await worker.writeRequestCounts(path);
+        // A second save must not repeat the flows of the first.
+        await worker.writeRequestCounts(path);
+      }));
+      const { schemaVersion, flows } = JSON.parse(await readFile(path, "utf8"));
+      expect(schemaVersion).toBe(1);
+      expect(flows.map((flow: { name: string }) => flow.name).sort()).toEqual(names);
+      await expect(readFile(path + ".lock")).rejects.toThrow("ENOENT");
+    });
+  });
+
+  it("leaves a file that is not a report alone", async () => {
+    await inTemporaryFolder(async (folder) => {
+      const path = join(folder, "counts.json");
+      await writeFile(path, "test-record-content");
+      const failure = await writeRequestCounts(path).then(() => undefined, (error: Error) => error);
+      expect(failure?.message).toMatch(/is not a request count report/);
+      expect(failure?.message).not.toContain("test-record-content");
+      expect(await readFile(path, "utf8")).toBe("test-record-content");
+      await expect(readFile(path + ".lock")).rejects.toThrow("ENOENT");
+    });
+  });
+
+  it("keeps the testing files out of the built main entry", async () => {
+    await inTemporaryFolder(async (folder) => {
+      await build({ ...buildConfig, config: false, dts: false, silent: true, metafile: true, outDir: folder });
+      const dist = relative(process.cwd(), folder);
+      const main = manifest.exports["."];
+      const testing = manifest.exports["./testing"];
+      for (const [format, mainFile, testingFile] of [
+        ["esm", main.import, testing.import.default],
+        ["cjs", main.require, testing.require.default],
+      ]) {
+        const { outputs } = JSON.parse(await readFile(join(folder, `metafile-${format}.json`), "utf8"));
+        const built = (file: string) => testingSources(outputs, join(dist, relative("dist", file)));
+        expect(built(mainFile)).toEqual([]);
+        expect(built(testingFile)).toContain("src/testing/index.ts");
+      }
+    });
+  }, 60_000);
 });

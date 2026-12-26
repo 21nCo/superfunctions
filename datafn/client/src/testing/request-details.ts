@@ -14,6 +14,9 @@ export const requestTypes: readonly RequestType[] = [
   "session",
 ];
 
+// The server's router ignores one slash at the end of a path.
+const routePath = (path: string) => path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+
 export function requestType(
   url: string,
   method: string,
@@ -22,14 +25,25 @@ export function requestType(
 ): RequestType | undefined {
   let pathname: string;
   try {
-    pathname = new URL(url, "https://example.invalid").pathname;
+    pathname = routePath(new URL(url, "https://example.invalid").pathname);
   } catch {
     return;
   }
-  if (pathname === sessionPath) return "session";
+  if (sessionPath !== undefined && pathname === routePath(sessionPath)) return "session";
   if (method !== "POST" || !pathname.startsWith(datafnPath + "/")) return;
   const action = pathname.slice(datafnPath.length + 1);
   if (isDatafnRequestAction(action) && action !== "seed" && action !== "status") return action;
+}
+
+/**
+ * The parser needs a schema to add the tables behind `includeJoins`, and the
+ * helper has none. Without the flag it reads the tables the request names.
+ */
+function withoutJoins(type: RequestType, payload: unknown): unknown {
+  if (type !== "clone" && type !== "reconcile") return payload;
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return payload;
+  const { includeJoins: _includeJoins, ...named } = payload as Record<string, unknown>;
+  return named;
 }
 
 export interface RequestDetails {
@@ -60,7 +74,7 @@ export function requestDetails(
   } catch {
     return details;
   }
-  const parsed = parseDatafnRequest(type, payload);
+  const parsed = parseDatafnRequest(type, withoutJoins(type, payload));
   if (!parsed.ok) return details;
 
   const request = parsed.result;

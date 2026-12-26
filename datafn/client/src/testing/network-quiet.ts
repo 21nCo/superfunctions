@@ -4,7 +4,7 @@ export async function measureNetwork(
   timeoutMs: number,
 ): Promise<void> {
   const deadline = performance.now() + timeoutMs;
-  let lastStart = performance.now();
+  let lastActivity = performance.now();
   let pending = 0;
   let flowFinished = false;
   let stopped = false;
@@ -19,17 +19,22 @@ export async function measureNetwork(
         if (stopped || !flowFinished || pending !== 0) return;
         const now = performance.now();
         if (now >= deadline) return timeout();
-        const remaining = quietMs - (now - lastStart);
+        const remaining = quietMs - (now - lastActivity);
         if (remaining <= 0) return resolve();
         quietTimer = setTimeout(check, Math.ceil(remaining));
       };
 
       const started = () => {
         pending++;
-        lastStart = performance.now();
+        lastActivity = performance.now();
         clearTimeout(quietTimer);
+        let finished = false;
         return () => {
+          if (finished) return;
+          finished = true;
           pending--;
+          // An answer can cause the next request, so quiet starts over here.
+          lastActivity = performance.now();
           check();
         };
       };

@@ -982,21 +982,28 @@ await expectRequests(async () => {
 A numeric `max` limits the total. A map limits the types it lists. Each HTTP
 request counts once, including a request that carries a batch. The default DataFn
 path is `/datafn`. Set `datafnPath` to the path where the app mounts DataFn and
-`sessionPath` to the exact pathname of its session check.
+`sessionPath` to the pathname of its session check. A slash at the end of an
+address makes no difference, as on the server.
 
-The helper waits for the flow to finish, observed requests to settle, and a
-period of `quietMs` (default 1000) with no new requests. A fetch request settles
-when the wrapped fetch resolves or rejects. A page request settles on its
-`requestfinished` or `requestfailed` event. The deadline for the whole measurement
-is `timeoutMs` (default 25000).
+The helper waits for the flow to finish and observed requests to end. It then
+keeps counting until no request has started or ended for `quietMs` (default
+1000), so a request caused by a slow answer is counted. A fetch request ends when
+its response body has arrived in full, has failed or was cancelled. A page request
+ends on its `requestfinished` or `requestfailed` event. The deadline for the whole
+measurement is `timeoutMs` (default 25000).
 
 Use `eachStorageMode(({ storage, expectRequests }) => ...)` to run the same unit
 test with no storage and with a fresh `MemoryStorageAdapter`. Pass `storage` to
 the client and return the counts from the supplied `expectRequests`, which labels
-each result with its storage mode. In Node, call `writeRequestCounts()` after the
-runs to save totals and limits to `.superfunctions/request-counts.json`. Use
-static labels for flow names. Request bodies, filters, and record IDs are omitted
-from the report.
+each result with its storage mode. When a mode exceeds its budget, the test fails
+after both modes have run, and the message shows the counts of both.
+
+In Node, call `writeRequestCounts()` after the runs to save counts and limits to
+`.superfunctions/request-counts.json`. The call adds its flows to the report that
+is already there, so test workers and separate suites can share one path. Delete
+the report before each test run, or it keeps the flows of earlier runs. Use static
+labels for flow names. Request bodies, filters, and record IDs are omitted from
+the report.
 
 ## Exports
 

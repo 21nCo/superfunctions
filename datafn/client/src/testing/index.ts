@@ -1,6 +1,8 @@
 import { MemoryStorageAdapter } from "../adapters/memoryStorage.js";
 import { measureNetwork } from "./network-quiet.js";
 import { requestDetails, requestType, requestTypes, type RequestDetails, type RequestType } from "./request-details.js";
+import { addToReport } from "./request-report.js";
+import { onResponseEnd } from "./response-end.js";
 
 export type { RequestType } from "./request-details.js";
 export type RequestCounts = Readonly<Record<RequestType, number>>;
@@ -58,16 +60,33 @@ function checkMax(max: RequestMax): RequestMax {
   return limits;
 }
 
+type FetchFlow = (fetch: typeof globalThis.fetch) => void | Promise<void>;
+
 /** Measure a browser flow or provide an instrumented fetch to a unit-test flow. */
 export function expectRequests(flow: () => void | Promise<void>, options: PageBudgetOptions): Promise<RequestCounts>;
 export function expectRequests(
-  flow: (fetch: typeof globalThis.fetch) => void | Promise<void>,
+  flow: FetchFlow,
   options: FetchBudgetOptions,
 ): Promise<RequestCounts>;
 export async function expectRequests(
-  flow: (fetch: typeof globalThis.fetch) => void | Promise<void>,
+  flow: FetchFlow,
   options: FetchBudgetOptions | PageBudgetOptions,
 ): Promise<RequestCounts> {
+  const { counts, exceeded } = await measureRequests(flow, options);
+  if (exceeded) throw new Error(exceeded);
+  return counts;
+}
+
+interface Measurement {
+  counts: RequestCounts;
+  /** The failure message when the flow made more requests than its limit. */
+  exceeded?: string;
+}
+
+async function measureRequests(
+  flow: FetchFlow,
+  options: FetchBudgetOptions | PageBudgetOptions,
+): Promise<Measurement> {
   const {
     page, name = flow.name || "anonymous", storageMode = null, sessionPath,
     datafnPath = "/datafn", quietMs = 1000, timeoutMs = 25000,
@@ -125,9 +144,10 @@ export async function expectRequests(
               }, () => {}).finally(parsed);
             }
           }
-          return await fetch(input, init);
-        } finally {
+          return onResponseEnd(await fetch(input, init), finish);
+        } catch (error) {
           finish();
+          throw error;
         }
       };
       await flow(wrapped);
@@ -155,44 +175,81 @@ export async function expectRequests(
   if (exceeded.length) {
     const lines = requests.map(({ method, type, resources, queries, saves }, i) =>
       `${i + 1}. ${method} ${type} ${JSON.stringify(resources)} (${queries} queries, ${saves} saves)`);
-    throw new Error(`Request budget exceeded (${exceeded.join(", ")}).\n${lines.join("\n")}`);
+    return { counts, exceeded: `Request budget exceeded (${exceeded.join(", ")}).\n${lines.join("\n")}` };
   }
-  return counts;
+  return { counts };
 }
 
 export interface StorageModeContext {
   storageMode: StorageMode;
   storage: MemoryStorageAdapter | undefined;
   expectRequests(
-    flow: (fetch: typeof globalThis.fetch) => void | Promise<void>,
+    flow: FetchFlow,
     options: Omit<FetchBudgetOptions, "storageMode">,
   ): Promise<RequestCounts>;
 }
 
-/** Run the same test in direct mode and with a fresh in-memory local copy. */
+interface ModeOutcome {
+  counts?: RequestCounts;
+  exceeded?: string;
+  error?: unknown;
+}
+
+function describeMode(storageMode: StorageMode, { counts, exceeded, error }: ModeOutcome): string {
+  const made = counts
+    ? requestTypes.filter((type) => counts[type] > 0).map((type) => `${type} ${counts[type]}`).join(", ") || "no requests"
+    : "not counted";
+  const result = exceeded ?? (error === undefined ? "Within its budget." : "The flow failed for another reason.");
+  return `${storageMode}: ${made}. ${result}`;
+}
+
+/**
+ * Run the same test in direct mode and with a fresh in-memory local copy. When
+ * a mode exceeds its budget, the failure shows the counts of both.
+ */
 export async function eachStorageMode(
   flow: (context: StorageModeContext) => Promise<RequestCounts>,
 ): Promise<Readonly<Record<StorageMode, RequestCounts>>> {
-  const run = (storageMode: StorageMode, storage?: MemoryStorageAdapter) => flow({
-    storageMode,
-    storage,
-    expectRequests: (measure, options) => expectRequests(measure, { ...options, storageMode }),
-  });
+  const run = async (storageMode: StorageMode, storage?: MemoryStorageAdapter): Promise<ModeOutcome> => {
+    const outcome: ModeOutcome = {};
+    try {
+      outcome.counts = await flow({
+        storageMode,
+        storage,
+        expectRequests: async (measure, options) => {
+          const { counts, exceeded } = await measureRequests(measure, { ...options, storageMode });
+          // Keep the counts of the measurement that failed, not of a later one.
+          if (!outcome.exceeded) Object.assign(outcome, { counts, exceeded });
+          if (exceeded) throw new Error(exceeded);
+          return counts;
+        },
+      });
+      // The flow handled the failure itself.
+      delete outcome.exceeded;
+    } catch (error) {
+      outcome.error = error ?? new Error("The flow failed without an error.");
+    }
+    return outcome;
+  };
+
   const direct = await run("direct");
+  if (direct.error !== undefined && !direct.exceeded) throw direct.error;
   const local = await run("local-copy", new MemoryStorageAdapter());
-  return { direct, "local-copy": local };
+  if (direct.exceeded || local.exceeded) {
+    throw new AggregateError(
+      [direct.error, local.error].filter((error) => error !== undefined),
+      `${describeMode("direct", direct)}\n${describeMode("local-copy", local)}`,
+    );
+  }
+  if (local.error !== undefined) throw local.error;
+  return { direct: direct.counts!, "local-copy": local.counts! };
 }
 
-/** Save the measurements collected in this process, including exceeded budgets. */
+/**
+ * Add the measurements collected in this process, including exceeded budgets,
+ * to the report at `path`. Flows already in the report stay, so test workers
+ * can share one path. Delete the report before a new test run.
+ */
 export async function writeRequestCounts(path = ".superfunctions/request-counts.json"): Promise<void> {
-  const json = JSON.stringify({ schemaVersion: 1, flows: measuredFlows }, null, 2);
-  // Keep browser bundlers from resolving Node built-ins for the testing entry.
-  const filesystem = "node:fs/promises";
-  const paths = "node:path";
-  const [{ mkdir, writeFile }, { dirname }] = await Promise.all([
-    import(/* @vite-ignore */ filesystem) as Promise<typeof import("node:fs/promises")>,
-    import(/* @vite-ignore */ paths) as Promise<typeof import("node:path")>,
-  ]);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, json + "\n", "utf8");
+  await addToReport(path, measuredFlows);
 }
