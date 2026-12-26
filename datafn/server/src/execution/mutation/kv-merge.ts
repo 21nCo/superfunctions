@@ -95,6 +95,10 @@ export function isKvValueMerge(mutation: {
   );
 }
 
+export function isKvPartialSave(record: Record<string, unknown>, mutationId?: string): boolean {
+  return isPlainObject(record.value) || mutationId?.startsWith("kv-merge-") === true;
+}
+
 /**
  * Top-level merge with the client's `mergeRecord` semantics: when both the
  * stored value and the patch are plain objects the patch keys win and every
@@ -172,12 +176,9 @@ export async function updateKvRecordMerging(params: {
   namespace?: string;
   data: Record<string, unknown>;
   inTransaction: boolean;
-  directMutationId?: string;
+  directPartialSave?: boolean;
 }): Promise<Record<string, unknown>> {
-  const { db, resource, id, namespace, data, inTransaction, directMutationId } = params;
-  // A tagged client patch can serialize to a scalar. Untagged scalar saves replace the value.
-  const checkStoredValue = directMutationId !== undefined &&
-    (isPlainObject(data.value) || directMutationId.startsWith("kv-merge-"));
+  const { db, resource, id, namespace, data, inTransaction, directPartialSave } = params;
   const where: WhereClause[] = [{ field: "id", operator: "eq", value: id }];
   const strictUpdateNotFound =
     db.capabilities?.operations?.strictUpdateNotFound === true;
@@ -190,7 +191,7 @@ export async function updateKvRecordMerging(params: {
     });
     if (!row) throw notFound();
     // A null value can still receive its first object patch.
-    if (checkStoredValue && (row.value ?? null) !== null && !isPlainObject(row.value)) {
+    if (directPartialSave && (row.value ?? null) !== null && !isPlainObject(row.value)) {
       throw new KvMergeInvalidValueError("Invalid KV merge: existing value is not an object");
     }
     return row;

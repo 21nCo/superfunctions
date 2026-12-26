@@ -62,51 +62,100 @@ it.each([undefined, 20])("returns the server's refusal with debounceMs=%s", asyn
   }
 });
 
+const debounce = { debounceMs: 60_000 };
+const savedPrefs = { ok: true, key: "prefs" };
+
+function expectSetSave(remote: ReturnType<typeof createDirectClient>["remote"], value: unknown) {
+  expect(remote.mutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    operation: "merge",
+    record: { value },
+    mutationId: expect.stringMatching(/^kv-set-/),
+  }));
+}
+
 it.each([
-  { kind: "an object after its deadline", value: { order: 1 }, overdue: true, ok: true },
-  { kind: "text", value: "plain", overdue: false, ok: false },
-  { kind: "a date that serializes as text", value: new Date(0), overdue: false, ok: false },
-])("waits for a pending set of $kind before sending the merge", async ({ value, overdue, ok }) => {
+  { kind: "an object", value: { order: 1 }, expected: { order: 1, theme: "dark" } },
+  { kind: "null", value: null, expected: { theme: "dark" } },
+])("folds a merge into a pending set of $kind", async ({ value, expected }) => {
   vi.useFakeTimers();
   const { client, remote } = createDirectClient();
-  const options = { debounceMs: 20 };
-  let finishSet!: () => void;
-  const setFinished = new Promise<void>((resolve) => { finishSet = resolve; });
-  remote.mutation
-    .mockImplementationOnce(async () => {
-      await setFinished;
-      return saved;
-    })
-    .mockResolvedValueOnce(ok ? saved : { ok: false, error: mergeError });
-
   try {
-    const set = client.kv.set("prefs", value, options);
-    if (overdue) vi.setSystemTime(Date.now() + options.debounceMs + 1);
-    const merge = client.kv.merge("prefs", { theme: "dark" }, options);
-    await vi.advanceTimersByTimeAsync(options.debounceMs);
-    expect(remote.mutation).toHaveBeenCalledTimes(1);
-    expect(remote.mutation).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      operation: "merge",
-      record: { value },
-      mutationId: expect.stringMatching(/^kv-set-/),
-    }));
-
-    finishSet();
-    await expect(set).resolves.toEqual({ ok: true, key: "prefs" });
-    await vi.advanceTimersByTimeAsync(options.debounceMs);
-    await expect(merge).resolves.toEqual(ok
-      ? { ok: true, key: "prefs" }
-      : { ok: false, error: mergeError });
-    expect(remote.mutation).toHaveBeenCalledTimes(2);
-    expect(remote.mutation).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      operation: "merge",
-      record: { value: { theme: "dark" } },
-      mutationId: expect.stringMatching(/^kv-merge-/),
-    }));
+    const setAt = Date.now();
+    const set = client.kv.set("prefs", value, debounce);
+    vi.setSystemTime(setAt + debounce.debounceMs + 1);
+    const merge = client.kv.merge("prefs", { theme: "dark" }, debounce);
+    await vi.advanceTimersByTimeAsync(debounce.debounceMs);
+    await expect(Promise.all([set, merge])).resolves.toEqual([savedPrefs, savedPrefs]);
+    expectSetSave(remote, expected);
+    expect(remote.mutation.mock.calls[0][0].mutationId).toMatch(new RegExp(`^kv-set-${setAt}-`));
     expect(remote.query).not.toHaveBeenCalled();
   } finally {
-    finishSet();
     await client.destroy();
     vi.useRealTimers();
+  }
+});
+
+it.each([
+  { kind: "text", value: "plain" },
+  { kind: "a number", value: 7 },
+  { kind: "a list", value: [1, 2] },
+  { kind: "a date that serializes as text", value: new Date(0) },
+])("immediately refuses a merge into a pending set of $kind", async ({ value }) => {
+  const { client, remote } = createDirectClient();
+  try {
+    const set = client.kv.set("prefs", value, debounce);
+    const refused = vi.fn();
+    void client.kv.merge("prefs", { theme: "dark" }, debounce).then(refused);
+    await Promise.resolve();
+    expect(refused).toHaveBeenCalledExactlyOnceWith({ ok: false, error: mergeError });
+    expect(remote.mutation).not.toHaveBeenCalled();
+
+    await client.kv.flush("prefs");
+    await expect(set).resolves.toEqual(savedPrefs);
+    expectSetSave(remote, value);
+    expect(remote.query).not.toHaveBeenCalled();
+  } finally {
+    await client.destroy();
+  }
+});
+
+it("sends the last replacement in a set, merge, set sequence", async () => {
+  const { client, remote } = createDirectClient();
+  try {
+    const first = client.kv.set("prefs", { first: true }, debounce);
+    const merge = client.kv.merge("prefs", { partial: true }, debounce);
+    const last = client.kv.set("prefs", { last: true }, debounce);
+    await client.kv.flush("prefs");
+    expectSetSave(remote, { last: true });
+    await expect(Promise.all([first, merge, last])).resolves.toEqual([savedPrefs, savedPrefs, savedPrefs]);
+  } finally {
+    await client.destroy();
+  }
+});
+
+it.each(["prefs", undefined])("flushes a pending set and merge with key=%s", async (key) => {
+  const { client, remote } = createDirectClient();
+  try {
+    const set = client.kv.set("prefs", { first: true }, debounce);
+    const merge = client.kv.merge("prefs", { partial: true }, debounce);
+    await client.kv.flush(key);
+    expectSetSave(remote, { first: true, partial: true });
+    await expect(Promise.all([set, merge])).resolves.toEqual([savedPrefs, savedPrefs]);
+  } finally {
+    await client.destroy();
+  }
+});
+
+it("folds two merges into the same pending set in call order", async () => {
+  const { client, remote } = createDirectClient();
+  try {
+    const set = client.kv.set("prefs", { first: true, name: "set" }, debounce);
+    const first = client.kv.merge("prefs", { name: "first", a: 1 }, debounce);
+    const second = client.kv.merge("prefs", { name: "second", b: 2 }, debounce);
+    await client.kv.flush("prefs");
+    expectSetSave(remote, { first: true, name: "second", a: 1, b: 2 });
+    await expect(Promise.all([set, first, second])).resolves.toEqual([savedPrefs, savedPrefs, savedPrefs]);
+  } finally {
+    await client.destroy();
   }
 });

@@ -192,10 +192,14 @@ describe("DATA-8: KV merge keeps every top-level key", () => {
     { kind: "text", value: "plain" },
     { kind: "number", value: 7 },
     { kind: "list", value: [1, 2] },
-  ])("refuses a direct partial save into stored $kind", async ({ value }) => {
+  ].flatMap((entry) => [
+    { ...entry, idMode: "with a mutation ID", omitMutationId: false },
+    { ...entry, idMode: "without a mutation ID", omitMutationId: true },
+  ]))("refuses a direct partial save into stored $kind $idMode", async ({ value, omitMutationId }) => {
     const { call, send, storedValue } = await serve();
     await call("mutation", kvMutation(value, { mutationIdPrefix: "kv-set-" }));
-    const result = await send("mutation", kvMutation({ a: 1 }));
+    const patch = kvMutation({ a: 1 });
+    const result = await send("mutation", omitMutationId ? { ...patch, mutationId: undefined } : patch);
     expect(result).toMatchObject({
       status: 400,
       body: { ok: false, error: { code: "DFQL_INVALID", details: { path: "value" } } },
@@ -204,10 +208,11 @@ describe("DATA-8: KV merge keeps every top-level key", () => {
     expect(await storedValue()).toEqual(value);
   });
 
-  it("refuses a partial save into stored text through /transact", async () => {
+  it("refuses a partial save into stored text through /transact without a mutation ID", async () => {
     const { call, storedValue } = await serve();
     await call("mutation", kvMutation("plain", { mutationIdPrefix: "kv-set-" }));
-    const res = await call("transact", { atomic: true, steps: [kvMutation({ a: 1 })] });
+    const patch = { ...kvMutation({ a: 1 }), mutationId: undefined };
+    const res = await call("transact", { atomic: true, steps: [patch] });
     expect(res.result).toMatchObject({
       ok: false,
       results: [{ ok: false, error: { code: "DFQL_INVALID", path: "value" } }],
@@ -249,6 +254,15 @@ describe("DATA-8: KV merge keeps every top-level key", () => {
       mutations: [kvMutation({ e: 5 }, { mutationIdPrefix: "kv-set-" })],
     });
     expect(await storedValue()).toEqual({ e: 5 });
+  });
+
+  it("replaces stored text with an object from a direct kv.set", async () => {
+    const { call, storedValue } = await serve();
+    await call("mutation", kvMutation("plain", { mutationIdPrefix: "kv-set-" }));
+    const value = { a: 1 };
+    const res = await call("mutation", kvMutation(value, { mutationIdPrefix: "kv-set-" }));
+    expect(res.result.ok).toBe(true);
+    expect(await storedValue()).toEqual(value);
   });
 
   it("keeps replacing the field for merges on other resources", async () => {

@@ -54,6 +54,8 @@ export interface KvApiDeps {
   debouncerMap: DebouncerMap;
 }
 
+type PendingKvSet = { value: unknown; completion?: Promise<void> };
+
 /**
  * Create the KV API facade.
  */
@@ -88,14 +90,6 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
       return { ok: false as const, error: result };
     }
     return { ok: true as const, key };
-  }
-
-  function validateMergeValue(existing: unknown): void {
-    if (existing !== null && (typeof existing !== "object" || Array.isArray(existing))) {
-      throwClientError("DFQL_INVALID", "Invalid KV merge: existing value is not an object", {
-        path: "value",
-      });
-    }
   }
 
   return {
@@ -171,31 +165,33 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         if (params?.debounceMs !== undefined && params.debounceMs > 0) {
           const debounceKey = `kv:${key}`;
           const mutationId = `${KV_SET_MUTATION_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          await debouncerMap.set(
+          const pendingKvSet: PendingKvSet = { value };
+          pendingKvSet.completion = debouncerMap.set(
             debounceKey,
             {
               resource: KV_RESOURCE_NAME,
-              operation: "replace",
+              operation: "merge",
               id,
               record: { value },
               clientId,
               mutationId,
               context: params?.context,
+              pendingKvSet,
             },
             params.debounceMs,
-            async (mutation) => {
+            async ({ pendingKvSet: _pendingSet, ...mutation }) => {
               // A pending kv.merge this set replaces leaves its mutation id and
               // patch fields on the coalesced mutation. Send neither, or the
               // set would be applied as a merge.
               const sent = await sendMutation(key, {
                 ...mutation,
-                operation: "merge",
-                record: { value },
+                record: { value: pendingKvSet.value },
                 mutationId,
               });
               if (!sent.ok) throw sent.error;
             },
           );
+          await pendingKvSet.completion;
           return { ok: true as const, key };
         }
 
@@ -239,6 +235,17 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
 
       const id = kvId(key);
 
+      function validateMergeValue(existing: unknown): asserts existing is Record<string, unknown> | null {
+        // Validate existing value is an object
+        if (
+          existing !== null &&
+          (typeof existing !== "object" ||
+            Array.isArray(existing))
+        ) {
+          throwClientError("DFQL_INVALID", "Invalid KV merge: existing value is not an object", { path: "value" });
+        }
+      }
+
       const executeMutation = async () => {
         if (storage) validateMergeValue(await this.get(key));
         // Send patch as { value: patch } and let the deep merge logic handle it
@@ -262,9 +269,19 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         // If debounceMs is provided, use the DebouncerMap
         if (params?.debounceMs !== undefined && params.debounceMs > 0) {
           const debounceKey = `kv:${key}`;
-          // Peek without starting an overdue set. It must settle before the merge.
-          while (debouncerMap.pendingMutation(debounceKey, -Infinity)?.operation === "replace") {
-            await debouncerMap.flush(debounceKey);
+          const pending = debouncerMap.pendingMutation(debounceKey, -Infinity);
+          const pendingSet = pending?.pendingKvSet as PendingKvSet | undefined;
+          if (pendingSet) {
+            const value = pendingSet.value ?? null;
+            validateMergeValue(value);
+            // For example, a Date is sent as text.
+            const stored: unknown = typeof value?.toJSON === "function"
+              ? JSON.parse(JSON.stringify({ value })).value
+              : value;
+            validateMergeValue(stored);
+            pendingSet.value = { ...stored, ...patch };
+            await pendingSet.completion;
+            return { ok: true, key };
           }
 
           // Store patch fields at the top level of record so they merge correctly
