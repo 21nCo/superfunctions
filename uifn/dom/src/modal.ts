@@ -46,21 +46,18 @@ interface IsolationSnapshot {
 
 interface ScrollSnapshot {
   readonly target: HTMLElement;
-  readonly overflow: string;
-  readonly paddingRight: string;
-  readonly position: string;
-  readonly top: string;
-  readonly left: string;
-  readonly right: string;
-  readonly width: string;
-  readonly touchAction: string;
-  readonly scrollbarGutter: string;
+  readonly styles: Partial<CSSStyleDeclaration>;
   readonly scrollX: number;
   readonly scrollY: number;
   readonly restoreScrollPosition: boolean;
   readonly releaseTouch: () => void;
   readonly releaseViewport: () => void;
 }
+
+const scrollStyles = [
+  'overflow', 'paddingRight', 'position', 'top', 'left', 'right', 'width', 'touchAction', 'scrollbarGutter',
+] as const;
+const portalMarker = '[data-uifn-portal-id]';
 
 function once(callback: () => void): () => void {
   let active = true;
@@ -100,14 +97,13 @@ function isolationContainers(
   const top: ParentNode = root.nodeType === 9 ? (root as Document).body ?? (root as Document).documentElement : root;
   const containers = [top];
   const start = portalNode ?? content;
-  if (!start || !composedContains(top, start)) return containers;
-  let parent = start.parentNode;
+  let parent = start?.parentNode;
   while (parent && parent !== top) {
     const isShadowRoot = parent.nodeType === 11;
     if (portalNode || isShadowRoot) containers.push(parent);
     parent = (isShadowRoot ? (parent as ShadowRoot).host : parent).parentNode;
   }
-  return containers;
+  return parent ? containers : [top];
 }
 
 function isProtected(element: Element, protectedElements: readonly Element[]): boolean {
@@ -195,9 +191,16 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     for (const container of containers) {
       for (const child of container.children) {
         if (isProtected(child, protectedElements)) continue;
-        // Keep the scope root's isolation as before. Below it, leave mounted popups usable unless they hold a modal.
-        if (container !== containers[0] && child.hasAttribute('data-uifn-portal-id')
-          && !modalContents.some((content) => content && composedContains(child, content))) continue;
+        if (container !== containers[0]) {
+          const popup = child.matches(portalMarker);
+          // Walk around mounted popups so their wrapper's other children still become background.
+          const wrapper = container.nodeType === 1 && (child.querySelector(portalMarker)
+            || (!child.shadowRoot && child.matches('div:empty:not([tabindex],[contenteditable])')));
+          if ((popup || wrapper) && !modalContents.some((content) => content && composedContains(child, content))) {
+            if (!popup) containers.push(child);
+            continue;
+          }
+        }
         const html = child as HTMLElement;
         isolation.set(child, {
           ariaHidden: child.getAttribute('aria-hidden'),
@@ -217,17 +220,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     if (!snapshot) return;
     snapshot.releaseTouch();
     snapshot.releaseViewport();
-    Object.assign(snapshot.target.style, {
-      overflow: snapshot.overflow,
-      paddingRight: snapshot.paddingRight,
-      position: snapshot.position,
-      top: snapshot.top,
-      left: snapshot.left,
-      right: snapshot.right,
-      width: snapshot.width,
-      touchAction: snapshot.touchAction,
-      scrollbarGutter: snapshot.scrollbarGutter,
-    });
+    Object.assign(snapshot.target.style, snapshot.styles);
     scrollSnapshot = null;
     if (snapshot.restoreScrollPosition) {
       scope.window.scrollTo(snapshot.scrollX, snapshot.scrollY);
@@ -247,15 +240,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     const iosScrollLock = isIOS(scope.window);
     const snapshot: ScrollSnapshot = {
       target,
-      overflow: style.overflow,
-      paddingRight: style.paddingRight,
-      position: style.position,
-      top: style.top,
-      left: style.left,
-      right: style.right,
-      width: style.width,
-      touchAction: style.touchAction,
-      scrollbarGutter: style.scrollbarGutter,
+      styles: Object.fromEntries(scrollStyles.map((property) => [property, style[property]])),
       scrollX,
       scrollY,
       restoreScrollPosition: iosScrollLock,
