@@ -27,6 +27,7 @@ export type AuthFnErrorCode =
   | 'AUTHFN_REAUTHENTICATION_REQUIRED'
   | 'AUTHFN_RATE_LIMITED'
   | 'AUTHFN_REDIRECT_URI_DISALLOWED'
+  | 'AUTHFN_REGION_LOOKUP_UNAVAILABLE'
   | 'AUTHFN_REGION_MISMATCH'
   | 'AUTHFN_REGION_NOT_FOUND'
   | 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE'
@@ -152,6 +153,21 @@ export class AuthFnRegionMismatchError extends AuthFnError {
       details
     });
     this.name = 'AuthFnRegionMismatchError';
+  }
+}
+
+/**
+ * Raised when the region lookup store does not show who owns an identifier
+ * after a claim. The request can be retried.
+ */
+export class AuthFnRegionLookupUnavailableError extends AuthFnError {
+  constructor(options: { cause?: unknown } = {}) {
+    super('AUTHFN_REGION_LOOKUP_UNAVAILABLE', 'Region lookup ownership could not be confirmed', {
+      status: 503,
+      retryable: true,
+      cause: options.cause
+    });
+    this.name = 'AuthFnRegionLookupUnavailableError';
   }
 }
 
