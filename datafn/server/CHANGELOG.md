@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The server now validates partial KV saves. A direct partial KV save into stored
+  text, a number, or a list returns `DFQL_INVALID` at `value`, including requests
+  from programs that do not use the DataFn client. Update `@datafn/server` before
+  or together with `@datafn/client`. An older server replaces stored text, a
+  number, or a list with the patch (DATA-212).
+
 ## 0.11.0
 
 Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
