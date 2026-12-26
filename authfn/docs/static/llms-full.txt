@@ -11320,7 +11320,7 @@ fetchSession: ({ signal }) => client.getSession({ signal, fresh: true }),
 ```ts
 let cursor: string | undefined;
 do {
-  const page = await client.listApiKeys({ limit: 50, cursor });
+  const page = await client.listApiKeys({ limit: 50, ...(cursor ? { cursor } : {}) });
   if (!page.ok) break;
   showKeys(page.data.keys);
   cursor = page.data.nextCursor ?? undefined;
