@@ -270,7 +270,7 @@ async function issueApiKey(
   }
   try {
     assertStorable?.();
-    await writeKeyRow(() => config.database.create<AuthFnApiKeyRecord>({
+    await keepRowOutOfErrors(() => config.database.create<AuthFnApiKeyRecord>({
       model: 'api_keys',
       data: record,
       namespace: namespace(config)
@@ -526,8 +526,8 @@ export async function findApiKeyById(
 }
 
 /**
- * Revokes one key for good. `userId` limits the call to that owner's keys;
- * without it the call has an operator's reach, so authorize the caller first.
+ * Revokes one key for good. `userId` limits the call to that owner's keys, and
+ * `scope` to a scope; without either the call has an operator's reach, so authorize the caller first.
  * Revoking a revoked key succeeds and keeps its first `revokedAt`.
  */
 export async function revokeApiKeyById(
@@ -535,6 +535,8 @@ export async function revokeApiKeyById(
   keyId: string,
   options?: {
     userId?: string;
+    /** Limits the call like every other key call; instead of `userId`. */
+    scope?: ApiKeyReadScope;
     now?: () => Date;
     /**
      * An opted-in cell's credential placement; defaults as for `createApiKey`.
@@ -547,8 +549,11 @@ export async function revokeApiKeyById(
     credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
   }
 ): Promise<AuthFnApiKeyRecord> {
-  const { userId } = options ?? {};
-  const record = await findApiKeyInScope(config, userId === undefined ? { operator: true } : { userId }, keyId);
+  const { userId, scope = userId === undefined ? { operator: true } : { userId } } = options ?? {};
+  if (options?.scope && userId !== undefined) {
+    throw new AuthFnValidationError('Pass either scope or userId', { field: 'scope' });
+  }
+  const record = await findApiKeyInScope(config, scope, keyId);
 
   const now = options?.now?.() ?? new Date();
   const revoked = record.revokedAt
@@ -602,7 +607,7 @@ async function writeUnrevokedApiKey(
   changes: Partial<AuthFnApiKeyRecord>,
   now: Date
 ): Promise<{ applied: boolean; stored: AuthFnApiKeyRecord }> {
-  const outcome = await writeKeyRow(() => updateRowOutcome(
+  const outcome = await keepRowOutOfErrors(() => updateRowOutcome(
     config,
     'api_keys',
     keyId,
@@ -619,17 +624,17 @@ async function writeUnrevokedApiKey(
 }
 
 /**
- * Runs one write of a key's row. An adapter's error text can hold the row,
+ * Runs one write of a key's row, or a lookup by hash. An adapter's error can hold the row,
  * the secret's hash included, and a failed request reports its error in an
  * event. So only the error's class and code are kept, as the cause.
  */
-async function writeKeyRow<T>(write: () => Promise<T>): Promise<T> {
+async function keepRowOutOfErrors<T>(run: () => Promise<T>, message = 'The API key could not be stored'): Promise<T> {
   try {
-    return await write();
+    return await run();
   } catch (error) {
     const cause = new Error(readErrorCode(error) ?? 'no error code');
     if (error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name)) cause.name = error.name;
-    throw new AuthFnError('AUTHFN_INTERNAL_ERROR', 'The API key could not be stored', {
+    throw new AuthFnError('AUTHFN_INTERNAL_ERROR', message, {
       status: 500,
       retryable: true,
       cause
@@ -714,13 +719,13 @@ async function useApiKey(
   secretHashes: string[],
   options?: { now?: () => Date }
 ): Promise<{ record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null } | null> {
-  const record = await config.database.findOne<AuthFnApiKeyRecord>({
+  const record = await keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
     where: [secretHashes.length === 1
       ? { field: 'secretHash', operator: 'eq', value: secretHashes[0] }
       : { field: 'secretHash', operator: 'in', value: secretHashes }],
     namespace: namespace(config)
-  });
+  }), 'The API key could not be read');
 
   if (!record) {
     return null;
@@ -742,7 +747,7 @@ async function useApiKey(
     }
   }
 
-  const updatedRecord = await writeKeyRow(() => config.database.update<AuthFnApiKeyRecord>({
+  const updatedRecord = await keepRowOutOfErrors(() => config.database.update<AuthFnApiKeyRecord>({
     model: 'api_keys',
     where: [{ field: 'id', operator: 'eq', value: record.id }],
     data: {
@@ -1095,7 +1100,10 @@ function readApiKeyChanges(
   if (fields.length === 0) {
     throw new AuthFnValidationError('API key update needs at least one field');
   }
-  const { name, scopes, metadata, expiresAt } = input;
+  // Only what was checked above: an inherited property is no field of the update.
+  const { name, scopes, metadata, expiresAt }: UpdateApiKeyInput = Object.fromEntries(
+    fields.map((key) => [key, input[key as keyof UpdateApiKeyInput]])
+  );
   if (name !== undefined) assertValidApiKeyName(name);
   if (metadata !== undefined) assertValidMetadata(metadata);
   if (expiresAt !== undefined && expiresAt !== null) assertValidDate(expiresAt);

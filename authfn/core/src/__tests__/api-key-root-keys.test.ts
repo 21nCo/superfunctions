@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
   authenticateApiKey,
@@ -180,6 +181,24 @@ describe('root key authority', () => {
     await expect(authenticateRootApiKey(racing, secret, { now })).rejects.toMatchObject(REVOKED);
   });
 
+  it('keeps the hash of a presented secret out of the error of a failed lookup', async () => {
+    const context = await setup();
+    const { secret, record } = await issueRoot(context, tenantOf(null));
+    const failing = {
+      ...context.config,
+      database: {
+        ...context.config.database,
+        findOne: async ({ where }: { where: unknown }) => { throw Object.assign(new Error(JSON.stringify(where)), { code: 'ER_NO_SUCH_TABLE' }); }
+      } as never
+    };
+    for (const authenticate of [authenticateRootApiKey, authenticateApiKey]) {
+      const error = await authenticate(failing, secret).then(() => null, (thrown) => thrown);
+      expect(error).toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR', status: 500, cause: { message: 'ER_NO_SUCH_TABLE' } });
+      expect(inspect(error, { depth: 9 })).not.toContain(hashSecret(secret));
+    }
+    expect(record.secretHash).toContain(hashSecret(secret));
+  });
+
   it('covers nothing when the stored row does not fit its kind', async () => {
     const context = await setup();
     const { config, ada } = context;
@@ -222,6 +241,9 @@ describe('root key scope', () => {
       await expect(issueRoot(context, tenantOf(ada.id), issuer)).resolves.toMatchObject({ record: { userId: ada.id } });
     }
     await expect(issueRoot(context, tenantOf(null), { operator: true, userId: null })).resolves.toMatchObject({ record: { userId: null } });
+    const unowned = { operator: true, userId: null } as const;
+    const [{ id }] = (await listApiKeys(config, unowned)).keys;
+    await expect(revokeApiKeyById(config, id, { scope: unowned })).resolves.toMatchObject({ revokedAt: expect.any(Date) });
   });
 
   it('refuses a scope or a request that is not exactly one tenant or the installation', async () => {
@@ -260,7 +282,7 @@ describe('root key scope', () => {
       await expect(updateApiKey(config, scope, keyId, { name: 'changed' })).rejects.toMatchObject(NOT_FOUND);
       await expect(setApiKeyEnabled(config, scope, keyId, false)).rejects.toMatchObject(NOT_FOUND);
       await expect(rotateApiKey(config, scope, keyId)).rejects.toMatchObject(NOT_FOUND);
-      if (!scope.operator) await expect(revokeApiKeyById(config, keyId, scope)).rejects.toMatchObject(NOT_FOUND);
+      await expect(revokeApiKeyById(config, keyId, { scope })).rejects.toMatchObject(NOT_FOUND);
       expect((await listApiKeys(config, scope)).keys.map(({ id }) => id)).not.toContain(keyId);
     }
 
@@ -273,7 +295,11 @@ describe('root key scope', () => {
       await expect(updateApiKey(config, OPERATOR, keyId, { name: 'changed', ...changes } as never)).rejects.toMatchObject(INVALID);
       await expect(rotateApiKey(config, OPERATOR, keyId, changes as never)).rejects.toMatchObject(INVALID);
     }
+    // An inherited value is no field of an update.
+    const inherited = Object.assign(Object.create({ scopes: ['*'] }), { name: 'test-root' });
+    expect((await updateApiKey(config, OPERATOR, keyId, inherited, { now })).scopes).toBeUndefined();
     expect(await findApiKeyById(config, keyId)).toEqual(stored);
+    await expect(revokeApiKeyById(config, keyId, { userId: ada.id, scope: OPERATOR })).rejects.toMatchObject(INVALID);
     await expect(updateApiKey(config, { userId: ada.id }, keyId, { name: 'renamed', metadata: { team: 'one' } }))
       .resolves.toMatchObject({ name: 'renamed', role: 'root', rootScope: tenantOf(ada.id) });
   });
