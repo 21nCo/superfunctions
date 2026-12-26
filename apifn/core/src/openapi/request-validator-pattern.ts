@@ -5,9 +5,10 @@ export const MAX_PATTERN_VALUE_LENGTH = 1000;
 const MAX_PATTERN_LENGTH = 1000;
 /** The most match steps an accepted pattern may need on a value of that length: a few milliseconds of work. */
 const MAX_STEPS = 5_000_000;
+const TOO_SLOW = "can take too long on a long value; anchor it with ^ or shorten it";
 /**
  * A class with more characters than LONG_CLASS, or more beyond U+FFFF than ASTRAL_CLASS, can split into as
- * many ranges as a Unicode property set.
+ * many ranges as a Unicode property set. A longer class counts once for every LONG_CLASS characters.
  */
 const LONG_CLASS = 100;
 const ASTRAL_CLASS = 4;
@@ -136,7 +137,8 @@ function readSequences(source: string): Item[][] {
     const properties = text.match(/\\p\{/gi)?.length ?? 0;
     const cost = 1 + 10 * properties + Math.floor(text.length / 20);
     const astral = text.match(/[\u{10000}-\u{10ffff}]|\\u\{/gu)?.length ?? 0;
-    const largeSets = properties || (text.length > LONG_CLASS || astral > ASTRAL_CLASS ? 1 : 0);
+    const bySize = text.length > LONG_CLASS ? Math.ceil(text.length / LONG_CLASS) : Number(astral > ASTRAL_CLASS);
+    const largeSets = Math.max(properties, bySize);
     return [[{ matcher: new RegExp(`^${text}$`, "u"), cost, largeSets, members }]];
   };
   const readQuantified = (): Item[][] => {
@@ -211,6 +213,7 @@ function countSteps(sequence: readonly Item[]): number {
     if (!open) continue;
     const passed = [...open.passed];
     comparisons += passed.length * (item.members?.length ?? 0);
+    if (comparisons > MAX_STEPS) throw new Error(TOO_SLOW);
     if (item.members?.every((character) => !passed.some(({ matcher }) => matcher.test(character)))) open = undefined;
     else open.passed.add(item);
   }
@@ -239,7 +242,7 @@ export function compileBoundedPattern(source: string): RegExp {
   let steps = 0;
   for (const sequence of readSequences(source)) {
     steps += countSteps(sequence);
-    if (steps > MAX_STEPS) throw new Error("can take too long on a long value; anchor it with ^ or shorten it");
+    if (steps > MAX_STEPS) throw new Error(TOO_SLOW);
   }
   return pattern;
 }

@@ -37,6 +37,10 @@ const HOSTILE_VALUES = ["a", "b", "ab", "aab", "abc", "a-", "-", "1", "A", "é",
   ["", "!", "c", "\n"].map((end) => [...unit.repeat(1000)].slice(0, 1000 - end.length).join("") + end),
 ).concat("a".repeat(500) + "b".repeat(500), "ab".repeat(499) + "a!");
 
+/** A negated class of characters beyond U+FFFF that share no surrogate, which is the slowest kind to compile. */
+const astralClass = (size: number) =>
+  `[^${Array.from({ length: size }, (_, index) => String.fromCodePoint(0x10000 + 0x400 * index)).join("")}]`;
+
 const ACCEPTED: Array<[pattern: string, matching: string[], failing: string[]]> = [
   // The contract's own examples.
   ["^[A-Z]{2}\\d{4}$", ["AB1234"], ["AB123", "ab1234", "AB12345"]],
@@ -114,7 +118,9 @@ describe("parameter pattern time bound", () => {
     ["\\P{L}{4}\\S\\S{3}", "too long"],
     // A long class written by hand costs as much as a property set.
     [`[^${Array.from({ length: 60 }, (_, index) => String.fromCodePoint(0x1f000 + 2 * index)).join("")}]{8}`, "too long"],
-    [`[^${Array.from({ length: 12 }, (_, index) => String.fromCodePoint(0x10000 + 0x400 * index)).join("")}]{8}`, "too long"],
+    [`${astralClass(12)}{8}`, "too long"],
+    [`${astralClass(200).repeat(2)}${astralClass(4).repeat(6)}`, "too long"],
+    [`^(?:${"z".repeat(540)})+${"[A-z]{1000}".repeat(16)}$`, "too long"],
     // Capture groups are saved on every round.
     [`${"(".repeat(200)}a${")".repeat(200)}*b`, "too long"],
     [`(?:${"()".repeat(300)}a)*b`, "too long"],
