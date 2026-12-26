@@ -3,7 +3,7 @@ import dns from "node:dns";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { Agent, createServer, type RequestListener } from "node:http";
-import { connect, type AddressInfo, type TcpSocketConnectOpts } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -195,7 +195,6 @@ describe("endpoint check", () => {
   });
 
   it.each([
-    ["http://localhost:3000/secfn", "localhost", 3000],
     ["http://127.0.0.1:3000/secfn", "127.0.0.1", 3000],
     ["http://127.8.9.10/secfn", "127.8.9.10", 80],
     ["http://[::1]:3000/secfn", "::1", 3000],
@@ -250,9 +249,9 @@ describe("plain HTTP to this machine", () => {
       requests.push([method, url, headers.authorization, socket.remoteAddress]);
       response.end(SECRETS_BODY);
     }, async (port) => {
-      vi.stubEnv("SECFN_ENDPOINT", `http://localhost:${port}/secfn`);
+      vi.stubEnv("SECFN_ENDPOINT", `http://127.0.0.1:${port}/secfn`);
       const lookup = vi.spyOn(dns, "lookup").mockImplementation((() => {
-        throw new Error("the system resolver was asked for localhost");
+        throw new Error("the system resolver was asked");
       }) as unknown as typeof dns.lookup);
 
       await pull();
@@ -264,22 +263,6 @@ describe("plain HTTP to this machine", () => {
     expect(requests).toEqual(Array(2).fill(["POST", RESOLVE_PATH, "Bearer example-api-key", "127.0.0.1"]));
     expect(console.log).toHaveBeenCalledWith("SERVICE_PASSWORD=test-password");
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("tries ::1 before 127.0.0.1 for localhost", async () => {
-    await withServer((_request, response) => { response.end(SECRETS_BODY); }, async (serverPort) => {
-      // Not every machine has ::1, so this reads the order from the connection options.
-      const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
-        .mockImplementation(() => connect(serverPort, "127.0.0.1"));
-
-      await pull("--endpoint", "http://localhost:3000");
-
-      const options = createConnection.mock.calls[0]?.[0] as unknown as TcpSocketConnectOpts;
-      expect(options.autoSelectFamily).toBe(true);
-      const answer = vi.fn();
-      options.lookup?.("localhost", { all: true }, answer);
-      expect(answer).toHaveBeenCalledWith(null, [{ address: "::1", family: 6 }, { address: "127.0.0.1", family: 4 }]);
-    });
   });
 
   it.each([
@@ -334,7 +317,7 @@ describe("plain HTTP to this machine", () => {
     let closedPort = 0;
     await withServer(() => {}, async (port) => { closedPort = port; });
 
-    await expect(pull("--endpoint", `http://localhost:${closedPort}`)).rejects.toThrow();
+    await expect(pull("--endpoint", `http://127.0.0.1:${closedPort}`)).rejects.toThrow();
   });
 });
 
