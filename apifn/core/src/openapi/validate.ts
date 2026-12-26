@@ -583,11 +583,8 @@ export async function validateAndDereferenceOpenAPI(
   document: OpenAPIDocument,
   options?: OpenAPIValidationOptions
 ): Promise<{ document: OpenAPIDocument; errors: [] } | { document: null; errors: ValidationError[] }> {
-  try {
-    return { document: (await dereference(structuredClone(document), options)).document, errors: [] };
-  } catch (error) {
-    return { document: null, errors: toValidationErrors(error) };
-  }
+  const result = await dereferenceWithRefSiblings(document, options);
+  return result.document ? { document: result.document, errors: [] } : result;
 }
 
 /**
@@ -596,33 +593,40 @@ export async function validateAndDereferenceOpenAPI(
  */
 export async function dereferenceWithRefSiblings(
   document: OpenAPIDocument,
-  options: OpenAPIValidationOptions | undefined,
-  isRefSibling: (field: string) => boolean
-): Promise<{ document: OpenAPIDocument; refSiblings: OpenAPIRefSiblings } | { document: null; errors: ValidationError[] }> {
-  const snapshot = structuredClone(document);
-  const validation = await validateAndDereferenceOpenAPI(snapshot, options);
-  if (!validation.document) return validation;
-  // Validated without the marks, which are not valid everywhere: what an object is depends on what refers to it.
-  return dereference(snapshot, options, isRefSibling);
-}
-
-/** Dereferences a document it may keep parts of. Validates it too, unless it is to report the fields beside a `$ref`. */
-async function dereference(
-  document: OpenAPIDocument,
   options?: OpenAPIValidationOptions,
   isRefSibling?: (field: string) => boolean
-): Promise<{ document: OpenAPIDocument; refSiblings: OpenAPIRefSiblings }> {
-  const { copy, referenceCopies, literalReferences, refSiblingsPrefix } = prepareReferences(
-    document, options?.externalReferences, isRefSibling,
-  );
-  // Prepared pointers address the copy and need a parser base independent
-  // of filesystem characters in the working directory.
-  const dereferenced = await SwaggerParser.validate("/apifn-validation/openapi.json", copy as never, {
-    resolve: { external: false, file: false, http: false },
-    ...(isRefSibling ? { validate: { schema: false, spec: false } } : {}),
-  });
-  const refSiblings = takeRefSiblings(dereferenced, refSiblingsPrefix);
-  restoreReferenceCopies(dereferenced, referenceCopies);
-  for (const [literal, ref] of literalReferences) Reflect.set(literal, "$ref", ref);
-  return { document: dereferenced as unknown as OpenAPIDocument, refSiblings };
+): Promise<{ document: OpenAPIDocument; refSiblings: OpenAPIRefSiblings } | { document: null; errors: ValidationError[] }> {
+  try {
+    const { copy, referenceCopies, literalReferences, refSiblingsPrefix } = prepareReferences(
+      structuredClone(document), options?.externalReferences, isRefSibling,
+    );
+    const validated = refSiblingsPrefix === undefined
+      ? await SwaggerParser.validate(PARSER_BASE, copy as never, PARSER_OPTIONS)
+      : await validateMarked(copy, refSiblingsPrefix);
+    const refSiblings = takeRefSiblings(validated, refSiblingsPrefix);
+    restoreReferenceCopies(validated, referenceCopies);
+    for (const [literal, ref] of literalReferences) Reflect.set(literal, "$ref", ref);
+    return { document: validated as unknown as OpenAPIDocument, refSiblings };
+  } catch (error) {
+    return { document: null, errors: toValidationErrors(error) };
+  }
+}
+
+// Prepared pointers address the copy and need a parser base independent
+// of filesystem characters in the working directory.
+const PARSER_BASE = "/apifn-validation/openapi.json";
+const PARSER_OPTIONS = { resolve: { external: false, file: false, http: false } };
+
+/**
+ * The steps of `SwaggerParser.validate`, which resolves circular references only after its checks. The checks see the
+ * document without the marks: they are not valid in every map, and what an object is depends on what refers to it.
+ */
+async function validateMarked(copy: OpenAPIDocument, prefix: string): Promise<object> {
+  const keepCircular = { ...PARSER_OPTIONS, dereference: { circular: "ignore" as const } };
+  const parser = new SwaggerParser();
+  const marked = await parser.dereference(PARSER_BASE, copy as never, keepCircular);
+  const refSiblings = takeRefSiblings(marked, prefix);
+  await SwaggerParser.validate(PARSER_BASE, structuredClone(marked), keepCircular);
+  for (const [value, fields] of refSiblings) for (const name of fields) Reflect.set(value, prefix + name, true);
+  return parser.$refs.circular ? SwaggerParser.dereference(PARSER_BASE, marked, PARSER_OPTIONS) : marked;
 }

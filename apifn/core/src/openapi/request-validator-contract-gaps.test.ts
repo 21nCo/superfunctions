@@ -241,6 +241,29 @@ describe("a field beside the $ref of a parameter, path item or operation", () =>
     }
   });
 
+  it("resolves recursive schemas of an operation as without such a field", async () => {
+    const schemas = {
+      Tree: { type: "array", items: { $ref: "#/components/schemas/Node" } },
+      Node: { type: "object", properties: { children: { $ref: "#/components/schemas/Tree", description: "d" } } },
+      Unused: { $ref: "#/components/schemas/Tree", minItems: 1 },
+    };
+    const content = { "application/json": { schema: { $ref: "#/components/schemas/Tree" } } };
+    const document = {
+      ...contract([]), paths: { "/v": { get: { parameters: [P], responses: { "200": { description: "OK", content } } } } }, components: { schemas },
+    };
+    const result = get(await createOpenAPIRequestValidator(document), "/v?q=10");
+    if (!result.valid) throw new Error("Expected a valid result");
+    const pending: unknown[] = [result.matched.operation];
+    const seen = new Set<unknown>();
+    while (pending.length) {
+      const value = pending.pop();
+      if (typeof value !== "object" || value === null || seen.has(value)) continue;
+      seen.add(value);
+      expect(value).not.toHaveProperty("$ref");
+      pending.push(...Object.values(value));
+    }
+  });
+
   it("does not take the names in a map for fields", async () => {
     const header = { schema: { type: "string" } };
     const callback = { "/cb": { post: ok } };
