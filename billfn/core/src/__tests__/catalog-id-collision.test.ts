@@ -92,6 +92,21 @@ describe('verified billing IDs in a catalog with a collision', () => {
     expect(await deliverState(ids)).toBeFalsy();
   });
 
+  it('uses an event price hint equal to the verified product when that price sells the product', async () => {
+    const productPlan = catalog.plans[1]!;
+    const equalIdPlan = {
+      ...productPlan,
+      planKey: 'equal-id-plan',
+      prices: [{ ...productPlan.prices[0]!, priceId: sharedId }]
+    };
+    const eventCatalog = { plans: [...catalog.plans, equalIdPlan] };
+    expect(await deliverState({ verifiedProviderProductId: sharedId }, sharedId, eventCatalog)).toMatchObject({
+      planKey: 'equal-id-plan',
+      priceId: sharedId
+    });
+    expect(await deliverState({ verifiedProviderProductId: sharedId }, undefined, eventCatalog)).toBeFalsy();
+  });
+
   it('keeps price-first resolution for a legacy adapter', async () => {
     expect(await deliverState({ providerProductId: sharedId })).toMatchObject({ planKey: 'price-plan', priceId: sharedId });
   });
@@ -171,6 +186,60 @@ describe('verified billing IDs in a catalog with a collision', () => {
 
     const entitlements = await env.billfn.getEntitlements(SUBJECT);
     expect(entitlements.ok && entitlements.data.subscription).toMatchObject({ planKey, priceId });
+  });
+
+  describe('plans with a repeated verified price ID', () => {
+    const productPlan = catalog.plans[1]!;
+    const repeatedPriceCatalog = {
+      plans: [catalog.plans[0]!, { ...productPlan, prices: [{ ...productPlan.prices[0]!, priceId: sharedId }] }]
+    };
+    const state: BillFnVerifiedBillingState = {
+      subscriptionStatus: 'active',
+      checkoutStatus: 'succeeded',
+      providerSubscriptionId: 'test-repeated-price-subscription',
+      verifiedPriceId: sharedId,
+      verifiedProviderProductId: sharedId
+    };
+
+    it('leaves a checkout for a different verified product unlinked', async () => {
+      const env = await setupRefundTest([], { catalog: repeatedPriceCatalog });
+      const result = await env.billfn.createCheckout({ subject: SUBJECT, provider: 'dodo', planKey: 'price-plan' });
+      if (!result.ok) throw new Error('expected a checkout');
+
+      await env.deliver([{
+        type: 'subscription.active',
+        providerEventId: 'test-repeated-price-checkout',
+        signatureVerified: true,
+        checkoutReferenceId: result.data.checkoutSession.checkoutSessionId,
+        checkoutReferenceSource: 'metadata',
+        billingState: state,
+        raw: {}
+      }]);
+
+      const entitlements = await env.billfn.getEntitlements(SUBJECT);
+      expect(entitlements.ok).toBe(true);
+      if (entitlements.ok) expect(entitlements.data.subscription).toBeFalsy();
+    });
+
+    it('rejects an import into a plan for a different verified product', async () => {
+      const env = await setupRefundTest([], { catalog: repeatedPriceCatalog });
+      const provider = env.billfnConfig.providers?.dodo;
+      if (!provider) throw new Error('expected a Dodo adapter');
+      const importProvider = {
+        ...provider,
+        capabilities: { ...provider.capabilities, importSubscription: true },
+        importSubscription: async () => state
+      };
+      const billfn = createBillFn({ ...env.billfnConfig, providers: { dodo: importProvider } });
+      await expect(billfn.services.subscriptions.import({
+        provider: 'dodo',
+        providerSubscriptionId: state.providerSubscriptionId!,
+        planKey: 'price-plan',
+        subject: SUBJECT,
+        billingAccountId: `ba_user_${SUBJECT.principalId}`,
+        operator: { id: 'test-operator', type: 'user' }
+      })).rejects.toMatchObject({ code: 'BILLFN_VALIDATION_ERROR' });
+    });
   });
 
   it.each(verifiedSelections)('imports the price named by the verified ID for $planKey', async ({ planKey, ids, priceId }) => {

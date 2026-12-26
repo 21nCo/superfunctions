@@ -2072,7 +2072,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           message: 'The provider record does not match the imported reference'
         });
       }
-      const selection = requireImportPrice(plan, providerName, state);
+      const selection = requireImportPrice(deps.catalog, plan, providerName, state);
       // One audit event per import run and state it records, never changed once written. The run is the operator's
       // request (a rerun of it that records a state it already recorded adds none, even after another state) or,
       // without a requestId, this call. The state is every field the event shows and whether the row carries the
@@ -3427,6 +3427,7 @@ async function resolveOperatorBillingAccount(
  * reads both `providerProductId` and the raw product fields as product IDs.
  */
 function requireImportPrice(
+  catalog: BillFnCatalog,
   plan: ReturnType<typeof requirePlan>,
   provider: BillingProviderName,
   state: VerifiedBillingState
@@ -3444,7 +3445,7 @@ function requireImportPrice(
       ].filter((reference): reference is string => Boolean(reference));
   const prices = plan.prices.filter((price) => price.provider === provider && price.kind === 'subscription');
   if (verifiedPriceId !== undefined) {
-    const price = prices.find((candidate) => candidate.priceId === verifiedPriceId);
+    const price = prices.find((candidate) => matchesVerifiedPrice(catalog, candidate, state));
     if (price) return { plan, price };
   }
   for (const productId of productIds) {
@@ -8294,7 +8295,7 @@ function checkoutReferenceMatchesSession(
     (price) => price.priceId === session.priceId && price.provider === provider
   );
   if (!sessionPrice) return false;
-  if (state.verifiedPriceId !== undefined) return state.verifiedPriceId === sessionPrice.priceId;
+  if (state.verifiedPriceId !== undefined) return matchesVerifiedPrice(deps.catalog, sessionPrice, state);
   if (state.verifiedProviderProductId !== undefined) {
     return state.verifiedProviderProductId === sessionPrice.providerProductId;
   }
@@ -8392,10 +8393,9 @@ async function resolveProviderEventPriceReference(
   // A provider record may carry its product on the transaction it describes (Apple).
   const records = [raw, asRecord(raw?.transaction)];
   if (productId !== undefined) {
-    // Some adapters also copy the product to the event's price hint. A separate price hint
-    // can distinguish prices of the same product, as with Apple's app-specific prices.
+    // A price hint can distinguish prices of the same product, even when both IDs are equal.
     const priceHints = [
-      event.priceId === productId ? undefined : event.priceId,
+      event.priceId,
       ...records.flatMap((record) => (record ? [readString(record, 'price_id'), readString(record, 'priceId')] : []))
     ];
     const resolved =
@@ -8488,6 +8488,17 @@ function selectPaidPriceById(
     }
   }
   return null;
+}
+
+/** Whether a price in the selected plan is consistent with an exact verified price reference. */
+function matchesVerifiedPrice(catalog: BillFnCatalog, price: BillFnPriceDefinition, state: VerifiedBillingState): boolean {
+  const { verifiedPriceId, verifiedProviderProductId } = state;
+  if (price.priceId !== verifiedPriceId) return false;
+  if (verifiedProviderProductId === undefined || price.providerProductId === verifiedProviderProductId) return true;
+  return findCatalogPriceReference(catalog, price.provider, [verifiedPriceId], undefined, {
+    match: 'price',
+    verifiedProductId: verifiedProviderProductId
+  })?.price === price;
 }
 
 /**
