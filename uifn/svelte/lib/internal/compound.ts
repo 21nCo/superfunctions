@@ -6,7 +6,6 @@ import {
   acquireUIFnDomPlatform,
   createUIFnNativeFormResetBinding,
   createUIFnPortal,
-  getUIFnPortalMountTarget,
   type UIFnAdapterDomBindingContext,
   type UIFnAdapterDomBindingHandle,
   type UIFnDomResourceSnapshot,
@@ -697,11 +696,9 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
 
   /**
    * The trees that hold this primitive's mounted parts; null before mount. A
-   * portal that sits, still inside the container its live handle moved it
-   * into, in a tree the app has not attached yet counts that tree, so references between parts inside it,
-   * and to it, are kept while it is detached and need no refresh when it is
-   * attached. Any other detached part (a node removed by hand while still
-   * registered) counts nothing, so references to it are pruned.
+   * mounted portal inside a container the app has yet to attach counts that
+   * tree. A part removed from its container does not count, so references to
+   * it are pruned.
    */
   private mountedRoots(): ReadonlyArray<IdReferenceRoot> | null {
     if (this.idReferenceRoots === undefined) {
@@ -717,7 +714,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           continue;
         }
         // A Portal part, or the Positioner or Content that a popup binding portals itself.
-        if (getUIFnPortalMountTarget(element)?.contains(element)) detachedTops.add(element.getRootNode());
+        if (element.parentNode && element.hasAttribute('data-uifn-portal-id')) detachedTops.add(element.getRootNode());
       }
       for (const top of detachedTops) roots.add(indexDetachedIds(top));
       this.idReferenceRoots = roots.size > 0 ? [...roots] : null;

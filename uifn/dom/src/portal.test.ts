@@ -3,7 +3,6 @@ import type { UIFnEnvironmentMode, UIFnEnvironmentWarning } from '@uifn/core/env
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createUIFnPortal,
-  getUIFnPortalMountTarget,
   resolveUIFnPortalTarget,
   UIFN_PORTAL_CONTAINER_CAPABILITY,
   type UIFnPortalOptions,
@@ -125,17 +124,6 @@ describe('portal container', () => {
       .toThrowError(expect.objectContaining({ code: 'UIFN_DOM_SCOPE_INVALID' }));
     expect(node.parentElement).toBe(source);
   });
-});
-
-it('tells which container a live portal moved a node into', () => {
-  expect(getUIFnPortalMountTarget(node)).toBeNull();
-  const portal = mount(scopeWith(defaultContainer));
-  expect(getUIFnPortalMountTarget(node)).toBe(defaultContainer);
-  portal.update({ disabled: true });
-  expect(getUIFnPortalMountTarget(node)).toBeNull();
-  portal.update({ disabled: false });
-  portal.destroy();
-  expect(getUIFnPortalMountTarget(node)).toBeNull();
 });
 
 describe('portal container that is not found', () => {

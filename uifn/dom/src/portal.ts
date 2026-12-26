@@ -236,13 +236,6 @@ function findPortalTarget(
   return document?.body ?? document?.documentElement ?? null;
 }
 
-const mountedTargets = new WeakMap<Node, Element | ShadowRoot>();
-
-/** The container a live `createUIFnPortal` handle moved `node` into, whoever holds that handle; null when none did. */
-export function getUIFnPortalMountTarget(node: Node): Element | ShadowRoot | null {
-  return mountedTargets.get(node) ?? null;
-}
-
 export function createUIFnPortal(
   scope: UIFnDomScope,
   initialOptions: UIFnPortalOptions,
@@ -292,7 +285,6 @@ export function createUIFnPortal(
         originalParent.insertBefore(node, placeholder.nextSibling);
       }
       mountedTarget = null;
-      mountedTargets.delete(node);
       clearContext();
       return;
     }
@@ -328,7 +320,6 @@ export function createUIFnPortal(
     // observable to the branch callback.
     if (element && options.registerBranch) releaseBranch = options.registerBranch(element);
     mountedTarget = target;
-    mountedTargets.set(node, target);
     applyContext();
     scope.environment.trace({
       kind: 'dom-portal',
@@ -342,7 +333,6 @@ export function createUIFnPortal(
     move(options);
   } catch (error) {
     releaseBranch();
-    mountedTargets.delete(node);
     clearContext();
     if (element) {
       if (previousPortalId === null) element.removeAttribute('data-uifn-portal-id');
@@ -390,7 +380,6 @@ export function createUIFnPortal(
       }
       placeholder.remove();
       mountedTarget = null;
-      mountedTargets.delete(node);
       releaseResource();
     },
   };
