@@ -54,7 +54,7 @@ const result = compileSvelte(parsedJson, canvasMetadata);
 if (result.ok) await writeFile('Design.svelte', result.code);
 ```
 
-Pass the same verified canvas metadata as for React. The Svelte compiler uses the same slot and token rules and returns the same result shape. It generates a Svelte 5 component with part imports from `@uifn/components-svelte/<primitive>` and, for documents with alternatives, snippets passed to `Variants` from `@iterbar/svelte`. Set up the app's styles and theme as above. Iterbar can switch variants in a development build, and production renders the explicit default.
+Pass the same verified canvas metadata as for React. The Svelte compiler uses the same slot and token rules and returns the same result shape. It generates a Svelte 5 component with part imports from `@uifn/components-svelte/<primitive>` and, for documents with alternatives, snippets passed to `Variants` from `@iterbar/svelte`. In the Svelte app, run `npm install @uifn/components-svelte`. If the document has alternatives, also run `npm install @iterbar/svelte`. Set up the app's styles and theme as above. Iterbar can switch variants in a development build, and production renders the explicit default.
 
 The Svelte target reports `sideOffset`, `alignOffset` and `collisionPadding` on popover, tooltip and hover card as unsupported props. Omit them to use the adapter's default positioning.
 

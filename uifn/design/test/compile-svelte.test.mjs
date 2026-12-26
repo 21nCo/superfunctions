@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build } from 'esbuild';
@@ -33,7 +33,17 @@ function fixture(t, code) {
 }
 
 function runNpm(directory, args) {
-  return execFileSync('npm', args, { cwd: directory, encoding: 'utf8', timeout: 30_000 });
+  const options = { cwd: directory, encoding: 'utf8', timeout: 30_000 };
+  const npmExecPath = process.env.npm_execpath;
+  if (npmExecPath && isAbsolute(npmExecPath) && basename(npmExecPath) === 'npm-cli.js') {
+    return execFileSync(process.execPath, [npmExecPath, ...args], options);
+  }
+  if (process.platform === 'win32') {
+    // Direct test runs do not inherit npm_execpath. Standard Windows Node bundles npm beside node.exe.
+    const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    return execFileSync(process.execPath, [npmCli, ...args], options);
+  }
+  return execFileSync('npm', args, options);
 }
 
 function installFixture(directory, packages = []) {
