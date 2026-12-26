@@ -168,16 +168,15 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     return [content, ...record.branches].filter((element): element is Element => !!element);
   };
 
-  const restoreIsolationElement = (element: Element, snapshot: IsolationSnapshot) => {
-    if (snapshot.ariaHidden === null) element.removeAttribute('aria-hidden');
-    else element.setAttribute('aria-hidden', snapshot.ariaHidden);
-    (element as HTMLElement & { inert: boolean }).inert = snapshot.inert;
-    if (!snapshot.hadInertAttribute) element.removeAttribute('inert');
-    (element as HTMLElement).style.pointerEvents = snapshot.pointerEvents;
-  };
-
   const restoreIsolation = () => {
-    for (const [element, snapshot] of isolation) restoreIsolationElement(element, snapshot);
+    for (const [element, snapshot] of isolation) {
+      if (snapshot.ariaHidden === null) element.removeAttribute('aria-hidden');
+      else element.setAttribute('aria-hidden', snapshot.ariaHidden);
+      const html = element as HTMLElement;
+      html.inert = snapshot.inert;
+      if (!snapshot.hadInertAttribute) element.removeAttribute('inert');
+      html.style.pointerEvents = snapshot.pointerEvents;
+    }
     isolation.clear();
   };
 
@@ -204,11 +203,11 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
         isolation.set(child, {
           ariaHidden: child.getAttribute('aria-hidden'),
           hadInertAttribute: child.hasAttribute('inert'),
-          inert: (html as HTMLElement & { inert: boolean }).inert ?? false,
+          inert: html.inert ?? false,
           pointerEvents: html.style.pointerEvents,
         });
         child.setAttribute('aria-hidden', 'true');
-        (html as HTMLElement & { inert: boolean }).inert = true;
+        html.inert = true;
         if (record.options.disableOutsidePointerEvents !== false) html.style.pointerEvents = 'none';
       }
     }
