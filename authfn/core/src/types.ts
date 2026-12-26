@@ -668,10 +668,10 @@ export interface AuthFnConfig<TPlugins extends AuthFnPluginList = AuthFnPluginLi
   /**
    * Lets a repeated `verifyApiKey` call for one key and root scope ask for the
    * key and its owner at once and write nothing. `lastUsedAt` and `updatedAt`
-   * can then be up to 60 seconds behind. Every call reads both rows, so a
-   * revocation applies to the next call, but only if reads return every stored
-   * change: leave it off with read replicas or a query cache, such as
-   * Hyperdrive's default one. Off by default.
+   * can then be up to 60 seconds behind. Every call reads the stored key, so a
+   * revocation applies to the next call. With read replicas or a query cache,
+   * such as Hyperdrive's default one, a revocation can arrive late while this
+   * is on: leave it off there. Off by default.
    */
   apiKeyVerificationCache?: boolean;
 }

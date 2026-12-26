@@ -18,6 +18,7 @@ import { hashSecret } from '../core/sessions.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
 import { createDatabase, NOW, openSqlite, setup, setupDefaults, type TestDatabase } from './api-key-helpers.js';
 import { authFnSqliteSchema } from './sqlite/fixture.js';
+import { createTestServer } from './test-server.js';
 
 // Everything the function and the route promise holds with the cache on: their own tests run here again.
 setupDefaults.apiKeyVerificationCache = true;
@@ -269,6 +270,22 @@ describe.each(['memory', 'sqlite'] as const)('the verification cache on %s', (ki
     expect((await verify('ak_test-unknown-key')).calls).toEqual(UNKNOWN);
     expect(apiKeyOwnerCacheOf(here.database).entries.size).toBe(0);
   });
+});
+
+it('is used by the HTTP route from one request to the next', async () => {
+  const { config, clock, ada } = await setup();
+  const { secret: root, keyId: rootKeyId } = await issueRootApiKey(config, OPERATOR, { name: 'test-root', rootScope: INSTALLATION });
+  const { secret, keyId } = await createApiKey(config, { userId: ada.id, name: 'test-key' });
+  const { router } = createTestServer(config);
+  for (const elapsed of [0, 1_000]) {
+    clock.value = at(elapsed)().getTime();
+    const response = await router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
+      method: 'POST', headers: { authorization: `Bearer ${root}`, 'content-type': 'application/json' }, body: JSON.stringify({ secret })
+    }));
+    expect(await response.json()).toMatchObject({ data: { code: 'allowed' } });
+    expect((await findApiKeyById(config, rootKeyId))!.lastUsedAt).toEqual(at(elapsed)());
+    expect((await findApiKeyById(config, keyId))!.lastUsedAt).toEqual(at(0)());
+  }
 });
 
 describe('ApiKeyOwnerCache', () => {
