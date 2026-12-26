@@ -56,15 +56,16 @@ const CORRELATION_FIELDS = ["traceId", "spanId", "requestId", "userId", "tenantI
 function mergeCorrelation(...layers: Array<ChildLoggerOptions["correlation"]>): LogCorrelation {
   const merged: LogCorrelation = {};
   for (const layer of layers) {
-    if (!isRecord(layer)) continue;
+    if (layer === Object.prototype || !isRecord(layer)) continue;
     for (const field of CORRELATION_FIELDS) {
-      let owner: object | null = layer;
-      while (owner && owner !== Object.prototype && !Object.hasOwn(owner, field)) owner = Object.getPrototypeOf(owner);
-      if (!owner || owner === Object.prototype) continue;
-      let value: unknown;
-      try { value = layer[field]; } catch { continue; }
-      if (value === undefined || value === null) delete merged[field];
-      else merged[field] = tagText(value);
+      try {
+        if (!Object.hasOwn(layer, field)) continue;
+        const value = layer[field];
+        if (value === undefined || value === null) delete merged[field];
+        else merged[field] = tagText(value);
+      } catch {
+        // An unreadable field leaves the inherited value in place.
+      }
     }
   }
   return merged;

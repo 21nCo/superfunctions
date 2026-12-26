@@ -48,28 +48,13 @@ describe("correlation", () => {
     expect(events[0]).not.toHaveProperty("tenantId");
   });
 
-  it("reads a class getter for both root and child correlation", () => {
-    class RequestScope {
-      constructor(private readonly id: string) {}
-
-      get requestId() {
-        return this.id;
-      }
-    }
+  it.each([
+    ["a correlation getter", { get requestId(): string { throw new Error("unavailable"); } }],
+    ["a correlation ownership check", new Proxy({ requestId: "unavailable" }, {
+      getOwnPropertyDescriptor() { throw new Error("unavailable"); },
+    })],
+  ] as const)("keeps logging when %s throws", (_description, faulty) => {
     const { events, sinks } = capture();
-    const logger = new Logger({ name: "app", sinks, correlation: new RequestScope("root") });
-    logger.info("root");
-    logger.child({ correlation: new RequestScope("child") }).info("child");
-    expect(events.map((event) => event.requestId)).toEqual(["root", "child"]);
-  });
-
-  it("keeps logging when a correlation getter throws", () => {
-    const { events, sinks } = capture();
-    const faulty = {
-      get requestId(): string {
-        throw new Error("unavailable");
-      },
-    };
     new Logger({ name: "app", sinks, correlation: faulty }).info("root");
     const logger = new Logger({ name: "app", sinks, correlation: { requestId: "parent" } });
     logger.child({ correlation: faulty }).info("child");

@@ -85,7 +85,7 @@ adds an HTTP sink only when `url` is given.
   sanitized event without a size bound.
 - Timestamps are RFC3339 UTC with milliseconds (`2026-01-14T12:00:00.000Z`).
 
-### Correlation and per-sink event copies
+### Correlation ids
 
 ```python
 request_log = logger.child(correlation={"requestId": "request-123", "userId": "user-7"})
@@ -97,7 +97,6 @@ request_log.info("request accepted")  # requestId and userId are top-level event
   over its parent's; `None` clears an inherited one. Ids are strings; any other
   value is written as text, like a tag. `userId` and `tenantId` are not hidden
   by default: only the pipeline's and sinks' own redaction applies.
-- Each sink receives its own copy of an event, so a sink may change it.
 
 ## Redaction
 

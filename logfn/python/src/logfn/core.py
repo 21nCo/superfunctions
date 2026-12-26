@@ -111,15 +111,6 @@ def _merge_correlation(*layers: LogCorrelation | LogCorrelationOverrides | None)
     return cast(LogCorrelation, {field: _id_text(value) for field, value in merged.items() if value is not None})
 
 
-def _copy_plain(value: Any) -> Any:
-    # A sanitized event is a tree of dicts, lists and immutable values.
-    if isinstance(value, dict):
-        return {key: _copy_plain(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_copy_plain(item) for item in value]
-    return value
-
-
 class Logger:
     """Structured logger. Logging calls and ``flush()`` never raise: pipeline
     and sink failures go to ``on_error``."""
@@ -223,7 +214,7 @@ class Logger:
 
         for sink in self.sinks:
             try:
-                result = sink([cast(LogEvent, _copy_plain(final))])
+                result = sink([final])
                 if inspect.isawaitable(result):
                     self._schedule(result, sink)
             except _FAILURE as error:

@@ -160,11 +160,11 @@ requestLog.info("request accepted"); // requestId and userId are top-level event
 ```
 
 - `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
-  `createLogger` or `child()`, is copied. A child's values are merged over its
-  parent's; `undefined` clears an inherited one. Ids are strings; any other
-  value is written as text, like a tag. `userId` and `tenantId` are not hidden
-  by default: only the pipeline's and sinks' own redaction applies.
-- Each sink receives its own copy of an event, so a sink may change it.
+  `createLogger` or `child()`, is copied from the object's own fields. A child's
+  values are merged over its parent's, and `undefined` clears an inherited
+  value. IDs are strings. Other values are written as text, like tags.
+  `userId` and `tenantId` are hidden only by the pipeline's or sinks' redaction.
+- Each TypeScript sink receives its own copy of an event, so a sink may change it.
 
 ---
 

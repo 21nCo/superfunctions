@@ -39,31 +39,12 @@ class _Budget:
         return self.left >= 0
 
 
-def _plain_text(value: object) -> str:
-    # An exact str: str() may return a subclass instance, which can carry
-    # mutable state that every holder of the event would share.
-    return str.__str__(str(value))
-
-
-def _is(value: object, kind: type) -> bool:
-    # The real type: isinstance() also accepts a proxy or mock that only
-    # reports the type as its __class__, which the built-in methods reject.
-    return issubclass(type(value), kind)
-
-
 def _sanitize(value: Any, ancestors: set[int], depth: int, budget: _Budget) -> Any:
-    if not budget.charge(len(value) + 1 if _is(value, str) else 1):
+    if not budget.charge(len(value) + 1 if isinstance(value, str) else 1):
         return MAX_SIZE
-    if value is None or _is(value, bool):
+    if value is None or isinstance(value, (bool, int, str)):
         return value
-    # The built-in value of a subclass instance (an enum member, say), read by
-    # the built-in method: the instance itself can carry mutable state.
-    if _is(value, str):
-        return str.__str__(value)
-    if _is(value, int):
-        return int.__int__(value)
-    if _is(value, float):
-        value = float.__float__(value)
+    if isinstance(value, float):
         if math.isfinite(value):
             return value
         # Same text as JavaScript's String(NaN) and String(Infinity).
@@ -100,7 +81,7 @@ def _sanitize(value: Any, ancestors: set[int], depth: int, budget: _Budget) -> A
             result: dict[str, Any] = {}
             used: dict[str, int] = {}
             for key, item in value.items():
-                text = _plain_text(key)
+                text = str(key)
                 # A value is read only after its key is charged, so none is copied past the budget.
                 if not budget.charge(len(text)):
                     break
@@ -133,8 +114,6 @@ _SCHEMA_ORDER = ("msg", "tags", "ctx", *_METADATA_FIELDS)
 # The schema fields. Walked on their own budget, so no other field can turn
 # ctx, level or an id into MAX_SIZE, and no other field takes their names.
 SCHEMA_FIELDS = frozenset(_SCHEMA_ORDER)
-_SCHEMA_NAMES = {name.lower(): name for name in _SCHEMA_ORDER}
-_SCHEMA_NAME_MAX = max(map(len, _SCHEMA_ORDER))
 
 
 def _unserializable(_value: object) -> str:
@@ -197,7 +176,7 @@ def sanitize_event(event: LogEvent) -> LogEvent:
     """Return a JSON-safe copy of every field of an event: msg becomes a
     string, tags (at most MAX_TAGS) strings, and every other field is
     sanitized like ctx. None fields are removed. Fields outside the schema
-    share one budget; once it is spent only schema values are read. The
+    share one budget; once it is spent the walk over the keys stops, the
     rest are dropped unread and the schema fields not reached yet follow in
     schema order."""
     sanitized: dict[str, Any] = {}
@@ -208,7 +187,7 @@ def sanitize_event(event: LogEvent) -> LogEvent:
         if value is None:
             return
         if key == "msg":
-            sanitized[key] = _plain_text(value)
+            sanitized[key] = str(value)
         elif key == "tags" and isinstance(value, (list, tuple)):
             tags = _Budget()
             sanitized[key] = [_sanitize(_tag_text(tag), set(), 0, tags) for tag in list(value[:MAX_TAGS])]
@@ -216,25 +195,21 @@ def sanitize_event(event: LogEvent) -> LogEvent:
             sanitized[key] = _sanitize(value, set(), 0, budget)
 
     stopped = False
-    items = iter(event.items())
-    for raw_key, value in items:
-        key = str.__str__(raw_key) if _is(raw_key, str) else _plain_text(raw_key)
-        field = _SCHEMA_NAMES.get(key.lower()) if len(key) <= _SCHEMA_NAME_MAX and _is(raw_key, str) else None
-        if field is not None:
-            copy(field, value, _Budget())
+    for raw_key, value in event.items():
+        if isinstance(raw_key, str) and raw_key in SCHEMA_FIELDS:
+            copy(raw_key, value, _Budget())
             continue
+        key = str(raw_key)
         stopped = not shared.charge(len(key))
         if not stopped:
             copy(unique_key(sanitized, key, used, SCHEMA_FIELDS), value, shared)
             stopped = shared.left < 0
         if stopped:
             break
-    remaining = {
-        _SCHEMA_NAMES.get(str.__str__(key).lower()): value
-        for key, value in items if _is(key, str) and str.__len__(key) <= _SCHEMA_NAME_MAX}
+    # No per-key work past the shared budget: only the schema fields, by name.
     for key in _SCHEMA_ORDER if stopped else ():
         if key not in sanitized:
-            copy(key, remaining.get(key), _Budget())
+            copy(key, event.get(key), _Budget())
     sanitized.setdefault("msg", "")
     return cast(LogEvent, sanitized)
 
