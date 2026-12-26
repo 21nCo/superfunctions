@@ -163,6 +163,54 @@ describe("server rules for combined reads", () => {
     }
   });
 
+  it("runs result hooks for HTTP and executor reads without a database", async () => {
+    const afterQuery = vi.fn<NonNullable<DatafnServerComposablePlugin["afterQuery"]>>(
+      (_context, _query, result) => ({ ...result as object, marked: true }),
+    );
+    const afterQueryList = vi.fn();
+    const { server, send } = await start({ database: undefined, plugins: [{
+      name: "mark-empty-results",
+      runsOn: ["server"],
+      afterQuery,
+      afterQueryList,
+    }] });
+    const result = { data: [], nextCursor: null, marked: true };
+    for (const [input, expected] of [[taskRead, result], [[taskRead], [result]], [[], []]] as const) {
+      expect(await send("query", input)).toEqual({
+        status: 200,
+        body: { ok: true, result: expected, rulesPerRead: true },
+      });
+      await expect(server.executor.query(input)).resolves.toEqual(expected);
+    }
+    expect(afterQuery).toHaveBeenCalledTimes(4);
+    expect(afterQueryList).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])("preserves REST GET result hooks (database configured: %s)", async (withDatabase) => {
+    const afterQuery = vi.fn<NonNullable<DatafnServerComposablePlugin["afterQuery"]>>(() => {
+      throw new Error("test result hook failure");
+    });
+    const afterQueryList = vi.fn();
+    const logError = vi.fn();
+    const { server } = await start({
+      rest: true,
+      database: withDatabase ? memoryAdapter() : undefined,
+      context: { actorId: "test-actor" },
+      observability: { logger: { error: logError } },
+      plugins: [{ name: "rest-hook", runsOn: ["server"], afterQuery, afterQueryList }],
+    });
+    const response = await server.router.handle(new Request("http://localhost/datafn/resources/task"));
+    expect(response.status).toBe(200);
+    const result = { data: [], nextCursor: null };
+    expect(await response.json()).toMatchObject({ ok: true, result });
+    expect(afterQuery).toHaveBeenCalledTimes(withDatabase ? 1 : 0);
+    if (withDatabase) {
+      expect(afterQuery.mock.calls[0]?.[0]).not.toHaveProperty("context");
+    }
+    expect(afterQueryList).not.toHaveBeenCalled();
+    expect(logError).not.toHaveBeenCalled();
+  });
+
   it.each([
     { stage: "plugin", status: 403, code: "FORBIDDEN", denial: "plugin-authorize" },
     { stage: "host", status: 403, code: "FORBIDDEN", denial: "authorize-callback" },

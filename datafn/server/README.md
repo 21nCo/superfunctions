@@ -115,8 +115,8 @@ interface DatafnServerConfig<TContext = any> {
   /** Database adapter (e.g. drizzleAdapter, memoryAdapter) */
   database?: Adapter;
 
-  /** Server-side plugins */
-  plugins?: DatafnPlugin[];
+  /** Server-side plugins. Import DatafnServerComposablePlugin from @datafn/server. */
+  plugins?: DatafnServerComposablePlugin[];
 
   /**
    * Authorization callback. Called after JSON parsing, once per read for

@@ -792,6 +792,7 @@ export function createQueryHandler(
         postWriteReadProbe?: PostWriteReadProbe;
         kvAccess?: KvKeyAccess;
         queryKvAccess?: (KvKeyAccess | undefined)[];
+        rest?: true;
       },
     ): Promise<Response> => {
       const startTime = Date.now();
@@ -821,7 +822,8 @@ export function createQueryHandler(
         const q = body as Record<string, unknown>;
         resource = typeof q.resource === "string" ? q.resource : undefined;
 
-        const combined = Array.isArray(body);
+        const rest = options?.rest === true;
+        const combined = !rest && Array.isArray(body);
         const hookCtx = { schema: validatedSchema, context: ctx };
         const transformedReads: unknown[] = [];
         for (const read of combined ? body : [body]) {
@@ -867,6 +869,9 @@ export function createQueryHandler(
           withQueryRuleBody(ctx, read, () => runAfterQuery(read, result, hookCtx, plugins, logger));
 
         const applyResultHooks = async (results: unknown[]): Promise<unknown> => {
+          if (rest) {
+            return runAfterQuery(transformedBody, isBatch ? results : results[0], { schema: validatedSchema }, plugins);
+          }
           if (!combined) {
             return applyReadResultHooks(transformedBody, isBatch ? results : results[0]);
           }
@@ -1151,7 +1156,7 @@ export function createQueryHandler(
           const results = transformedQueries.map((query) => query.groupBy || hasTemporalGrouping(query)
             ? { groups: [], nextCursor: null }
             : { data: [], nextCursor: null });
-          const result = combined ? await applyResultHooks(results) : isBatch ? results : results[0];
+          const result = rest ? (isBatch ? results : results[0]) : await applyResultHooks(results);
           return jsonResponse({ ok: true, result, rulesPerRead: true });
         }
       } catch (error) {

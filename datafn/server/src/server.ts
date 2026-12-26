@@ -2498,7 +2498,7 @@ export async function createDatafnServer<TContext = any>(
       const res = await queryHandler(undefined as any, {
         ...(ctx ?? {} as TContext),
         parsedBody: q,
-      }, { kvAccess: ctx && restKvAccess.get(ctx as object) });
+      }, { kvAccess: ctx && restKvAccess.get(ctx as object), rest: true });
       const env = await res.json() as { ok: boolean; error?: unknown; result?: unknown };
       if (!env.ok) throw env.error;
       return env.result;
