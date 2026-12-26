@@ -3,15 +3,26 @@
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
   import { readSvelteTextEdit } from '../../internal/early-edits.js';
+  import { emptyTextField } from '../../internal/props.js';
+  import { SvelteTypedText } from '../../internal/typed-text.js';
   import { InputDefinition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<InputProps, 'input'>;
-  let { value = $bindable(), oninput, children, render, ref = $bindable(null), ...rest }: Props = $props();
+  let { value = $bindable(), value: given, oninput, children, render, ref = $bindable(null), ...rest }: Props = $props();
+  const typedText = new SvelteTypedText();
   const handleInput = (event: Event) => {
-    value = (event.currentTarget as HTMLInputElement).value as typeof value;
+    const field = event.currentTarget as HTMLInputElement;
+    typedText.record(field.value, given);
+    value = field.value as typeof value;
+    const isTaken = given != null;
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
+    if (isTaken && given == null) {
+      typedText.forget();
+      emptyTextField(field);
+    }
   };
-  const runtimeProps = $derived({ ...rest, value, oninput: handleInput });
+  $effect.pre(() => typedText.follow(given));
+  const runtimeProps = $derived({ ...rest, value: given == null ? undefined : value, oninput: handleInput });
 </script>
 
 <PrimitiveRoot
@@ -22,4 +33,5 @@
   {render}
   bind:ref
   readEarlyEdit={readSvelteTextEdit}
+  {typedText}
 />

@@ -20,6 +20,7 @@
     toSvelteUserPartProps,
   } from './props.js';
   import type { SvelteEarlyEditReader } from './early-edits.js';
+  import type { SvelteTypedText } from './typed-text.js';
 
   interface Props {
     definition: SveltePrimitiveDefinition<any>;
@@ -29,6 +30,7 @@
     render?: import('svelte').Snippet<[SveltePrimitiveRenderPayload]>;
     ref?: HTMLElement | SVGElement | null;
     readEarlyEdit?: SvelteEarlyEditReader;
+    typedText?: SvelteTypedText;
   }
 
   let {
@@ -39,6 +41,7 @@
     render,
     ref = $bindable(null),
     readEarlyEdit,
+    typedText,
   }: Props = $props();
 
   const instanceId = $props.id();
@@ -91,23 +94,28 @@
   const userProps = $derived(toSvelteUserPartProps(split.dom));
   const partProps = $derived.by(() => {
     epoch;
-    return bridge.getPartProps(initialDefinition.rootPart, undefined, userProps, referenceSource);
+    const props = bridge.getPartProps(initialDefinition.rootPart, undefined, userProps, referenceSource);
+    if (!typedText?.isOwn(props.attributes?.value)) return props;
+    // An Input's contract leaves the defaultValue out beside a value, but a reset still goes back to it.
+    return { ...props, attributes: { ...props.attributes, defaultValue: split.inputs.defaultValue as string | undefined } };
   });
   // Input and Textarea: only the action writes the live value, so typing is never written back.
-  // An Input's default is the value the app gives, or else its defaultValue. Once it had a defaultValue the prop stays:
-  // the renderer turns a defaultValue that goes away into the text "null".
+  // An Input's default is the value the app gives, or else its defaultValue; text the field owns is not a default. Once it
+  // had a defaultValue the prop stays: the renderer turns a defaultValue that goes away into the text "null".
   let hasDefault = false;
   const spreadProps = $derived.by(() => {
     if (initialDefinition.fieldRole !== 'control') return toSvelteSpreadProps(partProps);
     const props = toSvelteElementProps(partProps);
-    if (element === 'input' && (hasDefault ||= 'defaultValue' in props)) props.defaultValue = props.value ?? props.defaultValue ?? '';
+    if (element === 'input' && (hasDefault ||= 'defaultValue' in props)) {
+      props.defaultValue = (typedText?.isOwn(props.value) ? undefined : props.value) ?? props.defaultValue ?? '';
+    }
     return props;
   });
   let rootNode: Element | null = null;
   const action = createSveltePartAction((node) => {
     rootNode = node;
     bridge.registerElement(initialDefinition.rootPart, undefined, node as HTMLElement | null);
-  }, () => bridge.notifyDomCommit(), untrack(() => readEarlyEdit));
+  }, () => bridge.notifyDomCommit(), untrack(() => readEarlyEdit), untrack(() => typedText));
   // A checkbox or radio without a value sends `on`: not the empty default that stays, and not the text somebody typed
   // before the type changed, which the browser moves to the value attribute. An effect runs after the renderer.
   if (untrack(() => element) === 'input' && initialDefinition.fieldRole === 'control') {
