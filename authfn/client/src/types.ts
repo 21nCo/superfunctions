@@ -122,6 +122,9 @@ export interface AuthFnApiKeyRecord {
   userId?: string | null;
   name?: string | null;
   externalIdentity?: string | null;
+  role?: 'customer' | 'root';
+  /** What a root key covers; null for a customer key. */
+  rootScope?: { type: 'tenant'; userId: string | null; externalIdentity: string } | { type: 'installation' } | null;
   /** Leading characters of the secret, for telling keys apart; null on older keys. */
   displayPrefix?: string | null;
   enabled?: boolean;

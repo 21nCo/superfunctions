@@ -20,7 +20,7 @@ const NOT_FOUND = { code: 'AUTHFN_NOT_FOUND' };
 const INVALID = { code: 'AUTHFN_VALIDATION_ERROR' };
 const KEY_FIELDS = [
   'createdAt', 'displayPrefix', 'enabled', 'expiresAt', 'externalIdentity', 'id', 'lastUsedAt',
-  'metadata', 'name', 'replacedByKeyId', 'replacesKeyId', 'revokedAt', 'scopes', 'status', 'updatedAt', 'userId'
+  'metadata', 'name', 'replacedByKeyId', 'replacesKeyId', 'revokedAt', 'role', 'rootScope', 'scopes', 'status', 'updatedAt', 'userId'
 ];
 
 type TestDatabase = AuthFnRuntimeConfig['database'];
