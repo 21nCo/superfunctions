@@ -1822,8 +1822,18 @@ function validatePlacement(placement: AuthFnIdentityPlacement): void {
   }
 }
 
+/** Copies each field by name: object spread would drop one that a record's prototype provides. */
 function clonePlacement(placement: AuthFnIdentityPlacement): AuthFnIdentityPlacement {
-  return { ...placement };
+  const { identityKey, regionId, epoch, state, movingToRegionId, previousRegionId, updatedAt } = placement;
+  return {
+    identityKey,
+    regionId,
+    epoch,
+    state,
+    ...(movingToRegionId === undefined ? {} : { movingToRegionId }),
+    ...(previousRegionId === undefined ? {} : { previousRegionId }),
+    updatedAt
+  };
 }
 
 function placementKey(identityKey: string): string {

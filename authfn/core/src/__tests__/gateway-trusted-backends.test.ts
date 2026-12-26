@@ -117,4 +117,30 @@ describe.each([AUTH, RESOURCE])('AuthFn canonical gateway trusted backends on %s
     expect(targets).toEqual([regionId]);
     expect(dispatched.map(callerFields)).toEqual([fields]);
   });
+
+  it('routes a placement record whose fields are prototype getters, with the cache off', async () => {
+    const record = placement(TRUSTED, 1);
+    class GetterPlacement {
+      get identityKey() { return record.identityKey; }
+      get regionId() { return record.regionId; }
+      get epoch() { return record.epoch; }
+      get state() { return record.state; }
+      get updatedAt() { return record.updatedAt; }
+    }
+    const live = new GetterPlacement();
+    const { dispatched, send } = createCallerHarness(TRUSTED, TRUST_ONE, {
+      placementCacheTtlMs: 0,
+      placementDirectory: {
+        get: async () => live,
+        putIfAbsent: async () => ({ inserted: false, existing: live }),
+        compareAndSet: async () => ({ updated: false, existing: live })
+      }
+    });
+
+    const response = await send(path, FORGED);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ regionId: TRUSTED });
+    expect(dispatched.map(callerFields)).toEqual([CALLER]);
+  });
 });

@@ -48,6 +48,8 @@ const gateway = createAuthFnCanonicalGateway({
 
 The routing assertion does not cover the caller headers. A backend may trust them only when it can be reached solely through the gateway.
 
+A `dispatch` built on `fetch` must not follow redirects: pass `redirect: 'manual'`. A followed redirect sends the request's headers, the caller headers included, to wherever the backend points.
+
 ## TypeScript setup
 
 ```ts
