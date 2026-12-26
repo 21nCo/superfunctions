@@ -2,9 +2,11 @@
 
 ## 0.0.42
 
-- When a project write fails part-way, rollback now touches only paths it can still verify inside the project. It skips a target, or a parent directory, that has become a symlink, and restores files by renaming a staged copy into place instead of writing through the target.
+- When a project write fails part-way, rollback now touches only paths it can still verify inside the project. It skips a target, or a parent directory, that has become a symlink, and restores files by renaming the original back into place instead of writing through the target.
 - The result reports `rolledBack: false` and lists the paths in `notRestored` when any path could not be restored. The other paths are still restored and the staging directory is removed. Before, the result always claimed a full rollback.
-- Rollback also restores file permissions and keeps directories that were already there, even when they are empty.
+- The original file itself is set aside before it is replaced or deleted, so rollback needs no new disk space and keeps the file's owner and permissions. A file on another filesystem than the project root is refused before it is changed.
+- Rollback keeps directories that were already there, even when they are empty.
+- Refresh the catalog pins for `@uifn/core` 0.0.42.
 
 ## 0.0.41
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.42
+
+- Release alongside `@uifn/registry` 0.0.42 so the `uifn` front door matches both; no code changes.
+
 ## 0.0.41
 
 - Align the Core version with the UIfn front door and Registry for the styled table accessibility fixes.

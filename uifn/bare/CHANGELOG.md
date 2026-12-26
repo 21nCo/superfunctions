@@ -2,6 +2,7 @@
 
 ## 0.0.42
 
+- Keep the UIfn front door, Core and Registry aligned at 0.0.42.
 - Run `@uifn/registry` 0.0.42, which keeps rollback of a failed project write inside the project and reports the paths it could not restore.
 
 ## 0.0.41

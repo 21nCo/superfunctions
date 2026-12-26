@@ -24,10 +24,10 @@
   },
   "dependencies": {
     "@uifn/registry": "0.0.42",
-    "@uifn/components-react": "0.0.40",
+    "@uifn/components-react": "0.0.41",
     "@uifn/components": "0.0.28",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "@uifn/react": "0.0.42"
+    "@uifn/react": "0.0.43"
   }
 }

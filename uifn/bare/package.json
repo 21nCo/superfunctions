@@ -27,7 +27,7 @@
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@uifn/core": "0.0.41"
+    "@uifn/core": "0.0.42"
   },
   "devDependencies": {
     "@uifn/registry": "0.0.42"
