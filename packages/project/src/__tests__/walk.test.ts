@@ -94,6 +94,11 @@ describe('walkFiles', () => {
     expect(await walkFiles(cwd)).toEqual(expected);
   });
 
+  it('matches legacy filename and exclude casing on this platform', async () => {
+    await write('src/UPPER.TS', 'src/Build/generated.ts', 'src/entry.ts');
+    expect(await walkFiles(root)).toEqual(await legacy(root));
+  });
+
   it('handles overlapping patterns, ?, braces, and explicit files outside the scan root', async () => {
     await write('app/src/a1.ts', 'app/src/deep/a2.js', 'app/src/a22.ts', 'app/src/b1.ts', 'shared/init.ts');
     const cwd = path.join(root, 'app');

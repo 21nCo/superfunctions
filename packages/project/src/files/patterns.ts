@@ -17,6 +17,7 @@ function* expandBraces(pattern: string): Generator<string> {
 }
 
 export function compilePatterns(patterns: readonly string[], dot: boolean): PatternCursor[] {
+  const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'isu' : 'su';
   return patterns.flatMap(pattern => [...expandBraces(pattern)].map(expanded => {
     const segments: Segment[] = [];
     for (const part of expanded.split('/').filter(Boolean)) {
@@ -29,8 +30,7 @@ export function compilePatterns(patterns: readonly string[], dot: boolean): Patt
         return text === '?' ? '.' : `\\${text}`;
       });
       const hidden = !dot && !part.startsWith('.') ? '(?!\\.)' : '';
-      const nocase = /[*?]/.test(part) && (process.platform === 'darwin' || process.platform === 'win32');
-      segments.push(new RegExp(`^${hidden}${body}$`, nocase ? 'isu' : 'su'));
+      segments.push(new RegExp(`^${hidden}${body}$`, flags));
     }
     return { segments, index: 0 };
   }));
