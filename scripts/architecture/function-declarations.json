@@ -95,10 +95,10 @@
     }
   },
   "initFunctions": {
-    "@datafn/core": { "issue": "DATA-267", "missing": "dataFn does not exist; the field moves to @datafn/server" },
-    "@iconfn/core": { "issue": "SFNS-558", "missing": "iconFn does not exist" },
-    "@searchfn/client": { "issue": "SFNS-558", "missing": "searchFn does not exist" },
-    "@uifn/core": { "issue": "SFNS-558", "missing": "uiFn does not exist" },
-    "hostfn": { "issue": "SFNS-558", "missing": "hostFn does not exist" }
+    "@datafn/core": { "names": "dataFn", "issue": "DATA-267", "missing": "the function does not exist; the field moves to @datafn/server" },
+    "@iconfn/core": { "names": "iconFn", "issue": "SFNS-558", "missing": "the function does not exist" },
+    "@searchfn/client": { "names": "searchFn", "issue": "SFNS-558", "missing": "the function does not exist" },
+    "@uifn/core": { "names": "uiFn", "issue": "SFNS-558", "missing": "the function does not exist" },
+    "hostfn": { "names": "hostFn", "issue": "SFNS-558", "missing": "the function does not exist" }
   }
 }

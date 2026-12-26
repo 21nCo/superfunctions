@@ -83,9 +83,9 @@ function mapItems(value, change) {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, change(item, key)]));
 }
 
-// Leaves out the plugins in a list that the job did not build.
-const withoutUnbuilt = (value) => mapItems(
-  Array.isArray(value) ? value.filter((item) => !item?.$call || callsIn(item).every(isBuilt)) : value, withoutUnbuilt);
+// Leaves out the plugins in a list that the job did not build. The arguments of a call are not such a list.
+const withoutUnbuilt = (value) => (value?.$call ? value : mapItems(
+  Array.isArray(value) ? value.filter((item) => !item?.$call || callsIn(item).every(isBuilt)) : value, withoutUnbuilt));
 const withTargets = (value, key) => (key === "$call" ? target(...value.split("#")) : mapItems(value, withTargets));
 
 function checkException(label, { issue, missing } = {}) {
@@ -123,9 +123,9 @@ function checkFunction(folder, entry) {
     kind, tables, target: target(specifier, name), config: withTargets(sample),
     cliField: Boolean(packageOf(specifier).manifest.superfunctions?.initFunction),
   });
-  // The CLI imports the package that the symbol names.
-  if (result.ok && result.packageName && packages.get(result.packageName)?.dir.split("/")[0] !== folder) {
-    Object.assign(result, { ok: false, message: `the symbol's packageName ${result.packageName} is not a package of ${folder}` });
+  // The CLI resolves the package that the symbol names.
+  if (result.ok && result.packageName !== undefined && packages.get(result.packageName)?.dir.split("/")[0] !== folder) {
+    Object.assign(result, { ok: false, message: `the symbol's packageName "${result.packageName}" is not a package of ${folder}` });
   }
   const complies = result.ok && result.blocked.length === 0;
   if (!entry.exception && complies) passed.push(`${label}: ${result.note ?? result.tables.join(", ")}`);
@@ -142,6 +142,10 @@ function checkInitFunction(name, { manifest }) {
   if (exception) checkException(name, exception);
   if (!initFunction) {
     if (exception) problems.push(`${name}: it has no superfunctions.initFunction now, so remove its exception`);
+    return;
+  }
+  if (exception && exception.names !== initFunction) {
+    problems.push(`${name}: its exception is for ${exception.names}, but superfunctions.initFunction names ${initFunction}`);
     return;
   }
   if (!isBuilt(name)) {
@@ -162,7 +166,7 @@ function checkNewExceptions(base) {
   const before = JSON.parse(git("show", `${base}:${LIST}`));
   const added = [
     ...Object.keys(functions).filter((folder) => functions[folder].exception && !before.functions[folder]?.exception),
-    ...Object.keys(initFunctions).filter((name) => !before.initFunctions[name]),
+    ...Object.keys(initFunctions).filter((name) => before.initFunctions[name]?.names !== initFunctions[name].names),
   ];
   for (const name of added) problems.push(`${name}: a new exception; the function follows the rule from the start`);
 }

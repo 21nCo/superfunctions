@@ -121,7 +121,8 @@ test("the mark migrations: \"own\" needs no getSchema() and no package.json fiel
 
 test("a declaration without the symbol, the schema, the field or createServer() fails", async () => {
   await fails({ code: source({ mark: "undefined" }) }, /carries no superfunctions\.app symbol/);
-  await fails({ code: source({ mark: MARK.replace('packageName: "samplefn"', 'packageName: "oldfn"') }) }, /packageName oldfn is not a package of samplefn/);
+  await fails({ code: source({ mark: MARK.replace('packageName: "samplefn"', 'packageName: "oldfn"') }) }, /packageName "oldfn" is not a package of samplefn/);
+  await fails({ code: source({ mark: MARK.replace('packageName: "samplefn"', 'packageName: ""') }) }, /packageName "" is not a package/);
   await fails({ code: source({ schema: "" }) }, /has no getSchema\(\)/);
   await fails({ code: source({ schema: "getSchema: () => [],"}) }, /does not return \{ version, schemas \}/);
   await fails({ manifest: { superfunctions: undefined } }, /no superfunctions\.initFunction/);
@@ -159,9 +160,11 @@ test("an exception names its issue and what is missing, and ends when the functi
 test("an exception that the base does not have fails", async () => {
   const code = "export const other = () => ({});";
   const manifest = { superfunctions: { initFunction: "gone" } };
-  const now = { code, manifest, entry: { exception: EXCEPTION }, list: { initFunctions: { samplefn: EXCEPTION } } };
-  const had = { functions: { samplefn: { exception: EXCEPTION } }, initFunctions: { samplefn: EXCEPTION } };
+  const INIT = { ...EXCEPTION, names: "gone" };
+  const now = { code, manifest, entry: { exception: EXCEPTION }, list: { initFunctions: { samplefn: INIT } } };
+  const had = { functions: { samplefn: { exception: EXCEPTION } }, initFunctions: { samplefn: INIT } };
   await passes({ ...now, base: had }, /0 problem/);
+  await fails({ ...now, base: { ...had, initFunctions: { samplefn: { ...INIT, names: "other" } } } }, /FAIL samplefn: a new exception/);
   await fails({ ...now, base: { functions: {}, initFunctions: {} } }, /FAIL samplefn: a new exception[\s\S]*2 problem|2 problem[\s\S]*a new exception/);
 });
 
@@ -178,12 +181,13 @@ test("a missing build output fails with that reason, for an exception too", asyn
 
 test("superfunctions.initFunction must name an exported function, or be an exception", async () => {
   const manifest = { superfunctions: { initFunction: "gone" } };
-  const list = { initFunctions: { samplefn: EXCEPTION } };
+  const list = { initFunctions: { samplefn: { ...EXCEPTION, names: "gone" } } };
   await fails({ manifest }, /samplefn: superfunctions\.initFunction: samplefn exports no function gone/);
   await passes({ manifest, list }, /0 problem/);
   const code = source({ before: 'await import("pg").catch(() => {});' });
   await fails({ code, entry: { declaration: undefined, outside: "no server" } }, /initFunction: it called database driver pg/);
-  await fails({ list }, /samplefn exists now, so remove its exception/);
+  await fails({ manifest: { superfunctions: { initFunction: "alsoGone" } }, list }, /its exception is for gone, but .* names alsoGone/);
+  await fails({ list: { initFunctions: { samplefn: { ...EXCEPTION, names: "samplefn" } } } }, /samplefn exists now, so remove its exception/);
   await fails({ manifest: { superfunctions: undefined }, list }, /has no superfunctions\.initFunction now/);
 });
 
@@ -214,6 +218,8 @@ test("a call inside another call's arguments is built, and a sample that needs a
   await passes({ ...inList, args: ["--filter=./samplefn/core", "--filter=./samplefn/one"] }, /: t_one\n/);
   const property = { ...withPlugins, files, entry: entryOf({ plugins: [], store: call("one", ["t_"]) }) };
   await passes({ ...property, args: ["--filter=./samplefn/core"] }, /did not build it: samplefn/);
+  const argument = { ...withPlugins, files, entry: entryOf({ plugins: [], store: call("two", [call("one", ["t_"])]) }) };
+  await passes({ ...argument, args: ["--filter=./samplefn/core", "--filter=./samplefn/two"] }, /did not build it: samplefn/);
 });
 
 test("a plugin whose package does not exist fails, with filters too", async () => {

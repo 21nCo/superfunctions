@@ -16,7 +16,7 @@ const server = auth.createServer({ database, baseUrl });
 
 - `getSchema()`, which returns `{ version, schemas }`, the shape the Superfunctions CLI reads;
 - `createServer(options)`;
-- the symbol `Symbol.for("superfunctions.app")`, whose value is `{ libraryName, packageName }`. The CLI imports the package it names, so it must be one of the function's own.
+- the symbol `Symbol.for("superfunctions.app")`, whose value is `{ libraryName, packageName }`. The CLI resolves the package it names, so it must be one of the function's own.
 
 Importing the package and building the declaration must work with an empty environment. Neither may connect, listen, look up a name, start a process, or import a database driver. AuthFn (`authfn/core/src/index.ts`) is the model.
 
@@ -32,7 +32,7 @@ The package also carries `superfunctions.initFunction` in its `package.json`. It
 | writes its own tables | the symbol's value also says `migrations: "own"`; no `getSchema()` in the common form and no `package.json` field |
 | has a server but no tables (McpFn) | a declaration with `createServer()`, without `getSchema()`, the symbol or a `database` option |
 | has a helper that owns a table outside the main server | the helper's module publishes `getSchema()`; the main entry is not split |
-| has no server and no tables | nothing |
+| has no server and no tables; private local files of a CLI, such as ProbeFn's, do not count | nothing |
 
 ## The list
 
@@ -43,7 +43,7 @@ The package also carries `superfunctions.initFunction` in its `package.json`. It
 - `outside`: why the rule does not apply.
 - `exception`, next to `declaration` or `schema`: the issue and what is missing. The entry names the module and export that the issue will add.
 
-`initFunctions` lists the packages whose `superfunctions.initFunction` names a missing function, each with its issue.
+`initFunctions` lists the packages whose `superfunctions.initFunction` names a missing function, each with that name and its issue.
 
 To make a function comply, change the package and delete its `exception` in the same pull request. If the final module, export or required config differs from the entry, correct the entry too. A new function gets a `declaration` entry and no exception: CI refuses an exception that the base branch does not have.
 
