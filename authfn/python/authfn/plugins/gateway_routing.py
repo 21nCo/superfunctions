@@ -31,6 +31,10 @@ from ..types import (
 ASSERTION_HEADER = "x-authfn-routing-assertion"
 MISMATCH_HEADER = "x-authfn-routing-mismatch"
 INTERNAL_HEADER_PREFIX = "x-authfn-routing-"
+# Reserved for the caller identity, key ID and scopes a gateway derives from a verified request, for
+# example `x-authfn-caller-key-id`. A client can never supply these fields.
+CALLER_HEADER_PREFIX = "x-authfn-caller-"
+GATEWAY_OWNED_REQUEST_HEADER_PREFIXES = (INTERNAL_HEADER_PREFIX, CALLER_HEADER_PREFIX)
 # Domain label of the keyed request binding. It derives the binding key from a routing key and
 # prefixes every binding message, so a binding can never be read as a signed payload.
 KEYED_REQUEST_BINDING_LABEL = b"authfn-routing-request-binding-v2"
@@ -731,10 +735,12 @@ def _decode_raw_query(value: Any) -> Optional[str]:
 
 
 def _strip_routing_headers(request: _BufferedRequest) -> _BufferedRequest:
+    """Removes every header only a gateway may set: its routing fields and the caller identity."""
     headers = {
         key: value
         for key, value in request.headers.items()
-        if not key.lower().startswith(INTERNAL_HEADER_PREFIX)
+        # CGI and WSGI backends read `_` and `-` in a header name as the same character.
+        if not key.lower().replace("_", "-").startswith(GATEWAY_OWNED_REQUEST_HEADER_PREFIXES)
     }
     return _BufferedRequest(request.method, request.url, headers, request._body)
 

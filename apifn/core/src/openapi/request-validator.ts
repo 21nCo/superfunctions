@@ -8,6 +8,7 @@ import type {
   ValidationError,
 } from "../types.js";
 import { parseOpenAPI } from "./parse.js";
+import { compileBoundedPattern, MAX_PATTERN_VALUE_LENGTH } from "./request-validator-pattern.js";
 import { type OpenAPIValidationOptions, validateAndDereferenceOpenAPI } from "./validate.js";
 
 export type OpenAPIParameterLocation = "path" | "query" | "header" | "cookie";
@@ -844,7 +845,12 @@ function readString(raw: string, rule: ScalarRule): ReadResult<ScalarValue> {
     if (rule.minLength !== undefined && length < rule.minLength) messages.push(`String length must be at least ${rule.minLength}`);
     if (rule.maxLength !== undefined && length > rule.maxLength) messages.push(`String length must be at most ${rule.maxLength}`);
   }
-  if (rule.pattern && !rule.pattern.test(raw)) messages.push(`String does not match pattern '${rule.pattern.source}'`);
+  if (rule.pattern) {
+    // A character takes at most two UTF-16 units, so a much longer value is refused without counting.
+    const tooLong = raw.length > 2 * MAX_PATTERN_VALUE_LENGTH || [...raw].length > MAX_PATTERN_VALUE_LENGTH;
+    if (tooLong) messages.push(`String length must be at most ${MAX_PATTERN_VALUE_LENGTH} for a value with a pattern`);
+    else if (!rule.pattern.test(raw)) messages.push(`String does not match pattern '${rule.pattern.source}'`);
+  }
   const formatError = rule.format === undefined ? null : checkStringFormat(raw, rule.format);
   if (formatError) messages.push(formatError);
   return messages.length > 0 ? { ok: false, messages } : { ok: true, value: raw, key };
@@ -976,9 +982,9 @@ function compileScalar(schema: Record<string, unknown>, where: string, numbers: 
   let pattern: RegExp | undefined;
   if (typeof schema.pattern === "string") {
     try {
-      pattern = new RegExp(schema.pattern, "u");
-    } catch {
-      throw refuse(`pattern '${schema.pattern}' is not a valid Unicode regular expression`);
+      pattern = compileBoundedPattern(schema.pattern);
+    } catch (error) {
+      throw refuse(`pattern '${schema.pattern}' ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   return {
