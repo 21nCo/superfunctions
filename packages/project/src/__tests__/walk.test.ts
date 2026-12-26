@@ -270,6 +270,21 @@ describe('walkFiles', () => {
     expect(await walkFiles(cwd)).toEqual([path.join(cwd, 'src/init.ts')]);
   });
 
+  it('applies wildcard exclusions only inside the working directory', async () => {
+    await write('app/src/init.js', 'app/src/dist/init.js', 'shared/dist/init.js');
+    const cwd = path.join(root, 'app');
+    const patterns = ['src/**/*.js', '../shared/dist/**/*.js'];
+    const local = path.join(cwd, 'src/init.js');
+    const outside = path.join(root, 'shared/dist/init.js');
+    const expected = await legacy(cwd, patterns);
+    expect(expected).toEqual([local, outside]);
+    expect(await walkSorted(cwd, { patterns })).toEqual(expected);
+
+    const exclude = [...legacySourceIgnore, '../shared/dist/**'];
+    expect(await legacy(cwd, patterns, exclude)).toEqual([local]);
+    expect(await walkSorted(cwd, { patterns, exclude })).toEqual([local]);
+  });
+
   it('uses the filesystem without Git outside a worktree and reports missing Git inside one', async () => {
     await write('repo/src/init.ts', 'plain/src/init.ts', 'repo/src/ignored.ts');
     await writeFile(path.join(root, 'repo/.gitignore'), 'src/ignored.ts\n');

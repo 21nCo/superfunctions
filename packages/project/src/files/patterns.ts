@@ -55,6 +55,12 @@ export function advancePatterns(
   for (const cursor of patterns) {
     const { segments, index, literals, followLeadingGlobstar } = cursor;
     const segment = segments[index];
+    if (name === '..') {
+      // Like glob, only a literal .. matches a parent directory, so wildcard
+      // exclusions do not apply outside the working directory.
+      if (literals[index] === '..') next.push({ ...cursor, index: index + 1 });
+      continue;
+    }
     if (segment === '**') {
       if (dot || !name.startsWith('.')) {
         if (index === segments.length - 1) next.push({ ...cursor, index: index + 1 });
