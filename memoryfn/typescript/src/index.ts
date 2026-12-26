@@ -32,9 +32,16 @@ export function memoryfn(config: MemoryFnConfig): MemoryFn {
     throw new Error(`MEMORY_LLM_UNSUPPORTED: ${config.llm.provider}`);
   }
 
+  const { database } = config.storage;
+  if (database !== undefined && (config.storage.kind !== 'pg' || config.storage.adapter || config.storage.url || config.storage.connection)) {
+    throw new Error("MEMORY_DATABASE_CONFLICT: storage.database needs kind: 'pg' and excludes storage.url, storage.adapter and storage.connection");
+  }
+
   // Init Storage
   if (config.storage.adapter) {
     storage = config.storage.adapter;
+  } else if (database !== undefined) {
+    storage = new PostgresAdapter(database);
   } else if (config.storage.kind === 'pg') {
     if (config.storage.connection) {
       throw new Error('Inject a PostgresAdapter through storage.adapter; connections are caller-owned');
@@ -91,4 +98,5 @@ export * from './providers/types';
 export * from './storage/adapter';
 export * from './storage/memory/adapter';
 export { PostgresAdapter } from './storage/pg/adapter';
+export type { MemoryDatabase } from './storage/pg/database';
 export * from './chunking/markdown';

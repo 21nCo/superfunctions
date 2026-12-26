@@ -4,6 +4,7 @@ import {
   type SourceReplace, type SourceReplaceResult, type SourceReplaceSnapshot, type SourceScope, type SourceState,
 } from '../adapter';
 import { Memory, MemoryRelationship } from '../../core/types';
+import { databaseHandle, maxBoundRows, type MemoryDatabase } from './database';
 import { memories, memoryRelationships } from './schema';
 import { and, eq, sql, isNull, or, arrayContains, inArray, is, type SQL } from 'drizzle-orm';
 import { PgTransaction } from 'drizzle-orm/pg-core';
@@ -21,15 +22,32 @@ const JSON_PART_LENGTH = 1 << 26;
  */
 const UUID = /^(?:\{(?:[0-9a-f]{4}-?){7}[0-9a-f]{4}\}|(?:[0-9a-f]{4}-?){7}[0-9a-f]{4})$/i;
 
-// We assume the DB passed is compatible with PostgresJsDatabase schema
+/** `rows` in slices that one statement on `db` can bind; all of them in one slice on a Drizzle database. */
+function slices<T>(db: unknown, rows: T[]): T[][] {
+  const size = maxBoundRows(db);
+  if (rows.length <= size) return [rows];
+  return Array.from({ length: Math.ceil(rows.length / size) }, (_, index) => rows.slice(index * size, (index + 1) * size));
+}
+
+/** Whether an error, or one that it wraps, is a unique conflict reported by PostgreSQL. */
+function isUniqueConflict(error: any): boolean {
+  for (let depth = 0; error && depth < 8; depth++, error = error.cause) if (error.code === '23505') return true;
+  return false;
+}
+
+/**
+ * Runs on a Drizzle database, used directly, or on a `@superfunctions/db`
+ * database. We assume a Drizzle database is compatible with PostgresJsDatabase.
+ */
 export class PostgresAdapter implements StorageAdapter {
   readonly embeddingDimensions = 1536;
   private db: PostgresJsDatabase<any>;
   /** Fixed at construction: only the exact built-in class with its built-in search declares; a subclass opts in through the getter. */
   private declared = Object.getPrototypeOf(this) === PostgresAdapter.prototype && this.searchVectors === builtInPostgresSearch;
 
-  constructor(db: PostgresJsDatabase<any>, private readonly dispose?: () => Promise<void>) {
-    this.db = db;
+  constructor(database: PostgresJsDatabase<any> | MemoryDatabase, private readonly dispose?: () => Promise<void>) {
+    // Only a Drizzle database builds queries.
+    this.db = database && 'select' in database ? database : databaseHandle(database);
   }
 
   async transaction<T>(operation: (storage: StorageAdapter) => Promise<T>): Promise<T> {
@@ -49,9 +67,13 @@ export class PostgresAdapter implements StorageAdapter {
     const now = new Date();
     const values = memoryInputs.map(m => this.toRow(m, now));
 
-    const result = await this.db.insert(memories)
-      .values(values)
-      .returning();
+    const insert = async (db: PostgresJsDatabase<any>) => {
+      const result: Array<typeof memories.$inferSelect> = [];
+      for (const slice of slices(db, values)) result.push(...await db.insert(memories).values(slice).returning());
+      return result;
+    };
+    const result = values.length <= maxBoundRows(this.db) ? await insert(this.db)
+      : await this.db.transaction(tx => insert(tx as unknown as PostgresJsDatabase<any>));
 
     return result.map(this.mapToDomain);
   }
@@ -91,8 +113,11 @@ export class PostgresAdapter implements StorageAdapter {
     const result = await this.db.transaction(async tx => {
       const ids = [...new Set(values.flatMap(value => [value.fromId, value.toId]))].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
       // The row locks order this insert with source writes, so the read must reach the connection, never a cache.
-      const rows = await tx.select().from(memories).where(and(inArray(memories.id, ids), isNull(memories.deletedAt))).orderBy(memories.id).for('update').$withCache(false);
-      const byId = new Map(rows.map(row => [row.id, row]));
+      const byId = new Map<string, typeof memories.$inferSelect>();
+      for (const slice of slices(tx, ids)) {
+        const rows = await tx.select().from(memories).where(and(inArray(memories.id, slice), isNull(memories.deletedAt))).orderBy(memories.id).for('update').$withCache(false);
+        for (const row of rows) byId.set(row.id, row);
+      }
       for (const [index, value] of values.entries()) {
         const from = byId.get(value.fromId); const to = byId.get(value.toId);
         const scope = relationships[index];
@@ -101,10 +126,11 @@ export class PostgresAdapter implements StorageAdapter {
           && scope.containerTags.every(tag => memory.containerTags.includes(tag));
         if (!inScope(from) || !inScope(to)) throw new Error('MEMORY_RELATION_SCOPE_INVALID');
       }
-      return tx.insert(memoryRelationships).values(values).returning();
+      const inserted: Array<typeof memoryRelationships.$inferSelect> = [];
+      for (const slice of slices(tx, values)) inserted.push(...await tx.insert(memoryRelationships).values(slice).returning());
+      return inserted;
     }).catch(error => {
-      const cause = error?.cause ?? error;
-      if (cause?.code === "23505") throw new Error("MEMORY_RELATION_EXISTS", { cause: error });
+      if (isUniqueConflict(error)) throw new Error("MEMORY_RELATION_EXISTS", { cause: error });
       throw error;
     });
 
@@ -172,7 +198,7 @@ export class PostgresAdapter implements StorageAdapter {
         // Simple metadata exact match support
         for (const [key, value] of Object.entries(params.filters)) {
             // JSONB containment @>
-            conditions.push(sql`${memories.metadata} @> ${JSON.stringify({ [key]: value })}`);
+            conditions.push(sql`${memories.metadata} @> ${sql.param({ [key]: value }, memories.metadata)}`);
         }
     }
 
@@ -379,7 +405,7 @@ export class PostgresAdapter implements StorageAdapter {
   private async writeSource(tx: PostgresJsDatabase<any>, { scope, contentHash, now, values }: ReturnType<PostgresAdapter['replacement']>): Promise<Memory[]> {
     if (!values.length) { await this.clearSource(tx, scope, now); return []; }
     const { tombstoned, unlinked } = this.tombstoneSource(tx, scope, now);
-    const rows = await tx.with(this.sourceTags(tx, scope), tombstoned, unlinked).insert(memories).select(this.replacementRows(scope, contentHash, values)).returning();
+    const rows = await tx.with(this.sourceTags(tx, scope), tombstoned, unlinked).insert(memories).select(this.replacementRows(tx, scope, contentHash, values)).returning();
     return rows.map(row => this.mapToDomain(row)).sort((left, right) => left.chunkIndex! - right.chunkIndex!);
   }
 
@@ -389,17 +415,19 @@ export class PostgresAdapter implements StorageAdapter {
    * order (repeats included) from source_tags and their positions in it.
    * Each chunk's type, content and metadata travel as their own parameters,
    * unescaped, as in a per-column insert: at most 3 x MAX_SOURCE_CHUNKS binds.
+   * More chunks than one statement can bind on `tx` travel as text arrays.
    * The other fields (chunk index, id, embedding, is_latest, timestamps) travel
    * as JSON arrays in json parameters of at most JSON_PART_LENGTH characters,
    * joined to the text by chunk index. Columns follow the table order drizzle
    * inserts in.
    */
-  private replacementRows(scope: SourceScope, contentHash: string, values: Array<ReturnType<PostgresAdapter['toRow']>>) {
+  private replacementRows(tx: PostgresJsDatabase<any>, scope: SourceScope, contentHash: string, values: Array<ReturnType<PostgresAdapter['toRow']>>) {
+    const packed = values.length > maxBoundRows(tx);
     const text: SQL[] = [];
     const parts: string[][] = [[]];
     let partLength = 0;
     values.forEach((row, chunkIndex) => {
-      text.push(sql`(${sql.raw(String(chunkIndex))}, ${row.type}::text, ${row.content}::text, ${JSON.stringify(row.metadata)}::text::jsonb)`);
+      if (!packed) text.push(sql`(${sql.raw(String(chunkIndex))}, ${row.type}::text, ${row.content}::text, ${JSON.stringify(row.metadata)}::text::jsonb)`);
       const json = JSON.stringify([chunkIndex, row.id ?? null, row.embedding ? JSON.stringify(row.embedding) : null,
         row.isLatest, row.createdAt.toISOString(), row.updatedAt.toISOString()]);
       if (partLength && partLength + json.length > JSON_PART_LENGTH) { parts.push([]); partLength = 0; }
@@ -416,7 +444,25 @@ export class PostgresAdapter implements StorageAdapter {
       t.metadata, 1, r.deleted_at, r.is_latest, r.created_at, r.updated_at, ${scope.sourceKey}::text, ${contentHash}::text, r.chunk_index
       FROM (VALUES ${partValues}) AS part(rows) CROSS JOIN json_array_elements(part.rows) AS e
       CROSS JOIN json_populate_record(NULL::${memories}, json_build_object(${sql.join(fields, sql`, `)})) AS r
-      JOIN (VALUES ${sql.join(text, sql`, `)}) AS t(chunk_index, type, content, metadata) ON t.chunk_index = r.chunk_index`;
+      JOIN (${packed ? this.packedText(values) : sql`VALUES ${sql.join(text, sql`, `)}`}) AS t(chunk_index, type, content, metadata) ON t.chunk_index = r.chunk_index`;
+  }
+
+  /** The chunk index, type, content and metadata of every row, from text arrays that each hold about JSON_PART_LENGTH characters at most. */
+  private packedText(values: Array<ReturnType<PostgresAdapter['toRow']>>): SQL {
+    const parts: Array<{ first: number; length: number; columns: [string[], string[], string[]] }> = [];
+    values.forEach((row, chunkIndex) => {
+      const fields = [row.type, row.content, JSON.stringify(row.metadata)];
+      const length = fields.reduce((total, field) => total + field.length, 0);
+      let part = parts[parts.length - 1];
+      if (!part || part.length + length > JSON_PART_LENGTH) parts.push(part = { first: chunkIndex, length: 0, columns: [[], [], []] });
+      part.length += length;
+      fields.forEach((field, column) => part.columns[column].push(field));
+    });
+    const arrays = parts.map(({ first, columns }) =>
+      sql`(${sql.raw(String(first))}, ${sql.join(columns.map(column => sql`${sql.param(column, memories.containerTags)}::text[]`), sql`, `)})`);
+    return sql`SELECT p.first + u.position - 1, u.type, u.content, u.metadata::jsonb
+      FROM (VALUES ${sql.join(arrays, sql`, `)}) AS p(first, types, contents, metadata)
+      CROSS JOIN unnest(p.types, p.contents, p.metadata) WITH ORDINALITY AS u(type, content, metadata, position)`;
   }
 
   async deleteSource(input: SourceScope): Promise<number> {
