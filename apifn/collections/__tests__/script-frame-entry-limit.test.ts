@@ -1,6 +1,6 @@
 import { DefaultSerializer } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { decodeCookieFrame, encodeCookieFrame } from "../src/runner/assertion-transport.js";
+import { assertionFrames, decodeAssertionFrame, decodeCookieFrame, encodeCookieFrame } from "../src/runner/assertion-transport.js";
 import { createMeter, MAX_FRAME_ENTRIES } from "../src/runner/response-transport.js";
 
 const meter = () => createMeter("Cookie data");
@@ -241,6 +241,27 @@ describe("script frame Set and Map entry limit", () => {
     const clonedMap = structuredClone(mapAtLimit);
     expect(Object.getPrototypeOf(decodedMap)).toBe(Object.getPrototypeOf(clonedMap));
     expect([...decodedMap.entries()]).toStrictEqual([...clonedMap.entries()]);
+  });
+
+  it.each<[string, (length: number) => unknown]>([
+    ["Set", (length) => new Set(Array.from({ length }, (_, index) => index))],
+    ["Map", (length) => new Map(Array.from({ length }, (_, index) => [index, index]))],
+  ])("limits the expected and the actual value of an assertion result each on its own: %s", (_label, create) => {
+    const atLimit = create(MAX_FRAME_ENTRIES);
+    const overLimit = create(MAX_FRAME_ENTRIES + 1);
+    const leftOut = `[value cannot be reported: more than ${MAX_FRAME_ENTRIES} Set and Map entries]`;
+    const result = { name: "sample", passed: false, error: "failed" };
+    const received = [...assertionFrames([
+      { ...result, expected: atLimit, actual: atLimit },
+      { ...result, expected: atLimit, actual: overLimit },
+      { ...result, passed: true, expected: overLimit, actual: atLimit },
+    ])].flatMap(decodeAssertionFrame);
+
+    expect(received).toStrictEqual([
+      { ...result, expected: atLimit, actual: atLimit },
+      { ...result, expected: atLimit, actual: leftOut },
+      { ...result, passed: true, expected: leftOut, actual: atLimit },
+    ]);
   });
 
   it("refuses objects with a hand-made prototype carrying constructor: Object while keeping plain objects", () => {
