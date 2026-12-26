@@ -228,6 +228,48 @@ it('keeps the index entries of a Redis directory with a nested prefix', async ()
   await expect(nested.get(legacy.key)).resolves.toEqual(legacy.record);
 });
 
+it('preserves a Redis fence through ordinary writes, ordinary deletes and payload expiry', async () => {
+  const fixture = redisDirectoryFixture();
+  const directory = fixture.open();
+  const old = write(1, 0, 'test-old');
+  const deletion = write(2, 0, null);
+  await expect(directory.mutateFenced(deletion)).resolves.toBe('applied');
+  await expect(directory.putIfAbsent(old.record!)).resolves.toEqual({ inserted: true });
+  await expect(directory.putIfAbsent(old.record!)).resolves.toEqual({ inserted: false, existing: old.record });
+  await directory.update(write(2, 1, 'test-update').record!);
+  await directory.delete(old.key);
+  await expect(directory.get(old.key)).resolves.toBeNull();
+  await directory.put(old.record!);
+  fixture.expireRecord(old.key);
+  const reopened = fixture.reopen();
+  await expect(reopened.get(old.key)).resolves.toBeNull();
+  await expect(reopened.mutateFenced(old)).resolves.toBe('stale');
+  await expect(reopened.mutateFenced(deletion)).resolves.toBe('replayed');
+  await expect(reopened.mutateFenced(write(3, 0, null))).resolves.toBe('applied');
+  expect(fixture.indexMembers('status', 'test-old')).toEqual([]);
+});
+
+it.each([
+  ['test-dir:index:', ''],
+  ['test-dir:index:status:active', 'cannot attribute legacy directory indexes'],
+])('handles an expired Redis membership at %s according to its ownership', async (value, error) => {
+  const fixture = redisDirectoryFixture();
+  const directory = fixture.open();
+  const legacy = write(0, 0, value);
+  await directory.put(legacy.record!);
+  fixture.expireRecord(legacy.key);
+  const deletion = write(2, 0, null);
+  const result = directory.mutateFenced(deletion);
+  if (error) {
+    await expect(result).rejects.toThrow(error);
+    expect(fixture.indexMembers('status', value)).toEqual([legacy.key]);
+    await expect(directory.mutateFenced(write(1, 0, 'test-retry'))).resolves.toBe('applied');
+  } else {
+    await expect(result).resolves.toBe('applied');
+    expect(fixture.indexMembers('status', value)).toEqual([]);
+  }
+});
+
 it('removes legacy Durable Object index entries beyond the first page', async () => {
   const fixture = durableObjectDirectoryFixture();
   const directory = fixture.open();

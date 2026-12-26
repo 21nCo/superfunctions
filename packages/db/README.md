@@ -475,9 +475,12 @@ gets and index queries see only live records.
 Coordinate adoption across every writer of the affected keys before relying on
 the fence. The ordinary put, update, and delete methods remain available to
 legacy consumers. Fenced writes need Redis 7 or later (or a compatible
-server with script ACL checks), scripting permissions, and a shared hash slot
-for all directory keys when using a cluster. Keep ordering keys in durable,
-non-evicting storage.
+server with script ACL checks), scripting and hash permissions, and a shared
+hash slot for all directory keys when using a cluster. Redis stores the guard
+and payload in separate fields at the directory record key. TTL on an adopted
+record requires Redis 7.4 or compatible hash field expiration. Ordinary Redis
+writes use string commands for legacy records and preserve the guard on adopted
+records. Keep ordering state in durable, non-evicting storage.
 
 Index entries from before the fence can outlive their record. Upserts never
 search for them. The first fenced delete of a key searches once and removes them:
@@ -488,12 +491,12 @@ writer has used before, such as a freshly generated one, and its deletes never
 search. Leave it out when in doubt. If the key already has a record, the option
 is ignored.
 
-On Redis, the search leaves an index set alone when its index name or value
-contains `dir:index:`, because the set can belong to a directory with a nested
-prefix. Queries still ignore such leftovers. A directory whose own prefix
-contains `dir:index:` cannot run the search, so a delete that needs it is
-rejected before any write. Queries on Redis also remove stale memberships. A
-client without scripting permission skips that cleanup.
+On Redis, the search removes memberships it can attribute to the directory.
+When an index name can also identify a nested directory's set and ownership
+is unclear, the adapter rejects the delete before writing its guard or index
+changes. A directory whose own prefix contains `dir:index:` cannot run
+the search. Queries on Redis also remove stale memberships. A client without
+scripting permission skips that cleanup.
 
 DynamoDB uses one transaction for the fence, record, and index edges. It
 rejects a mutation before writing if more than 98 distinct index edges would

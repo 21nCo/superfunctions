@@ -47,6 +47,7 @@ export function memoryDirectoryFixture(): DirectoryFixture {
 
 export function redisDirectoryFixture() {
   const values = new Map<string, string>();
+  const hashes = new Map<string, { record?: string; fence: string }>();
   const sets = new Map<string, Set<string>>();
   let searches = 0;
   const members = (index: string) => {
@@ -57,10 +58,24 @@ export function redisDirectoryFixture() {
   function execute([op, ...args]: string[]): unknown {
     const key = args[0]!;
     switch (op) {
-      case 'GET': return values.get(key) ?? null;
-      case 'MGET': return args.map((item) => values.get(item) ?? null);
-      case 'SET': values.set(key, args[1]!); return 'OK';
-      case 'DEL': return Number(values.delete(key));
+      case 'GET':
+      case 'GETDEL': {
+        if (hashes.has(key)) throw new Error('WRONGTYPE Redis hash');
+        const value = values.get(key) ?? null;
+        if (op === 'GETDEL') values.delete(key);
+        return value;
+      }
+      case 'HMGET': {
+        const hash = hashes.get(key);
+        return [hash?.record ?? null, hash?.fence ?? null];
+      }
+      case 'SET': {
+        const previous = values.get(key) ?? null;
+        if (args.includes('NX') && (previous !== null || hashes.has(key))) return null;
+        if (args.includes('GET') && hashes.has(key)) throw new Error('WRONGTYPE Redis hash');
+        values.set(key, args[1]!);
+        return args.includes('GET') ? previous : 'OK';
+      }
       case 'SMEMBERS': return [...members(key)];
       case 'SISMEMBER': return Number(members(key).has(args[1]!));
       case 'SADD': members(key).add(args[1]!); return 1;
@@ -72,19 +87,19 @@ export function redisDirectoryFixture() {
           return ['0', [...sets.keys()].filter((index) => index.startsWith(start))];
         }
         const argStart = 2 + Number(args[1]);
-        const [primary, guard, ...indexes] = args.slice(2, argStart);
+        const [primary, ...indexes] = args.slice(2, argStart);
         const scriptArgs = args.slice(argStart);
         if (key.includes('local lastOldIndex')) {
           const [oldRecord, oldFence, newRecord, , removed, recordKey, newFence] = scriptArgs;
-          if ((values.get(primary!) ?? '') !== oldRecord || (values.get(guard!) ?? '') !== oldFence) return 0;
-          if (newRecord) values.set(primary!, newRecord);
-          else values.delete(primary!);
+          const hash = hashes.get(primary!);
+          if ((hash?.record ?? values.get(primary!) ?? '') !== oldRecord || (hash?.fence ?? '') !== oldFence) return 0;
+          values.delete(primary!);
+          hashes.set(primary!, { record: newRecord || undefined, fence: newFence! });
           for (const index of indexes.slice(0, Number(removed))) members(index).delete(recordKey!);
           for (const index of indexes.slice(Number(removed))) members(index).add(recordKey!);
-          values.set(guard!, newFence!);
         } else {
           for (const [i, recordKey] of args.slice(3, argStart).entries()) {
-            if ((values.get(recordKey) ?? '') === scriptArgs[2 * i + 1]) {
+            if ((hashes.get(recordKey)?.record ?? values.get(recordKey) ?? '') === scriptArgs[2 * i + 1]) {
               members(primary!).delete(scriptArgs[2 * i]!);
             }
           }
@@ -105,7 +120,12 @@ export function redisDirectoryFixture() {
     open,
     reopen: open,
     indexMembers: (index: string, value: string) => [...members(`dir:index:${index}:${value}`)],
-    expireRecord: (key: string) => { values.delete(`dir:record:${key}`); },
+    expireRecord(key: string) {
+      const storageKey = `dir:record:${key}`;
+      const hash = hashes.get(storageKey);
+      if (hash) delete hash.record;
+      else values.delete(storageKey);
+    },
     searches: () => searches,
   } satisfies LegacyDirectoryFixture;
 }

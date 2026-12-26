@@ -21,22 +21,32 @@ interface RedisDirectoryFence extends DirectoryFence {
 
 // Validate key types and permissions before mutating: Redis does not roll back script errors.
 const MUTATE_DIRECTORY = `
-if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1]
-    or (redis.call('GET', KEYS[2]) or '') ~= ARGV[2] then return 0 end
-local recordWrite = {'DEL', KEYS[1]}
+local kind = redis.call('TYPE', KEYS[1]).ok
+local record, fence = false, false
+if kind == 'hash' then
+  local fields = redis.call('HMGET', KEYS[1], 'record', 'fence')
+  record, fence = fields[1], fields[2]
+  if not fence then return redis.error_reply('Invalid Redis directory hash') end
+elseif kind == 'string' then
+  record = redis.call('GET', KEYS[1])
+elseif kind ~= 'none' then
+  return redis.error_reply('Invalid directory record type')
+end
+if (record or '') ~= ARGV[1] or (fence or '') ~= ARGV[2] then return 0 end
+local recordWrite = {'HDEL', KEYS[1], 'record'}
+local expiry
 if ARGV[3] ~= '' then
-  recordWrite = {'SET', KEYS[1], ARGV[3]}
-  if ARGV[4] ~= '' then
-    table.insert(recordWrite, 'EX')
-    table.insert(recordWrite, ARGV[4])
-  end
+  recordWrite = {'HSET', KEYS[1], 'record', ARGV[3]}
+  if ARGV[4] ~= '' then expiry = {'HEXPIRE', KEYS[1], ARGV[4], 'FIELDS', 1, 'record'} end
 end
 if not redis.acl_check_cmd(unpack(recordWrite))
-    or not redis.acl_check_cmd('SET', KEYS[2], ARGV[7]) then
+    or not redis.acl_check_cmd('HSET', KEYS[1], 'fence', ARGV[7])
+    or (kind == 'string' and not redis.acl_check_cmd('DEL', KEYS[1]))
+    or (expiry and not redis.acl_check_cmd(unpack(expiry))) then
   return redis.error_reply('NOPERM directory record or fence write')
 end
-local lastOldIndex = 2 + tonumber(ARGV[5])
-for i = 3, #KEYS do
+local lastOldIndex = 1 + tonumber(ARGV[5])
+for i = 2, #KEYS do
   local kind = redis.call('TYPE', KEYS[i]).ok
   if kind ~= 'set' and kind ~= 'none' then return redis.error_reply('Invalid directory index type') end
   local command = i <= lastOldIndex and 'SREM' or 'SADD'
@@ -44,18 +54,29 @@ for i = 3, #KEYS do
     return redis.error_reply('NOPERM directory index write')
   end
 end
+if kind == 'string' then redis.call('DEL', KEYS[1]) end
+redis.call('HSET', KEYS[1], 'fence', ARGV[7])
 redis.call(unpack(recordWrite))
-for i = 3, lastOldIndex do redis.call('SREM', KEYS[i], ARGV[6]) end
+if expiry then redis.call(unpack(expiry)) end
+for i = 2, lastOldIndex do redis.call('SREM', KEYS[i], ARGV[6]) end
 for i = lastOldIndex + 1, #KEYS do redis.call('SADD', KEYS[i], ARGV[6]) end
-redis.call('SET', KEYS[2], ARGV[7])
 return 1
 `;
 
 const PRUNE_DIRECTORY_INDEX = `
-for i = 2, #KEYS do
-  local j = 2 * i - 3
+local function pruneString(i, j)
   if (redis.call('GET', KEYS[i]) or '') == ARGV[j + 1] then
     redis.call('SREM', KEYS[1], ARGV[j])
+  end
+end
+for i = 2, #KEYS do
+  local j = 2 * i - 3
+  local ok, err = pcall(pruneString, i, j)
+  if not ok then
+    if not string.find(err, 'WRONGTYPE', 1, true) then return redis.error_reply(err) end
+    if (redis.call('HGET', KEYS[i], 'record') or '') == ARGV[j + 1] then
+      redis.call('SREM', KEYS[1], ARGV[j])
+    end
   end
 end
 return 1
@@ -160,92 +181,76 @@ export function redisIndexedDirectoryStore(
   options: RedisStoreOptions = {},
 ): FencedIndexedDirectoryStoreAdapter & ProvisionableStoreAdapter {
   const prefix = options.prefix ?? '';
-  const readRaw = async (key: string) => {
-    const value = await command(client, ['GET', recordKey(prefix, key)]);
-    return typeof value === 'string' ? value : null;
-  };
+  const read = (key: string) => readDirectoryEntry(client, recordKey(prefix, key));
+
+  async function mutateUnfenced(key: string, record: IndexedDirectoryRecord | null, insertOnly = false) {
+    const storageKey = recordKey(prefix, key);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const entry = await read(key);
+      if (insertOnly && entry.record) return { inserted: false, existing: entry.record };
+      if (entry.fence) {
+        if (await writeFencedEntry(client, prefix, key, entry, entry.fence, record)) return { inserted: true };
+        continue;
+      }
+      try {
+        // These string commands leave a hash alone if a fenced writer adopts
+        // the key after the read. Retry with the now-visible fence in that case.
+        const seconds = record?.ttlSeconds && record.ttlSeconds > 0 ? Math.floor(record.ttlSeconds) : undefined;
+        const expiration = seconds === undefined ? [] : seconds === 0 ? ['PXAT', '1'] : ['EX', String(seconds)];
+        const result = record === null
+          ? await command(client, ['GETDEL', storageKey])
+          : await command(client, ['SET', storageKey, JSON.stringify(record), insertOnly ? 'NX' : 'GET', ...expiration]);
+        if (insertOnly && result !== 'OK') {
+          const after = await read(key);
+          if (after.fence && !after.record) continue;
+          return { inserted: false, ...(after.record ? { existing: after.record } : {}) };
+        }
+      } catch (error) {
+        if (isWrongType(error)) continue;
+        throw error;
+      }
+      if (entry.record) await removeIndexEntries(client, prefix, entry.record);
+      if (record) await addIndexEntries(client, prefix, record);
+      return { inserted: true };
+    }
+    throw new Error('Redis unfenced directory mutation did not settle after concurrent writes');
+  }
 
   return {
     getProvisioningPlan() {
       return redisStoreProvisioningPlan(options);
     },
     async get(key) {
-      const value = await readRaw(key);
-      return value === null ? null : parseRecord(value);
+      return (await read(key)).record;
     },
     async put(record) {
-      const existing = await this.get(record.key);
-      if (existing) {
-        await removeIndexEntries(client, prefix, existing);
-      }
-      await writeRecord(client, prefix, record);
+      await mutateUnfenced(record.key, record);
     },
     async putIfAbsent(record) {
-      const result = await command(client, ['SET', recordKey(prefix, record.key), JSON.stringify(record), 'NX']);
-      if (result !== 'OK') {
-        const existing = await this.get(record.key);
-        return { inserted: false, ...(existing ? { existing } : {}) };
-      }
-      if (record.ttlSeconds && record.ttlSeconds > 0) {
-        await command(client, ['EXPIRE', recordKey(prefix, record.key), String(Math.floor(record.ttlSeconds))]);
-      }
-      await addIndexEntries(client, prefix, record);
-      return { inserted: true };
+      return mutateUnfenced(record.key, record, true);
     },
     async update(record) {
       await this.put(record);
       return record;
     },
     async delete(key) {
-      const existing = await this.get(key);
-      if (existing) {
-        await removeIndexEntries(client, prefix, existing);
-      }
-      await command(client, ['DEL', recordKey(prefix, key)]);
+      await mutateUnfenced(key, null);
     },
     async mutateFenced(input) {
       const next = directoryFence(input);
       const recordStorageKey = recordKey(prefix, input.key);
       const fenceStorageKey = `${prefix}dir:fence:${input.key}`;
-      const newIndexes = directoryIndexKeys(prefix, input.record);
-      const recordJson = input.record ? JSON.stringify(input.record) : '';
-      const ttl = input.record?.ttlSeconds;
-      if (ttl !== undefined && ttl > 0 && !Number.isSafeInteger(Math.ceil(ttl))) {
-        throw new Error('Invalid Redis directory TTL');
-      }
-      const expiration = ttl && ttl > 0 ? String(Math.max(1, Math.floor(ttl))) : '';
-      let discovered: string[] | undefined;
       for (let attempt = 0; attempt < 8; attempt++) {
-        const pair = await command(client, ['MGET', recordStorageKey, fenceStorageKey]);
-        if (!Array.isArray(pair) || pair.length !== 2) throw new Error('Invalid Redis directory snapshot');
-        const [rawRecord, rawFence] = pair as [string | null, string | null];
-        const current: RedisDirectoryFence | undefined = rawFence === null ? undefined : JSON.parse(rawFence);
-        const decision = directoryFenceDecision(current, next);
+        const entry = await read(input.key);
+        const decision = directoryFenceDecision(entry.fence, next);
         if (decision) return decision;
-        const { discover, deferred } = legacyIndexPlan(current, input, rawRecord !== null);
-        // Only fenced writers can race this, and they track their own indexes in
-        // the fence, so the result stays valid when the CAS below has to retry.
-        if (discover) discovered ??= await findLegacyDirectoryIndexes(client, prefix, recordStorageKey, input.key);
-        const oldIndexes = new Set([
-          ...(current
-            ? current.indexKeys ?? []
-            : directoryIndexKeys(prefix, rawRecord === null ? null : parseRecord(rawRecord))),
-          ...(discover ? discovered ?? [] : []),
-        ]);
-        const removed = [...oldIndexes].filter((key) => !newIndexes.includes(key));
-        const stored: RedisDirectoryFence = {
-          ...next,
-          ...deferred,
-          ...(newIndexes.length ? { indexKeys: newIndexes } : {}),
-        };
-        const keys = [recordStorageKey, fenceStorageKey, ...removed, ...newIndexes];
-        const result = await command(client, [
-          'EVAL', MUTATE_DIRECTORY, String(keys.length), ...keys,
-          rawRecord ?? '', rawFence ?? '', recordJson, expiration,
-          String(removed.length), input.key, JSON.stringify(stored),
-        ]);
-        if (result === 1) return 'applied';
-        if (result !== 0) throw new Error('Invalid Redis directory mutation result');
+        const { discover, deferred } = legacyIndexPlan(entry.fence, input, entry.record !== null);
+        const discovered = discover
+          ? await findLegacyDirectoryIndexes(client, prefix, recordStorageKey, input.key, entry.record)
+          : [];
+        if (await writeFencedEntry(client, prefix, input.key, entry, { ...next, ...deferred }, input.record, discovered)) {
+          return 'applied';
+        }
       }
       throw new Error('Redis fenced directory mutation did not settle after concurrent writes');
     },
@@ -253,11 +258,11 @@ export function redisIndexedDirectoryStore(
       const queriedIndexKey = indexKey(prefix, input.index, input.value);
       const keys = await command(client, ['SMEMBERS', queriedIndexKey]);
       const allKeys = Array.isArray(keys) ? keys.map(String) : [];
-      const entries = await Promise.all(allKeys.map(async (key) => ({ key, raw: await readRaw(key) })));
+      const entries = await Promise.all(allKeys.map(async (key) => ({ key, ...await read(key) })));
       const stale: typeof entries = [];
       const liveRecords: IndexedDirectoryRecord[] = [];
       for (const entry of entries) {
-        const record = entry.raw === null ? null : parseRecord(entry.raw);
+        const { record } = entry;
         if (
           record
           && normalizeIndexValues(record.indexes?.[input.index]).includes(input.value)
@@ -320,11 +325,70 @@ function isCrossSlot(error: unknown): boolean {
   return error instanceof Error && error.message.includes('CROSSSLOT');
 }
 
+function isWrongType(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('WRONGTYPE');
+}
+
+async function readDirectoryEntry(client: RedisCommandClient, key: string) {
+  let raw: string | null;
+  let rawFence: string | null = null;
+  try {
+    const value = await command(client, ['GET', key]);
+    raw = typeof value === 'string' ? value : null;
+  } catch (error) {
+    if (!isWrongType(error)) throw error;
+    const fields = await command(client, ['HMGET', key, 'record', 'fence']);
+    if (!Array.isArray(fields) || fields.length !== 2 || typeof fields[1] !== 'string') {
+      throw new Error('Invalid Redis directory hash');
+    }
+    [raw, rawFence] = fields as [string | null, string];
+  }
+  return {
+    raw,
+    rawFence,
+    record: raw === null ? null : parseRecord(raw),
+    fence: rawFence === null ? undefined : JSON.parse(rawFence) as RedisDirectoryFence,
+  };
+}
+
+async function writeFencedEntry(
+  client: RedisCommandClient,
+  prefix: string,
+  key: string,
+  entry: Awaited<ReturnType<typeof readDirectoryEntry>>,
+  fence: DirectoryFence,
+  record: IndexedDirectoryRecord | null,
+  discovered: readonly string[] = [],
+): Promise<boolean> {
+  const ttl = record?.ttlSeconds;
+  // Bound HEXPIRE's millisecond deadline before the script makes any writes.
+  if (ttl !== undefined && ttl > 0 && Math.ceil(ttl) > 2 ** 31 - 1) {
+    throw new Error('Invalid Redis directory TTL');
+  }
+  const expiration = ttl && ttl > 0 ? String(Math.max(1, Math.floor(ttl))) : '';
+  const newIndexes = directoryIndexKeys(prefix, record);
+  const oldIndexes = new Set([
+    ...(entry.fence?.indexKeys ?? directoryIndexKeys(prefix, entry.record)),
+    ...discovered,
+  ]);
+  const removed = [...oldIndexes].filter((index) => !newIndexes.includes(index));
+  const stored: RedisDirectoryFence = { ...fence, indexKeys: newIndexes };
+  const keys = [recordKey(prefix, key), ...removed, ...newIndexes];
+  const result = await command(client, [
+    'EVAL', MUTATE_DIRECTORY, String(keys.length), ...keys,
+    entry.raw ?? '', entry.rawFence ?? '', record ? JSON.stringify(record) : '', expiration,
+    String(removed.length), key, JSON.stringify(stored),
+  ]);
+  if (result !== 0 && result !== 1) throw new Error('Invalid Redis directory mutation result');
+  return result === 1;
+}
+
 async function findLegacyDirectoryIndexes(
   client: RedisCommandClient,
   prefix: string,
   recordStorageKey: string,
   key: string,
+  record: IndexedDirectoryRecord | null,
 ): Promise<string[]> {
   const marker = 'dir:index:';
   const ownPrefix = `${prefix}${marker}`;
@@ -334,6 +398,7 @@ async function findLegacyDirectoryIndexes(
   }
   const pattern = `${ownPrefix.replace(/[\\*?\[\]]/g, '\\$&')}*`;
   const indexes = new Set<string>();
+  const currentIndexes = directoryIndexKeys(prefix, record);
   let cursor = '0';
   do {
     const page = await command(client, ['EVAL', SCAN_DIRECTORY_INDEXES, '1', recordStorageKey, cursor, pattern]);
@@ -341,25 +406,32 @@ async function findLegacyDirectoryIndexes(
       throw new Error('Invalid Redis directory index scan');
     }
     cursor = page[0];
-    // A second marker means the set can belong to a directory with a nested prefix.
-    const owned = (page[1] as string[]).filter((index) => !index.slice(ownPrefix.length).includes(marker));
-    await Promise.all(owned.map(async (index) => {
-      if (await command(client, ['SISMEMBER', index, key]) === 1) indexes.add(index);
+    await Promise.all((page[1] as string[]).map(async (index) => {
+      if (await command(client, ['SISMEMBER', index, key]) !== 1) return;
+      const nested = await nestedIndexOwner(client, index, marker, ownPrefix.length, key);
+      if (!nested.possible) {
+        indexes.add(index);
+      } else if (!record || !nested.confirmed || currentIndexes.includes(index)) {
+        throw new Error('Redis cannot attribute legacy directory indexes with overlapping prefixes');
+      }
     }));
   } while (cursor !== '0');
   return [...indexes];
 }
 
-async function writeRecord(
-  client: RedisCommandClient,
-  prefix: string,
-  record: IndexedDirectoryRecord,
-): Promise<void> {
-  await command(client, ['SET', recordKey(prefix, record.key), JSON.stringify(record)]);
-  if (record.ttlSeconds && record.ttlSeconds > 0) {
-    await command(client, ['EXPIRE', recordKey(prefix, record.key), String(Math.floor(record.ttlSeconds))]);
+async function nestedIndexOwner(
+  client: RedisCommandClient, index: string, marker: string, offset: number, key: string,
+): Promise<{ possible: boolean; confirmed: boolean }> {
+  let possible = false;
+  for (let split = index.indexOf(marker, offset); split !== -1; split = index.indexOf(marker, split + marker.length)) {
+    const separator = index.indexOf(':', split + marker.length);
+    if (separator === -1 || separator === index.length - 1) continue;
+    possible = true;
+    const nestedPrefix = index.slice(0, split);
+    const entry = await readDirectoryEntry(client, recordKey(nestedPrefix, key));
+    if (directoryIndexKeys(nestedPrefix, entry.record).includes(index)) return { possible, confirmed: true };
   }
-  await addIndexEntries(client, prefix, record);
+  return { possible, confirmed: false };
 }
 
 async function addIndexEntries(
