@@ -944,6 +944,60 @@ const client = createDatafnClient({
 
 ---
 
+## Request budgets in tests
+
+Import `expectRequests` from `@datafn/client/testing`. For a unit test, give the
+instrumented `fetch` to the transport under test. Supply a fetch stub to avoid
+making a network call.
+
+```typescript
+import { DefaultHttpTransport } from "@datafn/client";
+import { expectRequests } from "@datafn/client/testing";
+
+await expectRequests(async (fetch) => {
+  const remote = new DefaultHttpTransport("https://example.test/datafn", { fetch });
+  await remote.query({ resource: "tasks", version: 1 });
+}, {
+  name: "read tasks",
+  max: { query: 1 },
+  fetch: async () => Response.json({ ok: true, result: [] }),
+});
+```
+
+For a browser test, give the helper the page before performing the action.
+
+```typescript
+import { expectRequests } from "@datafn/client/testing";
+
+await expectRequests(async () => {
+  await page.getByRole("button", { name: "Refresh tasks" }).click();
+}, {
+  page,
+  name: "refresh tasks",
+  max: { query: 2, session: 1 },
+  sessionPath: "/api/session",
+});
+```
+
+A numeric `max` limits the total. A map limits the types it lists. Each HTTP
+request counts once, including a request that carries a batch. The default DataFn
+path is `/datafn`. Set `datafnPath` to the path where the app mounts DataFn and
+`sessionPath` to the exact pathname of its session check.
+
+The helper waits for the flow to finish, observed requests to settle, and a
+period of `quietMs` (default 1000) with no new requests. A fetch request settles
+when the wrapped fetch resolves or rejects. A page request settles on its
+`requestfinished` or `requestfailed` event. The deadline for the whole measurement
+is `timeoutMs` (default 25000).
+
+Use `eachStorageMode(({ storage, expectRequests }) => ...)` to run the same unit
+test with no storage and with a fresh `MemoryStorageAdapter`. Pass `storage` to
+the client and return the counts from the supplied `expectRequests`, which labels
+each result with its storage mode. In Node, call `writeRequestCounts()` after the
+runs to save totals and limits to `.superfunctions/request-counts.json`. Use
+static labels for flow names. Request bodies, filters, and record IDs are omitted
+from the report.
+
 ## Exports
 
 ```typescript
