@@ -1,22 +1,43 @@
 import type { DatafnError, DatafnSignal } from "@datafn/core";
 
+type DerivedSignal<TValue> = DatafnSignal<TValue> & { readonly valueDropped: boolean; readonly namespaceChanges: number };
+
+/**
+ * Whether the signal let go of its value because the client changed its
+ * namespace, and has no new one yet. There is nothing to derive from it then.
+ */
+function isValueDropped(signal: DatafnSignal<any>): boolean {
+  return (signal as { valueDropped?: boolean }).valueDropped === true;
+}
+
+/** Tells whether an app's function changed the namespace while it ran. */
+function namespaceChanges(...signals: readonly DatafnSignal<any>[]): number {
+  return signals.reduce((sum, signal) => sum + ((signal as any).namespaceChanges ?? 0), 0);
+}
+
 export function mapSignal<TSource, TValue>(
   source: DatafnSignal<TSource>,
   mapper: (value: TSource) => TValue,
 ): DatafnSignal<TValue> {
   let lastValue: TValue | undefined;
   let currentError: DatafnError | null = null;
+  const map = (value: TSource): TValue =>
+    value === undefined && isValueDropped(source) ? (undefined as TValue) : mapper(value);
 
-  return {
+  const signal: DerivedSignal<TValue> = {
     get(): TValue {
-      const value = source.get();
-      lastValue = mapper(value);
-      return lastValue;
+      const changes = namespaceChanges(source);
+      const value = map(source.get());
+      lastValue = changes === namespaceChanges(source) ? value : undefined;
+      return lastValue as TValue;
     },
     subscribe(handler: (value: TValue) => void): () => void {
       return source.subscribe((value) => {
         try {
-          lastValue = mapper(value);
+          const changes = namespaceChanges(source);
+          const mapped = map(value);
+          if (changes !== namespaceChanges(source)) return;
+          lastValue = mapped;
           currentError = null;
           handler(lastValue);
         } catch (error: any) {
@@ -43,7 +64,14 @@ export function mapSignal<TSource, TValue>(
     dispose(): void {
       source.dispose();
     },
+    get valueDropped(): boolean {
+      return isValueDropped(source);
+    },
+    get namespaceChanges(): number {
+      return namespaceChanges(source);
+    },
   };
+  return signal;
 }
 
 export type CombineSignalsOptions<TValue> = {
@@ -85,10 +113,12 @@ export function combineSignals<TValue>(
   let allUnsubs: Array<() => void> = [];
   let disposed = false;
 
-  return {
+  const signal: DerivedSignal<TValue> = {
     get(): TValue {
-      lastValue = compute();
-      return lastValue;
+      const changes = namespaceChanges(...sources);
+      const value = signal.valueDropped ? undefined : compute();
+      lastValue = changes === namespaceChanges(...sources) ? value : undefined;
+      return lastValue as TValue;
     },
     subscribe(handler: (value: TValue) => void): () => void {
       if (disposed) return () => {};
@@ -96,14 +126,21 @@ export function combineSignals<TValue>(
       let pending = false;
       let hasEmitted = false;
       let previousValue: TValue | undefined;
+      let lastChanges = -1;
       const flush = () => {
         pending = false;
         if (!subscriptionActive || disposed) return;
         try {
-          const nextValue = compute();
+          const dropped = signal.valueDropped;
+          const changes = namespaceChanges(...sources);
+          if (dropped && lastChanges === changes && signal.loading) return;
+          const nextValue = dropped ? (undefined as TValue) : compute();
           currentError = null;
-          if (hasEmitted && options.equals?.(previousValue, nextValue)) return;
-          hasEmitted = true;
+          // Values of two namespaces are not compared.
+          if (!dropped && hasEmitted && lastChanges === changes && options.equals?.(previousValue, nextValue)) return;
+          if (changes !== namespaceChanges(...sources)) return;
+          lastChanges = changes;
+          hasEmitted = !dropped;
           previousValue = nextValue;
           lastValue = nextValue;
           handler(nextValue);
@@ -119,7 +156,9 @@ export function combineSignals<TValue>(
       const scheduleEmit = () => {
         // Sources replaying their values while being subscribed are covered
         // by the first emit below.
-        if (subscribing || pending) return;
+        if (subscribing) return;
+        if (signal.valueDropped) return flush();
+        if (pending) return;
         pending = true;
         queueMicrotask(flush);
       };
@@ -154,5 +193,12 @@ export function combineSignals<TValue>(
       for (const unsub of allUnsubs) unsub();
       allUnsubs = [];
     },
+    get valueDropped(): boolean {
+      return sources.some(isValueDropped);
+    },
+    get namespaceChanges(): number {
+      return namespaceChanges(...sources);
+    },
   };
+  return signal;
 }
