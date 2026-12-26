@@ -24,9 +24,9 @@ function setup(bound: { namespace?: string; region?: string }, trustedContext?: 
   const logger = new Logger({ name: "admin", trustedContext, sinks: [(batch) => { events.push(...batch); }] });
   const boundScope = { ...scope, ...bound };
   const adapter = createLogFnAdminAdapter(createLogFnAdminService(logger, boundScope));
-  const emit = async (context?: Fields): Promise<LogEvent> => {
+  const emit = async (context?: Fields, requested: { namespace?: string; region?: string } = {}): Promise<LogEvent> => {
     await adapter.invoke("logfn.events.emit", { level: "info", message: "rotation due", context }, {
-      scope: { ...boundScope }, actor: { id: "operator_1" }, requestId: "request_1", correlationId: "correlation_1", source: "console",
+      scope: { ...boundScope, ...requested }, actor: { id: "operator_1" }, requestId: "request_1", correlationId: "correlation_1", source: "console",
     });
     return events.at(-1)!;
   };
@@ -83,6 +83,12 @@ describe("checked facts of an emitted event", () => {
   it("leaves out a region the scope does not have even when the logger has one", async () => {
     const { emit } = setup({}, { region: "logger_region", service: "billing" });
     expect((await emit()).trusted).toStrictEqual({ ...facts, service: "billing" });
+  });
+
+  it.each(["namespace", "region"])("writes no event when the request has another %s", async (qualifier) => {
+    const { emit, events } = setup(qualifiers);
+    await expect(emit({}, { [qualifier]: "other" })).rejects.toMatchObject({ code: "forbidden" });
+    expect(events).toEqual([]);
   });
 
   it("keeps every checked fact when the caller's context is over the event size limit", async () => {
