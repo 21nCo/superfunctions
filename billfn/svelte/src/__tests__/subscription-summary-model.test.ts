@@ -6,8 +6,8 @@ import { createBillFnSubscriptionSummaryStore } from '../index.js';
 const meta = { timestamp: '2026-01-01T00:00:00.000Z' };
 const periodEnd = '2026-02-01T00:00:00.000Z';
 const success = <T>(data: T) => ({ ok: true, data, meta });
-const failure = (code: string, status: number) => ({
-  ok: false, error: { code, message: 'Example failure', status, retryable: status >= 500 }, meta
+const failure = (code: string, status: number, details?: Record<string, unknown>) => ({
+  ok: false, error: { code, message: 'Example failure', status, retryable: status >= 500, ...(details ? { details } : {}) }, meta
 });
 
 const price = (priceId: string, provider = 'dodo', kind = 'subscription') => ({
@@ -87,6 +87,7 @@ describe('BillFn subscription summary', () => {
       { name: 'a failed renewal', reply: account(subscription({ status: 'grace' }), snapshot('starter', 'grace')), status: 'payment_due' },
       { name: 'an overdue renewal', reply: account(subscription({ status: 'past_due' }), snapshot('starter', 'grace')), status: 'payment_due' },
       { name: 'a hold', reply: account(subscription({ status: 'paused' }), snapshot('starter', 'inactive')), status: 'paused' },
+      { name: 'a hold that was canceled', reply: account(subscription({ status: 'paused', autoRenew: false }), snapshot('starter', 'inactive')), status: 'paused', endsAt: periodEnd },
       {
         name: 'a one-time purchase, which is not canceled',
         reply: account(subscription({ planKey: 'lifetime', priceId: 'lifetime_once', autoRenew: false, currentPeriodEnd: undefined }), snapshot('lifetime')),
@@ -129,6 +130,7 @@ describe('BillFn subscription summary', () => {
       { name: 'an entitlements error', path: '/entitlements', reply: failure('BILLFN_INTERNAL_ERROR', 500), code: 'BILLFN_INTERNAL_ERROR' },
       { name: 'a catalog error', path: '/catalog', reply: failure('BILLFN_INTERNAL_ERROR', 500), code: 'BILLFN_INTERNAL_ERROR' },
       { name: 'a catalog without plans', path: '/catalog', reply: success({}), code: 'BILLFN_INVALID_RESPONSE' },
+      { name: 'a catalog with an empty price', path: '/catalog', reply: success({ plans: [{ planKey: 'starter', prices: [null] }] }), code: 'BILLFN_INVALID_RESPONSE' },
       { name: 'entitlements without data', path: '/entitlements', reply: success(null), code: 'BILLFN_INVALID_RESPONSE' }
     ])('keeps the summary on $name and reloads an account without billing', async ({ path, reply, code }) => {
       const { store, replies, changes } = context;
@@ -223,7 +225,8 @@ describe('BillFn subscription summary', () => {
 
     it.each([
       { name: 'an error envelope', reply: failure('BILLFN_PRICE_NOT_ELIGIBLE', 403), code: 'BILLFN_PRICE_NOT_ELIGIBLE' },
-      { name: 'a reply without a subscription', reply: success({}), code: 'BILLFN_INVALID_RESPONSE' }
+      { name: 'a refusal by the provider', reply: failure('BILLFN_PROVIDER_ERROR', 502, { status: 422 }), code: 'BILLFN_PROVIDER_ERROR' },
+      { name: 'an unsupported provider', reply: failure('BILLFN_PROVIDER_UNSUPPORTED', 501), code: 'BILLFN_PROVIDER_UNSUPPORTED' }
     ])('fails on $name, reloads and can change again', async ({ reply, code }) => {
       const { store, replies, requests } = context;
       replies['/subscriptions/change'] = reply;
@@ -235,13 +238,34 @@ describe('BillFn subscription summary', () => {
       await expect(store.change(toPro)).resolves.toMatchObject({ ok: true });
     });
 
+    it.each([
+      { name: 'a provider timeout', reply: failure('BILLFN_PROVIDER_ERROR', 502), code: 'BILLFN_PROVIDER_ERROR' },
+      { name: 'a provider outage', reply: failure('BILLFN_PROVIDER_ERROR', 502, { status: 503 }), code: 'BILLFN_PROVIDER_ERROR' },
+      { name: 'an accepted change without its body', reply: failure('BILLFN_PROVIDER_ERROR', 502, { status: 200 }), code: 'BILLFN_PROVIDER_ERROR' },
+      { name: 'a conflict while the change is stored', reply: failure('BILLFN_CONFLICT', 409), code: 'BILLFN_CONFLICT' },
+      { name: 'a server error', reply: failure('BILLFN_INTERNAL_ERROR', 500), code: 'BILLFN_INTERNAL_ERROR' },
+      { name: 'a reply without a subscription', reply: success({}), code: 'BILLFN_INVALID_RESPONSE' }
+    ])('holds back another change after $name until it is confirmed or dismissed', async ({ reply, code }) => {
+      const { store, replies, changes } = context;
+      replies['/subscriptions/change'] = reply;
+      await expect(store.change({ ...toPro, effectiveAt: 'next_renewal' })).resolves.toMatchObject({ ok: false, error: { code } });
+      await store.refresh();
+      expect(get(store)).toMatchObject({ changeStatus: 'unconfirmed', change: { error: { code } }, plan: { planKey: 'starter' }, error: null });
+      const refused = { ok: false, error: { code: 'BILLFN_CHANGE_NOT_AVAILABLE', details: { reason: 'outcome_unknown' } } };
+      await expect(store.change(toPro)).resolves.toMatchObject(refused);
+      expect(changes).toHaveLength(1);
+      store.clearChange();
+      replies['/subscriptions/change'] = changed();
+      await expect(store.change(toPro)).resolves.toMatchObject({ ok: true });
+    });
+
     it('does not repeat a change with an unknown outcome, and shows that it succeeded', async () => {
       const { store, replies, changes } = context;
       replies['/subscriptions/change'] = Promise.reject(new Error('Example connection loss'));
       replies['/entitlements'] = failure('BILLFN_INTERNAL_ERROR', 500);
       await expect(store.change(toPro)).resolves.toMatchObject({ ok: false, error: { code: 'BILLFN_NETWORK_ERROR' } });
-      expect(get(store).changeStatus).toBe('failed');
-      await expect(store.change(toPro)).resolves.toMatchObject({ ok: false, error: { code: 'BILLFN_INTERNAL_ERROR' } });
+      expect(get(store)).toMatchObject({ changeStatus: 'unconfirmed', error: { error: { code: 'BILLFN_INTERNAL_ERROR' } } });
+      await expect(store.change(toPro)).resolves.toMatchObject({ ok: false, error: { code: 'BILLFN_CHANGE_NOT_AVAILABLE' } });
       expect(changes).toHaveLength(1);
       replies['/entitlements'] = onPro;
       await store.refresh();
@@ -261,6 +285,22 @@ describe('BillFn subscription summary', () => {
       await store.refresh();
       expect(get(store)).toMatchObject({ changeStatus: 'succeeded', change: null });
       await expect(store.change({ targetPriceId: 'starter_month' })).resolves.toMatchObject({ ok: true });
+    });
+
+    it.each(['pending', 'paused'])('does not take a %s replacement on the new price for a finished change', async (status) => {
+      const { store, replies, changes } = context;
+      replies['/subscriptions/change'] = needsPayment;
+      await store.change(toPro);
+      replies['/entitlements'] = account(
+        subscription({ id: 'sub_replacement', planKey: 'pro', priceId: 'pro_month', status }), snapshot('pro', 'inactive')
+      );
+      await store.refresh();
+      expect(get(store)).toMatchObject({ status, changeStatus: 'requires_action', change: needsPayment });
+      await expect(store.change(toPro)).resolves.toMatchObject({ ok: false, error: { details: { reason: 'action_required' } } });
+      expect(changes).toHaveLength(1);
+      replies['/entitlements'] = onPro;
+      await store.refresh();
+      expect(get(store)).toMatchObject({ changeStatus: 'succeeded', change: null });
     });
 
     it('allows another change after the required action is dismissed', async () => {
@@ -338,6 +378,23 @@ describe('BillFn subscription summary', () => {
       slow.resolve(needsPayment);
       await expect(changing).resolves.toMatchObject({ ok: false, error: { code: 'BILLFN_CHANGE_RESET' } });
       expect(get(store)).toMatchObject({ loading: false, status: null, billing: null, changeStatus: 'idle', change: null });
+    });
+
+    it('gives the host nothing when the account changes during the reload after a change', async () => {
+      const { store, replies } = context;
+      const slow = deferred();
+      replies['/subscriptions/change'] = needsPayment;
+      replies['/entitlements'] = slow.promise;
+      const reloading = new Promise<void>((resolve) => {
+        store.subscribe(({ changeStatus, loading }) => { if (changeStatus === 'requires_action' && loading) resolve(); });
+      });
+      const changing = store.change(toPro);
+      await reloading;
+      const other = store.refresh({ subject: { principalId: 'user_b' } });
+      slow.resolve(account());
+      await expect(changing).resolves.toMatchObject({ ok: false, error: { code: 'BILLFN_CHANGE_RESET' } });
+      await other;
+      expect(get(store)).toMatchObject({ status: 'active', changeStatus: 'idle', change: null });
     });
 
     it('sends nothing when a subscriber resets as the change starts', async () => {

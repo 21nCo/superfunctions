@@ -53,7 +53,9 @@ export async function settle<T>(request: () => Promise<Envelope<T>>): Promise<En
 export function toUsableCatalog(reply: Envelope<BillFnCatalog>): Envelope<BillFnCatalog> {
   if (!reply.ok) return reply;
   const plans = reply.data?.plans;
-  return Array.isArray(plans) && plans.every((plan) => Array.isArray(plan?.prices)) ? reply : invalidResponse('catalog');
+  const usable = Array.isArray(plans)
+    && plans.every((plan) => Array.isArray(plan?.prices) && plan.prices.every((price) => price !== null));
+  return usable ? reply : invalidResponse('catalog');
 }
 
 /** Identifies a subject by its query, whatever order its fields are in. */

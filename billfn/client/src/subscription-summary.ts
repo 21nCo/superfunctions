@@ -19,7 +19,7 @@ import type { BillFnClient, BillFnClientErrorEnvelope } from './types.js';
  * - `pending`: the first payment is not confirmed yet.
  * - `trialing`, `active`: running; a one-time purchase is `active`.
  * - `payment_due`: a renewal payment failed; access continues for now.
- * - `paused`: on hold.
+ * - `paused`: on hold; `billing.endsAt` is set when it was also canceled.
  * - `canceled`: runs until `billing.endsAt` and does not renew.
  * - `ended`: the account had a plan and has no access now.
  */
@@ -44,7 +44,7 @@ export interface BillFnBillingSummary {
   price: BillFnPriceDefinition | null;
   /** The next renewal of an `active` or `trialing` subscription. */
   renewsAt: string | null;
-  /** When a `canceled` subscription ends. */
+  /** When a `canceled` subscription ends, or a `paused` one that was canceled during its hold. */
   endsAt: string | null;
 }
 
@@ -60,9 +60,11 @@ export interface BillFnSubscriptionSummaryData {
  * - `succeeded`: the account is on the new price.
  * - `scheduled`: accepted for the next renewal; the current price stays until then.
  * - `requires_action`: the host runs the `clientAction` of `change`, such as a payment page, and then refreshes.
- * - `failed`: `change` holds the error envelope.
+ * - `unconfirmed`: `change` holds an error envelope that leaves open whether the change was applied.
+ * - `failed`: the change was refused; `change` holds the error envelope.
  */
-export type BillFnPlanChangeStatus = 'idle' | 'changing' | 'succeeded' | 'scheduled' | 'requires_action' | 'failed';
+export type BillFnPlanChangeStatus =
+  | 'idle' | 'changing' | 'succeeded' | 'scheduled' | 'requires_action' | 'unconfirmed' | 'failed';
 
 export interface BillFnSubscriptionSummaryState extends BillFnSubscriptionSummaryData {
   loading: boolean;
@@ -98,12 +100,16 @@ export interface BillFnSubscriptionSummary {
    * Changes the loaded subscription to another price of its provider, then reloads. The server decides whether the
    * account may have a price with an `eligibility` tag.
    *
-   * It sends nothing and leaves the state as it was while another change is running or requires action
+   * It sends nothing and leaves the state as it was while another change is running, requires action or is unconfirmed
    * (`BILLFN_CHANGE_NOT_AVAILABLE`), during a refresh (`BILLFN_SUBSCRIPTION_LOADING`), and after a failed refresh (that
-   * refresh's error). So a change whose outcome is unknown cannot be repeated before a refresh shows the outcome.
+   * refresh's error). An unconfirmed change blocks until a refresh shows the account on the new price or `clearChange()`
+   * dismisses it: a refresh that shows the old price proves nothing, because the server may learn of the change later.
    */
   change(input: BillFnPlanChangeInput): Promise<BillFnChangeSubscriptionResponse | BillFnClientErrorEnvelope>;
-  /** Dismisses the last change, also one that requires action. It does not undo it, and ignores a running change. */
+  /**
+   * Dismisses the last change, also one that requires action or is unconfirmed, so that another can be sent. It does not
+   * undo it, and ignores a running change.
+   */
   clearChange(): void;
   /** Forgets everything, for example when the account changes. Late replies are ignored. */
   reset(): void;
@@ -113,6 +119,12 @@ interface ChangeTarget {
   subscriptionId: string;
   planKey: string;
   priceId: string;
+}
+
+/** The change that blocks another one. */
+interface HeldChange {
+  reason: 'change_running' | 'action_required' | 'outcome_unknown';
+  target: ChangeTarget;
 }
 
 interface Loaded {
@@ -135,10 +147,7 @@ export function createBillFnSubscriptionSummary(
   let subject: BillableSubject | undefined;
   let loaded: Loaded | null = null;
   let loadError: BillFnClientErrorEnvelope | null = null;
-  let changing = false;
-  let actionRequired = false;
-  /** The target of a change that failed or requires action, until a load shows the account on it. */
-  let unconfirmed: ChangeTarget | null = null;
+  let held: HeldChange | null = null;
   let latestLoad = 0;
   let settledLoad = 0;
   let resets = 0;
@@ -171,12 +180,11 @@ export function createBillFnSubscriptionSummary(
       loaded = next;
       loadError = null;
       const { subscription } = next.entitlements;
-      const confirmed = unconfirmed !== null
-        && subscription?.priceId === unconfirmed.priceId && subscription.planKey === unconfirmed.planKey;
-      if (confirmed) {
-        unconfirmed = null;
-        actionRequired = false;
-      }
+      // A replacement subscription can be on the target price before it is paid, so it must also be running.
+      const confirmed = held !== null && held.reason !== 'change_running'
+        && subscription?.priceId === held.target.priceId && subscription.planKey === held.target.planKey
+        && subscription.status !== 'pending' && subscription.status !== 'paused';
+      if (confirmed) held = null;
       update({
         ...summary, loading: false, error: null, usage, ...(confirmed ? { changeStatus: 'succeeded', change: null } : {})
       });
@@ -190,9 +198,7 @@ export function createBillFnSubscriptionSummary(
     subject = undefined;
     loaded = null;
     loadError = null;
-    changing = false;
-    actionRequired = false;
-    unconfirmed = null;
+    held = null;
     update(createInitialState());
   }
 
@@ -206,10 +212,8 @@ export function createBillFnSubscriptionSummary(
       return load();
     },
     async change({ planKey, ...input }) {
-      if (changing || actionRequired) {
-        return changeError('BILLFN_CHANGE_NOT_AVAILABLE', 409, 'Another plan change is not finished', {
-          reason: changing ? 'change_running' : 'action_required'
-        });
+      if (held) {
+        return changeError('BILLFN_CHANGE_NOT_AVAILABLE', 409, 'Another plan change is not finished', { reason: held.reason });
       }
       if (latestLoad !== settledLoad || (!loaded && !loadError)) {
         return err({
@@ -219,40 +223,38 @@ export function createBillFnSubscriptionSummary(
       if (loadError || !loaded) return loadError ?? invalidResponse('entitlements');
       const target = findChangeTarget(loaded, input.targetPriceId, planKey);
       if ('ok' in target) {
-        unconfirmed = null;
         update({ changeStatus: 'failed', change: target });
         return target;
       }
       const startedAt = resets;
       const request = { ...input, subject, subscriptionId: target.subscriptionId };
-      changing = true;
-      unconfirmed = null;
+      held = { reason: 'change_running', target };
       update({ changeStatus: 'changing', change: null });
       // A subscriber can reset the model during an update.
       if (startedAt !== resets) return changeReset();
       const reply = await settle(() => client.changeSubscription(request));
       // A reset may mean another account: its host must not run this change's action.
       if (startedAt !== resets) return changeReset();
-      changing = false;
       const change = reply.ok && !(reply.data?.subscription && reply.data.operationStatus)
         ? invalidResponse('subscription change')
         : reply;
-      actionRequired = change.ok && change.data.operationStatus === 'requires_action';
-      if (!change.ok || actionRequired) unconfirmed = target;
+      const changeStatus = toChangeStatus(change);
+      held = changeStatus === 'requires_action'
+        ? { reason: 'action_required', target }
+        : changeStatus === 'unconfirmed' ? { reason: 'outcome_unknown', target } : null;
       if (change.ok) {
         const { subscription: changed, entitlements } = change.data;
         loaded = { ...loaded, entitlements: { ...loaded.entitlements, subscription: changed, entitlements } };
       }
       // A load that started before the reply may show the old plan, so the one below replaces it.
-      update({ ...(change.ok ? toSummary(loaded) : {}), changeStatus: toChangeStatus(change), change });
+      update({ ...(change.ok ? toSummary(loaded) : {}), changeStatus, change });
       if (startedAt !== resets) return changeReset();
       await load();
-      return change;
+      return startedAt === resets ? change : changeReset();
     },
     clearChange() {
-      if (changing) return;
-      actionRequired = false;
-      unconfirmed = null;
+      if (held?.reason === 'change_running') return;
+      held = null;
       update({ changeStatus: 'idle', change: null });
     },
     reset
@@ -276,6 +278,8 @@ function toSummary({ plans, entitlements: { entitlements: snapshot, subscription
   const billedPlan = findPlan(subscription.planKey);
   const { priceId, provider, currentPeriodEnd, trialEnd, cancelAt } = subscription;
   const renews = !oneTime && (status === 'active' || status === 'trialing');
+  // A cancellation during a hold keeps the hold. A `pending` one never started, so it has no end, only no renewal yet.
+  const ends = status === 'canceled' || (status === 'paused' && !oneTime && subscription.autoRenew === false);
   return {
     status,
     plan,
@@ -284,7 +288,7 @@ function toSummary({ plans, entitlements: { entitlements: snapshot, subscription
       plan: billedPlan,
       price: billedPlan?.prices.find((price) => price.priceId === priceId && price.provider === provider) ?? null,
       renewsAt: (renews && ((status === 'trialing' && trialEnd) || currentPeriodEnd)) || null,
-      endsAt: (status === 'canceled' && (cancelAt || currentPeriodEnd)) || null
+      endsAt: (ends && (cancelAt || currentPeriodEnd)) || null
     }
   };
 }
@@ -322,9 +326,19 @@ function findChangeTarget(
 }
 
 function toChangeStatus(change: BillFnChangeSubscriptionResponse | BillFnClientErrorEnvelope): BillFnPlanChangeStatus {
-  if (!change.ok) return 'failed';
+  if (!change.ok) return isRefusal(change) ? 'failed' : 'unconfirmed';
   if (change.data.operationStatus === 'requires_action') return 'requires_action';
   return change.data.changeRequest?.effectiveAt === 'next_renewal' ? 'scheduled' : 'succeeded';
+}
+
+/** Whether an error proves that the change was not applied; any other one may have followed an applied change. */
+function isRefusal({ error }: BillFnClientErrorEnvelope): boolean {
+  if (error.code === 'BILLFN_PROVIDER_UNSUPPORTED') return true;
+  // BillFn reports a provider's refusal and its silence with the same code; only a refusal has the provider's status.
+  const fromProvider = error.code === 'BILLFN_PROVIDER_ERROR';
+  const status = Number(fromProvider ? error.details?.status : error.status);
+  // A request timeout proves nothing. BillFn's own conflict can come up while it stores a change the provider applied.
+  return status >= 400 && status < 500 && status !== 408 && (fromProvider || status !== 409);
 }
 
 function changeReset(): BillFnClientErrorEnvelope {
