@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import type { TableSchema } from '@superfunctions/db';
+import type { PlacementIndexId } from '@superfunctions/project';
 import type { DatabaseColumn, DatabaseTable } from './introspection.js';
 import type { TableDiff } from './schema-diff.js';
 
@@ -46,7 +47,7 @@ export interface PostgresRenderedPlan {
   tables: readonly TableSchema[];
 }
 
-export type PlacementIndexId = string | { unresolved: string };
+export type { PlacementIndexId };
 
 function assertPostgresIdentifier(identifier: string, limit: number): void {
   if (!identifier || identifier.includes('\0') || Buffer.byteLength(identifier) > limit) {
