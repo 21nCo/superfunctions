@@ -81,12 +81,7 @@ describe("direct-mode debounced writes", () => {
     const inFlight = deferred();
     const applyWrite = send.getMockImplementation()!;
     send.mockImplementationOnce(async (write) => { await inFlight.wait; return applyWrite(write); });
-    const before = vi.fn((_ctx, write) => {
-      expect(write).not.toHaveProperty("mutationId");
-      return write;
-    });
-    const after = vi.fn();
-    create({ plugins: [hook({ beforeMutation: before, afterMutation: after })] });
+    create();
     const done = vi.fn();
     const context = { editor: "test-editor" };
     const edits = Array.from({ length: 30 }, (_, index) =>
@@ -102,9 +97,6 @@ describe("direct-mode debounced writes", () => {
     inFlight.release();
     await Promise.all(edits);
     expect(done).toHaveBeenCalledTimes(30);
-    expect(before).toHaveBeenCalledTimes(30);
-    expect(after).toHaveBeenCalledTimes(30);
-    expect(after.mock.calls[0][1].record).toEqual({ status: "status-0" });
     expect(events).toMatchObject([{ type: "mutation_applied", record: { title: "title-29", status: "status-28" } }]);
   });
 
@@ -153,131 +145,22 @@ describe("direct-mode debounced writes", () => {
     expect(rows.get("task:a")).toEqual({ title: "new", status: "last" });
   });
 
-  it("flushes an edit with an async hook before relating to its new record", async () => {
-    const preparing = deferred();
-    const ordinary = send.getMockImplementation()!;
-    send.mockImplementation(async (write) => {
-      if (write.operation === "relate") expect(rows.has("task:a")).toBe(true);
-      return ordinary(write);
-    });
-    create({ plugins: [hook({
-      async beforeMutation(_ctx, write) {
-        if ((write as { operation: string }).operation === "merge") await preparing.wait;
-        return write;
-      },
-    })] });
+  it("flushes a held edit before relating to the record it creates", async () => {
+    create();
     const held = client.mutate(edit({ title: "new" }));
     const link = client.mutate(mutation("relate", { id: "task:b", relations: { links: ["task:a"] } }));
-    await settle();
-    const callsWhilePreparing = send.mock.calls.length;
-    preparing.release();
     await Promise.all([held, link]);
-    expect(callsWhilePreparing).toBe(0);
     expect(send.mock.calls.map(([write]) => write.operation)).toEqual(["merge", "relate"]);
   });
 
-  it("allows a write to the destination during a move hook, and orders one after preparation", async () => {
-    const moved = deferred();
-    create({ plugins: [hook({
-      async beforeMutation(_ctx, input) {
-        const write = input as { operation: string };
-        if (write.operation !== "merge") return write;
-        await moved.wait;
-        return { ...write, id: "task:b" };
-      },
-    })] });
-    const held = client.mutate(edit({ title: "moved" }));
-    await client.mutate(mutation("delete", { id: "task:b" }));
-    expect(send.mock.calls.map(([write]) => write.operation)).toEqual(["delete"]);
-    moved.release();
-    await settle();
-    const remove = client.mutate(mutation("delete", { id: "task:b" }));
-    await Promise.all([held, remove]);
-    expect(send.mock.calls.map(([write]) => [write.operation, write.id])).toEqual([
-      ["delete", "task:b"], ["merge", "task:b"], ["delete", "task:b"],
-    ]);
-    expect(rows.has("task:b")).toBe(false);
-  });
-
-  it("lets a prerequisite after-hook flush while the outer hook is waiting", async () => {
-    create({ plugins: [hook({
-      async beforeMutation(_ctx, input) {
-        const write = input as { operation: string; id: string };
-        if (write.operation === "merge" && write.id === "task:a") {
-          await Promise.resolve();
-          await client.mutate(mutation("replace", { id: "task:b", record: { title: "prerequisite" } }));
-        }
-        return write;
-      },
-      async afterMutation(_ctx, input) {
-        if ((input as { id: string }).id === "task:b") await client.flush();
-      },
-    })] });
-    const held = client.mutate(edit({ title: "outer" }));
-    const remove = client.task.delete("task:a");
-    await Promise.all([held, remove]);
-    expect(send.mock.calls.map(([write]) => [write.operation, write.id])).toEqual([
-      ["replace", "task:b"], ["merge", "task:a"], ["delete", "task:a"],
-    ]);
-  });
-
-  it("flushes a held edit while the next matching hook awaits a prerequisite", async () => {
-    create({ plugins: [hook({
-      async beforeMutation(_ctx, input) {
-        const write = input as { record?: { title?: string } };
-        if (write.record?.title === "needs prerequisite") {
-          await client.mutate(mutation("replace", { id: "task:b", record: { title: "done" } }));
-        }
-        return write;
-      },
-    })] });
-    const held = client.mutate(edit({ title: "first" }));
-    await settle();
-    const waiting = client.mutate(edit({ title: "needs prerequisite" }));
-    await Promise.all([held, waiting, client.flush()]);
-    expect(send.mock.calls.map(([write]) => [write.operation, write.id])).toEqual([
-      ["merge", "task:a"], ["replace", "task:b"], ["merge", "task:a"],
-    ]);
-  });
-
-  it("keeps a later delete behind a prepared batch waiting on an earlier hook", async () => {
-    const preparing = deferred();
-    create({ plugins: [hook({
-      async beforeMutation(_ctx, write) {
-        if ((write as { id: string }).id === "task:a") await preparing.wait;
-        return write;
-      },
-    })] });
-    const first = client.mutate(edit({ title: "earlier" }));
-    const batch = client.mutate([mutation("delete"), mutation("merge", { id: "task:b", record: { title: "new" } })]);
-    const remove = client.task.delete("task:b");
-    await settle();
-    const callsWhilePreparing = send.mock.calls.length;
-    preparing.release();
-    await Promise.all([first, batch, remove]);
-    expect(callsWhilePreparing).toBe(0);
-    expect(rows.has("task:b")).toBe(false);
-  });
-
-  it("keeps a shared relation target and a transactional read behind a preparing edit", async () => {
-    const preparing = deferred();
-    create({ plugins: [hook({
-      async beforeMutation(_ctx, write) {
-        if ((write as { operation: string }).operation === "merge") await preparing.wait;
-        return write;
-      },
-    })] });
-    const held = client.mutate(edit({ title: "parent" }));
-    const link = (id: string) => client.mutate(mutation("relate", { id, relations: { links: [{ $ref: "task:child" }] } }));
-    const first = link("task:a");
-    const second = link("task:b");
-    const read = client.transact({ steps: [{ query: { resource: "task", version: 1, filters: { id: "task:a" } } }] });
-    await settle();
-    const beforeParent = [send.mock.calls.length, transact.mock.calls.length];
-    preparing.release();
-    await Promise.all([held, first, second, read]);
-    expect(beforeParent).toEqual([0, 0]);
-    expect(send.mock.calls.map(([write]) => write.id)).toEqual(["task:a", "task:a", "task:b"]);
+  it.each(["beforeMutation", "afterMutation"] as const)("sends each edit immediately in order with a client %s hook", async (name) => {
+    const observed = vi.fn();
+    create({ plugins: [hook({ [name]: observed })] });
+    const first = edit({ title: "first" });
+    const second = edit({ title: "second" });
+    await Promise.all([client.mutate(first), client.mutate(second)]);
+    expect(send.mock.calls).toEqual([[first], [second]]);
+    expect(observed).toHaveBeenCalledTimes(2);
   });
 
   it("keeps draining when a compatible-looking edit has invalid context", async () => {
@@ -286,18 +169,14 @@ describe("direct-mode debounced writes", () => {
     await settle();
     const invalid = expect(client.mutate(edit({ title: "invalid" }, { context: { value: BigInt(1) } })))
       .rejects.toMatchObject({ code: "DFQL_INVALID" });
-    await Promise.all([held, invalid, client.flush()]);
+    const malformed = expect(client.mutate({ operation: "delete", id: "task:a" }))
+      .rejects.toMatchObject({ code: "DFQL_INVALID" });
+    await Promise.all([invalid, malformed]);
+    expect(send).not.toHaveBeenCalled();
+    await advanceWindow();
+    await held;
     expect(send).toHaveBeenCalledTimes(1);
     expect(rows.get("task:a")).toEqual({ title: "valid" });
-  });
-
-  it("lets an after-mutation hook flush once the write has its answer", async () => {
-    const after = vi.fn(async () => client.flush());
-    create({ plugins: [hook({ afterMutation: after })] });
-    const held = client.mutate(edit({ title: "last" }));
-    await client.flush();
-    await held;
-    expect(after).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a refused batch ahead of the delete while its individual retries finish", async () => {
@@ -377,27 +256,11 @@ describe("direct-mode debounced writes", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it("uses the server answer for the event before an after-hook changes its copy", async () => {
-    create({ plugins: [hook({
-      afterMutation(_ctx, _write, outcome) { Object.assign(outcome as object, { ok: false }); },
-    })] });
-    const call = client.mutate(edit({ title: "saved" }));
-    await client.flush();
-    expect(await call).toMatchObject({ ok: false });
-    expect(events).toMatchObject([{ type: "mutation_applied" }]);
-  });
-
   it.each([{ if: { status: "open" } }, { clientId: "test-explicit-client" }, { mutationId: "test-explicit-save" }, { silent: true }])(
-    "keeps edits independent when options differ after hooks (%j)", async (options) => {
-      create({ plugins: [hook({
-        beforeMutation(_ctx, input) {
-          const write = input as ReturnType<typeof edit>;
-          expect(write).not.toHaveProperty("mutationId");
-          return write.record.title === "separate" ? { ...write, ...options } : write;
-        },
-      })] });
+    "keeps edits independent when options differ (%j)", async (options) => {
+      create();
       const held = client.mutate(edit({ title: "held" }));
-      const separate = client.mutate(edit({ title: "separate" }));
+      const separate = client.mutate(edit({ title: "separate" }, options));
       await client.flush();
       await Promise.all([held, separate]);
       expect(send).toHaveBeenCalledTimes(2);
@@ -553,6 +416,6 @@ describe("direct-mode debounced writes", () => {
     expect((await invalid).map((result) => result.status)).toEqual(["rejected", "rejected", "rejected"]);
     expect(fetch.mock.calls.map(([, options]) => JSON.parse(options.body as string)).map((body) =>
       Array.isArray(body) ? body.length : body.operation,
-    )).toEqual(["merge", "merge", "replace", "insert", "delete", 500, "delete"]);
+    )).toEqual(["merge", "merge", "replace", "insert", 500, "delete"]);
   });
 });

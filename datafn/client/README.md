@@ -422,9 +422,9 @@ await client.mutate({
 - **Optimistic concurrency**: `if` guards prevent conflicts
 - **Context**: pass arbitrary context data to plugins and events
 
-Without offline storage, adjacent merges of the same record with the same `debounceKey` and options share a save after `debounceMs` (1500 ms by default). Each caller waits for the save and rejects on refusal. After preparation, other writes release the hold and follow its answer. Destroying the client or switching context drains writes in order. Both `flush()` and `flush(key)` drain the direct queue up to writes still preparing in hooks. A before-mutation hook must not await a write or flush on its own record. A write to another record can race a hook that is still moving an edit to that record.
+Without offline storage, adjacent merges of the same record with the same `debounceKey` and options share a save after `debounceMs` (1500 ms by default). Each caller waits for the save and rejects on refusal. An intervening write releases the hold and follows its answer. Destroying the client, switching context, or calling `flush()` or `flush(key)` drains the direct queue in order. Clients with client-side mutation hooks or enabled E2EE send as before, without holding or joining edits.
 
-When the page closes, ready writes travel together as one array, so server mutation hooks must accept an array, and a hook or schema refusal rejects those writes together. Transactions travel in separate requests started in call order, and those requests may arrive in a different order. HTTP uses keepalive within the browser's 64 KiB budget and sends larger payloads as ordinary requests.
+When the page closes, ready writes travel together as one array, so server mutation hooks must accept an array, and a hook or schema refusal rejects those writes together. Transactions travel in separate requests in call order. HTTP uses keepalive within the browser's 64 KiB budget and sends larger payloads as ordinary requests.
 When an HTTP save is already in flight, the client waits for its answer before sending the remaining writes because replay can race the original save. If the page stops running first, those writes may remain unsent.
 
 ### table.signal(fragment)

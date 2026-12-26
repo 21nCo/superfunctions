@@ -1291,7 +1291,10 @@ function _buildRawClient<S extends DatafnSchema>(
 
   lifecycle.remote = remote;
   const debouncerMap = new DebouncerMap();
-  const directWrites = lifecycle.directWrites = resolvedStorage ? undefined : new DirectWriteQueue(remote);
+  const mutationHooks = config.plugins?.some((plugin) =>
+    plugin.runsOn.includes("client") && (plugin.beforeMutation || plugin.afterMutation));
+  const directWrites = lifecycle.directWrites = resolvedStorage || mutationHooks || config.e2ee?.enabled
+    ? undefined : new DirectWriteQueue(remote);
 
   // Create SyncEngine (for offline push)
   let syncEngine: SyncEngine | undefined;
@@ -1690,10 +1693,10 @@ function _buildRawClient<S extends DatafnSchema>(
     );
   };
 
-  const orderedWrite = (run: (payload: unknown, dispatch?: DispatchDirectWrite) => Promise<unknown>) =>
+  const orderedWrite = (kind: "mutation" | "transact", run: (payload: unknown, dispatch?: DispatchDirectWrite) => Promise<unknown>) =>
     async (payload: unknown) => {
       guardDestroyed();
-      return directWrites ? directWrites.run(payload, (dispatch) => run(payload, dispatch)) : run(payload);
+      return directWrites ? directWrites.run({ kind, payload }, run) : run(payload);
     };
 
   // Create the client object first (will add table() method after registry is created)
@@ -1721,17 +1724,18 @@ function _buildRawClient<S extends DatafnSchema>(
     /**
      * Execute a transaction (CLIENT-TX-001)
      */
-    transact: orderedWrite(async (payload, dispatch) => {
+    transact: orderedWrite("transact", async (payload, dispatch) => {
       await awaitNativeBridgeReady();
       const prepared = await prepareTransactPayloadForE2ee(schema, config.e2ee, payload);
-      return dispatch ? unwrapRemoteSuccess(await dispatch({ kind: "transact", payload: prepared })) :
-        executeTransact(remote, prepared);
+      if (!dispatch) return executeTransact(remote, prepared);
+      const sent = await dispatch({ kind: "transact", payload: prepared });
+      return "reply" in sent ? unwrapRemoteSuccess(await sent.reply) : sent.joined;
     }),
 
     /**
      * Execute a mutation (CLIENT-MUT-001, CLIENT-OFFLINE-MUT-001)
      */
-    mutate: orderedWrite(async (mutation, dispatch) => {
+    mutate: orderedWrite("mutation", async (mutation, dispatch) => {
       await awaitNativeBridgeReady();
       await searchProviderInitPromise;
       await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
@@ -1816,7 +1820,7 @@ function _buildRawClient<S extends DatafnSchema>(
 
       try {
         // 1. Flush all pending debounced mutations (DEB-001)
-        if (directWrites) await directWrites.flush(true);
+        if (directWrites) await directWrites.flush();
         await debouncerMap.flushAll();
 
         // 2. Stop sync engine
@@ -2715,7 +2719,7 @@ export function createDatafnClient<S extends DatafnSchema>(
     overrides: SwitchContextOverride,
   ): Promise<void> {
     const previousClient = realClient;
-    if (lifecycle.directWrites) await lifecycle.directWrites.flush(true);
+    if (lifecycle.directWrites) await lifecycle.directWrites.flush();
     const resumePreviousOutbox = lifecycle.suspendOutbox?.();
     const nextLifecycle: typeof lifecycle = {};
     const storageOverride =
@@ -2761,7 +2765,7 @@ export function createDatafnClient<S extends DatafnSchema>(
       throw error;
     }
 
-    if (lifecycle.directWrites) await lifecycle.directWrites.flush(true);
+    if (lifecycle.directWrites) await lifecycle.directWrites.flush();
     currentConfig = newConfig;
     realClient = nextClient;
     lifecycle.retainedBy = nextLifecycle;

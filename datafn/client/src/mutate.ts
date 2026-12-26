@@ -9,7 +9,6 @@ import type { DatafnStorageAdapter } from "./storage.js";
 import type { EventBus } from "./events/bus.js";
 import type { DatafnPlugin, DatafnSchema, SearchProvider } from "@datafn/core";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
-import { snapshotReadPayload } from "./remote/rate-limit-retry.js";
 import { isTransportError, throwClientError } from "./errors.js";
 import { runSearchIndexUpdate } from "./searchIndexQueue.js";
 import {
@@ -32,7 +31,6 @@ import {
   type DatafnE2eeConfig,
 } from "./e2ee.js";
 
-import { hasDebounceKey } from "./debounce.js";
 import type {
   DebouncerMap,
   DispatchDirectWrite,
@@ -697,11 +695,9 @@ export async function executeMutation(
   }
 
   // Run beforeMutation hooks (fail-closed)
-  dispatch?.preparing(plugins.some((plugin) => plugin.runsOn.includes("client") && !!plugin.beforeMutation));
   const transformedMutation = schema
     ? await runBeforeMutation(plugins, schema, m)
     : m;
-  dispatch?.preparing(false);
 
   // Apply outbound date codec (CODEC-001)
   // Serialize Date fields to ISO strings before any processing
@@ -828,26 +824,6 @@ export async function executeMutation(
     );
   }
 
-  const write = { kind: "mutation", payload: mutationForRemote } as const;
-  if (dispatch && (hasDebounceKey(m) || hasDebounceKey(mutationForRemote)) && !Array.isArray(mutationForRemote)) {
-    const reply = await dispatch(write, async (saved, response) => {
-      type Outcome = { ok?: boolean; mutationId?: string; errors?: { code: Parameters<typeof throwClientError>[0]; message: string; path?: string }[] };
-      const outcome = await response.then(unwrapRemoteSuccess<Outcome>).catch((error) => {
-        emitRejectionForError(eventBus, getTimestamp, saved, error ?? {});
-        throw error;
-      });
-      const mutation = { ...(saved as DebouncedMutation), mutationId: outcome?.mutationId ?? getMutationId(saved) };
-      if (outcome?.ok === true) {
-        emitMutationEvents(eventBus, getTimestamp, mutation, outcome);
-        return outcome;
-      }
-      const refusal = outcome?.errors?.[0];
-      emitRejectionForError(eventBus, getTimestamp, mutation, refusal ?? {});
-      throwClientError(refusal?.code ?? "INTERNAL", refusal?.message ?? "Mutation failed", { path: refusal?.path ?? "$" });
-    }, mutationForLocal);
-    return schema ? runAfterMutation(plugins, schema, mutationForRemote, structuredClone(reply)) : reply;
-  }
-
   // Extract retryIndividual option from first mutation if batch
   let retryIndividualBatch = false;
   if (Array.isArray(mutationForRemote) && mutationForRemote.length > 0) {
@@ -855,14 +831,17 @@ export async function executeMutation(
     retryIndividualBatch = firstMut.retryIndividual === true;
   }
 
-  let finishRetries: (() => void) | undefined;
-  const retries = dispatch && retryIndividualBatch && clientId
-    ? new Promise<void>((resolve) => { finishRetries = resolve; }) : undefined;
-  if (retries) [mutationForRemote, mutationForLocal] = snapshotReadPayload([mutationForRemote, mutationForLocal]);
   try {
-    const response = await (dispatch ? dispatch({ ...write, payload: mutationForRemote }, undefined, undefined, retries) : remote.mutation(mutationForRemote));
-    result = unwrapRemoteSuccess(response);
-    finishRetries?.();
+    const sent = dispatch && await dispatch({ kind: "mutation", payload: mutationForRemote });
+    if (sent && "joined" in sent) return sent.joined;
+    if (sent?.saved) mutationForLocal = { ...sent.saved };
+    result = unwrapRemoteSuccess(await (sent?.reply ?? remote.mutation(mutationForRemote)));
+    if (sent?.saved) {
+      const outcome = result as { ok: boolean; mutationId?: string; errors?: { code: Parameters<typeof throwClientError>[0]; message: string; path?: string }[] };
+      const refusal = outcome?.errors?.[0];
+      if (!outcome?.ok) throwClientError(refusal?.code ?? "INTERNAL", refusal?.message ?? "Mutation failed", { path: refusal?.path ?? "$" });
+      Object.assign(mutationForLocal as object, { mutationId: outcome.mutationId });
+    }
     try {
       await withStorageAccess(() => applyRemoteSuccessToLocalStorage(
         storage,
@@ -912,7 +891,6 @@ export async function executeMutation(
         }
       }
 
-      finishRetries?.();
       // Aggregate results: ok only if ALL succeeded
       const allSucceeded = results.every((r) => r.ok);
       const errors = results.filter((r) => !r.ok).map((r) => r.error);
