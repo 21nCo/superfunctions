@@ -38,7 +38,7 @@ Unauthenticated (anonymous) callers get no idempotency: they all share one scope
 
 ## Sessions stored by earlier servers
 
-Before 0.9.0, `idempotencyKey` held the key: raw in 0.6 and earlier, hashed in 0.7 and 0.8. 0.9.0 stores new keys in `scopedIdempotencyKey` and only reads the old column, always requiring the session's owner and tenant to match the caller's. A raw key is matched whatever its shape, so one that looks like `idem_<sha256>` also replays its original session. Another caller's old key never blocks or answers yours.
+Before 0.9.0, `idempotencyKey` held the key: raw in 0.6 and earlier, hashed in 0.7 and 0.8. 0.9.0 stores new keys in `scopedIdempotencyKey` and only reads the old column, always requiring the session's owner and tenant to match the caller's. A raw key is matched whatever its shape, so one that looks like `idem_<sha256>` also replays its original session, unless a 0.7 or 0.8 server already started another session for a retry with it: that later session is then the one replayed. Another caller's old key never blocks or answers yours.
 
 The expiry sweep clears the old key of a completed session once the session expires, up to 900 sessions per sweep; the session itself stays, and a later retry with that key starts a new upload. The new column needs a migration before 0.9.0 serves traffic: see [Schema](../reference/schema#upgrade-to-schema-version-3).
 

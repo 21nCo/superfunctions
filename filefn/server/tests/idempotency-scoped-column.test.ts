@@ -243,7 +243,10 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
   });
 
   it('clears expired legacy keys in bounded batches, so a later sweep goes on where one stopped', async () => {
-    const server = makeServer();
+    const base = memoryAdapter();
+    // Before makeServer, which copies the adapter's methods.
+    const queries = vi.spyOn(base, 'updateMany');
+    const server = makeServer({ base });
     const { uploadSessionId } = await server.upload(ALICE, KEY);
     const stored = (await server.session(uploadSessionId))!;
     for (let i = 0; i < 1000; i++) {
@@ -255,11 +258,11 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
       });
     }
     const keyed = async () => (await server.sessions()).filter((row) => row.idempotencyKey != null).length;
-    const queries = vi.spyOn(server.base, 'updateMany');
+    queries.mockClear();
     await server.fileFn.cleanupExpiredSessions();
     expect(await keyed()).toBe(100);
     // D1 binds at most 100 values in one query.
-    for (const [{ where }] of queries.mock.calls) expect((where![0].value as string[]).length).toBeLessThanOrEqual(90);
+    expect(queries.mock.calls.map(([{ where }]) => (where![0].value as string[]).length)).toEqual(Array(10).fill(90));
     await server.fileFn.cleanupExpiredSessions();
     expect(await keyed()).toBe(0);
     expect(await server.sessions()).toHaveLength(1001);
