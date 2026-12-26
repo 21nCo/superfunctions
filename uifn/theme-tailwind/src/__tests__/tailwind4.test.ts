@@ -25,6 +25,18 @@ describe('themeToTailwind4Css', () => {
     expect(css).toBe('@theme inline {\n  --color-uifn-surface-raised: var(--uifn-color-surface-raised);\n}\n');
   });
 
+  it('rejects a public alias when another token maps to the same CSS variable', () => {
+    expect(() => themeToTailwind4Css({
+      name: 'test-theme',
+      tokens: {
+        color: {
+          surface: { raised: { $type: 'color', $value: '#ffffff' } },
+          'surface-raised': { $type: 'color', $value: '#000000' },
+        },
+      },
+    })).toThrow('Multiple token paths map to the same CSS variable.');
+  });
+
   it('compiles token-backed utilities with Tailwind v4', async () => {
     const aliases = themeToTailwind4Css(getTheme('uifn-light'));
     const compiler = await compile(`@tailwind utilities;\n${aliases}`);
