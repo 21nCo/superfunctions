@@ -6254,6 +6254,17 @@ temporal: time.day("startedAt", instant, { timezone: "user" })
 
 On the client, the user's timezone is wired up through the [`temporal` client config](/docs/reference/client/config#temporal) and the [`client.temporal` API](/docs/reference/client/temporal). On the server, queries resolve `"user"` against the `datafnTimezoneChange` records in storage.
 
+A client with a `temporal` setting names an IANA timezone on each `period` it sends to the server, by the same rules as for a read from its own storage:
+
+- A `period` without a `timezone` gets the `timezone` from the setting, or UTC when the setting has none.
+- A `period` with `"user"`, its own or from the setting, gets the timezone at `period.at`, or now without it: from the `timezoneResolver`, then the recorded timezone changes, then the detected device timezone, then a `timezone` from the setting, then UTC. The changes are those in offline storage: a client whose storage has them never loads them and never waits. Without storage, or while storage does not have them yet, the client loads them from the server once, before its first period in the user's timezone, and adds those it records itself; a query waits for them for 3 seconds at most. When the load fails, a later query tries again; when it is slow, its answer counts for later queries.
+- A text in `period.at` is sent as the instant the device reads in it, so `"2026-05-18T23:00:00"` is 23:00 on the device.
+- A `period` with an IANA timezone, a `range` and a `groupBy` clause are sent as they are. So is every clause of a client without a `temporal` setting.
+
+Only the timezone and that instant come from the client. `weekStartsOn` from the setting is not sent: name it on the clause when a week does not start on Monday.
+
+In a [search](/docs/dfql/search#temporal-filtering), the client sends the limits of the period as a filter instead.
+
 ## Timezone-Change Registry
 
 DataFn ships a built-in resource, **`datafnTimezoneChange`**, that records a history of timezone changes for the current actor/namespace. It is auto-injected into the schema by `createDatafnClient`, `createDatafnServer`, and the CLI codegen (via `ensureBuiltinTemporal`).
