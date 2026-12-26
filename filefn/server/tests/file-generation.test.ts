@@ -87,6 +87,25 @@ async function reserveUploadBeforeInsert() {
   return { database, fileFn, fileId, finish, objects, publication };
 }
 
+async function stageLegacyReplacement(
+  database: ReturnType<typeof memoryAdapter>,
+  fileFn: ReturnType<typeof createFileFn>,
+  fileId: string,
+  baseVersionId: string,
+  baseGenerationId?: null,
+) {
+  const finish = await stageUpload(fileFn, fileId);
+  const session = (await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace }))[0];
+  const versionId = session.completionVersionId!;
+  const publication = pendingPublication(versionId, { baseVersionId, storageKey: session.storageKey });
+  if (baseGenerationId === null) publication.baseGenerationId = null;
+  await database.update({
+    model: 'uploadSessions', where: fileWhere(fileId), namespace,
+    data: { status: 'publishing', completionPublication: publication },
+  });
+  return { finish, versionId, storageKey: session.storageKey };
+}
+
 describe('stored file generations', () => {
   it.each([owner.principalId, 'another-owner'])('gives a re-import by %s a new mark and preserves its IDs', async (principalId) => {
     const { database, fileFn, importNote } = setup();
@@ -259,6 +278,69 @@ describe('stored file generations', () => {
     expect(Array.from(objects.get(publication.storageKey) ?? [])).toEqual(Array.from(bytes));
   });
 
+  it.each([false, true])('joins the authorized winner after an atomic first insert rolls back (inserted: %s)', async (inserted) => {
+    const { database, fileFn, fileId, finish, publication } = await reserveUploadBeforeInsert();
+    database.capabilities.schema.constraints = true;
+    const transaction = database.transaction.bind(database);
+    const interrupt = vi.spyOn(database, 'transaction').mockImplementationOnce((callback) => transaction((tx) => callback({
+      ...tx,
+      async create(params) {
+        if (inserted) await tx.create(params);
+        throw new Error('test interrupted atomic file creation');
+      },
+    })));
+
+    await expect(finish()).rejects.toThrow('test interrupted atomic file creation');
+    interrupt.mockRestore();
+    expect(await storedFile(database, fileId)).toBeNull();
+    const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+    expect(session.completionPublication).toEqual(publication);
+
+    await (await stageUpload(fileFn, fileId))();
+    const winner = await storedFile(database, fileId);
+    await expect(finish()).resolves.toMatchObject({ fileId, versionId: publication.versionId });
+    expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({
+      versionId: publication.versionId, generationId: winner?.generationId,
+    }));
+  });
+
+  it('joins the authorized winner after a definite first insert rejection without a transaction', async () => {
+    const { database, fileFn, fileId, finish, publication } = await reserveUploadBeforeInsert();
+    const rejection = Object.assign(new Error('test first file insert rejected'), { code: 'ADAPTER_DUPLICATE_KEY' });
+    const insert = vi.spyOn(database, 'create').mockRejectedValueOnce(rejection);
+    await expect(finish()).rejects.toThrow(rejection.message);
+    insert.mockRestore();
+
+    await (await stageUpload(fileFn, fileId))();
+    const winner = await storedFile(database, fileId);
+    await expect(finish()).resolves.toMatchObject({ fileId, versionId: publication.versionId });
+    expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({
+      versionId: publication.versionId, generationId: winner?.generationId,
+    }));
+  });
+
+  it('keeps the insert fence when a committed file disappears before the failed insert is read back', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId } } = await importNote();
+    await fileFn.services.files.deleteFile(fileId, owner);
+    const finish = await stageUpload(fileFn, fileId);
+    const create = database.create.bind(database);
+    const interrupt = vi.spyOn(database, 'create').mockImplementationOnce(async (params) => {
+      expect(params.model).toBe('files');
+      await create(params);
+      await database.delete({ model: 'files', where: fileWhere(fileId), namespace });
+      throw new Error('test lost file insert response');
+    });
+
+    await expect(finish()).rejects.toThrow('test lost file insert response');
+    interrupt.mockRestore();
+    const replacement = await importNote();
+    const current = await storedFile(database, fileId);
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    expect(await storedFile(database, fileId)).toEqual(current);
+    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId: replacement.version.versionId }]);
+  });
+
   it('refuses a remade file after the first insert landed without a journal confirmation', async () => {
     const { database, fileFn, importNote } = setup();
     const { file: { fileId } } = await importNote();
@@ -302,6 +384,78 @@ describe('stored file generations', () => {
     } else {
       expect(await storedFile(database, fileId)).toMatchObject({ generationId });
     }
+  });
+
+  it.each([null, 'another-mark'])('sweeps a late first insert from a refused publication (%s)', async (generationId) => {
+    const { database, fileFn, fileId, publication } = await reserveUploadBeforeInsert();
+    await database.update({
+      model: 'uploadSessions', where: fileWhere(fileId), namespace,
+      data: { status: 'refused', expiresAt: '2026-01-01T00:00:00Z' },
+    });
+    await database.create({
+      model: 'files', namespace,
+      data: { fileId, currentVersionId: publication.versionId, originVersionId: publication.versionId, generationId },
+    });
+
+    await fileFn.services.uploads.cleanupExpiredSessions();
+    expect(await storedFile(database, fileId)).toEqual(
+      generationId === null ? null : expect.objectContaining({ generationId }),
+    );
+  });
+
+  it.each([false, true])('stamps a version left by an older worker with a null base mark (already applied: %s)', async (applied) => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId }, version } = await importNote();
+    const fields = { model: 'files', where: fileWhere(fileId), namespace };
+    if (!applied) await database.update({ ...fields, data: { generationId: null } });
+    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, null);
+    await database.create({
+      model: 'fileVersions', namespace,
+      data: { fileId, versionId, storageKey, generationId: null },
+    });
+    if (applied) await database.update({ ...fields, data: { currentVersionId: versionId } });
+
+    await expect(finish()).resolves.toMatchObject({ fileId, versionId });
+    const file = await storedFile(database, fileId);
+    expect(file).toMatchObject({ currentVersionId: versionId, generationId: expect.stringMatching(/^gen_/) });
+    expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({ versionId, generationId: file?.generationId }));
+    const [completed] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+    expect(completed.completionPublication?.baseGenerationId).toBe(file?.generationId);
+  });
+
+  it('keeps a pre-generation replacement bound to the file observed before its version insert', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId }, version } = await importNote();
+    const { finish } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
+    const recreatedGeneration = generateFileGenerationId();
+    const create = database.create.bind(database);
+    const insert = vi.spyOn(database, 'create').mockImplementationOnce(async (params) => {
+      expect(params.model).toBe('fileVersions');
+      await database.update({
+        model: 'files', where: fileWhere(fileId), namespace, data: { generationId: recreatedGeneration },
+      });
+      return create(params);
+    });
+
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    insert.mockRestore();
+    expect(await storedFile(database, fileId)).toMatchObject({ currentVersionId: version.versionId, generationId: recreatedGeneration });
+    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId: version.versionId }]);
+  });
+
+  it('refuses a legacy replacement whose version already has a different generation', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId }, version } = await importNote();
+    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId);
+    await database.create({
+      model: 'fileVersions', namespace,
+      data: { fileId, versionId, storageKey, generationId: generateFileGenerationId() },
+    });
+
+    const original = await storedFile(database, fileId);
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    expect(await storedFile(database, fileId)).toEqual(original);
+    expect(await storedVersions(database, fileId)).toMatchObject([{ versionId: version.versionId }]);
   });
 
   it('stamps a replacement version left by an older worker when the journal binds its generation', async () => {
