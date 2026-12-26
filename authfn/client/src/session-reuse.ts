@@ -70,8 +70,8 @@ interface Check extends Identity {
   invalidations: number;
   /** Whether the CSRF cookie was another one as the request left. */
   leftWithOtherCookie: boolean;
-  /** A caller stopped waiting, so later callers should skip this check. */
-  callerAborted: boolean;
+  /** Waiting callers' signals, or true once a caller's abort has been handled. */
+  callerAbort: AbortSignal[] | true;
   result: Promise<CheckResult>;
 }
 
@@ -218,7 +218,7 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       startedAt: readClock(),
       invalidations,
       leftWithOtherCookie: false,
-      callerAborted: false,
+      callerAbort: [],
       // No caller's signal reaches the shared request. With a signal, even one
       // that never aborts, a body that fails to read settles as an error answer.
       result: asker.source.request(asker, new AbortController().signal, { url, onDispatch })
@@ -264,13 +264,17 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     if (recent) {
       return recent;
     }
-    const joined = !fresh && joins < MAX_JOINS && inFlight && !inFlight.callerAborted && sameIdentity(inFlight, asker)
+    // A retry in an earlier abort listener can run before our listener.
+    const joined = !fresh && joins < MAX_JOINS && inFlight && sameIdentity(inFlight, asker)
+      && inFlight.callerAbort !== true && !inFlight.callerAbort.some((waiting) => waiting.aborted)
       ? inFlight
       : undefined;
     const check = joined ?? startCheck(asker, asker.url);
-    // A retry can be reading its cookie when a caller aborts this wait.
+    if (signal && check.callerAbort !== true) {
+      check.callerAbort.push(signal);
+    }
     const result = await untilAborted(check.result, signal, () => {
-      check.callerAborted = true;
+      check.callerAbort = true;
     });
     if (result === undefined || signal?.aborted) {
       return source.aborted(signal as AbortSignal);

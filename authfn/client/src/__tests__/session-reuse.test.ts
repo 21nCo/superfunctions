@@ -897,6 +897,33 @@ describe('aborted callers', () => {
     await expectRetryAfterAbort(setup({ sessionReuse: undefined }));
   });
 
+  it('lets an earlier abort listener retry before the check sees the event', async () => {
+    const { client, server } = setup();
+    server.state.hold = true;
+    const starter = client.getSession();
+    const controller = new AbortController();
+    let retry: ReturnType<typeof client.getSession> | undefined;
+    controller.signal.addEventListener('abort', (event) => {
+      // Hold open the gap between browser listeners, where the retry can run.
+      event.stopImmediatePropagation();
+      retry = client.getSession();
+    }, { once: true });
+    const joiner = client.getSession({ signal: controller.signal });
+    await settle();
+    expect(server.checks()).toHaveLength(1);
+
+    server.state.answer = signedIn('user-b');
+    controller.abort();
+    await settle();
+    controller.signal.dispatchEvent(new Event('abort'));
+    expect(server.checks()).toHaveLength(2);
+    server.requests[1]!.release();
+    expect(actorOf((await retry)!)).toBe('user-b');
+    expect(actorOf(await joiner)).toBe('AUTHFN_NETWORK_ERROR');
+    server.requests[0]!.release();
+    expect(actorOf(await starter)).toBe('user-a');
+  });
+
   it('starts one shared retry after a joiner aborts and gives the starter its original answer', async () => {
     await expectSharedRetryAfterJoinerAborts(setup());
   });
