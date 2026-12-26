@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { prepareIconBody } from "../src/generate/body.js";
 
-const definitions = '<defs><path id="p" stroke="currentColor" stroke-width="2"/><g id="g"><use href="#p"/></g></defs>'
-  + '<use href="#g" display="none"/>';
+const path = '<path id="p" stroke="currentColor" stroke-width="2"/>';
+const reference = '<use href="#g" display="none"/>';
+const definitions = `<defs>${path}<g id="g"><use href="#p"/></g></defs>${reference}`;
 const inheriting = '<path display="none" stroke="currentColor"/>';
 
 // The options `generate()` passes for a standalone component body and for its fallback.
@@ -29,8 +30,14 @@ describe("stroke tokens for a nested use copy", () => {
   });
 
   // A known limit, documented under "Component size and stroke".
-  it("are absent from both bodies beside a second inheriting path", () => {
-    for (const result of Object.values(prepare(definitions + inheriting + inheriting))) {
+  it.each([
+    ["a group that holds a use", definitions],
+    ["another use", `<defs>${path}<use id="g" href="#p"/></defs>${reference}`],
+    ["a group that holds the path", `<defs><g id="g">${path}</g></defs>${reference}`],
+    ["a symbol", `<defs><symbol id="g">${path}</symbol></defs>${reference}`],
+  ])("are absent from both bodies beside a second inheriting path, through %s", (_name, artwork) => {
+    expect(prepare(artwork + inheriting).component.tokenStroke).toBe(true);
+    for (const result of Object.values(prepare(artwork + inheriting + inheriting))) {
       expect(result.tokenStroke).toBe(false);
       expect(result.scopedStroke).toBe(false);
       expect(result.body).toContain('stroke="currentColor" stroke-width="2"/>');
