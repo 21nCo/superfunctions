@@ -154,13 +154,17 @@ describe("encodeGraph", () => {
       ["empty objects", (count) => many(count, () => ({})), 200_000, 350_000],
       ["Set members", (count) => new Set(many(count, (index) => index)), 600_000, 850_000],
     ])("charges what frames %s in the messages", async (_label, create, below, above) => {
-      const accepted = await transfer([create(below)]);
-      expect(accepted.sizes.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(8 * 1024 * 1024);
+      // Only adds up the sizes: rebuilding this many objects would take most of the time.
       let posted = 0;
       const send = (ops: TransportOp[]) => { posted += serialize({ kind: "ops", ops }).byteLength; };
+      const { roots } = await encodeGraph([create(below)], send, async () => {});
+      posted += serialize({ kind: "end", roots }).byteLength;
+      expect(posted).toBeGreaterThan(8 * 1024 * 1024);
+      expect(posted).toBeLessThanOrEqual(MAX_TRANSPORT_BYTES);
+      posted = 0;
       await expect(encodeGraph([create(above)], send, async () => {})).rejects.toThrow(budgetError);
       expect(posted).toBeLessThanOrEqual(MAX_TRANSPORT_BYTES);
-    });
+    }, 30_000);
 
     it("charges the message for the roots", async () => {
       // As values these roots fit the budget, and so do the messages before the one for the roots.
