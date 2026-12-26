@@ -69,7 +69,7 @@ describe('rate-limit cost', () => {
     expect(await limiter.check({ key: 'user', cost: 2 })).toMatchObject({ allowed: true, remaining: 0 });
   });
 
-  it('writes nothing for a denied cost, and denies a cost above the limit in every window', async () => {
+  it('does not write the count back for a denied cost, and denies a cost above the limit in every window', async () => {
     let time = 0;
     const { limiter, calls } = setup({ now: () => time });
     for (const now of [0, 60_000]) {
@@ -79,6 +79,20 @@ describe('rate-limit cost', () => {
       });
     }
     expect(calls.map(([method]) => method)).toEqual(['get', 'get']);
+  });
+
+  it('needs room for the full cost under a fractional limit', async () => {
+    const { limiter } = setup({ maxRequests: 2.5 });
+    expect((await limiter.check({ key: 'user', cost: 3 })).allowed).toBe(false);
+    expect(await limiter.check({ key: 'user', cost: 2 })).toMatchObject({ allowed: true, remaining: 0.5 });
+    expect((await limiter.check({ key: 'user', cost: 2 })).allowed).toBe(false);
+  });
+
+  it('denies a cost that would take the count past the exact integers', async () => {
+    const { limiter } = setup({ maxRequests: 2 ** 53 + 8, maxCost: Number.MAX_SAFE_INTEGER });
+    expect((await limiter.check({ key: 'user', cost: Number.MAX_SAFE_INTEGER - 2 })).allowed).toBe(true);
+    expect((await limiter.check({ key: 'user', cost: 3 })).allowed).toBe(false);
+    expect((await limiter.check({ key: 'user', cost: 2 })).allowed).toBe(true);
   });
 
   it('charges the full cost again in the next window and honours per-call limits', async () => {
@@ -146,6 +160,7 @@ describe('rate-limit cost', () => {
     ['sliding-window', { algorithm: 'sliding-window' }, true],
     ['token-bucket', { algorithm: 'token-bucket' }, true],
     ['atomic-first-hit', {}, true],
+    ['atomic-first-hit', { algorithm: '' as 'fixed-window' }, true],
     ['atomic-epoch', { fixedWindowAlignment: 'epoch' }, true],
   ])('refuses a cost above 1 on %s before any store call', async (path, overrides, atomic) => {
     const atomicStore = atomic ? createMemoryAtomicKVStore(() => 0) : undefined;

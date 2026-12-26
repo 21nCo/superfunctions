@@ -231,7 +231,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   if (!isCost(maxCost, Number.MAX_SAFE_INTEGER)) {
     throw new Error('RATE_LIMIT_MAX_COST_INVALID');
   }
-  const unweightedPath: RateLimitUnweightedPath | undefined = algorithm !== 'fixed-window'
+  const unweightedPath: RateLimitUnweightedPath | undefined = algorithm === 'sliding-window' || algorithm === 'token-bucket'
     ? algorithm
     : epochAligned ? 'atomic-epoch' : atomicStore ? 'atomic-first-hit' : undefined;
   const observability = normalizeObservability(observabilityInput)?.child({ component });
@@ -454,7 +454,11 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         ? { count: 0, windowStart: currentTime }
         : { ...state };
 
-    const allowed = windowState.count < effectiveLimit - (cost - 1);
+    // At cost 1 a fractional limit rounds up. A higher cost must fit in full, and
+    // the new count must stay an exact integer.
+    const allowed = cost === 1
+      ? windowState.count < effectiveLimit
+      : cost <= Math.min(effectiveLimit, Number.MAX_SAFE_INTEGER) - windowState.count;
     if (allowed && commit) {
       windowState.count += cost;
     }
@@ -467,8 +471,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         resetAt: new Date(resetAt).toISOString(),
         total: effectiveLimit,
       },
-      // A denied cost above 1 writes nothing: writing the count back could undo
-      // a charge that another limiter instance made since the read.
+      // A denied cost above 1 does not write the count back, which could undo a
+      // charge that another limiter instance made since the read.
       ...(commit && (allowed || cost === 1)
         ? {
             nextState: { ...windowState, expiresAt: resetAt },
