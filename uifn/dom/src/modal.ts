@@ -101,7 +101,7 @@ function isolationContainers(
   while (parent && parent !== top) {
     const isShadowRoot = parent.nodeType === 11;
     if (portalNode || isShadowRoot) containers.push(parent);
-    parent = (isShadowRoot ? (parent as ShadowRoot).host : parent).parentNode;
+    parent = (isShadowRoot ? (parent as ShadowRoot).host : parent)?.parentNode;
   }
   return parent ? containers : [top];
 }

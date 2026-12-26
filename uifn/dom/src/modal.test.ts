@@ -173,6 +173,13 @@ describe('modal isolation around a nested portal container', () => {
     expect(isolated(main, background)).toEqual([false, false]);
   });
 
+  it('uses only the scope root while the portal sits in a detached fragment', () => {
+    const fragment = document.createDocumentFragment();
+    const portal = append(fragment, 'portal');
+    openModal(append(portal, 'content'), document, portal);
+    expect(isolated(background, app, portal)).toEqual([true, true, false]);
+  });
+
   it('leaves the parts next to a modal that is not portaled alone', () => {
     const backdrop = append(app, 'backdrop');
     openModal(append(app, 'content'));
