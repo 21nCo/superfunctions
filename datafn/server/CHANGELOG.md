@@ -4,11 +4,30 @@
 
 ### Changed
 
+- Server rules run for each read of a combined request. Every successful query
+  response includes `rulesPerRead: true`, for single and combined requests.
+- A combined request may hold at most `limits.maxBatchSize` reads (default 500). Larger requests return `LIMIT_EXCEEDED`.
+- An authorization callback can replace a read by assigning a query object to `parsedBody`. A list, `null`, or a primitive returns `DFQL_INVALID` at the read's index.
 - The server now validates partial KV saves. A direct partial KV save into stored
   text, a number, or a list returns `DFQL_INVALID` at `value`, including requests
   from programs that do not use the DataFn client. Update `@datafn/server` before
   or together with `@datafn/client`. An older server replaces stored text, a
   number, or a list with the patch (DATA-212).
+
+### You must change this
+
+Rename server hooks that transform the whole combined result from
+`afterQuery` to `afterQueryList`. Keep using `afterQuery` to transform one
+read's result. Import `DatafnServerComposablePlugin` from `@datafn/server` if
+you annotate the plugin. For example, a hook that reverses the result list becomes:
+
+```ts
+afterQueryList(_ctx, _reads, results) {
+  return Array.isArray(results) ? [...results].reverse() : results;
+}
+```
+
+`authorize` and `beforeQuery` receive each read separately. If a rule counts the reads in a request, enforce that limit on the request before it reaches the server.
 
 ## 0.11.0
 
