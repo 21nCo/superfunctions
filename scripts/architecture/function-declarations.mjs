@@ -59,7 +59,11 @@ function load(request) {
     const message = answer ? "it kept the process running" : "it did not answer";
     return { ok: false, blocked, message: `${message} within ${timeout} ms` };
   }
-  if (!answer) return { ok: false, blocked, message: `the process ended without an answer: ${child.stderr?.trim().split("\n").at(-1)}` };
+  const errors = (child.stderr ?? "").trim().split("\n");
+  const error = errors.find((line) => /^\w*Error\b/.test(line)) ?? errors.at(-1);
+  if (!answer) return { ok: false, blocked, message: `the process ended without an answer: ${error}` };
+  // Work that the declaration left running can still fail after it was returned.
+  if (child.status !== 0) return { ok: false, blocked, message: `the process failed after the declaration was built: ${error}` };
   return { ...answer, blocked };
 }
 
@@ -100,6 +104,9 @@ function checkFunction(folder, entry) {
     if (!entry.exception) problems.push(`${label}: no package in this repository has that name`);
     return;
   }
+  for (const call of callsIn(config)) {
+    if (!packageOf(call)) problems.push(`${label}: no package in this repository provides ${call}`);
+  }
   // A changed plugin loads with its function, which the job built as the plugin's dependency.
   if (![specifier, ...callsIn(config)].some(isBuilt)) {
     leftOut.push(folder);
@@ -133,7 +140,7 @@ function checkInitFunction(name, { manifest }) {
   const result = load({ kind: "export", target: target(name, initFunction) });
   if (missingBuild(result)) problems.push(`${name}: ${result.message}`);
   else if (result.ok && exception) problems.push(`${name}: ${initFunction} exists now, so remove its exception`);
-  else if (!result.ok && !exception) problems.push(`${name}: superfunctions.initFunction: ${reasonOf(result)}`);
+  else if (!exception && (!result.ok || result.blocked.length > 0)) problems.push(`${name}: superfunctions.initFunction: ${reasonOf(result)}`);
 }
 
 for (const folder of folders) {

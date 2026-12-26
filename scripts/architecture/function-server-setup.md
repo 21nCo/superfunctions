@@ -50,15 +50,15 @@ To make a function comply, change the package and delete its `exception` in the 
 ## The check
 
 ```sh
-npx turbo run build --filter=authfn --filter=@authfn/password --filter=@authfn/api-keys
-node scripts/architecture/function-declarations.mjs --filter=./authfn/core --filter=./authfn/password --filter=./authfn/api-keys
+npx turbo run build --filter=@authfn/password
+node scripts/architecture/function-declarations.mjs --filter=./authfn/core --filter=./authfn/password
 ```
 
 Without a filter it loads everything in the list, which must be built. It needs Node.js 22.15 or later.
 
-Each declaration loads in a child process of its own with an empty environment and a time limit. Network calls (`fetch`, `WebSocket`, `net`, `tls`, `http`, `http2`, `dgram`, `dns`), child processes, worker threads and known database drivers are closed off. Every blocked call is recorded and fails the check, even when the package catches the error. A package that is not built fails; it is never skipped.
+Each declaration loads in a child process of its own with an empty environment and a time limit. Network calls (`fetch`, `WebSocket`, `net`, `tls`, `http`, `http2`, `dgram`, `dns`), child processes, worker threads and known database drivers are closed off. Every blocked call is recorded and fails the check, even when the package catches the error. So does an error after the declaration was returned. A package that is not built fails; it is never skipped.
 
-In CI the step receives the build filters of its job and loads only what the job built. A change to the check or its list builds the packages of the functions that already comply. When only a plugin changed, its function loads with that plugin and without the sample's other plugins. Functions that were left out are named in the output, and full runs load all of them.
+In CI the step receives the build filters of its job and loads only what the job built. A change to the check or its list builds the packages of the functions that already comply, and those of every entry that changed. When only a plugin changed, its function loads with that plugin and without the sample's other plugins. Functions that were left out are named in the output, and full runs load all of them.
 
 The check catches a package that reaches for a database or the network by accident. It is not a sandbox, and it does not see:
 

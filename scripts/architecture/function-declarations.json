@@ -9,7 +9,17 @@
         "config": {
           "plugins": [
             { "$call": "@authfn/password#authFnPasswordPlugin" },
-            { "$call": "@authfn/api-keys#authFnApiKeyPlugin" }
+            { "$call": "@authfn/api-keys#authFnApiKeyPlugin" },
+            { "$call": "@authfn/email-otp#authFnEmailOtpPlugin" },
+            { "$call": "@authfn/two-factor#authFnTwoFactorPlugin" },
+            { "$call": "@authfn/social-oauth#authFnSocialOAuthPlugin" },
+            { "$call": "@authfn/native-handoff#authFnNativeHandoffPlugin" },
+            { "$call": "@authfn/oauth-provider#authFnOAuthProviderPlugin" },
+            { "$call": "@authfn/multi-region#authFnMultiRegionPlugin" },
+            {
+              "$call": "@authfn/schema-plugin#authFnSchemaPlugin",
+              "args": [{ "name": "example", "schema": [{ "modelName": "example_rows", "fields": { "id": { "type": "string", "required": true } } }] }]
+            }
           ]
         }
       }

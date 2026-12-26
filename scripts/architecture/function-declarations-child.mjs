@@ -47,6 +47,7 @@ block(http, "http.", ["request", "get"]);
 block(https, "https.", ["request", "get"]);
 block(http2, "http2.", ["connect"]);
 block(dgram, "dgram.", ["createSocket"]);
+block(dgram.Socket.prototype, "dgram.Socket.", ["bind", "connect", "send"]);
 for (const target of [dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype]) {
   block(target, "dns.", dnsCalls(target));
 }

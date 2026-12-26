@@ -68,6 +68,7 @@ for (const [name, options, call] of [
   ["calls fetch", { during: 'fetch("http://127.0.0.1/");' }, "fetch"],
   ["sends an HTTP request", { before: 'import http from "node:http";', during: 'http.get("http://127.0.0.1/");' }, "http.get"],
   ["listens on a port", { before: 'import http from "node:http";', during: "http.createServer().listen(0);" }, "net.Server.listen"],
+  ["binds a UDP socket", { before: 'import dgram from "node:dgram";', during: 'new dgram.Socket("udp4").bind(0);' }, "dgram.Socket.bind"],
   ["looks up a name", { before: 'import { lookup } from "node:dns/promises";', during: 'lookup("localhost").catch(() => {});' }, "dns.lookup"],
   ["imports a database driver", { before: 'import "pg";' }, "database driver pg"],
   ["requires a database driver", { before: 'import { createRequire } from "node:module";', during: 'createRequire(import.meta.url)("node:sqlite");' }, "database driver node:sqlite"],
@@ -89,6 +90,12 @@ test("the environment is empty", async () => {
 test("a declaration that never returns fails at the time limit", async () => {
   await fails({ code: source({ during: "for (;;);" }), args: ["--timeout=1500"] }, /it did not answer within 1500 ms/);
   await fails({ code: source({ during: "setInterval(() => {}, 1000);" }), args: ["--timeout=1500"] }, /it kept the process running within 1500 ms/);
+});
+
+test("a declaration that fails after it was returned fails", async () => {
+  await fails({ code: source({ during: '(async () => { throw new Error("DATABASE_URL is required"); })();' }) },
+    /the process failed after the declaration was built: Error: DATABASE_URL is required/);
+  await fails({ code: source({ during: 'setTimeout(() => { throw new Error("late"); }, 20);' }) }, /was built: Error: late/);
 });
 
 test("a package that ends the process fails", async () => {
@@ -152,6 +159,8 @@ test("superfunctions.initFunction must name an exported function, or be an excep
   const list = { initFunctions: { samplefn: EXCEPTION } };
   await fails({ manifest }, /samplefn: superfunctions\.initFunction: samplefn exports no function gone/);
   await passes({ manifest, list }, /0 problem/);
+  const code = source({ before: 'await import("pg").catch(() => {});' });
+  await fails({ code, entry: { declaration: undefined, outside: "no server" } }, /initFunction: it called database driver pg/);
   await fails({ list }, /samplefn exists now, so remove its exception/);
   await fails({ manifest: { superfunctions: undefined }, list }, /has no superfunctions\.initFunction now/);
 });
@@ -171,6 +180,11 @@ const withPlugins = {
 
 test("plugins in the sample config are built from their own packages", async () => {
   await passes(withPlugins, /ok samplefn \(samplefn\): t_one, t_two/);
+});
+
+test("a plugin whose package does not exist fails, with filters too", async () => {
+  const entry = { declaration: { module: "samplefn", export: "samplefn", config: { plugins: [{ $call: "@samplefn/typo#plugin" }] } } };
+  for (const args of [[], ["--filter=./samplefn/core"]]) await fails({ entry, args }, /no package in this repository provides @samplefn\/typo#plugin/);
 });
 
 test("filters load only what the job built, and name the rest", async () => {

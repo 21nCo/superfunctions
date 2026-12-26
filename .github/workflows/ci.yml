@@ -864,9 +864,8 @@ jobs:
         env:
           MCPFN_ARTIFACT_DIR: artifacts/mcpfn
 
-      # A change to McpFn alone skips the JavaScript job, which runs this check for every other change.
+      # The JavaScript job skips a change to McpFn alone, and loads no McpFn when only its other packages changed.
       - name: Load McpFn's declaration without a database
-        if: needs.plan.outputs.mcpfn_only == 'true'
         run: node scripts/architecture/function-declarations.mjs --filter=./mcpfn/core
 
       - name: Upload McpFn regression artifacts
