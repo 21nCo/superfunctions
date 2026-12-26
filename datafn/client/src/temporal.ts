@@ -84,7 +84,7 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   // The load whose answer is kept; 0 while none has succeeded.
   let keptLoad = 0;
   let changesWait: Promise<void> | undefined;
-  // Changes the server took from this client; a client with storage reads them there.
+  // Changes this client has recorded; not every client with storage keeps them there.
   const writtenChanges: DatafnTimezoneChangeRecord[] = [];
 
   const detectTimezone =
@@ -327,10 +327,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
           return { ok: false as const, error: result };
         }
 
-        if (!deps.storage) {
-          writtenChanges.push(record);
-          keepServerChanges(mergeChanges(serverChanges, [record]));
-        }
+        writtenChanges.push(record);
+        keepServerChanges(mergeChanges(serverChanges, [record]));
         return { ok: true as const, record };
       } catch (error) {
         return { ok: false as const, error };

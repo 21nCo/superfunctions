@@ -529,12 +529,16 @@ describe("the timezone changes while storage does not have them yet", () => {
     expect(server.load).toHaveBeenCalledOnce();
   });
 
-  it("include one this client has recorded in storage", async () => {
+  it.each([true, false])("include one recorded after the load (kept in storage: %s)", async (offlinability) => {
     const server = fakeServer();
-    const client = setup(server, inZone("Asia/Kolkata"), { storage: await storageWith([], "hydrating") });
+    const storage = await storageWith([], "hydrating");
+    const client = setup(server, inZone("Asia/Kolkata"), { storage, sync: { ...server.sync, offlinability } });
+    await client.query(today);
     await expect(client.temporal.setTimezone("Asia/Tokyo")).resolves.toMatchObject({ changed: true });
     await client.query(today);
-    expect(server.zones()).toEqual(["Asia/Tokyo"]);
+    expect(await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME)).toHaveLength(offlinability ? 1 : 0);
+    expect(server.zones()).toEqual(["Asia/Kolkata", "Asia/Tokyo"]);
+    expect(server.load).toHaveBeenCalledOnce();
   });
 
   it("are those in storage once they arrive there, also when the load ends later", async () => {
