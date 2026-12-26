@@ -506,18 +506,15 @@ function prepareReferences(
 
   /**
    * For documents the parser has resolved. Where preparing them found a target, the parser took that one. Where not,
-   * it can have followed a `$ref` that looks like data here. A pointer that leads nowhere either way has no target.
+   * it was given the tokens of that lookup, and can have followed a `$ref` that looks like data here.
    */
   function lookupResolved(source: ReferenceDocument, fragment: string, options: PointerOptions = {}): PointerLookup {
-    for (const resolved of [false, true]) {
-      try {
-        const lookup = lookupPointer(source, fragment, { ...options, resolved });
-        if (typeof lookup.target === "object") return lookup;
-      } catch {
-        // A circular or unknown reference on the way.
-      }
+    try {
+      const prepared = lookupPointer(source, fragment, options);
+      return typeof prepared.target === "object" ? prepared : pointerTarget(source, prepared.tokens, { ...options, resolved: true });
+    } catch {
+      return { tokens: [], target: undefined }; // A circular or unknown reference on the way.
     }
-    return { tokens: [], target: undefined };
   }
 
   function rewriteReference(

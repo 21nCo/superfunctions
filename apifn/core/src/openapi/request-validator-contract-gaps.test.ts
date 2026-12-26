@@ -604,6 +604,15 @@ describe("a $ref that does not lead to an object", () => {
     expect(validator.document.paths?.["/v"]?.get?.parameters).toEqual([query(int10)]);
   });
 
+  it("is refused as a name that the parser took from a string, whatever another reading of the pointer finds", async () => {
+    const X = { ...to("#/components/schemas/Base"), "default/k": "r" };
+    for (const schemas of [{ Base: { "default/k": "q", default: to(url) }, X }, { X, Base: { "default/k": "q", default: to(url) } }]) {
+      const parameters = [{ ...query(int10), name: to("#/components/schemas/X/default%2Fk/0") }];
+      const { message } = await refusal(build(parameters, { components: { schemas } }, { k: { "0": { a: 1 } } }));
+      expect(message).toBe(refused("#/paths/~1v/get/parameters/0/name"));
+    }
+  });
+
   it("is judged behind an external $ref that has an extension's name in one place and a schema's in another", async () => {
     const schemas = { Carrier: { paths: to("#/components/schemas/Container/$defs") }, Container: { $defs: { "x-link": to(url) } } };
     const at = (name: string) => to(`#/components/schemas/Carrier/paths/x-link/${name}`);
