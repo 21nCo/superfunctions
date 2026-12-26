@@ -58,8 +58,11 @@ function mergeCorrelation(...layers: Array<ChildLoggerOptions["correlation"]>): 
   for (const layer of layers) {
     if (!isRecord(layer)) continue;
     for (const field of CORRELATION_FIELDS) {
-      if (!Object.prototype.hasOwnProperty.call(layer, field)) continue;
-      const value = layer[field] as unknown;
+      let owner: object | null = layer;
+      while (owner && owner !== Object.prototype && !Object.hasOwn(owner, field)) owner = Object.getPrototypeOf(owner);
+      if (!owner || owner === Object.prototype) continue;
+      let value: unknown;
+      try { value = layer[field]; } catch { continue; }
       if (value === undefined || value === null) delete merged[field];
       else merged[field] = tagText(value);
     }

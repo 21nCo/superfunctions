@@ -133,7 +133,8 @@ _SCHEMA_ORDER = ("msg", "tags", "ctx", *_METADATA_FIELDS)
 # The schema fields. Walked on their own budget, so no other field can turn
 # ctx, level or an id into MAX_SIZE, and no other field takes their names.
 SCHEMA_FIELDS = frozenset(_SCHEMA_ORDER)
-_SCHEMA_NAMES = {name: name for name in _SCHEMA_ORDER}
+_SCHEMA_NAMES = {name.lower(): name for name in _SCHEMA_ORDER}
+_SCHEMA_NAME_MAX = max(map(len, _SCHEMA_ORDER))
 
 
 def _unserializable(_value: object) -> str:
@@ -196,7 +197,7 @@ def sanitize_event(event: LogEvent) -> LogEvent:
     """Return a JSON-safe copy of every field of an event: msg becomes a
     string, tags (at most MAX_TAGS) strings, and every other field is
     sanitized like ctx. None fields are removed. Fields outside the schema
-    share one budget; once it is spent the walk over the keys stops, the
+    share one budget; once it is spent only schema values are read. The
     rest are dropped unread and the schema fields not reached yet follow in
     schema order."""
     sanitized: dict[str, Any] = {}
@@ -215,22 +216,25 @@ def sanitize_event(event: LogEvent) -> LogEvent:
             sanitized[key] = _sanitize(value, set(), 0, budget)
 
     stopped = False
-    for raw_key, value in event.items():
-        field = _SCHEMA_NAMES.get(raw_key) if isinstance(raw_key, str) else None
+    items = iter(event.items())
+    for raw_key, value in items:
+        key = str.__str__(raw_key) if _is(raw_key, str) else _plain_text(raw_key)
+        field = _SCHEMA_NAMES.get(key.lower()) if len(key) <= _SCHEMA_NAME_MAX and _is(raw_key, str) else None
         if field is not None:
             copy(field, value, _Budget())
             continue
-        key = _plain_text(raw_key)
         stopped = not shared.charge(len(key))
         if not stopped:
             copy(unique_key(sanitized, key, used, SCHEMA_FIELDS), value, shared)
             stopped = shared.left < 0
         if stopped:
             break
-    # No per-key work past the shared budget: only the schema fields, by name.
+    remaining = {
+        _SCHEMA_NAMES.get(str.__str__(key).lower()): value
+        for key, value in items if _is(key, str) and str.__len__(key) <= _SCHEMA_NAME_MAX}
     for key in _SCHEMA_ORDER if stopped else ():
         if key not in sanitized:
-            copy(key, event.get(key), _Budget())
+            copy(key, remaining.get(key), _Budget())
     sanitized.setdefault("msg", "")
     return cast(LogEvent, sanitized)
 

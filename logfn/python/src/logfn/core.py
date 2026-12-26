@@ -92,7 +92,10 @@ def _id_text(value: Any) -> str:
     if issubclass(type(value), str):
         # In full, so a pipeline stage can shorten it: the size limits apply after the pipeline.
         return str.__str__(value)
-    return _tag_text(sanitize_value(value)) if issubclass(type(value), (int, float)) else UNSERIALIZABLE
+    try:
+        return _tag_text(sanitize_value(value)) if issubclass(type(value), (int, float)) else UNSERIALIZABLE
+    except ValueError:
+        return UNSERIALIZABLE
 
 
 def _merge_correlation(*layers: LogCorrelation | LogCorrelationOverrides | None) -> LogCorrelation:
