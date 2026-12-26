@@ -8,6 +8,7 @@
 
 import type { Adapter } from "@superfunctions/db";
 import type { AtomicKVStoreAdapter, RuntimeStores } from "@superfunctions/db";
+import type { InternalWhereClause } from "@superfunctions/db/types";
 import { ensureInternalTable } from "../internal-tables.js";
 import type { DatafnLogger } from "../../logger.js";
 import { withAdapterNamespaceLock } from "./namespace-lock.js";
@@ -32,7 +33,7 @@ export interface SequenceStore {
   ensureMinSeq?(namespace: string, minSeq: number): Promise<void>;
 
   /** Return an equivalent store bound to a transaction-scoped adapter. */
-  withDb?(db: Adapter): SequenceStore;
+  withDb?(db: Adapter, inTransaction?: boolean): SequenceStore;
 
   /** Check if the store is healthy/available */
   isHealthy?(): Promise<boolean>;
@@ -86,6 +87,28 @@ export class AtomicSequenceStore implements SequenceStore {
 }
 
 /**
+ * The compare-and-set filter for a namespace's sequence row.
+ *
+ * `namespace` has no index, so on MySQL a filter without the primary key makes
+ * InnoDB lock every `__datafn_meta` row, including other namespaces' erase
+ * fences, and two fenced writers deadlock. The ID is the one stored on the row
+ * just read, which may differ from `meta:<namespace>` in older data.
+ */
+export function sequenceCasWhere(
+  db: Adapter,
+  namespace: string,
+  row: Record<string, unknown> | null,
+  value: number,
+): InternalWhereClause[] {
+  return [
+    ...(db.rawSql?.dialect === "mysql" && typeof row?.id === "string"
+      ? [{ field: "id", op: "eq" as const, value: row.id }] : []),
+    { field: "namespace", op: "eq", value: namespace },
+    { field: "next_server_seq", op: "eq", value },
+  ];
+}
+
+/**
  * Database-based sequence store using CAS retry loop
  * Uses the main database adapter
  */
@@ -96,12 +119,13 @@ export class DatabaseSequenceStore implements SequenceStore {
     private db: Adapter,
     private logger?: DatafnLogger,
     ensured = false,
+    private inTransaction = false,
   ) {
     this.ensured = ensured;
   }
 
-  withDb(db: Adapter): SequenceStore {
-    return new DatabaseSequenceStore(db, this.logger, this.ensured);
+  withDb(db: Adapter, inTransaction = false): SequenceStore {
+    return new DatabaseSequenceStore(db, this.logger, this.ensured, inTransaction);
   }
 
   async ensureReady(): Promise<void> {
@@ -109,6 +133,22 @@ export class DatabaseSequenceStore implements SequenceStore {
       await ensureInternalTable(this.db, "__datafn_meta");
       this.ensured = true;
     }
+  }
+
+  /**
+   * The namespace's sequence row. In a MySQL transaction it is read again with
+   * a lock: a plain read repeats the transaction's snapshot, so an update that
+   * compares with it can never match once another write has moved the row.
+   */
+  private async readRow(namespace: string): Promise<Record<string, unknown> | null> {
+    const row = await this.db.internal.findOne("__datafn_meta", [
+      { field: "namespace", op: "eq", value: namespace },
+    ]);
+    const raw = this.db.rawSql;
+    if (!this.inTransaction || raw?.dialect !== "mysql" || typeof row?.id !== "string") return row;
+    // By primary key: `namespace` has no index, so a lock by it would take every row.
+    const [current] = await raw.query("SELECT id, namespace, next_server_seq FROM `__datafn_meta` WHERE id = ? FOR UPDATE", [row.id]);
+    return current ?? null;
   }
 
   /**
@@ -120,9 +160,7 @@ export class DatabaseSequenceStore implements SequenceStore {
     const needed = minSeq + 1;
     try {
       await withAdapterNamespaceLock(this.db, namespace, async () => {
-        const meta = await this.db.internal.findOne("__datafn_meta", [
-          { field: "namespace", op: "eq", value: namespace },
-        ]);
+        const meta = await this.readRow(namespace);
         if (!meta) {
           try {
             await this.db.internal.create("__datafn_meta", {
@@ -130,7 +168,8 @@ export class DatabaseSequenceStore implements SequenceStore {
               namespace,
               next_server_seq: needed,
             });
-          } catch {
+          } catch (error) {
+            if (this.inTransaction) throw error;
             const currentMeta = await this.db.internal.findOne("__datafn_meta", [
               { field: "namespace", op: "eq", value: namespace },
             ]);
@@ -138,10 +177,7 @@ export class DatabaseSequenceStore implements SequenceStore {
             if (current < needed) {
               await this.db.internal.update(
                 "__datafn_meta",
-                [
-                  { field: "namespace", op: "eq", value: namespace },
-                  { field: "next_server_seq", op: "eq", value: current },
-                ],
+                sequenceCasWhere(this.db, namespace, currentMeta, current),
                 { next_server_seq: needed },
               );
             }
@@ -151,10 +187,7 @@ export class DatabaseSequenceStore implements SequenceStore {
           if (current < needed) {
             await this.db.internal.update(
               "__datafn_meta",
-              [
-                { field: "namespace", op: "eq", value: namespace },
-                { field: "next_server_seq", op: "eq", value: current },
-              ],
+              sequenceCasWhere(this.db, namespace, meta, current),
               { next_server_seq: needed },
             );
           }
@@ -165,7 +198,7 @@ export class DatabaseSequenceStore implements SequenceStore {
         error: String(error),
         operation: "ensureMinSeq",
       });
-      throw error;
+      throw this.inTransaction ? new TransactionSequenceError(error) : error;
     }
   }
 
@@ -185,9 +218,7 @@ export class DatabaseSequenceStore implements SequenceStore {
 
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
         try {
-          const meta = await this.db.internal.findOne("__datafn_meta", [
-            { field: "namespace", op: "eq", value: namespace },
-          ]);
+          const meta = await this.readRow(namespace);
 
           if (!meta) {
             try {
@@ -198,6 +229,7 @@ export class DatabaseSequenceStore implements SequenceStore {
               });
               return Array.from({ length: count }, (_, i) => 1 + i);
             } catch (error) {
+              if (this.inTransaction) throw error;
               this.logger?.warn("Sequence allocation create retry", {
                 attempt,
                 error: String(error),
@@ -211,10 +243,7 @@ export class DatabaseSequenceStore implements SequenceStore {
             try {
               const affected = await this.db.internal.update(
                 "__datafn_meta",
-                [
-                  { field: "namespace", op: "eq", value: namespace },
-                  { field: "next_server_seq", op: "eq", value: currentSeq },
-                ],
+                sequenceCasWhere(this.db, namespace, meta, currentSeq),
                 { next_server_seq: currentSeq + count },
               );
 
@@ -224,6 +253,7 @@ export class DatabaseSequenceStore implements SequenceStore {
 
               return Array.from({ length: count }, (_, i) => currentSeq + i);
             } catch (error) {
+              if (this.inTransaction) throw error;
               this.logger?.warn("Sequence allocation CAS retry", {
                 attempt,
                 error: String(error),
@@ -233,6 +263,9 @@ export class DatabaseSequenceStore implements SequenceStore {
             }
           }
         } catch (error) {
+          // InnoDB can roll back the whole transaction on a deadlock. Never
+          // issue a subsequent statement on that connection from this write.
+          if (this.inTransaction) throw new TransactionSequenceError(error);
           if (attempt === MAX_RETRIES - 1) {
             this.logger?.error("Failed to get next serverSeq after max retries", {
               error: String(error),
@@ -266,8 +299,14 @@ export class DatabaseSequenceStore implements SequenceStore {
         operation: "getCurrent",
         resource: "__datafn_meta",
       });
-      throw error;
+      throw this.inTransaction ? new TransactionSequenceError(error) : error;
     }
+  }
+}
+
+class TransactionSequenceError extends Error {
+  constructor(readonly cause: unknown) {
+    super("Sequence allocation failed inside a database transaction");
   }
 }
 
@@ -285,10 +324,10 @@ export class ChainedSequenceStore implements SequenceStore {
     private lastKnownPrimarySeq = new Map<string, number>(),
   ) {}
 
-  withDb(db: Adapter): SequenceStore {
+  withDb(db: Adapter, inTransaction = false): SequenceStore {
     return new ChainedSequenceStore(
       this.primary,
-      this.secondary.withDb?.(db) ?? this.secondary,
+      this.secondary.withDb?.(db, inTransaction) ?? this.secondary,
       this.logger,
       // Primary allocations are external to the database transaction. Share
       // their high-water marks so a transaction-bound fallback can never
@@ -385,6 +424,7 @@ export class ChainedSequenceStore implements SequenceStore {
       await this.persistPrimaryHighWater(namespace, seqs[seqs.length - 1]);
       return seqs;
     } catch (error) {
+      if (error instanceof TransactionSequenceError) throw error;
       this.logger?.warn("Primary sequence store failed, using database sequence path", {
         error: String(error),
         operation: "getNextN",
@@ -405,6 +445,7 @@ export class ChainedSequenceStore implements SequenceStore {
       }
       return await this.primary.getCurrent(namespace);
     } catch (error) {
+      if (error instanceof TransactionSequenceError) throw error;
       this.logger?.warn("Primary sequence store failed for getCurrent, using database sequence path", {
         error: String(error),
         operation: "getCurrent",
