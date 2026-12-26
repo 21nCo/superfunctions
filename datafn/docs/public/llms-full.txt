@@ -13720,15 +13720,20 @@ receives the query as transformed by `beforeQuery`:
 ```typescript
 afterQuery(ctx, query, result) {
   // Redact sensitive fields from the result
-  if (typeof result === "object" && result !== null && "data" in result && Array.isArray(result.data)) {
-    const data = result.data.map((record: unknown) => {
-      if (typeof record !== "object" || record === null || !("ssn" in record)) return record;
+  if (
+    typeof result !== "object" || result === null ||
+    !("data" in result) || !Array.isArray(result.data)
+  ) {
+    return result;
+  }
+  const data = result.data.map((record: unknown) => {
+    if (typeof record === "object" && record !== null && "ssn" in record) {
       const { ssn, ...rest } = record;
       return rest;
-    });
-    return { ...result, data };
-  }
-  return result;
+    }
+    return record;
+  });
+  return { ...result, data };
 }
 ```
 
