@@ -319,6 +319,23 @@ describe('idempotency keys with emailProviders', () => {
     expect(first.requests).toMatchObject([{ idempotencyKey: id }]);
   });
 
+  it.each([
+    [22, false, 1],
+    [23, false, 0],
+    [23, true, 1],
+  ])('after %i hours, with failoverOnUncertain %s, asks the first provider again %i times', async (hours, failoverOnUncertain, requests) => {
+    const id = await interrupted([new FakeProvider('first', [hang])]);
+    await stored.update({
+      model: 'email_transactions', where: [{ field: 'id', operator: 'eq', value: id }],
+      data: { createdAt: new Date(Date.now() - hours * 60 * 60 * 1000) },
+    });
+    const first = new FakeProvider('first');
+    const sending = client([first, new FakeProvider('second')], { failoverOnUncertain }).email(keyed);
+    if (requests) await expect(sending).resolves.toMatchObject({ id, status: 'sent' });
+    else expect(await rejection(sending)).toMatchObject({ code: 'SENDFN_AMBIGUOUS_PENDING' });
+    expect(first.requests).toHaveLength(requests);
+  });
+
   it.each<[string, (provider: FakeProvider) => void]>([
     ['refuses the repeat', () => {}],
     ['cannot be initialized', (provider) => provider.initialize.mockRejectedValue(new Error('not connected'))],

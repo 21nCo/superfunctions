@@ -28,6 +28,8 @@ const DEFAULT_RETRY_ATTEMPTS = 3;
 const DEFAULT_RETRY_DELAY_MS = 1000;
 const IDEMPOTENCY_NAMESPACE = 'f6ff2eac-697c-4df6-8d11-e5c37f652f53';
 const IDEMPOTENCY_PENDING_RECLAIM_MS = 5 * 60 * 1000;
+// Providers forget a key, Resend after 24 hours. An hour less leaves time for the repeat itself.
+const IDEMPOTENCY_KEY_TRUSTED_MS = 23 * 60 * 60 * 1000;
 
 function formatSender(address: string, displayName?: string): string {
   if (!displayName) return address;
@@ -132,7 +134,8 @@ export class EmailService {
         const onlyFirstTried = stored
           ? stored.length === 1 && stored[0]!.provider === this.provider.name && existing.provider === this.provider.name
           : !this.list;
-        const unclear = !onlyFirstTried && this.list?.failoverOnUncertain !== true;
+        const keyForgotten = this.list !== undefined && Date.now() - existing.createdAt.getTime() >= IDEMPOTENCY_KEY_TRUSTED_MS;
+        const unclear = (!onlyFirstTried || keyForgotten) && this.list?.failoverOnUncertain !== true;
         const providers = this.list?.providers ?? [this.provider];
         if (unclear || !providers.every((provider) => provider.capabilities.supportsIdempotency)) {
           if (this.list && !(await this.claimStale(existing.id))) {
@@ -147,7 +150,7 @@ export class EmailService {
             },
           });
           if (!unclear) return closed;
-          throw new EmailProviderError('Another email provider may already have sent this message, so it is not sent again', {
+          throw new EmailProviderError('An email provider may already have sent this message, so it is not sent again', {
             code: 'SENDFN_AMBIGUOUS_PENDING',
             retryable: false,
             attempts: stored,
