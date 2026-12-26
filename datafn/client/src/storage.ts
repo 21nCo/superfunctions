@@ -57,7 +57,7 @@ export type DatafnChangelogEntry = {
 export const REPAIR_EPOCH_CURSOR = "__datafn_repair_epoch__";
 /** Counts local clears, so a late push reply cannot settle an entry written after one. */
 export const CLEAR_EPOCH_CURSOR = "__datafn_clear_epoch__";
-export const OPTIMISTIC_TRANSACTION_ESCAPED = Symbol("optimistic transaction escaped");
+export const OPTIMISTIC_TRANSACTION_ESCAPED = Symbol.for("@datafn/client/optimistic-transaction-escaped");
 
 export class OptimisticTransactionCommittedError extends Error {
   constructor(readonly original: unknown, readonly canRetry: boolean) {

@@ -1,9 +1,10 @@
 import type {
   AtomicKVStoreAdapter,
   IndexedDirectoryRecord,
-  IndexedDirectoryStoreAdapter,
+  FencedIndexedDirectoryStoreAdapter,
   RuntimeStores,
 } from '../../adapter/types.js';
+import { directoryFenceDecision, snapshotMutation, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 type MemoryValue = {
   value: string;
@@ -73,13 +74,14 @@ export function createMemoryAtomicKVStore(now: () => number = Date.now): AtomicK
   };
 }
 
-export function createMemoryIndexedDirectoryStore(now: () => number = Date.now): IndexedDirectoryStoreAdapter {
+export function createMemoryIndexedDirectoryStore(now: () => number = Date.now): FencedIndexedDirectoryStoreAdapter {
   const records = new Map<string, IndexedDirectoryRecord & { expiresAt?: number }>();
+  const fences = new Map<string, DirectoryFence>();
 
   const normalize = (record: IndexedDirectoryRecord): IndexedDirectoryRecord & { expiresAt?: number } => ({
     key: record.key,
     value: record.value,
-    ...(record.indexes ? { indexes: { ...record.indexes } } : {}),
+    ...(record.indexes ? { indexes: copyIndexes(record.indexes) } : {}),
     ...(record.ttlSeconds ? { ttlSeconds: record.ttlSeconds, expiresAt: now() + record.ttlSeconds * 1000 } : {}),
   });
 
@@ -116,6 +118,20 @@ export function createMemoryIndexedDirectoryStore(now: () => number = Date.now):
     async delete(key) {
       records.delete(key);
     },
+    async mutateFenced(input) {
+      const { mutation: { key, record }, fence } = snapshotMutation(input);
+      // The injected clock can start another mutation, so read it before the check.
+      const normalized = record && normalize(record);
+      const decision = directoryFenceDecision(fences.get(key), fence);
+      if (decision) return decision;
+      if (normalized) {
+        records.set(key, normalized);
+      } else {
+        records.delete(key);
+      }
+      fences.set(key, fence);
+      return 'applied';
+    },
     async query(input) {
       const matched = Array.from(records.keys())
         .map((key) => read(key))
@@ -142,9 +158,17 @@ function stripRuntimeFields(record: IndexedDirectoryRecord & { expiresAt?: numbe
   return {
     key: record.key,
     value: record.value,
-    ...(record.indexes ? { indexes: { ...record.indexes } } : {}),
+    ...(record.indexes ? { indexes: copyIndexes(record.indexes) } : {}),
     ...(record.ttlSeconds ? { ttlSeconds: record.ttlSeconds } : {}),
   };
+}
+
+function copyIndexes(
+  indexes: NonNullable<IndexedDirectoryRecord['indexes']>,
+): NonNullable<IndexedDirectoryRecord['indexes']> {
+  return Object.fromEntries(Object.entries(indexes).map(([name, value]) => [
+    name, Array.isArray(value) ? [...value] : value,
+  ]));
 }
 
 function indexMatches(record: IndexedDirectoryRecord, index: string, value: string): boolean {

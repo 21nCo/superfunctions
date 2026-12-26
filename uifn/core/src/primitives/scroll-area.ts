@@ -12,6 +12,10 @@ export interface ScrollAreaProps {
 
 export interface ScrollMetrics {
   scrollTop: number;
+  /**
+   * Distance scrolled from the inline start. In RTL the negative `scrollLeft` a browser reports is accepted
+   * and stored as this distance.
+   */
   scrollLeft: number;
   scrollHeight: number;
   scrollWidth: number;
@@ -29,6 +33,7 @@ export interface ScrollAreaState {
   status: 'idle' | 'scrolling' | 'dragging';
   type: 'auto' | 'always' | 'scroll' | 'hover';
   orientation: 'vertical' | 'horizontal' | 'both';
+  /** The `dir` input, or the environment's direction while it is unset. */
   dir: 'ltr' | 'rtl';
   scrollHideDelay: number;
   viewport: ScrollMetrics;
@@ -57,6 +62,8 @@ export interface ScrollAreaRuntime {
   subscribe: (
     callback: (state: ScrollAreaState, meta?: ChangeMeta<number>) => void
   ) => () => void;
+  /** Resolves the direction again; the scroll position keeps its distance from the inline start. */
+  syncDir: () => void;
   destroy: () => void;
 }
 
@@ -118,7 +125,8 @@ function toScrollOffset(positionPercent: number, scrollSize: number, clientSize:
   return (clamp(positionPercent, 0, 100) / 100) * maxScroll;
 }
 
-function clampViewport(viewport: ScrollMetrics): ScrollMetrics {
+function clampViewport(viewport: ScrollMetrics, dir: ScrollAreaState['dir']): ScrollMetrics {
+  const scrollLeft = dir === 'rtl' ? Math.abs(viewport.scrollLeft) : viewport.scrollLeft;
   return {
     ...viewport,
     scrollTop: clamp(
@@ -127,21 +135,24 @@ function clampViewport(viewport: ScrollMetrics): ScrollMetrics {
       Math.max(0, viewport.scrollHeight - viewport.clientHeight)
     ),
     scrollLeft: clamp(
-      viewport.scrollLeft,
+      scrollLeft,
       0,
       Math.max(0, viewport.scrollWidth - viewport.clientWidth)
     ),
   };
 }
 
-export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRuntime {
+export function createScrollAreaRuntime(
+  props: ScrollAreaProps,
+  resolveDir: () => ScrollAreaState['dir'] = () => props.dir ?? 'ltr'
+): ScrollAreaRuntime {
   const viewport = createDefaultViewport();
   const computed = resolveStateFromViewport(viewport);
   const store = createStateChannel<ScrollAreaState, number>({
     status: 'idle',
     type: props.type ?? 'hover',
     orientation: props.orientation ?? 'both',
-    dir: props.dir ?? 'ltr',
+    dir: resolveDir(),
     scrollHideDelay: props.scrollHideDelay ?? 600,
     viewport,
     vertical: computed.vertical,
@@ -157,7 +168,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
       const nextViewport = clampViewport({
         ...state.viewport,
         ...metrics,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       store.patchState({
         viewport: nextViewport,
@@ -172,7 +183,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
         ...state.viewport,
         scrollTop: position.top !== undefined ? position.top : state.viewport.scrollTop,
         scrollLeft: position.left !== undefined ? position.left : state.viewport.scrollLeft,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       const meta: ChangeMeta<number> = {
         source: 'user',
@@ -201,7 +212,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
         ...state.viewport,
         scrollTop: position.top !== undefined ? position.top : state.viewport.scrollTop,
         scrollLeft: position.left !== undefined ? position.left : state.viewport.scrollLeft,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       const meta: ChangeMeta<number> = {
         source: 'programmatic',
@@ -246,7 +257,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
       const nextViewport = clampViewport({
         ...state.viewport,
         scrollTop: nextScrollTop,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       const meta: ChangeMeta<number> = {
         source: 'user',
@@ -295,7 +306,7 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
       const nextViewport = clampViewport({
         ...state.viewport,
         scrollLeft: nextScrollLeft,
-      });
+      }, state.dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       const meta: ChangeMeta<number> = {
         source: 'user',
@@ -328,14 +339,17 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
       const max = axis === 'vertical'
         ? Math.max(0, viewport.scrollHeight - viewport.clientHeight)
         : Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+      const mirrored = axis === 'horizontal' && state.dir === 'rtl';
       let next = current;
       if (key === 'Home') next = 0;
       else if (key === 'End') next = max;
       else if (key === 'PageUp') next -= axis === 'vertical' ? viewport.clientHeight : viewport.clientWidth;
       else if (key === 'PageDown') next += axis === 'vertical' ? viewport.clientHeight : viewport.clientWidth;
-      else if (key === 'ArrowUp' || key === 'ArrowLeft') next -= 40;
-      else if (key === 'ArrowDown' || key === 'ArrowRight') next += 40;
+      else if (key === 'ArrowUp' || key === (mirrored ? 'ArrowRight' : 'ArrowLeft')) next -= 40;
+      else if (key === 'ArrowDown' || key === (mirrored ? 'ArrowLeft' : 'ArrowRight')) next += 40;
       else return;
+      // Clamped here because a negative left would read as an RTL browser offset.
+      next = clamp(next, 0, max);
       actions.scrollTo(axis === 'vertical' ? { top: next } : { left: next });
     },
     endInteraction() {
@@ -350,6 +364,9 @@ export function createScrollAreaRuntime(props: ScrollAreaProps): ScrollAreaRunti
     actions,
     getState: store.getState,
     subscribe: store.subscribe,
+    syncDir() {
+      store.patchState({ dir: resolveDir() });
+    },
     destroy: store.destroy,
   };
 }

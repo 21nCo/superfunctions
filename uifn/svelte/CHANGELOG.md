@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.44
+
+- Update dependency pins for the controlled Toast list in @uifn/core.
+- `Toast.Viewport` follows a `$state` `toasts` array that is changed in place, for example with `push`. An entry keeps a `duration` it inherits, such as one from a class getter.
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Setting `dir="ltr"` on a mounted scroll area now reaches the DOM.
+- Update exact UIfn pins for the styled card state fixes.
+
 ## 0.0.43
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.

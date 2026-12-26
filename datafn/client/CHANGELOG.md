@@ -2,8 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- `@datafn/client/testing`, a new entry point for app tests. `expectRequests`
+  runs a flow, counts its DataFn requests and session checks through a wrapped
+  `fetch` or a browser page, and fails with the list of requests when there are
+  more than `max`. `eachStorageMode` runs a unit-test flow without storage and
+  with a local copy and shows both counts. `writeRequestCounts` adds the counts
+  to a JSON report that test workers can share. The main entry does not load it
+  (DATA-222).
+
 ### Changed
 
+- After a change of account (a `switchContext()` with another namespace), live
+  queries no longer give out rows of the account before. While the first read of
+  the new account runs, `get()` gives `undefined` and `loading` is `true`; open
+  subscribers are called with `undefined`. This covers table, relation, KV, count
+  and records-by-id signals, and signals made with `mapSignal` and
+  `combineSignals`. Subscribers must accept `undefined`. A relation signal starts
+  its first read when it is made, as a table signal does. Update when your app
+  changes accounts without a reload; an app with Svelte stores updates
+  `@datafn/svelte` as well.
 - When no storage is configured, a standalone KV merge or a debounced batch
   of merges sends the save without reading the value first. The server now
   validates partial KV saves. A direct partial KV save into stored text, a

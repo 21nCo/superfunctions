@@ -148,6 +148,10 @@ rateLimit: {
 }
 ```
 
+### `apiKeyAdmission`
+
+Optional function that admits or refuses each request with a key that `verifyApiKey` or `POST /auth/api-keys/verify` found allowed, such as by a per-key rate limit or a quota. It gets `{ key, root }`, never a secret, and returns `{ code: 'admitted' }`, `{ code: 'rate_limited' }` or `{ code: 'usage_exceeded' }`. When it throws or its answer is still pending after 3 seconds, the check fails. Without it, every allowed key is admitted. See [Plugins → API keys → Admit each request](../plugins/api-keys#admit-each-request).
+
 ### `environment`
 
 Per-request resolver for issuer, base URL, region, cookie overlays, and OAuth environment values. See [concepts → runtime](../core-concepts/runtime).
