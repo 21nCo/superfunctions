@@ -55,6 +55,48 @@ test("a report JSON would convert or drop values from is refused, not measured",
   assertExact(report(value => { value.change = runInNewContext(`(${JSON.stringify(value.change)})`); }));
 });
 
+test("an array is counted by its own items, whatever its methods and holes", () => {
+  assertExact(report(value => { value.extra = Object.assign(["a".repeat(100), "b"], { keys: () => [][Symbol.iterator]() }); }));
+  assertExact(report((value, finding) => { value.coverageReasons = ["a", , "b"]; finding.evidenceIds = [, finding.evidenceIds[0]]; }));
+});
+
+test("text that JSON would not show as an own value is refused before Markdown is rendered", t => {
+  const text = "@".repeat(10);
+  let reads = 0;
+  const get = () => { reads++; return text; };
+  const enumerable = true;
+  const nullParent = Object.assign(Object.create(null), { sourceExclusionReason: text });
+  const posing = Object.assign(Object.create(null), { constructor: Object, sourceExclusionReason: text });
+  const values = [
+    Object.create(nullParent), Object.create(posing),
+    Object.defineProperty({}, "sourceExclusionReason", { enumerable, get }),
+    Object.defineProperty({}, "toJSON", { enumerable, get }),
+    Object.defineProperty([], "toJSON", { enumerable, get }),
+    Object.defineProperty([], 0, { enumerable, get }),
+    Object.setPrototypeOf([,], Object.assign(Object.create(Array.prototype), { 0: text })),
+  ];
+  if (JSON.rawJSON) values.push(JSON.rawJSON('"fixture"'));
+  else t.diagnostic("this Node version has no JSON.rawJSON");
+  for (const value of values) {
+    const holder = report(whole => { whole.extra = value; });
+    // Rendering starts with the slots, so a slot list that cannot be mapped shows that it never started.
+    holder.slots = Object.assign([...holder.slots], { map: undefined });
+    assert.throws(() => measurePanelReport(holder), { name: "TypeError", message: /plain JSON data/ });
+  }
+  assert.equal(reads, 0);
+});
+
+test("a report that contains itself is refused, and a shared object counts each time", () => {
+  const cyclic = report(value => { value.extra = { list: [{ parent: value }] }; });
+  assert.throws(() => JSON.stringify(cyclic), TypeError);
+  assert.throws(() => measurePanelReport(cyclic), { name: "TypeError", message: /plain JSON data/ });
+  const loop = [];
+  loop.push(loop);
+  assert.throws(() => measurePanelReport(report(value => { value.extra = loop; })), TypeError);
+  const shared = { list: ["fixture"] };
+  assertExact(report(value => { value.extra = { first: shared, second: [shared, shared.list] }; }));
+});
+
 test("long text is counted exactly wherever it is sliced", () => {
   for (const pad of [0, 1]) {
     assertExact(report((_, finding) => { finding.impact = "x".repeat(pad) + "😀".repeat(70_000) + "\ud83d"; }));
@@ -110,13 +152,35 @@ test("evidence that Markdown repeats for every finding is counted each time", ()
 test("measurement stops soon after the limit instead of walking the whole report", () => {
   const maxBytes = 100_000;
   let read = 0;
+  const seen = new Set();
+  const visit = target => {
+    if (!seen.has(target)) {
+      seen.add(target);
+      read++;
+    }
+  };
+  const counted = {
+    ownKeys(target) {
+      visit(target);
+      return Reflect.ownKeys(target);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      if (key === "impact") visit(target);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+    get(target, key) {
+      if (key === "impact") read++;
+      return Reflect.get(target, key);
+    }
+  };
   const large = report((value, finding) => {
-    value.findings = Array.from({ length: 1000 }, () => Object.defineProperty({ ...finding }, "impact", { enumerable: true, get() { read++; return "x".repeat(10_000); } }));
+    value.findings = Array.from({ length: 1000 }, () => new Proxy({ ...finding, impact: "x".repeat(10_000) }, counted));
   });
   const size = measurePanelReport(large, maxBytes);
   assert.equal(size.fits, false);
   assert.ok(size.json.bytes > maxBytes && size.json.bytes <= maxBytes + 10_000);
   assert.ok(read < 20, `read ${read} findings`);
+  assert.ok(read > 0, "no finding was counted");
 
   // Nothing after the text that passed the limit is read.
   const lazy = report(value => {

@@ -151,6 +151,15 @@ describe("renderPanelMarkdownReport", () => {
     expect(markdown.split("\n").some(line => line.startsWith("next"))).toBe(false);
   });
 
+  it("writes a blank line for a hole in the coverage reasons or in an evidence list", () => {
+    const report = fixture();
+    report.coverageReasons = Object.assign(new Array<string>(3), { 0: "first", 2: "last" });
+    report.findings[1].evidenceIds = Object.assign(new Array<string>(3), { 0: "E1", 2: "E9" });
+    const markdown = renderPanelMarkdownReport(report);
+    expect(markdown).toContain("## Coverage limits\n\n- first\n\n- last\n\n## Slots");
+    expect(markdown).toContain(`  - Evidence: E1, , E9; inferred\n    - E1 (code): value; \`src/b.ts:3\` at \`${head}\`\n\n    - E9: not in this report's evidence`);
+  });
+
   it("identifies panel reports and canceled panel runs", () => {
     expect(isPanelReport(fixture())).toBe(true);
     expect(isPanelReport({ schemaVersion: 1, execution: "completed" })).toBe(false);
