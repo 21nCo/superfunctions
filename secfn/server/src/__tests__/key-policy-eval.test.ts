@@ -158,6 +158,9 @@ describe("scopes", () => {
     for (const answer of [Promise.resolve(true), Promise.resolve(false), 1, undefined]) {
       expect(await instance({ hasScopes: () => answer as never }).decide()).toEqual(denied("permission_denied"));
     }
+    // A rejection nobody handles would fail this test run, and end a service.
+    const rejecting = () => Promise.reject(new Error("offline")) as never;
+    expect(await instance({ hasScopes: rejecting }).decide()).toEqual(denied("permission_unavailable"));
   });
 });
 
@@ -191,6 +194,26 @@ describe("IP policy", () => {
     }
     await policies.set(KEY_POLICY, { allow: ["0.0.0.0/0", "::/0"] });
     expect(await decide({ peerAddress: "10.0.0.1" })).toEqual(denied("client_address_unknown"));
+  });
+
+  it("asks no policy about an unknown address", async () => {
+    const check = vi.fn(async () => ({ allowed: true }) as const);
+    const { decide } = instance({ ipPolicies: { check } });
+    expect(await decide({ peerAddress: undefined })).toEqual(denied("client_address_unknown"));
+    expect(check).not.toHaveBeenCalled();
+    expect(await decide()).toEqual(ALLOWED);
+  });
+
+  it.each([{ allowed: "false" }, { allowed: 1 }, {}, null])("does not take the answer %j for a yes", async (answer) => {
+    const ipPolicies = { check: async () => answer as never };
+    expect(await instance({ ipPolicies }).decide()).toEqual(denied("policy_unavailable"));
+  });
+
+  it("keeps the policy check it was created with", async () => {
+    const { decide, ipPolicies } = instance();
+    await ipPolicies.set(KEY_POLICY, { deny: [ADDRESS] });
+    ipPolicies.check = async () => ({ allowed: true });
+    expect(await decide()).toEqual(denied("ip_denied", { scope: "key" }));
   });
 
   it("takes the address from the connection, and from the header only behind a trusted proxy", async () => {

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/authfn/core/src/core/errors.ts",
+        "$TURBO_ROOT$/authfn/core/src/core/scopes.ts"
+      ]
+    }
+  }
+}

@@ -120,6 +120,7 @@ export function createKeyPolicyEvaluator<TRequest>(
     if (typeof source !== "function") throw new SecFnConfigError(`Key policy evaluator needs the function ${name}`);
   }
   if (typeof ipPolicies?.check !== "function") throw new SecFnConfigError("Key policy evaluator needs ipPolicies");
+  const checkIp = ipPolicies.check.bind(ipPolicies);
 
   return async (request, action) => {
     const { permission } = action;
@@ -131,16 +132,21 @@ export function createKeyPolicyEvaluator<TRequest>(
     const { refused, keyId, scopes } = verified;
     if (refused) return deny(refused, keyId);
 
-    const covered = scopes ? await attempt(() => ({ yes: hasScopes({ scopes }, permission) })) : { yes: false };
+    if (!scopes) return deny("permission_denied", keyId);
+    const covered = await attempt(async () => {
+      const answer: unknown = hasScopes({ scopes }, permission);
+      // Only `true` itself is a yes, not a promise of it. Awaited all the same, so that no rejection goes unhandled.
+      await answer;
+      return { yes: answer === true };
+    });
     if (!covered) return deny("permission_unavailable", keyId);
-    // Compared exactly: a promise, from a check that is not AuthFn's, is no yes.
-    if (covered.yes !== true) return deny("permission_denied", keyId);
+    if (!covered.yes) return deny("permission_denied", keyId);
 
     const client = await attempt(() => clientAddress(connection(request)));
-    if (!client) return deny("client_address_unknown", keyId);
-    const ip = await attempt(() => ipPolicies.check({ owner: installation, keyId, apiId, client }));
-    if (!ip) return deny("policy_unavailable", keyId);
-    if (ip.allowed) return { allowed: true, keyId };
+    if (client?.ok !== true) return deny("client_address_unknown", keyId);
+    const ip = await attempt(() => checkIp({ owner: installation, keyId, apiId, client }));
+    if (ip?.allowed === true) return { allowed: true, keyId };
+    if (ip?.allowed !== false) return deny("policy_unavailable", keyId);
     if (ip.reason === "client-unknown") return deny("client_address_unknown", keyId);
     return deny("ip_denied", keyId, ip.scope);
   };
