@@ -80,11 +80,12 @@ export async function handleNotes(request: Request): Promise<Response> {
 | No routing assertion, with or without caller headers | `{ status: 'refused', reason: 'assertion-missing' }` |
 | An assertion that is forged, expired, replayed, or belongs to another request or cell | `{ status: 'refused', reason: 'assertion-invalid' }` |
 | A valid assertion, but a caller header was added, removed or changed, or the gateway did not sign the headers | `{ status: 'refused', reason: 'caller-mismatch' }` |
-| The replay store failed, or the body was already read | `{ status: 'refused', reason: 'unavailable' }` |
+| The replay store failed, or the body was already read, is over the size limit or did not arrive within 5 seconds | `{ status: 'refused', reason: 'unavailable' }` |
 
 - The function never throws for a request and never returns part of a caller. Refuse the request on `refused`; whether `none` is allowed is up to the route.
-- Call it once per request, before you read the body. It claims the assertion's nonce, so a second call for the same request is refused as a replay. The body stays readable.
-- Behind `createAuthFnCellPlacementMiddleware`, call it in the handler with the same `Request` object the middleware passed on. The middleware has already claimed the nonce, so a copy of the request is refused as a replay.
+- Without the cell middleware, call it once per request, before you read the body. It claims the assertion's nonce, so a second call for the same request is refused as a replay. The body of an accepted request stays readable. Bodies over 64 KiB are refused; pass `{ maxBodyBytes }` as the second argument when the gateway's `resourceRoutes.maxBodyBytes` is higher.
+- Behind `createAuthFnCellPlacementMiddleware`, call it in the handler with the same `Request` object the middleware passed on. You can call it again until the handler finishes, also after reading the body. The middleware has already claimed the nonce, so a copy of the request is refused as a replay.
+- Give each service its own `audience`, both in the cell the gateway's `resolveCell` returns and here, and let everything that verifies that audience share one replay store. Two services with the same audience and separate stores would each accept the same assertion once.
 - On its own it does not read the placement directory. Use the cell middleware as well when the backend must refuse an identity that has moved to another region.
 
 Roll it out in this order, after the [request binding](#request-binding) steps:

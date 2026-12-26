@@ -509,13 +509,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
     if (basePath === '/') {
       throw new AuthFnConfigError('AuthFn resource routes require a basePath other than /');
     }
-    if (
-      !Number.isSafeInteger(resourceMaxBodyBytes)
-      || resourceMaxBodyBytes < 1
-      || resourceMaxBodyBytes > MAX_RESOURCE_BODY_BYTES
-    ) {
-      throw new AuthFnConfigError(`AuthFn resource maxBodyBytes must be between 1 and ${MAX_RESOURCE_BODY_BYTES}`);
-    }
+    validateMaxBodyBytes(resourceMaxBodyBytes, 'resource');
   }
   const cache = new Map<string, CachedPlacement>();
 
@@ -1244,6 +1238,12 @@ export function createAuthFnCellPlacementMiddleware(
   };
 }
 
+function validateMaxBodyBytes(value: number, label: string): void {
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_RESOURCE_BODY_BYTES) {
+    throw new AuthFnConfigError(`AuthFn ${label} maxBodyBytes must be between 1 and ${MAX_RESOURCE_BODY_BYTES}`);
+  }
+}
+
 function readCellSettings(cell: AuthFnRoutingCellConfig): { skew: number; acceptLegacyRequestBinding: boolean } {
   validateKeyring(cell.keyring);
   if (!cell.regionId.trim() || !cell.audience.trim()) {
@@ -1315,8 +1315,19 @@ export type AuthFnCallerRefusal =
   | 'assertion-invalid'
   /** The caller headers are not the ones the gateway sent with this request. */
   | 'caller-mismatch'
-  /** The check could not finish: the replay store failed or the body was already read. */
+  /**
+   * The check could not finish: the replay store failed, or the body was already read, is over
+   * `maxBodyBytes` or did not arrive in time.
+   */
   | 'unavailable';
+
+export interface AuthFnVerifiedCallerReaderOptions {
+  /**
+   * Body-size limit for a request the cell middleware did not verify. Defaults to the AuthFn
+   * limit (64 KiB); match the gateway's `resourceRoutes.maxBodyBytes` when that is higher.
+   */
+  maxBodyBytes?: number;
+}
 
 export type AuthFnVerifiedCallerResult =
   /** The gateway verified this caller. */
@@ -1332,13 +1343,16 @@ export type AuthFnVerifiedCallerResult =
  * `x-authfn-caller-*` headers are the ones the gateway signed. It never throws for a request.
  *
  * Behind `createAuthFnCellPlacementMiddleware`, pass the `Request` the middleware passed on: its
- * assertion is already verified. Any other request has its assertion claimed in `replayStore`,
- * so read the caller once, before the body. That check does not read the placement directory.
+ * assertion is already verified, so its caller can be read again until the handler finishes. Any
+ * other request has its assertion claimed in `replayStore`, so read the caller once, before the
+ * body. That check does not read the placement directory.
  */
 export function createAuthFnVerifiedCallerReader(
-  cell: AuthFnRoutingCellConfig
+  cell: AuthFnRoutingCellConfig,
+  { maxBodyBytes = AUTHFN_MAX_BODY_BYTES }: AuthFnVerifiedCallerReaderOptions = {}
 ): (request: Request) => Promise<AuthFnVerifiedCallerResult> {
   const { skew, acceptLegacyRequestBinding } = readCellSettings(cell);
+  validateMaxBodyBytes(maxBodyBytes, 'verified caller reader');
   if (typeof cell.replayStore?.claim !== 'function') {
     throw new AuthFnConfigError('AuthFn verified caller reader requires a replayStore');
   }
@@ -1355,10 +1369,16 @@ export function createAuthFnVerifiedCallerReader(
         assertion.kind !== 'request'
         || assertion.audience !== cell.audience
         || assertion.regionId !== cell.regionId
+        // The middleware may be configured apart from this reader and accept more.
+        || (requestBindingOf(assertion) === 'legacy' && !acceptLegacyRequestBinding)
+        || !routingKey(cell.keyring, assertion.keyId)
       ) {
         return { status: 'refused', reason: 'assertion-invalid' };
       }
-      if (key) await validateRequestAssertion(assertion, request, cell.audience, key, acceptLegacyRequestBinding);
+      if (key) {
+        await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
+        await validateRequestAssertion(assertion, request, cell.audience, key, acceptLegacyRequestBinding);
+      }
       const signed = assertion.callerSha256;
       const caller = callerHeaders.length > 0 && signed === callerHeadersDigest(callerHeaders)
         ? decodeCallerHeaders(callerHeaders, assertion.identityKey)
@@ -1760,7 +1780,7 @@ function verifyPayloadAndKey(
     throw new AuthFnRoutingAssertionInvalidError();
   }
   if (!isSignedRoutingPayload(payload)) throw new AuthFnRoutingAssertionInvalidError();
-  const key = [keyring.active, ...(keyring.previous ?? [])].find((candidate) => candidate.keyId === payload.keyId);
+  const key = routingKey(keyring, payload.keyId);
   if (!key) throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion key is unknown');
   const expected = createHmac('sha256', key.secret).update(encoded).digest();
   const actual = Buffer.from(signature, 'base64url');
@@ -1772,6 +1792,10 @@ function verifyPayloadAndKey(
     throw new RoutingAssertionOutsideWindowError(payload.kind);
   }
   return { payload, key };
+}
+
+function routingKey(keyring: AuthFnRoutingKeyring, keyId: string): AuthFnRoutingKeyring['active'] | undefined {
+  return [keyring.active, ...(keyring.previous ?? [])].find((candidate) => candidate.keyId === keyId);
 }
 
 /** An authentic routing payload used outside its validity window. */

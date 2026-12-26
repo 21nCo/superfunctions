@@ -227,9 +227,21 @@ describe('AuthFn direct backend access', () => {
     expect(await createAuthFnVerifiedCallerReader(cellConfig())(consumed)).toEqual(refused('unavailable'));
   });
 
+  it('refuses a body over the limit without using up the assertion', async () => {
+    const cell = cellConfig();
+    const genuine = await gatewayRequest({ caller: CALLER });
+    const size = 'test-body'.length;
+
+    expect(await createAuthFnVerifiedCallerReader(cell, { maxBodyBytes: size - 1 })(genuine.clone()))
+      .toEqual(refused('unavailable'));
+    expect(await createAuthFnVerifiedCallerReader(cell, { maxBodyBytes: size })(genuine))
+      .toEqual({ status: 'verified', caller: CALLER });
+    expect(() => createAuthFnVerifiedCallerReader(cell, { maxBodyBytes: 0 })).toThrow(AuthFnConfigError);
+  });
+
   it('reads the caller behind the cell middleware, which already used the assertion', async () => {
     const cell = cellConfig();
-    const read = createAuthFnVerifiedCallerReader(cell);
+    const readWithCell = createAuthFnVerifiedCallerReader(cell);
     const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
       routing: {
         mode: 'gateway',
@@ -240,7 +252,7 @@ describe('AuthFn direct backend access', () => {
         cell
       }
     }, { unsignedGlobalRoutes: 'none' })!;
-    const handle = async (request: Request) =>
+    const handle = async (request: Request, read = readWithCell) =>
       (await middleware(request, {} as never, async () => Response.json(await read(request)))).json();
 
     expect(await handle(await gatewayRequest({ caller: CALLER }))).toEqual({ status: 'verified', caller: CALLER });
@@ -249,6 +261,25 @@ describe('AuthFn direct backend access', () => {
       await gatewayRequest({ caller: CALLER }),
       (headers) => headers.set(IDENTITY, 'user_grace')
     ))).toEqual(refused('caller-mismatch'));
+
+    expect(await handle(await gatewayRequest({ caller: CALLER }), async (request) => {
+      await readWithCell(request);
+      await request.text();
+      return readWithCell(request);
+    })).toEqual({ status: 'verified', caller: CALLER });
+    expect(await handle(await gatewayRequest({ caller: CALLER }), (request) => readWithCell(request.clone())))
+      .toEqual(refused('assertion-invalid'));
+    // A reader stricter than the middleware keeps its own settings.
+    for (const strict of [
+      { acceptLegacyRequestBinding: false },
+      { keyring: { active: { keyId: 'routing-other', secret: SECRET } } },
+      { audience: 'cell:other' }
+    ]) {
+      expect(await handle(
+        await gatewayRequest({ caller: CALLER, requestBinding: 'legacy' }),
+        createAuthFnVerifiedCallerReader(cellConfig(strict))
+      )).toEqual(refused('assertion-invalid'));
+    }
   });
 
   it.each([

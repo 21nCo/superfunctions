@@ -99,6 +99,7 @@ export type {
   AuthFnRouteClassification,
   AuthFnRouteScope,
   AuthFnRoutingRequestBinding,
+  AuthFnVerifiedCallerReaderOptions,
   AuthFnVerifiedCallerResult
 } from 'authfn/core/gateway-routing';
 export {
