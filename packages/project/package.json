@@ -15,6 +15,10 @@
       "types": "./dist/source/index.d.ts",
       "default": "./dist/source/index.js"
     },
+    "./files": {
+      "types": "./dist/files/walk.d.ts",
+      "default": "./dist/files/walk.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
