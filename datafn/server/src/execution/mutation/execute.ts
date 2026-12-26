@@ -442,7 +442,7 @@ async function executeMutationCore(
                   namespace,
                   data: updateData,
                   inTransaction,
-                  rejectNonObjectValue: true,
+                  directMutationId: mutation.mutationId,
                 });
                 return;
               }

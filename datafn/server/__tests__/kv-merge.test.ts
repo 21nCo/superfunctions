@@ -215,6 +215,20 @@ describe("DATA-8: KV merge keeps every top-level key", () => {
     expect(await storedValue()).toBe("plain");
   });
 
+  it("keeps direct whole-value replacements and refuses a partial save serialized as text", async () => {
+    const { call, send, storedValue } = await serve();
+    for (const value of ["first", "second"]) {
+      const res = await call("mutation", kvMutation(value, { mutationIdPrefix: "raw-save-" }));
+      expect(res.result.ok).toBe(true);
+    }
+    const result = await send("mutation", kvMutation("serialized patch"));
+    expect(result).toMatchObject({
+      status: 400,
+      body: { ok: false, error: { code: "DFQL_INVALID", details: { path: "value" } } },
+    });
+    expect(await storedValue()).toBe("second");
+  });
+
   it("replaces stored text with a partial save through /push", async () => {
     const { call, storedValue } = await serve();
     await call("mutation", kvMutation("plain", { mutationIdPrefix: "kv-set-" }));

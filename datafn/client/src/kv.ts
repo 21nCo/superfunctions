@@ -90,7 +90,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
     return { ok: true as const, key };
   }
 
-  function validateMergeValue(existing: unknown): asserts existing is Record<string, unknown> | null {
+  function validateMergeValue(existing: unknown): void {
     if (existing !== null && (typeof existing !== "object" || Array.isArray(existing))) {
       throwClientError("DFQL_INVALID", "Invalid KV merge: existing value is not an object", {
         path: "value",
@@ -262,12 +262,9 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         // If debounceMs is provided, use the DebouncerMap
         if (params?.debounceMs !== undefined && params.debounceMs > 0) {
           const debounceKey = `kv:${key}`;
-          const pending = debouncerMap.pendingMutation(debounceKey, Date.now());
-          if (pending?.operation === "replace") {
-            // The queued set will replace the value, so merge into its payload.
-            const value = pending.record?.value ?? null;
-            validateMergeValue(value);
-            return await this.set(key, { ...value, ...patch }, params);
+          // Peek without starting an overdue set. It must settle before the merge.
+          while (debouncerMap.pendingMutation(debounceKey, -Infinity)?.operation === "replace") {
+            await debouncerMap.flush(debounceKey);
           }
 
           // Store patch fields at the top level of record so they merge correctly
