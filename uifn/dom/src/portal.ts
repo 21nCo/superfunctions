@@ -1,4 +1,4 @@
-import type { UIFnEnvironment, UIFnEnvironmentMode } from '@uifn/core/environment';
+import type { UIFnEnvironment } from '@uifn/core/environment';
 import { createUIFnError } from '@uifn/core/errors';
 import type { UIFnDomRoot, UIFnDomScope } from './scope';
 import { queryUIFnSelector } from './selector';
@@ -140,51 +140,42 @@ function isDomScope(value: UIFnDomScope | UIFnDomRoot): value is UIFnDomScope {
   return 'document' in value && 'environment' in value && 'query' in value;
 }
 
-/** The default container and warning channel in force for one portal. */
-interface PortalDefaults {
-  /** Identifies the environment, which reports a given problem once. */
-  readonly source: object;
-  /** Read only when the portal has no target of its own that applies. */
-  readonly readTarget: () => UIFnPortalTarget | null | undefined;
-  readonly mode: UIFnEnvironmentMode;
-  readonly warn?: UIFnEnvironment['warn'];
-}
-
-function portalDefaults(scope: UIFnDomScope | null, environment?: UIFnPortalEnvironment): PortalDefaults | null {
-  if (!scope && !environment) return null;
-  const readTarget: PortalDefaults['readTarget'] = () => (
-    environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as UIFnPortalTarget | null | undefined
-  ) ?? scope?.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
-  // An environment that says nothing about warnings leaves them to the scope, as it does the default container.
-  const ownWarnings = !scope || environment?.mode !== undefined || environment?.warn !== undefined;
-  const warningEnvironment = ownWarnings ? environment : scope.environment;
-  const mode = warningEnvironment?.mode ?? 'production';
-  return {
-    source: ownWarnings ? environment! : scope,
-    readTarget,
-    mode,
-    warn: mode !== 'production' && warningEnvironment?.warn ? (warning) => warningEnvironment.warn?.(warning) : undefined,
-  };
+function warningEnvironment(scope: UIFnDomScope | null, environment?: UIFnPortalEnvironment): UIFnPortalEnvironment | undefined {
+  // An environment that says nothing about warnings leaves them to the scope.
+  return environment?.mode !== undefined || environment?.warn !== undefined ? environment : scope?.environment;
 }
 
 const warnedTargets = new WeakMap<object, Set<string>>();
 
 /** Bindings remount portals often, so each environment reports a given problem once. */
-function warnPortalTarget({ source, warn }: PortalDefaults, message: string, details: Readonly<Record<string, unknown>>): void {
-  if (!warn) return;
+function warnPortalTarget(
+  scope: UIFnDomScope | null,
+  environment: UIFnPortalEnvironment | undefined,
+  message: string,
+  details: Readonly<Record<string, unknown>>,
+): void {
+  const channel = warningEnvironment(scope, environment);
+  if (!channel?.warn || !channel.mode || channel.mode === 'production') return;
+  const source = channel === environment ? channel : scope!;
   const warned = warnedTargets.get(source) ?? new Set<string>();
   if (warned.has(message)) return;
   warnedTargets.set(source, warned.add(message));
-  warn({ code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND', component: 'Portal', message, details });
+  channel.warn({ code: 'UIFN_PORTAL_CONTAINER_NOT_FOUND', component: 'Portal', message, details });
 }
 
-function resolveDefaultPortalTarget(root: UIFnDomRoot, defaults: PortalDefaults): Element | ShadowRoot | null {
-  const target = defaults.readTarget();
+function resolveDefaultPortalTarget(
+  root: UIFnDomRoot,
+  scope: UIFnDomScope | null,
+  environment?: UIFnPortalEnvironment,
+): Element | ShadowRoot | null {
+  const target = (environment?.capabilities?.[UIFN_PORTAL_CONTAINER_CAPABILITY] as UIFnPortalTarget | null | undefined)
+    ?? scope?.environment.getCapability<UIFnPortalTarget | null>(UIFN_PORTAL_CONTAINER_CAPABILITY);
   if (!target) return null;
   const resolved = typeof target === 'function' ? target() : typeof target === 'string' ? queryUIFnSelector(root, target) : target;
   if (!resolved) {
     warnPortalTarget(
-      defaults,
+      scope,
+      environment,
       `The environment's default portal container${typeof target === 'string' ? ` "${target}"` : ''} was not found. Portals mount in the root's default container instead.`,
       typeof target === 'string' ? { selector: target } : {},
     );
@@ -207,34 +198,38 @@ export function resolveUIFnPortalTarget(
 ): Element | ShadowRoot | null {
   const scope = isDomScope(scopeOrRoot) ? scopeOrRoot : null;
   const root = scope?.root ?? scopeOrRoot as UIFnDomRoot;
-  const defaults = portalDefaults(scope, environment);
-  const resolved = findPortalTarget(scope, root, target, defaults);
+  const resolved = findPortalTarget(scope, root, target, environment);
   // Production bundlers can drop the diagnostic chunk, and other builds only load it for development environments.
-  if (!(import.meta as { env?: { PROD?: boolean } }).env?.PROD
-    && defaults?.mode === 'development' && defaults.warn && resolved?.nodeType === 11) {
-    const { warn } = defaults;
-    void import('./portal-stylesheet').then(
-      ({ checkShadowRoot }) => checkShadowRoot(resolved as ShadowRoot, warn),
-      () => undefined,
-    );
+  if (!(import.meta as { env?: { PROD?: boolean } }).env?.PROD && resolved?.nodeType === 11) {
+    const channel = warningEnvironment(scope, environment);
+    if (channel?.mode === 'development' && channel.warn) {
+      void import('./portal-stylesheet').then(
+        ({ checkShadowRoot }) => checkShadowRoot(resolved as ShadowRoot, (warning) => channel.warn?.(warning)),
+        () => undefined,
+      );
+    }
   }
   return resolved;
 }
 
-function findPortalTarget(scope: UIFnDomScope | null, root: UIFnDomRoot, target?: UIFnPortalTarget | null, defaults?: PortalDefaults | null): Element | ShadowRoot | null {
+function findPortalTarget(
+  scope: UIFnDomScope | null,
+  root: UIFnDomRoot,
+  target?: UIFnPortalTarget | null,
+  environment?: UIFnPortalEnvironment,
+): Element | ShadowRoot | null {
   if (typeof target === 'function') return target();
   if (typeof target === 'string') {
     const match = queryUIFnSelector(root, target);
     if (match) return match;
-    if (defaults) {
-      warnPortalTarget(
-        defaults,
-        `The portal container "${target}" matches nothing in the scope root. The portal mounts in the default container instead.`,
-        { selector: target },
-      );
-    }
+    warnPortalTarget(
+      scope,
+      environment,
+      `The portal container "${target}" matches nothing in the scope root. The portal mounts in the default container instead.`,
+      { selector: target },
+    );
   } else if (target) return target;
-  const defaultTarget = defaults && resolveDefaultPortalTarget(root, defaults);
+  const defaultTarget = resolveDefaultPortalTarget(root, scope, environment);
   if (defaultTarget) return defaultTarget;
   if (root.nodeType === 11) return root as ShadowRoot;
   const document = scope?.document ?? (root.nodeType === 9 ? root as Document : root.ownerDocument);
