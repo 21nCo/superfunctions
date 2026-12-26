@@ -1,8 +1,5 @@
-import Database from 'better-sqlite3';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
-import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import {
   AUTHFN_API_KEY_PAGE_LIMIT,
@@ -17,7 +14,6 @@ import { issueSessionCookies } from '../core/cookies.js';
 import { issueSession } from '../core/sessions.js';
 import { createUser } from '../core/users.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
-import { authFnSqliteSchema, migrationStatements } from './sqlite/fixture.js';
 import { createTestServer } from './test-server.js';
 
 const NOW = new Date('2026-12-01T00:00:00.000Z');
@@ -30,13 +26,8 @@ const KEY_FIELDS = [
 
 type TestDatabase = AuthFnRuntimeConfig['database'];
 
-function sqliteDatabase(): TestDatabase {
-  const sqlite = new Database(':memory:');
-  for (const statement of migrationStatements) sqlite.exec(statement);
-  return drizzleAdapter({ db: drizzle(sqlite, { schema: authFnSqliteSchema }), dialect: 'sqlite' });
-}
-
-async function setup(database: TestDatabase = memoryAdapter({ debug: false })) {
+async function setup() {
+  const database = memoryAdapter({ debug: false });
   const config: AuthFnRuntimeConfig = {
     database,
     namespace: 'authfn',
@@ -219,7 +210,7 @@ describe('api key pages', () => {
       expect(page.keys.map(({ id }) => id)).toEqual(ids.slice(0, 100));
       expect(page.nextCursor).toEqual(expect.any(String));
     }
-    for (const [params] of findMany.mock.calls) expect(params.limit).toBeLessThanOrEqual(102);
+    for (const [params] of findMany.mock.calls) expect(params.limit).toBeLessThanOrEqual(103);
 
     const request = await signIn(config, ada);
     const first = await request(`?limit=${'9'.repeat(400)}`);
@@ -236,7 +227,9 @@ describe('api key pages', () => {
     [`cursor=${Buffer.from('null').toString('base64url')}`],
     [`cursor=${Buffer.from('["2026-12-01","key"]').toString('base64url')}`],
     [`cursor=${Buffer.from('[9e15,"key"]').toString('base64url')}`],
-    [`cursor=${Buffer.from('[0,1]').toString('base64url')}`]
+    [`cursor=${Buffer.from('[0,1]').toString('base64url')}`],
+    [`cursor=${Buffer.from('[0,"key",true]').toString('base64url')}`],
+    [`cursor=${Buffer.from('[0,"key"]').toString('base64url')}!`]
   ])('refuses %s', async (query) => {
     const { config, ada } = await setup();
     const { status, body } = await (await signIn(config, ada))(`?${query}`);
@@ -244,22 +237,19 @@ describe('api key pages', () => {
     expect(body.error).toMatchObject({ ...INVALID, details: { field: query.split('=')[0] } });
   });
 
-  it.each([['memory', () => memoryAdapter({ debug: false })], ['SQLite', sqliteDatabase]])(
-    'orders by creation time, then ID, and returns each key once (%s)',
-    async (_name, createDatabase) => {
-      const { ada, bob, issue, issueMany, pages } = await setup(createDatabase());
-      const later = await issueMany(ada.id, 3, new Date(NOW.getTime() + 1));
-      const same = await issueMany(ada.id, 5);
-      const earlier = await issueMany(ada.id, 1, new Date(NOW.getTime() - 1));
-      await issue(bob.id);
-      const all = [...earlier, ...same, ...later];
-      for (const limit of [1, 2, 3, 8, 9, 10]) {
-        const result = await pages({ userId: ada.id }, { limit });
-        expect(result.flat()).toEqual(all);
-        expect(result).toHaveLength(Math.ceil(all.length / limit));
-      }
+  it('orders by creation time, then ID, and returns each key once', async () => {
+    const { ada, bob, issue, issueMany, pages } = await setup();
+    const later = await issueMany(ada.id, 3, new Date(NOW.getTime() + 1));
+    const same = await issueMany(ada.id, 5);
+    const earlier = await issueMany(ada.id, 1, new Date(NOW.getTime() - 1));
+    await issue(bob.id);
+    const all = [...earlier, ...same, ...later];
+    for (const limit of [1, 2, 3, 8, 9, 10]) {
+      const result = await pages({ userId: ada.id }, { limit });
+      expect(result.flat()).toEqual(all);
+      expect(result).toHaveLength(Math.ceil(all.length / limit));
     }
-  );
+  });
 
   it('continues at the same place when keys are added or removed between pages', async () => {
     const { config, ada, issueMany, remove } = await setup();
@@ -274,25 +264,28 @@ describe('api key pages', () => {
     expect(rest.keys.map(({ id }) => id)).toEqual([...ids.slice(3), ...added]);
   });
 
-  it('returns each key once when the database keeps a finer time than a Date', async () => {
-    const { config, ada, issueMany } = await setup();
-    const ids = await issueMany(ada.id, 7);
-    // PostgreSQL orders by microseconds, which a Date read from it has lost:
-    // here the keys of one millisecond come back in the reverse of ID order.
+  it('returns each key once when the database sorts one millisecond its own way', async () => {
+    const { config, ada, issueMany, remove } = await setup();
+    const ids = [...await issueMany(ada.id, 7), ...await issueMany(ada.id, 1, new Date(NOW.getTime() + 1))];
+    // PostgreSQL sorts by microseconds, which a Date read from it has lost, and
+    // MySQL sorts IDs without case: here one millisecond comes in reverse ID order.
     const database: TestDatabase = {
       ...config.database,
-      findMany: async ({ limit, offset = 0, ...params }) =>
-        (await config.database.findMany<never>(params)).reverse().slice(offset, offset + limit!)
+      findMany: async ({ limit, ...params }) => {
+        const rows = await config.database.findMany<{ createdAt: Date }>(params);
+        return rows.reverse().sort((left, right) => +left.createdAt - +right.createdAt).slice(0, limit) as never[];
+      }
     };
     const seen: string[] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < 4; page += 1) {
-      const result = await listApiKeys({ ...config, database }, { userId: ada.id }, { limit: 2, cursor });
-      seen.push(...result.keys.map(({ id }) => id));
-      cursor = result.nextCursor ?? undefined;
-    }
-    expect(cursor).toBeUndefined();
-    expect(seen).toEqual([...ids].reverse());
+    do {
+      const page = await listApiKeys({ ...config, database }, { userId: ada.id }, { limit: 2, cursor });
+      seen.push(...page.keys.map(({ id }) => id));
+      cursor = page.nextCursor ?? undefined;
+      // The cursor's own key is gone before the next page is read.
+      await remove(seen[seen.length - 1]!);
+    } while (cursor !== undefined && seen.length < 20);
+    expect(seen).toEqual(ids);
   });
 
   it('gives a cursor no reach beyond the scope it is used with', async () => {

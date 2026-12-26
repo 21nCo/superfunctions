@@ -83,6 +83,8 @@ Lists and key detail return safe metadata: `id`, `userId`, `name`, `externalIden
 
 `GET /auth/api-keys` returns `{ keys, nextCursor }`, oldest key first. A page holds at most 100 keys: that is the default, and a higher `limit` is lowered to it. Pass `nextCursor` back as `cursor` for the next page; it is `null` on the last one. A key that belongs to someone else gets the same `AUTHFN_NOT_FOUND` as a key that does not exist.
 
+The Python kernel has no paging, `status` or key detail route yet: its list route returns every key of the caller as `{ keys }`.
+
 Trusted server code uses the same reads with an explicit scope:
 
 ```ts
@@ -97,7 +99,7 @@ const all = await listApiKeys(config, { operator: true }, { cursor });
 const key = await getApiKey(config, { operator: true }, keyId);
 ```
 
-An operator scope can name one owner with `userId`, or only unowned keys with `userId: null`. `listApiKeysForUser` still returns all of one owner's keys in one unbounded array; do not answer a request with it.
+An operator scope can name one owner with `userId`, or only unowned keys with `userId: null`. Reading the whole namespace has no index for the order, so its cost grows with the table. `listApiKeysForUser` still returns all of one owner's keys in one unbounded array; do not answer a request with it.
 
 ## Issued plaintext shape
 
@@ -239,8 +241,13 @@ Trusted persistence helpers do not emit them; direct service-key lifecycle audit
 ## Quick UI: list and revoke keys
 
 ```ts
-const { keys } = await client.listApiKeys();
-keys.forEach(({ id, name, lastUsedAt, scopes, createdAt }) => render({ id, name, lastUsedAt, scopes, createdAt }));
+let cursor: string | undefined;
+do {
+  const page = await client.listApiKeys({ cursor });
+  if (!page.ok) throw new Error(page.error.message);
+  page.data.keys.forEach(({ id, name, status, lastUsedAt, scopes }) => render({ id, name, status, lastUsedAt, scopes }));
+  cursor = page.data.nextCursor ?? undefined;
+} while (cursor);
 
 // On user clicks "revoke":
 await client.revokeApiKey({ keyId });
