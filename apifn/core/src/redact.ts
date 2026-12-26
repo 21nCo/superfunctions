@@ -25,7 +25,7 @@ import { readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
   isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, memberName, slotBudget, walkJsonSlots, MAX_JSON_MEMBERS, numberForms, basicPasswords, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
 export { finalUrl, headerValue } from "./redact-syntax.js";
-import { MARKERS, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, outsideTagLabels, partitionSpans, partsOf, tagLabelNames, withoutMarkers, type UrlRange } from "./redact-text.js";
+import { MARKERS, WITHHELD, View, applyEdits, applySpans, blankMarkers, firstTagStart, keywordSpans, mergeSpans, outsideTagLabels, partitionSpans, partsOf, tagLabelNames, withoutMarkers, type ElementRange, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
   isCodeGrant, capturePolicy, collectableBy, isLeafShaped, URL_HEADERS, isBaseBodyKey, collectable, collectableParam, formDecode,
@@ -108,9 +108,11 @@ export interface CredentialRegistry {
 /** A punctuated prose word can pass the text mask's token-shape check. */
 function isProseAuthWord(token: string): boolean {
   let end = token.length;
+  while (token[end - 1] === "=") end -= 1;
   while (token[end - 1] === ".") end -= 1;
   const word = token.slice(0, end);
-  return /^[a-z_.-]*$/i.test(word) && !isOpaqueValue(word);
+  // Numeric, hyphenated tokens are also used as Bearer credentials.
+  return (/^[a-z_.-]*$/i.test(word) || /^[a-z\d_.]*$/i.test(word)) && !isOpaqueValue(word);
 }
 
 class Registry implements CredentialRegistry {
@@ -253,7 +255,7 @@ class Registry implements CredentialRegistry {
           const value = raw.trim();
           const unquoted = /^"([^"\r\n]*)"$|^'([^'\r\n]*)'$/.exec(value);
           const decoded = percentDecode(unquoted ? (unquoted[1] ?? unquoted[2]) : value);
-          if (!confirmed && decoded.length < MIN_VALUE_LENGTH) return;
+          if (!confirmed && !isOpaqueValue(decoded)) return;
           if (!collectableBy(this.policyOf(key), decoded, false) || !/[\p{L}\p{N}]/u.test(decoded)) return;
           // A following mapping key is syntax, even when the fail-closed text mask consumed it.
           if (/^[ \t]*[\r\n]/.test(raw) && BARE_SCHEME.test(decoded)) return;
@@ -1010,15 +1012,15 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
 /** @internal Shared with report-redaction.ts. */
 export function walkJson(root: unknown, ctx: Context): unknown {
   const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed());
-  const unreadable: object[] = [];
+  const unreadable = new Set<object>();
   const value = walkJsonSlots(root, ctx, budget, mask, redactTextIn, { unreadable });
-  if (!unreadable.length || value === null || typeof value !== "object") return value;
+  if (!unreadable.size || value === null || typeof value !== "object") return value;
 
   // Recover credential echoes from withheld subtrees without running their getters a second time.
   const local = new Registry([...ctx.names]);
   let limited = false;
   const recovery = { onLimit: () => { limited = true; } };
-  walkJsonSlots(unreadable, { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true }, budget, mask, redactTextIn, recovery);
+  walkJsonSlots([...unreadable], { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true }, budget, mask, redactTextIn, recovery);
   if (limited || local.incomplete) return WITHHELD;
   if (local.empty) return value;
   const scrubbed = walkJsonSlots(value, { ...ctx, registry: local }, budget, mask, redactTextIn, recovery);
@@ -1145,12 +1147,12 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
   const own = ctx.registry instanceof Registry ? ctx.registry : undefined;
   const masked = (value: string, ranges: Array<[number, number]>): string =>
     applyEdits(value, mergeSpans(ranges).map(([start, end]) => [start, end, mask(ctx, undefined, () => [value.slice(start, end)], "text")]));
-  const plain = (value: string, before = value.length, urls: UrlRange[] = [], elements: UrlRange[] = []): Array<[number, number]> =>
+  const plain = (value: string, before = value.length, urls: UrlRange[] = [], elements: ElementRange[] = []): Array<[number, number]> =>
     mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls, elements, ctx.capture).filter(([start]) => start < before)]);
   // A token its reading leaves as written, with no query, fragment or userinfo, stays plain text (an attribute's URL).
   const tokens = urlTokenEdits(text, ctx).filter(([start, end, replacement]) => replacement !== text.slice(start, end) || /[@?#]/.test(replacement));
   const known = own?.spans(text) ?? [];
-  const [elements, closeTags]: [UrlRange[], number[]] = [[], []];
+  const elements: ElementRange[] = [];
   const spans = plain(text, text.length, tokens.map(([start, end]) => [start, end]), elements);
   const [kept, pieces]: Array<Array<[number, number]>> = [[], []];
   const edits: Array<[number, number, string]> = [];
@@ -1167,16 +1169,18 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
     if (inside || (e < elements.length && elements[e][0] < end)) {
       const replayPrefix = (bound: number): void => {
         if (!captured || bound <= start) return;
-        // A markup opener or an attribute's closing quote ends the reading. A '>' may be part of the userinfo.
+        // Only a tag label or the enclosing attribute's quote ends the reading. Angle brackets can occur in userinfo.
         const prefix = text.slice(start, bound);
         const quote = text[start - 1];
-        const stop = prefix.search(quote === "'" ? /[<']/ : quote === '"' ? /[<"]/ : /</);
-        if (stop < 0 && bound === end) captured();
-        else for (const [, , , replay] of urlTokenEdits(stop < 0 ? prefix : prefix.slice(0, stop), ctx)) replay?.();
+        const tag = firstTagStart(prefix);
+        const quoteEnd = quote === "'" || quote === '"' ? prefix.indexOf(quote) : -1;
+        const stop = Math.min(tag < 0 ? prefix.length : tag, quoteEnd < 0 ? prefix.length : quoteEnd);
+        if (stop === prefix.length && bound === end) captured();
+        else for (const [, , , replay] of urlTokenEdits(prefix.slice(0, stop), ctx)) replay?.();
       };
       let from = start;
       if (inside) {
-        const bound = Math.min(end, Math.max(start, (closeTags[e - 1] ??= Math.max(elements[e - 1][0], text.lastIndexOf("<", elements[e - 1][1] - 1)))));
+        const bound = Math.min(end, Math.max(start, elements[e - 1][2] ?? end));
         const stop = text.slice(start, bound).indexOf(text[start - 1] === '"' || text[start - 1] === "'" ? text[start - 1] : ">");
         const maskedEnd = stop < 0 ? bound : start + stop;
         kept.push([start, maskedEnd]);

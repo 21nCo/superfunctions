@@ -92,6 +92,27 @@ describe("walkjson-unbounded-container-expansion", () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
+  it("scrubs echoes from readable slots when the container width cannot be checked", () => {
+    const read = vi.fn(() => marker);
+    const make = () => {
+      const item = new Proxy({
+        unavailable: undefined,
+        get password() { return read(); },
+      }, {
+        getOwnPropertyDescriptor(target, key) {
+          if (key === "unavailable") throw new Error("test unreadable descriptor");
+          return Reflect.getOwnPropertyDescriptor(target, key);
+        },
+      });
+      return { before: marker, item, after: marker, note: "safe note" };
+    };
+    expect(redactJsonValue(make()))
+      .toEqual({ before: REDACTED, item: TOO_LARGE, after: REDACTED, note: "safe note" });
+    expect(read).toHaveBeenCalledOnce();
+    expectEcho(() => bodyAt(make(), "application/json"), marker, REDACTED, true);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it("withholds a report when there is no slot budget left to check its output", () => {
     const read = vi.fn();
     const item = failing({ password: marker }, "bad", read);
@@ -161,11 +182,20 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
   it.each([
     ["bearer", "credentials."], ["bearer", "credentials..."], ["Bearer", "Credentials."],
     ["bearer", "long-term"], ["Basic", "Authentication"],
-    ["Bearer", "invalid_token"], ["Bearer", "error.not_found"],
+    ["Bearer", "invalid_token"], ["Bearer", "error.not_found"], ["Bearer", "HTTP_404"],
   ])("does not register ordinary prose after %s (%s)", (scheme, word) => {
     const body = `Missing ${scheme} ${word}`;
     const echo = `Unrelated note: ${word}`;
     expect(redactText(`${body}\n${echo}`)).toBe(`Missing ${scheme} ${REDACTED}\n${echo}`);
+    expectEcho(() => bodyAt(body), echo, echo);
+  });
+
+  it("leaves a challenge parameter name available as diagnostic text", () => {
+    const body = 'Bearer resource_metadata="example"';
+    const echo = "Unrelated note: resource_metadata=";
+    const output = `Bearer ${REDACTED}"example"\n${echo}`;
+    expect(redactText(`${body}\n${echo}`)).toBe(output);
+    expect(redactBody(`${body}\n${echo}`, { contentType: "text/plain" })).toBe(output);
     expectEcho(() => bodyAt(body), echo, echo);
   });
 
@@ -196,6 +226,15 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
       registry[collect](bodyAt(body));
       expect(redactJsonValue({ size: 100, note: ordinary }, { registry })).toEqual({ size: 100, note: ordinary });
     }
+  });
+
+  it.each(["null", "expired", "undefined", "invalid"])("preserves a diagnostic echo of %s after a prose label", (word) => {
+    const source = `Unexpected token: ${word}`;
+    const masked = `Unexpected token: ${REDACTED}`;
+    expect(redactText(`${source}\necho ${word}`)).toBe(`${masked}\necho ${word}`);
+    const json = JSON.stringify({ note: source, status: word });
+    expect(redactBody(json)).toBe(JSON.stringify({ note: masked, status: word }, null, 2));
+    expectEcho(() => bodyAt(json, "application/json"), word, word);
   });
 
   it("keeps the report available when a credential heading precedes a nested mapping", () => {
@@ -336,11 +375,14 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
 
   it.each([
     ["inside", "pretend>hidden", (url: string) => `<password>${url}</password>`, taggedOutput],
+    ["inside with a literal less-than sign", "test<+stub", (url: string) => `<password>${url}</password>`, taggedOutput],
     ["before", "plainpass", (url: string) => `${url}${tagged}`, `${REDACTED}${taggedOutput}`],
-  ] as const)("retains URL userinfo masked %s a credential element", (_position, password, wrap, masked) => {
+    ["before with a literal less-than sign", "test<stub", (url: string) => `${url}${tagged}`, `${REDACTED}${taggedOutput}`],
+    ["inside an unclosed element", "testplainpass", (url: string) => `<password>${url}`, `<password>${REDACTED}`, true],
+  ] as const)("retains URL userinfo masked %s a credential element", (_position, password, wrap, masked, unclosed) => {
     const source = wrap(`https://test-user:${password}@example.test/x`);
-    const body = `${source}\necho ${password}`;
-    const output = `${masked}\necho ${REDACTED}`;
+    const body = unclosed ? `echo ${password}\n${source}` : `${source}\necho ${password}`;
+    const output = unclosed ? `echo ${REDACTED}\n${masked}` : `${masked}\necho ${REDACTED}`;
     const json = JSON.stringify({ note: source, echo: password });
     expect(redactText(body)).toBe(output);
     expect(redactBody(body, { contentType: "text/plain" })).toBe(output);

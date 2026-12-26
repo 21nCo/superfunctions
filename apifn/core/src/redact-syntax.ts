@@ -712,7 +712,7 @@ const countSpellings = (value: unknown): string[] => ((text) => [String(value), 
 export function walkJsonSlots(
   root: unknown, ctx: Context, budget: ReturnType<typeof slotBudget>,
   maskValue: typeof mask, redactText: (text: string, ctx: Context) => string,
-  recovery: { unreadable?: object[]; onLimit?: () => void },
+  recovery: { unreadable?: Set<object>; onLimit?: () => void },
 ): unknown {
   const leaf = (value: unknown, key?: string): unknown => {
     ctx.capture?.leaf?.(value);
@@ -727,7 +727,11 @@ export function walkJsonSlots(
   const limit = (): void => { recovery.onLimit?.(); ctx.capture?.unparsed(); };
   const admit = (value: object, shape = budget(value)): Shape | undefined => {
     if (shape === undefined) limit();
-    else if (shape.drift) ctx.capture?.unparsed();
+    else if (shape.drift) {
+      if (!ctx.capture && shape.unreadable) recovery.unreadable?.add(value);
+      // An unreadable shape was already withheld. Echo recovery uses only its admitted slots.
+      if (!recovery.onLimit || !shape.unreadable) ctx.capture?.unparsed();
+    }
     return shape;
   };
   const rootShape = admit(root);
@@ -761,7 +765,7 @@ export function walkJsonSlots(
     const entries = entriesOf(source, shape, (error) => { failure ??= { error }; ctx.capture?.unparsed(); });
     const keys = new Set(isArray ? [] : shape.map(([key]) => key as string));
     if (!ctx.capture && shape.unreadable) {
-      recovery.unreadable?.push(source);
+      recovery.unreadable?.add(source);
       replace.get(shape)?.(WITHHELD);
     }
     const slots: unknown[] = isArray ? entries.map(([, value]) => value) : [];

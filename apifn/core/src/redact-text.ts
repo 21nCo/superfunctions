@@ -93,6 +93,7 @@ export function applyEdits(text: string, edits: Array<[number, number, string]>)
 
 /** A URL token's [start, end). */
 export type UrlRange = [number, number];
+export type ElementRange = [start: number, end: number, close?: number];
 
 /**
  * Pass 2 spans: (a) keys with separators, (b) credential names in value position, (d) private keys, (e)
@@ -103,7 +104,7 @@ export type UrlRange = [number, number];
 const MASKED_VALUE = /^\[REDACTED(?:: [a-z ]{1,50})?\](?=[&\s]|$)/;
 
 export function keywordSpans(
-  text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = [], elements: UrlRange[] = [],
+  text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = [], elements: ElementRange[] = [],
   capture?: { auth?(scheme: string, token: string): void; explicit?(key: string, value: string, confirmed: boolean): void },
 ): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
@@ -241,7 +242,7 @@ export function keywordSpans(
         // Content the tokenizer placed in the element is its value: a keyword-like word in it never widens the mask.
         // Its own close tag is markup, never a key (a prefix past separatorEnd's bound would read as a start tag).
         if (element !== undefined) [covered, closeEnd] = [Math.max(covered, valueEnd), text.indexOf(">", valueEnd) + 1];
-        elements.push([start, Math.max(valueEnd, closeEnd)]);
+        elements.push([start, Math.max(valueEnd, closeEnd), element === undefined ? undefined : open + element.close]);
         if (element !== undefined && open + element.tagEnd >= valueStart) {
           // An ambiguous start tag (a quoted > in it): the attribute text after its first > is masked up to the last
           // quote, and the content after the tag's real >, so the output's start tag still reads whole (idempotent).
@@ -329,6 +330,8 @@ export function applySpans(text: string, spans: Array<[number, number]>): string
 }
 
 const TAG_LABEL = /<(\/?)([\p{L}_][\p{L}\p{N}_.:-]{0,318})(?=[\s/>])/gu;
+export const firstTagStart = (text: string): number => text.search(TAG_LABEL);
+
 function* markupLabels(text: string, pairedClosers: boolean): Generator<[string, number, number]> {
   const open = new Set<string>();
   for (const match of text.matchAll(TAG_LABEL)) {
