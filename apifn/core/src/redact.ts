@@ -111,8 +111,8 @@ function isProseAuthWord(token: string): boolean {
   while (token[end - 1] === "=") end -= 1;
   while (token[end - 1] === ".") end -= 1;
   const word = token.slice(0, end);
-  // Numeric, hyphenated tokens are also used as Bearer credentials.
-  return (/^[a-z_.-]*$/i.test(word) || /^[a-z\d_.]*$/i.test(word)) && !isOpaqueValue(word);
+  // Numeric, hyphenated tokens are also used as Bearer credentials, and so is one that looks generated with its padding or a digit.
+  return (/^[a-z_.-]*$/i.test(word) || /^[a-z\d_.]*$/i.test(word)) && !isOpaqueValue(word) && !(/[\d=]/.test(token) && isOpaqueValue(token));
 }
 
 class Registry implements CredentialRegistry {
@@ -159,7 +159,7 @@ class Registry implements CredentialRegistry {
         if (this.incidentalLabels.delete(form)) this.independentMatches = undefined;
       }
       else if (!this.values.has(form)) this.incidentalLabels.add(form);
-      const bounded = text.length < MIN_VALUE_LENGTH || form.length < 8 || /^\d+$/.test(form) || typeof value !== "string";
+      const bounded = form.length < 8 || /^\d+$/.test(form) || typeof value !== "string";
       // A spelling first seen bounded (a number) and later as text that needs every match is upgraded; the pending
       // level matches it unbounded, and the union over levels makes the older bounded entry moot.
       if (!this.values.has(form) || (this.values.get(form) && !bounded)) {
@@ -1042,7 +1042,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
   const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
   if (parsed) {
     // Members the parser drops are on the wire: each is walked as a kept one, and what that masks ({"name":"access_token","value":V,"name":"x"})
-    // is masked as a JSON value wherever the output holds it, its keys renamed as walkJson's (memberName); a value the registry cannot hold (abc, https:), or a scan past its bound, withholds the body.
+    // is masked as a JSON value wherever the output holds it, its keys renamed as walkJson's (memberName); a value the registry cannot hold (abc, https:), a URL that does not parse, or a scan past its bound, withholds the body. The second reading finds that URL.
     const [scan, local] = [dropScan(body, ctx.names), new Registry()];
     const derived = new Registry([...ctx.names]);
     let refused = scan.incomplete;
@@ -1054,7 +1054,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       }
       capture.found(key, values, kind);
     }, unparsed: () => { refused = true; } };
-    for (const member of scan.dropped) walkJson(member, { ...ctx, capture: dropped, captureEmittedTextOnly: true });
+    for (const member of scan.dropped) for (const captureEmittedTextOnly of [true, undefined] as const) walkJson(member, { ...ctx, capture: dropped, captureEmittedTextOnly });
     const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
       typeof value === "string" ? scrubDerived(local.scrub(value), derived) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
@@ -1174,8 +1174,8 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
       const replayPrefix = (bound: number): void => {
         if (!captured || bound <= start) return;
         // An enclosing attribute quote ends the reading. Tag-shaped text may belong to a value at any depth of the URL,
-        // so the whole prefix is read, and markup is told apart in what that captured. A reading up to the first tag
-        // finds userinfo that an @ in later text hides.
+        // so the whole prefix is read, and markup is told apart in what that captured. A reading up to the first tag, and
+        // one up to the first tag after the URL's own userinfo, find values that later text hides or runs into.
         const quote = text[start - 1];
         const quoteEnd = quote === "'" || quote === '"' ? text.slice(start, bound).indexOf(quote) : -1;
         const stop = quoteEnd < 0 ? bound : start + quoteEnd;
@@ -1183,8 +1183,11 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
         const read = (part: string): void => { for (const [, , , replay] of urlTokenEdits(part, ctx)) replay?.(true); };
         if (stop === end) captured(true);
         else read(prefix);
-        const tag = firstTagStart(prefix);
-        if (tag > 0) read(prefix.slice(0, tag));
+        const host = /^(?:[a-z][a-z\d+.-]*:)?[\\/]*[^\\/?#]*@/i.exec(prefix)?.[0].length ?? 0;
+        for (const from of new Set([0, host])) {
+          const tag = firstTagStart(prefix.slice(from));
+          if (tag >= 0) read(prefix.slice(0, from + tag));
+        }
       };
       let from = start;
       if (inside) {

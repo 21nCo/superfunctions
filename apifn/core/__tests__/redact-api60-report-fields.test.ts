@@ -231,6 +231,17 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
     expectEcho(() => bodyAt(body), echo, echo);
   });
 
+  it.each(["test_1234=", "test_1234."])("captures a Bearer token that looks generated only as written (%s)", (token) => {
+    const body = `Bearer ${token}`;
+    expect(redactText(`${body}\necho ${token}`)).toBe(`Bearer ${REDACTED}\necho ${REDACTED}`);
+    expectEcho(() => bodyAt(body), `echo ${token}`, `echo ${REDACTED}`);
+  });
+
+  it("masks a long encoded spelling of a short credential beside word characters", () => {
+    const short = "?/=";
+    expectEcho(() => ({ headers: { authorization: `Bearer ${short}` } }), `left${encodeURIComponent(short)}right`, `left${REDACTED}right`);
+  });
+
   it("captures mixed-case hyphenated Bearer credentials", () => {
     const token = "tEst-MaRkEr";
     const body = `Bearer ${token}\necho ${token}`;
@@ -358,6 +369,14 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
     expectEcho(() => bodyAt(body, contentType), piece, REDACTED);
   });
 
+  it.each([
+    ["a URL that does not parse", `https://[bad/?client_secret=${piece}`, REDACTED],
+    ["a URL value before a tag", `<password>https://example.test/cb?client_secret=${piece}<b>stub</password>`,
+      JSON.stringify({ note: "safe", echo: REDACTED }, null, 2)],
+  ])("hides an echo of %s in a member dropped by JSON.parse", (_shape, note, output) => {
+    expect(redactBody(`{"note":${JSON.stringify(note)},"note":"safe","echo":"${piece}"}`)).toBe(output);
+  });
+
   it("masks a component of a password dropped by JSON.parse", () => {
     const body = `{"password":"prefix ${piece} suffix","password":"test-replacement","echo":"${piece}","ok":1}`;
     expect(redactBody(body)).toBe(JSON.stringify({ password: REDACTED, echo: REDACTED, ok: 1 }, null, 2));
@@ -405,14 +424,23 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
     expectEcho(() => bodyAt(body), echo, maskedEcho);
   });
 
-  /** A value of a masked URL is masked where the same text, JSON leaf or collected body repeats it on its own. */
-  function expectUrlEcho(source: string, value: string, masked: string, { echoFirst = false, incomplete = false } = {}): void {
+  /** Built from parts, so that no committed URL holds userinfo. */
+  const userinfo = (password: string, scheme = "https", rest = "/x") => [`${scheme}:/`, `/test-user:${password}`, `@example.test${rest}`].join("");
+
+  /** A value of a masked URL is masked where the same text or JSON body repeats it on its own. */
+  function expectLocalEcho(source: string, value: string, masked: string, echoFirst = false) {
     const body = echoFirst ? `echo ${value}\n${source}` : `${source}\necho ${value}`;
     const output = echoFirst ? `echo ${REDACTED}\n${masked}` : `${masked}\necho ${REDACTED}`;
     const json = JSON.stringify({ note: source, echo: value });
     expect(redactText(body)).toBe(output);
     expect(redactBody(body, { contentType: "text/plain" })).toBe(output);
     expect(redactBody(json)).toBe(JSON.stringify({ note: masked, echo: REDACTED }, null, 2));
+    return { body, json };
+  }
+
+  /** And where a source collected with it does. */
+  function expectUrlEcho(source: string, value: string, masked: string, { echoFirst = false, incomplete = false } = {}): void {
+    const { body, json } = expectLocalEcho(source, value, masked, echoFirst);
     expectEcho(() => bodyAt(body), value, REDACTED, incomplete);
     expectEcho(() => bodyAt(json, "application/json"), value, REDACTED, incomplete);
   }
@@ -428,11 +456,10 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
     ["before with <stub> in the password", "aa<stub>bb", (url: string) => `${url}${tagged}`, `${REDACTED}${taggedOutput}`],
     ["inside an unclosed element", "testplainpass", (url: string) => `<password>${url}`, `<password>${REDACTED}`, true],
   ] as const)("retains URL userinfo masked %s a credential element", (_position, password, wrap, masked, unclosed) => {
-    const source = wrap(`https://test-user:${password}@example.test/x`);
+    const source = wrap(userinfo(password));
     expectUrlEcho(source, password, masked, { echoFirst: unclosed });
   });
 
-  const userinfo = (password: string, scheme = "https") => `${scheme}://test-user:${password}@example.test/x`;
   describe.each([
     ["inside", (url: string) => `<password>${url}</password>`, taggedOutput],
     ["in text inside", (url: string) => `<password>see ${url} ok</password>`, taggedOutput],
@@ -447,11 +474,18 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
       ["tagged userinfo of a URL in an opaque path", "test<b>stub", (value: string) => `custom:${userinfo(value)}`],
       ["a credential query value with a tag", "test<b>stub", (value: string) => `https://example.test/cb?client_secret=${value}&x=1`],
       ["a credential query value up to its tag", "test-password", (value: string) => `https://example.test/cb?client_secret=${value}<b>stub&x=1`],
-      ["a credential query value behind tagged userinfo", "test-password", (value: string) => `https://a:b<i>c@example.test/cb?client_secret=${value}<br>x`],
+      ["a credential query value behind tagged userinfo", "test-password", (value: string) => userinfo("te<i>st", "https", `/cb?client_secret=${value}<br>x`)],
       ["a tagged password with a backslash", "te\\st<b>stub", (value: string) => userinfo(value), true],
       ["a tagged password with a backslash under another scheme", "te\\st<b>stub", (value: string) => userinfo(value, "postgres")],
     ] as const)("retains %s", (_shape, value, url, incomplete) => {
       expectUrlEcho(wrap(url(value)), value, masked, { incomplete });
+    });
+
+    it.each([
+      ["a credential query value before a comma and a tag", "te!s!t", (value: string) => userinfo("te<i>st", "https", `/cb?client_secret=${value},<b>stub`)],
+      ["nested userinfo before a tag and a later at sign", "te!s!t", (value: string) => userinfo("te<i>st", "https", `/cb?next=${userinfo(value, "https", "<br>x@y")}`)],
+    ] as const)("masks a local echo of %s", (_shape, value, url) => {
+      expectLocalEcho(wrap(url(value)), value, masked);
     });
   });
 });
