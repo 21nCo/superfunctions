@@ -77,7 +77,7 @@ export function mask(ctx: Context, key: string | undefined, values: readonly unk
 /** @internal */
 export interface Context {
   names: ReadonlySet<string>;
-  registry: CredentialRegistry;
+  registry: CredentialRegistry & { scrub(text: string, known?: boolean): string };
   capture?: Capture; /** The text pass's own edits over exactly this text, in its coordinates (redactBodyIn's both readings). */ edits?: { text: string; out: Array<[number, number, string]> };
   captureEmittedTextOnly?: true;
 }
@@ -381,8 +381,8 @@ class Registry implements CredentialRegistry {
     if (typeof body === "string" && parsed) for (const [written, decoded] of respelledNumbers(body)) if (this.values.has(decoded)) this.add(written);
   }
 
-  scrub(text: string): string {
-    return applySpans(text, this.spans(text));
+  scrub(text: string, known = false): string {
+    return applySpans(text, this.spans(text, undefined, known));
   }
 
   /** The automata over every registered value, with pending values built into a level first. */
@@ -434,9 +434,8 @@ class Registry implements CredentialRegistry {
    * The merged [start, end) ranges of known values in text and in its percent-decoded views (any escape, either hex case;
    * form-decoded too when a value holds a space), mapped back to where they are written: every carrier, whatever its shape.
    */
-  spans(text: string, automaton?: Automaton): Array<[number, number]> {
-    // A masked key's number (memberName) stays, or two masked keys would never get different names.
-    if (this.unknown && text.length > 0) return /^\[REDACTED\] \(\d+\)$/.test(text) ? [] : withoutMarkers(text, [[0, text.length]]);
+  spans(text: string, automaton?: Automaton, known = false): Array<[number, number]> {
+    if (this.unknown && !known && text.length > 0) return withoutMarkers(text, [[0, text.length]]);
     if (this.values.size === 0 || text.length === 0) return [];
     const matches = (written: string): UrlRange[] => automaton ? spansOf(written, automaton) : this.matches(written);
     const found = matches(text);
@@ -1054,7 +1053,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       capture.found(key, values, kind);
     }, unparsed: () => { refused = true; } };
     for (const member of scan.dropped) for (const captureEmittedTextOnly of [true, undefined] as const) walkJson(member, { ...ctx, capture: dropped, captureEmittedTextOnly });
-    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
+    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text, known) => ctx.registry.scrub(derived.scrub(local.scrub(text)), known), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
       typeof value === "string" ? scrubDerived(local.scrub(value), derived) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
     let value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true });

@@ -158,11 +158,53 @@ describe("walkjson-unbounded-container-expansion", () => {
     expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker}`, REDACTED, true);
   });
 
-  it("keeps the shape of a report whose registry masks everything", () => {
+  it("masks everything once a shared record changes in the middle of its second reading", () => {
+    const body = () => {
+      let listed = 0;
+      const shared = new Proxy({ note: neighbor }, { ownKeys: (target) => ((listed += 1) === 3 && (target.note = marker), Reflect.ownKeys(target)) });
+      return { plain: shared, password: shared };
+    };
+    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker}`, REDACTED, true);
+  });
+
+  /** A registry that masks everything: a container changed to hold the last value while it was collected. */
+  const maskingAll = (password: string, later = marker): CredentialRegistry => {
     const registry = createCredentialRegistry();
     const shared = { note: neighbor };
-    const trigger = new Proxy({}, { ownKeys: () => ((shared.note = marker), []) });
-    expect(() => registry.collectResponse(bodyAt({ plain: shared, trigger, password: shared }, "application/json"))).toThrow("A source could not be read completely");
+    const trigger = new Proxy({}, { ownKeys: () => ((shared.note = later), []) });
+    expect(() => registry.collectResponse(bodyAt({ password, plain: shared, trigger, client_secret: shared }, "application/json"))).toThrow("A source could not be read completely");
+    return registry;
+  };
+
+  it.each([["known", maskingAll("482913")], ["written into the changed container", maskingAll(marker, "482913")]])("masks a number in the form of a masked name's count that is %s", (_kind, registry) => {
+    const text = `${REDACTED} (482913)`;
+    for (const output of [registry.scrub(text), redactText(text, { registry }), JSON.stringify(redactJsonValue({ [text]: text }, { registry }))]) expect(output).not.toContain("482913");
+  });
+
+  it("names every masked key that holds a marker within the time limit", () => {
+    const registry = maskingAll(marker);
+    const [scrub, end] = [registry.scrub.bind(registry), Date.now() + 2_000];
+    // The naming loop is synchronous, so the limit is checked where it calls out.
+    registry.scrub = (...args) => {
+      if (Date.now() > end) throw new Error("time limit");
+      return scrub(...args);
+    };
+    expect(redactJsonValue({ [`a${REDACTED}`]: 1, [`b${REDACTED}`]: 2, [`c${REDACTED}`]: 3 }, { registry }))
+      .toEqual({ [`${REDACTED}${REDACTED}`]: REDACTED, [`${REDACTED}${REDACTED} (2)`]: REDACTED, [`${REDACTED}${REDACTED} (3)`]: REDACTED });
+  });
+
+  it.each([["knows some values", () => createCredentialRegistry()], ["masks everything", () => maskingAll(marker)]])("never counts a masked name with a known value when the registry %s", (_kind, make) => {
+    const registry = make();
+    const names = Array.from({ length: 1_300 }, (_, index) => `test-name-${index}-end`);
+    for (const value of [...names, "1234", "1235", "1236"]) registry.add(value);
+    const output = Object.keys(redactJsonValue(Object.fromEntries(names.map((name) => [name, true])), { registry }) as object);
+    expect(output).toHaveLength(names.length);
+    expect(output.filter((name) => /123[456]/.test(name))).toEqual([]);
+    expect(output).toContain(`${REDACTED} (1237)`);
+  });
+
+  it("keeps the shape of a report whose registry masks everything", () => {
+    const registry = maskingAll(marker);
     expect(redactJsonValue({ one: 1, two: "text", three: [true, null, REDACTED] }, { registry }))
       .toEqual({ [REDACTED]: REDACTED, [`${REDACTED} (2)`]: REDACTED, [`${REDACTED} (3)`]: [true, null, REDACTED] });
     expect(redactText("an ordinary sentence", { registry })).toBe(REDACTED);

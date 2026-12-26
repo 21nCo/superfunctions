@@ -654,22 +654,18 @@ export function slotBudget(limit: number, lost: () => void, changed?: () => void
   const shapes = new Map<object, { slots: Shape; width: number } | undefined>();
   let used = 0;
   return Object.assign((value: object): Shape | undefined => {
-    if (shapes.has(value)) {
-      const saved = shapes.get(value);
-      const fits = saved !== undefined && used + saved.width <= limit;
-      // A capture that cannot confirm a container still holds what was read first does not know the values it holds now. A getter counts
-      // as the same slot while the container holds the same getter: it is read once, never again to compare its value.
-      if (changed && !(fits && sameSlots(value, saved.slots) && sameWidth(value, saved.slots, saved.width))) (fits && lost(), changed());
-      if (!fits) return undefined;
-      used += saved.width;
-      return saved.slots;
+    const seen = shapes.has(value);
+    const saved = shapes.get(value);
+    if (seen && (!saved || !changed)) {
+      if (saved && used + saved.width <= limit) return (used += saved.width), saved.slots;
+      return void changed?.();
     }
     const array = safe(() => Array.isArray(value), undefined);
-    shapes.set(value, undefined);
-    if (array === undefined) return undefined;
+    if (!seen) shapes.set(value, undefined);
+    if (array === undefined) return void (seen && changed?.());
     const keys = safe(() => array ? (value as unknown[]).length : Reflect.ownKeys(value), undefined);
     const width = typeof keys === "number" ? keys : Array.isArray(keys) && !array ? keys.length : NaN;
-    if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return undefined;
+    if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void (seen && changed?.());
     used += width;
     let losses = 0;
     const slots: Shape = ownSlots(value, keys!, () => { losses += 1; lost(); });
@@ -677,6 +673,9 @@ export function slotBudget(limit: number, lost: () => void, changed?: () => void
     for (const [, slot] of slots) if (slot && !("value" in slot)) losses -= 1;
     if (losses > 0) slots.unreadable = true;
     if (!sameWidth(value, slots, width)) slots.drift = true;
+    // A capture reads a container again under each owner and compares: one that no longer holds what was read first leaves its values
+    // unknown. A getter is the same slot while the container holds the same getter; it runs once, never again to compare its value.
+    if (saved) return slots.drift === saved.slots.drift && sameSlots(slots, saved.slots) ? saved.slots : (lost(), changed?.(), saved.slots);
     shapes.set(value, { slots, width });
     return slots;
   }, { recheck(drifted: (shape: Shape) => void): void {
@@ -697,10 +696,10 @@ export function entriesOf(value: object, shape: Shape, failed: (error: unknown) 
   });
 }
 
-/** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once). */
-export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
+/** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once): the count is the walk's own text, so there only known values are masked, also by a registry that masks everything. */
+export function memberName(key: string, scrub: (text: string, known?: boolean) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
   let name = scrub(key);
-  for (const masked = name; masked !== key && (keys.has(name) || used.names.has(name)); ) name = scrub(`${masked} (${(used.n += 1)})`);
+  for (const masked = name; masked !== key && (keys.has(name) || used.names.has(name)); ) name = scrub(`${masked} (${(used.n += 1)})`, true);
   return name === key ? key : (used.names.add(name), name);
 }
 
@@ -817,7 +816,7 @@ export function walkJsonSlots(
         (target as unknown[])[key as number] = next;
         if (emittedShape) replace.set(emittedShape, (marker) => { (target as unknown[])[key as number] = marker; });
       } else if (next !== undefined) {
-        const name = memberName(key as string, (text) => ctx.registry.scrub(text), keys, used);
+        const name = memberName(key as string, (text, known) => ctx.registry.scrub(text, known), keys, used);
         setMember(target as Record<string, unknown>, name, next);
         if (emittedShape) replace.set(emittedShape, (marker) => setMember(target as Record<string, unknown>, name, marker));
       }
