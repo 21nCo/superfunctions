@@ -13714,20 +13714,30 @@ afterMutation(ctx, mutation, result) {
 }
 ```
 
-On the server, `afterQuery` hooks can transform the result:
+On the server, `afterQuery` hooks can transform one read's result. The hook
+receives the query as transformed by `beforeQuery`:
 
 ```typescript
 afterQuery(ctx, query, result) {
   // Redact sensitive fields from the result
-  if (Array.isArray(result)) {
-    return result.map(record => {
+  if (result && Array.isArray(result.data)) {
+    return { ...result, data: result.data.map(record => {
       const { ssn, ...rest } = record;
       return rest;
-    });
+    }) };
   }
   return result;
 }
 ```
+
+For a nonempty array sent to `POST /datafn/query`, plugin authorization, host
+authorization, and `beforeQuery` each run for every read, one at a time in
+request order. Each rule can read that read from the shared context's
+`parsedBody`. A `beforeQuery` hook must return a single query object when
+replacing a read. The server runs `afterQuery` for each result, then runs
+`afterQueryList(ctx, reads, results)` once to let a server plugin transform
+the whole list. A list of one follows the same rules. An empty list reaches
+authorization once and skips query hooks.
 
 ## Hook Utilities
 
@@ -19552,7 +19562,7 @@ Router middleware owns the bodies it creates or keeps: the source of a replaceme
 
 A versioned query returns its rows with `$rev` only for rows of its own resource that the caller may read in full: not for a relation traversal, a projection (`select`, `omit`), grouping, aggregation or a temporal clause. A query that does not qualify, including any query of a resource whose read policy withholds fields and any `sharedWithMe` query (its rows belong to other namespaces), returns its rows with no `$rev` and without the declared fields the read policy withholds (other keys, such as aggregation aliases, are kept); a row with a column the caller may not read also gets no `$rev`. A qualifying query runs inside the revision snapshot described above and returns its own rows as stored (as clone returns them, foreign keys included, on every query strategy), so filters, sorting, pagination, trash and archive state and row-level access (owned rows, grants and principal memberships of a private shareable resource, resolved inside the snapshot) are decided on the same state as the revision. A row that gets no revision is returned as the plain query projects it. If any read of the query fails inside the snapshot, whether the query raises the error or recovers from it (a push-down or in-memory fallback, which on PostgreSQL would otherwise read an aborted transaction as empty), the query runs again outside the snapshot, with access resolved afresh as without revisions (never from principals an earlier query of the same batch resolved), and returns no revisions.
 
-The plugin `afterQuery` hooks may change, add, drop or reorder rows and results. DataFn records which query of the request returned each row with a `$rev` before the hooks run, and checks the response exactly as it is sent, after every serializer such as `toJSON` of the hook output. A server `$rev` stays only on a row the hooks left unchanged, in the result of a query that returned that exact row with it. A row a hook edits, or moves to another query's result or to a result no query answers, loses its `$rev`, and so does a row a hook adds unless it equals a row that result's own query returned with that `$rev`. A `$rev` that a resource declares as its own field is application data and is kept on its rows, edited or not. A hook's copy of such a row cannot be told from a server revision when its `id` and `$rev` equal a pair a versioned query of the same request returned: it then loses `$rev` in a versioned query's result and, when edited, in any other result whose own query returned no row of that `id` with a `$rev`.
+The plugin `afterQuery` hooks may change, add, drop or reorder rows in each read’s result. The server then runs `afterQueryList` for a nonempty combined request, which can change, drop or reorder results across the list. Reading does not advance revisions. DataFn records which query of the request returned each row with a `$rev` before the hooks run, and checks the whole response after the last result hook, after every serializer such as `toJSON` of the hook output. A server `$rev` stays only on a row the hooks left unchanged, in the result of a query that returned that exact row with it. A row a hook edits, or moves to another query's result or to a result no query answers, loses its `$rev`, and so does a row a hook adds unless it equals a row that result's own query returned with that `$rev`. A `$rev` that a resource declares as its own field is application data and is kept on its rows, edited or not. A hook's copy of such a row cannot be told from a server revision when its `id` and `$rev` equal a pair a versioned query of the same request returned: it then loses `$rev` in a versioned query's result and, when edited, in any other result whose own query returned no row of that `id` with a `$rev`.
 
 ## Host hooks and middleware
 
@@ -19565,7 +19575,7 @@ A plugin `afterSync` hook and a route `afterResponse` hook (`routeHooks.afterRes
 - **Clone:** remove the row's `$rev`.
 - **Pull:** remove the row's `$rev`, and for a global-cursor change also the change's `rev`. For a per-table `merged` patch, set `$rev` to `null` rather than leaving a stale number. A hook that drops a delete should drop its `deletedRevisions` entry too.
 - **Push:** omit the edited or trimmed post-write `record` from the mutation's `revisions` entry, and keep the mutation's revision by itself: `{ resource, id, rev }` without `record` is a valid result that certifies no row. Never leave an edited or trimmed row in `record`, with or without its `$rev`: `record` promises the record's complete row at `rev`.
-- **Versioned query** (`afterResponse` only; `afterQuery` hooks are checked by DataFn): remove the row's `$rev`.
+- **Versioned query** (`afterResponse` only; DataFn checks the output of `afterQuery` and `afterQueryList`): remove the row's `$rev`.
 
 A row you drop takes its revision with it. Leave `$rev` alone on resources that declare a field named `$rev` (they issue no revisions): there it is the application's own field.
 
@@ -27630,8 +27640,8 @@ export const auditPlugin: DatafnPlugin = {
 
 | Callback | Arguments after `ctx` | Purpose |
 | --- | --- | --- |
-| `beforeQuery` | query | Inspect or replace the query. |
-| `afterQuery` | query, result | Inspect the result; only server-side `afterQuery` can replace the result returned to the caller. |
+| `beforeQuery` | query | Inspect or replace the query. The server calls this once per read in a combined request. |
+| `afterQuery` | query, result | Inspect one read's result. On the server, the hook can replace that result. |
 | `beforeSearch` | search | Server only: inspect or replace the search request. Client search does not invoke this hook. |
 | `beforeMutation` | mutation or mutation array | Inspect or replace the mutation payload. |
 | `afterMutation` | mutation or mutation array, result | Observe the completed operation; return values do not replace the caller’s result. |
@@ -27642,9 +27652,9 @@ Sync phases are `seed`, `clone`, `pull`, `push`, `cloneUp`, and `reconcile`. `se
 
 ## Ordering, return values, and failures
 
-Hooks execute in registration order for plugins whose `runsOn` includes the current environment. For before-hooks, an undefined return keeps the current payload and a defined return supplies the next hook’s input. Only server-side `afterQuery` propagates its final replacement result to the operation caller. Client `afterQuery`, `afterMutation`, and `afterSync` return the original operation result; server `afterMutation` and `afterSync` also discard the hook runner’s final value. A replacement may reach subsequent hooks but does not replace these callers’ results. Preserve the shape expected by the operation. Returning `{ abort: ... }` is not an abort protocol: it would replace the payload.
+Hooks execute in registration order for plugins whose `runsOn` includes the current environment. For before-hooks, an undefined return keeps the current payload and a defined return supplies the next hook’s input. Server-side `afterQuery` and `afterQueryList` propagate their final replacement results to the operation caller. The server-only `afterQueryList(ctx, reads, results)` hook receives the transformed reads and the whole result list after all per-read hooks of a nonempty combined request. Client `afterQuery`, `afterMutation`, and `afterSync` return the original operation result; server `afterMutation` and `afterSync` also discard the hook runner’s final value. A replacement may reach subsequent hooks but does not replace these callers’ results. Preserve the shape expected by the operation. Returning `{ abort: ... }` is not an abort protocol: it would replace the payload.
 
-Before-hooks fail closed: throwing stops the chain and fails the operation. After-hooks fail open: failures do not stop subsequent hooks. The shared runner logs after-hook failures with `console.error`; server `afterQuery` logs only when its caller supplies a logger, which the current query route does not. After-hooks cannot roll back an operation that has already executed. Keep authorization in the server's authorization policy; a client plugin is not a security boundary.
+Before-hooks fail closed: throwing stops the chain and fails the operation. On a combined query, a `beforeQuery` error prevents every read from executing and returns 403 for `FORBIDDEN` or 400 otherwise. After-hooks fail open: the next hook receives the current result if one throws. The shared runner logs after-hook failures with `console.error`. For combined queries, server result hooks log through the route's logger when one is available. After-hooks cannot roll back an operation that has already executed. Keep authorization in the server's authorization policy; a client plugin is not a security boundary.
 
 ## Restricting a hook to a resource
 

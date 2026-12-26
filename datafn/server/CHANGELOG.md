@@ -4,11 +4,25 @@
 
 ### Changed
 
+- Server rules run for each read of a combined request. Successful query
+  responses include `rulesPerRead: true`.
 - The server now validates partial KV saves. A direct partial KV save into stored
   text, a number, or a list returns `DFQL_INVALID` at `value`, including requests
   from programs that do not use the DataFn client. Update `@datafn/server` before
   or together with `@datafn/client`. An older server replaces stored text, a
   number, or a list with the patch (DATA-212).
+
+### You must change this
+
+Rename server hooks that transform the whole combined result from
+`afterQuery` to `afterQueryList`. Keep using `afterQuery` to transform one
+read's result. For example, a hook that reverses the result list becomes:
+
+```ts
+afterQueryList(_ctx, _reads, results) {
+  return Array.isArray(results) ? [...results].reverse() : results;
+}
+```
 
 ## 0.11.0
 

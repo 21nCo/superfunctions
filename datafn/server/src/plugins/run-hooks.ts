@@ -5,9 +5,26 @@
 
 import type { DatafnPlugin, DatafnHookContext, HookError } from "../core-types.js";
 import { runBeforeHook, runAfterHook } from "@datafn/core";
-import type { DatafnLogger } from "../logger.js";
+import { describeError, logWithoutFailing, type DatafnLogger } from "../logger.js";
+import type { DatafnServerComposablePlugin } from "../server.js";
 
 export type { HookError };
+
+/** Expose one read on the shared request context for the duration of its rule. */
+export async function withQueryRuleBody<T>(
+  context: { parsedBody?: unknown } | undefined,
+  read: unknown,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!context) return run();
+  const previous = context.parsedBody;
+  context.parsedBody = read;
+  try {
+    return await run();
+  } finally {
+    context.parsedBody = previous;
+  }
+}
 
 export async function runBeforeQuery(
   query: unknown,
@@ -34,23 +51,29 @@ export async function runBeforeSearch(
 export async function runAfterQuery(
   query: unknown,
   result: unknown,
-  ctx: { plugins: DatafnPlugin[]; schema: any },
-  plugins: DatafnPlugin[],
+  ctx: { schema: DatafnHookContext["schema"]; context?: unknown },
+  plugins: DatafnServerComposablePlugin[],
   logger?: DatafnLogger,
+  hookName: "afterQuery" | "afterQueryList" = "afterQuery",
 ): Promise<unknown> {
-  // LOW-006: Capture return value from afterQuery hooks so plugins can transform/redact results.
-  // runAfterHook ignores return values; we implement the loop inline to capture them.
-  const hookCtx: DatafnHookContext = { env: "server", schema: ctx.schema };
+  const hookCtx: DatafnHookContext = { env: "server", ...ctx };
   let current = result;
   const filtered = plugins.filter((p) => p.runsOn.includes("server"));
   for (const plugin of filtered) {
-    const hook = plugin.afterQuery as ((ctx: DatafnHookContext, query: unknown, result: unknown) => Promise<unknown> | unknown) | undefined;
+    const hook = plugin[hookName] as ((ctx: DatafnHookContext, query: unknown, result: unknown) => unknown) | undefined;
     if (!hook) continue;
     try {
       const returned = await hook(hookCtx, query, current);
       if (returned !== undefined) current = returned;
     } catch (err) {
-      logger?.error("Plugin afterQuery error", { plugin: plugin.name, error: String(err), operation: "plugin" });
+      logWithoutFailing(logger, "error", `Plugin ${hookName} error`, {
+        plugin: plugin.name,
+        error: describeError(err),
+        operation: "plugin",
+      }, {
+        message: "Query result hook logger failed",
+        context: { plugin: plugin.name, operation: hookName },
+      });
     }
   }
   return current;

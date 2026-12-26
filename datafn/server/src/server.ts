@@ -3,7 +3,8 @@
  * Creates a Router with datafn endpoints
  */
 
-import type { DatafnError, RetentionConfig, RateLimitConfig, ObservabilityConfig } from "./core-types.js";
+import type { DatafnError, DatafnHookContext, RetentionConfig, RateLimitConfig, ObservabilityConfig } from "./core-types.js";
+import { withQueryRuleBody } from "./plugins/run-hooks.js";
 import type {
   DatafnPlugin,
   DatafnRelationSchema,
@@ -183,7 +184,7 @@ export interface DatafnPluginAuthorizationInput<TContext = any> {
 /** Server plugin authorization decisions are fail-closed only when false or an error is returned. */
 export type DatafnPluginAuthorizationResult = boolean | void;
 
-type DatafnServerComposablePlugin = DatafnPlugin & {
+export type DatafnServerComposablePlugin = DatafnPlugin & {
   internalResources?: readonly string[];
   modelName?: string;
   withSchema?: (schema: DatafnSchema) => DatafnSchema;
@@ -198,6 +199,12 @@ type DatafnServerComposablePlugin = DatafnPlugin & {
   authorize?: (
     input: DatafnPluginAuthorizationInput,
   ) => Promise<DatafnPluginAuthorizationResult> | DatafnPluginAuthorizationResult;
+  /** Transforms the result list of a nonempty combined query after its per-read hooks. */
+  afterQueryList?: (
+    ctx: DatafnHookContext,
+    queries: readonly unknown[],
+    results: unknown,
+  ) => Promise<unknown> | unknown;
 };
 
 function isIndexConfig(value: unknown): value is IndexConfig {
@@ -287,7 +294,7 @@ export interface DatafnServerConfig<TContext = any> {
   db?: Adapter;
 
   /** Runtime plugins that extend schema, add internal resources, register routes, or provide DataFn capabilities. */
-  plugins?: DatafnPlugin[];
+  plugins?: DatafnServerComposablePlugin[];
 
   /** Public-link plugin instance used to register share-link routes and resolve link principals. */
   publicLinks?: DatafnPublicLinksPlugin;
@@ -857,7 +864,10 @@ interface PostWriteRead {
 
 /** The handler options of a push (its reader) or of a push's read-back (its probe). */
 type PostWriteHandlerOptions = { readPostWriteRows?: PostWriteRowReader; postWriteReadProbe?: PostWriteReadProbe };
-type AuthorizedHandlerOptions = PostWriteHandlerOptions & { kvAccess?: KvKeyAccess };
+type AuthorizedHandlerOptions = PostWriteHandlerOptions & {
+  kvAccess?: KvKeyAccess;
+  queryKvAccess?: (KvKeyAccess | undefined)[];
+};
 
 /**
  * Reads a read-back response's JSON body. Ready chunks resume in microtasks
@@ -1113,7 +1123,7 @@ export async function createDatafnServer<TContext = any>(
       throw new Error("DataFn idempotency.legacyTransition.until must be an ISO date or timestamp");
     }
   }
-  const plugins = [...(config.plugins ?? [])] as DatafnServerComposablePlugin[];
+  const plugins = [...(config.plugins ?? [])];
   if (config.publicLinks && !plugins.includes(config.publicLinks)) {
     plugins.push(config.publicLinks);
   }
@@ -2096,34 +2106,46 @@ export async function createDatafnServer<TContext = any>(
           }
         }
 
-        const pluginAuthorization = await authorizePlugins({
-          action,
-          request: req,
-          context: enrichedCtx,
-          payload: structuralPayload,
-        });
-        if (!pluginAuthorization.ok) {
-          await emitDataFnEvent({
-            domain: "datafn",
-            type: "datafn.authorization.denied",
-            severity: "warn",
-            requestId: requestId(req),
-            outcome: "denied",
-            metadata: dataFnAuthorizationDeniedMetadata(req, action, "plugin-authorize"),
-          });
-          return completeDatafnResponse({
+        const reads = action === "query" && Array.isArray(structuralPayload) && structuralPayload.length > 0
+          ? structuralPayload
+          : undefined;
+        const authorizationPayloads = reads ?? [structuralPayload];
+        const runAuthorization = <T>(read: unknown, authorize: () => Promise<T>) =>
+          reads ? withQueryRuleBody(enrichedCtx, read, authorize) : authorize();
+
+        for (const read of authorizationPayloads) {
+          const pluginAuthorization = await runAuthorization(read, () => authorizePlugins({
             action,
             request: req,
             context: enrichedCtx,
-            payload,
-            response: errorResponse(pluginAuthorization.error, 403),
-          });
+            payload: read,
+          }));
+          if (!pluginAuthorization.ok) {
+            await emitDataFnEvent({
+              domain: "datafn",
+              type: "datafn.authorization.denied",
+              severity: "warn",
+              requestId: requestId(req),
+              outcome: "denied",
+              metadata: dataFnAuthorizationDeniedMetadata(req, action, "plugin-authorize"),
+            });
+            return completeDatafnResponse({
+              action,
+              request: req,
+              context: enrichedCtx,
+              payload,
+              response: errorResponse(pluginAuthorization.error, 403),
+            });
+          }
         }
 
         let kvAccess: KvKeyAccess | undefined;
+        const queryKvAccess: (KvKeyAccess | undefined)[] | undefined = reads ? [] : undefined;
         // Check authorization if configured - only called AFTER successful JSON parse
-        if (config.authorize) {
-          const authorized = await config.authorize(enrichedCtx, action, structuralPayload);
+        const authorize = config.authorize;
+        for (const read of authorizationPayloads) {
+          if (!authorize) break;
+          const authorized = await runAuthorization(read, async () => authorize.call(config, enrichedCtx, action, read));
           if (!authorized || (authorized !== true && (!authorized.kvKeys || hasKvRelations))) {
             await emitDataFnEvent({
               domain: "datafn",
@@ -2144,12 +2166,17 @@ export async function createDatafnServer<TContext = any>(
               ),
             });
           }
-          if (authorized !== true) {
-            kvAccess = {
+          const access = authorized === true
+            ? undefined
+            : {
               readIds: kvKeyIds(authorized.kvKeys.read),
               writeIds: kvKeyIds(authorized.kvKeys.write),
               exactStorage: config.databaseSupportsExactKvIds === true,
             };
+          if (queryKvAccess) {
+            queryKvAccess.push(access);
+          } else if (access) {
+            kvAccess = access;
             if (action === "search") {
               return completeDatafnResponse({
                 action, request: req, context: enrichedCtx, payload,
@@ -2165,6 +2192,7 @@ export async function createDatafnServer<TContext = any>(
         const handlerOptions = {
           ...postWriteReads.handlerOptions(req, action, postWriteRead, Boolean(verifyHttpPlacement)),
           kvAccess,
+          queryKvAccess,
         };
         return completeDatafnResponse({
           action,
