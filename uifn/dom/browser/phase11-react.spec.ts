@@ -254,6 +254,78 @@ for (const composition of ['render', 'asChild'] as const) {
   });
 }
 
+test('a relative ContextMenu flyout follows the menu size while open and when reopened', async ({ page }) => {
+  const menu = await openLongContextMenu(
+    page, 'asChild', { inlineSize: 'calc(50vw - 60px)' }, undefined, { inlineSize: '100%', boxSizing: 'border-box' },
+  );
+  const openFlyout = async () => {
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowRight');
+  };
+  const flyout = menu.getByRole('menu');
+  const widthDifference = () => flyout.evaluate((element) => {
+    const menu = element.closest('[aria-label="Project actions"]')!;
+    return Math.abs(element.getBoundingClientRect().width - menu.clientWidth);
+  });
+  await openFlyout();
+  await expect(flyout).toHaveCSS('position', 'fixed');
+  await expect.poll(widthDifference).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 500, height: 350 });
+  await expect.poll(widthDifference).toBeLessThanOrEqual(1);
+  await menu.evaluate((element: HTMLElement) => { element.style.inlineSize = '160px'; });
+  await expect.poll(widthDifference).toBeLessThanOrEqual(1);
+  await menu.evaluate((element: HTMLElement) => { element.style.inlineSize = 'calc(50vw - 60px)'; });
+  await expect.poll(widthDifference).toBeLessThanOrEqual(1);
+  await page.mouse.click(495, 345);
+  await expect(menu).toBeHidden();
+  await page.setViewportSize({ width: 640, height: 350 });
+  await page.getByText('Project', { exact: true }).click({ button: 'right' });
+  await expect(menu).toHaveAttribute('data-uifn-context-menu-viewport');
+  await menu.getByRole('menuitem', { name: 'action-12', exact: true }).click();
+  await expect(flyout).toHaveCSS('position', 'fixed');
+  await expect.poll(widthDifference).toBeLessThanOrEqual(1);
+});
+
+for (const transform of [undefined, 'translateZ(0)']) {
+  test(`an inset-stretched ContextMenu flyout stays scrollable ${transform ? 'above' : 'beside'} the menu`, async ({ page }) => {
+    await page.setViewportSize({ width: 640, height: 350 });
+    await page.goto('/browser/index.html');
+    await page.addStyleTag({ path: path.resolve(__dirname, '../../components/styles.css') });
+    await page.evaluate((transform) => window.__UIFN_PHASE11_REACT__.setupLongContextMenu(
+      'render', { inlineSize: 200, transform }, undefined,
+      { insetInlineEnd: '-100%', bottom: 0, overflowY: 'auto', boxSizing: 'border-box' }, 14,
+    ), transform);
+    const menu = page.getByRole('menu', { name: 'Project actions' });
+    await expect(menu).toHaveAttribute('data-uifn-context-menu-viewport');
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowRight');
+    const flyout = menu.getByRole('menu');
+    await expect(flyout).toHaveCSS('position', 'fixed');
+    await expect.poll(() => flyout.evaluate((element: HTMLElement) => {
+      const menu = element.parentElement!;
+      return Math.max(Math.abs(element.offsetWidth - menu.clientWidth), Math.abs(element.offsetHeight - menu.clientHeight));
+    })).toBeLessThanOrEqual(1);
+    await page.keyboard.press('End');
+    const archive = flyout.getByRole('menuitem', { name: 'Archive' });
+    await expect(archive).toBeFocused();
+    await expect(archive).toBeInViewport({ ratio: 0.99 });
+    await archive.click();
+    await expect(page.locator('body')).toHaveAttribute('data-archived', 'true');
+  });
+}
+
+test('a raised ContextMenu flyout without opposing insets keeps its natural height on resize', async ({ page }) => {
+  const menu = await openLongContextMenu(page, 'asChild', { transform: 'translateZ(0)' });
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowRight');
+  const flyout = menu.getByRole('menu');
+  const archive = flyout.getByRole('menuitem', { name: 'Archive' });
+  await expect(flyout).toHaveAttribute('popover', 'manual');
+  await page.setViewportSize({ width: 640, height: 300 });
+  await expect.poll(async () => (await flyout.boundingBox())!.height - (await archive.boundingBox())!.height)
+    .toBeLessThanOrEqual(1);
+});
+
 test('a long React ContextMenu with its own height keeps its own scroll position', async ({ page }) => {
   const menu = await openLongContextMenu(page, 'render', { overflowY: 'auto', blockSize: 180 });
   // Typeahead moves the highlight without a key the browser scrolls with.

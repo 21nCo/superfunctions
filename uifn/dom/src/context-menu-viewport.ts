@@ -15,6 +15,14 @@ const FLYOUT_SIZES = [
   'width', 'minWidth', 'maxWidth', 'height', 'minHeight', 'maxHeight',
   'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
 ] as const;
+const STRETCH_AXES = [['width', 'left', 'right'], ['height', 'top', 'bottom']] as const;
+type FlyoutAxis = (typeof STRETCH_AXES)[number][0];
+const STRETCH_STYLES = [
+  'boxSizing', 'top', 'right', 'bottom', 'left',
+  'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+  'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+  'borderTopStyle', 'borderRightStyle', 'borderBottomStyle', 'borderLeftStyle',
+] as const;
 /** How much larger a transform draws the menu than its layout height, for the stylesheet's cap. */
 const SCALE_VARIABLE = '--uifn-context-menu-viewport-scale';
 const VIEWPORT_PADDING = 8;
@@ -38,33 +46,41 @@ export function canUIFnFlyoutLeave(scope: UIFnDomScope, floating: HTMLElement | 
 }
 
 /**
- * The percentage sizes of an absolutely positioned `flyout` in pixels, resolved against the element
- * that contains it now.
+ * Resolves percentages and auto sizes stretched by opposing insets in the original containing block.
  */
-function resolveRelativeSizes(scope: UIFnDomScope, flyout: HTMLElement) {
+function resolveRelativeSizes(scope: UIFnDomScope, flyout: HTMLElement, authoredStretch?: readonly FlyoutAxis[]) {
   const probe = scope.document.createElement('div');
   // Used sizes are pixels; only an element without a box reports the percentage it inherits.
   probe.style.display = 'none';
-  for (const property of FLYOUT_SIZES) probe.style[property] = 'inherit';
+  for (const property of [...FLYOUT_SIZES, ...STRETCH_STYLES]) probe.style[property] = 'inherit';
   flyout.append(probe);
   const inherited = scope.window.getComputedStyle(probe);
-  const relative = FLYOUT_SIZES
-    .map((property) => [property, inherited[property]] as const)
-    .filter(([, value]) => value.includes('%'));
+  const sizes = FLYOUT_SIZES.map((property) => [property, inherited[property]] as const);
+  // Popover user-agent insets must not turn an intrinsically sized flyout into a stretched one.
+  const stretch = STRETCH_AXES.filter(([axis, start, end]) =>
+    (!authoredStretch || authoredStretch.includes(axis))
+    && inherited[axis] === 'auto' && inherited[start] && inherited[start] !== 'auto'
+    && inherited[end] && inherited[end] !== 'auto');
+  const stretchStyles = STRETCH_STYLES.map((property) => [property, inherited[property]] as const);
   probe.remove();
-  if (relative.length === 0) return [];
+
   // A sibling has the same containing block.
   const { position } = scope.window.getComputedStyle(flyout);
   probe.style.cssText = `position: ${position}; visibility: hidden; box-sizing: content-box; min-width: 0; max-width: none; min-height: 0; max-height: none; padding: 0; border: 0`;
   flyout.after(probe);
-  const sizes = relative.map(([property, value]) => {
+  const containingBlock = probe.offsetParent;
+  const resolved = sizes.filter(([, value]) => value.includes('%')).map(([property, value]) => {
     // Padding percentages refer to the width on every side.
     const axis = /height/i.test(property) ? 'height' : 'width';
     probe.style[axis] = value;
     return [property, scope.window.getComputedStyle(probe)[axis]] as const;
   });
+  if (stretch.length) {
+    Object.assign(probe.style, Object.fromEntries(sizes), Object.fromEntries(stretchStyles));
+    for (const [axis] of stretch) resolved.push([axis, scope.window.getComputedStyle(probe)[axis]]);
+  }
   probe.remove();
-  return sizes;
+  return { resolved, containingBlock, stretchedAxes: stretch.map(([axis]) => axis) };
 }
 
 export interface UIFnContextMenuViewportOptions {
@@ -186,15 +202,42 @@ export function createUIFnContextMenuViewport(
       : undefined;
     const reference = id === undefined ? null : options.getItemElement(id);
     const floating = id === undefined ? null : flyoutOf(options.getSubmenuContentElement(id));
-    flyouts.forEach((flyout, element) => { if (element !== floating) flyout.positioner.stop(); });
+    flyouts.forEach((flyout, element) => {
+      if (element === floating) return;
+      flyout.restore();
+      flyouts.delete(element);
+    });
     // A flyout the application already fixes to the viewport keeps its own position.
     if (!reference || !floating || (!flyouts.has(floating) && canLeave(floating) && scope.window.getComputedStyle(floating).position === 'fixed')) return;
     let flyout = flyouts.get(floating);
     if (!flyout) {
-      // Fixed positioning would resolve the application's percentages against the window.
-      const sizes = resolveRelativeSizes(scope, floating);
-      const previous = [...FLYOUT_STYLES, ...sizes.map(([property]) => property)]
-        .map((property) => [property, floating.style[property]] as const);
+      const previous = FLYOUT_STYLES.map((property) => [property, floating.style[property]] as const);
+      const previousSizes = new Map<(typeof FLYOUT_SIZES)[number], string>();
+      let raised = false;
+      let authoredStretch: readonly FlyoutAxis[] = [];
+      const restoreSizes = () => {
+        for (const [property, value] of previousSizes) floating.style[property] = value;
+        previousSizes.clear();
+      };
+      const sizeToContainingBlock = () => {
+        // Read the authored styles again so responsive rules are evaluated at the new size.
+        const placed = FLYOUT_STYLES.map((property) => [property, floating.style[property]] as const);
+        restoreSizes();
+        for (const [property, value] of previous) floating.style[property] = value;
+        const { resolved, containingBlock, stretchedAxes } = resolveRelativeSizes(
+          scope, floating, raised ? authoredStretch : undefined,
+        );
+        if (!raised) authoredStretch = stretchedAxes;
+        for (const [property, value] of placed) floating.style[property] = value;
+        for (const [property, value] of resolved) {
+          previousSizes.set(property, floating.style[property]);
+          floating.style[property] = value;
+        }
+        return containingBlock;
+      };
+      const containingBlock = sizeToContainingBlock();
+      // The application's logical insets would otherwise stretch or collapse the fixed box.
+      Object.assign(floating.style, { right: 'auto', bottom: 'auto' });
       const positioner = createUIFnPositioner(scope, {
         reference: () => {
           const path = getState().submenuPath;
@@ -208,7 +251,17 @@ export function createUIFnContextMenuViewport(
         autoUpdate: true,
         collisionPadding: VIEWPORT_PADDING,
       });
-      let raised = false;
+      let cancelResize = (): void => undefined;
+      const resize = () => {
+        cancelResize();
+        cancelResize = scope.requestAnimationFrame(() => {
+          if (!positioner.running || !floating.isConnected) return;
+          sizeToContainingBlock();
+          void positioner.update().catch((error) => scope.environment.error(error));
+        });
+      };
+      const stopResize = scope.observeResize(containingBlock ?? content, resize, true);
+      scope.window.addEventListener('resize', resize);
       flyout = {
         positioner,
         raise() {
@@ -222,17 +275,19 @@ export function createUIFnContextMenuViewport(
           if (floating.isConnected && !floating.matches(':popover-open')) floating.showPopover();
         },
         restore() {
+          cancelResize();
+          stopResize();
+          scope.window.removeEventListener('resize', resize);
           positioner.destroy();
           if (raised) {
             floating.removeAttribute('popover');
             floating.removeAttribute(FLYOUT_ATTRIBUTE);
           }
+          restoreSizes();
           for (const [property, value] of previous) floating.style[property] = value;
         },
       };
       flyouts.set(floating, flyout);
-      // The application's logical insets would otherwise stretch or collapse the fixed box.
-      Object.assign(floating.style, { right: 'auto', bottom: 'auto' }, Object.fromEntries(sizes));
     }
     flyout.raise();
     flyout.positioner.start();

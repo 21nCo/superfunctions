@@ -127,7 +127,7 @@ function setupCustomContextMenu(composition: 'render' | 'asChild'): void {
 }
 
 // A menu taller than a short viewport, with an absolute flyout the application places itself.
-function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties, flyoutStyle?: React.CSSProperties): void {
+function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties, flyoutStyle?: React.CSSProperties, flyoutRows = 0): void {
   warnings.length = 0;
   const fixture = document.createElement('div');
   fixture.id = 'phase11-react-root';
@@ -135,13 +135,16 @@ function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.C
   document.body.append(fixture);
   root = createRoot(fixture);
   const ids = Array.from({ length: 14 }, (_, index) => `action-${index}`);
+  const destinations = Array.from({ length: flyoutRows }, (_, index) => `Destination ${index + 1}`);
   const items = [
     ...ids.map((id, index) => ({ id, disabled: index === 0 || index === 13 })),
+    ...destinations.map((id) => ({ id, parentId: 'action-12' })),
     { id: 'archive', parentId: 'action-12' },
   ];
   const styled = (part: string) => ({ 'data-uifn-component': 'context-menu', 'data-uifn-part': part });
   const flyout = (
     <ContextMenu.SubmenuContent {...styled('submenuContent')} value="action-12" style={{ position: 'absolute', insetInlineStart: '100%', top: 0, ...flyoutStyle }}>
+      {destinations.map((id) => <ContextMenu.Item key={id} {...styled('item')} value={id}>{id}</ContextMenu.Item>)}
       <ContextMenu.Item {...styled('item')} value="archive" onClick={() => { document.body.dataset.archived = 'true'; }}>Archive</ContextMenu.Item>
     </ContextMenu.SubmenuContent>
   );
@@ -234,7 +237,7 @@ declare global {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
       setupCustomContextMenu(composition: 'render' | 'asChild'): void;
-      setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties, flyoutStyle?: React.CSSProperties): void;
+      setupLongContextMenu: typeof setupLongContextMenu;
       setupSizedPopup(component: string): void;
       state(): Phase11State;
       finish(): Phase11State;
