@@ -133,7 +133,8 @@ export interface AuthFnGatewayCallerIdentityOptions {
   /**
    * Every region the gateway routes to, such as the `regions` given to
    * `authFnMultiRegionEnvironment`. A trusted region missing from this list is refused at
-   * startup, so a misspelled name cannot go unnoticed. Listing a region here does not trust it.
+   * startup, so a misspelled name cannot go unnoticed. Listing a region here does not trust it,
+   * and a region may be listed more than once, as for several product domains.
    */
   regions: readonly Pick<AuthFnMultiRegionRegionConfig, 'regionId'>[];
   /**
@@ -750,6 +751,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
       });
       return fail(new AuthFnRoutingCellUnavailableError());
     }
+    // Decided for each dispatch, since a stale-placement retry can reach a region that is not
+    // trusted, and together with the check above, before a host's placement record can change.
+    const callerHeaders = trustedCallerRegionIds.has(placement.regionId) ? identity.callerHeaders : [];
     const issuedAt = Math.floor(now().getTime() / 1000);
     const requestId = resolveRequestId(request);
     const assertion = await createRequestAssertion({
@@ -769,8 +773,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       request,
       signPayload(assertion, options.keyring),
       requestId,
-      // Decided per dispatch: a stale-placement retry can reach a region that is not trusted.
-      trustedCallerRegionIds.has(placement.regionId) ? identity.callerHeaders : []
+      callerHeaders
     );
     let response: Response;
     try {
@@ -1015,34 +1018,28 @@ function readTrustedCallerRegionIds(
   if (!Array.isArray(regions)) {
     throw new AuthFnConfigError('AuthFn callerIdentity.regions must be an array of regions');
   }
-  const known = readUniqueRegionIds(
-    Array.from(regions, (region) => region?.regionId),
-    'callerIdentity.regions'
-  );
-  const trusted = readUniqueRegionIds(trustedRegionIds, 'callerIdentity.trustedRegionIds');
-  for (const regionId of trusted) {
-    if (!known.has(regionId)) {
-      throw new AuthFnConfigError(
-        `AuthFn callerIdentity.trustedRegionIds names a region missing from callerIdentity.regions: ${JSON.stringify(regionId)}`
-      );
+  if (!Array.isArray(trustedRegionIds)) {
+    throw new AuthFnConfigError('AuthFn callerIdentity.trustedRegionIds must be an array of region IDs');
+  }
+  const known = new Set<string>();
+  for (const region of regions) known.add(requireRegionId(region?.regionId, 'regions'));
+  const trusted = new Set<string>();
+  for (const value of trustedRegionIds) {
+    const regionId = requireRegionId(value, 'trustedRegionIds');
+    if (trusted.has(regionId) || !known.has(regionId)) {
+      const problem = known.has(regionId) ? 'names a region twice' : 'names a region missing from callerIdentity.regions';
+      throw new AuthFnConfigError(`AuthFn callerIdentity.trustedRegionIds ${problem}: ${JSON.stringify(regionId)}`);
     }
+    trusted.add(regionId);
   }
   return trusted;
 }
 
-function readUniqueRegionIds(value: unknown, field: string): Set<string> {
-  if (!Array.isArray(value)) throw new AuthFnConfigError(`AuthFn ${field} must be an array of region IDs`);
-  const regionIds = new Set<string>();
-  for (const regionId of value) {
-    if (typeof regionId !== 'string' || !regionId.trim()) {
-      throw new AuthFnConfigError(`AuthFn ${field} must contain only non-empty region IDs`);
-    }
-    if (regionIds.has(regionId)) {
-      throw new AuthFnConfigError(`AuthFn ${field} names a region twice: ${JSON.stringify(regionId)}`);
-    }
-    regionIds.add(regionId);
+function requireRegionId(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new AuthFnConfigError(`AuthFn callerIdentity.${field} must contain only non-empty region IDs`);
   }
-  return regionIds;
+  return value;
 }
 
 async function checkGatewayBody(

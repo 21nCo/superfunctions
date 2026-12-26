@@ -44,7 +44,7 @@ const gateway = createAuthFnCanonicalGateway({
 - A region covers everything `dispatch` can reach in it. If `dispatch` picks between several services in one region, trust the region only when all of them may see the caller.
 - A backend in any other region receives the request without the three headers. The gateway decides for each dispatch, so a stale-placement retry that moves from a trusted region to another one carries no caller header.
 - Without `callerIdentity`, or with an empty `trustedRegionIds`, no backend receives them, even when the resolver returns a verified caller.
-- `createAuthFnCanonicalGateway` throws `AuthFnConfigError` when either list is not an array, when it holds an empty, non-string or repeated region ID, or when a trusted region is not in `regions`.
+- `createAuthFnCanonicalGateway` throws `AuthFnConfigError` when either list is not an array or holds an empty or non-string region ID, and when `trustedRegionIds` repeats a region or names one that is not in `regions`. `regions` itself may repeat a region ID, as it does with one entry per product domain.
 
 The routing assertion does not cover the caller headers. A backend may trust them only when it can be reached solely through the gateway.
 
