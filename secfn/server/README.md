@@ -154,10 +154,13 @@ import type { KVStoreAdapter } from "@superfunctions/db";
 declare const store: KVStoreAdapter; // durable and shared by every instance
 
 const ipPolicies = new KeyIpPolicyService(store);
-const clientAddress = createClientAddressResolver({ trustedProxies: ["10.0.0.0/8"] });
+const clientAddress = createClientAddressResolver({ trustedProxies: ["10.0.0.5"] }); // your proxies, nothing else
 
-await ipPolicies.set({ owner: "acme", scope: "api", id: "api_orders" }, { allow: ["203.0.113.0/24"] });
-await ipPolicies.set({ owner: "acme", scope: "key", id: "key_ci" }, { deny: ["203.0.113.9"] });
+// An admin action, not a startup step: it replaces the stored policies.
+export async function restrictOrders(): Promise<void> {
+  await ipPolicies.set({ owner: "acme", scope: "api", id: "api_orders" }, { allow: ["203.0.113.0/24"] });
+  await ipPolicies.set({ owner: "acme", scope: "key", id: "key_ci" }, { deny: ["203.0.113.9"] });
+}
 
 export async function mayCall(
   caller: { owner: string; keyId: string }, // from the verified key
@@ -177,10 +180,70 @@ The policy of the key and the policy of the API apply together, in this order:
 
 - An IPv4 range never matches an IPv6 client, or the reverse. An allow list with only IPv4 ranges refuses every IPv6 client, and a deny list needs the ranges of both families to block a network that uses both. An IPv4-mapped IPv6 address counts as IPv4.
 - `set` replaces the whole policy of that key or API, and the last of two writes wins. It refuses an empty `allow` list, so removing the last entry cannot open a key to everyone by accident: leave `allow` out, or `delete` the policy. Each list holds up to 1,000 entries, stored in normalized form.
-- Every call names the `owner`. Take it from the verified caller, never from the request. `get` returns only that owner's policy: another owner's key or API reads as `undefined`, the same as one without a policy.
+- Every call names the `owner`. Take it from the verified caller, never from the request; with [`createKeyPolicyEvaluator`](#deciding-whether-a-key-may-call), it is always the installation. `get` returns only that owner's policy: another owner's key or API reads as `undefined`, the same as one without a policy.
 - The `reason` and `scope` of a denial are for the service's own logs. They describe a protected policy, so answer the caller with a plain refusal.
 - The store must keep its entries: a policy lost to eviction or expiry no longer denies anyone. Use durable storage that returns the latest write to every instance, such as `createSqlAtomicKVStore` from `@superfunctions/db/adapters`, not a cache. If the store fails or a stored policy cannot be read, `check` rejects; treat that as a refusal. The error leaves out the store's own message, which can quote the policy, so log store failures in the store adapter.
+- Every proxy in `trustedProxies` must append the address it sees to the forwarding header. Only the first one, which clients connect to, may replace the header instead: a later one that does erases the client, and the request is denied as unknown. A proxy that passes the header on unchanged lets a client choose its own address. List every proxy between the client and the service: the nearest address in the header that is not listed counts as the client.
 - To move an entry between the policy of a key and the policy of its API, add it to one before you remove it from the other. A check that runs during the move then still applies it.
+
+## Deciding whether a key may call
+
+`createKeyPolicyEvaluator` puts AuthFn's key verification, the key's scopes and the IP policies above together into one decision. Connect its sources once, when the service starts:
+
+```ts
+import type { IncomingMessage } from "node:http";
+import { hasScopes } from "authfn";
+import { authenticateRootApiKey, verifyApiKey } from "authfn/core/api-keys";
+import { createClientAddressResolver } from "@secfn/core";
+import { createKeyPolicyEvaluator, describeKeyPolicyDenial, KeyIpPolicyService } from "@secfn/server";
+
+// authConfig, rootSecret, store and readKey (the request's key, or "") are yours.
+const installation = "installation_main"; // the owner every policy is stored under
+const ipPolicies = new KeyIpPolicyService(store);
+const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
+  installation,
+  verify: async (request) => {
+    // On every call, so that a revoked or expired root key stops counting.
+    const root = await authenticateRootApiKey(authConfig, rootSecret);
+    if (!root) throw new Error("The root key may not act");
+    return verifyApiKey(authConfig, root, readKey(request));
+  },
+  hasScopes,
+  // Only your own proxies: anyone who connects from a listed address can name any client. Leave it out without a proxy.
+  clientAddress: createClientAddressResolver({ trustedProxies: ["10.0.0.5"] }),
+  connection: (request) => ({ peerAddress: request.socket.remoteAddress, headers: request.headers }),
+  ipPolicies,
+});
+
+const decision = await evaluate(request, { permission: "orders:read", apiId: "api_orders" });
+if (!decision.allowed) {
+  telemetry(decision); // stage, category, keyId and scope
+  return respond(403, describeKeyPolicyDenial(decision)); // { allowed: false, code: "denied" }
+}
+```
+
+The first refusal ends the evaluation:
+
+| Stage | Category | Meaning |
+| --- | --- | --- |
+| `verify` | `invalid_key`, `disabled_key`, `expired_key`, `revoked_key` | What AuthFn found. No policy is read. |
+| `request_limit` | `rate_limited` | The key is good, but AuthFn's `apiKeyAdmission` step refused the request (`rate_limited`). No policy is read. |
+| `quota` | `quota_exceeded` | The same for a used-up quota. AuthFn's code is `usage_exceeded`; the category is LogFn's name for it. |
+| `verify` | `verification_unavailable` | The verification failed, or returned something else than AuthFn does. |
+| `permission` | `permission_denied` | The key's scopes do not cover the permission. A missing, empty or malformed list covers nothing. |
+| `permission` | `permission_unavailable` | The scope check failed, as AuthFn's does for a permission that is not one `<owner>:<action>`. |
+| `ip` | `client_address_unknown` | The client address could not be determined, also when there is no IP policy. |
+| `ip` | `ip_denied` | An IP policy refuses the address. `scope` says whether it is the key's or the API's. |
+| `ip` | `policy_unavailable` | An IP policy could not be read. |
+
+- **Permissions are the key's AuthFn scopes** and mean what they mean in AuthFn: `*` covers everything and `orders:*` every action of `orders`. SecFn stores no permissions for a key. To change them, change the scopes in AuthFn; the next verification sees it. Register every permission you ask for in the `scopes` of your AuthFn config: AuthFn drops a scope that is not registered from what a key grants, while `*` still covers it.
+- **Only the connected sources count.** A call takes the request and the service's own names for the permission and the API. It has no input for a key ID, scopes, an owner or an address. SecFn cannot tell whether a function you connect verifies anything, so connect AuthFn's own, and return what `verifyApiKey` returned unchanged.
+- **One owner for all policies.** Store the policies with `installation` as their `owner`. One stored under another owner, such as a tenant, is not read and denies nobody. Write them where an administrator changes them, as in `ipPolicies.set({ owner: installation, scope: "api", id: "api_orders" }, { deny: ["203.0.113.9"] })`, not when the service starts: `set` replaces the whole stored policy. An API's deny list then applies to the keys of every tenant. The owner therefore does not keep tenants apart: code that lets a tenant read or write the policy of a key must first check that the key is that tenant's.
+- **Answer every denial alike**, with the same status and the result of `describeKeyPolicyDenial`. Which stage refused, and why, describes a protected policy. The time an answer takes can still differ, because an earlier refusal reads less. Pass `{ mayReadPolicy: true }` only when your own admin check allows this reader to see it; the view then adds `category` and `scope`, never a list entry or an address.
+- **Changes count from the next call on, on every instance**, because the evaluator remembers nothing between calls. Do the same in the functions you connect: authenticate the root key in `verify`, as above, because `verifyApiKey` does not check again whether the root key it is given may still act. It also needs a policy store and an AuthFn database that answer with the latest write: a lagging replica, or a query cache in front of the database, can still give the old answer.
+- **A source that fails denies.** Its error is left out of the decision, so log it in the source. Only a mistake in `apiId`, or a `permission` that is not a string, rejects.
+- **A trusted proxy must set the header itself.** Each address in `trustedProxies` must belong to a proxy that writes the address it sees into the header the resolver reads (`x-forwarded-for` unless configured), by appending it. Only the first proxy, which clients connect to, may replace the header instead: a later one that does erases the client, and every request is denied as `client_address_unknown`. A proxy that passes the header on unchanged lets a client choose its own address, and so get past an IP policy. List every proxy between the client and the service: the nearest address in the header that is not listed counts as the client, so with one left out the policies are checked against that proxy. The one exception is the AuthFn gateway behind such a proxy, described next.
+- **Behind the AuthFn gateway**, a backend sees the gateway as its client. The gateway does not sign the client's address and passes on forwarding headers as the client sent them. Do not use IP policies in such a backend unless all of this holds: the ingress in front of the gateway sets the header `createClientAddressResolver` is configured to read, every request that reaches the gateway passes that ingress, and `trustedProxies` names the addresses the gateway connects from and those of every proxy in front of it. Without the last, the policies are checked against the address of the gateway or of one of those proxies. The gateway itself, which the client or a trusted proxy connects to, can use IP policies.
 
 ## Security defaults
 
