@@ -7,6 +7,7 @@ import type {
   BillingProviderName
 } from '@billfn/core';
 import { err, ok, type Envelope } from '@superfunctions/envelope';
+import { createModelState, invalidResponse } from './state.js';
 import type { BillFnClient, BillFnClientErrorEnvelope } from './types.js';
 
 /**
@@ -115,28 +116,17 @@ export function createBillFnPlanSelection(
   client: Pick<BillFnClient, 'getCatalog' | 'getEntitlements'>,
   options: BillFnPlanSelectionOptions = {}
 ): BillFnPlanSelection {
-  const listeners = new Set<(state: BillFnPlanSelectionState) => void>();
-  let state: BillFnPlanSelectionState = { loading: false, catalog: null, entitlements: null, plans: [], selected: null };
+  const { getState, subscribe, update } = createModelState<BillFnPlanSelectionState>({
+    loading: false, catalog: null, entitlements: null, plans: [], selected: null
+  });
   let latestRefresh = 0;
   // The account the latest refresh asked for, and the one the settled state was computed for.
   let requestedAccount: string | null = null;
   let settledAccount: string | null = null;
 
-  function update(change: Partial<BillFnPlanSelectionState>) {
-    state = { ...state, ...change };
-    for (const listener of [...listeners]) listener(state);
-  }
-
   return {
-    getState: () => state,
-    subscribe(listener) {
-      // A wrapper per subscription, so one listener subscribed twice unsubscribes independently.
-      const entry = (next: BillFnPlanSelectionState) => listener(next);
-      listeners.add(entry);
-      return () => {
-        listeners.delete(entry);
-      };
-    },
+    getState,
+    subscribe,
     async refresh({ subject, signedOut = false } = {}) {
       const refreshId = ++latestRefresh;
       const account = toAccountKey({ subject, signedOut }, refreshId);
@@ -153,7 +143,7 @@ export function createBillFnPlanSelection(
       const plans = catalogPlans.map((plan) => toPlanOption(plan, entitlements, changeProvider, options));
       if (refreshId === latestRefresh) {
         settledAccount = account;
-        const { plan, price } = state.selected ?? {};
+        const { plan, price } = getState().selected ?? {};
         const selected = plan && price && findPrice(plans, price.priceId, price.provider, plan.planKey);
         update({
           loading: false,
@@ -177,9 +167,10 @@ export function createBillFnPlanSelection(
           details: { priceId }
         });
       }
-      if (state.catalog && !state.catalog.ok) return state.catalog;
-      if (state.entitlements && !state.entitlements.ok) return state.entitlements;
-      const found = findPrice(state.plans, priceId, provider, planKey);
+      const { catalog, entitlements, plans } = getState();
+      if (catalog && !catalog.ok) return catalog;
+      if (entitlements && !entitlements.ok) return entitlements;
+      const found = findPrice(plans, priceId, provider, planKey);
       if (!found) {
         return err({
           code: 'BILLFN_CATALOG_PRICE_NOT_FOUND',
@@ -209,15 +200,6 @@ export function createBillFnPlanSelection(
 /** A success reply can still lack its data; it must become an error envelope, not leave a refresh unsettled. */
 function hasPlans(data: BillFnCatalog | null | undefined): boolean {
   return Array.isArray(data?.plans) && data.plans.every((plan) => Array.isArray(plan?.prices));
-}
-
-function invalidResponse(resource: 'catalog' | 'entitlements'): BillFnClientErrorEnvelope {
-  return err({
-    code: 'BILLFN_INVALID_RESPONSE',
-    message: `BillFn returned an unusable ${resource} response`,
-    status: 500,
-    retryable: false
-  });
 }
 
 /**

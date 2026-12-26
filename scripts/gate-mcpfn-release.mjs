@@ -590,6 +590,7 @@ try {
     "@superfunctions/delivery",
     "@superfunctions/http",
     "@superfunctions/http-openapi",
+    "@superfunctions/middleware",
     // By path: npm reads a bare "authfn" as the authfn/ directory and would
     // build every AuthFn workspace.
     "authfn/core",
