@@ -1,5 +1,5 @@
 import copy
-from typing import Any
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -30,6 +30,25 @@ def test_every_sink_is_isolated_from_nested_changes_by_the_others() -> None:
     assert seen[0]["ctx"] == ctx == {"user": {"roles": ["reader"]}}
     assert seen[0]["tags"] == ["tag"]
     assert len(received) == len({id(event) for event in received}) == 2
+
+
+def test_schema_key_subclass_keeps_the_canonical_message() -> None:
+    class CaseInsensitiveKey(str):
+        def __hash__(self) -> int:
+            return hash(self.lower())
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, str) and self.lower() == other.lower()
+
+    def replace_message_key(event: LogEvent) -> LogEvent:
+        key = CaseInsensitiveKey("MSG")
+        return cast(LogEvent, {key if name == "msg" else name: value for name, value in event.items()})
+
+    events: list[LogEvent] = []
+    Logger("app", [events.extend, events.extend], pipeline=[replace_message_key]).info("kept")
+
+    assert [event["msg"] for event in events] == ["kept", "kept"]
+    assert all("MSG" not in event for event in events)
 
 
 def test_scalar_subclasses_reach_every_sink_as_plain_values() -> None:

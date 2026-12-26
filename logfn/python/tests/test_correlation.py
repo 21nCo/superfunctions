@@ -4,6 +4,8 @@ import re
 from typing import Any, cast
 from unittest.mock import Mock
 
+import pytest
+
 from logfn import LogCorrelation, LogCorrelationOverrides, Logger, create_logger, with_request_ids
 from logfn.types import LogEvent
 from logfn.validation import MAX_TRAVERSAL
@@ -13,14 +15,28 @@ class CustomRestoreLogger(Logger):
     def __getattr__(self, name: str) -> Any:
         raise AttributeError(name)
 
+    def __getstate__(self) -> dict[str, Any]:
+        state = object.__getattribute__(self, "__dict__").copy()
+        # Serialize only state that existed before the correlation option.
+        state.pop("correlation", None)
+        state.pop("_logfn_correlation", None)
+        return state
+
     def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
+        object.__getattribute__(self, "__dict__").update(state)
 
 
-def test_old_pickle_with_subclass_hooks_still_delivers() -> None:
+class HiddenStateLogger(CustomRestoreLogger):
+    def __getattribute__(self, name: str) -> Any:
+        if name == "__dict__":
+            raise AttributeError(name)
+        return super().__getattribute__(name)
+
+
+@pytest.mark.parametrize("logger_type", [CustomRestoreLogger, HiddenStateLogger])
+def test_old_pickle_with_subclass_hooks_still_delivers(logger_type: type[CustomRestoreLogger]) -> None:
     events: list[LogEvent] = []
-    logger = CustomRestoreLogger("app", [events.extend])
-    del logger.correlation  # State serialized before correlation was added.
+    logger = logger_type("app", [events.extend])
     restored = pickle.loads(pickle.dumps(logger))
 
     restored.info("restored")
@@ -31,6 +47,20 @@ def test_old_pickle_with_subclass_hooks_still_delivers() -> None:
     assert [event["msg"] for event in received] == ["restored", "child"]
     assert "requestId" not in received[0]
     assert received[1]["requestId"] == "child-request"
+
+
+def test_logger_does_not_assign_a_subclass_correlation_property() -> None:
+    class LoggerWithCorrelationProperty(Logger):
+        @property
+        def correlation(self) -> str:
+            return "subclass-value"
+
+    events: list[LogEvent] = []
+    logger = LoggerWithCorrelationProperty("app", [events.extend])
+    logger.info("kept")
+
+    assert logger.correlation == "subclass-value"
+    assert [event["msg"] for event in events] == ["kept"]
 
 
 def test_top_level_correlation_inheritance_and_input_isolation() -> None:
