@@ -56,7 +56,7 @@ export interface Capture {
   /** The text a marker replaced under the key that named it, the decoded value first; no key: recorded whatever it is. */
   found(key: string | undefined, values: readonly unknown[], kind?: CaptureKind): void;
   /** Masked text that could not be read or registered (a URL that does not parse, nesting past the cap, a withheld field). */
-  unparsed(): void; /** A container that changed while it was read: the values it holds are unknown. */ changed?(): void;
+  unparsed(): void;
   /** A value a body pass read (a JSON leaf, a form value): a code grant in it makes a request body a code exchange. */
   leaf?(value: unknown): void;
   /** A masked auth token's label, which remains visible in text output. */
@@ -77,7 +77,7 @@ export function mask(ctx: Context, key: string | undefined, values: readonly unk
 /** @internal */
 export interface Context {
   names: ReadonlySet<string>;
-  registry: CredentialRegistry & { scrub(text: string, known?: boolean): string };
+  registry: CredentialRegistry;
   capture?: Capture; /** The text pass's own edits over exactly this text, in its coordinates (redactBodyIn's both readings). */ edits?: { text: string; out: Array<[number, number, string]> };
   captureEmittedTextOnly?: true;
 }
@@ -133,10 +133,8 @@ class Registry implements CredentialRegistry {
   /** @internal A joined run's redactHeaders: added to the names, and every name classified before is classified again. */
   addNames = (headers: readonly string[]): void => void (headers.forEach((name) => this.names.add(name.trim().toLowerCase())), this.cookieNames.clear(), this.policies.clear());
 
-  /** Set when a container changed while it was collected: its values are unknown, so every text and number counts as one. */
-  private unknown = false;
   has(value: unknown): boolean {
-    return (typeof value === "string" || typeof value === "number" || typeof value === "bigint") && (this.unknown || this.values.has(String(value)));
+    return (typeof value === "string" || typeof value === "number" || typeof value === "bigint") && this.values.has(String(value));
   }
 
   /** Records the value as written and its JSON-escaped, percent-encoded and form-encoded (+ for space) spellings. */
@@ -279,8 +277,9 @@ class Registry implements CredentialRegistry {
           }
         },
         leaf: (value) => void (oauth && (oauth.grant ||= isCodeGrant(value))),
-        unparsed: () => void (this.incompleteSeen = true),
-        changed: () => void (this.unknown = true),
+        unparsed: () => {
+          this.incompleteSeen = true;
+        },
       },
     };
   }
@@ -381,8 +380,8 @@ class Registry implements CredentialRegistry {
     if (typeof body === "string" && parsed) for (const [written, decoded] of respelledNumbers(body)) if (this.values.has(decoded)) this.add(written);
   }
 
-  scrub(text: string, known = false): string {
-    return applySpans(text, this.spans(text, undefined, known));
+  scrub(text: string): string {
+    return applySpans(text, this.spans(text));
   }
 
   /** The automata over every registered value, with pending values built into a level first. */
@@ -400,7 +399,6 @@ class Registry implements CredentialRegistry {
 
   /** The length of the longest end of text that begins a known value (what a cut through that value left behind). */
   danglingPrefix(text: string): number {
-    if (this.unknown) return text.length;
     let longest = 0;
     for (const { automaton } of this.automata()) {
       let state = 0;
@@ -421,7 +419,7 @@ class Registry implements CredentialRegistry {
 
   /** Whether a host holds a known value, compared without case (a host is case-insensitive and the parser lowercases it). */
   inHost(host: string): boolean {
-    if (this.unknown || this.values.size === 0 || host.length === 0) return this.unknown;
+    if (this.values.size === 0 || host.length === 0) return false;
     const lower = host.toLowerCase();
     return this.automata().some((level) => {
       // Spellings that fold together (1E-10 as text, 1e-10 as a number) stay unbounded if any of them is.
@@ -434,8 +432,7 @@ class Registry implements CredentialRegistry {
    * The merged [start, end) ranges of known values in text and in its percent-decoded views (any escape, either hex case;
    * form-decoded too when a value holds a space), mapped back to where they are written: every carrier, whatever its shape.
    */
-  spans(text: string, automaton?: Automaton, known = false): Array<[number, number]> {
-    if (this.unknown && !known && text.length > 0) return withoutMarkers(text, [[0, text.length]]);
+  spans(text: string, automaton?: Automaton): Array<[number, number]> {
     if (this.values.size === 0 || text.length === 0) return [];
     const matches = (written: string): UrlRange[] => automaton ? spansOf(written, automaton) : this.matches(written);
     const found = matches(text);
@@ -1013,7 +1010,7 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
  */
 /** @internal Shared with report-redaction.ts. */
 export function walkJson(root: unknown, ctx: Context): unknown {
-  const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed(), ctx.capture && (() => ctx.capture?.changed?.()));
+  const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed(), ctx.capture !== undefined);
   const unreadable = new Set<object>();
   const value = walkJsonSlots(root, ctx, budget, mask, redactTextIn, { unreadable });
   if (!unreadable.size || value === null || typeof value !== "object") return value;
@@ -1053,7 +1050,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       capture.found(key, values, kind);
     }, unparsed: () => { refused = true; } };
     for (const member of scan.dropped) for (const captureEmittedTextOnly of [true, undefined] as const) walkJson(member, { ...ctx, capture: dropped, captureEmittedTextOnly });
-    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text, known) => ctx.registry.scrub(derived.scrub(local.scrub(text)), known), keys, used), (value as Record<string, unknown>)[key]])))];
+    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
       typeof value === "string" ? scrubDerived(local.scrub(value), derived) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
     let value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true });

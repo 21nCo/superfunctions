@@ -2,7 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, the auth vocabulary of credential headers, and bounded traversal of JSON slots.
  */
-import { ownSlots, sameSlots, sameWidth, slotValue, type Slot } from "./header-map.js";
+import { ownSlots, sameWidth, slotValue, type Slot } from "./header-map.js";
 import { NAME_KEYS, REDACTED, VALUE_KEYS, formDecode, isBaseBodyKey, isOpaqueValue, capturePolicy, credentialNameOf, isCount, isCredentialMember, isCredentialPair, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
 
 import type { Context, mask } from "./redact.js";
@@ -649,23 +649,24 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 /** A container's own slots, snapshotted once at admission (ownSlots): every later read comes from it, never the prototype chain. */
 export type Shape = Slot[] & { drift?: true; unreadable?: true; readEntries?: Array<[string | number, unknown]> };
 
-/** Reserve the width on every visit, reusing the snapshot (or rejection) under every capture owner. */
-export function slotBudget(limit: number, lost: () => void, changed?: () => void): ((value: object) => Shape | undefined) & { recheck(drifted: (shape: Shape) => void): void } {
+/** Reserve the width on every visit. Output reuses the first snapshot (or rejection); a capture reads the container again under each owner. */
+export function slotBudget(limit: number, lost: () => void, capturing = false): ((value: object) => Shape | undefined) & { recheck(drifted: (shape: Shape) => void): void } {
   const shapes = new Map<object, { slots: Shape; width: number } | undefined>();
+  const admitted: Array<[object, { slots: Shape; width: number }]> = [];
   let used = 0;
   return Object.assign((value: object): Shape | undefined => {
-    const seen = shapes.has(value);
     const saved = shapes.get(value);
-    if (seen && (!saved || !changed)) {
-      if (saved && used + saved.width <= limit) return (used += saved.width), saved.slots;
-      return void changed?.();
+    if (shapes.has(value) && (!saved || !capturing)) {
+      if (!saved || used + saved.width > limit) return undefined;
+      used += saved.width;
+      return saved.slots;
     }
     const array = safe(() => Array.isArray(value), undefined);
-    if (!seen) shapes.set(value, undefined);
-    if (array === undefined) return void (seen && changed?.());
+    shapes.set(value, undefined);
+    if (array === undefined) return undefined;
     const keys = safe(() => array ? (value as unknown[]).length : Reflect.ownKeys(value), undefined);
     const width = typeof keys === "number" ? keys : Array.isArray(keys) && !array ? keys.length : NaN;
-    if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void (seen && changed?.());
+    if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return undefined;
     used += width;
     let losses = 0;
     const slots: Shape = ownSlots(value, keys!, () => { losses += 1; lost(); });
@@ -673,13 +674,11 @@ export function slotBudget(limit: number, lost: () => void, changed?: () => void
     for (const [, slot] of slots) if (slot && !("value" in slot)) losses -= 1;
     if (losses > 0) slots.unreadable = true;
     if (!sameWidth(value, slots, width)) slots.drift = true;
-    // A capture reads a container again under each owner and compares: one that no longer holds what was read first leaves its values
-    // unknown. A getter is the same slot while the container holds the same getter; it runs once, never again to compare its value.
-    if (saved) return slots.drift === saved.slots.drift && sameSlots(slots, saved.slots) ? saved.slots : (lost(), changed?.(), saved.slots);
     shapes.set(value, { slots, width });
+    admitted.push([value, { slots, width }]);
     return slots;
   }, { recheck(drifted: (shape: Shape) => void): void {
-    for (const [value, saved] of shapes) if (saved && !saved.slots.drift && !sameWidth(value, saved.slots, saved.width)) drifted(saved.slots);
+    for (const [value, { slots, width }] of admitted) if (!slots.drift && !sameWidth(value, slots, width)) drifted(slots);
   } });
 }
 
@@ -696,14 +695,10 @@ export function entriesOf(value: object, shape: Shape, failed: (error: unknown) 
   });
 }
 
-/** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once): the count is the walk's own text, so there only known values are masked, also by a registry that masks everything. */
-export function memberName(key: string, scrub: (text: string, known?: boolean) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
+/** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once). */
+export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
   let name = scrub(key);
-  for (const masked = name; masked !== key && (keys.has(name) || used.names.has(name)); ) {
-    const next = `${masked} (${(used.n += 1)})`;
-    // A caller's own registry may mask every text whatever it is asked, so every count alike: there the count stays as written, also one that equals a known value.
-    name = scrub("\0", true) === "\0" ? scrub(next, true) : next;
-  }
+  for (const masked = name; masked !== key && (keys.has(name) || used.names.has(name)); ) name = scrub(`${masked} (${(used.n += 1)})`);
   return name === key ? key : (used.names.add(name), name);
 }
 
@@ -746,6 +741,8 @@ export function walkJsonSlots(
   let output: unknown = Array.isArray(root) ? [] : {};
   const replace = new Map<Shape, (marker: string) => void>([[rootShape, (marker) => { output = marker; }]]);
   let failure: { error: unknown } | undefined;
+  /** The readings a getter threw in: what they read is used again under every later owner, so no getter runs after one that threw. */
+  const failed = new Map<object, Shape>();
   const seen = new Set<object>([root]);
   // The owners each object was walked under (capture only), apart from seen, which de-duplicates the output: a weak owner
   // (an unconfigured code) never stops a later, stronger one (client_secret) from walking it. Bounded in total by the node cap.
@@ -769,7 +766,7 @@ export function walkJsonSlots(
     const [{ source, target, depth, shape, key: inherited }] = [pending.pop()!, (used.names = new Set<string>())];
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
-    const entries = entriesOf(source, shape, (error) => { failure ??= { error }; ctx.capture?.unparsed(); });
+    const entries = entriesOf(source, failed.get(source) ?? shape, (error) => { failure ??= { error }; failed.set(source, shape); ctx.capture?.unparsed(); });
     const keys = new Set(isArray ? [] : shape.map(([key]) => key as string));
     if (!ctx.capture && shape.unreadable) {
       recovery.unreadable?.add(source);
@@ -820,7 +817,7 @@ export function walkJsonSlots(
         (target as unknown[])[key as number] = next;
         if (emittedShape) replace.set(emittedShape, (marker) => { (target as unknown[])[key as number] = marker; });
       } else if (next !== undefined) {
-        const name = memberName(key as string, (text, known) => ctx.registry.scrub(text, known), keys, used);
+        const name = memberName(key as string, (text) => ctx.registry.scrub(text), keys, used);
         setMember(target as Record<string, unknown>, name, next);
         if (emittedShape) replace.set(emittedShape, (marker) => setMember(target as Record<string, unknown>, name, marker));
       }

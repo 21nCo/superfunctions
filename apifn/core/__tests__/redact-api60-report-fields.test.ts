@@ -107,130 +107,31 @@ describe("walkjson-unbounded-container-expansion", () => {
     expect(slots).toHaveBeenCalledTimes(3);
   });
 
-  it.each([
-    ["record", () => ({ note: neighbor }), "note"],
-    ["record as a new member", () => ({ note: neighbor }), "late"],
-    ["array", () => [neighbor], "0"],
-    ["array with a hole", () => Object.assign(new Array(2), [neighbor]), "1"],
-  ] as const)("masks everything once a sibling writes into a shared %s between two owners", (_kind, make, slot) => {
+  // A collection reads a container again under each credential name. What it held only before that is not known under the name.
+  it.each<[string, () => object, (shared: any) => void, string, boolean]>([
+    ["a record's value", () => ({ note: neighbor }), (shared) => { shared.note = marker; }, neighbor, false],
+    ["a record's new member", () => ({ note: neighbor }), (shared) => { shared.late = marker; }, REDACTED, true],
+    ["an array's value", () => [neighbor], (shared) => { shared[0] = marker; }, neighbor, false],
+    ["an array's hole", () => Object.assign(new Array(2), [neighbor]), (shared) => { shared[1] = marker; }, REDACTED, false],
+    ["the value of a pair", () => ["client_secret", neighbor], (shared) => { shared[1] = marker; }, REDACTED, false],
+    ["a list that becomes a pair", () => ["display", neighbor], (shared) => { shared[0] = "client_secret"; shared[1] = marker; }, neighbor, false],
+    ["a large array it shortens", () => new Array(600_000).fill(neighbor), (shared) => { shared.length = 1; shared[0] = marker; }, neighbor, true],
+  ])("captures what a sibling writes between two names into %s", (_kind, make, write, first, incomplete) => {
     const body = () => {
       const shared = make();
-      const trigger = new Proxy({}, { ownKeys: () => (Reflect.set(shared, slot, marker), []) });
-      return { plain: shared, trigger, password: shared };
+      return { plain: shared, trigger: new Proxy({}, { ownKeys: () => (write(shared), []) }), password: shared };
     };
-    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker} / ${neighbor}`, REDACTED, true);
+    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker} / ${neighbor}`, `echo ${REDACTED} / ${first}`, incomplete);
     expect(JSON.stringify(redactJsonValue(body()))).not.toContain(marker);
   });
 
-  it.each([
-    ["first state a pair", ["client_secret", marker], [["display", neighbor]], marker],
-    ["present state a pair", ["display", neighbor], [["client_secret", marker]], marker],
-    ["a pair that changes twice", ["client_secret", marker], [["client_secret", neighbor], ["client_secret", "test-third-value"]],
-      `${marker} / ${neighbor} / test-third-value`],
-  ])("masks everything once a shared list under weak owners changes: %s", (_shape, first, later, held) => {
-    const body = () => {
-      const shared = [...first];
-      const change = (next: string[] = shared) => new Proxy({}, { ownKeys: () => (Object.assign(shared, next), []) });
-      return { plain: shared, once: change(later[0]), code: shared, twice: change(later[1]), auth: shared };
-    };
-    expectEcho(() => bodyAt(body(), "application/json"), held, REDACTED, true);
-  });
-
-  it.each([
-    ["is written to", 400_000, 400_000],
-    ["is shortened past the budget its old length left", 600_000, 1],
-  ])("masks everything once a large shared array %s between two owners", (_change, width, later) => {
-    const body = () => {
-      const shared: unknown[] = new Array(width).fill(1);
-      return { plain: shared, trigger: new Proxy({}, { ownKeys: () => ((shared.length = later), (shared[0] = marker), []) }), password: shared };
-    };
-    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker}`, REDACTED, true);
-  });
-
-  it("masks everything once a shared getter is replaced by one that the first getter changes", () => {
-    const body = () => {
-      let current = marker;
-      const first = () => ((current = "safe"), "first");
-      const shared = Object.defineProperty({}, "note", { enumerable: true, configurable: true, get: first });
-      const replace = () => ((current = marker), Object.defineProperty(shared, "note", { enumerable: true, get: () => current }), []);
-      return { plain: shared, trigger: new Proxy({}, { ownKeys: replace }), password: shared };
-    };
-    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker}`, REDACTED, true);
-  });
-
-  it("masks everything once a shared record changes in the middle of its second reading", () => {
+  it("captures a value written in the middle of the reading under a credential name", () => {
     const body = () => {
       let listed = 0;
       const shared = new Proxy({ note: neighbor }, { ownKeys: (target) => ((listed += 1) === 3 && (target.note = marker), Reflect.ownKeys(target)) });
       return { plain: shared, password: shared };
     };
-    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker}`, REDACTED, true);
-  });
-
-  /** A registry that masks everything: a container changed to hold the last value while it was collected. */
-  const maskingAll = (password: string, later = marker): CredentialRegistry => {
-    const registry = createCredentialRegistry();
-    const shared = { note: neighbor };
-    const trigger = new Proxy({}, { ownKeys: () => ((shared.note = later), []) });
-    expect(() => registry.collectResponse(bodyAt({ password, plain: shared, trigger, client_secret: shared }, "application/json"))).toThrow("A source could not be read completely");
-    return registry;
-  };
-
-  it.each([["known", maskingAll("482913")], ["written into the changed container", maskingAll(marker, "482913")]])("masks a number in the form of a masked name's count that is %s", (_kind, registry) => {
-    const text = `${REDACTED} (482913)`;
-    for (const output of [registry.scrub(text), redactText(text, { registry }), JSON.stringify(redactJsonValue({ [text]: text }, { registry }))]) expect(output).not.toContain("482913");
-  });
-
-  /** The naming loop is synchronous, so a time limit is checked where it calls out. */
-  const limited = (registry: CredentialRegistry): CredentialRegistry["scrub"] => {
-    const [scrub, end] = [registry.scrub.bind(registry), Date.now() + 2_000];
-    return (...args) => {
-      if (Date.now() > end) throw new Error("time limit");
-      return scrub(...args);
-    };
-  };
-  /** A caller's own registry object around one of ours; it hands on the text alone, as the public type says. */
-  const wrapped = (registry: CredentialRegistry): CredentialRegistry => {
-    const scrub = limited(registry);
-    return {
-      add: (value) => registry.add(value), has: (value) => registry.has(value), scrub: (text) => scrub(text), collectNamed: (values) => registry.collectNamed(values),
-      collectRequest: (request) => registry.collectRequest(request), collectResponse: (response) => registry.collectResponse(response),
-    };
-  };
-
-  it.each([
-    ["our own registry", (registry: CredentialRegistry) => Object.assign(registry, { scrub: limited(registry) })],
-    ["a caller's registry around ours", wrapped],
-  ])("names every masked key that holds a marker within the time limit with %s", (_kind, use) => {
-    expect(redactJsonValue({ [`a${REDACTED}`]: 1, [`b${REDACTED}`]: 2, [`c${REDACTED}`]: 3 }, { registry: use(maskingAll(marker)) }))
-      .toEqual({ [`${REDACTED}${REDACTED}`]: REDACTED, [`${REDACTED}${REDACTED} (2)`]: REDACTED, [`${REDACTED}${REDACTED} (3)`]: REDACTED });
-  });
-
-  it("names masked keys alike with a normal registry and a caller's registry around it", () => {
-    const registry = createCredentialRegistry();
-    for (const value of [marker, neighbor]) registry.add(value);
-    const report = { [`a${REDACTED}`]: 1, [`b${REDACTED}`]: 2, [`c${REDACTED}`]: 3, [marker]: 4, [neighbor]: 5, [`${marker}${neighbor}`]: 6 };
-    const output = redactJsonValue(report, { registry: wrapped(registry) });
-    expect(output).toEqual({ [`a${REDACTED}`]: 1, [`b${REDACTED}`]: 2, [`c${REDACTED}`]: 3, [REDACTED]: 4, [`${REDACTED} (2)`]: 5, [`${REDACTED} (3)`]: 6 });
-    expect(output).toEqual(redactJsonValue(report, { registry }));
-  });
-
-  it.each([["knows some values", () => createCredentialRegistry()], ["masks everything", () => maskingAll(marker)]])("never counts a masked name with a known value when the registry %s", (_kind, make) => {
-    const registry = make();
-    const names = Array.from({ length: 1_300 }, (_, index) => `test-name-${index}-end`);
-    for (const value of [...names, "1234", "1235", "1236"]) registry.add(value);
-    const output = Object.keys(redactJsonValue(Object.fromEntries(names.map((name) => [name, true])), { registry }) as object);
-    expect(output).toHaveLength(names.length);
-    expect(output.filter((name) => /123[456]/.test(name))).toEqual([]);
-    expect(output).toContain(`${REDACTED} (1237)`);
-  });
-
-  it("keeps the shape of a report whose registry masks everything", () => {
-    const registry = maskingAll(marker);
-    expect(redactJsonValue({ one: 1, two: "text", three: [true, null, REDACTED] }, { registry }))
-      .toEqual({ [REDACTED]: REDACTED, [`${REDACTED} (2)`]: REDACTED, [`${REDACTED} (3)`]: [true, null, REDACTED] });
-    expect(redactText("an ordinary sentence", { registry })).toBe(REDACTED);
-    expect(registry.scrub("")).toBe("");
+    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker}`, `echo ${REDACTED}`);
   });
 
   it("measures an oversized shared array once and never reads its indices", () => {

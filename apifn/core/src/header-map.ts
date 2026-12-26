@@ -63,11 +63,6 @@ export const sameWidth = (value: object, slots: Slot[], width = Infinity): boole
   }
   return next === slots.length;
 });
-/** Whether two readings of a container hold the same slots: the same data value or getter, or a hole (no getter run). */
-export const sameSlots = (now: Slot[], first: Slot[]): boolean => now.length === first.length && now.every(([key, slot], i) => {
-  const [name, was] = first[i];
-  return key === name && (slot && was ? "value" in slot === "value" in was && slot.get === was.get && Object.is(slot.value, was.value) : slot === was);
-});
 /** A snapshotted slot's value: a data slot's admitted value, or the admitted getter itself run once on the container (never a call member it carries; a throw propagates). */ export const slotValue = (value: object, slot: PropertyDescriptor | undefined): unknown => (slot?.get ? Reflect.apply(slot.get, value, []) : slot?.value);
 const recordSlots = (value: object, lost: () => void, keys: Array<string | symbol> = []): Slot[] => (safeRead(() => ((keys = Reflect.ownKeys(value)), true)) || lost(), ownSlots(value, keys, lost));
 
