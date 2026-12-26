@@ -144,6 +144,46 @@ describe("endpoint check", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "http://localhost",
+    "http://localhost:3000/secfn",
+    "http://LocalHost:3000/secfn",
+    "http://localhost.:3000/secfn",
+  ])("refuses %s for both commands before any connection and names the addresses to write", async (endpoint) => {
+    const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
+      .mockImplementation(() => { throw new Error("a connection was attempted"); });
+    vi.stubEnv("SECFN_ENDPOINT", endpoint);
+    const refusal = /write http:\/\/127\.0\.0\.1 or http:\/\/\[::1\].*not http:\/\/localhost/;
+
+    await expect(pull()).rejects.toThrow(refusal);
+    await expect(runSecFnCli(["env", "run", "--set", "prod", "--", process.execPath, "-e", ""])).rejects.toThrow(refusal);
+
+    expect(createConnection).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still allows https://localhost", async () => {
+    await pull("--endpoint", "https://localhost:3000/secfn");
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["http://127.8.9.10:3000/secfn", "127.8.9.10"],
+    ["http://[::1]:3000/secfn", "::1"],
+  ])("allows %s for env run", async (endpoint, host) => {
+    await withServer((_request, response) => { response.end(SECRETS_BODY); }, async (serverPort) => {
+      // Not every machine answers on each address, so the connection is made to the test server.
+      const createConnection = vi.spyOn(Agent.prototype as unknown as { createConnection: typeof connect }, "createConnection")
+        .mockImplementation(() => connect(serverPort, "127.0.0.1"));
+
+      await expectChildEnv({ SERVICE_PASSWORD: "test-password" }, "--endpoint", endpoint);
+
+      expect(createConnection).toHaveBeenCalledOnce();
+      expect(createConnection.mock.calls[0]?.[0]).toMatchObject({ host, port: 3000 });
+    });
+  });
+
   it("allows https:// and tells fetch to refuse redirects", async () => {
     await pull("--endpoint", HTTPS_ENDPOINT);
 
@@ -536,5 +576,13 @@ describe("README", () => {
     expect(readme).not.toMatch(/--api-key[ =]["'$<\w]/);
     expect(readme).toContain("SECFN_API_KEY");
     expect(readme).toContain("SECFN_ENDPOINT");
+  });
+
+  it("names the addresses to write instead of localhost", async () => {
+    const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+
+    expect(readme).toContain("`http://localhost` is refused");
+    expect(readme).toContain("http://127.0.0.1:<port>");
+    expect(readme).toContain("http://[::1]:<port>");
   });
 });
