@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 import { type FinalEntry, readFileNoFollow, writeFileNoFollow } from "./no-follow-write.js";
+import { preparePrivateDirectory } from "./private-directory.js";
 import {
   APP_FORM_KEYS,
-  appConfigFile,
+  appConfigTarget,
   InvalidStoreOptionsError,
   projectLocalFile,
   selectStoreForm,
@@ -78,6 +79,8 @@ function parseConfigText<TConfig extends Record<string, unknown>>(path: string, 
 /**
  * - `{ appName, fileName? }`: `<config>/<fileName>` from `resolveAppPaths(appName)` on the current platform (default
  *   `config.json`), passing `env` and `homedir` through; directories it creates get mode `0o700` on POSIX.
+ *   A write rejects a symbolic link at that config directory, or at a subdirectory `fileName` names, with
+ *   `InvalidConfigError`.
  * - `{ cwd?, fileName }`: a project-local file, `fileName` resolved against `cwd` (default `process.cwd()` at call time).
  * - `{ path }`: the same as passing the path string.
  *
@@ -93,7 +96,8 @@ export type ProjectConfigOptions =
 
 interface ConfigTarget {
   path: string;
-  dirMode?: number;
+  /** The app's config directory: it and the directories below it are private to the user (`{ appName }` only). */
+  appDirectory?: string;
 }
 
 function resolveConfigTarget(pathOrOptions: string | ProjectConfigOptions | undefined): ConfigTarget {
@@ -119,7 +123,8 @@ function resolveConfigTarget(pathOrOptions: string | ProjectConfigOptions | unde
     return { path: projectLocalFile(options) };
   }
   const fileName = options.fileName === undefined ? "config.json" : options.fileName;
-  return { path: appConfigFile(options, fileName), dirMode: 0o700 };
+  const { directory, path } = appConfigTarget(options, fileName);
+  return { path, appDirectory: directory };
 }
 
 /**
@@ -131,9 +136,23 @@ function assertWritableEntry(path: string, entry: FinalEntry): void {
   if (entry.kind !== "file" && entry.kind !== "missing") throw new InvalidConfigError(path, "config path is not a regular file");
 }
 
+/** Prepares the app's config directory, then each directory down to the file, so a link at any of them is rejected. */
+function prepareAppDirectories(path: string, appDirectory: string): void {
+  const below = relative(appDirectory, dirname(path));
+  let directory = appDirectory;
+  for (const segment of ["", ...(below === "" ? [] : below.split(sep))]) {
+    directory = join(directory, segment);
+    preparePrivateDirectory(directory, {
+      label: "config directory",
+      symlinkError: () => new InvalidConfigError(path, "refusing to write into a directory that is a symbolic link"),
+    });
+  }
+}
+
 /** Creates the file exclusively, or updates an existing regular file in place; see `assertWritableEntry`. */
-function writeConfigFile(path: string, value: unknown, mkdirOptions: { recursive: true; mode?: number }): void {
-  mkdirSync(dirname(path), mkdirOptions);
+function writeConfigFile({ path, appDirectory }: ConfigTarget, value: unknown): void {
+  if (appDirectory === undefined) mkdirSync(dirname(path), { recursive: true });
+  else prepareAppDirectories(path, appDirectory);
   writeFileNoFollow(path, `${JSON.stringify(value, null, 2)}\n`, (entry) => {
     assertWritableEntry(path, entry);
     return "replace";
@@ -147,16 +166,15 @@ function writeConfigFile(path: string, value: unknown, mkdirOptions: { recursive
 export function createProjectConfig<TConfig extends Record<string, unknown> = Record<string, unknown>>(
   pathOrOptions?: string | ProjectConfigOptions,
 ): ProjectConfigStore<TConfig> {
-  const { path, dirMode } = resolveConfigTarget(pathOrOptions);
-  const mkdirOptions: { recursive: true; mode?: number } =
-    dirMode === undefined ? { recursive: true } : { recursive: true, mode: dirMode };
+  const target = resolveConfigTarget(pathOrOptions);
+  const { path } = target;
   return {
     path,
     read(): TConfig {
       return parseConfig<TConfig>(path);
     },
     write(next: TConfig): void {
-      writeConfigFile(path, next, mkdirOptions);
+      writeConfigFile(target, next);
     },
     get<TKey extends keyof TConfig>(key: TKey): TConfig[TKey] | undefined {
       const parsed = parseConfig<TConfig>(path);
@@ -170,7 +188,7 @@ export function createProjectConfig<TConfig extends Record<string, unknown> = Re
         readFileNoFollow(path, (entry) => assertWritableEntry(path, entry)),
       );
       parsed[key] = value;
-      writeConfigFile(path, parsed, mkdirOptions);
+      writeConfigFile(target, parsed);
     },
   };
 }

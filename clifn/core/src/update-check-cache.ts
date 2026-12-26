@@ -1,7 +1,7 @@
 // The update check's cache file (CLI-14). Internal: not in the package's exports.
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ensureAppDir } from "./paths.js";
 import { parseVersion } from "./version.js";
 
@@ -94,8 +94,13 @@ function serialized(dir: string, task: () => Promise<void>): Promise<void> {
   return next;
 }
 
+/** The cache entry, or null; a cache directory that is a symbolic link is skipped here as `ensureAppDir` rejects it on a write. */
 export async function readCache(file: string): Promise<CacheEntry | null> {
   try {
+    const directory = await lstat(dirname(file)).catch(() => undefined);
+    if (directory?.isSymbolicLink()) {
+      return null;
+    }
     return parseCacheEntry(await readFile(file, "utf8"));
   } catch {
     return null;

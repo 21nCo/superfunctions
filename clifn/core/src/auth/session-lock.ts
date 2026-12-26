@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { preparePrivateDirectory } from "../private-directory.js";
 import { CliAuthError } from "./oauth.js";
 
 const lockWaitMs = 60_000;
@@ -10,6 +11,10 @@ const ownerFile = /^owner-[a-f0-9-]{36}$/u;
 
 export function storeError(): CliAuthError {
   return new CliAuthError("credential_store_error", "Could not read or write the CLI OAuth credentials.");
+}
+
+function directorySymlinkError(): CliAuthError {
+  return new CliAuthError("credential_directory_symlink", "The CLI credential directory is a symbolic link, so it was not used.");
 }
 
 export function hasCode(error: unknown, code: string): boolean {
@@ -87,7 +92,7 @@ export async function withSessionLock<T>(path: string, operation: () => Promise<
   const name = `owner-${randomUUID()}`;
   try {
     const host = hostname();
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    preparePrivateDirectory(dirname(path), { label: "session lock directory", symlinkError: directorySymlinkError });
     const candidate = staging = mkdtempSync(`${path}-`);
     writeFileSync(join(candidate, name), JSON.stringify({ host, pid: process.pid }), { mode: 0o600 });
     await retryWhileLocked(path, () => {

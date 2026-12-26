@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, fsyncSync, renameSync, unlinkSync, lstatSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, openSync, closeSync, fsyncSync, renameSync, unlinkSync, lstatSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, join, parse, sep } from "node:path";
+import { dirname, join } from "node:path";
 import ini from "ini";
+import { preparePrivateDirectory } from "./private-directory.js";
 import {
   APP_FORM_KEYS,
   appConfigFile,
@@ -108,58 +109,12 @@ function writeProfiles(path: string, profiles: Record<string, CredentialProfile>
   }
 }
 
-/**
- * Creates the credentials directory (and missing parents) with mode `0o700`, then checks the final entry with `lstat`,
- * which never follows a link: a symbolic link there, dangling or not, is rejected and nothing is written through it.
- * A real directory that already exists is used as it is; its permissions are the caller's to manage. Only a directory
- * this call created is set to `0o700`. A cooperating writer creating the same directory at the same time is tolerated.
- */
-function prepareCredentialsDirectory(path: string): void {
-  const directory = finalDirectoryPath(dirname(path));
-  const parent = dirname(directory);
-  let created = false;
-  try {
-    // Only a missing parent is created: a recursive mkdir that reaches a drive root can fail on Windows (EPERM).
-    if (parent !== directory && lstatSync(parent, { throwIfNoEntry: false }) === undefined) {
-      mkdirSync(parent, { recursive: true, mode: 0o700 });
-    }
-    // Not recursive, so success means this call made the final directory, not just an ancestor.
-    mkdirSync(directory, { mode: 0o700 });
-    created = true;
-  } catch (error) {
-    // A dangling link at the final entry fails `mkdir`: report it as a link. A real directory already there is used
-    // whatever `mkdir` reported (a Windows drive root gives EPERM, not EEXIST). EEXIST otherwise means a non-directory,
-    // which the check below reports.
-    const existing = lstatSync(directory, { throwIfNoEntry: false });
-    if (existing?.isSymbolicLink()) throw credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK");
-    if (!existing?.isDirectory() && (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
-  const info = lstatSync(directory);
-  if (info.isSymbolicLink()) throw credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK");
-  if (!info.isDirectory()) {
-    throw Object.assign(new Error(`ENOTDIR: not a directory, credentials directory '${directory}'`), {
-      code: "ENOTDIR",
-      path: directory,
-    });
-  }
-  if (created) chmodSync(directory, 0o700);
-}
-
-const PATH_SEPARATORS = process.platform === "win32" ? /[\\/]+/ : /\/+/;
-
-/**
- * The directory with empty and `.` segments removed, so `lstat` sees its real last entry: `config/` or `config/.`
- * would resolve a link at `config` before the check. `..` segments are kept, so the filesystem resolves them.
- */
-function finalDirectoryPath(directory: string): string {
-  const { root } = parse(directory);
-  const segments = directory.slice(root.length).split(PATH_SEPARATORS).filter((segment) => segment !== "" && segment !== ".");
-  return segments.length > 0 ? root + segments.join(sep) : root || ".";
-}
-
 /** Exclusive read-modify-write lock. A crashed writer leaves a detectable lock, never lost updates. */
 function mutateProfiles(path: string, change: (profiles: Record<string, CredentialProfile>) => void): void {
-  prepareCredentialsDirectory(path);
+  preparePrivateDirectory(dirname(path), {
+    label: "credentials directory",
+    symlinkError: () => credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK"),
+  });
   let fd: number;
   try { fd = openSync(`${path}.lock`, 'wx', 0o600); }
   catch (cause) { throw credentialError('CLIFN_CREDENTIAL_STORE_BUSY', { cause }); }

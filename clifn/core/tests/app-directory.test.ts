@@ -1,0 +1,268 @@
+// The no-follow directory check in each caller of the shared helper (CLI-67). The credential store's own cases are in
+// credential-directory.test.ts, the helper's in app-directory.done.mjs.
+import { spawn } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { CliAuthError } from "../src/auth/oauth.js";
+import { withSessionLock } from "../src/auth/session-lock.js";
+import { createProjectConfig, InvalidConfigError } from "../src/config.js";
+import { ensureAppDir, resolveAppPaths } from "../src/paths.js";
+import { settleCacheWrites } from "../src/update-check-cache.js";
+import { startUpdateCheck, type UpdateCheckFetch } from "../src/update-check.js";
+
+/** When set, `mkdirSync` of this path fails with this code, as Windows reports EPERM for a drive root. */
+const mkdirFailure = vi.hoisted(() => ({ path: "", code: "" }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const mkdir = ((path: string, ...rest: unknown[]) => {
+    if (path === mkdirFailure.path) {
+      throw Object.assign(new Error(`${mkdirFailure.code}: test failure`), { code: mkdirFailure.code });
+    }
+    return (actual.mkdirSync as (...args: unknown[]) => unknown)(path, ...rest);
+  }) as typeof actual.mkdirSync;
+  return { ...actual, mkdirSync: mkdir, default: { ...actual, mkdirSync: mkdir } };
+});
+
+const posix = process.platform !== "win32";
+const APP = "my-cli";
+
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "clifn-app-directory-"));
+});
+afterEach(() => {
+  mkdirFailure.path = "";
+  rmSync(root, { recursive: true, force: true });
+});
+
+const appEnv = (base = root) => ({ XDG_CONFIG_HOME: base, APPDATA: base, XDG_STATE_HOME: base, LOCALAPPDATA: base });
+const mode = (path: string) => statSync(path).mode & 0o777;
+
+interface Owner {
+  name: string;
+  /** Prepares `<base>/my-cli` through the owner. */
+  use(base: string): Promise<unknown>;
+  linked: object;
+  occupied: object;
+}
+
+const owners: Owner[] = [
+  {
+    name: "ensureAppDir",
+    use: (base) => ensureAppDir(`${base}/${APP}`),
+    linked: { code: "CLIFN_APP_DIR_SYMLINK", message: expect.stringContaining("symbolic link") },
+    occupied: { code: "ENOTDIR" },
+  },
+  {
+    name: "session lock",
+    use: (base) => withSessionLock(`${base}/${APP}/credentials.oauth.lock`, async () => "done"),
+    linked: { name: "CliAuthError", code: "credential_directory_symlink" },
+    occupied: { name: "CliAuthError", code: "credential_store_error" },
+  },
+  {
+    name: "{ appName } config",
+    use: async (base) => createProjectConfig({ appName: APP, env: appEnv(base) }).write({ theme: "dark" }),
+    linked: { name: "InvalidConfigError", code: "CLIFN_INVALID_CONFIG", message: expect.stringContaining("symbolic link") },
+    occupied: { code: "ENOTDIR" },
+  },
+];
+
+describe.each(owners)("$name directory", ({ use, linked, occupied }) => {
+  it("rejects a link to a directory and creates nothing in the target", async () => {
+    const target = join(root, "elsewhere");
+    mkdirSync(target);
+    symlinkSync(target, join(root, APP), "dir");
+
+    await expect(use(root)).rejects.toMatchObject(linked);
+    expect(readdirSync(target)).toEqual([]);
+    expect(lstatSync(join(root, APP)).isSymbolicLink()).toBe(true);
+  });
+
+  it("rejects a dangling link without creating its target", async () => {
+    symlinkSync(join(root, "missing"), join(root, APP), "dir");
+
+    await expect(use(root)).rejects.toMatchObject(linked);
+    expect(existsSync(join(root, "missing"))).toBe(false);
+  });
+
+  it("accepts a missing directory spelled with // and /./, creating it with mode 0700", async () => {
+    await use(`${root}//nested/./base/`);
+
+    const directory = join(root, "nested", "base", APP);
+    expect(lstatSync(directory).isDirectory()).toBe(true);
+    if (posix) expect(mode(directory)).toBe(0o700);
+  });
+
+  it("rejects a file at the path and keeps it", async () => {
+    writeFileSync(join(root, APP), "test-content");
+
+    await expect(use(root)).rejects.toMatchObject(occupied);
+    expect(readFileSync(join(root, APP), "utf8")).toBe("test-content");
+  });
+
+  it.runIf(posix)("keeps the mode of an existing directory", async () => {
+    mkdirSync(join(root, APP));
+    chmodSync(join(root, APP), 0o750);
+
+    await use(root);
+    expect(mode(join(root, APP))).toBe(0o750);
+  });
+
+  it("accepts an existing directory when mkdir reports EPERM, as for a Windows drive root", async () => {
+    const directory = join(root, APP);
+    mkdirSync(directory);
+    Object.assign(mkdirFailure, { path: directory, code: "EPERM" });
+
+    await use(root);
+    expect(lstatSync(directory).isDirectory()).toBe(true);
+  });
+});
+
+describe("path spellings that would resolve the link", () => {
+  it.each(["/", "/.", "//./"])("ensureAppDir rejects a link followed by %j", async (suffix) => {
+    const target = join(root, "elsewhere");
+    mkdirSync(target);
+    symlinkSync(target, join(root, APP), "dir");
+
+    await expect(ensureAppDir(join(root, APP) + suffix)).rejects.toMatchObject({ code: "CLIFN_APP_DIR_SYMLINK" });
+  });
+
+  it.each(["//", "/./"])("the session lock rejects a linked directory spelled with %j before the lock name", async (spelling) => {
+    const target = join(root, "elsewhere");
+    mkdirSync(target);
+    symlinkSync(target, join(root, APP), "dir");
+    const operation = vi.fn(async () => undefined);
+
+    const locked = withSessionLock(`${join(root, APP)}${spelling}credentials.oauth.lock`, operation);
+    await expect(locked).rejects.toBeInstanceOf(CliAuthError);
+    await expect(locked).rejects.toMatchObject({ code: "credential_directory_symlink" });
+    expect(operation).not.toHaveBeenCalled();
+    expect(readdirSync(target)).toEqual([]);
+  });
+});
+
+describe("{ appName, fileName } subdirectories", () => {
+  const store = () => createProjectConfig({ appName: APP, env: appEnv(), fileName: "profiles/team/dev.json" });
+
+  it("creates each directory with mode 0700", () => {
+    store().set("theme", "dark");
+
+    expect(store().read()).toEqual({ theme: "dark" });
+    if (posix) {
+      for (const path of [APP, join(APP, "profiles"), join(APP, "profiles", "team")]) expect(mode(join(root, path))).toBe(0o700);
+    }
+  });
+
+  it.each([APP, join(APP, "profiles"), join(APP, "profiles", "team")])("rejects a link at %s", (linkedPath) => {
+    const target = join(root, "elsewhere");
+    mkdirSync(target);
+    mkdirSync(dirname(join(root, linkedPath)), { recursive: true });
+    symlinkSync(target, join(root, linkedPath), "dir");
+
+    expect(() => store().write({ theme: "dark" })).toThrow(InvalidConfigError);
+    expect(() => store().set("theme", "dark")).toThrow(InvalidConfigError);
+    expect(readdirSync(target)).toEqual([]);
+  });
+
+  it("leaves a project-local file's linked directory accepted", () => {
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(root, "project"), "dir");
+    createProjectConfig({ cwd: join(root, "project"), fileName: "local.json" }).write({ ok: true });
+
+    expect(JSON.parse(readFileSync(join(root, "elsewhere", "local.json"), "utf8"))).toEqual({ ok: true });
+  });
+});
+
+describe("cooperating callers", () => {
+  it("lets two concurrent ensureAppDir calls create the same directory", async () => {
+    const directory = join(root, "a", APP);
+    await expect(Promise.all([ensureAppDir(directory), ensureAppDir(directory)])).resolves.toEqual([directory, directory]);
+  });
+
+  it("lets two processes take the session lock in a missing directory", async () => {
+    const directory = join(root, "shared", APP);
+    const source = fileURLToPath(new URL("../src/auth/session-lock.ts", import.meta.url));
+    // Both load the module first and start together, so they race to create the directory.
+    const script = `
+      import { createJiti } from "jiti";
+      const [source, path] = process.argv.slice(1);
+      const { withSessionLock } = await createJiti(source, { fsCache: false }).import(source);
+      process.once("message", async () => {
+        process.exitCode = (await withSessionLock(path, async () => "done")) === "done" ? 0 : 1;
+        process.disconnect();
+      });
+      process.send("ready");
+    `;
+    const children = [1, 2].map(() => {
+      const child = spawn(
+        process.execPath,
+        ["--input-type=module", "-e", script, source, join(directory, "credentials.oauth.lock")],
+        { env: { ...process.env, NODE_OPTIONS: "" }, stdio: ["ignore", "ignore", "pipe", "ipc"] },
+      );
+      let stderr = "";
+      child.stderr?.on("data", (chunk) => (stderr += chunk));
+      const closed = new Promise<{ code: number | null; stderr: string }>((resolve) => {
+        child.on("close", (code) => resolve({ code, stderr }));
+      });
+      const ready = new Promise<void>((resolve) => child.once("message", () => resolve()));
+      return { child, closed, ready };
+    });
+    await Promise.all(children.map(({ ready, closed }) => Promise.race([ready, closed])));
+    for (const { child } of children) if (child.connected) child.send("go");
+
+    for (const { closed } of children) expect(await closed).toEqual({ code: 0, stderr: "" });
+    expect(readdirSync(directory)).toEqual([]);
+    if (posix) expect(mode(directory)).toBe(0o700);
+  }, 30_000);
+});
+
+describe("update check with a linked state directory", () => {
+  const now = Date.UTC(2026, 10, 1);
+  const tty = { isTTY: true };
+
+  async function run() {
+    const fetch = vi.fn<UpdateCheckFetch>(async () => new Response(JSON.stringify({ latest: "1.3.0" })));
+    const notice = await startUpdateCheck({
+      name: APP, currentVersion: "1.2.0", appName: APP, env: appEnv(), fetch, now: () => now,
+      terminal: { stdin: tty, stdout: tty, stderr: tty },
+    }).notice();
+    await settleCacheWrites();
+    return { notice, requests: fetch.mock.calls.length };
+  }
+
+  it.each(["linked", "dangling"])("skips a %s cache directory and still gives the notice", async (kind) => {
+    const target = join(root, "elsewhere");
+    const state = resolveAppPaths(APP, { env: appEnv() }).state;
+    mkdirSync(dirname(state), { recursive: true });
+    symlinkSync(target, state, "dir");
+    // A recent entry that would answer the check without a request if it were read through the link.
+    const cached = JSON.stringify({ checkedAt: now, latest: "1.2.0" });
+    if (kind === "linked") {
+      mkdirSync(target);
+      writeFileSync(join(target, "update-check.json"), cached);
+    }
+
+    expect(await run()).toEqual({ notice: expect.stringContaining("1.2.0 → 1.3.0"), requests: 1 });
+    if (kind === "linked") {
+      expect(readdirSync(target)).toEqual(["update-check.json"]);
+      expect(readFileSync(join(target, "update-check.json"), "utf8")).toBe(cached);
+    } else {
+      expect(existsSync(target)).toBe(false);
+    }
+  });
+});
