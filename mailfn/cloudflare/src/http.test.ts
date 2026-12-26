@@ -240,6 +240,24 @@ describe('MailFn Cloudflare HTTP API', () => {
     expect(responses[1].headers.get('Access-Control-Allow-Origin')).toBe('https://app.example.com');
   });
 
+  it('keeps the MailFn envelope when a reused request matches a newly registered route', async () => {
+    const router = createMailFnRouter({ mailfn: createTestMailFn() });
+    const request = new Request('https://mailfn.test/custom/%E0%A4%A', {
+      headers: { 'X-Request-Id': 'test-request-id' },
+    });
+    expect((await router.handle(request)).status).toBe(404);
+
+    router.addRoute({ method: 'GET', path: '/custom/:id', handler: () => new Response() });
+    const response = await router.handle(request);
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('X-Request-Id')).toBe('test-request-id');
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false, error: { code: 'MAILFN_VALIDATION_FAILED', message: 'Invalid URL path encoding' },
+      meta: { requestId: 'test-request-id' },
+    });
+  });
+
   it('returns a custom streaming 400 without waiting for its body', async () => {
     const router = createMailFnRouter({ mailfn: createTestMailFn() });
     let finish = () => {};

@@ -68,25 +68,23 @@ export function createMailFnHttpHandler(config: MailFnHttpHandlerConfig): (reque
 }
 
 export function createMailFnRouter(config: MailFnHttpHandlerConfig): Router<MailFnHttpContext> {
-  // Requests that reached a route or onError, so MailFn already chose their response.
-  const answered = new WeakSet<Request>();
+  // Record responses from MailFn's handlers and middleware so we can leave their bodies unread.
+  const mailFnResponses = new WeakSet<Response>();
+  const rememberResponse = (response: Response): Response => {
+    mailFnResponses.add(response);
+    return response;
+  };
   const router = createRouter<MailFnHttpContext>({
     routes: createMailFnRoutes(config),
-    context: (request) => {
-      answered.add(request);
-      return { requestId: requestId(request) };
-    },
-    onError: (error, request) => {
-      answered.add(request);
-      return mailFnRouterErrorResponse(error, request);
-    },
+    context: (request) => ({ requestId: requestId(request) }),
+    middleware: [async (_request, _context, next) => rememberResponse(await next())],
+    onError: (error, request) => rememberResponse(mailFnRouterErrorResponse(error, request)),
   });
   const handle = router.handle;
-  // The shared router answers malformed path parameters itself, without calling either hook.
-  // Tracking the hooks avoids reading response bodies, which would delay streamed ones.
+  // The shared router answers malformed path parameters before running middleware or onError.
   const handleWithEnvelope = async (request: Request): Promise<Response> => {
     const response = await handle(request);
-    return response.status === 400 && !answered.has(request) ? invalidPathResponse(requestId(request)) : response;
+    return response.status === 400 && !mailFnResponses.has(response) ? invalidPathResponse(requestId(request)) : response;
   };
   router.handle = handleWithEnvelope;
   router.handler = handleWithEnvelope;
