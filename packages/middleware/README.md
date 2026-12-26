@@ -51,3 +51,44 @@ it skips all increments. If a key reaches quota after preflight, earlier
 increments in that call remain charged. `reset(key)` clears the current counter
 for the default window duration. Pass `reset(key, windowSeconds)` to clear the
 counter for an overridden duration.
+
+## Weighted requests
+
+By default every request takes 1 from the limit. Pass `cost` to `check` when a
+request should take more:
+
+```ts
+const limiter = createRateLimiter({ windowMs: 60_000, maxRequests: 100, maxCost: 25 });
+
+const result = await limiter.check({ key: 'account-123', cost: 10 });
+```
+
+The request is allowed when its whole cost still fits in the window. Otherwise
+it is denied and nothing is charged. The exception is a fractional
+limit: a request at cost 1 is allowed while the count is below it, so 2.5 admits
+three such requests. Use integer limits for an exact cap.
+
+- `remaining` is what is left in the window, so it can be above 0 on a denial.
+  A request that costs no more than `remaining` still fits. `resetAt` is the end
+  of the window, as for any other request.
+- A cost above the limit itself (`total` in the result) is denied every time.
+  Waiting for `resetAt` does not help.
+- With a cost above 1, a limit over `Number.MAX_SAFE_INTEGER` rejects with
+  `RATE_LIMIT_LIMIT_INVALID`, because such a count is not exact.
+- `cost` must be an integer from 1 to `maxCost`, which is 1000 unless you set
+  it. Anything else rejects with `RATE_LIMIT_COST_INVALID` before the store is
+  read. Choose the cost on the server, never from the client's input.
+
+A cost above 1 works with first-hit fixed windows, in memory or with
+`persistence`. Sliding windows, token buckets, any limiter with an `atomicStore`
+and `checkMany` refuse it with a `RateLimitCostUnsupportedError`, whose `path`
+names the reason, also before the store is read.
+
+One limiter instance checks a key's requests one at a time, so concurrent
+requests through it cannot exceed the limit while it is the only writer of its
+counters and the store returns the latest write. With `persistence`, a check is
+a read followed by a write, and the store does not join the two. Instances that
+share a store can read the same count: each then allows its request, and the
+later write replaces the earlier one. The limit can be exceeded that way, with
+any cost, and a higher cost can exceed it by more. If the write fails, `check` rejects, and whether the
+cost was charged depends on the store.
