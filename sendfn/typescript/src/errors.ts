@@ -28,8 +28,17 @@ export class SendfnError extends Error {
 }
 
 export class SendFnProviderDependencyError extends SendfnError {
-  constructor(readonly packageName: string, cause: unknown) {
-    super(`Install ${packageName} to use this SendFn provider (npm install ${packageName}).`, {
+  /** `missingSubpath` names an entry point (for example `firebase-admin/app`) that could not be loaded. */
+  constructor(readonly packageName: string, cause: unknown, missingSubpath?: string) {
+    const install = `npm install ${packageName}`;
+    let message = `Install ${packageName} to use this SendFn provider (${install}).`;
+    if (missingSubpath) {
+      const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+      message = code === 'MODULE_NOT_FOUND'
+        ? `Cannot find the ${missingSubpath} entry point, which this SendFn provider needs. Install or upgrade to a supported version of ${packageName} (${install}).`
+        : `The installed ${packageName} has no ${missingSubpath} entry point, which this SendFn provider needs. Install a supported version of ${packageName}.`;
+    }
+    super(message, {
       code: 'SENDFN_PROVIDER_DEPENDENCY_MISSING',
       cause,
     });
