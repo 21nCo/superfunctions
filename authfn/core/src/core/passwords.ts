@@ -30,7 +30,10 @@ import {
 import { emitAuthEvent, eventRequestId } from './observability.js';
 import { updateRowIfMatches } from './conditional-update.js';
 import {
+  assertRegionLookupClaimed,
   getMultiRegionPluginConfig,
+  releaseRegisteredRegionLookup,
+  trackSignUpRegionLookups,
   unregisterRegionLookupForIdentifier
 } from './regions.js';
 import {
@@ -161,6 +164,8 @@ export async function signUpWithPassword(
       metadata: resolvedMetadata
     });
     let credential: AuthFnPasswordCredentialRecord | undefined;
+    const operationState = new Map<symbol, unknown>();
+    const endLookupTracking = trackSignUpRegionLookups(user.id, operationState);
 
     try {
       credential = await createPasswordCredential(config, {
@@ -172,7 +177,8 @@ export async function signUpWithPassword(
           config,
           request: context.request,
           environment: context.environment,
-          actorId: user.id
+          actorId: user.id,
+          operationState
         }, {
           id: user.id,
           primaryEmail: user.primaryEmail,
@@ -185,10 +191,13 @@ export async function signUpWithPassword(
           throw afterHookError;
         }
       }
+      assertRegionLookupClaimed(operationState);
       return { user, credential };
     } catch (error) {
-      await rollbackPasswordSignUp(config, user.id, user.primaryEmail, credential?.id);
+      await rollbackPasswordSignUp(config, user.id, operationState, user.primaryEmail, credential?.id);
       throw error;
+    } finally {
+      endLookupTracking();
     }
   });
 }
@@ -850,12 +859,19 @@ async function runUserCredentialTransaction<T>(
 async function rollbackPasswordSignUp(
   config: Pick<AuthFnRuntimeConfig, 'stores' | 'database' | 'namespace' | 'observability' | 'plugins' | 'pluginRuntime'>,
   userId: string,
+  operationState: Map<symbol, unknown>,
   primaryEmail?: string | null,
   credentialId?: string
 ): Promise<void> {
   const failures: string[] = [];
   const multiRegion = getMultiRegionPluginConfig(config);
-  if (primaryEmail && multiRegion) {
+  // A direct entry may belong to another region, so only this sign-up's own
+  // claims are undone, also when a custom hook made them in its own store.
+  await releaseRegisteredRegionLookup(operationState)
+    .catch((error) => failures.push(readRollbackFailure('region_lookup.delete', error)));
+  // Gateway placement settles ownership before sign-up runs, and without a
+  // store there is only a cached lookup to drop.
+  if (primaryEmail && multiRegion && (multiRegion.routing?.mode === 'gateway' || !multiRegion.lookupStore)) {
     await unregisterRegionLookupForIdentifier(config, multiRegion, primaryEmail)
       .catch((error) => failures.push(readRollbackFailure('region_lookup.delete', error)));
   }
