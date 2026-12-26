@@ -14,10 +14,12 @@ import type {
   DatafnPlugin,
   DatafnSchema,
   DatafnTemporalConfig,
+  DatafnTimezoneChangeRecord,
   SchemaIndex,
 } from "@datafn/core";
 import {
   ANCESTOR_INACTIVE_FIELD,
+  TIMEZONE_CHANGE_RESOURCE_NAME,
   endpointIncludes,
   findRelationMatch,
   firstEndpoint,
@@ -39,6 +41,11 @@ import { createClientError } from "./errors.js";
 import { snapshotReadPayload, type RemoteReadSender } from "./remote/rate-limit-retry.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { executeLocalQuery } from "./offline/query.js";
+import {
+  createClientTemporalConfig,
+  nameQueryTimezones,
+  readsUserTimezone,
+} from "./temporalConfig.js";
 import { applyOptimisticMutationToStorage } from "./offline/mutate.js";
 import { MemoryStorageAdapter } from "./adapters/memoryStorage.js";
 import { runBeforeQuery, runAfterQuery } from "./plugins/run-hooks.js";
@@ -1516,6 +1523,8 @@ export async function canQueryRunLocally(
  * @param sendRead - Optional sender that retries a rate-limited remote read
  * @param preparedQuery - What an earlier try of `q` gave `observeQuery`; it is
  *   run as it is, without the beforeQuery hooks
+ * @param getTimezoneChanges - The recorded timezone changes for a remote read
+ *   of a client without storage
  * @returns Query result(s)
  */
 export async function executeQuery<T = unknown>(
@@ -1531,6 +1540,7 @@ export async function executeQuery<T = unknown>(
   observeQuery?: (query: unknown) => void,
   sendRead?: RemoteReadSender,
   preparedQuery?: unknown,
+  getTimezoneChanges?: () => Promise<readonly DatafnTimezoneChangeRecord[]>,
 ): Promise<T | T[]> {
   // One signal per query of a batch, so the wait ends once all are aborted.
   const signalsOf = (query: unknown): unknown =>
@@ -1559,9 +1569,22 @@ export async function executeQuery<T = unknown>(
   const normalizedQuery = snapshotReadPayload(metadataNormalizedQuery);
   // Lets a caller see the query the plugins produced without running them again.
   observeQuery?.(normalizedQuery);
+  // The server knows neither the client's temporal settings nor its device.
+  const nameRemoteTimezones = async (): Promise<unknown> => {
+    if (!temporal) return normalizedQuery;
+    let changes: readonly Partial<DatafnTimezoneChangeRecord>[] | undefined;
+    if (readsUserTimezone(normalizedQuery, temporal)) {
+      changes = storage
+        ? await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME).catch(() => [])
+        : await getTimezoneChanges?.();
+    }
+    return nameQueryTimezones(normalizedQuery, createClientTemporalConfig(temporal, changes));
+  };
+  let sentQuery: unknown = normalizedQuery;
   const runRemoteQuery = async (): Promise<unknown> => {
     assertRemoteQueryAllowedForE2ee(e2ee, normalizedQuery);
-    const send = () => remote.query(normalizedQuery);
+    sentQuery = await nameRemoteTimezones();
+    const send = () => remote.query(sentQuery);
     return sendRead ? sendRead(send, [callerSignals, signalsOf(normalizedQuery)]) : send();
   };
 
@@ -1747,10 +1770,11 @@ export async function executeQuery<T = unknown>(
       // Apply inbound date codec (CODEC-001)
       if (schema) {
         result = parseQueryResultDates(schema, resource, result) as T;
+        // Local rows are added for the days the server was asked for.
         result = (await overlayLocalQueryResult(
           storage,
           schema,
-          query,
+          sentQuery as Record<string, unknown>,
           result,
           schemaIndex,
           temporal,

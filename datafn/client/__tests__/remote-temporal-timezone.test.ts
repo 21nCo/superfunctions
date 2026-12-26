@@ -1,0 +1,510 @@
+/** The timezone of date clauses in the reads a client sends to the server. */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  evaluateFilter,
+  normalizeTemporalQuery,
+  time,
+  TIMEZONE_CHANGE_RESOURCE_NAME,
+  type DatafnSchema,
+  type DatafnTemporalClause,
+} from "@datafn/core";
+import {
+  createDatafnClient,
+  MemoryStorageAdapter,
+  type DatafnClientConfig,
+  type DatafnRemoteAdapter,
+} from "../src/index.js";
+
+const HOUR = 3_600_000;
+const schema: DatafnSchema = {
+  resources: [{ name: "task", version: 1, fields: [{ name: "due", type: "number", required: false }] }],
+};
+
+type Row = { id: string; due: number };
+const hourly = (from: string, hours: number): Row[] =>
+  Array.from({ length: hours }, (_, hour) => ({
+    id: `task:${String(hour).padStart(3, "0")}`,
+    due: Date.parse(from) + hour * HOUR,
+  }));
+
+/** Local days. `now` falls on another day in UTC, and so does `wallTime` when it is read as UTC. */
+const days = [
+  {
+    zone: "Asia/Kolkata", now: "2026-05-17T19:30:00.000Z", wallTime: "2026-05-18T23:00:00",
+    start: "2026-05-17T18:30:00.000Z", hours: 24,
+  },
+  {
+    zone: "Europe/Berlin", now: "2026-03-28T23:30:00.000Z", wallTime: "2026-03-29T23:30:00",
+    start: "2026-03-28T23:00:00.000Z", hours: 23,
+  },
+  {
+    zone: "Europe/Berlin", now: "2026-10-24T22:30:00.000Z", wallTime: "2026-10-25T23:30:00",
+    start: "2026-10-24T22:00:00.000Z", hours: 25,
+  },
+  {
+    zone: "America/Los_Angeles", now: "2026-05-19T06:30:00.000Z", wallTime: "2026-05-18T00:15:00",
+    start: "2026-05-18T07:00:00.000Z", hours: 24,
+  },
+];
+const rowsAround = (day: (typeof days)[number]) =>
+  hourly(new Date(Date.parse(day.start) - 24 * HOUR).toISOString(), 72);
+const KOLKATA = days[0]!;
+const londonThenKolkata = [
+  { id: "timezoneChange:1", timezone: "Europe/London", effectiveFrom: 0, recordedAt: 0 },
+  {
+    id: "timezoneChange:2",
+    timezone: "Asia/Kolkata",
+    effectiveFrom: Date.parse("2026-05-01T00:00:00.000Z"),
+    recordedAt: Date.parse("2026-05-01T00:00:00.000Z"),
+  },
+];
+
+/** Runs `read` as a process in `zone` does. */
+function inProcessZone<T>(zone: string, read: () => T): T {
+  const before = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    return read();
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+}
+
+/**
+ * A server in UTC. It reads "user" and no timezone as UTC, and keeps the
+ * timezone changes it is sent. `query` gets the reads of tasks, `load` those
+ * of the timezone changes.
+ */
+function fakeServer(rows: Row[] = [], recorded: unknown[] = []) {
+  const changes = [...recorded];
+  const read = (input: Record<string, any>) => {
+    const { filters } = inProcessZone("UTC", () => normalizeTemporalQuery(input));
+    const data = rows.filter((row) => !filters || evaluateFilter(row, filters));
+    return { data, nextCursor: null, ...(input.count && { count: data.length }) };
+  };
+  const query = vi.fn(async (input: any): Promise<any> => ({
+    ok: true,
+    result: Array.isArray(input) ? input.map(read) : read(input),
+  }));
+  const load = vi.fn(async (): Promise<any> => ({ ok: true, result: { data: [...changes], nextCursor: null } }));
+  const search = vi.fn(async (_input: any) => ({ results: [] }));
+  const mutation = vi.fn(async (input: any) => {
+    changes.push(...[input].flat().map((entry) => entry.record));
+    return { ok: true, result: { ok: true } };
+  });
+  const unused = async () => ({ ok: true, result: {} });
+  const remoteAdapter = {
+    query: (input: any) => (input.resource === TIMEZONE_CHANGE_RESOURCE_NAME ? load() : query(input)),
+    search, mutation, transact: unused, seed: unused,
+    clone: unused, pull: unused, push: unused, reconcile: unused,
+  } as unknown as DatafnRemoteAdapter;
+  return {
+    query,
+    load,
+    search,
+    mutation,
+    sync: { mode: "sync" as const, remoteAdapter },
+    /** The date clauses of each read of tasks. */
+    sent: () => query.mock.calls.map(([input]) =>
+      Array.isArray(input) ? input.map((entry) => entry.temporal) : input.temporal),
+    /** The timezone each read of tasks names. */
+    zones: () => query.mock.calls.map(([input]) => input.temporal.timezone),
+  };
+}
+
+/** An answer of the server that comes when `resolve` is called. */
+function heldAnswer() {
+  let resolve!: (answer: unknown) => void;
+  const promise = new Promise<any>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+const clients: Array<{ destroy(): Promise<unknown> }> = [];
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+  await Promise.all(clients.splice(0).map((client) => client.destroy()));
+});
+
+function setup(
+  server: ReturnType<typeof fakeServer>,
+  temporal: DatafnClientConfig<DatafnSchema>["temporal"] = inZone("Asia/Kolkata"),
+  config: Partial<DatafnClientConfig<DatafnSchema>> = {},
+) {
+  const client = createDatafnClient<DatafnSchema>({
+    schema, clientId: "test-client", namespace: "first", sync: server.sync, temporal, ...config,
+  });
+  clients.push(client);
+  return client;
+}
+
+const inZone = (zone: string) => ({ timezone: "user", detectTimezone: () => zone });
+const setNow = (now: string) => vi.spyOn(Date, "now").mockReturnValue(Date.parse(now));
+const tasks = (temporal: DatafnTemporalClause | DatafnTemporalClause[]) =>
+  ({ resource: "task", version: 1, temporal, sort: ["id:asc"] });
+
+async function storageWith(rows: Row[], state: "hydrating" | "ready", changes: Array<Record<string, any>> = []) {
+  const storage = new MemoryStorageAdapter(["task"]);
+  for (const row of rows) await storage.upsertRecord("task", row);
+  for (const change of changes) await storage.upsertRecord(TIMEZONE_CHANGE_RESOURCE_NAME, change);
+  await storage.setHydrationState("task", "hydrating");
+  if (state === "ready") await storage.setHydrationState("task", "ready");
+  return storage;
+}
+
+describe("the timezone of a query sent to the server", () => {
+  it.each(["day", "month", "year"] as const)("is named on a %s", async (scale) => {
+    const server = fakeServer();
+    const period = time[scale]("due", KOLKATA.now);
+    const asUser = { ...period, timezone: "user" };
+    const query = tasks([period, asUser]);
+
+    await setup(server).query(query);
+
+    const named = { ...period, timezone: "Asia/Kolkata" };
+    expect(server.query).toHaveBeenCalledExactlyOnceWith({ ...query, temporal: [named, named] });
+    expect(query).toEqual(tasks([period, asUser]));
+  });
+
+  it("is named on each query of an array and on the query of a signal", async () => {
+    const server = fakeServer();
+    const client = setup(server);
+    const day = time.day("due", KOLKATA.now);
+    const year = time.year("due", KOLKATA.now);
+
+    await client.query([tasks(day), { resource: "task", version: 1 }, tasks(year)]);
+    const signal = client.table("task").signal({ temporal: day });
+    const close = signal.subscribe(() => {});
+    await vi.waitFor(() => expect(server.query).toHaveBeenCalledTimes(2));
+    close();
+
+    const namedDay = { ...day, timezone: "Asia/Kolkata" };
+    expect(server.sent()).toEqual([
+      [namedDay, undefined, { ...year, timezone: "Asia/Kolkata" }],
+      namedDay,
+    ]);
+  });
+
+  it.each(days)("gives the rows of today in $zone with and without storage ($hours hours)", async (day) => {
+    setNow(day.now);
+    const rows = rowsAround(day);
+    const today = rows.slice(24, 24 + day.hours);
+    const server = fakeServer(rows);
+    const query = tasks(time.day("due"));
+
+    const remote: any = await setup(server, inZone(day.zone)).query(query);
+    expect(remote.data).toEqual(today);
+    expect(server.query).toHaveBeenCalledOnce();
+
+    const storage = await storageWith(rows, "ready");
+    const local: any = await setup(server, inZone(day.zone), { storage }).query(query);
+    expect(local.data).toEqual(today);
+    expect(server.query).toHaveBeenCalledOnce();
+  });
+
+  it.each(days)("comes with the instant a device in $zone reads in a date without an offset ($hours hours)", async (day) => {
+    vi.stubEnv("TZ", day.zone);
+    const rows = rowsAround(day);
+    const server = fakeServer(rows);
+    const query = tasks(time.day("due", day.wallTime));
+    const storage = await storageWith(rows, "ready");
+
+    const remote: any = await setup(server, inZone(day.zone)).query(query);
+    const local: any = await setup(server, inZone(day.zone), { storage }).query(query);
+
+    expect(remote.data).toEqual(rows.slice(24, 24 + day.hours));
+    expect(local.data).toEqual(remote.data);
+    expect(server.sent()).toEqual([
+      time.day("due", new Date(day.wallTime).toISOString(), { timezone: day.zone }),
+    ]);
+  });
+
+  const zoneCases: Array<[string, DatafnClientConfig<DatafnSchema>["temporal"], string | undefined, string]> = [
+    ["the configured timezone", { timezone: "Europe/Berlin", detectTimezone: () => "Asia/Kolkata" }, undefined, "Europe/Berlin"],
+    ["a configured function", { timezone: () => "Europe/Berlin", timezoneResolver: () => "Asia/Kolkata" }, undefined, "Europe/Berlin"],
+    ["UTC when none is configured", { detectTimezone: () => "Asia/Kolkata" }, undefined, "UTC"],
+    ["the detected timezone for user", { timezone: "Europe/Berlin", detectTimezone: () => "Asia/Kolkata" }, "user", "Asia/Kolkata"],
+    ["the resolver for user", { timezone: "UTC", timezoneResolver: () => "Asia/Kolkata", detectTimezone: () => "Europe/Berlin" }, "user", "Asia/Kolkata"],
+  ];
+  it.each(zoneCases)("is %s, as in a read from storage", async (_name, temporal, timezone, expected) => {
+    const rows = hourly("2026-05-16T18:30:00.000Z", 72);
+    const server = fakeServer(rows);
+    const period = time.day("due", KOLKATA.now, timezone ? { timezone } : {});
+
+    const remote: any = await setup(server, temporal).query(tasks(period));
+    const local: any = await setup(server, temporal, { storage: await storageWith(rows, "ready") })
+      .query(tasks(period));
+
+    expect(server.sent()).toEqual([{ ...period, timezone: expected }]);
+    expect(local.data).toEqual(remote.data);
+    expect(remote.data).toHaveLength(24);
+  });
+
+  it("follows the recorded timezone changes", async () => {
+    const server = fakeServer([], londonThenKolkata);
+    const clauses = [time.day("due", "2026-04-18T06:30:00.000Z"), time.day("due", KOLKATA.now)];
+    await setup(server, inZone("Europe/Berlin")).query(tasks(clauses));
+    expect(server.sent()).toEqual([
+      [{ ...clauses[0], timezone: "Europe/London" }, { ...clauses[1], timezone: "Asia/Kolkata" }],
+    ]);
+  });
+
+  it("is not that of a later timezone change, whatever the storage of the field", async () => {
+    setNow(KOLKATA.now);
+    const tomorrow = [{ ...londonThenKolkata[0]!, effectiveFrom: Date.parse(KOLKATA.now) + 24 * HOUR }];
+    const server = fakeServer([], tomorrow);
+    const seconds = time.day("due", undefined, { storage: "unix-s" });
+    await setup(server).query(tasks([time.day("due"), seconds]));
+    expect(server.sent()[0].map((clause: DatafnTemporalClause) => clause.timezone))
+      .toEqual(["Asia/Kolkata", "Asia/Kolkata"]);
+  });
+
+  it("follows the timezone changes in storage while the table loads", async () => {
+    const server = fakeServer();
+    const storage = await storageWith([], "hydrating", londonThenKolkata);
+    const day = time.day("due", "2026-04-18T06:30:00.000Z");
+    await setup(server, inZone("Asia/Kolkata"), { storage }).query(tasks(day));
+    expect(server.sent()).toEqual([{ ...day, timezone: "Europe/London" }]);
+    expect(server.load).not.toHaveBeenCalled();
+  });
+
+  it("stays as given on named timezones, ranges and groupings", async () => {
+    const server = fakeServer();
+    const query = tasks([
+      time.day("due", KOLKATA.now, { timezone: "Pacific/Auckland" }),
+      time.between("due", 1, 2),
+      time.groupByDay("due", { timezone: "user" }),
+      { ...time.groupByDay("due"), period: { scale: "month" } },
+    ]);
+    await setup(server).query(query);
+    expect(server.query).toHaveBeenCalledExactlyOnceWith(query);
+  });
+
+  it("stays as given on clauses the server refuses", async () => {
+    const server = fakeServer();
+    const timezoneResolver = vi.fn(({ field }: { field: string }) => field.toLowerCase() && "Asia/Kolkata");
+    const day = time.day("due", KOLKATA.now);
+    const refused = [
+      { ...day, field: undefined },
+      { ...day, timezone: null },
+      { ...day, timezone: false },
+      { ...day, timezone: 0 },
+      { ...day, period: { scale: "day", at: {} } },
+    ] as unknown as DatafnTemporalClause[];
+    server.query.mockResolvedValueOnce({ ok: true, result: { data: [], nextCursor: null } });
+
+    await setup(server, { timezone: "user", timezoneResolver }).query(tasks([day, ...refused]));
+
+    expect(server.sent()).toEqual([[{ ...day, timezone: "Asia/Kolkata" }, ...refused]]);
+    expect(timezoneResolver).toHaveBeenCalledOnce();
+  });
+
+  it("is the same when a refused read is sent again", async () => {
+    let zone = "Asia/Kolkata";
+    const server = fakeServer();
+    server.query.mockImplementationOnce(async () => {
+      zone = "UTC";
+      return { ok: false, error: { code: "RATE_LIMITED", message: "Too many requests", details: { retryAfterMs: 0 } } };
+    });
+    const client = setup(server, { timezone: "user", detectTimezone: () => zone }, {
+      sync: { ...server.sync, readRateLimitRetry: { jitterMs: 0 } },
+    });
+    const day = time.day("due", KOLKATA.now);
+    await client.query(tasks(day));
+    const named = { ...day, timezone: "Asia/Kolkata" };
+    expect(server.sent()).toEqual([named, named]);
+  });
+
+  it("is also that of the stored rows added to an answer while the table loads", async () => {
+    let zone = "Asia/Kolkata";
+    const rows = rowsAround(KOLKATA);
+    const today = rows.slice(24, 48);
+    const server = fakeServer();
+    server.query.mockImplementationOnce(async () => {
+      zone = "UTC";
+      return { ok: true, result: { data: today.slice(0, 1), nextCursor: null } };
+    });
+    const storage = await storageWith(rows, "hydrating");
+    const result: any = await setup(server, { timezone: "user", detectTimezone: () => zone }, { storage })
+      .query(tasks(time.day("due", KOLKATA.now)));
+    expect(result.data).toEqual(today);
+  });
+
+  it("stays as given on a client without a temporal setting", async () => {
+    const server = fakeServer();
+    const client = createDatafnClient({ schema, clientId: "test-client", sync: server.sync });
+    clients.push(client);
+    const query = tasks([time.day("due", KOLKATA.now), time.day("due", KOLKATA.now, { timezone: "user" })]);
+    await client.query(query);
+    expect(server.query).toHaveBeenCalledExactlyOnceWith(query);
+    expect(server.load).not.toHaveBeenCalled();
+  });
+
+  it("is that of the new account on the next refresh of a mounted live query", async () => {
+    const task = (id: string) => [{ id, due: Date.parse(KOLKATA.now) }];
+    const first = fakeServer(task("task:first"), londonThenKolkata);
+    const second = fakeServer(task("task:second"));
+    const client = setup(first, inZone("Europe/Berlin"));
+    const day = time.day("due", KOLKATA.now);
+    const live = client.table("task").signal({ temporal: day });
+    const close = live.subscribe(() => {});
+    await vi.waitFor(() => expect(live.get()).toMatchObject([{ id: "task:first" }]));
+
+    await client.switchContext({ namespace: "second", sync: second.sync });
+    await vi.waitFor(() => expect(live.get()).toMatchObject([{ id: "task:second" }]));
+    close();
+
+    expect(first.sent()).toEqual([{ ...day, timezone: "Asia/Kolkata" }]);
+    expect(second.sent()).toEqual([{ ...day, timezone: "Europe/Berlin" }]);
+  });
+
+  it("is the new one in the request of a view opened after a timezone change", async () => {
+    const rows = hourly("2026-05-16T18:30:00.000Z", 72);
+    const server = fakeServer(rows);
+    let zone = "Asia/Kolkata";
+    const client = setup(server, { timezone: "user", detectTimezone: () => zone });
+    const day = time.day("due", KOLKATA.now);
+    const open = async (expected: Row[]) => {
+      const view = client.table("task").signal({ temporal: day });
+      const close = view.subscribe(() => {});
+      await vi.waitFor(() => expect(view.get()).toEqual(expected));
+      close();
+    };
+
+    await open(rows.slice(24, 48));
+    zone = "UTC";
+    await open(rows.filter((row) => new Date(row.due).toISOString().startsWith("2026-05-17")));
+
+    expect(server.sent()).toEqual([
+      { ...day, timezone: "Asia/Kolkata" },
+      { ...day, timezone: "UTC" },
+    ]);
+  });
+});
+
+describe("the timezone changes of a client without storage", () => {
+  const today = tasks(time.day("due"));
+  const inTokyo = [{ id: "timezoneChange:3", timezone: "Asia/Tokyo", effectiveFrom: 0, recordedAt: 0 }];
+
+  it("give the person's own timezone after it is set, after a load and on a new page", async () => {
+    const server = fakeServer();
+    const client = setup(server);
+    await expect(client.temporal.setTimezone("Asia/Tokyo")).resolves.toMatchObject({ changed: true });
+    await client.query(today);
+    await client.temporal.listTimezoneChanges();
+    await client.query(today);
+    await setup(server).query(today);
+    expect(server.zones()).toEqual(["Asia/Tokyo", "Asia/Tokyo", "Asia/Tokyo"]);
+  });
+
+  it("are loaded once, also for queries that start together", async () => {
+    const server = fakeServer([], inTokyo);
+    const client = setup(server);
+    await Promise.all([client.query(today), client.query(today)]);
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Tokyo", "Asia/Tokyo", "Asia/Tokyo"]);
+    expect(server.load).toHaveBeenCalledOnce();
+  });
+
+  it("do not hold a query when the load fails; the next one loads them", async () => {
+    const server = fakeServer([], inTokyo);
+    server.load.mockRejectedValueOnce(new Error("Test load failed"));
+    const client = setup(server);
+    await client.query(today);
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Kolkata", "Asia/Tokyo"]);
+  });
+
+  it("hold a query for 3 seconds at most and count when they come later", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer();
+    const answer = heldAnswer();
+    server.load.mockReturnValueOnce(answer.promise);
+    const client = setup(server);
+
+    const held = client.query(today);
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(server.query).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await held;
+    await client.query(today);
+    answer.resolve({ ok: true, result: { data: inTokyo, nextCursor: null } });
+    await vi.advanceTimersByTimeAsync(0);
+    await client.query(today);
+
+    expect(server.zones()).toEqual(["Asia/Kolkata", "Asia/Kolkata", "Asia/Tokyo"]);
+    expect(server.load).toHaveBeenCalledOnce();
+  });
+
+  it("keep a timezone set while an earlier load is on its way", async () => {
+    const server = fakeServer();
+    const answer = heldAnswer();
+    server.load.mockReturnValueOnce(answer.promise);
+    const client = setup(server);
+    const query = client.query(today);
+    await vi.waitFor(() => expect(server.load).toHaveBeenCalled());
+    await client.temporal.recordTimezoneChange({ timezone: "Asia/Tokyo" });
+    answer.resolve({ ok: true, result: { data: [], nextCursor: null } });
+    await query;
+    expect(server.zones()).toEqual(["Asia/Tokyo"]);
+  });
+
+  it("are not kept when the server refuses them", async () => {
+    const server = fakeServer();
+    server.mutation.mockResolvedValueOnce({ ok: false, error: { code: "FORBIDDEN", message: "Test refusal" } } as any);
+    const client = setup(server);
+    await expect(client.temporal.setTimezone("Asia/Tokyo")).resolves.toMatchObject({ ok: false });
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Kolkata"]);
+  });
+
+  it("are those of the new account after a change, also when the old load ends late", async () => {
+    const first = fakeServer();
+    const second = fakeServer([], londonThenKolkata);
+    const answer = heldAnswer();
+    first.load.mockReturnValueOnce(answer.promise);
+    const client = setup(first, inZone("Europe/Berlin"));
+    const old = client.query(today).catch((error) => error);
+    await vi.waitFor(() => expect(first.load).toHaveBeenCalled());
+
+    await client.switchContext({ namespace: "second", sync: second.sync });
+    await client.query(today);
+    answer.resolve({ ok: true, result: { data: inTokyo, nextCursor: null } });
+    await expect(old).resolves.toMatchObject({ code: "DFQL_ABORTED" });
+    await client.query(today);
+
+    expect(first.query).not.toHaveBeenCalled();
+    expect(second.zones()).toEqual(["Asia/Kolkata", "Asia/Kolkata"]);
+    expect(second.load).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["a named timezone", inZone("Asia/Kolkata"), time.day("due", undefined, { timezone: "Europe/Berlin" })],
+    ["the configured timezone", { timezone: "Europe/Berlin" }, time.day("due")],
+    ["a grouping", inZone("Asia/Kolkata"), time.groupByDay("due", { timezone: "user" })],
+    ["a range", inZone("Asia/Kolkata"), time.between("due", 1, 2, { timezone: "user" })],
+  ])("are not loaded for %s", async (_name, temporal, clause) => {
+    const server = fakeServer();
+    await setup(server, temporal).query(tasks(clause));
+    expect(server.query).toHaveBeenCalledOnce();
+    expect(server.load).not.toHaveBeenCalled();
+  });
+});
+
+describe("a date clause of a search sent to the server", () => {
+  it.each(days)("leaves as the limits of today in $zone ($hours hours)", async (day) => {
+    setNow(day.now);
+    const server = fakeServer();
+    await setup(server, inZone(day.zone)).search({
+      query: "today",
+      temporalByResource: { task: time.day("due") },
+    });
+    const start = Date.parse(day.start);
+    const request = server.search.mock.calls[0]![0];
+    expect(request.filters).toEqual({ task: { due: { $gte: start, $lte: start + day.hours * HOUR - 1 } } });
+    expect(request).not.toHaveProperty("temporalByResource");
+    expect(server.query).not.toHaveBeenCalled();
+  });
+});
