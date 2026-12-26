@@ -141,253 +141,252 @@ interface PageRowArguments {
   marker: string;
 }
 
-// Serialized into the page, so it can only use its arguments and browser globals.
-function readPageRows(_target: unknown, { includeStyles, sensitiveSelector, marker }: PageRowArguments) {
-  type FormField = HTMLInputElement | HTMLTextAreaElement;
-  const values = new Map<Element, Set<string>>();
-  const sampledValues = new Set<string>();
-  const omitted = new Set<Element>();
-  const maskedLabels = new Set<Element>();
-  const affected = new Set<Element>();
-  const normalize = (text: string) => text.trim().replace(/\s+/g, ' ');
-  const markAffected = (source: Element) => {
-    for (let element: Element | null = source; element && !affected.has(element); element = element.parentElement) {
-      affected.add(element);
+async function capturePageRows(page: Page, includeStyles: boolean, redactFormValues: boolean) {
+  const marker = redactFormValues ? randomUUID() : '';
+  // Serialized into the page, so it can only use its arguments and browser globals.
+  const readPageRows = (_target: unknown, { includeStyles, sensitiveSelector, marker }: PageRowArguments) => {
+    type FormField = HTMLInputElement | HTMLTextAreaElement;
+    const values = new Map<Element, Set<string>>();
+    const sampledValues = new Set<string>();
+    const omitted = new Set<Element>();
+    const maskedLabels = new Set<Element>();
+    const affected = new Set<Element>();
+    const normalize = (text: string) => text.trim().replace(/\s+/g, ' ');
+    const markAffected = (source: Element) => {
+      for (let element: Element | null = source; element && !affected.has(element); element = element.parentElement) {
+        affected.add(element);
+      }
+    };
+    if (sensitiveSelector) {
+      for (const fallback of Array.from(document.getElementsByTagName('noscript'))) {
+        if (fallback.firstElementChild) continue;
+        const text = fallback.textContent;
+        // Scripting-enabled browsers can serialize the inert fallback as literal
+        // markup. Capture it in the redacted DOM without feeding it into names or IDs.
+        if (!text?.includes('<') || fallback.innerHTML !== text) continue;
+        omitted.add(fallback);
+        markAffected(fallback);
+      }
     }
-  };
-  if (sensitiveSelector) {
-    for (const fallback of Array.from(document.getElementsByTagName('noscript'))) {
-      if (fallback.firstElementChild) continue;
-      const text = fallback.textContent;
-      // Scripting-enabled browsers can serialize the inert fallback as literal
-      // markup. Capture it in the redacted DOM without feeding it into names or IDs.
-      if (!text?.includes('<') || fallback.innerHTML !== text) continue;
-      omitted.add(fallback);
-      markAffected(fallback);
+    const fields = sensitiveSelector ? Array.from(document.querySelectorAll(sensitiveSelector)).filter(
+      (element): element is FormField => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement,
+    ) : [];
+    for (const field of fields) {
+      // A name can still repeat the serialized value after the live value changes.
+      const known = new Set<string>();
+      // A choice's value is a public option name, so only its own label is masked.
+      const choice = ['checkbox', 'file', 'radio'].includes(field.type);
+      for (const sampled of [field.value, field.defaultValue]) {
+        const value = normalize(sampled);
+        if (!value || value === '[REDACTED]') continue;
+        known.add(value);
+        if (!choice) sampledValues.add(sampled);
+      }
+      values.set(field, known);
+      if (field instanceof HTMLTextAreaElement) {
+        omitted.add(field);
+        markAffected(field);
+      }
     }
-  }
-  const fields = sensitiveSelector ? Array.from(document.querySelectorAll(sensitiveSelector)).filter(
-    (element): element is FormField => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement,
-  ) : [];
-  for (const field of fields) {
-    // A name can still repeat the serialized value after the live value changes.
-    const known = new Set<string>();
-    // A choice's value is a public option name, so only its own label is masked.
-    const choice = ['checkbox', 'file', 'radio'].includes(field.type);
-    for (const sampled of [field.value, field.defaultValue]) {
-      const value = normalize(sampled);
-      if (!value || value === '[REDACTED]') continue;
-      known.add(value);
-      if (!choice) sampledValues.add(sampled);
-    }
-    values.set(field, known);
-    if (field instanceof HTMLTextAreaElement) {
-      omitted.add(field);
-      markAffected(field);
-    }
-  }
-  const mask = (element: Element, text: string) => values.get(element)?.has(normalize(text)) ? marker : text;
-  const textContent = (element: Element): string => {
-    if (!affected.has(element)) return element.textContent ?? '';
-    if (omitted.has(element)) return '';
-    if (maskedLabels.has(element)) return marker;
-    const text: string[] = [];
-    // Skip sensitive subtrees before their text can feed ancestor names and IDs.
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-      node => {
-        if (node instanceof Element && (omitted.has(node) || maskedLabels.has(node))) {
-          if (maskedLabels.has(node)) text.push(marker);
-          return NodeFilter.FILTER_REJECT;
-        }
-        return node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
-      });
-    while (walker.nextNode()) text.push(walker.currentNode.textContent ?? '');
-    return text.join('');
-  };
-  for (const field of fields) {
-    for (const label of Array.from(field.labels ?? [])) {
-      if (mask(field, textContent(label)) === marker) {
-        maskedLabels.add(label);
-        markAffected(label);
-        const walker = document.createTreeWalker(label, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, node => {
-          if (node instanceof Element && omitted.has(node)) return NodeFilter.FILTER_REJECT;
+    const mask = (element: Element, text: string) => values.get(element)?.has(normalize(text)) ? marker : text;
+    const textContent = (element: Element): string => {
+      if (!affected.has(element)) return element.textContent ?? '';
+      if (omitted.has(element)) return '';
+      if (maskedLabels.has(element)) return marker;
+      const text: string[] = [];
+      // Skip sensitive subtrees before their text can feed ancestor names and IDs.
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+        node => {
+          if (node instanceof Element && (omitted.has(node) || maskedLabels.has(node))) {
+            if (maskedLabels.has(node)) text.push(marker);
+            return NodeFilter.FILTER_REJECT;
+          }
           return node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
         });
-        while (walker.nextNode()) {
-          if (!walker.currentNode.textContent?.trim()) continue;
-          for (let row = walker.currentNode.parentElement; row && !maskedLabels.has(row); row = row.parentElement) {
-            maskedLabels.add(row);
-            affected.add(row);
+      while (walker.nextNode()) text.push(walker.currentNode.textContent ?? '');
+      return text.join('');
+    };
+    for (const field of fields) {
+      for (const label of Array.from(field.labels ?? [])) {
+        if (mask(field, textContent(label)) === marker) {
+          maskedLabels.add(label);
+          markAffected(label);
+          const walker = document.createTreeWalker(label, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, node => {
+            if (node instanceof Element && omitted.has(node)) return NodeFilter.FILTER_REJECT;
+            return node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+          });
+          while (walker.nextNode()) {
+            if (!walker.currentNode.textContent?.trim()) continue;
+            for (let row = walker.currentNode.parentElement; row && !maskedLabels.has(row); row = row.parentElement) {
+              maskedLabels.add(row);
+              affected.add(row);
+            }
           }
         }
       }
     }
-  }
-  const captureAttribute = (element: Element, attribute: string) => {
-    const value = element.getAttribute(attribute);
-    return value === null ? undefined : mask(element, value);
-  };
-  const isVisible = (element: Element, rect: DOMRect): boolean => {
-    const style = window.getComputedStyle(element);
-    return (
-      style.visibility !== 'hidden' &&
-      style.display !== 'none' &&
-      Number(style.opacity || '1') > 0 &&
-      rect.width > 0 &&
-      rect.height > 0
-    );
-  };
+    const captureAttribute = (element: Element, attribute: string) => {
+      const value = element.getAttribute(attribute);
+      return value === null ? undefined : mask(element, value);
+    };
+    const isVisible = (element: Element, rect: DOMRect): boolean => {
+      const style = window.getComputedStyle(element);
+      return (
+        style.visibility !== 'hidden' &&
+        style.display !== 'none' &&
+        Number(style.opacity || '1') > 0 &&
+        rect.width > 0 &&
+        rect.height > 0
+      );
+    };
 
-  const inferRole = (element: Element): string => {
-    const explicitRole = captureAttribute(element, 'role');
-    if (explicitRole) {
-      return explicitRole;
-    }
+    const inferRole = (element: Element): string => {
+      const explicitRole = captureAttribute(element, 'role');
+      if (explicitRole) {
+        return explicitRole;
+      }
 
-    if (element instanceof HTMLButtonElement) {
-      return 'button';
-    }
-    if (element instanceof HTMLAnchorElement && element.href) {
-      return 'link';
-    }
-    if (element instanceof HTMLSelectElement) {
-      return 'combobox';
-    }
-    if (element instanceof HTMLTextAreaElement) {
-      return 'textbox';
-    }
-    if (element instanceof HTMLInputElement) {
-      if (element.type === 'checkbox') {
-        return 'checkbox';
-      }
-      if (element.type === 'radio') {
-        return 'radio';
-      }
-      if (element.type === 'button' || element.type === 'submit') {
+      if (element instanceof HTMLButtonElement) {
         return 'button';
       }
-      return 'textbox';
-    }
-
-    return 'generic';
-  };
-
-  const inferName = (element: Element): string => {
-    const ariaLabel = captureAttribute(element, 'aria-label');
-    if (ariaLabel?.trim()) {
-      return ariaLabel.trim();
-    }
-
-    if (element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement) {
-      const labels = Array.from(element.labels ?? [])
-        .map((label) => textContent(label).trim())
-        .filter(Boolean);
-      if (labels.length > 0) {
-        return mask(element, labels.join(' '));
+      if (element instanceof HTMLAnchorElement && element.href) {
+        return 'link';
       }
-    }
+      if (element instanceof HTMLSelectElement) {
+        return 'combobox';
+      }
+      if (element instanceof HTMLTextAreaElement) {
+        return 'textbox';
+      }
+      if (element instanceof HTMLInputElement) {
+        if (element.type === 'checkbox') {
+          return 'checkbox';
+        }
+        if (element.type === 'radio') {
+          return 'radio';
+        }
+        if (element.type === 'button' || element.type === 'submit') {
+          return 'button';
+        }
+        return 'textbox';
+      }
 
-    const text = normalize(textContent(element));
-    if (text.length > 0) {
-      return mask(element, text);
-    }
+      return 'generic';
+    };
 
-    return captureAttribute(element, 'title')?.trim() ?? '';
-  };
+    const inferName = (element: Element): string => {
+      const ariaLabel = captureAttribute(element, 'aria-label');
+      if (ariaLabel?.trim()) {
+        return ariaLabel.trim();
+      }
 
-  const isFocusable = (element: Element): boolean =>
-    element instanceof HTMLElement &&
-    (
-      element.matches('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')
-    );
+      if (element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement) {
+        const labels = Array.from(element.labels ?? [])
+          .map((label) => textContent(label).trim())
+          .filter(Boolean);
+        if (labels.length > 0) {
+          return mask(element, labels.join(' '));
+        }
+      }
 
-  const detectFocusIndicator = (element: HTMLElement): boolean => {
-    const beforeStyle = window.getComputedStyle(element);
-    const beforeOutline = `${beforeStyle.outlineStyle}|${beforeStyle.outlineWidth}|${beforeStyle.outlineColor}|${beforeStyle.boxShadow}|${beforeStyle.borderColor}`;
-    element.focus({ preventScroll: true });
-    const focusedStyle = window.getComputedStyle(element);
-    const afterOutline = `${focusedStyle.outlineStyle}|${focusedStyle.outlineWidth}|${focusedStyle.outlineColor}|${focusedStyle.boxShadow}|${focusedStyle.borderColor}`;
-    element.blur();
+      const text = normalize(textContent(element));
+      if (text.length > 0) {
+        return mask(element, text);
+      }
 
-    const outlineWidth = Number.parseFloat(focusedStyle.outlineWidth || '0');
-    const hasOutline = focusedStyle.outlineStyle !== 'none' && outlineWidth > 0;
-    const hasShadow = focusedStyle.boxShadow !== 'none';
-    const borderChanged = beforeOutline !== afterOutline && focusedStyle.borderColor !== beforeStyle.borderColor;
+      return captureAttribute(element, 'title')?.trim() ?? '';
+    };
 
-    return hasOutline || hasShadow || borderChanged;
-  };
+    const isFocusable = (element: Element): boolean =>
+      element instanceof HTMLElement &&
+      (
+        element.matches('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')
+      );
 
-  const summarizeStyle = (element: Element) => {
-    const { fontFamily, color, backgroundColor } = window.getComputedStyle(element);
-    return { fontFamily, color, backgroundColor };
-  };
-  const pageStyles = includeStyles ? {
-    root: summarizeStyle(document.documentElement),
-    body: summarizeStyle(document.body),
-  } : undefined;
-  // Derive every text/name before the style pass temporarily changes focus.
-  const rows = Array.from(document.querySelectorAll('*')).map(element => {
-    const rect = element.getBoundingClientRect();
+    const detectFocusIndicator = (element: HTMLElement): boolean => {
+      const beforeStyle = window.getComputedStyle(element);
+      const beforeOutline = `${beforeStyle.outlineStyle}|${beforeStyle.outlineWidth}|${beforeStyle.outlineColor}|${beforeStyle.boxShadow}|${beforeStyle.borderColor}`;
+      element.focus({ preventScroll: true });
+      const focusedStyle = window.getComputedStyle(element);
+      const afterOutline = `${focusedStyle.outlineStyle}|${focusedStyle.outlineWidth}|${focusedStyle.outlineColor}|${focusedStyle.boxShadow}|${focusedStyle.borderColor}`;
+      element.blur();
+
+      const outlineWidth = Number.parseFloat(focusedStyle.outlineWidth || '0');
+      const hasOutline = focusedStyle.outlineStyle !== 'none' && outlineWidth > 0;
+      const hasShadow = focusedStyle.boxShadow !== 'none';
+      const borderChanged = beforeOutline !== afterOutline && focusedStyle.borderColor !== beforeStyle.borderColor;
+
+      return hasOutline || hasShadow || borderChanged;
+    };
+
+    const summarizeStyle = (element: Element) => {
+      const { fontFamily, color, backgroundColor } = window.getComputedStyle(element);
+      return { fontFamily, color, backgroundColor };
+    };
+    const pageStyles = includeStyles ? {
+      root: summarizeStyle(document.documentElement),
+      body: summarizeStyle(document.body),
+    } : undefined;
+    // Derive every text/name before the style pass temporarily changes focus.
+    const rows = Array.from(document.querySelectorAll('*')).map(element => {
+      const rect = element.getBoundingClientRect();
+      return {
+        element,
+        metadata: {
+          role: inferRole(element),
+          name: inferName(element),
+          text: mask(element, normalize(textContent(element))),
+          id: captureAttribute(element, 'id'),
+          testId: captureAttribute(element, 'data-testid') ?? captureAttribute(element, 'data-test-id'),
+          bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          visible: isVisible(element, rect),
+        },
+      };
+    });
+    // Measure every row before a focus probe can run page handlers that change the layout.
+    const measured = rows.map(({ element, metadata }) => {
+      if (!includeStyles) return {
+        ...metadata,
+        disabled: 'disabled' in element && Boolean(element.disabled),
+      };
+      const style = window.getComputedStyle(element);
+      return {
+        ...metadata,
+        clientWidth: element instanceof HTMLElement ? element.clientWidth : 0,
+        clientHeight: element instanceof HTMLElement ? element.clientHeight : 0,
+        scrollWidth: element instanceof HTMLElement ? element.scrollWidth : 0,
+        scrollHeight: element instanceof HTMLElement ? element.scrollHeight : 0,
+        color: style.color,
+        backgroundColor: style.backgroundColor,
+        outlineStyle: style.outlineStyle,
+        outlineWidth: style.outlineWidth,
+        outlineColor: style.outlineColor,
+        boxShadow: style.boxShadow,
+        borderColor: style.borderColor,
+        borderWidth: style.borderWidth,
+        fontSize: style.fontSize,
+        lineHeight: style.lineHeight,
+        whiteSpace: style.whiteSpace,
+        overflowX: style.overflowX,
+        overflowY: style.overflowY,
+        textOverflow: style.textOverflow,
+        focusable: isFocusable(element),
+      };
+    });
+    const elements = measured.map((row, index) => {
+      if (!('focusable' in row)) return row;
+      const { element } = rows[index]!;
+      return {
+        ...row,
+        focusIndicatorVisible: row.focusable && element instanceof HTMLElement ? detectFocusIndicator(element) : false,
+      };
+    }).filter(element => element.visible || element.name || element.text || element.role !== 'generic');
+    const { scrollWidth, scrollHeight, clientWidth, clientHeight } = document.documentElement;
     return {
-      element,
-      metadata: {
-        role: inferRole(element),
-        name: inferName(element),
-        text: mask(element, normalize(textContent(element))),
-        id: captureAttribute(element, 'id'),
-        testId: captureAttribute(element, 'data-testid') ?? captureAttribute(element, 'data-test-id'),
-        bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-        visible: isVisible(element, rect),
-      },
+      pageStyles, elements, formValues: [...sampledValues],
+      documentMetrics: { scrollWidth, scrollHeight, clientWidth, clientHeight },
     };
-  });
-  // Measure every row before a focus probe can run page handlers that change the layout.
-  const measured = rows.map(({ element, metadata }) => {
-    if (!includeStyles) return {
-      ...metadata,
-      disabled: 'disabled' in element && Boolean(element.disabled),
-    };
-    const style = window.getComputedStyle(element);
-    return {
-      ...metadata,
-      clientWidth: element instanceof HTMLElement ? element.clientWidth : 0,
-      clientHeight: element instanceof HTMLElement ? element.clientHeight : 0,
-      scrollWidth: element instanceof HTMLElement ? element.scrollWidth : 0,
-      scrollHeight: element instanceof HTMLElement ? element.scrollHeight : 0,
-      color: style.color,
-      backgroundColor: style.backgroundColor,
-      outlineStyle: style.outlineStyle,
-      outlineWidth: style.outlineWidth,
-      outlineColor: style.outlineColor,
-      boxShadow: style.boxShadow,
-      borderColor: style.borderColor,
-      borderWidth: style.borderWidth,
-      fontSize: style.fontSize,
-      lineHeight: style.lineHeight,
-      whiteSpace: style.whiteSpace,
-      overflowX: style.overflowX,
-      overflowY: style.overflowY,
-      textOverflow: style.textOverflow,
-      focusable: isFocusable(element),
-    };
-  });
-  const elements = measured.map((row, index) => {
-    if (!('focusable' in row)) return row;
-    const { element } = rows[index]!;
-    return {
-      ...row,
-      focusIndicatorVisible: row.focusable && element instanceof HTMLElement ? detectFocusIndicator(element) : false,
-    };
-  }).filter(element => element.visible || element.name || element.text || element.role !== 'generic');
-  const { scrollWidth, scrollHeight, clientWidth, clientHeight } = document.documentElement;
-  return {
-    pageStyles, elements, formValues: [...sampledValues],
-    documentMetrics: { scrollWidth, scrollHeight, clientWidth, clientHeight },
   };
-}
-
-async function capturePageRows(page: Page, includeStyles: boolean, redactFormValues: boolean) {
-  const marker = redactFormValues ? randomUUID() : '';
   const args = { includeStyles, sensitiveSelector: redactFormValues ? sensitiveCheckpointFormSelector : '', marker };
   // A page can replace the DOM methods of its own world, but not those of the isolated one.
   const captured = redactFormValues
