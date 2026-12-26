@@ -126,7 +126,8 @@ export async function enqueuePermissionDirectorySync(
   mutation: PermissionDirectorySyncMutation,
   namespace: string,
   regionId: string,
-  options: { pending?: boolean } = {},
+  /** `renewWith` renews the lease of a task queued in a transaction, which `db` does not outlive. */
+  options: { pending?: boolean; renewWith?: Adapter } = {},
 ): Promise<string> {
   const id = randomUUID();
   const now = new Date().toISOString();
@@ -147,7 +148,7 @@ export async function enqueuePermissionDirectorySync(
     // A renewable owner lease keeps background drainers away for operations
     // of any duration. Process death stops renewal, making the durable task
     // recoverable once the last lease expires.
-    startPrecommitLeaseHeartbeat(db, id, nextAttemptAt);
+    startPrecommitLeaseHeartbeat(options.renewWith ?? db, id, nextAttemptAt);
   }
   return id;
 }
