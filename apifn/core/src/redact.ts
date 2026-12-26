@@ -105,13 +105,10 @@ export interface CredentialRegistry {
   has(value: unknown): boolean;
 }
 
-/**
- * Prose after an auth label. One capitalised word before a full stop (Credentials.) is prose although its punctuation passes the
- * text mask's token-shape check. Any other token is judged as written: a digit, padding, inner case or an inner dot can make it generated.
- */
+/** A plain word after an auth label (credentials., invalid_token) is prose, judged as written: a digit, padding or mixed case can make it generated. */
 function isProseAuthWord(token: string): boolean {
   // Numeric, hyphenated tokens are also used as Bearer credentials.
-  return /^[A-Z]?[a-z]+\.+$/.test(token) || ((/^[a-z_.=-]*$/i.test(token) || /^[a-z\d_.=]*$/i.test(token)) && !isOpaqueValue(token));
+  return (/^[a-z_.=-]*$/i.test(token) || /^[a-z\d_.=]*$/i.test(token)) && !isOpaqueValue(token);
 }
 
 class Registry implements CredentialRegistry {
@@ -238,8 +235,6 @@ class Registry implements CredentialRegistry {
   collecting(oauth?: ExchangeScope, exchange = false): Context & { capture: Capture } {
     const named = (piece: string, name?: string): boolean => name === undefined || !isParamName(name, this.names) || collectableParam(name, piece, this.names);
     const opaque = (piece: string, name?: string): boolean => isOpaqueValue(piece) && named(piece, name);
-    // Prose the Bearer and Basic scan masked, exempt only where it is the whole masked span.
-    const prose = new Set<string>();
     return {
       names: this.names,
       registry: (EMPTY ??= new Registry()),
@@ -247,7 +242,7 @@ class Registry implements CredentialRegistry {
         auth: (scheme, token) => {
           if (token.length > MAX_VALUE_LENGTH) { this.incompleteSeen = true; return; }
           const passwords = scheme.toLowerCase() === "basic" ? basicPasswords(token) : [];
-          if (passwords.length || !isProseAuthWord(token)) this.retainExact(token); else prose.add(token);
+          if (passwords.length || !isProseAuthWord(token)) this.retainExact(token);
           for (const password of passwords) this.retainExact(password);
         },
         explicit: (key, raw, confirmed) => {
@@ -275,7 +270,7 @@ class Registry implements CredentialRegistry {
             else {
               // A mask can consume a closing tag or another label as part of a free-text value.
               const labels = (kind === "text" || kind === "text-param") && value.includes("<") ? tagLabelNames(value) : undefined;
-              for (const piece of derivePieces(blankMarkers(value), key, kind === "text" && prose.has(value) ? () => false : kind !== "text" && passed ? named : opaque)) {
+              for (const piece of derivePieces(blankMarkers(value), key, passed && kind !== "text" ? named : opaque)) {
                 this.add(piece, MIN_VALUE_LENGTH, labels?.has(piece));
               }
             }

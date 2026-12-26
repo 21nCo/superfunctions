@@ -227,7 +227,7 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
   });
 
   it.each([
-    ["bearer", "credentials."], ["bearer", "credentials..."], ["Bearer", "Credentials."],
+    ["bearer", "credentials."], ["bearer", "credentials..."],
     ["bearer", "long-term"], ["Basic", "Authentication"],
     ["Bearer", "invalid_token"], ["Bearer", "error.not_found"], ["Bearer", "HTTP_404"],
   ])("does not register ordinary prose after %s (%s)", (scheme, word) => {
@@ -246,7 +246,7 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
     expectEcho(() => bodyAt(body), echo, echo);
   });
 
-  it.each(["test_1234=", "test_1234.", "test.TEST.", "TestMarker."])("captures a Bearer token that looks generated only as written (%s)", (token) => {
+  it.each(["test_1234=", "test_1234.", "test.TEST.", "TestMarker.", "Credentials."])("captures a Bearer token that looks generated only as written (%s)", (token) => {
     const body = `Bearer ${token}`;
     expect(redactText(`${body}\necho ${token}`)).toBe(`Bearer ${REDACTED}\necho ${REDACTED}`);
     expectEcho(() => bodyAt(body), `echo ${token}`, `echo ${REDACTED}`);
