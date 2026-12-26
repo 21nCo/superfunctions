@@ -46,6 +46,12 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
 
 ### Fixed
 
+- PostgreSQL mutations, pushes and atomic transacts that take the commit-event
+  fence use `READ COMMITTED` when the adapter can set transaction isolation.
+  These writes can wait for the previous holder even when the database defaults
+  to `REPEATABLE READ` or `SERIALIZABLE`. Writes that do not take the fence keep
+  the database's default; adapters that cannot set isolation still report a
+  retryable failure if PostgreSQL rejects the write (DATA-248).
 - Closed legacy grant classifier edge cases: exact SQLite `REAL` timestamp
   compare-and-set guards, memory field-presence and `Object.is` compare-and-set
   semantics, physical-locator quarantine for malformed SQLite grant IDs, lossy

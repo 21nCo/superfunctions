@@ -21,6 +21,7 @@ import {
 import { decideRelationAuthorization } from "../src/execution/mutation/relation-authorization.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import {
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
   runCommitEventTransaction,
@@ -373,6 +374,77 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     } else {
       expect(entries).toHaveLength(1);
     }
+  });
+
+  async function withDefaultIsolation(isolation: string, run: () => Promise<void>) {
+    const raw = db.rawSql!;
+    await raw.query("SELECT set_config('default_transaction_isolation', ?, false)", [isolation]);
+    try {
+      await run();
+    } finally {
+      await raw.execute("RESET default_transaction_isolation");
+    }
+  }
+
+  it.each([
+    ...["repeatable read", "serializable"].flatMap((isolation) =>
+      (["mutation", "transact", "push"] as const).map((route) => ({ isolation, route, configurable: true })),
+    ),
+    { isolation: "repeatable read", route: "mutation", configurable: false },
+  ])("$route waits at $isolation (configurable isolation: $configurable)", async ({ isolation, route, configurable }) => {
+    const suffix = `${route}-${isolation.replace(" ", "-")}-${configurable}`;
+    const firstId = `attachment:first-${suffix}`;
+    const secondId = `attachment:second-${suffix}`;
+    const endpointDb: Adapter = configurable ? db : {
+      ...db,
+      capabilities: { ...db.capabilities, transactions: { ...db.capabilities.transactions, configurableIsolation: false } },
+      transaction: (work, options) => {
+        expect(options).toBeUndefined();
+        return db.transaction(work);
+      },
+    };
+    const app = await serveCleanup(endpointDb);
+    await ensureCommitEventTables(endpointDb, namespace);
+
+    await withDefaultIsolation(isolation, async () => {
+      const [connection] = await db.rawSql!.query("SELECT pg_backend_pid() AS pid");
+      const fenceTaken = deferred();
+      const firstWrite = runCommitEventTransaction(toAdapter(writing), { captureDeletes: false, fenceNamespace: namespace }, async (tx) => {
+        await tx.create({ model, namespace, data: { id: firstId, objectId: "first-payload" } });
+        fenceTaken.resolve();
+        await expect.poll(async () => {
+          const [lock] = await tx.rawSql!.query(
+            "SELECT pg_backend_pid() = ANY(pg_blocking_pids(?)) AS waiting", [Number(connection.pid)],
+          );
+          return lock.waiting;
+        }, { timeout: 4_000, interval: 20 }).toBe(true);
+      });
+
+      await Promise.race([fenceTaken.promise, firstWrite]);
+      const fields = { resource: model, operation: "insert", id: secondId, record: { objectId: "second-payload" } };
+      const [, { body }] = await Promise.all([
+        firstWrite,
+        route === "push" ? app.push([fields]) : route === "transact" ? app.transact([fields]) : app.send(route, app.mutation(fields)),
+      ]);
+      expect(await currentRows(firstId)).toMatchObject([{ id: firstId, objectId: "first-payload" }]);
+      if (configurable) {
+        expect(body.result, JSON.stringify(body)).toMatchObject({ ok: true });
+        expect(await currentRows(secondId)).toMatchObject([{ id: secondId, objectId: "second-payload" }]);
+      } else {
+        expect(body.result).toMatchObject({ ok: false, errors: [{ message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, retryable: true }] });
+        expect(await currentRows(secondId)).toEqual([]);
+      }
+    });
+  });
+
+  it("uses the PostgreSQL default isolation without the commit event fence", async () => {
+    await withDefaultIsolation("serializable", async () => {
+      const level = await runCommitEventTransaction(db, { captureDeletes: false }, async (tx) => {
+        const [row] = await tx.rawSql!.query("SHOW transaction_isolation");
+        return row.transaction_isolation;
+      });
+      expect(level).toBe("serializable");
+    });
   });
 
   it("refuses a transaction adapter that hides the deleted-row operation before any write", async () => {

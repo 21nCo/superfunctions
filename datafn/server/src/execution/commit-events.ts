@@ -391,9 +391,9 @@ export async function runCommitEventTransaction<T>(
   run: (tx: Adapter) => Promise<T>,
 ): Promise<T> {
   if (captureDeletes) assertCommitEventDeleteSupport(db);
-  const postgres = captureDeletes && db.rawSql?.dialect === "postgres";
-  // READ COMMITTED: each delete is one statement that returns the rows it removed.
-  const options = postgres ? { isolationLevel: "read_committed" as const } : undefined;
+  const useReadCommitted = fenceNamespace !== undefined && db.rawSql?.dialect === "postgres" &&
+    db.capabilities?.transactions?.configurableIsolation;
+  const options = useReadCommitted ? { isolationLevel: "read_committed" as const } : undefined;
   return runNamespaceWriteTransaction(db, eraseFence, async (tx) => {
     if (captureDeletes) verifyCommitEventDeleteTransaction(db, tx);
     if (fenceNamespace !== undefined) await takeCommitEventFence(tx, fenceNamespace);
