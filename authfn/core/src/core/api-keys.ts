@@ -752,7 +752,7 @@ export async function verifyApiKey(
   options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string }
 ): Promise<ApiKeyVerification> {
   const checked: ApiKeyCheck = typeof secret === 'string'
-    ? await checkApiKey(config, [hashSecret(secret)], options, (record) => coversApiKey(root.rootScope, record))
+    ? await checkApiKey(config, [hashSecret(secret)], options, root.rootScope)
     : { code: 'invalid' };
   const verification = describeVerification(config, checked);
   await emitAuthEvent(config, {
@@ -801,24 +801,38 @@ async function useApiKey(
 
 /**
  * Finds the key stored under one of the hashes, checks that it and its owner
- * may act, and marks it as used. A key that `covers` refuses is a missing one:
- * nothing more is read or written for it.
+ * may act, and marks it as used. With a `rootScope`, a key outside it is a
+ * missing one: nothing more is read or written for it.
  */
 async function checkApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   secretHashes: string[],
   options?: { now?: () => Date },
-  covers: (record: AuthFnApiKeyRecord) => boolean = () => true
+  rootScope: RootApiKeyScope = { type: 'installation' }
 ): Promise<ApiKeyCheck> {
+  const tenant = rootScope.type === 'tenant' ? rootScope : null;
+  if (tenant ? typeof tenant.externalIdentity !== 'string' || tenant.userId === undefined : rootScope.type !== 'installation') {
+    return { code: 'invalid' };
+  }
   const record = await keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
-    where: [secretHashes.length === 1
-      ? { field: 'secretHash', operator: 'eq', value: secretHashes[0] }
-      : { field: 'secretHash', operator: 'in', value: secretHashes }],
+    where: [
+      secretHashes.length === 1
+        ? { field: 'secretHash', operator: 'eq', value: secretHashes[0] }
+        : { field: 'secretHash', operator: 'in', value: secretHashes },
+      // In the query, so that a foreign row is not even decoded, which could fail.
+      ...(tenant
+        ? [
+            { field: 'userId', operator: 'eq' as const, value: tenant.userId },
+            { field: 'externalIdentity', operator: 'eq' as const, value: tenant.externalIdentity }
+          ]
+        : [])
+    ],
     namespace: namespace(config)
   }), 'The API key could not be read');
 
-  if (!record || !covers(record)) {
+  // Compared here too: MySQL's default collation also matches another case.
+  if (!record || (tenant && (record.externalIdentity !== tenant.externalIdentity || (record.userId ?? null) !== tenant.userId))) {
     return { code: 'invalid' };
   }
 
@@ -828,6 +842,8 @@ async function checkApiKey(
     return { code: status, record };
   }
 
+  const readAgain = () => keepRowOutOfErrors(() => findApiKeyById(config, record.id), 'The API key could not be read');
+
   // An owned key acts as its owner, so the owner must still be able to act:
   // with a deleted or disabled owner the key fails authentication, no session
   // is issued and the key is not touched.
@@ -836,7 +852,11 @@ async function checkApiKey(
     const { userId } = record;
     owner = await keepRowOutOfErrors(() => findActiveApiKeyOwner(config, userId), 'The API key owner could not be read');
     if (!owner) {
-      return { code: 'disabled', record };
+      // An account deletion revokes or deletes the key before its owner.
+      const current = await readAgain();
+      if (!current) return { code: 'invalid' };
+      const currentStatus = readApiKeyStatus(current, now);
+      return { code: currentStatus === 'active' ? 'disabled' : currentStatus, record: current };
     }
   }
 
@@ -848,21 +868,17 @@ async function checkApiKey(
       updatedAt: now
     },
     namespace: namespace(config)
-  }));
+  })).catch(async (error: unknown) => {
+    // A key deleted since it was read cannot be marked.
+    if (await readAgain()) throw error;
+    return null;
+  });
+  if (!updatedRecord) return { code: 'invalid' };
   // The key may have been revoked, disabled or expired since it was read above.
   const updatedStatus = readApiKeyStatus(updatedRecord, now);
   return updatedStatus === 'active'
     ? { code: 'allowed', record: updatedRecord, owner }
     : { code: updatedStatus, record: updatedRecord };
-}
-
-/** Compared here in code: a tenant is one owner's identity, and a key without an identity belongs to no tenant. */
-function coversApiKey(rootScope: RootApiKeyScope, record: AuthFnApiKeyRecord): boolean {
-  if (rootScope.type === 'installation') return true;
-  return rootScope.type === 'tenant'
-    && record.externalIdentity != null
-    && record.externalIdentity === rootScope.externalIdentity
-    && (record.userId ?? null) === rootScope.userId;
 }
 
 export { isAuthFnUserDisabled } from './users.js';

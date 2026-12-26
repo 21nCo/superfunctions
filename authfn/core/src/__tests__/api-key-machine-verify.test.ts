@@ -16,7 +16,7 @@ import {
 import { requireScopes } from '../core/scopes.js';
 import { hashSecret } from '../core/sessions.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
-import { aroundNextWrite, createDatabase, NOW, setup, type Setup, type TestDatabase } from './api-key-helpers.js';
+import { aroundNextWrite, createDatabase, NOW, openSqlite, setup, type Setup, type TestDatabase } from './api-key-helpers.js';
 
 const DAY = 86_400_000;
 const LATER = new Date(NOW.getTime() + DAY);
@@ -209,6 +209,48 @@ describe.each(['memory', 'sqlite'] as const)('verifyApiKey on %s', (kind) => {
 });
 
 describe('verifyApiKey', () => {
+  it('answers invalid for a foreign key whose row cannot be read', async () => {
+    const context = await setup({ database: createDatabase('sqlite') });
+    const { config, ada, bob, events } = context;
+    const root = await verifierOf(context, tenantOf(ada.id));
+    const { keyId, secret } = await issueCustomer(context, { userId: bob.id });
+    // A stored text that is no JSON makes the adapter fail as soon as it decodes the row.
+    openSqlite().prepare('UPDATE authfn_api_keys SET metadata = ? WHERE id = ?').run('test-not-json', keyId);
+    await expect(findApiKeyById(config, keyId)).rejects.toThrow();
+    events.length = 0;
+    await expect(root.verify(secret)).resolves.toEqual({ code: 'invalid' });
+    expect(events).toEqual([event('invalid', root.keyId)]);
+  });
+
+  it.each([
+    ['revoked, and its owner deleted, before the owner is read', 'users', 'revoked'],
+    ['deleted before its owner is read', 'users', 'invalid'],
+    ['deleted before it is marked as used', 'api_keys', 'invalid']
+  ] as const)('sees a key that is %s', async (_when, model, code) => {
+    for (const kind of ['memory', 'sqlite'] as const) {
+      const context = await setup({ database: createDatabase(kind) });
+      const { config, ada, events } = context;
+      const root = await verifierOf(context, INSTALLATION);
+      const { keyId, secret } = await issueCustomer(context, { userId: ada.id });
+      const remove = (table: string, id: string) =>
+        config.database.delete({ model: table, where: [{ field: 'id', operator: 'eq', value: id }], namespace: 'authfn' });
+      events.length = 0;
+      let pending = true;
+      const database = new Proxy(config.database, {
+        get: (target, property) => property !== 'findOne' && property !== 'update' ? Reflect.get(target, property) : async (params: { model: string }) => {
+          if (pending && params.model === model && (property === 'update' || model === 'users')) {
+            pending = false;
+            await (code === 'revoked' ? revokeApiKeyById(config, keyId) : remove('api_keys', keyId));
+            if (model === 'users') await remove('users', ada.id);
+          }
+          return target[property](params as never);
+        }
+      });
+      await expect(root.verify(secret, { config: { ...config, database } })).resolves.toMatchObject({ code });
+      expect(events).toEqual([event(code, root.keyId, code === 'invalid' ? undefined : keyId)]);
+    }
+  });
+
   it('answers disabled while the owner cannot act, after the key\'s own state', async () => {
     const context = await setup();
     const { config, ada } = context;
