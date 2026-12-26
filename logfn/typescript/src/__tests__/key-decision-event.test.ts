@@ -110,6 +110,7 @@ const LEAKS: ReadonlyArray<readonly [string, string]> = [
   ...["acme_live", "21n", "_acme", ""].map(
     (prefix) => [`AuthFn secret with prefix "${prefix}"`, `${prefix}_${base64Url("test-custom-prefix-key-1")}`] as const
   ),
+  ["AuthFn secret as a scope owner", `acme_${mixed(14)}-${mixed(14)}-ab:read`],
   ["JWT", SIGNED],
   ["JWT after a prefix", `session-${SIGNED}`],
   ["JWT with pretty-printed claims", [base64Url('{\n "alg":"HS256"}'), base64Url('{\n "sub":"test-subject"}'), "sig0"].join(".")],

@@ -112,7 +112,7 @@ const CREDENTIAL_SHAPES: readonly RegExp[] = [
   // Default key prefixes
   /(?<![A-Za-z0-9])(?:ak|rk|sk)_[A-Za-z0-9_-]{8}/,
   // AuthFn secrets with any prefix: `<prefix>_` and 24 random bytes in base64url. Ids are hex or UUIDs, never mixed case.
-  /_(?=[A-Za-z0-9_-]{0,31}[A-Z])(?=[A-Za-z0-9_-]{0,31}[a-z])[A-Za-z0-9_-]{32}$/,
+  /_(?=[A-Za-z0-9_-]{0,31}[A-Z])(?=[A-Za-z0-9_-]{0,31}[a-z])[A-Za-z0-9_-]{32}(?=:|$)/,
   // Compact JWTs after a prefix; holdsEncodedJson finds the other forms
   /[-_]eyJ[A-Za-z0-9_-]{12,}\./,
   // Google OAuth client secrets and Slack tokens, whose fixed parts read as words and numbers
