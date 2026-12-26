@@ -1,6 +1,6 @@
 {
   "name": "@apifn/cli",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "CLI tools for ApiFn",
   "type": "module",
   "main": "dist/index.cjs",
@@ -29,6 +29,7 @@
     "@apifn/mock": "0.0.9",
     "@apifn/sdk": "0.1.5",
     "@apifn/snippets": "0.0.10",
+    "@mcpfn/core": "0.4.1",
     "cac": "^6.7.14",
     "jiti": "^2.4.2",
     "picocolors": "^1.1.1",

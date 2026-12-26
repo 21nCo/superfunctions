@@ -160,6 +160,7 @@ export function connectedMailboxAdapter(
           message:
             "Mailbox send failed or its outcome is uncertain; reconcile before retrying",
           retryable: false,
+          failureClass: "uncertain",
         },
       };
     }

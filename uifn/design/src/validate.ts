@@ -7,7 +7,8 @@ import validateSchema from './validate-schema-v1.generated.cjs';
 
 const MAX_SLOTS = 256;
 
-function pointer(parent: string, segment: string | number): string {
+/** Append one escaped segment to a JSON Pointer. */
+export function pointer(parent: string, segment: string | number): string {
   return `${parent}/${String(segment).replaceAll('~', '~0').replaceAll('/', '~1')}`;
 }
 
@@ -52,7 +53,7 @@ function checkTheme(theme: DesignTokenThemeInput): { ok: true; names: Set<string
   }
 }
 
-function isTokenReference(value: DesignProp): value is ThemeTokenReference {
+export function isTokenReference(value: DesignProp): value is ThemeTokenReference {
   return value !== null && typeof value === 'object' && Object.hasOwn(value, '$token');
 }
 

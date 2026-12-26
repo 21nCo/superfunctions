@@ -291,6 +291,7 @@
     "billfn": "public",
     "datafn": "public",
     "filefn": "public",
+    "langfn": "public",
     "logfn": "public",
     "memoryfn": "public",
     "plugfn": "public",
