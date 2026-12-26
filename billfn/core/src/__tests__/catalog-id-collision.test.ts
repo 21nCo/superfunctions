@@ -122,6 +122,7 @@ describe('verified billing IDs in a catalog with a collision', () => {
       signatureVerified: true,
       billingState: {
         subscriptionStatus: 'active',
+        checkoutStatus: 'succeeded',
         providerSubscriptionId: subscription.providerSubscriptionId,
         verifiedProviderProductId: productId,
         providerProductId: sharedId
