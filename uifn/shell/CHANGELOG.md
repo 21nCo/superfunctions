@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.12
+
+- Update dependency pins for the scroll-area thumb fix in @uifn/core.
+
 ## 0.1.0-experimental.11
 
 - Update the exact UIfn pins.

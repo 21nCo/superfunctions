@@ -204,6 +204,9 @@ export function splitSvelteRootProps(props: AnyRecord, inputNames: readonly stri
   const declaredInputs = new Set(inputNames);
   for (const [key, value] of Object.entries(props)) {
     if (key === 'environment') environment = value as UIFnEnvironment | undefined;
+    // Apps change a `$state` toast list in place. A copy reads every entry, so the root follows those changes, and it
+    // differs from the copy passed before, which the same array would not. A spread skips an inherited `duration`.
+    else if (key === 'toasts' && declaredInputs.has(key) && Array.isArray(value)) inputs[key] = value.map((toast) => ({ ...toast, duration: toast.duration }));
     else if (declaredInputs.has(key) || /^on[A-Z]/.test(key)) inputs[key] = value;
     else if (ROOT_DOM_PROP.test(key) || ROOT_EVENT_PROP.test(key)) dom[key] = value;
     else inputs[key] = value;
@@ -493,6 +496,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
       .filter((key) => !(
         // A Toolbar's items state also marks what the DOM hides or disables, so equal state does not mean equal input.
         !(this.definition.name === 'Toolbar' && key === 'items')
+        // A ScrollArea without dir reports the default direction, but only an explicit one reaches the DOM.
+        && !(this.definition.name === 'ScrollArea' && key === 'dir')
         && Object.prototype.hasOwnProperty.call(currentState, key)
         && equalInput(currentState[key], next[key])
       ));
