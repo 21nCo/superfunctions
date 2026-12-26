@@ -173,7 +173,7 @@ export interface CheckpointLiveFormValue {
 interface HtmlRedactionContext {
   formValues: Set<string>;
   hiddenValues: Set<string>;
-  liveValues?: Map<number, CheckpointLiveFormValue>;
+  liveValues: Map<number, CheckpointLiveFormValue> | undefined;
   inputRange?: RedactionRange;
   sensitiveFields: { present: boolean };
   textCredentials: CheckpointTextCredential[] | undefined;

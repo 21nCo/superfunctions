@@ -34,15 +34,15 @@ export class CapturedCheckpointAccessibility {
 }
 
 const metadataRedactions = new WeakMap<object, {
-  count: number; formValues: readonly string[]; marked?: { snapshot: object; marker: string };
+  count: number; formValues: readonly string[]; marked: { snapshot: object; marker: string } | undefined;
 }>();
 
 /** Carry capture-time substitutions and samples without serializing the form values. */
 export function recordCheckpointMetadataRedactions<T extends object>(
   snapshot: T, count: number, formValues: readonly string[] = [], marker?: string,
 ): T {
-  const published = marker && count ? replaceMetadataMarker(snapshot, marker) as T : snapshot;
-  const marked = published === snapshot ? undefined : { snapshot, marker: marker! };
+  const marked = marker && count ? { snapshot, marker } : undefined;
+  const published = marked ? replaceMetadataMarker(snapshot, marked.marker) as T : snapshot;
   metadataRedactions.set(published, { count, formValues, marked });
   return published;
 }
@@ -167,7 +167,7 @@ export async function createCheckpoint(
         const newValues = metadata?.formValues.filter(value => !formValues.has(value)) ?? [];
         const localRedact = marker || newValues.length
           ? createCheckpointValueRedactor(new Set([...formValues, ...newValues]), textCredentials,
-            { literalMarkers: true, captureMarker: marker })
+            { literalMarkers: true, ...(marker && { captureMarker: marker }) })
           : redactValue;
         const redacted = serializeCheckpointSnapshot(
           metadata?.marked?.snapshot ?? snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false),
