@@ -36,18 +36,6 @@ export function PortalContainersScenario(props: PortalScenarioOptions) {
         <Dialog.Portal container={props.container} data-portaled="dialog" {...props.marker}>
           <Dialog.Content aria-label="Dialog" style={style}>
             <Dialog.Close>Close dialog</Dialog.Close>
-              {props.nestedPopups && <>
-                <Select.Root items={PORTAL_ITEMS} environment={props.environment}>
-                  <Select.Trigger aria-label="Dialog select"><Select.ValueText /></Select.Trigger>
-                  <Select.Positioner container={props.popupContainer} data-portaled="dialog-select">
-                    <Select.Content aria-label="Dialog choices"><Select.Item value="alpha">Alpha</Select.Item></Select.Content>
-                  </Select.Positioner>
-                </Select.Root>
-                <Menu.Root items={[{ id: 'alpha' }]} environment={props.environment}>
-                  <Menu.Trigger>Dialog menu</Menu.Trigger>
-                  <Menu.Content container={props.popupContainer} data-portaled="dialog-menu"><Menu.Item value="alpha">Act</Menu.Item></Menu.Content>
-                </Menu.Root>
-              </>}
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

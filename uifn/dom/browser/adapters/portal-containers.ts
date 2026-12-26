@@ -6,8 +6,6 @@ import stylesheetUrl from '../../../components/src/styles.css?url';
 export interface PortalScenarioOptions {
   readonly container?: UIFnPortalTarget;
   readonly environment?: UIFnEnvironment;
-  readonly nestedPopups?: boolean;
-  readonly popupContainer?: HTMLElement;
   /** What the styled components add to each portaled part; headless parts have none of it. */
   readonly marker?: Readonly<Record<'data-uifn-component', string>>;
 }
@@ -75,30 +73,6 @@ function appendLink(shadow: ShadowRoot, href: string): void {
   shadow.append(link);
 }
 
-// An app whose themed overlay root sits inside its own root, next to its content.
-function nestedContainer(nestedPopups = false, separate = false): PortalScenarioOptions {
-  const app = document.createElement('div');
-  const main = document.createElement('button');
-  main.textContent = 'App background';
-  const container = appPortalRoot();
-  app.append(main, container);
-  document.body.append(app);
-  let popupContainer: HTMLElement | undefined;
-  if (separate) {
-    const wrapper = document.createElement('div');
-    wrapper.id = 'popovers';
-    const besidePopup = document.createElement('button');
-    besidePopup.textContent = 'Popup background';
-    besidePopup.setAttribute('aria-hidden', 'false');
-    besidePopup.style.pointerEvents = 'auto';
-    popupContainer = document.createElement('div');
-    popupContainer.id = 'popup-target';
-    wrapper.append(besidePopup, popupContainer);
-    app.append(wrapper);
-  }
-  return { nestedPopups, popupContainer, environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: container } } };
-}
-
 /** Each scenario mounts the same popups with one container form, or with only an environment default. */
 export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptions>> = {
   'portal-element': () => ({ container: appPortalRoot() }),
@@ -113,17 +87,6 @@ export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptio
   'portal-environment-default': () => ({
     environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: appPortalRoot() } },
   }),
-  // An app that keeps its themed overlays in a web component, next to other content of that component.
-  'portal-shadow-environment-default': () => {
-    const shadow = appPortalRoot().attachShadow({ mode: 'open' });
-    const sibling = document.createElement('button');
-    sibling.textContent = 'Shadow background';
-    shadow.append(sibling);
-    return { environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: shadow } } };
-  },
-  'portal-nested-environment-default': () => nestedContainer(),
-  'portal-nested-popups': () => nestedContainer(true),
-  'portal-separate-nested-popups': () => nestedContainer(true, true),
   'portal-stylesheet-missing': styledShadowScenario(() => undefined),
   'portal-stylesheet-missing-default': () => ({ environment: reportingEnvironment('development', styledShadowRoot()), marker }),
   'portal-stylesheet-missing-headless': () => ({ container: styledShadowRoot(), environment: reportingEnvironment('development') }),

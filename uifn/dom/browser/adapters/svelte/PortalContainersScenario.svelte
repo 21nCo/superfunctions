@@ -2,7 +2,7 @@
   import { Combobox, Dialog, Menu, Popover, Select, Tooltip } from '@uifn/svelte';
   import { PORTAL_CONTENT_CSS, PORTAL_ITEMS, type PortalScenarioOptions } from '../portal-containers';
 
-  let { container, environment, marker, nestedPopups, popupContainer }: PortalScenarioOptions = $props();
+  let { container, environment, marker }: PortalScenarioOptions = $props();
 </script>
 
 <Menu.Root {environment}>
@@ -35,18 +35,6 @@
   <Dialog.Portal {container} data-portaled="dialog" {...marker}>
     <Dialog.Content aria-label="Dialog" style={PORTAL_CONTENT_CSS}>
       <Dialog.Close>Close dialog</Dialog.Close>
-        {#if nestedPopups}
-          <Select.Root items={PORTAL_ITEMS} {environment}>
-            <Select.Trigger aria-label="Dialog select"><Select.ValueText /></Select.Trigger>
-            <Select.Positioner container={popupContainer} data-portaled="dialog-select">
-              <Select.Content aria-label="Dialog choices"><Select.Item value="alpha">Alpha</Select.Item></Select.Content>
-            </Select.Positioner>
-          </Select.Root>
-          <Menu.Root items={[{ id: 'alpha' }]} {environment}>
-            <Menu.Trigger>Dialog menu</Menu.Trigger>
-            <Menu.Content container={popupContainer} data-portaled="dialog-menu"><Menu.Item value="alpha">Act</Menu.Item></Menu.Content>
-          </Menu.Root>
-        {/if}
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>

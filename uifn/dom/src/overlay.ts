@@ -288,7 +288,6 @@ export function createUIFnOverlayDomBinding<TState extends UIFnOverlayBaseState>
       modal = platform.modals.acquire({
         id: `${current.ids.rootId}-modal`,
         content: node,
-        portalNode: portal?.mounted || options.portalManagedExternally ? elementNode(portalNode) : null,
         branches: [...branchSet],
         isolate: current.policy.isolateBackground,
         disableOutsidePointerEvents: current.policy.preventOutsideInteraction || current.modal,

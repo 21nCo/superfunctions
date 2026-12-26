@@ -147,31 +147,6 @@ describe('React portal containers', () => {
     expect(content()?.parentElement).toBe(given);
   });
 
-  it('keeps a modal Dialog usable when the environment default is a shadow root', async () => {
-    const shadow = given.attachShadow({ mode: 'open' });
-    await render(trees.Dialog({ environment: environmentWith(shadow) }));
-    expect(given.getAttribute('aria-hidden')).toBeNull();
-    expect(fallback.getAttribute('aria-hidden')).toBe('true');
-    await act(async () => shadow.querySelector<HTMLElement>('[role="dialog"] button')!.click());
-    expect(fallback.getAttribute('aria-hidden')).toBeNull();
-  });
-
-  it.each<[string, (environment: UIFnEnvironment) => React.ReactElement]>([
-    ['a Portal part', (environment) => trees.Dialog({ environment })],
-    ['only a Positioner', (environment) => (
-      <Dialog defaultOpen environment={environment}>
-        <Dialog.Positioner><Dialog.Content aria-label="Dialog"><Dialog.Close>Close</Dialog.Close></Dialog.Content></Dialog.Positioner>
-      </Dialog>
-    )],
-  ])('isolates the app around the nested container of a modal Dialog with %s', async (_composition, tree) => {
-    const main = given.appendChild(document.createElement('main'));
-    const container = given.appendChild(document.createElement('div'));
-    await render(tree(environmentWith(container)));
-    expect([given, container, main].map((element) => element.getAttribute('aria-hidden'))).toEqual([null, null, 'true']);
-    await act(async () => container.querySelector<HTMLElement>('[role="dialog"] button')!.click());
-    expect(main.getAttribute('aria-hidden')).toBeNull();
-  });
-
   it('moves an input-only Combobox popup only when it has a container', async () => {
     const tree = (container?: Container) => (
       <Combobox defaultOpen items={items} environment={environmentWith(fallback)}>

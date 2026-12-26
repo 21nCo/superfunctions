@@ -4,8 +4,6 @@ import type { UIFnDomRoot, UIFnDomScope } from './scope';
 export interface UIFnModalOptions {
   readonly id?: string;
   readonly content: HTMLElement | (() => HTMLElement | null);
-  /** The element that portals the content, with the modal's own parts such as a backdrop. Its siblings are background. */
-  readonly portalNode?: Element | null;
   readonly branches?: readonly Element[];
   readonly isolate?: boolean;
   readonly disableOutsidePointerEvents?: boolean;
@@ -37,26 +35,30 @@ interface ModalRecord {
   destroyed: boolean;
 }
 
-type IsolationSnapshot = readonly [
-  ariaHidden: string | null,
-  hadInertAttribute: boolean,
-  inert: boolean,
-  pointerEvents: string,
-];
+interface IsolationSnapshot {
+  readonly ariaHidden: string | null;
+  readonly hadInertAttribute: boolean;
+  readonly inert: boolean;
+  readonly pointerEvents: string;
+}
 
 interface ScrollSnapshot {
   readonly target: HTMLElement;
-  readonly styles: Partial<CSSStyleDeclaration>;
+  readonly overflow: string;
+  readonly paddingRight: string;
+  readonly position: string;
+  readonly top: string;
+  readonly left: string;
+  readonly right: string;
+  readonly width: string;
+  readonly touchAction: string;
+  readonly scrollbarGutter: string;
   readonly scrollX: number;
   readonly scrollY: number;
   readonly restoreScrollPosition: boolean;
-  readonly releases: Array<() => void>;
+  readonly releaseTouch: () => void;
+  readonly releaseViewport: () => void;
 }
-
-const scrollStyles = [
-  'overflow', 'paddingRight', 'position', 'top', 'left', 'right', 'width', 'touchAction', 'scrollbarGutter',
-] as const;
-const portalMarker = '[data-uifn-portal-id]';
 
 function once(callback: () => void): () => void {
   let active = true;
@@ -73,40 +75,14 @@ function resolveContent(record: ModalRecord): HTMLElement | null {
     : record.options.content;
 }
 
-/** `Node.contains()` that also reaches into the shadow trees below `ancestor`. */
-function composedContains(ancestor: Node, node: Node | undefined): boolean {
-  while (node) {
-    if (ancestor.contains(node)) return true;
-    const root = node.getRootNode();
-    node = root.nodeType === 11 ? (root as ShadowRoot).host : undefined;
-  }
-  return false;
-}
-
-/**
- * The containers whose children are background: the scope's own, and those between it and the modal, because an app can
- * mount portals anywhere below the scope root. A modal that is not portaled may have parts of its own next to its
- * content or an ancestor, so there only the shadow roots on the way count.
- */
-function isolationContainers(
-  root: UIFnDomRoot,
-  content: Element | null,
-  portalNode?: Element | null,
-): ParentNode[] {
-  const top: ParentNode = root.nodeType === 9 ? (root as Document).body ?? (root as Document).documentElement : root;
-  const containers = [top];
-  const start = portalNode ?? content;
-  let parent = start?.parentNode;
-  while (parent && parent !== top) {
-    const isShadowRoot = parent.nodeType === 11;
-    if (portalNode || isShadowRoot) containers.push(parent);
-    parent = (isShadowRoot ? (parent as ShadowRoot).host : parent)?.parentNode;
-  }
-  return parent ? containers : [top];
+function isolationContainer(root: UIFnDomRoot, document: Document): ParentNode & Node {
+  if (root.nodeType === 9) return (document.body ?? document.documentElement) as ParentNode & Node;
+  return root as ParentNode & Node;
 }
 
 function isProtected(element: Element, protectedElements: readonly Element[]): boolean {
-  return protectedElements.some((allowed) => composedContains(element, allowed) || allowed.contains(element));
+  return protectedElements.some((allowed) =>
+    element === allowed || element.contains(allowed) || allowed.contains(element));
 }
 
 function isIOS(window: Window): boolean {
@@ -115,10 +91,16 @@ function isIOS(window: Window): boolean {
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
-function touchCanScroll(event: TouchEvent, protectedElements: readonly Element[]): boolean {
-  for (const target of event.composedPath()) {
+function isElement(value: unknown): value is Element {
+  return !!value && typeof value === 'object' && (value as Node).nodeType === 1;
+}
+
+function touchCanScroll(scope: UIFnDomScope, event: TouchEvent, protectedElements: readonly Element[]): boolean {
+  const path = event.composedPath();
+  for (const target of path) {
+    if (!isElement(target)) continue;
+    if (!protectedElements.some((allowed) => allowed === target || allowed.contains(target))) continue;
     const element = target as HTMLElement;
-    if (element.nodeType !== 1 || !protectedElements.some((allowed) => allowed.contains(element))) continue;
     const style = element.ownerDocument.defaultView?.getComputedStyle(element);
     const overflowY = style?.overflowY ?? '';
     const overflowX = style?.overflowX ?? '';
@@ -162,16 +144,16 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     return [content, ...record.branches].filter((element): element is Element => !!element);
   };
 
+  const restoreIsolationElement = (element: Element, snapshot: IsolationSnapshot) => {
+    if (snapshot.ariaHidden === null) element.removeAttribute('aria-hidden');
+    else element.setAttribute('aria-hidden', snapshot.ariaHidden);
+    (element as HTMLElement & { inert: boolean }).inert = snapshot.inert;
+    if (!snapshot.hadInertAttribute) element.removeAttribute('inert');
+    (element as HTMLElement).style.pointerEvents = snapshot.pointerEvents;
+  };
+
   const restoreIsolation = () => {
-    for (const [element, snapshot] of isolation) {
-      const [ariaHidden, hadInertAttribute, inert, pointerEvents] = snapshot;
-      if (ariaHidden === null) element.removeAttribute('aria-hidden');
-      else element.setAttribute('aria-hidden', ariaHidden);
-      const html = element as HTMLElement;
-      html.inert = inert;
-      if (!hadInertAttribute) element.removeAttribute('inert');
-      html.style.pointerEvents = pointerEvents;
-    }
+    for (const [element, snapshot] of isolation) restoreIsolationElement(element, snapshot);
     isolation.clear();
   };
 
@@ -179,40 +161,38 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     restoreIsolation();
     if (record.options.isolate === false) return;
     const protectedElements = activeProtected(record);
-    const containers = isolationContainers(scope.root, resolveContent(record), record.options.portalNode);
-    const modalContents = records.map(resolveContent);
-    for (const container of containers) {
-      for (const child of container.children) {
-        if (isProtected(child, protectedElements)) continue;
-        if (container !== containers[0]) {
-          const popup = child.matches(portalMarker);
-          // Walk around mounted popups so their wrapper's other children still become background.
-          const wrapper = container.nodeType === 1 && (child.querySelector(portalMarker)
-            || (!child.shadowRoot && child.matches('div:empty:not([tabindex],[contenteditable])')));
-          if ((popup || wrapper) && !modalContents.some((content) => content && composedContains(child, content))) {
-            if (!popup) containers.push(child);
-            continue;
-          }
-        }
-        const html = child as HTMLElement;
-        isolation.set(child, [
-          child.getAttribute('aria-hidden'),
-          child.hasAttribute('inert'),
-          html.inert ?? false,
-          html.style.pointerEvents,
-        ]);
-        child.setAttribute('aria-hidden', 'true');
-        html.inert = true;
-        if (record.options.disableOutsidePointerEvents !== false) html.style.pointerEvents = 'none';
-      }
+    const container = isolationContainer(scope.root, scope.document);
+    for (const child of Array.from(container.children)) {
+      if (isProtected(child, protectedElements)) continue;
+      const html = child as HTMLElement;
+      isolation.set(child, {
+        ariaHidden: child.getAttribute('aria-hidden'),
+        hadInertAttribute: child.hasAttribute('inert'),
+        inert: (html as HTMLElement & { inert: boolean }).inert ?? false,
+        pointerEvents: html.style.pointerEvents,
+      });
+      child.setAttribute('aria-hidden', 'true');
+      (html as HTMLElement & { inert: boolean }).inert = true;
+      if (record.options.disableOutsidePointerEvents !== false) html.style.pointerEvents = 'none';
     }
   };
 
   const unlockScroll = () => {
     const snapshot = scrollSnapshot;
     if (!snapshot) return;
-    for (const release of snapshot.releases) release();
-    Object.assign(snapshot.target.style, snapshot.styles);
+    snapshot.releaseTouch();
+    snapshot.releaseViewport();
+    Object.assign(snapshot.target.style, {
+      overflow: snapshot.overflow,
+      paddingRight: snapshot.paddingRight,
+      position: snapshot.position,
+      top: snapshot.top,
+      left: snapshot.left,
+      right: snapshot.right,
+      width: snapshot.width,
+      touchAction: snapshot.touchAction,
+      scrollbarGutter: snapshot.scrollbarGutter,
+    });
     scrollSnapshot = null;
     if (snapshot.restoreScrollPosition) {
       scope.window.scrollTo(snapshot.scrollX, snapshot.scrollY);
@@ -227,14 +207,29 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     const scrollY = scope.window.scrollY;
     const scrollbarWidth = Math.max(0, scope.window.innerWidth - scope.document.documentElement.clientWidth);
     const previousPadding = Number.parseFloat(scope.window.getComputedStyle(target).paddingRight) || 0;
+    let releaseTouch: () => void = () => undefined;
+    let releaseViewport: () => void = () => undefined;
     const iosScrollLock = isIOS(scope.window);
     const snapshot: ScrollSnapshot = {
       target,
-      styles: Object.fromEntries(scrollStyles.map((property) => [property, style[property]])),
+      overflow: style.overflow,
+      paddingRight: style.paddingRight,
+      position: style.position,
+      top: style.top,
+      left: style.left,
+      right: style.right,
+      width: style.width,
+      touchAction: style.touchAction,
+      scrollbarGutter: style.scrollbarGutter,
       scrollX,
       scrollY,
       restoreScrollPosition: iosScrollLock,
-      releases: [],
+      get releaseTouch() {
+        return releaseTouch;
+      },
+      get releaseViewport() {
+        return releaseViewport;
+      },
     };
     scrollSnapshot = snapshot;
     style.overflow = 'hidden';
@@ -251,12 +246,12 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
         const current = top();
         if (!current) return;
         if (current.options.allowPinchZoom && event.touches.length > 1) return;
-        if (!touchCanScroll(event, activeProtected(current))) event.preventDefault();
+        if (!touchCanScroll(scope, event, activeProtected(current))) event.preventDefault();
       };
       scope.document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
-      snapshot.releases.push(scope.track('listener', () => {
+      releaseTouch = scope.track('listener', () => {
         scope.document.removeEventListener('touchmove', onTouchMove, true);
-      }, 'modal-ios-touchmove'));
+      }, 'modal-ios-touchmove');
       const viewport = scope.window.visualViewport;
       if (viewport) {
         const syncViewport = () => {
@@ -266,10 +261,10 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
         };
         viewport.addEventListener('resize', syncViewport);
         viewport.addEventListener('scroll', syncViewport);
-        snapshot.releases.push(scope.track('listener', () => {
+        releaseViewport = scope.track('listener', () => {
           viewport.removeEventListener('resize', syncViewport);
           viewport.removeEventListener('scroll', syncViewport);
-        }, 'modal-visual-viewport'));
+        }, 'modal-visual-viewport');
       }
     }
   };

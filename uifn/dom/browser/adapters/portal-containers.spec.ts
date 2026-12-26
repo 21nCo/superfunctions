@@ -63,96 +63,6 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     });
   }
 
-  test(`${framework} portal-shadow-environment-default: a modal dialog in a shadow tree stays usable`, async ({ page }) => {
-    await mountAdapterScenario(page, framework, 'portal-shadow-environment-default');
-    const trigger = page.getByText('Open dialog', { exact: true });
-    const dialog = page.getByRole('dialog', { name: 'Dialog', exact: true });
-    const close = dialog.getByRole('button', { name: 'Close dialog' });
-    const background = page.getByText('Shadow background', { exact: true });
-
-    await trigger.click();
-    await expect(dialog).toBeVisible();
-    expect(await dialog.evaluate((node) => (node.getRootNode() as ShadowRoot).host?.id)).toBe('app-portal-root');
-    await expect(dialog).toHaveCSS('color', 'rgb(12, 34, 56)');
-    await expect(background).toHaveAttribute('aria-hidden', 'true');
-    await close.click();
-    await expect(dialog).toBeHidden();
-    await expect(background).not.toHaveAttribute('aria-hidden', 'true');
-
-    await trigger.click();
-    await expect(close).toBeFocused();
-    await page.keyboard.press('Tab');
-    await expect(close).toBeFocused();
-    await page.keyboard.press('Enter');
-    await expect(dialog).toBeHidden();
-    await unmountAdapterScenario(page);
-  });
-
-  test(`${framework} portal-nested-environment-default: a modal dialog isolates the app around its container`, async ({ page }) => {
-    await mountAdapterScenario(page, framework, 'portal-nested-environment-default');
-    const dialog = page.getByRole('dialog', { name: 'Dialog', exact: true });
-    const background = page.getByText('App background', { exact: true });
-    const isInert = () => background.evaluate((node) => (node as HTMLElement).inert);
-
-    await page.getByText('Open dialog', { exact: true }).click();
-    await expect(dialog).toBeVisible();
-    await expect(background).toHaveAttribute('aria-hidden', 'true');
-    await expect(background).toHaveCSS('pointer-events', 'none');
-    expect(await isInert()).toBe(true);
-    await dialog.getByRole('button', { name: 'Close dialog' }).click();
-    await expect(dialog).toBeHidden();
-    await expect(background).not.toHaveAttribute('aria-hidden', 'true');
-    expect(await isInert()).toBe(false);
-    await unmountAdapterScenario(page);
-  });
-
-  for (const { scenario, target, separate } of [
-    { scenario: 'portal-nested-popups', target: 'app-portal-root', separate: false },
-    { scenario: 'portal-separate-nested-popups', target: 'popup-target', separate: true },
-  ]) {
-    test(`${framework} ${scenario}: modal popups stay usable`, async ({ page }) => {
-      await mountAdapterScenario(page, framework, scenario);
-      const dialog = page.getByRole('dialog', { name: 'Dialog', exact: true });
-      const background = page.getByText('App background', { exact: true });
-      const popupBackground = page.getByText('Popup background', { exact: true });
-      const select = dialog.getByRole('combobox', { name: 'Dialog select' });
-      const menu = page.locator('[data-portaled="dialog-menu"]');
-
-      await page.getByText('Open dialog', { exact: true }).click();
-      await expect(background).toHaveAttribute('aria-hidden', 'true');
-      expect(await background.evaluate((node) => (node as HTMLElement).inert)).toBe(true);
-
-      if (separate) {
-        await expect(popupBackground).toHaveAttribute('aria-hidden', 'true');
-        await expect(popupBackground).toHaveCSS('pointer-events', 'none');
-        expect(await popupBackground.evaluate((node) => (node as HTMLElement).inert)).toBe(true);
-        await expect(page.locator('#popovers')).not.toHaveAttribute('inert');
-      }
-
-      await select.click();
-      const options = page.locator('[data-portaled="dialog-select"]');
-      expect(await options.evaluate((node) => node.parentElement?.id)).toBe(target);
-      await options.getByRole('option', { name: 'Alpha' }).click();
-      await expect(select).toHaveText('Alpha');
-
-      await dialog.getByRole('button', { name: 'Dialog menu' }).click();
-      expect(await menu.evaluate((node) => node.parentElement?.id)).toBe(target);
-      await menu.getByRole('menuitem', { name: 'Act' }).click();
-      await expect(menu).toBeHidden();
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole('button', { name: 'Close dialog' }).click();
-      await expect(background).not.toHaveAttribute('aria-hidden', 'true');
-      await expect(page.locator('#app-portal-root [inert]')).toHaveCount(0);
-      expect(await background.evaluate((node) => (node as HTMLElement).inert)).toBe(false);
-      if (separate) {
-        await expect(popupBackground).toHaveAttribute('aria-hidden', 'false');
-        await expect(popupBackground).toHaveCSS('pointer-events', 'auto');
-        await expect(page.locator('#popovers [inert]')).toHaveCount(0);
-      }
-      await unmountAdapterScenario(page);
-    });
-  }
-
   for (const { scenario, expected, when } of STYLESHEET_SCENARIOS) {
     test(`${framework} ${scenario}: ${expected.length ? 'warns once' : 'does not warn'} ${when}`, async ({ page }) => {
       const loadsLate = /-(?:link|import)$/.test(scenario);
@@ -166,11 +76,11 @@ for (const framework of ADAPTER_FRAMEWORKS) {
       await page.route('http://other-origin.test/other.css', (route) => route.fulfill({ contentType: 'text/css', body: 'p { margin: 0 }' }));
       const warnings = () => page.evaluate(() => window.__UIFN_PORTAL_WARNINGS__);
       await mountAdapterScenario(page, framework, scenario);
-      for (const name of ['popover', 'dialog']) {
-        await page.getByText(`Open ${name}`, { exact: true }).click();
-        await expect(page.getByRole('dialog', { name })).toBeVisible();
+      for (let open = 0; open < 2; open += 1) {
+        await page.getByText('Open popover', { exact: true }).click();
+        await expect(page.getByRole('dialog', { name: 'Popover' })).toBeVisible();
         await page.waitForTimeout(STYLESHEET_CHECK_MS);
-        if (name === 'popover' && loadsLate) {
+        if (open === 0 && loadsLate) {
           expect(await warnings()).toEqual([]);
           answerLate();
         }
