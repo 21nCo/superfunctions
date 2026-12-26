@@ -1,0 +1,35 @@
+{
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "runId": "fixture-exit-run",
+  "attemptId": "fixture-exit-attempt",
+  "gates": [
+    {
+      "id": "types",
+      "argv": ["fixture-types", "--check"],
+      "format": "exit-code",
+      "category": "correctness",
+      "severity": "high",
+      "scope": "all"
+    },
+    {
+      "id": "contracts",
+      "argv": ["fixture-contracts", "--strict"],
+      "format": "exit-code",
+      "category": "correctness",
+      "severity": "high",
+      "scope": "all"
+    },
+    {
+      "id": "audit",
+      "argv": ["fixture-audit", "--offline"],
+      "format": "exit-code",
+      "category": "security",
+      "severity": "critical",
+      "scope": "all"
+    }
+  ],
+  "logs": {
+    "passed": { "stdout": "all checks passed\n", "stderr": "" },
+    "failed": { "stdout": "1 failure in fixture target\n", "stderr": "exit status 1\n" }
+  }
+}
