@@ -1610,19 +1610,20 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           })
         : refuse();
       let rewrite: Partial<UploadSession> | undefined;
-      // Older workers could retarget a new-file journal by setting only its
-      // base version. Even after a later upload, its own row is evidence that
-      // this replacement may have been served.
+      // An older worker could insert a version without binding the journal
+      // to a generation. Only the live pointer ties that version to this file.
       const legacyReplacement = baseVersionId !== null && baseGenerationId === null
         ? await findOwnVersion()
         : null;
-      const mayHaveServedReplacement = legacyReplacement?.fileId === fileId;
-      const baseChanged = baseGenerationId !== undefined
-        && !matchesFileGeneration(baseGenerationId, file?.generationId)
-        && !mayHaveServedReplacement;
+      const hasLegacyReplacement = legacyReplacement?.fileId === fileId;
+      const baseChanged = hasLegacyReplacement
+        ? file?.currentVersionId !== versionId
+        : baseGenerationId !== undefined && !matchesFileGeneration(baseGenerationId, file?.generationId);
       const ownFileChanged = fileCreationConfirmed && (!file || file.generationId !== createdGenerationId);
-      const priorInsert = file?.generationId && publication.priorCreationGenerationIds?.includes(file.generationId);
-      if ((baseVersionId !== null && (!file || baseChanged)) || ownFileChanged || priorInsert) {
+      const ownInsert = file?.currentVersionId === versionId || file?.originVersionId === versionId;
+      const unrelatedPriorInsert = !ownInsert && file?.generationId
+        && publication.priorCreationGenerationIds?.includes(file.generationId);
+      if ((baseVersionId !== null && (!file || baseChanged)) || ownFileChanged || unrelatedPriorInsert) {
         // A reused file ID (and possibly reused import version ID) cannot
         // carry a replacement decided for the earlier row.
         rewrite = refuse();
@@ -1706,7 +1707,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           await savePublication({ ...publication, fileCreationConfirmed: true });
           continue;
         }
-      } else if (baseVersionId === null && !fileCreationConfirmed && file.currentVersionId !== versionId && file.originVersionId !== versionId) {
+      } else if (baseVersionId === null && !fileCreationConfirmed && !ownInsert) {
         // A rival can win before our insert begins. Once the insert starts,
         // a different row could also be a recreation after our insert landed.
         rewrite = fileCreationAttempted ? refuse() : await targetRival(file);
@@ -1735,10 +1736,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           continue;
         }
         if (baseVersionId === null && !fileCreationConfirmed) {
-          // An older worker may have inserted this publication's own row
-          // without its mark. Keep the mark now on that row, including when
-          // another upload already stamped it and moved its current version.
-          await savePublication({ ...publication, createdGenerationId: generationId, fileCreationConfirmed: true });
+          // Another worker's insert can win after this journal reserved a
+          // new mark. Keep the winning mark and cover late inserts for cleanup.
+          const confirmed = { ...publication, createdGenerationId: generationId, fileCreationConfirmed: true };
+          if (createdGenerationId && createdGenerationId !== generationId) {
+            const attempted = new Set([...(publication.priorCreationGenerationIds ?? []), createdGenerationId]);
+            attempted.delete(generationId);
+            confirmed.priorCreationGenerationIds = [...attempted];
+          }
+          await savePublication(confirmed);
           continue;
         }
         if (baseVersionId !== null && baseGenerationId == null) {
@@ -1747,7 +1753,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           await savePublication({
             ...publication,
             baseGenerationId: generationId,
-            ...(mayHaveServedReplacement ? { preserveLegacyReplacementVersion: true } : {}),
+            ...(hasLegacyReplacement ? { preserveLegacyReplacementVersion: true } : {}),
           });
           continue;
         }

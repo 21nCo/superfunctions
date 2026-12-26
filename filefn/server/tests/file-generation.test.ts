@@ -1,5 +1,6 @@
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { describe, expect, it, vi } from 'vitest';
+import { deferred } from '../../client/src/__tests__/helpers/queue-tabs.js';
 import { createEventEmitter } from '../src/events.js';
 import { generateFileFnId, generateFileGenerationId } from '../src/ids.js';
 import { createFileFn, type FileFnConfig } from '../src/index.js';
@@ -442,6 +443,65 @@ describe('stored file generations', () => {
     expect(await storedFile(database, fileId)).toBeNull();
   });
 
+  it('finishes overlapping completions when the first insert wins after the retry reserves a new mark', async () => {
+    const { storage, objects } = createInspectableMemoryStorage();
+    const database = memoryAdapter();
+    database.capabilities.schema.constraints = true;
+    database.capabilities.transactions.supported = false;
+    const retryDatabase = { ...database };
+    const { fileFn } = setup({ database, storage });
+    const { fileFn: retryWorker } = setup({ database: retryDatabase, storage });
+    const fileId = generateFileFnId('file');
+    const finish = await stageUpload(fileFn, fileId);
+    const [session] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+    const { uploadSessionId, completionVersionId: versionId } = session;
+    const firstInsert = deferred<string>();
+    const retryInsert = deferred<string>();
+    const allowFirstInsert = deferred<void>();
+    const firstInserted = deferred<void>();
+    const create = database.create.bind(database);
+    vi.spyOn(database, 'create').mockImplementationOnce(async (params) => {
+      expect(params.model).toBe('files');
+      firstInsert.resolve(params.data.generationId as string);
+      await allowFirstInsert.promise;
+      const row = await create(params);
+      firstInserted.resolve();
+      return row;
+    });
+    vi.spyOn(retryDatabase, 'create').mockImplementationOnce(async (params) => {
+      expect(params.model).toBe('files');
+      retryInsert.resolve(params.data.generationId as string);
+      await firstInserted.promise;
+      throw Object.assign(new Error('test overlapping file insert rejected'), { code: 'ADAPTER_DUPLICATE_KEY' });
+    });
+
+    const first = finish();
+    const generationId = await Promise.race([firstInsert.promise, first.then(() => { throw new Error('Expected first insert'); })]);
+    const retry = retryWorker.completeUploadSession({ uploadSessionId }, owner);
+    const completions = Promise.allSettled([first, retry]);
+    let retryGenerationId: string;
+    try {
+      retryGenerationId = await Promise.race([retryInsert.promise, retry.then(() => { throw new Error('Expected retry insert'); })]);
+    } finally {
+      allowFirstInsert.resolve();
+      await completions;
+    }
+
+    expect(retryGenerationId).not.toBe(generationId);
+    const result = { uploadSessionId, fileId, versionId };
+    expect(await completions).toEqual([
+      { status: 'fulfilled', value: result },
+      { status: 'fulfilled', value: result },
+    ]);
+    expect(await storedFile(database, fileId)).toMatchObject({ generationId, currentVersionId: versionId });
+    const [version] = await storedVersions(database, fileId);
+    expect(version).toMatchObject({ versionId, generationId });
+    expect(Array.from(objects.get(version.storageKey as string) ?? [])).toEqual(Array.from(bytes));
+    const [completed] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
+    expect(completed.completionPublication).toMatchObject({ createdGenerationId: generationId });
+    expect(completed.completionPublication?.priorCreationGenerationIds).toContain(retryGenerationId);
+  });
+
   it.each([null, 'another-mark'])('sweeps a late file from a deleted publication without touching another generation (%s)', async (generationId) => {
     const { database, fileFn } = setup();
     const { fileId } = await (await stageUpload(fileFn))();
@@ -476,8 +536,9 @@ describe('stored file generations', () => {
     );
   });
 
-  it.each([false, true])('stamps a version left by an older worker with a null base mark (already applied: %s)', async (applied) => {
-    const { database, fileFn, importNote } = setup();
+  it.each([false, true])('repairs a version with a null base mark only when the older worker applied it (applied: %s)', async (applied) => {
+    const { storage, objects } = createInspectableMemoryStorage();
+    const { database, fileFn, importNote } = setup({ storage });
     const { file: { fileId }, version } = await importNote();
     const fields = { model: 'files', where: fileWhere(fileId), namespace };
     if (!applied) await database.update({ ...fields, data: { generationId: null } });
@@ -486,14 +547,52 @@ describe('stored file generations', () => {
       model: 'fileVersions', namespace,
       data: { fileId, versionId, storageKey, generationId: null },
     });
+    objects.set(storageKey, bytes);
     if (applied) await database.update({ ...fields, data: { currentVersionId: versionId } });
 
-    await expect(finish()).resolves.toMatchObject({ fileId, versionId });
+    if (applied) {
+      await expect(finish()).resolves.toMatchObject({ fileId, versionId });
+    } else {
+      await expect(finish()).rejects.toMatchObject({ status: 403 });
+    }
     const file = await storedFile(database, fileId);
-    expect(file).toMatchObject({ currentVersionId: versionId, generationId: expect.stringMatching(/^gen_/) });
+    expect(file).toMatchObject({
+      currentVersionId: applied ? versionId : version.versionId,
+      generationId: applied ? expect.stringMatching(/^gen_/) : null,
+    });
     expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({ versionId, generationId: file?.generationId }));
     const [completed] = await database.findMany<UploadSession>({ model: 'uploadSessions', where: fileWhere(fileId), namespace });
     expect(completed.completionPublication?.baseGenerationId).toBe(file?.generationId);
+    expect(objects.get(storageKey)).toEqual(bytes);
+  });
+
+  it.each(['fresh', 'legacy', 'unmarked'])('refuses a legacy replacement on a recreated file with a %s mark', async (mark) => {
+    const { storage, objects } = createInspectableMemoryStorage();
+    const { database, fileFn, importNote } = setup({ storage });
+    const { file: { fileId }, version } = await importNote();
+    const { finish, versionId, storageKey } = await stageLegacyReplacement(database, fileFn, fileId, version.versionId, null);
+    // An independent writer recreates the rows without updating the journal.
+    await database.delete({ model: 'fileVersions', where: fileWhere(fileId), namespace });
+    await database.delete({ model: 'files', where: fileWhere(fileId), namespace });
+    const replacement = await importNote('another-owner');
+    expect(replacement.file).toMatchObject({ fileId, ownerId: 'another-owner' });
+    expect(replacement.version.versionId).toBe(version.versionId);
+    if (mark !== 'fresh') {
+      await database.update({
+        model: 'files', where: fileWhere(fileId), namespace,
+        data: { generationId: mark === 'legacy' ? generateFileGenerationId(true) : null },
+      });
+    }
+    const recreated = await storedFile(database, fileId);
+    // The old worker inserts its version after the other owner re-imports.
+    const lateVersion = { fileId, versionId, storageKey, generationId: null };
+    await database.create({ model: 'fileVersions', namespace, data: lateVersion });
+    objects.set(storageKey, bytes);
+
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    expect(await storedFile(database, fileId)).toEqual(recreated);
+    expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining(lateVersion));
+    expect(objects.get(storageKey)).toEqual(bytes);
   });
 
   it.each(['retry', 'sweep', 'already refused'])('keeps a superseded older-worker replacement and its bytes (%s)', async (path) => {
@@ -519,12 +618,12 @@ describe('stored file generations', () => {
       data: { expiresAt: '2026-01-01T00:00:00Z', ...(path === 'already refused' ? { status: 'refused' } : {}) },
     });
 
-    if (path === 'retry') await expect(finish()).resolves.toMatchObject({ fileId, versionId });
+    if (path === 'retry') await expect(finish()).rejects.toMatchObject({ status: 403 });
     await fileFn.services.uploads.cleanupExpiredSessions();
     const file = await storedFile(database, fileId);
     expect(file?.currentVersionId).toBe(later.versionId);
     expect(await storedVersions(database, fileId)).toContainEqual(expect.objectContaining({
-      versionId, storageKey, generationId: path === 'already refused' ? null : file?.generationId,
+      versionId, storageKey, generationId: null,
     }));
     expect(objects.get(storageKey)).toEqual(bytes);
   });
