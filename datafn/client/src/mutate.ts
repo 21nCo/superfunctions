@@ -33,6 +33,7 @@ import {
 
 import type {
   DebouncerMap,
+  DirectWrite,
   DispatchDirectWrite,
   DfqlMutation as DebouncedMutation,
 } from "./debounce.js";
@@ -472,6 +473,7 @@ export async function executeMutation(
   withStorageAccess: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
   pushMaxAgeMs = Infinity,
   dispatch?: DispatchDirectWrite,
+  sendDirectWrite?: (write: DirectWrite) => Promise<unknown>,
 ): Promise<unknown> {
   // Validate clientId is provided when offline functionality is needed
   if ((offlinability || storage) && !clientId) {
@@ -874,8 +876,8 @@ export async function executeMutation(
       const results: any[] = [];
       for (const mutation of mutationForRemote) {
         try {
-          // Retry this mutation individually via remote.mutation
-          const singleMutationResponse = await remote.mutation(mutation);
+          const singleMutationResponse = await (sendDirectWrite
+            ? sendDirectWrite({ kind: "mutation", payload: mutation }) : remote.mutation(mutation));
           const singleResult = unwrapRemoteSuccess(singleMutationResponse);
           results.push({
             mutationId: (mutation as any).mutationId,

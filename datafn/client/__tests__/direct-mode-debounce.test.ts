@@ -38,12 +38,16 @@ describe("direct-mode debounced writes", () => {
   let rows: Map<string, Record<string, unknown>>;
   let events: unknown[];
 
-  const stubPage = () => {
+  const stubPage = (visibilityState = "visible") => {
     const window = new EventTarget();
-    const document = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+    const document = Object.assign(new EventTarget(), { visibilityState });
     vi.stubGlobal("window", window);
     vi.stubGlobal("document", document);
-    return { window, document };
+    const hide = () => {
+      document.visibilityState = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    return { window, document, hide };
   };
   const create = (overrides: Partial<DatafnClientConfig<typeof schema>> = {}) => {
     client = createDatafnClient({
@@ -54,6 +58,9 @@ describe("direct-mode debounced writes", () => {
     });
     client.subscribe((event) => events.push(event), { type: ["mutation_applied", "mutation_rejected"] });
   };
+
+  const createHttp = (fetch: typeof globalThis.fetch) =>
+    create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch } } });
 
   function apply(write: any) {
     if (write.operation === "delete") rows.delete(write.id);
@@ -321,7 +328,7 @@ describe("direct-mode debounced writes", () => {
     ["visibilitychange", "last", true],
     ["pagehide", "🙂".repeat(17_000), false],
   ] as const)("uses one HTTP request when %s releases an idle hold", async (event, title, keepalive) => {
-    const { window, document } = stubPage();
+    const { window, hide } = stubPage();
     const fetch = vi.fn(async (_url, init: RequestInit) => {
       const writes = JSON.parse(init.body as string);
       return Response.json({ ok: true, result: Array.isArray(writes) ? writes.map(apply) : apply(writes) });
@@ -329,7 +336,8 @@ describe("direct-mode debounced writes", () => {
     create({ sync: { mode: "sync", remote: "https://test.invalid/datafn", http: { fetch: fetch as typeof globalThis.fetch } } });
     const held = client.mutate(edit({ title }));
     await settle();
-    (event === "pagehide" ? window : document).dispatchEvent(new Event(event));
+    if (event === "pagehide") window.dispatchEvent(new Event("pagehide"));
+    else hide();
     await held;
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0][1].keepalive === true).toBe(keepalive);
@@ -340,7 +348,7 @@ describe("direct-mode debounced writes", () => {
   it.each([
     [false, false, false], [true, false, false], [false, true, false], [false, false, true],
   ])("orders writes on page hide (visible again=%s, explicit batch=%s, stays open=%s)", async (visibleAgain, explicitBatch, staysOpen) => {
-    const { window, document } = stubPage();
+    const { window, document, hide } = stubPage();
     const running = deferred();
     const heldAnswer = deferred();
     const fetch = vi.fn(async (_url, init: RequestInit) => {
@@ -358,8 +366,8 @@ describe("direct-mode debounced writes", () => {
     const held = client.mutate(edit({ status: "held" }));
     const remove = explicitBatch ? client.mutate([mutation("delete")]) : client.task.delete("task:a");
     await settle();
-    (staysOpen ? document : window).dispatchEvent(new Event(staysOpen ? "visibilitychange" : "pagehide"));
-    if (!staysOpen) document.dispatchEvent(new Event("visibilitychange"));
+    if (!staysOpen) window.dispatchEvent(new Event("pagehide"));
+    hide();
     const callsBeforeAnswer = fetch.mock.calls.length;
     if (visibleAgain) {
       document.visibilityState = "visible";
@@ -387,18 +395,87 @@ describe("direct-mode debounced writes", () => {
   });
 
   it("sends an edit saved by an app handler after an idle tab becomes hidden", async () => {
-    const { document } = stubPage();
+    const { document, hide } = stubPage();
     create();
     const held = deferred();
     document.addEventListener("visibilitychange", () => {
       void client.mutate(edit({ title: "hidden autosave" })).then(held.release);
     }, { once: true });
-    document.dispatchEvent(new Event("visibilitychange"));
+    hide();
     await settle();
     const sentWhileHidden = send.mock.calls.length;
     await client.flush();
     await held.wait;
     expect(sentWhileHidden).toBe(1);
+  });
+
+  it("uses keepalive when an earlier pagehide handler destroys the client", async () => {
+    const { window, hide } = stubPage();
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(succeeded));
+    let destroying: Promise<void> | undefined;
+    window.addEventListener("pagehide", () => { destroying = client.destroy(); }, { once: true });
+    createHttp(fetch);
+    const held = client.mutate(edit({ title: "before destroy" }));
+    await settle();
+    const beforeHide = fetch.mock.calls.length;
+    window.dispatchEvent(new Event("pagehide"));
+    hide();
+    await Promise.all([held, destroying]);
+    expect(beforeHide).toBe(0);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ keepalive: true }));
+  });
+
+  it("uses keepalive to retry the individual writes of a refused closing batch", async () => {
+    const { window, hide } = stubPage();
+    const running = deferred();
+    const batchAnswer = deferred();
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      const payload = JSON.parse(String(init?.body));
+      if (Array.isArray(payload)) {
+        await batchAnswer.wait;
+        return Response.json({
+          ok: false, error: { code: "DFQL_INVALID", message: "Test batch refusal" },
+        }, { status: 400 });
+      }
+      if (payload.id === "task:prior") await running.wait;
+      return Response.json({ ok: true, result: apply(payload) });
+    });
+    createHttp(fetch);
+    const prior = client.mutate(edit({ title: "running" }, { id: "task:prior" }));
+    await advanceWindow();
+    const batch = client.mutate([
+      edit({ title: "one" }, { id: "task:one", retryIndividual: true }),
+      edit({ title: "two" }, { id: "task:two" }),
+    ]);
+    await settle();
+    const beforeHide = fetch.mock.calls.length;
+    window.dispatchEvent(new Event("pagehide"));
+    hide();
+    running.release();
+    await settle();
+    batchAnswer.release();
+    const [, result] = await Promise.all([prior, batch]);
+    expect(beforeHide).toBe(1);
+    expect(result).toMatchObject({ ok: true, results: [{ ok: true }, { ok: true }] });
+    expect(fetch.mock.calls.map(([, init]) => [JSON.parse(String(init?.body)), init?.keepalive === true])).toMatchObject([
+      [{ id: "task:prior" }, false],
+      [[{ id: "task:one" }, { id: "task:two" }], true],
+      [{ id: "task:one" }, true],
+      [{ id: "task:two" }, true],
+    ]);
+  });
+
+  it("uses keepalive immediately when the client starts in a hidden tab", async () => {
+    stubPage("hidden");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(succeeded));
+    createHttp(fetch);
+    const held = client.mutate(edit({ title: "hidden at startup" }));
+    await settle();
+    const beforeTimer = fetch.mock.calls.length;
+    await advanceWindow();
+    await held;
+    expect(beforeTimer).toBe(1);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ keepalive: true }));
   });
 
   it("joins adjacent edits after the first write in a page-close batch", async () => {
@@ -430,7 +507,7 @@ describe("direct-mode debounced writes", () => {
   });
 
   it.each([false, true])("refreshes an expired login (callback writes=%s)", async (callbackWrites) => {
-    const { document } = stubPage();
+    const { hide } = stubPage();
     const fetch = vi.fn(async (_url, _init: RequestInit) => Response.json(succeeded));
     fetch.mockResolvedValueOnce(Response.json({
       ok: false, error: { code: "UNAUTHORIZED", message: "Expired login" },
@@ -448,7 +525,7 @@ describe("direct-mode debounced writes", () => {
     });
     const held = client.mutate(edit({ title: "after refresh" }));
     await settle();
-    if (!callbackWrites) document.dispatchEvent(new Event("visibilitychange"));
+    if (!callbackWrites) hide();
     await held;
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls.map(([, init]) => [

@@ -237,10 +237,9 @@ export class DirectWriteQueue {
 
   constructor(private readonly remote: DatafnRemoteAdapter) {}
 
-  sendDirectWrite(write: DirectWrite, keepalive = false): Promise<unknown> {
-    return keepalive && this.remote.sendKeepalive
+  sendDirectWrite = (write: DirectWrite, keepalive = false): Promise<unknown> =>
+    (this.page || keepalive) && this.remote.sendKeepalive
       ? this.remote.sendKeepalive(write.payload, write.kind) : this.remote[write.kind](write.payload);
-  }
 
   async run<T>(write: DirectWrite, work: (payload: unknown, dispatch: DispatchDirectWrite) => Promise<T>): Promise<T> {
     unwrapRemoteSuccess(parseDatafnRequest(write.kind, write.payload));
@@ -252,7 +251,7 @@ export class DirectWriteQueue {
       this.ordered = true;
     }
     const done: Promise<T> = Promise.resolve().then(() => work(payload, async (prepared, local) => {
-      if (!queued) return { reply: this.send(prepared, done, false) };
+      if (!queued) return { reply: this.send(prepared, done) };
       const readyAt = Date.now();
       const ms = (prepared.payload as DfqlMutation | null)?.debounceMs;
       const due = directEdit(prepared.payload) ? readyAt + (Number.isFinite(ms) ? Math.max(1, ms!) : 1500) : undefined;
@@ -280,10 +279,10 @@ export class DirectWriteQueue {
     this.advance();
   }
 
-  private async send(write: DirectWrite, done: Promise<unknown>, keepalive = !!this.page): Promise<unknown> {
+  private async send(write: DirectWrite, done: Promise<unknown>): Promise<unknown> {
     this.active++;
     const release = () => { this.active--; this.advance(); };
-    try { return await this.sendDirectWrite(write, keepalive); }
+    try { return await this.sendDirectWrite(write); }
     finally { void done.then(release, release); }
   }
 
