@@ -92,6 +92,15 @@ describe("walkjson-unbounded-container-expansion", () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
+  it("withholds a report when there is no slot budget left to check its output", () => {
+    const read = vi.fn();
+    const item = failing({ password: marker }, "bad", read);
+    const rows = [neighbor];
+    rows.length = 500_001;
+    expect(redactJsonValue({ item, rows })).toBe(WITHHELD);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it("charges the full width of a shared array under each credential owner", () => {
     const shared = [marker];
     shared.length = 500_001;
@@ -114,10 +123,13 @@ describe("walkjson-unbounded-container-expansion", () => {
     expect(redactJsonValue({ bad, good, note: "safe note" }))
       .toEqual({ bad: WITHHELD, good: { password: REDACTED }, note: "safe note" });
     expect(read.mock.contexts).toEqual([good, bad]);
+    expectEcho(() => bodyAt({ bad, good }), marker, REDACTED, true);
+    expect(read.mock.contexts).toEqual([good, bad, good, bad, good, bad]);
   });
 
-  it("settles a deferred request code with a grant beside an unreadable slot", () => {
-    const body = { code: neighbor, grant_type: "authorization_code", item: failing({}, "bad", () => undefined) };
+  it.each([true, false])("settles a request code beside an unreadable slot (code first: %s)", (codeFirst) => {
+    const fields = codeFirst ? { code: neighbor, grant_type: "authorization_code" } : { grant_type: "authorization_code", code: neighbor };
+    const body = { ...fields, item: failing({}, "bad", () => undefined) };
     for (const collect of collectors) {
       const registry = createCredentialRegistry();
       expect(() => registry[collect]({ body })).toThrow("A source could not be read completely");
@@ -146,8 +158,28 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
     expectEcho(() => bodyAt(body), `echo ${candidate}`, `echo ${body === output ? candidate : REDACTED}`);
   });
 
-  it.each(["credentials.", "long-term"])("does not register ordinary prose after an auth label (%s)", (word) => {
-    expectEcho(() => bodyAt(`Missing bearer ${word}`), `Unrelated note: ${word}`, `Unrelated note: ${word}`);
+  it.each([
+    ["bearer", "credentials."], ["bearer", "credentials..."], ["Bearer", "Credentials."],
+    ["bearer", "long-term"], ["Basic", "Authentication"],
+  ])("does not register ordinary prose after %s (%s)", (scheme, word) => {
+    expectEcho(() => bodyAt(`Missing ${scheme} ${word}`), `Unrelated note: ${word}`, `Unrelated note: ${word}`);
+  });
+
+  it("keeps ordinary metrics out of the credential registry", () => {
+    const body = "max_tokens: 100\nstatus: ok";
+    const ordinary = "Batch size: 100";
+    expect(redactText(`${body}\n${ordinary}`)).toBe(`max_tokens: ${REDACTED}\nstatus: ok\n${ordinary}`);
+    for (const collect of collectors) {
+      const registry = createCredentialRegistry();
+      registry[collect](bodyAt(body));
+      expect(redactJsonValue({ size: 100, note: ordinary }, { registry })).toEqual({ size: 100, note: ordinary });
+    }
+  });
+
+  it("keeps the report available when a credential heading precedes a nested mapping", () => {
+    const body = "credentials:\n  service:\n    user: example";
+    expect(redactText(body)).toBe(`credentials:${REDACTED}\n    user: example`);
+    expectEcho(() => bodyAt(body), "service:", "service:");
   });
 });
 
