@@ -5,7 +5,9 @@ import {
   REDACTED, contextOf, createCredentialRegistry, finalUrl, headerValue, redactBodyIn, redactHeaderMap, redactJsonValue, redactTextIn, urlIn, walkJson,
   type Context, type CredentialRegistry,
 } from "../../../../../apifn/core/src/redact.js";
+import { workInputs, type Work } from "../cases/apifn-families.js";
 import { flatten, resolveSpan, type Driver, type DriverRun } from "../evaluate.js";
+import type { RedactionCase } from "../schema.js";
 
 /** `context.options` of an ApiFn case. */
 interface ApiFnOptions {
@@ -29,8 +31,22 @@ interface ApiFnOptions {
   absent?: string[];
   /** Report whether each string output, or emitted body, parses as JSON (`details.parses`). */
   parses?: boolean;
-  /** Report whether each URL resolves to the same path segments, each as written unless masked or holding a hidden span (`details.segments`). */
-  segments?: boolean;
+  /** `absent` reads the output percent-decoded, markers removed. */
+  decoded?: boolean;
+  /**
+   * Report whether each URL resolves to the same path segments, each as written unless masked or holding a hidden span
+   * (`details.segments`); `"masked"` excuses only a segment that shows a marker.
+   */
+  segments?: boolean | "masked";
+  /**
+   * Per input: whether the emitted body's `value` member (an array body's first) is the marker (`true`) or shows one
+   * (`"within"`), or the body is withheld (`details.member`).
+   */
+  member?: Array<boolean | "within">;
+  /** Whether every exchange's collectors finish without reporting it incomplete (`details.complete` says this holds). */
+  complete?: boolean;
+  /** Report whether each exchange's echo is captured exactly when one of its `controls` captures it (`details.parity`). */
+  parity?: boolean;
   /** Report whether each output holds this text as often as its input (`details.sameCount`). */
   sameCount?: string;
 }
@@ -40,6 +56,10 @@ interface Exchange {
   url?: string;
   request?: { url?: string; headers?: unknown; body?: unknown };
   response?: { url?: string; headers?: unknown; body?: unknown; redirects?: Array<{ status: number; url?: string; location?: string }> };
+  /** A body emitted with the registry and never collected. */
+  emit?: string;
+  /** Direct-member exchanges on the same side, each collected into a registry of its own, for `details.parity`. */
+  controls?: Exchange[];
   /** Diagnostic values, collected and emitted as response data. */
   diagnostics?: unknown[];
   echo?: string;
@@ -92,10 +112,12 @@ function registryOf(names: readonly string[], known: readonly string[]): Credent
 function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, names: readonly string[]): Record<string, unknown> {
   const { url, request, response, diagnostics = [], echo } = exchange;
   const requestUrl = request?.url ?? url;
+  let complete = true;
   const attempt = (work: () => void): void => {
     try {
       work();
     } catch {
+      complete = false;
       // Incomplete by contract; what was read stays registered.
     }
   };
@@ -110,6 +132,8 @@ function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, name
     : value === undefined ? undefined : walkJson(value, ctx));
   const fields = (headers: unknown, base?: string) => (headers === undefined ? undefined : redactHeaderMap(headers, ctx, base));
   return {
+    complete,
+    emitted: exchange.emit === undefined ? undefined : redactBodyIn(exchange.emit, ctx, "application/json"),
     url: link(url),
     request: request && { url: link(requestUrl), headers: fields(request.headers, requestUrl), body: body(request.body, request.headers) },
     response: response && {
@@ -124,16 +148,33 @@ function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, name
 /** What a header map or an emitted exchange is compared as. */
 const textOf = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value, (_key, item: unknown) => (typeof item === "bigint" ? String(item) : item)));
 
+/** The body an output emits: the string itself, or the emitted exchange's own. */
+const bodyOf = (value: unknown): unknown => {
+  const out = value as { emitted?: unknown; request?: { body?: unknown }; response?: { body?: unknown } } | string;
+  return typeof out === "string" ? out : out.emitted ?? out.response?.body ?? out.request?.body;
+};
+
 const parses = (value: unknown): boolean => {
-  const emitted = value as { request?: { body?: unknown }; response?: { body?: unknown } } | string;
-  const text = typeof emitted === "string" ? emitted : emitted.response?.body ?? emitted.request?.body;
   try {
-    JSON.parse(text as string);
+    JSON.parse(bodyOf(value) as string);
     return true;
   } catch {
     return false;
   }
 };
+
+function maskedMember(out: unknown, rule: true | "within"): boolean {
+  const body = bodyOf(out);
+  if (body === REDACTED) return true;
+  if (!parses(out)) return false;
+  const parsed = JSON.parse(body as string) as unknown;
+  const { value } = (Array.isArray(parsed) ? parsed[0] : parsed) as { value?: unknown };
+  return rule === "within" ? textOf(value ?? null).includes(REDACTED) : value === REDACTED;
+}
+
+/** Whether a registry that collected the exchange scrubbed its later echo. */
+const captured = (one: Exchange, names: readonly string[]): boolean =>
+  collectThenScrub(one, createCredentialRegistry(names), names).echo !== one.echo;
 
 /** Segment for segment, the URL an output resolves to is the input's, but for masked segments and those holding a hidden span. */
 function sameSegments(input: unknown, output: unknown, base: string | undefined, hidden: readonly string[]): boolean {
@@ -157,11 +198,13 @@ function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hid
     });
   }
   if (options.absent) {
-    const shown = flatten(outputs).toLowerCase();
+    const written = flatten(outputs);
+    const shown = (options.decoded ? percentDecode(written.split(REDACTED).join("")) : written).toLowerCase();
     details.absent = options.absent.every((text) => !shown.includes(text.toLowerCase()));
   }
   if (options.parses) details.parses = outputs.every(parses);
-  if (options.segments) details.segments = outputs.every((out, i) => sameSegments(inputs[i], out, options.base, hidden));
+  if (options.segments) details.segments = outputs.every((out, i) => sameSegments(inputs[i], out, options.base, options.segments === "masked" ? [] : hidden));
+  if (options.member) details.member = outputs.length === options.member.length && outputs.every((out, i) => !options.member![i] || maskedMember(out, options.member![i]));
   if (options.sameCount !== undefined) details.sameCount = outputs.every((out, i) => count(out as string) === count(inputs[i] as string));
   return details;
 }
@@ -226,9 +269,84 @@ function emitter(entry: string, options: ApiFnOptions): (one: unknown, ctx: Cont
     case "apifn.redactUrl": return (ref, ctx) => urlIn(ref as string, ctx, options.base);
     case "apifn.redactBody": return (body, ctx) => redactBodyIn(body as string, ctx, options.contentType);
     case "apifn.redactHeaders": return (headers, ctx) => redactHeaderMap(headers, ctx, options.base);
-    case "apifn.redactJsonValue": return (value, ctx) => redactJsonValue(value, ctx);
+    // The public function builds its own context from options, so a configured name reaches it only there.
+    case "apifn.redactJsonValue": return (value, ctx) => redactJsonValue(value, { redactHeaders: [...(options.redactHeaders ?? [])], registry: ctx.registry });
     default: throw new Error(`apifn driver: ${entry} is not a direct entry`);
   }
+}
+
+/** One run of a synchronous entry. */
+function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions): DriverRun {
+  const names = options.redactHeaders ?? [];
+  if (testCase.entry === "apifn.collect") {
+    const echo = [...testCase.hidden, ...(testCase.safe ?? [])].map((spec) => resolveSpan(input, spec).text).join(" ");
+    const value = collect(input as Collected, echo, options);
+    return { output: value, value, details: { unchanged: value === echo } };
+  }
+  const known = testCase.context?.knownSecrets ?? [];
+  const hidden = testCase.hidden.filter((spec): spec is string => typeof spec === "string");
+  if (testCase.entry === "apifn.collectThenScrub") {
+    const rows = each<Exchange>(input);
+    // Each exchange has a registry of its own.
+    const outputs = rows.map((one) => collectThenScrub(one, registryOf(names, known), names));
+    const details = facts(rows, outputs, options, hidden);
+    if (options.complete !== undefined) details.complete = outputs.every((out) => out.complete === options.complete);
+    if (options.parity) details.parity = rows.every((one) => captured(one, names) === one.controls!.some((control) => captured(control, names)));
+    // The driver's own completeness flag is not part of the redactor's output.
+    const emitted = outputs.map(({ complete: _complete, ...out }) => out);
+    return { output: flatten(emitted), value: emitted, details };
+  }
+  if (testCase.entry === "apifn.registry") {
+    const { add, interleave, texts } = input as Sequence;
+    const registry = createCredentialRegistry(names);
+    for (const value of add) {
+      registry.add(value);
+      if (interleave !== undefined) registry.scrub(interleave);
+    }
+    const outputs = texts.map((text) => registry.scrub(text));
+    return { output: flatten(outputs), value: outputs, details: facts(texts, outputs, options, hidden) };
+  }
+  // The public entries are these emitters in a fresh context (redactText is redactTextIn(text, contextOf(options)), and so on).
+  const emit = emitter(testCase.entry, options);
+  const registry = known.length ? registryOf(names, known) : undefined;
+  const redact = (one: unknown): unknown => emit(one, contextOf({ redactHeaders: names, registry }));
+  // A parsed value is one input, a root array included.
+  const rows = testCase.entry === "apifn.redactJsonValue" ? [input] : each<unknown>(input);
+  const outputs = rows.map(redact);
+  const value = rows === input ? outputs : outputs[0];
+  // As the capture test checks a header: each field on its own, in its own context, its value as the input and its own output.
+  const fields = (one: unknown): Array<[string, (ctx: Context) => string]> => testCase.entry === "apifn.redactHeaders"
+    ? Object.entries(one as Record<string, string>).map(([name, field]) => [field, (ctx) => redactHeaderMap({ [name]: field }, ctx, options.base)[name]!])
+    : [[one as string, (ctx) => emit(one, ctx) as string]];
+  const details = facts(rows, outputs, options, hidden);
+  // Marker provenance compares text, so it does not apply to a parsed value.
+  if (options.provenance !== false && testCase.entry !== "apifn.redactJsonValue") {
+    details.provenance = rows.every((one) => fields(one).every(([text, run]) => provenance(text, run, names)));
+  }
+  if (options.unchanged) details.unchanged = rows.every((one, index) => outputs[index] === one);
+  if (options.stable) details.stable = outputs.every((out) => JSON.stringify(redact(out)) === JSON.stringify(out));
+  return { output: flatten(value), value, details };
+}
+
+/**
+ * The source's work checks: each row at eight times the size takes under 24 times as long (linear work gives about 8,
+ * quadratic about 64). Load only adds time, so the smaller size counts its fastest of three runs, and the larger one
+ * passes on any of up to five.
+ */
+function linear(testCase: RedactionCase, options: ApiFnOptions, { sizes: [small, big], at }: Work): boolean {
+  const bare: ApiFnOptions = { redactHeaders: options.redactHeaders, base: options.base, contentType: options.contentType, provenance: false };
+  const elapsed = (input: unknown): number => {
+    const started = performance.now();
+    execute(testCase, input, bare);
+    return performance.now() - started;
+  };
+  const larger = each(at(big));
+  const scales = (row: unknown, bigger: unknown): boolean => {
+    elapsed(row); // warm-up
+    const base = Math.max(0.05, Math.min(elapsed(row), elapsed(row), elapsed(row)));
+    return [0, 1, 2, 3, 4].some(() => elapsed(bigger) / base < 24);
+  };
+  return each(at(small)).every((row, i) => scales(row, larger[i]));
 }
 
 /**
@@ -249,47 +367,10 @@ export const apifnDriver: Driver = {
     // Every run is synchronous; yield so a long floor run still answers the test runner between cases.
     await new Promise<void>((resolve) => setImmediate(resolve));
     const options = (testCase.context?.options ?? {}) as ApiFnOptions;
-    const names = options.redactHeaders ?? [];
     if (testCase.entry === "apifn.runCollection") return runReport(input as RunnerInput, options);
-    if (testCase.entry === "apifn.collect") {
-      const echo = [...testCase.hidden, ...(testCase.safe ?? [])].map((spec) => resolveSpan(input, spec).text).join(" ");
-      const value = collect(input as Collected, echo, options);
-      return { output: value, value, details: { unchanged: value === echo } };
-    }
-    const known = testCase.context?.knownSecrets ?? [];
-    const hidden = testCase.hidden.filter((spec): spec is string => typeof spec === "string");
-    if (testCase.entry === "apifn.collectThenScrub") {
-      const rows = each<Exchange>(input);
-      // Each exchange has a registry of its own.
-      const outputs = rows.map((one) => collectThenScrub(one, registryOf(names, known), names));
-      return { output: flatten(outputs), value: outputs, details: facts(rows, outputs, options, hidden) };
-    }
-    if (testCase.entry === "apifn.registry") {
-      const { add, interleave, texts } = input as Sequence;
-      const registry = createCredentialRegistry(names);
-      for (const value of add) {
-        registry.add(value);
-        if (interleave !== undefined) registry.scrub(interleave);
-      }
-      const outputs = texts.map((text) => registry.scrub(text));
-      return { output: flatten(outputs), value: outputs, details: facts(texts, outputs, options, hidden) };
-    }
-    // The public entries are these emitters in a fresh context (redactText is redactTextIn(text, contextOf(options)), and so on).
-    const emit = emitter(testCase.entry, options);
-    const registry = known.length ? registryOf(names, known) : undefined;
-    const redact = (one: unknown): unknown => emit(one, contextOf({ redactHeaders: names, registry }));
-    const outputs = each<unknown>(input).map(redact);
-    const value = Array.isArray(input) ? outputs : outputs[0];
-    // As the capture test checks a header: each field on its own, in its own context, its value as the input and its own output.
-    const fields = (one: unknown): Array<[string, (ctx: Context) => string]> => testCase.entry === "apifn.redactHeaders"
-      ? Object.entries(one as Record<string, string>).map(([name, field]) => [field, (ctx) => redactHeaderMap({ [name]: field }, ctx, options.base)[name]!])
-      : [[one as string, (ctx) => emit(one, ctx) as string]];
-    const details = facts(each<unknown>(input), outputs, options, hidden);
-    if (options.provenance !== false) {
-      details.provenance = each<unknown>(input).every((one) => fields(one).every(([text, run]) => provenance(text, run, names)));
-    }
-    if (options.unchanged) details.unchanged = each<unknown>(input).every((one, index) => outputs[index] === one);
-    if (options.stable) details.stable = outputs.every((out) => JSON.stringify(redact(out)) === JSON.stringify(out));
-    return { output: flatten(value), value, details };
+    const run = execute(testCase, input, options);
+    const work = workInputs.get(testCase.id);
+    if (work) run.details = { ...run.details, linear: linear(testCase, options, work) };
+    return run;
   },
 };

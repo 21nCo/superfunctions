@@ -81,13 +81,26 @@ describe("ApiFn corpus cases", () => {
     expect(uncovered.map((line) => source[line - 1]!.trim().split('"')[1])).toEqual(["has one exchange reader: no second traversal decides it"]);
   });
 
-  it("runs a parsed value through redactJsonValue", async () => {
+  it("has one exchange reader: no second traversal decides it", () => {
+    for (const file of ["redact.ts", "redact-keys.ts"]) {
+      const source = readFileSync(new URL(`../../../../apifn/core/src/${file}`, import.meta.url), "utf8");
+      expect(source, file).not.toMatch(/isExchangeBody|exchangeIn|OAUTH_EXCHANGE_KEYS/);
+    }
+  });
+
+  it("runs a parsed value through redactJsonValue with its configured names, a root array as one value", async () => {
     const value = fake("test-", "json-leaf");
     const run = await apifnDriver.run(
       { ...apifnCases[0]!, entry: "apifn.redactJsonValue", context: { options: { provenance: false } }, hidden: [value] },
       { access_token: value, note: "keep-this" },
     );
     expect(run.value).toEqual({ access_token: "[REDACTED]", note: "keep-this" });
+    const parsed = async (input: unknown) => (await apifnDriver.run(
+      { ...apifnCases[0]!, entry: "apifn.redactJsonValue", context: { options: { redactHeaders: ["custom-count"] } }, hidden: [value] },
+      input,
+    )).value;
+    expect(await parsed({ "return?custom-count": 1234 })).toEqual({ "return?custom-count": "[REDACTED]" });
+    expect(await parsed(["custom-count", value])).toEqual(["custom-count", "[REDACTED]"]);
   });
 
   it.skipIf(RECORD)("hides every intended span on dev and shows the provenance and stability its source test asserts", () => {

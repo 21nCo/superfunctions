@@ -18,20 +18,29 @@ interface Extra {
   /** Values registered before the run. */
   register?: string[];
   safe?: SafeSpec[];
-  /** A work-count or width block: its time ceiling on dev. */
-  maxMs?: number;
+  /** A work block: the source's two sizes, eight times apart; `input` then builds the rows at a size, the case's at the smaller. */
+  work?: [number, number];
 }
 
+/** A work block's rows at any size: the driver times each row at both sizes (`details.linear`). */
+export interface Work { sizes: [number, number]; at: (n: number) => unknown }
+export const workInputs = new Map<string, Work>();
+
 function row(line: number, name: string, test: string, entry: CaseEntry, input: unknown, hidden: HiddenSpec[], extra: Extra = {}): RedactionCase {
+  const id = `apifn/families/${String(line).padStart(4, "0")}-${name}`;
   const context: CaseContext = {
     ...(extra.register ? { knownSecrets: extra.register } : {}),
     options: { provenance: false, ...extra.options },
   };
-  const checks = ["expected", "keeps", "absent", "unchanged", "stable", "parses", "segments", "sameCount"].filter((key) => extra.options?.[key]);
+  const checks = ["expected", "keeps", "absent", "unchanged", "stable", "parses", "segments", "sameCount", "member", "complete", "parity"].filter((key) => extra.options?.[key] !== undefined);
+  if (extra.work) {
+    workInputs.set(id, { sizes: extra.work, at: input as Work["at"] });
+    checks.push("linear");
+  }
+  const [small] = extra.work ?? [];
   return {
-    id: `apifn/families/${String(line).padStart(4, "0")}-${name}`, origin: { ...ORIGIN, test }, status: "intended", product: "apifn",
-    entry, context, input: extra.maxMs === undefined ? input : { build: () => input }, hidden, safe: extra.safe ?? [],
-    ...(extra.maxMs === undefined ? {} : { bounds: { maxMs: extra.maxMs } }),
+    id, origin: { ...ORIGIN, test }, status: "intended", product: "apifn",
+    entry, context, input: small === undefined ? input : { build: () => (input as Work["at"])(small) }, hidden, safe: extra.safe ?? [],
     ...(checks.length ? { expect: Object.fromEntries(checks.map((key) => [key, true])) } : {}),
   };
 }
@@ -132,8 +141,8 @@ function opening(): RedactionCase[] {
       { response: { body: JSON.stringify({ [ACCESS]: { value: leaf, type: "testplainword", note: "description" } }) }, echo: `echo ${leaf} a testplainword description` },
       [leaf, "testplainword"]),
     row(220, "long-inherited-name", "written numbers and masked containers: classifies a long inherited credential name once", "apifn.collectThenScrub",
-      { response: { body: JSON.stringify({ [`${"x".repeat(8000)}_${ACCESS}`]: Array.from({ length: 8000 }, () => "abcd1234") }) }, echo: "echo abcd1234" },
-      ["abcd1234"], { maxMs: 5_000 }),
+      (n: number): Exchange => ({ response: { body: JSON.stringify({ [`${"x".repeat(n)}_${ACCESS}`]: Array.from({ length: n }, () => "abcd1234") }) }, echo: "echo abcd1234" }),
+      ["abcd1234"], { work: [1000, 8000] }),
     row(243, "host-label", "registered host labels: never emits the label or its Punycode form", "apifn.redactUrl", [
       `https://${label}.example.test/x`, `https://${label}.example.test/x?${ACCESS}=abcd1234`,
       `https://${label.toUpperCase()}.example.test/x?${ACCESS}=abcd1234`, `https://${encode(label)}.example.test/x?${ACCESS}=abcd1234`,
@@ -145,10 +154,10 @@ function opening(): RedactionCase[] {
     ] } }),
     row(270, "auth-scheme-extent", "free-text base parity: keeps the fail-closed extent for an auth scheme before its credential", "apifn.redactText",
       `${AUTH}=Bearer ${R} rest`, [R]),
-    row(276, "interleaved-add-scrub", "registry work: does not rebuild every value on each add", "apifn.registry", {
-      add: Array.from({ length: 8000 }, (_, i) => val("interleaved", String(i).padStart(6, "0"))), interleave: "a short report line",
+    row(276, "interleaved-add-scrub", "registry work: does not rebuild every value on each add", "apifn.registry", (n: number) => ({
+      add: Array.from({ length: n }, (_, i) => val("interleaved", String(i).padStart(6, "0"))), interleave: "a short report line",
       texts: [val("interleaved", "000000")],
-    }, [val("interleaved", "000000")], { maxMs: 10_000 }),
+    }), [val("interleaved", "000000")], { work: [1000, 8000] }),
     report(301, "nested-url-echo", "round 2: reads a keyed or matrix value as a nested URL and masks its echo", two,
       nested.map((url) => request(url)), { safe: ["/cb/next=https%3A%2F%2Fidp.example.test%2Fx%3F", "/cb;next="] }),
     row(310, "keyed-url-kept", "round 2: keeps a keyed path segment holding a URL with nothing to mask", "apifn.redactUrl", kept, [], { options: { unchanged: true }, safe: [kept] }),
@@ -161,7 +170,7 @@ function opening(): RedactionCase[] {
       { ...post(JSON.stringify({ [SECRET]: [val("x!y"), number] })), diagnostics: [`got ${number}`], echo: `echo ${number}` }, [String(number)]),
     report(335, "pairs-after-malformed", "round 2: reads the readable pairs after a malformed one", two,
       [{ request: { url: GET, headers: {} }, response: { headers: [[], [AUTH, `Bearer ${two}`]], body: "" } }]),
-    row(343, "fragment-hops-work", "round 2: resolves fragment-only hops without a URL in linear work", "apifn.collectThenScrub", manyHops(16_000), [], { maxMs: 10_000, safe: ["h.example.test"] }),
+    row(343, "fragment-hops-work", "round 2: resolves fragment-only hops without a URL in linear work", "apifn.collectThenScrub", manyHops, [], { work: [2000, 16_000], safe: ["h.example.test"] }),
   ];
 }
 
@@ -246,29 +255,29 @@ function captureRounds(): RedactionCase[] {
   const P = val("xml", "password");
   const past = (attribute: string) => `<password ${attribute}>${six}</password> tail`;
   return [
-    report(386, "nested-url", "round 3: keyed head and matrix values are masked, captured and keep their safe parts", three, build(threeForms, threePositions), { safe: ["safe.example.test"] }),
+    report(386, "nested-url", "round 3: keyed head and matrix values are masked, captured and keep their safe parts", three, build(threeForms, threePositions), { safe: ["safe.example.test"], options: { keeps: Array(threeForms.length * 4).fill("safe.example.test") } }),
     row(393, "spanning-url-kept", "round 3: keeps a spanning URL with nothing to mask as written", "apifn.collectThenScrub",
-      threePositions.map((position) => position(spanningKept)), [], { safe: [spanningKept] }),
+      threePositions.map((position) => position(spanningKept)), [], { safe: [spanningKept], options: { keeps: Array(4).fill(spanningKept) } }),
     row(398, "non-special-path-kept", "round 3: keeps a non-special scheme's path, cuts a spanning userinfo URL whole", "apifn.redactUrl", [
       `${H}/a;next=custom:/users@example.test/profile`, `${H}/a;next=https://u%2F${three}%40o.example.test/x`, `${H}/a;next=//u:${three}@o.example.test/x`,
     ], [three], { options: { expected: [`${H}/a;next=custom:/users@example.test/profile`, `${H}/a;next=${MARK}//${MARK}/${MARK}`, `${H}/a;next=//o.example.test/x`] } }),
     report(398, "userinfo-password-captured", "round 3: captures the password of a userinfo the parser reads", three, [REQUEST_URL(`${H}/a;next=//u:${three}@o.example.test/x`)]),
     row(409, "segment-run-work", "round 3: reads a run of scheme segments in linear work", "apifn.collectThenScrub",
-      [...run("a;x=https:", 2000), ...run("next=https%3A", 2000)], [], { maxMs: 30_000, safe: ["a;x=https:", "next=https%3A"] }),
+      (n: number) => [...run("a;x=https:", n), ...run("next=https%3A", n)], [], { work: [250, 2000], safe: ["a;x=https:", "next=https%3A"] }),
     report(438, "code-exchange-forms", "round 3: a code exchange in every pair form the walker reads", three,
       [...exchangeBodies.map(exchange), ...exchangeBodies.slice(0, 4).map((body) => exchange(JSON.parse(body)))]),
     row(448, "number-and-bigint-leaf", "round 3: captures a number or bigint leaf inside a masked container in every diagnostic position", "apifn.collectThenScrub",
       product([Number(digits), BigInt(digits)], ["expected", "actual"]).map(([leaf, place]): Exchange => ({ diagnostics: [[{ passed: false, [place]: { [SECRET]: [leaf] } }]], echo: echoOf(digits) })),
       [digits]),
     report(463, "relative-hop-base", "round 3: a URL header after a hop without its URL is captured", three,
-      relativeHops.map((redirects) => response({ headers: { location: `http:/${ACCESS}=${three}` }, redirects }))),
+      relativeHops.map((redirects) => response({ headers: { location: `http:/${ACCESS}=${three}` }, redirects })), { options: { complete: true } }),
     report(494, "scheme-as-parsed", "round 4: a path's scheme test reads the value as the URL parser does", four,
-      build(schemePaths, [REQUEST_URL, LOCATION]), { safe: ["safe.example.test"] }),
+      build(schemePaths, [REQUEST_URL, LOCATION]), { safe: ["safe.example.test"], options: { keeps: Array(schemePaths.length * 2).fill("safe.example.test") } }),
     report(510, "duplicate-pair-members", "round 4: a duplicate member in a grant pair makes the body an exchange", C, pairBodies.map(exchange)),
     report(522, "wide-container", "round 4: captures a credential in a container wider than any argument list", four,
-      [JSON.stringify(wide()), wide(), { items: wide() }].map((body) => post(body)), { maxMs: 30_000 }),
-    report(538, "unknown-hop-base", "round 4: a hop Location with an unknown base is collected", four, hops.map((redirects) => response({ redirects }))),
-    report(569, "outer-and-nested", "round 5: the outer path reader and the nested reading both apply", five, build([...outer, ...cutScheme], FOUR), { safe: ["safe.example.test"] }),
+      [JSON.stringify(wide()), wide(), { items: wide() }].map((body) => post(body))),
+    report(538, "unknown-hop-base", "round 4: a hop Location with an unknown base is collected", four, hops.map((redirects) => response({ redirects })), { options: { complete: true } }),
+    report(569, "outer-and-nested", "round 5: the outer path reader and the nested reading both apply", five, build([...outer, ...cutScheme], FOUR), { safe: ["safe.example.test"], options: { keeps: Array((outer.length + cutScheme.length) * 4).fill("safe.example.test") } }),
     row(576, "outer-matrix-no-registry", "round 5: masks an outer matrix credential with no registry", "apifn.redactUrl",
       [`${api}/cb/next=https:;session=${five}/safe.example.test/x`, `${api}/cb/next=//safe.example.test/x;session=${five}`], [five]),
     row(580, "scheme-relative-kept", "round 5: keeps a scheme-relative value with nothing to mask", "apifn.redactUrl",
@@ -290,9 +299,9 @@ function captureRounds(): RedactionCase[] {
       ["/cb/next=/%2Fsafe.example.test/x", "/cb/next=%5C/safe.example.test/x", "/cb;next=https:;y=1/safe.example.test/x"].map((path) => `${api}${path}`), [],
       { options: { unchanged: true }, safe: ["safe.example.test/x"] }),
     row(708, "matrix-run-work", "round 6: reads a run of matrix segments in linear work", "apifn.collectThenScrub",
-      [...run("a;x=https:;y=1", 2000), ...run("next=/%2Fh", 2000), ...run("a;x=;x=;x=", 2000)], [], { maxMs: 60_000, safe: ["a;x=https:;y=1"] }),
+      (n: number) => [...run("a;x=https:;y=1", n), ...run("next=/%2Fh", n), ...run("a;x=;x=;x=", n)], [], { work: [250, 2000], safe: ["a;x=https:;y=1"] }),
     report(726, "cookie-pieces", "round 6: a cookie with a 140k-piece quoted value still captures the pair after it", six,
-      ["cookie", "set-cookie"].map((header) => request(GET, { headers: { [header]: `a="${Array(140_000).fill("a").join("\\\\")}"; sid=${six}` } })), { maxMs: 30_000 }),
+      ["cookie", "set-cookie"].map((header) => request(GET, { headers: { [header]: `a="${Array(140_000).fill("a").join("\\\\")}"; sid=${six}` } }))),
     row(741, "start-tag-past-window", "round 6: a start tag past the window fails closed", "apifn.redactText", [
       past(`a="${"x".repeat(300)}"`), past(`a='${"x".repeat(300)}'`), `<password hint="</password>">${P}</password> safe tail`, `<password>${P}</password> safe tail`,
     ], [six, P], { options: { stable: true, keeps: ["</password> tail", "</password> tail", "</password> safe tail", "</password> safe tail"] } }),
@@ -373,7 +382,8 @@ function middleRounds(): RedactionCase[] {
   const matrixPaths = [
     (n: number) => `/x${";a=q".repeat(n)}/${"b".repeat(n)}`, (n: number) => `/x${";a=q".repeat(n)}/${"%62".repeat(n)}`,
     (n: number) => `/x${";a=".repeat(n)}/${"b".repeat(n)}`, (n: number) => `/x${";a=".repeat(n)}${"/".repeat(n)}b`,
-  ].map((path) => urlOf(path(16_000)));
+  ];
+  const matrixRows = (n: number): string[] => matrixPaths.map((path) => urlOf(path(n)));
   const elements: Array<[string, string]> = [["<password>", "</password>"], ["<password a='1'>", "</password>"], ["<ns:password>", "</ns:password>"]];
   return [
     report(785, "dropped-duplicate-owner", "round 7: a dropped duplicate keeps the owner the walker gives the kept member", seven,
@@ -391,23 +401,23 @@ function middleRounds(): RedactionCase[] {
     row(866, "marker-then-character", "round 7: a marked value ends where the base pattern ends, whatever follows the marker", "apifn.redactText",
       chars.map((c) => `token=${MARK}${c}${seven}&x=2 rest`), [seven], { options: { expected: all(chars, `token=${MARK}&x=2 rest`) } }),
     row(876, "registry-linear-runs", "round 7: a scrub is linear for any registry and never throws", "apifn.registry",
-      { add: onesValues, texts: [ones(25_000), run68, ones(400_000)] }, [], { maxMs: 30_000, safe: [ones(25_000)], options: { keeps: [ones(25_000), `${MARK} `.repeat(run68.length / 69), ""] } }),
-    row(876, "registry-linear-runs-text", "round 7: a scrub is linear for any registry and never throws", "apifn.redactText", [ones(25_000), run68], [], { register: onesValues, maxMs: 30_000, safe: [ones(68)] }),
+      { add: onesValues, texts: [ones(25_000), run68, ones(400_000)] }, [], { safe: [ones(25_000)], options: { keeps: [ones(25_000), `${MARK} `.repeat(run68.length / 69), ""] } }),
+    row(876, "registry-linear-runs-text", "round 7: a scrub is linear for any registry and never throws", "apifn.redactText", [ones(25_000), run68], [], { register: onesValues, safe: [ones(68)] }),
     report(914, "matrix-values", "round 8: every matrix value, not only the last, gets the spanning readings", eight,
       product(matrix, positions).map(([path, position]) => position(urlOf(path)))),
     row(919, "matrix-parameter-kept", "round 8: keeps the outer matrix parameter after the nested URL it masks", "apifn.redactUrl", urlOf(matrix[0]), [eight],
       { options: { expected: [urlOf("/x;next=%2F;mode=1/other.example.test/t")] } }),
     row(923, "encoded-slash-kept", "round 8: an encoded slash in an earlier matrix value stays as written and complete", "apifn.collectThenScrub",
-      request(urlOf("/x;a=%2F;b=1/safe/path")), [], { safe: [urlOf("/x;a=%2F;b=1/safe/path")] }),
-    row(928, "scheme-values-work", "round 8: stays linear over a run of distinct scheme values before userinfo", "apifn.redactUrl", schemeRun(16_000), [], { maxMs: 10_000, safe: ["h.example.test"] }),
+      request(urlOf("/x;a=%2F;b=1/safe/path")), [], { safe: [urlOf("/x;a=%2F;b=1/safe/path")], options: { complete: true } }),
+    row(928, "scheme-values-work", "round 8: stays linear over a run of distinct scheme values before userinfo", "apifn.redactUrl", schemeRun, [], { work: [2000, 16_000], safe: ["h.example.test"] }),
     row(935, "segment-scan-work", "round 8: the segment parameter test is one linear pass", "apifn.collectThenScrub",
-      ["%3F", "%23"].map((unit) => request(urlOf(`/${unit.repeat(64_000)}`))), [], { maxMs: 30_000, safe: ["h.example.test"] }),
+      (n: number) => ["%3F", "%23"].map((unit) => request(urlOf(`/${unit.repeat(n)}`))), [], { work: [8000, 64_000], safe: ["h.example.test"] }),
     row(946, "namespaced-start", "round 8: a start tag is recognized whatever its namespace prefix", "apifn.redactText", tagged, [eight], { options: { stable: true } }),
     report(960, "tuple-slot", "round 8: a duplicate in slot 1 of a [name, value] pair is registered", eight, [slot((inner) => inner), slot(deep)]),
     row(960, "three-element-slot", "round 8: a duplicate in a three-element array is not registered", "apifn.collectThenScrub",
       [slot((inner) => inner, ",false"), slot(deep, ",false")].map((one): Exchange => ({ ...one, echo: echoOf(eight) })), [], { safe: [echoOf(eight)], options: { keeps: Array(2).fill(echoOf(eight)) } }),
     row(964, "nested-duplicates-work", "round 8: D nested objects with D duplicates under a pair value are read in linear work", "apifn.collectThenScrub",
-      post(nestedDuplicates(8_000)), [], { maxMs: 10_000, safe: [`${H}/t`] }),
+      (n: number) => post(nestedDuplicates(n)), [], { work: [1000, 8000], safe: [`${H}/t`] }),
     row(983, "escape-spans", "round 8: a span maps to exactly the escapes that encode it", "apifn.redactUrl", escapes.map(([path]) => urlOf(path)), [enc("test secret")],
       { register: [secret], options: { expected: escapes.map(([, out]) => urlOf(out)) } }),
     row(1019, "nested-host-case", "round 9: every nested reading compares its host as the explicit https: form does", "apifn.redactUrl",
@@ -422,13 +432,13 @@ function middleRounds(): RedactionCase[] {
       { register: written.map(decodeLoose), options: { expected: all(offsets, urlOf(offsetOut)) } }),
     row(1067, "offset-map-location", "round 9: the offset map decodes exactly as percentDecode does", "apifn.redactHeaders", offsets.map(location), written,
       { register: written.map(decodeLoose), options: { base: `${H}/a/`, expected: all(offsets, JSON.stringify(location(offsetOut))) } }),
-    row(1088, "matrix-read-work", "round 9: a path's matrix values are emitted in linear work", "apifn.redactUrl", matrixPaths, [], { maxMs: 30_000, safe: ["h.example.test"] }),
-    row(1088, "matrix-collect-work", "round 9: a path's matrix values are collected in linear work", "apifn.collectThenScrub", matrixPaths.map((url) => request(url)), [], { maxMs: 60_000, safe: ["h.example.test"] }),
+    row(1088, "matrix-read-work", "round 9: a path's matrix values are emitted in linear work", "apifn.redactUrl", matrixRows, [], { work: [2000, 16_000], safe: ["h.example.test"] }),
+    row(1088, "matrix-collect-work", "round 9: a path's matrix values are collected in linear work", "apifn.collectThenScrub", (n: number) => matrixRows(n).map((url) => request(url)), [], { work: [2000, 16_000], safe: ["h.example.test"] }),
     row(1093, "matrix-among-many", "round 9: a matrix value among many still masks its nested URL's credential", "apifn.redactUrl",
       urlOf(`/x${";a=q".repeat(50)};next=//safe.example.test/x%3F${ACCESS}%3D${nine}`), [nine], { safe: ["safe.example.test"] }),
     row(1107, "adjacent-elements", "round 9: adjacent elements each have their content masked", "apifn.redactText", elements.map(([open, close]) => `${open}${nine}${close}`.repeat(3)), [nine],
       { options: { expected: elements.map(([open, close]) => `${open}${MARK}${close}`.repeat(3)) } }),
-    row(1107, "adjacent-elements-work", "round 9: adjacent elements are read in one forward pass", "apifn.redactText", elements.map(([open, close]) => `${open}masked${close}`.repeat(8_000)), ["masked"], { maxMs: 10_000 }),
+    row(1107, "adjacent-elements-work", "round 9: adjacent elements are read in one forward pass", "apifn.redactText", (n: number) => elements.map(([open, close]) => `${open}masked${close}`.repeat(n)), ["masked"], { work: [1000, 8000] }),
   ];
 }
 
@@ -562,7 +572,7 @@ function laterRounds(): RedactionCase[] {
     row(1246, "element-over-url-token", "round 10: an element takes precedence over a coincident URL token", "apifn.redactText",
       `<ns:password>test?${ten}</ns:password> and ${H}/?token=${member}`, [ten, member], { options: { expected: [`<ns:password>${MARK}</ns:password> and ${H}/?token=${MARK}`] } }),
     row(1261, "element-window-work", "round 10: every per-element read stays in the element's own tag window", "apifn.redactText",
-      windows.map((element) => element.repeat(8_000)), [], { maxMs: 30_000, safe: ["</password>"] }),
+      (n: number) => windows.map((element) => element.repeat(n)), [], { work: [1000, 8000], safe: ["</password>"] }),
     row(1293, "special-scheme-host", "round 11: a special scheme then any slashes is read for its host at every nested position", "apifn.redactUrl",
       special, written, { register: [hostName, accented], options: { base: `${H}/z/`, absent: forbidden, keeps: all(special, "keep-after") } }),
     row(1300, "special-scheme-unknown", "round 11: an unknown host in any of these positions stays as written", "apifn.redactUrl",
@@ -574,8 +584,8 @@ function laterRounds(): RedactionCase[] {
       [urlOf(`/x?q=test-prefix=${inner}&r=keep-after`), urlOf(`/x;m=test-prefix=${inner};r=1/keep-after`)], [inner],
       { register: [inner], options: { expected: [urlOf(`/x?q=test-prefix=${MARK}&r=keep-after`), urlOf(`/x;m=test-prefix=${MARK};r=1/keep-after`)] } }),
     row(1339, "component-union-work", "round 11: work stays linear with a union in every part", "apifn.redactUrl",
-      urlOf(`/x?${Array.from({ length: 8_000 }, (_, i) => `k${i}=test-prefix:test-inner%2Dvalue`).join("&")}`), ["test-inner"],
-      { register: [inner, outers[0], outers[1]], maxMs: 10_000 }),
+      (n: number) => urlOf(`/x?${Array.from({ length: n }, (_, i) => `k${i}=test-prefix:test-inner%2Dvalue`).join("&")}`), ["test-inner"],
+      { register: [inner, outers[0], outers[1]], work: [1000, 8000] }),
     row(1362, "strong-ancestor", "round 11: what a strong ancestor masks is registered", "apifn.collectThenScrub", strong, values.map(String)),
     row(1378, "dropped-name-stateless", "round 11: the stateless emitter masks a dropped pair's value", "apifn.redactBody", members, [hidden],
       { options: { contentType: "application/json", keeps: all(members, "label") } }),
@@ -610,7 +620,6 @@ function lastRounds(): RedactionCase[] {
     const pair = `{"name":"${ACCESS}","value":${JSON.stringify(item)},"name":"label"}`;
     return [pair, `[${pair}]`];
   });
-  const droppedAbsent = [...droppedValues.map((item) => `"value":${JSON.stringify(item)}`), inner];
 
   const leaves = ["123456789", `"${hidden}"`, "12345678901234567890"];
   const leafShapes: Array<(leaf: string) => string> = [
@@ -618,6 +627,7 @@ function lastRounds(): RedactionCase[] {
     (leaf) => `{"name":"${ACCESS}","value":${leaf},"name":"label","echo":${leaf}}`,
   ];
   const leafBodies = product(leaves, leafShapes).map(([leaf, make]) => make(leaf));
+  const droppedPairRows = leafBodies.map((body) => body.includes('"name":"label"'));
 
   const separatorCodes: Record<string, string> = { "=": "%3D", ":": "%3A", "/": "%2F", ";": "%3B" };
   const pieces = Object.entries(separatorCodes).flatMap(([separator, code]) =>
@@ -656,11 +666,14 @@ function lastRounds(): RedactionCase[] {
   const maskedRefs = maskedForms.flatMap(([head, keep]) => ["%3f", "%3F"].flatMap((escape) =>
     ["", "/s1", "/s1/s2"].map((suffix) => ({ ref: `${head(escape)}${ACCESS}%3d${hidden}%26r%3da%2fb${suffix}`, keep }))));
 
+  const tokenBody = (side: "request" | "response", body: string): Exchange =>
+    (side === "request" ? { request: { url: `${H}/token`, headers: JSON_TYPE, body } } : { response: { headers: JSON_TYPE, body } });
   const leaf = "testonlyletters";
   const aliasShapes: Array<[unknown, string]> = [[leaf, leaf], [4321, "4321"], [{ x: 4321 }, "4321"], [[leaf], leaf], [{ a: { b: leaf } }, leaf]];
   const aliasRows = product(["name first", "param first"], ["state", "x"]).flatMap(([order, weak]) => aliasShapes.map(([value, echo]) => {
     const pair = order === "name first" ? { name: weak, param: "code", value } : { param: "code", name: weak, value };
-    return { body: JSON.stringify({ ...pair, grant_type: "authorization_code" }), echo: `echo ${echo}` };
+    const direct = JSON.stringify({ code: value, grant_type: "authorization_code" });
+    return { body: JSON.stringify({ ...pair, grant_type: "authorization_code" }), direct, echo: `echo ${echo}` };
   }));
 
   const keys = [ACCESS, "echo", "max_tokens", "X-Credential-Count"];
@@ -696,7 +709,7 @@ function lastRounds(): RedactionCase[] {
     const start = lead || "https://safe.test/cb";
     const text = crossed === 0 ? `${lead} ${element(`https://safe.test?q=${content}`, attribute)}${suffix}`
       : `${start}${element(content, attribute)}${crossed === 2 ? element(content, attribute) : ""}${suffix}`;
-    return { text, keep: [keep, ...(attribute ? ['hint="'] : [])] };
+    return { text, keep: [keep, ...(attribute ? ['hint="', '">'] : [])] };
   }))));
 
   const overlaps = ["https://safe.test/cb<password>x</password>#", "<password>https://safe.test?q=x</password>#"];
@@ -731,7 +744,10 @@ function lastRounds(): RedactionCase[] {
   const policies = product(["name first", "param first"], aliasPairs).flatMap(([order, [first, second]]) => counts.flatMap((value): Exchange[] => {
     const pair = order === "name first" ? { name: first, param: second, value } : { param: second, name: first, value };
     const body = JSON.stringify({ ...pair, grant_type: "authorization_code" });
-    return [{ request: { url: `${H}/token`, headers: JSON_TYPE, body } }, { response: { headers: JSON_TYPE, body } }];
+    return (["request", "response"] as const).map((side): Exchange => ({
+      ...tokenBody(side, body),
+      controls: [first, second].map((name) => ({ ...tokenBody(side, JSON.stringify({ [name]: value, grant_type: "authorization_code" })), echo: "echo 123456789" })),
+    }));
   }));
 
   const uncaptured = (one: Exchange): boolean => one.response !== undefined && String(one.response.body).includes('"code"') && String(one.response.body).includes("x-auth-token-count");
@@ -746,16 +762,16 @@ function lastRounds(): RedactionCase[] {
 
   return [
     row(1437, "weak-alias-request", "round 12: one owner decision per pair whatever the alias order (request)", "apifn.collectThenScrub",
-      weakPairs.map(tokenRequest), ["testonlyletters"]),
+      weakPairs.map(tokenRequest), ["testonlyletters"], { options: { member: weakPairs.map(() => true) } }),
     row(1437, "weak-alias-response", "round 12: one owner decision per pair whatever the alias order (response)", "apifn.collectThenScrub",
-      weakPairs.map(tokenResponse), [], { safe: ["echo testonlyletters"], options: { keeps: all(weakPairs, "echo testonlyletters"), absent: ['"value":"testonlyletters"'] } }),
+      weakPairs.map(tokenResponse), [], { safe: ["echo testonlyletters"], options: { keeps: all(weakPairs, "echo testonlyletters"), member: weakPairs.map(() => true) } }),
     row(1461, "dropped-pair-stateless", "round 12: a dropped value is masked by position or the body withheld", "apifn.redactBody", droppedBodies, [inner],
-      { options: { contentType: json, absent: droppedAbsent } }),
+      { options: { contentType: json, absent: [inner], member: droppedBodies.map(() => "within") } }),
     row(1461, "dropped-pair-collected", "round 12: a dropped value is never emitted after collection", "apifn.collectThenScrub",
-      droppedBodies.map((body): Exchange => ({ response: { headers: JSON_TYPE, body } })), [inner], { options: { absent: droppedAbsent } }),
-    row(1485, "valid-json-stateless", "round 12: valid JSON in gives valid JSON out", "apifn.redactBody", leafBodies, [], { safe: [ACCESS], options: { contentType: json, parses: true } }),
+      droppedBodies.map((body): Exchange => ({ response: { headers: JSON_TYPE, body } })), [inner], { options: { absent: [inner], member: droppedBodies.map(() => "within") } }),
+    row(1485, "valid-json-stateless", "round 12: valid JSON in gives valid JSON out", "apifn.redactBody", leafBodies, [], { safe: [ACCESS], options: { contentType: json, parses: true, member: droppedPairRows } }),
     row(1485, "valid-json-collected", "round 12: valid JSON in gives valid JSON out after collection", "apifn.collectThenScrub",
-      leafBodies.map((body): Exchange => ({ response: { headers: JSON_TYPE, body } })), [], { safe: [ACCESS], options: { parses: true } }),
+      leafBodies.map((body): Exchange => ({ response: { headers: JSON_TYPE, body } })), [], { safe: [ACCESS], options: { parses: true, member: droppedPairRows } }),
     ...pieceCases("inner-registered", [...prefixed, hidden]),
     ...pieceCases("outer-only", prefixed),
     row(1520, "whole-component-unregistered", "round 12: with nothing registered the component stays as written", "apifn.redactUrl",
@@ -765,12 +781,13 @@ function lastRounds(): RedactionCase[] {
     row(1545, "token-without-element", "round 12: a URL token without an element keeps its own structured redaction", "apifn.redactText",
       `see ${H}/cb?${SECRET}=${hidden} end`, [hidden], { options: { expected: [`see ${H}/cb?${SECRET}=${MARK} end`] } }),
     row(1560, "segments-unmasked", "round 12: only masked bytes change and the resolved path keeps its segments", "apifn.redactUrl", encodedRefs, [hidden],
-      { options: { base: reference, segments: true } }),
+      { options: { base: reference, segments: "masked", keeps: encodedRefs.map((ref) => /keep%3f/i.exec(ref) ? ref.slice(ref.indexOf("keep"), ref.indexOf("%3d") + 3) : "") } }),
     row(1605, "alias-leaf-request", "round 13: the leaf is captured as a direct code member's is (request)", "apifn.collectThenScrub",
-      aliasRows.map(({ body, echo }): Exchange => ({ request: { url: `${H}/token`, headers: JSON_TYPE, body }, echo })), [leaf, "4321"]),
+      aliasRows.map(({ body, direct, echo }): Exchange => ({ ...tokenBody("request", body), echo, controls: [{ ...tokenBody("request", direct), echo }] })), [leaf, "4321"],
+      { options: { member: aliasRows.map(() => true), parity: true } }),
     row(1605, "alias-leaf-response", "round 13: a response keeps the generic-code policy", "apifn.collectThenScrub",
-      aliasRows.map(({ body, echo }): Exchange => ({ response: { headers: JSON_TYPE, body }, echo })), [],
-      { safe: [`echo ${leaf}`, "echo 4321"], options: { keeps: aliasRows.map((one) => one.echo) } }),
+      aliasRows.map(({ body, direct, echo }): Exchange => ({ ...tokenBody("response", body), echo, controls: [{ ...tokenBody("response", direct), echo }] })), [],
+      { safe: [`echo ${leaf}`, "echo 4321"], options: { keeps: aliasRows.map((one) => one.echo), member: aliasRows.map(() => true), parity: true } }),
     row(1622, "registered-number", "round 13: a registered value is masked as a JSON value under any key", "apifn.redactBody", keyed.map((one) => one.body), ["123456789"],
       { register: ["123456789"], options: counted }),
     row(1622, "unregistered-number-kept", "round 13: an unregistered count or echo is kept", "apifn.redactBody",
@@ -787,12 +804,12 @@ function lastRounds(): RedactionCase[] {
     row(1712, "overlap-echoes-10k", "round 13: no input-sized list is spread into a call", "apifn.redactText", echoes(10_000), [hidden],
       { register: [hidden], options: { keeps: all(overlaps, "!safe") } }),
     row(1712, "overlap-echoes-wide", "round 13: no input-sized list is spread into a call", "apifn.redactText", [...echoes(130_000), ...echoes(500_000)], [hidden],
-      { register: [hidden], maxMs: 60_000, options: { keeps: Array(4).fill("!safe") } }),
-    row(1722, "overlap-echoes-work", "round 13: registry echoes after an overlap are read in linear time", "apifn.redactText", echoes(160_000), [hidden], { register: [hidden], maxMs: 30_000 }),
+      { register: [hidden], options: { keeps: Array(4).fill("!safe") } }),
+    row(1722, "overlap-echoes-work", "round 13: registry echoes after an overlap are read in linear time", "apifn.redactText", (n: number) => echoes(n), [hidden], { register: [hidden], work: [20_000, 160_000] }),
     row(1737, "chained-elements-work", "round 13: chained elements and URLs after them are read in linear time", "apifn.redactText",
-      `<password>https://safe.test?q=x</password>https://u:${hidden}@h.example/cb`.repeat(16_000), [hidden], { register: [hidden], maxMs: 30_000 }),
+      (n: number) => `<password>https://safe.test?q=x</password>https://u:${hidden}@h.example/cb`.repeat(n), [hidden], { register: [hidden], work: [2000, 16_000] }),
     row(1764, "matrix-segments", "round 13: masks map onto the written bytes and outer matrix parameters keep their segment", "apifn.redactUrl", maskedRefs.map((one) => one.ref), [hidden],
-      { options: { base: reference, segments: true, keeps: maskedRefs.map((one) => one.keep) } }),
+      { options: { base: reference, segments: "masked", keeps: maskedRefs.map((one) => one.keep) } }),
     row(1796, "later-candidate-url", "round 14: an unchanged reading never stops a later spanning candidate", "apifn.redactUrl", candidates.map((path) => urlOf(`/${path}`)), [password]),
     row(1796, "later-candidate-location", "round 14: an unchanged reading never stops a later spanning candidate", "apifn.redactHeaders", candidates.map((path) => location(`../${path}`)), [password],
       { options: { base: HOP } }),
@@ -801,22 +818,23 @@ function lastRounds(): RedactionCase[] {
     row(1811, "candidate-limit", "round 14: past 16 unchanged candidates the path is cut", "apifn.redactUrl", [1, 16, 17, 40, 3].map(unchangedRun), [password],
       { options: { keeps: ["", "", "", "", ";x2=custom:;other=%2F;mode=ok/other.example.test/p"] } }),
     row(1835, "nested-written-segments", "round 14: a nested reading's masks are mapped onto the written path", "apifn.redactHeaders", nestedRefs.map((one) => location(one.ref)), [hidden, "HOST.example.test"],
-      { register: ["host.example.test"], options: { base: HOP, segments: true, keeps: nestedRefs.map((one) => one.keep), absent: ["host.example.test"] } }),
+      { register: ["host.example.test"], options: { base: HOP, segments: true, keeps: nestedRefs.map((one) => one.keep), absent: ["host.example.test", hidden], decoded: true } }),
     row(1848, "scheme-relative-userinfo", "round 14: a scheme-relative nested URL keeps its segments, userinfo removed", "apifn.redactHeaders",
       [location(`../x;next=%2F;mode=1/u:${hidden}@other.example.test/t`), location(`../x;next=https:u:${hidden}@h.example.test;m=1/tail`)], [hidden],
       { options: { base: HOP, expected: [JSON.stringify(location("../x;next=%2F;mode=1/other.example.test/t")), JSON.stringify(location("../x;next=https:h.example.test;m=1/tail"))] } }),
     row(1866, "written-known-url", "round 14: known values are read on the written component and every normalized reading", "apifn.redactUrl", writtenUrls.map((one) => one.ref), ["test-prefix", "test-inner"],
-      { register: knownValues.map((one) => one.value), options: { keeps: writtenUrls.map((one) => one.keep) } }),
+      { register: knownValues.map((one) => one.value), options: { keeps: writtenUrls.map((one) => one.keep), absent: ["test-prefix", "test-inner"], decoded: true } }),
     row(1866, "written-known-location", "round 14: known values are read on a relative Location's written path", "apifn.redactHeaders", writtenLocations.map((one) => location(one.ref)), ["test-prefix", "test-inner"],
-      { register: knownValues.map((one) => one.value), options: { base: HOP, keeps: writtenLocations.map((one) => one.keep) } }),
+      { register: knownValues.map((one) => one.value), options: { base: HOP, keeps: writtenLocations.map((one) => one.keep), absent: ["test-prefix", "test-inner"], decoded: true } }),
     row(1876, "backslash-kept", "round 14: keeps a relative path's backslash when nothing in the path is masked", "apifn.redactHeaders", location(`..\\cb?${ACCESS}=${hidden}`), [hidden],
       { options: { base: HOP, expected: [JSON.stringify(location(`..\\cb?${ACCESS}=${MARK}`))] } }),
     report(1903, "alias-policies", "round 14: each alias's policy is tried until one accepts the value", "123456789", policies.filter((one) => !uncaptured(one)),
-      { options: { redactHeaders: ["X-Credential-Count"] } }),
+      { options: { redactHeaders: ["X-Credential-Count"], parity: true } }),
     row(1903, "alias-policies-uncaptured", "round 14: a value no alias's direct member captures stays unregistered", "apifn.collectThenScrub",
-      collected("123456789", policies.filter(uncaptured)), [], { safe: ["echo 123456789"], options: { redactHeaders: ["X-Credential-Count"], keeps: all(policies.filter(uncaptured), "echo 123456789") } }),
+      collected("123456789", policies.filter(uncaptured)), [], { safe: ["echo 123456789"], options: { redactHeaders: ["X-Credential-Count"], keeps: all(policies.filter(uncaptured), "echo 123456789"), parity: true } }),
     row(1926, "written-number-registry", "round 14: a number is compared by its written spelling and the integer it denotes", "apifn.collectThenScrub",
-      product(numbers, registrations).map(([number, one]): Exchange => ({ request: one, response: { headers: JSON_TYPE, body: `{"echo":${number}}` } })), [digits.slice(0, 16)], { options: { parses: true } }),
+      product(numbers, registrations).map(([number, one]): Exchange => ({ ...(one === registrations[0] ? { request: one } : { response: one }), emit: `{"echo":${number}}` })),
+      [digits.slice(0, 16)], { options: { parses: true } }),
     row(1926, "written-number-stateless", "round 14: a credential member's number is masked in every written spelling", "apifn.redactBody",
       numbers.map((number) => `{"${ACCESS}":${number}}`), [digits.slice(0, 16)], { options: { contentType: json, parses: true } }),
     row(1932, "unregistered-kept", "round 14: an unregistered number, a number inside a string and a key are kept", "apifn.redactBody",
