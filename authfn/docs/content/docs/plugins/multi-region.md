@@ -192,7 +192,8 @@ and clears the abandoned or ownerless entry.
 
 - `authfn.region.lookup` — successful lookup (every privileged route).
 - `authfn.region.lookup.conflict` — registration race lost.
-- `authfn.region.lookup` with outcome `release-failed` — a failed password sign-up could not undo its own entry.
+- `authfn.region.lookup` with outcome `release-failed` — writing the region profile failed during a password sign-up and its claim could not be undone then.
+- `authfn.password.signup.rollback_failed` — a failed password sign-up could not undo its claim or remove its local rows. `failures` names what is left.
 
 ## Client integration
 
