@@ -23,6 +23,7 @@ import { SendfnDb, FindEventParams } from './database/sendfn-db';
 import { EmailService } from './email/service';
 import { AwsSesAdapter } from 'sendfn/adapters/aws-ses'; // Just for type or default? No, strictly DI now?
 import type { EmailProvider } from './email/provider';
+import { resolveEmailProviderList } from './email/failover';
 import { TemplateEngine, TemplateRegistry } from './templates/engine';
 import { PushService } from './push/service';
 import { FcmProvider } from './push/fcm';
@@ -305,7 +306,19 @@ export class Sendfn implements SendfnClient {
     this.deviceManager = new DeviceTokenManager(this.db);
 
     // Initialize Email Service if Provider is provided
-    if (config.emailProvider) {
+    const emailProviders = resolveEmailProviderList(config);
+    if (emailProviders) {
+        // Each provider is initialized when a message first reaches it, so a failure moves on to the next one.
+        this.emailService = new EmailService(
+            emailProviders[0]!,
+            this.db,
+            templateEngine,
+            this.templateRegistry,
+            config.email || { fromEmail: 'noreply@example.com' },
+            config.options || {},
+            { providers: emailProviders, failoverOnUncertain: config.failoverOnUncertain === true }
+        );
+    } else if (config.emailProvider) {
         this.emailProvider = config.emailProvider;
         this.emailInitialization = trackInitialization(config.emailProvider.initialize());
 
@@ -709,7 +722,8 @@ export class Sendfn implements SendfnClient {
         throw new EmailProviderError("Email provider not configured");
     }
     return this.withTypedError(async () => {
-      await this.emailInitialization;
+      // A list has none: its service has to know of the send before a close() that follows.
+      if (this.emailProvider) await this.emailInitialization;
       return this.emailService!.sendEmail(params);
     }, EmailProviderError);
   }
@@ -719,7 +733,7 @@ export class Sendfn implements SendfnClient {
         throw new EmailProviderError("Email provider not configured");
     }
     return this.withTypedError(async () => {
-      await this.emailInitialization;
+      if (this.emailProvider) await this.emailInitialization;
       return this.emailService!.sendBulkEmail(recipients);
     }, EmailProviderError);
   }
@@ -897,6 +911,9 @@ export class Sendfn implements SendfnClient {
 
     if (this.emailProvider) {
       resources.add(this.emailProvider);
+    } else if (this.emailService) {
+      // With a list, the service finishes its running sends and closes every provider.
+      resources.add(this.emailService);
     }
     if (this.smsProvider) {
       resources.add(this.smsProvider);

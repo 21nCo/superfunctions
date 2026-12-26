@@ -36,6 +36,32 @@ export interface EmailFailoverOptions {
   failoverOnUncertain?: boolean;
 }
 
+/** Same-provider retries of a failure the provider called retryable, before the next provider is tried. */
+export interface EmailRetryOptions {
+  /** Tries per provider. Default 1. */
+  retryAttempts?: number;
+  /** Milliseconds between two tries. Default 0. */
+  retryDelay?: number;
+}
+
+export interface EmailFailoverSendOptions {
+  /** Key for a request without one, so a provider that supports keys sends a retried message once. */
+  retryKey?: string;
+  /**
+   * Asked after each failed provider: whether an earlier or parallel send of the
+   * same message may have been accepted. The failure is then `uncertain`.
+   */
+  mayHaveSent?(): boolean;
+  /** Runs before the next provider is tried; when it throws, nothing more is sent. */
+  beforeFailover?(failover: EmailFailoverStep): Promise<void>;
+}
+
+export interface EmailFailoverStep {
+  /** Every provider tried so far, in order; the last one just failed. */
+  attempts: readonly EmailSendAttempt[];
+  next: EmailProvider;
+}
+
 export interface EmailFailoverResult {
   /** The provider that sent the message. */
   provider: EmailProvider;
@@ -47,7 +73,7 @@ export interface EmailFailoverResult {
 }
 
 export interface EmailFailoverRunner {
-  send(request: SendEmailRequest): Promise<EmailFailoverResult>;
+  send(request: SendEmailRequest, options?: EmailFailoverSendOptions): Promise<EmailFailoverResult>;
   close(): Promise<void>;
 }
 
@@ -58,6 +84,8 @@ interface AttemptFailure {
   retryable: boolean;
   cause?: unknown;
 }
+
+type AttemptResult = { response: SendEmailResponse } | { failure: AttemptFailure };
 
 /** Checks the provider settings and returns a copy of the ordered list, or `undefined` when no list is set. */
 export function resolveEmailProviderList(selection: EmailProviderSelection): EmailProvider[] | undefined {
@@ -79,9 +107,11 @@ export function resolveEmailProviderList(selection: EmailProviderSelection): Ema
  */
 export function createEmailFailoverRunner(
   providers: readonly EmailProvider[],
-  options: EmailFailoverOptions = {},
+  options: EmailFailoverOptions & EmailRetryOptions = {},
 ): EmailFailoverRunner {
   const failoverOnUncertain = options.failoverOnUncertain === true;
+  const maxTries = Math.max(1, options.retryAttempts ?? 1);
+  const retryDelay = Math.max(0, options.retryDelay ?? 0);
   const initializations = new Map<EmailProvider, Promise<void>>();
   const activeSends = new Set<Promise<EmailFailoverResult>>();
 
@@ -99,15 +129,36 @@ export function createEmailFailoverRunner(
   async function attempt(
     provider: EmailProvider,
     request: SendEmailRequest,
-  ): Promise<{ response: SendEmailResponse } | { failure: AttemptFailure }> {
+    retryKey: string | undefined,
+  ): Promise<AttemptResult> {
     try {
       await initialize(provider);
     } catch (error) {
       // Nothing was sent yet, so the next provider cannot duplicate the message.
       return { failure: thrownFailure(error, 'failover', 'SENDFN_EMAIL_PROVIDER_INITIALIZE_FAILED') };
     }
+    const keyed = provider.capabilities.supportsIdempotency
+      ? { ...request, idempotencyKey: request.idempotencyKey ?? retryKey }
+      : request;
+    let uncertain = false;
+    for (let tries = 1; ; tries += 1) {
+      const result = await sendOnce(provider, keyed);
+      if ('response' in result) return result;
+      uncertain ||= result.failure.failureClass === 'uncertain';
+      if (!result.failure.retryable || tries >= maxTries) {
+        // One try that may have been accepted is enough, whatever the later tries said.
+        return { failure: uncertain ? { ...result.failure, failureClass: 'uncertain' } : result.failure };
+      }
+      await new Promise((resolve) => setTimeout(resolve, retryDelay));
+    }
+  }
+
+  async function sendOnce(provider: EmailProvider, request: SendEmailRequest): Promise<AttemptResult> {
     try {
-      const response = await provider.sendEmail(request);
+      // A copy per try: a provider that edits its request cannot change the next message.
+      const response = await provider.sendEmail(
+        Object.assign(copyRequest(request), { [PROVIDER_LIST_REQUEST]: true }),
+      );
       // Read once: an untrusted response could answer differently the second time.
       const success: unknown = response.success;
       return success === true ? { response } : { failure: responseFailure(response, success) };
@@ -116,19 +167,22 @@ export function createEmailFailoverRunner(
     }
   }
 
-  async function sendInOrder(request: SendEmailRequest): Promise<EmailFailoverResult> {
+  async function sendInOrder(
+    request: SendEmailRequest,
+    { retryKey, mayHaveSent, beforeFailover }: EmailFailoverSendOptions,
+  ): Promise<EmailFailoverResult> {
     const attempts: EmailSendAttempt[] = [];
     let failure: AttemptFailure | undefined;
 
-    for (const provider of providers) {
-      // A copy per attempt: a provider that edits its request cannot change the next one's message.
-      const result = await attempt(provider, Object.assign(copyRequest(request), { [PROVIDER_LIST_REQUEST]: true }));
+    for (const [index, provider] of providers.entries()) {
+      const result = await attempt(provider, request, retryKey);
       if ('response' in result) {
         attempts.push({ provider: provider.name, outcome: 'sent' });
         return { provider, response: result.response, request, attempts };
       }
 
       failure = result.failure;
+      if (mayHaveSent?.()) failure = { ...failure, failureClass: 'uncertain' };
       attempts.push({
         provider: provider.name,
         outcome: failure.failureClass,
@@ -136,7 +190,9 @@ export function createEmailFailoverRunner(
       });
       const tryNext = failure.failureClass === 'failover' ||
         (failure.failureClass === 'uncertain' && failoverOnUncertain);
-      if (!tryNext) break;
+      const next = providers[index + 1];
+      if (!tryNext || !next) break;
+      await beforeFailover?.({ attempts: [...attempts], next });
     }
 
     throw new EmailProviderError(failure?.message ?? DEFAULT_FAILURE_MESSAGE, {
@@ -149,9 +205,9 @@ export function createEmailFailoverRunner(
   }
 
   return {
-    async send(request) {
+    async send(request, sendOptions = {}) {
       // Copied before the first await, so the caller cannot change a message that was already checked.
-      const sending = sendInOrder(copyRequest(request));
+      const sending = sendInOrder(copyRequest(request), sendOptions);
       activeSends.add(sending);
       try {
         return await sending;
