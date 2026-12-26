@@ -30,6 +30,8 @@ export type {
   KeyPolicyDenialCategory,
   KeyPolicyDenialView,
   KeyPolicyEvaluatorConfig,
+  KeyPolicyEvent,
+  KeyPolicyEvents,
   KeyPolicyStage,
   KeyPolicyVerification,
 } from "./key-policy-eval.js";
