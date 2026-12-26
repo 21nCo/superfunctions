@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Align the front door with the arrow-key focus and item id fixes in @uifn/core.
+
 ## 0.0.43
 
 - Align the front door with the controlled Toast list in @uifn/core.
