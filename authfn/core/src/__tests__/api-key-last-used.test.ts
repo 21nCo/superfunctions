@@ -48,6 +48,9 @@ async function start(kind: 'memory' | 'sqlite', apiKeyVerificationCache: boolean
 }
 afterEach(() => { vi.useRealTimers(); });
 
+/** The row without `updatedAt`, which a check without the cache stores even when it leaves the rest alone. */
+const withoutUpdatedAt = (row: unknown) => ({ ...(row as object), updatedAt: undefined });
+
 type Way = 'request' | 'verify' | 'root';
 const WAYS: Way[] = ['request', 'verify', 'root'];
 
@@ -128,7 +131,7 @@ describe.each([
     });
     expect(await context.code(at(1_000), { ...racing, apiKeyVerificationCache: cache })).toBe(code);
     expect(changed).toMatchObject({ lastUsedAt: null });
-    expect(await context.read()).toEqual(changed);
+    expect(withoutUpdatedAt(await context.read())).toEqual(withoutUpdatedAt(changed));
   });
 
   it('answers expired for a key that expires while its deleted owner is looked up', async () => {
@@ -156,10 +159,10 @@ describe.each([
     });
     expect(await use[way](at(150_000), { ...slow, apiKeyVerificationCache: cache })).toBe(true);
     expect(later).toMatchObject({ lastUsedAt: at(200_000) });
-    expect(await read(way)).toEqual(later);
+    expect(withoutUpdatedAt(await read(way))).toEqual(withoutUpdatedAt(later));
     // A clock slightly behind reads a time ahead of its own.
     expect(await use[way](at(199_000))).toBe(true);
-    expect(await read(way)).toEqual(later);
+    expect(withoutUpdatedAt(await read(way))).toEqual(withoutUpdatedAt(later));
     expect(await use[way](at(270_000))).toBe(true);
     expect((await read(way)).lastUsedAt).toEqual(at(270_000));
   });
@@ -238,11 +241,33 @@ describe.each(['memory', 'sqlite'] as const)('without the verification cache on 
     writes.mockClear();
     await expect(authenticateApiKey({ ...config, database }, secret, { now: () => at(elapsed) }))
       .rejects.toMatchObject({ code: 'AUTHFN_API_KEY_REVOKED' });
-    // A write that matches no row is followed by one that changes nothing and returns the row.
+    // A write that matches no row is followed by one that stores only `updatedAt` and returns the row.
     expect(writes).toHaveBeenCalledTimes(updates);
     expect(await code(at(elapsed), { ...config, database })).toBe('revoked');
-    expect(await read()).toEqual(revoked);
+    expect(withoutUpdatedAt(await read())).toEqual(withoutUpdatedAt(revoked));
   });
+});
+
+it.each([
+  ['a time slightly ahead', 1_000, false],
+  ['a use that overtakes it', null, true]
+] as const)('needs no right to update other columns than the two times, also for %s', async (_when, lastUsedAt, overtaken) => {
+  const { config, keyId, use, read, change } = await start('sqlite', false);
+  if (lastUsedAt !== null) await change('api_keys', keyId, { lastUsedAt: at(lastUsedAt) });
+  let pending = overtaken;
+  // As a PostgreSQL role with column grants answers.
+  const database = new Proxy(config.database, {
+    get: (target, property) => property !== 'update' ? Reflect.get(target, property) : async (params: { data: object }) => {
+      if (Object.keys(params.data).some((column) => !['lastUsedAt', 'updatedAt'].includes(column))) throw new Error('test-permission-denied');
+      if (pending) {
+        pending = false;
+        await use.request(at(1_000));
+      }
+      return target.update(params as never);
+    }
+  });
+  expect(await use.request(at(0), { ...config, database })).toBe(true);
+  expect((await read()).lastUsedAt).toEqual(at(1_000));
 });
 
 it('reports a failed write for the request it belongs to', async () => {

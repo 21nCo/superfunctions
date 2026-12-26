@@ -68,9 +68,9 @@ A custom `schema` that already uses one of these column names for another field 
 
 `lastUsedAt` is the time of the last accepted check of the key: a request made with it, or a verification of it. A check that refuses the key does not change it.
 
-- **How exact it is.** Every accepted check stores its time, unless the stored one is already later by less than 60 seconds. With the [verification cache](#verification-cache) on, a check stores it only when the key was never used or the stored time is 60 seconds or more away from the server's clock, so it can be up to 60 seconds behind.
+- **How exact it is.** Every accepted check stores its time, unless a later one is already stored. With the [verification cache](#verification-cache) on, a check stores it only when the key was never used or the stored time is 60 seconds or more away from the server's clock, so it can be up to 60 seconds behind.
 - **It never moves backward** when several TypeScript servers write, also when they finish out of order or their clocks differ a little. A time that a check reads 60 seconds or more ahead of the server's clock counts as wrong and is replaced. The Python kernel stores the time of every accepted check without comparing, so on a table that both write, this holds only for the TypeScript writes.
-- **`updatedAt`** is written together with `lastUsedAt`, and also by changes of the key. It can move backward between servers whose clocks differ.
+- **`updatedAt`** is written together with `lastUsedAt`, and also by changes of the key. Without the verification cache, a check that leaves `lastUsedAt` as it is, because a later time is stored or the key was just refused, can still write it. It can move backward between servers whose clocks differ.
 
 ## Authentication via API key
 

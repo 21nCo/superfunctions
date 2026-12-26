@@ -1106,8 +1106,8 @@ async function markApiKeyUsed(
 
   try {
     const hasLaterTime = markedLately && new Date(record.lastUsedAt!).getTime() > now.getTime();
-    // Storing the ID it has changes nothing and returns the row.
-    return (hasLaterTime ? null : await mark()) ?? await write(isKey, { id: record.id });
+    // Returns the row, with only a column that every check writes, so the same database rights suffice.
+    return (hasLaterTime ? null : await mark()) ?? await write(isKey, { updatedAt: now });
   } catch (error) {
     // A key deleted or moved since it was read cannot be marked.
     if (await find()) throw error;
