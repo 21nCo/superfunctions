@@ -25,6 +25,8 @@ afterQueryList(_ctx, _reads, results) {
 }
 ```
 
+`authorize` and `beforeQuery` receive each read separately. If a rule counts the reads in a request, enforce that limit on the request before it reaches the server.
+
 ## 0.11.0
 
 Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.

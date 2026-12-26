@@ -7250,7 +7250,7 @@ const store = new MemoryIdempotencyStore({
 **Characteristics:**
 
 - **TTL sweep**: A timer runs every 5 minutes, evicting entries older than `ttlMs`.
-- **LRU eviction**: When the store reaches `maxEntries`, the oldest entry (first in insertion order) is evicted on the next `set()`.
+- **LRU eviction**: When the store reaches `maxEntries`, the oldest entry (first in insertion order) is evicted on the next `set()`. A retry of a mutation whose receipt was evicted is applied again, so keep `maxEntries` above the number of mutations your server accepts during the client's retry window (`sync.pushMaxAgeMs`, 12 hours by default).
 - **LRU refresh**: `get()` moves the accessed entry to the end of the Map (most recently used).
 - **No overwrite**: Once a result is stored for a `(clientId, mutationId)` pair, subsequent `set()` calls for the same pair are silently ignored.
 - **Cleanup**: Call `store.destroy()` on shutdown to clear the sweep timer.
@@ -7279,7 +7279,7 @@ const store = new DbIdempotencyStore(adapter, "my-namespace");
 
 #### Carrying 0.2.x receipts across the upgrade (`legacyTransition`)
 
-A retry of a mutation that a 0.2.x worker committed, whose acknowledgement was lost, is applied again by a 0.3+ worker, and can overwrite a later edit to the same record. For the upgrade window, opt in:
+A retry of a mutation that a 0.2.x worker committed, whose acknowledgement was lost, can overwrite a later edit if the new worker ignores the old receipt. To carry receipts across the upgrade, opt in:
 
 ```ts
 createDatafnServer({
@@ -7288,25 +7288,36 @@ createDatafnServer({
 });
 ```
 
-`until` is an ISO date or timestamp (exclusive, compared with the server clock); an invalid value fails at startup. Absent or past `until`, the server behaves exactly as without the option, and the option does nothing on a database with no 0.2.x receipts. It applies to the database store, on `/push` and `/mutation` alike.
+Set `until` to an ISO date or timestamp. The server rejects invalid values at startup and stops attributing receipts when its clock reaches `until`. A matching legacy receipt still blocks a new write at or after the cutoff. The option applies to the database store on `/push` and `/mutation`. A database without matching 0.2.x receipts continues to accept new mutations.
 
-The lookup order is unchanged: the receipt for the request's namespace and actor first. Only on a miss does the server look for the 0.2.x receipt with the same `clientId` and `mutationId` (stored under the fixed namespace `"datafn"`, with no tenant or actor). That row's own fields never decide anything, because 0.2.x wrote them under one shared namespace. The retry is attributed to the request only when all of this holds:
+The server first checks for a receipt for the request's namespace and actor. On a miss, it looks for a 0.2.x receipt with the same `clientId` and `mutationId` (stored under the fixed namespace `"datafn"`, with no tenant or actor). Before `until`, the server attributes a retry to the request only when all of this holds:
 
 - the receipt acknowledged a success whose `affectedIds` is exactly the record the retry targets (a retry with no record `id` cannot be attributed);
-- the request namespace's change log (`__datafn_changes`) has a row for that resource and record id, written within two minutes of the receipt, that is this mutation's own write (a delete row for a `delete`; for `insert`, `merge` and `replace`, a non-delete row holding every field the mutation sets with the same value; any other operation is never attributed); and
+- the request namespace's change log (`__datafn_changes`) has a row for that resource and record id, written within two minutes of the receipt, that is this mutation's own write (a delete row for a `delete`; for `insert`, `merge` and `replace`, a non-delete row holding every field the mutation sets with the same value, where a schema-declared `date` field matches when both denote the same instant; any other operation is never attributed); and
 - no other namespace's change log has a row for that record id in that window (the evidence would be ambiguous, so the receipt cannot be given to either).
 
 A legacy receipt carries no actor, so the evidence binds it to a namespace, not to a caller: another actor of the same namespace that reuses the same `clientId` and `mutationId` for the same record is attributed as well.
 
+Known limit: the evidence is the change log's values and timing, because 0.2.x wrote no `clientId` or `mutationId` there. A resent 0.2.x write can therefore be credited to the wrong tenant when all of these coincide: the original write was a no-op `insert` (the record already existed, so it left no change row), another tenant changed the same record id to equal values within two minutes, and the two tenants share the same `clientId` and `mutationId`. The resending customer's own edit is then skipped, as if applied. Only that customer's edit can be lost, and the window closes once legacy 0.2.x resends stop and `until` passes.
+
 | Outcome | What happens |
 | --- | --- |
 | Attributed | The mutation is not applied again. The reply is `deduped: true`, built from the request's own data, never from the stored 0.2.x payload. The scoped receipt is written in the same transaction, so a later retry on this release, or on 0.8.1 after a rollback, matches it. |
-| Legacy receipt, not attributed | The mutation is rejected with a non-retryable `CONFLICT` whose message names `legacy-receipt-unattributable`. Nothing is written and no stored result is returned. The rest of a push is still applied; reconcile the row from the server as for any rejected mutation. |
+| Legacy receipt, attribution failed before `until` | The server refuses the mutation with a non-retryable `CONFLICT` whose message names `legacy-receipt-unattributable`. |
+| Legacy receipt at or after `until` | The server refuses the mutation with a non-retryable `CONFLICT` whose message names `legacy-receipt-cutoff`. It skips the change-log lookup. |
 | No legacy receipt | The mutation is new and is applied. |
 
-A namespace literally named `"datafn"` gets no special match. A legacy receipt that stored a failure is never re-applied: it is rejected the same way, because 0.2.x could store a failure for a write that had committed. Legacy receipts keep the usual retention pruning: a retry after one was pruned is a new mutation.
+Refusals return an error and preserve the existing record and receipt. `/push` reports the refusal for that mutation and continues processing the batch. `/mutation` returns HTTP 409. The same scope rules apply to a namespace literally named `"datafn"`. A legacy receipt that stored a failure also blocks replay because a 0.2.x worker could commit a write and then store a failure.
 
-Rollback: going back from this release to 0.8.1 is supported, because every receipt it writes, attributed ones included, is in the scoped format 0.8.1 reads. Going back to 0.2.x after any 0.3+ worker has written is not supported. To tell whether that point has passed, look for `__datafn_idempotency` rows whose `id` starts with `v2:`: once any exist, a 0.3+ worker has written. This option does not cover a 0.2.x worker still running after the switch, or writers that bypass DataFn.
+The JavaScript client limits automatic retries of an edit it has already sent to 12 hours by default, counted from the first time a request carrying that edit left the client (the server's receipt starts then). Set `sync.pushMaxAgeMs` to a positive integer in milliseconds to change it. An edit that was never sent has no limit: it is kept and sent when the client is online again, however old it is. The default HTTP transport checks the bound immediately before each send, including transport retries. On expiration or a `legacy-receipt-cutoff` response, the client retains the entry for repair and excludes it from future pushes. IndexedDB preserves that outcome across reconnects and reloads. An edit queued by an older client has no record of whether it was sent, so it is counted from its queued time: the new client sends it while it is younger than the limit, and holds it for the app to resend or discard (`client.sync.resolveHeldEdits`) once it is older.
+
+After a reconnect or reload the client repairs each retained entry. It reads the affected records and their related records (including records a local delete cascaded into) from the server in pages. The position of each table and join store must be the same on every page and at the end of the read, and the read is discarded and retried when it is not, or when the local state it replaces changes; separate single-record queries for records outside those tables have no shared position. Then it replaces the local rows with the server's, replays the edits that are still waiting to be sent (never an edit the server confirmed, and never one written for an older schema version, which is dropped and reported as `mutation_rejected`), and removes the repaired entries. Repair retries on a timer with a growing delay, for a bounded number of attempts; after that, a later push pass (at most once a minute), a reconnect or a restart tries again. It never drops an edit without a result. Search indexes are updated after the repair has finished, and a failed update marks that resource's index incomplete.
+
+The legacy transition only applies to a server database that holds 0.2.x receipts. Without `idempotency.legacyTransition`, a retry of a mutation that a 0.2.x worker committed is applied again. A legacy receipt is attributed only while the server clock is before `until`: the server checks the cutoff again after it has read the change-log evidence, so evidence that arrives once the cutoff has passed no longer counts.
+
+Keep `sync.pushMaxAgeMs` shorter than your server receipt retention, such as `retention.idempotencyDays` for database pruning or `ttlMs` for a memory store. Database pruning is opt-in. Once a receipt is pruned, the server treats a resend as new. Upgrade clients before relying on the retry age for pruned receipts and allow for clock error and request delivery time when choosing the retention period.
+
+Complete the server rollout before the cutoff and leave `legacyTransition` configured while legacy receipts remain. The scoped receipt format is readable by 0.8.1 and 0.9.1. A rollback to either version can reapply retries whose only receipt is a legacy row, since 0.9.1 stops consulting them at `until` and 0.8.1 always ignores them. Keep cutoff-aware workers serving mutations until those retries have aged out. Retire every 0.2.x writer before the upgrade and avoid rollback to 0.2.x after any 0.3+ worker writes. A `v2:` receipt in `__datafn_idempotency` is evidence that a 0.3+ worker has written.
 
 ### Pruning
 
@@ -9423,6 +9434,15 @@ Merge also supports debouncing:
 ```typescript
 await client.kv.merge("preferences", { fontSize: 16 }, { debounceMs: 500 });
 ```
+
+When no storage is configured, a standalone KV merge or a debounced batch of
+merges sends the save without reading the value first.
+
+Update `@datafn/server` before or together with `@datafn/client`. The server now
+validates partial KV saves. A direct partial KV save into stored text, a number,
+or a list returns `DFQL_INVALID` at `value`, including requests from programs
+that do not use the DataFn client. An older server replaces stored text, a number,
+or a list with the patch.
 
 When the merge syncs, the server merges the patch into the stored value the same way (`@datafn/server` 0.2.3 and later), so other devices and the writing device keep every top-level key after they pull. Merges of different top-level keys into the same key from several devices all survive, even when they reach the server at the same time: the server reports a merge as applied only after writing it under a row lock (inside a database transaction) or, on an adapter without transactions that reports updates matching no row (`strictUpdateNotFound`, as Drizzle on SQLite and Cloudflare D1 do), with a write conditional on the value it merged from, which it retries after a concurrent change. If the conditional write keeps missing under sustained contention on one key, the server writes nothing and returns an `INTERNAL` error with `retryable: true` on `/mutation` and `/push`, and sending the same mutation again applies it. On a custom adapter with neither transactions nor `strictUpdateNotFound`, a merge into an existing key is rejected with `DFQL_UNSUPPORTED` and `retryable: false` before anything is written; a merge into a missing key still creates it, and `kv.set` still replaces the value. Merges of the same top-level key are last-writer-wins, and a nested object in the patch replaces the stored nested object whole. On MySQL, whose transactions read from a snapshot (REPEATABLE READ), a `kv` merge sent inside an atomic `transact` after a query step, or with a mutation guard, can read the stored value as of that snapshot; `kv.merge` itself sends neither.
 
@@ -17045,6 +17065,8 @@ Capability-injected fields are included in query field validation based on resol
 ### Hierarchical (htree) and Polymorphic Relations
 
 Htree traversal is validated against the schema rather than hardcoded field names: the token must match an `htree` relation on the resource, and the resource must define the relation's `pathField` (default `parentPath`). A query that uses htree on a resource without a matching relation is rejected with `DFQL_UNKNOWN_RELATION`. Nested select/filter validation through polymorphic inverse relations is checked across every concrete target resource.
+
+In a forward self-referential tree, inline `children.*` selects one level of children by stored path and returns `children: []` for a readable leaf with a stored path. An empty string marks a root. The resource's read policy controls child fields and implicit ordering. Archive and trash capabilities filter direct children unless their corresponding metadata options are set. Inherited inactivity keeps its existing filter.
 
 ### Query Limits
 
@@ -27663,7 +27685,7 @@ Sync phases are `seed`, `clone`, `pull`, `push`, `cloneUp`, and `reconcile`. `se
 
 Hooks execute in registration order for plugins whose `runsOn` includes the current environment. For before-hooks, an undefined return keeps the current payload and a defined return supplies the next hook’s input. Server-side `afterQuery` and `afterQueryList` propagate their final replacement results to the operation caller. The server-only `afterQueryList(ctx, reads, results)` hook receives the transformed reads and the whole result list after all per-read hooks of a nonempty combined request. To annotate a plugin that implements this hook, import `DatafnServerComposablePlugin` from `@datafn/server`. Client `afterQuery`, `afterMutation`, and `afterSync` return the original operation result; server `afterMutation` and `afterSync` also discard the hook runner’s final value. A replacement may reach subsequent hooks but does not replace these callers’ results. Preserve the shape expected by the operation. Returning `{ abort: ... }` is not an abort protocol: it would replace the payload.
 
-Before-hooks fail closed: throwing stops the chain and fails the operation. On a combined query, a `beforeQuery` error prevents every read from executing and returns 403 for `FORBIDDEN` or 400 otherwise. After-hooks fail open: the next hook receives the current result if one throws. The shared runner logs after-hook failures with `console.error`. Server `afterQuery` logs failures through the route's logger when one is available, for single and combined requests. Server `afterQueryList` uses the same logger. After-hooks cannot roll back an operation that has already executed. Keep authorization in the server's authorization policy; a client plugin is not a security boundary.
+Before-hooks fail closed: throwing stops the chain and fails the operation. On a combined query, a `beforeQuery` error prevents every read from executing and returns 403 for `FORBIDDEN` or 400 otherwise. After-hooks fail open: the next hook receives the current result if one throws. The shared runner logs after-hook failures with `console.error`. For `POST /datafn/query` and `executor.query`, server `afterQuery` logs failures through the route's logger when one is available, for single and combined requests. Server `afterQueryList` uses the same logger. Failures in REST GET result hooks go unlogged. After-hooks cannot roll back an operation that has already executed. Keep authorization in the server's authorization policy; a client plugin is not a security boundary.
 
 ## Restricting a hook to a resource
 
