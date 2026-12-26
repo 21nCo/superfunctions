@@ -25,7 +25,8 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `storageUploadId` | string? | Adapter-specific multipart id. |
 | `ownerId` | string | Or anonymous principal id. |
 | `tenantId` | string? | |
-| `idempotencyKey` | string? (max 255) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. |
+| `scopedIdempotencyKey` | string? (max 80) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. Every new keyed session stores its key here. Added in `@filefn/server` 0.9.0 (schema version 3); see [Upgrade to schema version 3](#upgrade-to-schema-version-3). |
+| `idempotencyKey` | string? (max 255) | Keys stored by earlier servers: the client's raw key (0.6 and earlier) or the hashed one (0.7 and 0.8); unique. 0.9.0 reads it for the session's own owner and tenant and never gives it a value; the expiry sweep clears it. |
 | `idempotencyPayloadHash` | string? | |
 | `admission` | string? | `"pending"` while a keyed init has not admitted its session, `"expired"` when expiry fenced it, otherwise null. An expired row stores `status = "refused"` so a 0.7 worker also treats it as terminal. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before serving traffic with 0.8. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
@@ -37,7 +38,55 @@ Indexes:
 
 - PK on `uploadSessionId`.
 - Unique `<namespace>_sessions_idem_idx` on `idempotencyKey` (many null keys allowed); the column is also declared unique, which Prisma emits as `@unique`.
+- Unique `<namespace>_sessions_scoped_idem_idx` on `scopedIdempotencyKey`, declared the same way.
 - `(expiresAt)` for sweepers.
+
+### Upgrade to schema version 3
+
+`@filefn/server` 0.9.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave `generationId` empty for existing rows and set no default. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
+
+The statements are for the default namespace, with columns named as FileFn declares them. The index makes `scopedIdempotencyKey` unique. On PostgreSQL:
+
+```sql
+BEGIN;
+ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS "scopedIdempotencyKey" TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
+ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS "generationId" TEXT;
+ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS "generationId" TEXT;
+ALTER TABLE filefn_file_artifacts ADD COLUMN IF NOT EXISTS "generationId" TEXT;
+COMMIT;
+```
+
+On SQLite and D1 (`ADD COLUMN` has no `IF NOT EXISTS` there, so run it once):
+
+```sql
+ALTER TABLE filefn_upload_sessions ADD COLUMN "scopedIdempotencyKey" TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_scoped_idem_idx ON filefn_upload_sessions ("scopedIdempotencyKey");
+ALTER TABLE filefn_files ADD COLUMN "generationId" TEXT;
+ALTER TABLE filefn_file_versions ADD COLUMN "generationId" TEXT;
+ALTER TABLE filefn_file_artifacts ADD COLUMN "generationId" TEXT;
+```
+
+On MySQL:
+
+```sql
+ALTER TABLE filefn_upload_sessions ADD COLUMN scopedIdempotencyKey VARCHAR(80) NULL;
+CREATE UNIQUE INDEX filefn_sessions_scoped_idem_idx ON filefn_upload_sessions (scopedIdempotencyKey);
+ALTER TABLE filefn_files ADD COLUMN generationId VARCHAR(80) NULL;
+ALTER TABLE filefn_file_versions ADD COLUMN generationId VARCHAR(80) NULL;
+ALTER TABLE filefn_file_artifacts ADD COLUMN generationId VARCHAR(80) NULL;
+```
+
+Before starting 0.9.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack the new columns.
+
+After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
+
+- **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, unless its version is already the file's current one.
+- **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
+- **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
+- **Rolling upgrades:** a 0.7 or 0.8 server does not read `scopedIdempotencyKey`, so a retry it receives for a session 0.9.0 created starts a second session. Stop the old servers before 0.9.0 takes uploads, or accept this for keyed retries that cross servers during the rollout. The same applies to a rollback.
+
+### Upgrade to schema version 2
 
 Pause writes to the upload sessions table during reconciliation and the upgrade to schema version 2. Make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails.
 
@@ -320,10 +369,6 @@ console.log(version, schemas.map((table) => table.modelName));
 ```
 
 This only reads schema descriptors; it does not apply a migration. Provision the tables and indexes with your host migration pipeline before serving traffic.
-
-### Upgrade to schema version 3
-
-Before running the TypeScript server with schema version 3, add a nullable string `generationId` column to each of `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Use the table and column names mapped by your adapter. Leave existing rows null and apply no default. Record version 3 in your schema tracker after all three columns are in place. A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again.
 
 ## See also
 
