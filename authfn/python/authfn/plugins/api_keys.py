@@ -71,6 +71,17 @@ def is_authfn_user_disabled(user: Dict[str, Any]) -> bool:
     return isinstance(metadata, dict) and metadata.get("disabled") is True
 
 
+def is_api_key_enabled(row: Dict[str, Any]) -> bool:
+    """Whether the stored ``enabled`` flag lets a key authenticate.
+
+    The TypeScript kernel writes the flag when a key is disabled. A row without
+    a value is enabled; any stored false value (a driver may return 0) disables
+    the key. Shared by every API-key authentication path.
+    """
+    enabled = row.get("enabled")
+    return enabled is None or bool(enabled)
+
+
 async def find_active_api_key_owner(
     config: AuthFnConfig, user_id: str
 ) -> Optional[Dict[str, Any]]:
@@ -199,6 +210,8 @@ class ApiKeyService:
             return None
         if row.get("revokedAt") is not None:
             raise ApiKeyRevokedError("API key has been revoked")
+        if not is_api_key_enabled(row):
+            return None
         expires_at = _as_utc(row.get("expiresAt"))
         now = self.plugin_config.now()
         if now.tzinfo is None:
@@ -322,5 +335,6 @@ __all__ = [
     "ApiKeyService",
     "authfn_api_key_plugin",
     "find_active_api_key_owner",
+    "is_api_key_enabled",
     "is_authfn_user_disabled",
 ]

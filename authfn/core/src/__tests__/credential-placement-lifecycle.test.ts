@@ -3,7 +3,7 @@ import { createRouter, type Router } from '@superfunctions/http';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import type { AuthFnPlugin, AuthFnRuntimeConfig } from '../index.js';
-import { authenticateApiKey, createApiKey, listApiKeysForUser, revokeApiKeyById } from '../core/api-keys.js';
+import { authenticateApiKey, createApiKey, listApiKeysForUser, revokeApiKeyById, setApiKeyEnabled, updateApiKey } from '../core/api-keys.js';
 import { deleteAccountForUser } from '../core/account.js';
 import { removePreVerificationAccess } from '../core/account-claim.js';
 import { issueSessionCookies } from '../core/cookies.js';
@@ -449,6 +449,32 @@ describe('AuthFn API key credential placements', () => {
       })).rejects.toBeInstanceOf(AuthFnConflictError);
       expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
     }
+  });
+
+  it('refuses a disabled key in its cell and never moves a routed key\'s expiry later', async () => {
+    const harness = createHarness();
+    const us = harness.cell('us-east-1');
+    const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+    const scope = { userId: ada.id };
+    const inHours = (hours: number) => new Date(harness.clock.now().getTime() + hours * 3_600_000);
+    const key = await createApiKey(us.config, { userId: ada.id, name: 'routed', expiresAt: inHours(2) }, { now: harness.clock.now });
+    const expire = (expiresAt: Date | null) =>
+      updateApiKey(us.config, scope, key.keyId, { expiresAt }, { now: harness.clock.now });
+
+    await setApiKeyEnabled(us.config, scope, key.keyId, false, { now: harness.clock.now });
+    expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+    await setApiKeyEnabled(us.config, scope, key.keyId, true, { now: harness.clock.now });
+    expect((await harness.call(key.secret)).status).toBe(200);
+
+    for (const later of [null, inHours(3)]) await expect(expire(later)).rejects.toBeInstanceOf(AuthFnConflictError);
+    await expect(expire(inHours(1))).resolves.toMatchObject({ expiresAt: inHours(1) });
+    expect((await harness.call(key.secret)).status).toBe(200);
+    // Unowned keys are never routed, so their expiry is free.
+    const service = await createApiKey(us.config, { userId: null, name: 'service', expiresAt: inHours(1) }, { now: harness.clock.now });
+    await expect(updateApiKey(us.config, { operator: true }, service.keyId, { expiresAt: null })).resolves.toMatchObject({ expiresAt: null });
+
+    harness.clock.advance(3601);
+    expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
   });
 
   it('reports a failed retirement as retryable once the revocation has committed', async () => {

@@ -43,7 +43,7 @@ from ..types import (
     UnauthorizedError,
     ValidationError,
 )
-from .api_keys import find_active_api_key_owner, is_authfn_user_disabled
+from .api_keys import find_active_api_key_owner, is_api_key_enabled, is_authfn_user_disabled
 from .multi_region import MultiRegionPluginConfig
 
 CONTEXT_KIND = "placement-context"
@@ -517,6 +517,8 @@ async def _resolve_api_key_principal(
         return None
     if row.get("revokedAt") is not None:
         raise ApiKeyRevokedError("API key has been revoked")
+    if not is_api_key_enabled(row):
+        raise UnauthorizedError(AUTH_REQUIRED)
     if _credential_expired(row.get("expiresAt"), clock):
         raise ExpiredCredentialsError("API key has expired")
     user_id = row.get("userId")
