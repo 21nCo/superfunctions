@@ -374,6 +374,7 @@ describe("a $ref directly inside a components map", () => {
   it.each<[string, Json]>([
     ["at its root", { components: { parameters: { $ref: "#/shared", P: query(loose) } } }],
     ["behind a $ref of the document", { $ref: "#/base", base: { components: { parameters: { $ref: "#/shared", P: query(loose) } } } }],
+    ["behind a $ref of the document to an extension", { $ref: "#/x-base", "x-base": { components: { parameters: { $ref: "#/shared", P: query(loose) } } } }],
   ])("is refused in an external document, %s", async (_label, external) => {
     const parameter = { $ref: `${url}#/components/parameters/P` };
     const { message } = await refusal(build(parameter, {}, { shared: shared.parameters, ...external }));
@@ -386,6 +387,34 @@ describe("a $ref directly inside a components map", () => {
     const external = { components: { $ref: "#/shared", parameters: { P: query(loose) } }, shared };
     const { message } = await refusal(build({ $ref: `${url}#/components/parameters/P` }, {}, external));
     expect(message).toBe(`Unsupported components of '${url}': a $ref directly inside`);
+  });
+
+  it.each<[string, Json]>([
+    ["with a map beside it", { components: { $ref: "#/good", parameters: { P: query(loose) } } }],
+    ["to a map with a $ref", { components: { $ref: "#/bad" } }],
+  ])("is refused in components behind a $ref of an external document, %s", async (_label, base) => {
+    const external = { $ref: "#/base", base, good: shared, bad: { parameters: { $ref: "#/good/parameters", P: query(loose) } } };
+    const { message } = await refusal(build({ $ref: `${url}#/components/parameters/P` }, {}, external));
+    expect(message).toBe(`Unsupported components of '${url}': a $ref directly inside`);
+  });
+
+  it("is refused in a part of an external document that the document or a parameter refers to", async () => {
+    const components = { schemas: { $ref: "#/shared/schemas", N: loose } };
+    const part = { paths: { "/v": { get: { parameters: [viaN], ...ok } } }, components };
+    const { openapi, info } = contract([]);
+    const externalReferences = new Map([[url, JSON.stringify({ default: part, shared })]]);
+    const message = `Unsupported components map 'schemas' of '${url}': a $ref directly inside`;
+    expect((await refusal(createOpenAPIRequestValidator({ openapi, info, $ref: `${url}#/default` } as Json, { externalReferences }))).message).toBe(message);
+    expect((await refusal(build(query({ $ref: `${url}#/v1/components/schemas/N` }), {}, { v1: part, shared }))).message).toBe(message);
+  });
+
+  it("reads the document once, so it cannot differ from what is checked", async () => {
+    let reads = 0;
+    const document = Object.defineProperty({ ...contract([viaP]), "x-shared": shared }, "components", {
+      enumerable: true, get: () => ({ parameters: reads++ ? { $ref: "#/x-shared/parameters", P: query(loose) } : shared.parameters }),
+    });
+    const validator = await createOpenAPIRequestValidator(document);
+    expect(get(validator, "/v?q=5").valid).toBe(false);
   });
 
   it("is not needed: the same definitions written out are accepted and keep their limits", async () => {
@@ -404,7 +433,9 @@ describe("a $ref directly inside a components map", () => {
       schemas: { N, components: { $ref: "#/components/schemas/N" }, Other: { type: "object", properties: { components: { $ref: "#/components/schemas/N" } }, default: payload } },
       "x-note": { $ref: "#/nowhere" },
     };
-    const validator = await build(viaP, components, shared, { "x-data": payload });
+    const note = { type: "string", components: { schemas: { $ref: "#/x-shared/schemas" } } };
+    const external = { example: { value: payload }, component: N, components: { type: "array", items: { $ref: "#/component" } } };
+    const validator = await build(viaP, { ...components, schemas: { ...components.schemas, note } }, external, { "x-data": payload });
     expect(get(validator, "/v?q=5").valid).toBe(false);
     expect(get(validator, "/v?q=10").valid).toBe(true);
   });

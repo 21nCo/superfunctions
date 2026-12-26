@@ -1436,7 +1436,7 @@ async function loadContract(
   try {
     // The caller can change its map and document while this waits, so everything is read before the first await.
     const externalReferences = options?.externalReferences && new Map(options.externalReferences);
-    const parsed = parseOpenAPI(input as string | Record<string, unknown>);
+    const parsed = structuredClone(parseOpenAPI(input as string | Record<string, unknown>));
     const reference = findComponentsReference(parsed, externalReferences);
     if (reference) throw new OpenAPIRequestValidatorContractError(`Unsupported ${reference}: a $ref directly inside`);
     numbers = collectContractNumbers(input, externalReferences);

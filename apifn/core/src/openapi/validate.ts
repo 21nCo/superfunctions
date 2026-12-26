@@ -138,46 +138,6 @@ function parsePreloadedDocument(contents: string): unknown {
   return value;
 }
 
-/**
- * What holds a `$ref` where OpenAPI takes only component names: a map such as `schemas`, or the components of the
- * document. Names beside it would replace definitions of its target. Reads the document as written; data is skipped.
- */
-function componentsReference(document: unknown): string | undefined {
-  const isReference = (value: unknown) => typeof value === "object" && value !== null && typeof Reflect.get(value, "$ref") === "string";
-  const seen = new Map<OpenAPIReferenceMode, Set<unknown>>();
-  const pending: Array<[unknown, OpenAPIReferenceMode]> = [[document, "node"]];
-  while (pending.length) {
-    const [value, mode] = pending.pop()!;
-    const visited = seen.get(mode) ?? new Set();
-    if (typeof value !== "object" || value === null || mode === "literal" || visited.has(value)) continue;
-    seen.set(mode, visited.add(value));
-    for (const [key, child] of Object.entries(value)) {
-      if (mode === "components" && !key.startsWith("x-") && isReference(child)) return `components map '${key}'`;
-      const childMode = referenceChildMode(value, mode, key, child);
-      if (value === document && childMode === "components" && isReference(child)) return "components";
-      pending.push([child, childMode]);
-    }
-  }
-  return undefined;
-}
-
-/** For callers inside this package: the first such `$ref` of a document or of any external document supplied with it. */
-export function findComponentsReference(document: OpenAPIDocument, externalReferences?: ReadonlyMap<string, string>): string | undefined {
-  const found = componentsReference(document);
-  if (found) return found;
-  for (const [uri, contents] of externalReferences ?? []) {
-    let external: unknown;
-    try {
-      external = parsePreloadedDocument(contents);
-    } catch {
-      continue; // Dereferencing reports it if the document refers to it.
-    }
-    const foundIn = componentsReference(external);
-    if (foundIn) return `${foundIn} of '${uri}'`;
-  }
-  return undefined;
-}
-
 function decodeFragment(fragment: string): string {
   try {
     return decodeURIComponent(fragment);
@@ -293,6 +253,44 @@ function* objectsOf(root: object): Generator<object> {
     yield value;
     for (const child of Object.values(value)) pending.push(child);
   }
+}
+
+const COMPONENT_MAPS = [
+  "schemas", "responses", "parameters", "examples", "requestBodies", "headers", "securitySchemes", "links", "callbacks", "pathItems",
+];
+const NESTED_COMPONENTS_POINTER = new RegExp(`#.+/components/(?:${COMPONENT_MAPS.join("|")})(?:/|$)`);
+
+function hasReference(value: unknown): value is { $ref: string } {
+  return typeof value === "object" && value !== null && typeof Reflect.get(value, "$ref") === "string";
+}
+
+/**
+ * For callers inside this package: where a document, or an external document supplied with it, has a `$ref` in place of
+ * component names, in `components` or in one of its maps. Names beside it would replace definitions of its target.
+ * Reads the documents as written: the `components` of each one, and those of every object when a `$ref` can lead there.
+ */
+export function findComponentsReference(document: OpenAPIDocument, externalReferences?: ReadonlyMap<string, string>): string | undefined {
+  const documents: Array<[value: object, where: string]> = [[document, ""]];
+  for (const [uri, contents] of externalReferences ?? []) {
+    try {
+      const value = parsePreloadedDocument(contents);
+      if (typeof value === "object" && value !== null) documents.push([value, ` of '${uri}'`]);
+    } catch {
+      // Dereferencing reports it if a document refers to it.
+    }
+  }
+  const leadsElsewhere = documents.some(([root]) => hasReference(root) ||
+    [...objectsOf(root)].some((value) => hasReference(value) && NESTED_COMPONENTS_POINTER.test(decodeFragment(value.$ref))));
+  for (const [root, where] of documents) {
+    for (const holder of leadsElsewhere ? objectsOf(root) : [root]) {
+      const components: unknown = Reflect.get(holder, "components");
+      if (typeof components !== "object" || components === null) continue;
+      const map = COMPONENT_MAPS.find((name) => hasReference(Reflect.get(components, name)));
+      if (map) return `components map '${map}'${where}`;
+      if (hasReference(components)) return `components${where}`;
+    }
+  }
+  return undefined;
 }
 
 /**
