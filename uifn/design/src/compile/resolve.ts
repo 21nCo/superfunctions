@@ -53,7 +53,11 @@ function parentSlot(primitive: DesignCompilerPrimitive, name: string, named: obj
 }
 
 /** Validate a document and map its components onto the catalog's parts, independent of the target framework. */
-export function resolveDesign(input: unknown, catalog: DesignCompilerCatalog): ResolvedDesign | DesignFailure {
+export function resolveDesign(
+  input: unknown,
+  catalog: DesignCompilerCatalog,
+  targetPropProblem?: (primitive: string, name: string) => string | undefined,
+): ResolvedDesign | DesignFailure {
   const validated = validateDesign(input, catalog);
   if (!validated.ok) return validated;
   const { design } = validated;
@@ -79,7 +83,7 @@ export function resolveDesign(input: unknown, catalog: DesignCompilerCatalog): R
       }
       const problem = type === undefined
         ? 'The catalog has no such prop for this primitive.'
-        : propProblem(primitive.id, name, type, resolved);
+        : propProblem(primitive.id, name, type, resolved) ?? targetPropProblem?.(primitive.id, name);
       if (problem) report(pointer(path, name), problem);
       else values[name] = resolved;
     }

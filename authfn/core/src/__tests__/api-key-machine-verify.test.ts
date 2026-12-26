@@ -315,7 +315,15 @@ describe('verifyApiKey', () => {
         throw Object.assign(new Error(JSON.stringify([params, hashSecret(secret)])), { code: 'ER_TEST' });
       }
     });
-    const error = await verify(secret, { config: { ...config, database } }).then(() => null, (thrown) => thrown);
+    const checked = verify(secret, { config: { ...config, database } });
+    if (method === 'update' && config.apiKeyVerificationCache) {
+      // The key is not marked as used, and the check stands.
+      expect(await checked).toMatchObject({ code: 'allowed' });
+      expect(events.map(({ type }) => type)).toEqual(['authfn.api_key.last_used_failed', 'authfn.api_key.verified']);
+      for (const hidden of [secret, hashSecret(secret), ada.id]) expect(JSON.stringify(events)).not.toContain(hidden);
+      return;
+    }
+    const error = await checked.then(() => null, (thrown) => thrown);
     expect(error).toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR', status: 500, cause: { message: 'ER_TEST' } });
     const visible = inspect(error, { depth: 9 });
     for (const hidden of [secret, hashSecret(secret), ada.id]) expect(visible).not.toContain(hidden);
