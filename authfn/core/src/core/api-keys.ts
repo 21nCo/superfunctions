@@ -36,6 +36,7 @@ import {
   type ApiKeyRole,
   type RootApiKeyScope
 } from './root-keys.js';
+import { emitAuthEvent, eventRequestId } from './observability.js';
 import { assertRegisteredScopes, readStoredScopeGrant } from './scopes.js';
 import { hashSecret } from './sessions.js';
 import { findUserById, isAuthFnUserDisabled } from './users.js';
@@ -140,6 +141,30 @@ export interface RootApiKeyPrincipal {
   rootScope: RootApiKeyScope;
   expiresAt?: Date;
 }
+
+/** Who a key verified by `verifyApiKey` is for. Its name, metadata, display prefix and dates of use are not part of it. */
+export interface VerifiedApiKey {
+  keyId: string;
+  /** The key's owner; null for an unowned key. */
+  userId: string | null;
+  /** The owner's customer, organization or tenant; null for a key that names none. */
+  externalIdentity: string | null;
+  expiresAt: Date | null;
+}
+
+/**
+ * What `verifyApiKey` found. The codes are stable. `invalid` is the whole
+ * answer for a key outside the caller's scope, as for one that does not exist.
+ */
+export type ApiKeyVerification =
+  | {
+      code: 'allowed';
+      key: VerifiedApiKey;
+      /** What the key grants, for `requireScopes`: `<owner>:<action>`, `<owner>:*` or `*`. */
+      scopes: string[];
+    }
+  | { code: 'disabled' | 'expired' | 'revoked'; key: VerifiedApiKey }
+  | { code: 'invalid' };
 
 export interface RotateApiKeyInput {
   /** The new key's expiry; the old key's when omitted, none when null. */
@@ -713,12 +738,78 @@ export async function authenticateRootApiKey(
   return { type: 'root-key', keyId: used.record.id, rootScope, expiresAt: used.record.expiresAt ?? undefined };
 }
 
-/** Finds the key stored under one of the hashes, checks that it and its owner may act, and marks it as used. */
+/**
+ * Verifies a customer key for the holder of a root key. `root` is what
+ * `authenticateRootApiKey` returned for the caller with the same `config`. The
+ * checks are those of `authenticateApiKey`, and an allowed key is marked as
+ * used. A key outside `root.rootScope`, a root key, and any value that is no
+ * key give the same `invalid`. Emits `authfn.api_key.verified`.
+ */
+export async function verifyApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes' | 'observability'>,
+  root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
+  secret: string,
+  options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string }
+): Promise<ApiKeyVerification> {
+  const checked: ApiKeyCheck = typeof secret === 'string'
+    ? await checkApiKey(config, [hashSecret(secret)], options, (record) => coversApiKey(root.rootScope, record))
+    : { code: 'invalid' };
+  const verification = describeVerification(config, checked);
+  await emitAuthEvent(config, {
+    type: 'authfn.api_key.verified',
+    requestId: options?.requestId ?? eventRequestId(),
+    outcome: verification.code,
+    metadata: {
+      rootKeyId: root.keyId,
+      ...(verification.code === 'invalid' ? {} : { keyId: verification.key.keyId })
+    }
+  });
+  return verification;
+}
+
+/** Fields are listed one by one so a new column stays private. */
+function describeVerification(config: Pick<AuthFnRuntimeConfig, 'scopes'>, checked: ApiKeyCheck): ApiKeyVerification {
+  if (checked.code === 'invalid') return { code: 'invalid' };
+  const { code, record } = checked;
+  const key: VerifiedApiKey = {
+    keyId: record.id,
+    userId: record.userId ?? null,
+    externalIdentity: record.externalIdentity ?? null,
+    expiresAt: record.expiresAt ?? null
+  };
+  // A refused key has no scopes here, so nobody can take them for a grant.
+  return code === 'allowed' ? { code, key, scopes: readStoredScopeGrant(config.scopes, record.scopes) } : { code, key };
+}
+
+type ApiKeyCheck =
+  | { code: 'allowed'; record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null }
+  | { code: 'disabled' | 'expired' | 'revoked'; record: AuthFnApiKeyRecord }
+  | { code: 'invalid' };
+
+/** The key's check for an authentication: null for a refused key, and a revoked one throws. */
 async function useApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   secretHashes: string[],
   options?: { now?: () => Date }
-): Promise<{ record: AuthFnApiKeyRecord; owner: AuthFnUserRecord | null } | null> {
+): Promise<Extract<ApiKeyCheck, { code: 'allowed' }> | null> {
+  const checked = await checkApiKey(config, secretHashes, options);
+  if (checked.code === 'revoked') {
+    throw new AuthFnApiKeyRevokedError('API key has been revoked', { keyId: checked.record.id });
+  }
+  return checked.code === 'allowed' ? checked : null;
+}
+
+/**
+ * Finds the key stored under one of the hashes, checks that it and its owner
+ * may act, and marks it as used. A key that `covers` refuses is a missing one:
+ * nothing more is read or written for it.
+ */
+async function checkApiKey(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  secretHashes: string[],
+  options?: { now?: () => Date },
+  covers: (record: AuthFnApiKeyRecord) => boolean = () => true
+): Promise<ApiKeyCheck> {
   const record = await keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
     model: 'api_keys',
     where: [secretHashes.length === 1
@@ -727,13 +818,14 @@ async function useApiKey(
     namespace: namespace(config)
   }), 'The API key could not be read');
 
-  if (!record) {
-    return null;
+  if (!record || !covers(record)) {
+    return { code: 'invalid' };
   }
 
   const now = options?.now?.() ?? new Date();
-  if (!isApiKeyUsable(record, now)) {
-    return null;
+  const status = readApiKeyStatus(record, now);
+  if (status !== 'active') {
+    return { code: status, record };
   }
 
   // An owned key acts as its owner, so the owner must still be able to act:
@@ -741,9 +833,10 @@ async function useApiKey(
   // is issued and the key is not touched.
   let owner: AuthFnUserRecord | null = null;
   if (record.userId != null) {
-    owner = await findActiveApiKeyOwner(config, record.userId);
+    const { userId } = record;
+    owner = await keepRowOutOfErrors(() => findActiveApiKeyOwner(config, userId), 'The API key owner could not be read');
     if (!owner) {
-      return null;
+      return { code: 'disabled', record };
     }
   }
 
@@ -757,19 +850,19 @@ async function useApiKey(
     namespace: namespace(config)
   }));
   // The key may have been revoked, disabled or expired since it was read above.
-  if (!isApiKeyUsable(updatedRecord, now)) {
-    return null;
-  }
-
-  return { record: updatedRecord, owner };
+  const updatedStatus = readApiKeyStatus(updatedRecord, now);
+  return updatedStatus === 'active'
+    ? { code: 'allowed', record: updatedRecord, owner }
+    : { code: updatedStatus, record: updatedRecord };
 }
 
-/** Whether the key itself may authenticate; throws for a revoked key. */
-function isApiKeyUsable(record: AuthFnApiKeyRecord, now: Date): boolean {
-  if (record.revokedAt) {
-    throw new AuthFnApiKeyRevokedError('API key has been revoked', { keyId: record.id });
-  }
-  return isApiKeyEnabled(record) && !(record.expiresAt && record.expiresAt.getTime() <= now.getTime());
+/** Compared here in code: a tenant is one owner's identity, and a key without an identity belongs to no tenant. */
+function coversApiKey(rootScope: RootApiKeyScope, record: AuthFnApiKeyRecord): boolean {
+  if (rootScope.type === 'installation') return true;
+  return rootScope.type === 'tenant'
+    && record.externalIdentity != null
+    && record.externalIdentity === rootScope.externalIdentity
+    && (record.userId ?? null) === rootScope.userId;
 }
 
 export { isAuthFnUserDisabled } from './users.js';
