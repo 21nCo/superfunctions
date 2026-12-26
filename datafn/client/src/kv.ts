@@ -8,6 +8,7 @@ import type { DatafnStorageAdapter } from "./storage.js";
 import { EventBus } from "./events/bus.js";
 import type { DatafnTable } from "./tables/table.js";
 import { DebouncerMap } from "./debounce.js";
+import { throwClientError } from "./errors.js";
 import { cancelIdleWait, type IdleCancellableSignal } from "./signals/derived.js";
 import type { DatafnSignalCacheOptions } from "./signals/options.js";
 
@@ -87,6 +88,17 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
       return { ok: false as const, error: result };
     }
     return { ok: true as const, key };
+  }
+
+  async function validateStoredMergeValue(id: string): Promise<void> {
+    // Check the local value when available. The server validates its own value.
+    const record = await storage?.getRecord(KV_RESOURCE_NAME, id);
+    const existing = record?.value ?? null;
+    if (existing !== null && (typeof existing !== "object" || Array.isArray(existing))) {
+      throwClientError("DFQL_INVALID", "Invalid KV merge: existing value is not an object", {
+        path: "value",
+      });
+    }
   }
 
   return {
@@ -230,26 +242,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
       const id = kvId(key);
 
       const executeMutation = async () => {
-        // Get existing value
-        const existing = await this.get<Record<string, unknown>>(key);
-
-        // Validate existing value is an object
-        if (
-          existing !== null &&
-          (typeof existing !== "object" ||
-            Array.isArray(existing))
-        ) {
-          return {
-            ok: false as const,
-            error: {
-              code: "DFQL_INVALID",
-              message:
-                "Invalid KV merge: existing value is not an object",
-              details: { path: "value" },
-            },
-          };
-        }
-
+        if (storage) await validateStoredMergeValue(id);
         // Send patch as { value: patch } and let the deep merge logic handle it
         // The storage adapter's mergeRecord will do one-level deep merge:
         // existing: { id: "kv:k", value: { a: 1, b: 2 } }
@@ -285,20 +278,8 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
             },
             params.debounceMs,
             async (mutation) => {
-              // Validate existing value is an object (before mutation)
-              const existing = await this.get<Record<string, unknown>>(key);
-              
-              if (
-                existing !== null &&
-                (typeof existing !== "object" || Array.isArray(existing))
-              ) {
-                throw {
-                  code: "DFQL_INVALID",
-                  message: "Invalid KV merge: existing value is not an object",
-                  details: { path: "value" },
-                };
-              }
-              
+              if (storage) await validateStoredMergeValue(id);
+
               // mutation.record now contains the accumulated patch fields
               // Wrap it in { value: patch } and let deep merge handle it
               const patchValue = mutation.record as Record<string, unknown>;

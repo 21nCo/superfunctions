@@ -442,6 +442,7 @@ async function executeMutationCore(
                   namespace,
                   data: updateData,
                   inTransaction,
+                  rejectNonObjectValue: true,
                 });
                 return;
               }

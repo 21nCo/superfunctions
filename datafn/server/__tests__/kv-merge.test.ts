@@ -188,10 +188,38 @@ describe("DATA-8: KV merge keeps every top-level key", () => {
     expect(await storedValue("kv:new")).toEqual({ only: true });
   });
 
-  it("replaces a stored value that is not an object", async () => {
+  it.each([
+    { kind: "text", value: "plain" },
+    { kind: "number", value: 7 },
+    { kind: "list", value: [1, 2] },
+  ])("refuses a direct partial save into stored $kind", async ({ value }) => {
+    const { call, send, storedValue } = await serve();
+    await call("mutation", kvMutation(value, { mutationIdPrefix: "kv-set-" }));
+    const result = await send("mutation", kvMutation({ a: 1 }));
+    expect(result).toMatchObject({
+      status: 400,
+      body: { ok: false, error: { code: "DFQL_INVALID", details: { path: "value" } } },
+    });
+    expect(result.body.error.details.retryable).toBeUndefined();
+    expect(await storedValue()).toEqual(value);
+  });
+
+  it("refuses a partial save into stored text through /transact", async () => {
     const { call, storedValue } = await serve();
     await call("mutation", kvMutation("plain", { mutationIdPrefix: "kv-set-" }));
-    await call("mutation", kvMutation({ a: 1 }));
+    const res = await call("transact", { atomic: true, steps: [kvMutation({ a: 1 })] });
+    expect(res.result).toMatchObject({
+      ok: false,
+      results: [{ ok: false, error: { code: "DFQL_INVALID", path: "value" } }],
+    });
+    expect(await storedValue()).toBe("plain");
+  });
+
+  it("replaces stored text with a partial save through /push", async () => {
+    const { call, storedValue } = await serve();
+    await call("mutation", kvMutation("plain", { mutationIdPrefix: "kv-set-" }));
+    const res = await call("push", { clientId: "client:a", mutations: [kvMutation({ a: 1 })] });
+    expect(res.result.ok).toBe(true);
     expect(await storedValue()).toEqual({ a: 1 });
   });
 

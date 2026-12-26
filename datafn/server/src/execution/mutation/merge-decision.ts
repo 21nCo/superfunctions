@@ -6,6 +6,12 @@ export type MergeExecutionResult =
   | { ok: true; mode: "update" | "create" | "update-retry" }
   | { ok: false; code: "NOT_FOUND" | "DFQL_INVALID" | "INTERNAL"; message: string; path: string; error?: unknown };
 
+export class KvMergeInvalidValueError extends Error {
+  constructor() {
+    super("Invalid KV merge: existing value is not an object");
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -13,11 +19,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function isNotFoundError(error: any): boolean {
   // A KV merge's own failures are never a missing record, whatever key their
   // message names (kv-merge.ts).
-  if (error?.name === "KvMergeContentionError" || error?.name === "KvMergeUnsupportedError") {
+  if (
+    error instanceof KvMergeInvalidValueError ||
+    error?.name === "KvMergeContentionError" ||
+    error?.name === "KvMergeUnsupportedError"
+  ) {
     return false;
   }
   const message = String(error?.message || "").toLowerCase();
   return error?.name === "NotFoundError" || message.includes("not found") || message.includes("zero rows");
+}
+
+function mergeUpdateFailure(error: unknown): MergeExecutionResult {
+  if (error instanceof KvMergeInvalidValueError) {
+    return { ok: false, code: "DFQL_INVALID", message: error.message, path: "value" };
+  }
+  return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error };
 }
 
 function isConflictError(error: any): boolean {
@@ -120,7 +137,7 @@ export async function executeSchemaAwareMerge(params: {
     return { ok: true, mode: "update" };
   } catch (updateError) {
     if (!isNotFoundError(updateError)) {
-      return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error: updateError };
+      return mergeUpdateFailure(updateError);
     }
   }
 
@@ -151,6 +168,6 @@ export async function executeSchemaAwareMerge(params: {
     if (isNotFoundError(retryError)) {
       return { ok: false, code: "NOT_FOUND", message: `Record not found: ${id}`, path: "id" };
     }
-    return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error: retryError };
+    return mergeUpdateFailure(retryError);
   }
 }

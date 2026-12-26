@@ -9,7 +9,7 @@
 
 import { KV_RESOURCE_NAME } from "@datafn/core";
 import type { Adapter, WhereClause } from "@superfunctions/db";
-import { isNotFoundError } from "./merge-decision.js";
+import { isNotFoundError, KvMergeInvalidValueError } from "./merge-decision.js";
 import type { ChangeEntryInput } from "../sync/change-tracking.js";
 
 /**
@@ -172,8 +172,10 @@ export async function updateKvRecordMerging(params: {
   namespace?: string;
   data: Record<string, unknown>;
   inTransaction: boolean;
+  rejectNonObjectValue?: boolean;
 }): Promise<Record<string, unknown>> {
-  const { db, resource, id, namespace, data, inTransaction } = params;
+  const { db, resource, id, namespace, data, inTransaction, rejectNonObjectValue } = params;
+  const checkStoredValue = rejectNonObjectValue && isPlainObject(data.value);
   const where: WhereClause[] = [{ field: "id", operator: "eq", value: id }];
   const strictUpdateNotFound =
     db.capabilities?.operations?.strictUpdateNotFound === true;
@@ -185,6 +187,10 @@ export async function updateKvRecordMerging(params: {
       namespace,
     });
     if (!row) throw notFound();
+    // A null value can still receive its first object patch.
+    if (checkStoredValue && (row.value ?? null) !== null && !isPlainObject(row.value)) {
+      throw new KvMergeInvalidValueError();
+    }
     return row;
   };
 
