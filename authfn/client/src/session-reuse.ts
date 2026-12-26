@@ -269,6 +269,10 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       && inFlight.callerAbort !== true && !inFlight.callerAbort.some((waiting) => waiting.aborted)
       ? inFlight
       : undefined;
+    if (joined && signal?.aborted) {
+      // Reading the cookie can run app code that aborts. This caller never waited for the check.
+      return source.aborted(signal);
+    }
     const check = joined ?? startCheck(asker, asker.url);
     if (signal && check.callerAbort !== true) {
       check.callerAbort.push(signal);

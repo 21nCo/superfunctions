@@ -893,6 +893,32 @@ describe('aborted callers', () => {
     expect(actorOf(await retry)).toBe('user-b');
   });
 
+  it('leaves a check of another caller shared when reading the cookie aborts a caller before it joins', async () => {
+    const controller = new AbortController();
+    let abortOnRead = false;
+    const { client, server } = setup({
+      cookieAccessor: () => {
+        if (abortOnRead) {
+          controller.abort();
+        }
+        return undefined;
+      }
+    });
+    server.state.hold = true;
+    const starter = client.getSession();
+    await settle();
+    expect(server.checks()).toHaveLength(1);
+
+    abortOnRead = true;
+    expect(actorOf(await client.getSession({ signal: controller.signal }))).toBe('AUTHFN_NETWORK_ERROR');
+    abortOnRead = false;
+    const later = client.getSession();
+    await settle();
+    expect(server.checks()).toHaveLength(1);
+    server.requests[0]!.release();
+    expect((await Promise.all([starter, later])).map(actorOf)).toEqual(['user-a', 'user-a']);
+  });
+
   it('still sends a new check after an abort with reuse disabled', async () => {
     await expectRetryAfterAbort(setup({ sessionReuse: undefined }));
   });
