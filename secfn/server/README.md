@@ -274,7 +274,7 @@ const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
 - **An event holds** the stage, `decision` (`allow` or `deny`), category, time, your request ID, the API ID, and the key ID when the verification named a key. It never holds the secret, the client address, a policy entry, the key's scopes or an error. It names the stage that refused, which describes a protected policy, so keep it in your own logs.
 - **LogFn requires a request ID.** Use your own, not a header the client sent. When `requestId` throws or returns no string, the event has an empty one, and LogFn refuses it.
 - **LogFn accepts fewer IDs than SecFn:** 1 to 255 letters, digits, `_`, `.` or `-`, and nothing that looks like a credential. An event with another key, API or request ID, such as the API ID `orders:v2`, is refused. SecFn ignores whatever `emit` throws, so count refused events there, as above.
-- **Reporting cannot change a decision.** `emit` is called once, after the decision is final, and not awaited. If it throws, rejects or never settles, the decision is the same, and nothing is retried or queued. What `emit` does before it returns still runs inside the evaluation, so keep that short.
+- **Reporting cannot change a decision.** `emit` is called once, after the decision is final, and not awaited. If it throws, rejects or never settles, the decision is the same, and nothing is retried or queued. SecFn handles the rejection of the promise `emit` returns; one that `emit` starts and does not return is yours to catch. What `emit` does before it returns still runs inside the evaluation, so keep that short.
 
 ## Security defaults
 

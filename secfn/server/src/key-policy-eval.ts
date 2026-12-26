@@ -197,7 +197,7 @@ export function createKeyPolicyEvaluator<TRequest>(
   };
 }
 
-/** Returns the function that hands a decision to `emit`. It never throws and leaves no rejection unhandled. */
+/** Returns the function that hands a decision to the host's two functions. It never throws, and handles a rejection of what they return. */
 function createReporter<TRequest>(events: KeyPolicyEvents<TRequest>) {
   if (typeof events.requestId !== "function" || typeof events.emit !== "function") {
     throw new SecFnConfigError("Key policy events need the functions requestId and emit");
