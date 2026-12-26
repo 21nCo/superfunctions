@@ -165,10 +165,15 @@ export interface CheckpointTextCredential {
   fragments: Array<{ value: string; position: 'start' | 'end' | 'whole' }>;
 }
 
+export interface CheckpointLiveFormValue {
+  start: number;
+  value: string;
+}
+
 interface HtmlRedactionContext {
   formValues: Set<string>;
   hiddenValues: Set<string>;
-  liveValues?: Map<number, string>;
+  liveValues?: Map<number, CheckpointLiveFormValue>;
   inputRange?: RedactionRange;
   sensitiveFields: { present: boolean };
   textCredentials: CheckpointTextCredential[] | undefined;
@@ -187,7 +192,7 @@ export function redactCheckpointHtml(
   html: string, formValues: Set<string>, sensitiveFields = { present: false },
   textCredentials?: CheckpointTextCredential[],
   createFormValueRanges?: (values: Set<string>) => NonNullable<HtmlRedactionContext['formValueRanges']>,
-  liveValues?: ReadonlyMap<number, string>,
+  liveValues?: ReadonlyMap<number, CheckpointLiveFormValue>,
 ): RedactedText {
   const hiddenValues = new Set<string>();
   const pending = liveValues && new Map(liveValues);
@@ -666,12 +671,12 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       const sensitive = isSensitiveFormField(token, type);
       const field: Field | undefined = sensitive && !context.formValueRanges ? { values: new Set(), body: [] } : undefined;
       if (field && !fragment && context.depth === 0 && context.liveValues?.size) {
-        const end = token.location!.endOffset;
-        const liveValue = context.liveValues.get(end);
-        if (liveValue !== undefined) {
-          context.liveValues.delete(end);
-          field.values.add(normalizeLabel(liveValue));
-          context.formValues.add(liveValue);
+        const { startOffset, endOffset } = token.location!;
+        const live = context.liveValues.get(endOffset);
+        if (live?.start === startOffset) {
+          context.liveValues.delete(endOffset);
+          field.values.add(normalizeLabel(live.value));
+          context.formValues.add(live.value);
         }
       }
       const outerScope = textScopes.at(-1);

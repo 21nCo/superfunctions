@@ -38,20 +38,29 @@ async function captureDom(page: Page): Promise<CapturedCheckpointDom> {
       // Tag a detached copy to identify the serialized controls without
       // changing their values, labels, or attributes in the live page.
       const copy = samples.length ? doc.implementation.createHTMLDocument().importNode(root, true) : root;
-      if (samples.length) {
-        const fields = controls(copy);
-        samples.forEach(({ index }, sample) => fields[index]!.setAttribute(marker, String(sample)));
-      }
-      const serializer = new XMLSerializer();
-      const markup = Array.from(doc.childNodes, node => node === root ? copy.outerHTML : serializer.serializeToString(node)).join('');
-      const offsets: Array<[number, string]> = [];
+      const fields = samples.length ? controls(copy) : [];
+      const attributed = samples.map(({ index, value }, sample) => {
+        const field = fields[index]!;
+        field.setAttribute(marker, String(sample));
+        const prefixLength = (field.cloneNode(false) as Element).outerHTML.indexOf(` ${marker}="${sample}"`);
+        return { value, prefixLength };
+      });
+      // Serialize with the same scripting flag as Playwright's page.content().
+      if (samples.length) doc.adoptNode(copy);
+      const doctype = doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : '';
+      const markup = doctype + copy.outerHTML;
+      const offsets: Array<[number, { start: number; value: string }]> = [];
       let removed = 0;
       const html = markup.replace(new RegExp(` ${marker}="(\\d+)"(?=>)`, 'g'), (attribute, sample, offset) => {
-        offsets.push([offset - removed + 1, samples[Number(sample)]!.value]);
+        const { value, prefixLength } = attributed[Number(sample)]!;
+        if (prefixLength < 0) throw new Error('Checkpoint DOM could not serialize a live control');
+        offsets.push([offset - removed + 1, { start: offset - removed - prefixLength, value }]);
         removed += attribute.length;
         return '';
       });
-      if (offsets.length !== samples.length) throw new Error('Checkpoint DOM could not locate all live controls in its serialization');
+      if (offsets.length !== samples.length || (samples.length && html !== doctype + root.outerHTML)) {
+        throw new Error('Checkpoint DOM could not locate all live controls in its serialization');
+      }
       return { html, offsets };
     }, { selector: sensitiveCheckpointFormSelector, marker: `data-probefn-${randomUUID()}` },
   );

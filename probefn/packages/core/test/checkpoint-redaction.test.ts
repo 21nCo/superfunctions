@@ -75,7 +75,7 @@ describe('checkpoint redaction', () => {
   it('rejects a DOM capture with an unattributed live control sample before writing', async () => {
     const write = vi.spyOn(store, 'writeArtifact');
     await expect(capture({
-      domSnapshot: async () => new CapturedCheckpointDom('<button>Public</button>', new Map([[8, password]])),
+      domSnapshot: async () => new CapturedCheckpointDom('<button>Public</button>', new Map([[8, { start: 0, value: password }]])),
     })).rejects.toMatchObject({ code: 'E_CHECKPOINT_CAPTURE_FAILED' });
     expect(write).not.toHaveBeenCalled();
     await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));

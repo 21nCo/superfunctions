@@ -7,7 +7,7 @@ import { CHECKPOINT_REDACTION_VERSION, type CheckpointArtifact, type CheckpointM
 import { createSuccessEnvelope } from '@probefn/contracts/envelopes';
 import { ArtifactStore, ArtifactCapTracker } from '@probefn/storage';
 
-import { redactCheckpointHtml, type CheckpointTextCredential } from './checkpoint-html.js';
+import { redactCheckpointHtml, type CheckpointLiveFormValue, type CheckpointTextCredential } from './checkpoint-html.js';
 import { createCheckpointValueRanges, createCheckpointValueRedactor, createSnapshotRedactor, serializeCheckpointSnapshot } from './checkpoint-redaction.js';
 import type { EventDeltaSummary } from './deltas.js';
 
@@ -20,7 +20,7 @@ export interface ViewportSize {
 
 /** Live values are keyed by the exclusive end offset of their serialized start tags. */
 export class CapturedCheckpointDom {
-  constructor(readonly html: string, readonly liveValues: ReadonlyMap<number, string>) {}
+  constructor(readonly html: string, readonly liveValues: ReadonlyMap<number, CheckpointLiveFormValue>) {}
 }
 
 /** An accessibility snapshot whose source masked form values in the same capture. */
