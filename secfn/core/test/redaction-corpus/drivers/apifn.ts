@@ -2,7 +2,7 @@ import { runCollection } from "../../../../../apifn/collections/src/runner/runne
 import type { Collection, HttpClientResponse } from "../../../../../apifn/collections/src/types.js";
 import { formDecode, percentDecode } from "../../../../../apifn/core/src/redact-keys.js";
 import {
-  REDACTED, WITHHELD, contextOf, createCredentialRegistry, finalUrl, headerValue, redactBodyIn, redactHeaderMap, redactJsonValue, redactTextIn, urlIn, walkJson,
+  REDACTED, WITHHELD, contextOf, createCredentialRegistry, finalUrl, headerValue, redactBodyIn, redactHeaderMap, redactJsonValue, redactTextIn, readHeaderMap, urlIn, walkJson,
   type Context, type CredentialRegistry,
 } from "../../../../../apifn/core/src/redact.js";
 import { workInputs, type Work } from "../cases/apifn-families.js";
@@ -56,11 +56,8 @@ interface ApiFnOptions {
   shown?: string[];
   /** Per input, a pattern its text output matches; "" asks nothing (`details.matches`). */
   matches?: string[];
-  /**
-   * Apply the run report's rule, as the source's report helper does: a hop without its URL or Location, or a collector
-   * that throws, withholds every emitted field (`details.withheld` says every exchange is withheld).
-   */
-  withheld?: boolean;
+  /** Report field paths that must each contain the withholding marker (`details.withheld`). */
+  withheld?: string[];
   /** Per input, the values its own registry holds. */
   registers?: string[][];
   /** A response body the registry collects before the run. */
@@ -80,6 +77,8 @@ interface Exchange {
   controls?: Exchange[];
   /** Diagnostic values, collected and emitted as response data. */
   diagnostics?: unknown[];
+  /** A sibling result's error in the same report. */
+  siblingError?: string;
   echo?: string;
 }
 
@@ -128,7 +127,7 @@ function registryOf(names: readonly string[], known: readonly string[]): Credent
  * its own pass and the echo is scrubbed. A source the registry reports incomplete (it throws) keeps what it collected.
  */
 function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, names: readonly string[], report = false): Record<string, unknown> {
-  const { url, request, response, diagnostics = [], echo } = exchange;
+  const { url, request, response, diagnostics = [], siblingError, echo } = exchange;
   const requestUrl = request?.url ?? url;
   let complete = true;
   const attempt = (work: () => void): void => {
@@ -143,25 +142,41 @@ function collectThenScrub(exchange: Exchange, registry: CredentialRegistry, name
   if (request) attempt(() => registry.collectRequest({ ...request, url: requestUrl }));
   if (response) attempt(() => registry.collectResponse({ ...response, url: response.url ?? requestUrl }));
   for (const item of diagnostics) attempt(() => registry.collectResponse({ body: [item] }));
-  if (report && (!complete || response?.redirects?.some((hop) => typeof hop.url !== "string" || typeof hop.location !== "string"))) {
-    return { complete, withheld: true, url: WITHHELD, request: WITHHELD, response: WITHHELD, echo: echo === undefined ? undefined : registry.scrub(echo) };
-  }
+  if (siblingError !== undefined) attempt(() => registry.collectResponse({ body: [siblingError] }));
+  const withheld = report && (!complete || response?.redirects?.some((hop) => typeof hop.url !== "string" || typeof hop.location !== "string"));
   const ctx = contextOf({ registry, redactHeaders: names });
-  const link = (ref: string | undefined, base?: string) => (ref === undefined ? undefined : urlIn(ref, ctx, base));
-  const body = (value: unknown, headers: unknown) => (typeof value === "string"
-    ? redactBodyIn(value, ctx, headers && !Array.isArray(headers) ? headerValue(Object.entries(headers as Record<string, string>), "content-type") : undefined)
-    : value === undefined ? undefined : walkJson(value, ctx));
-  const fields = (headers: unknown, base?: string) => (headers === undefined ? undefined : redactHeaderMap(headers, ctx, base));
+  const link = (ref: string | undefined, base?: string) => {
+    if (withheld) return WITHHELD;
+    return ref === undefined ? undefined : urlIn(ref, ctx, base);
+  };
+  const body = (value: unknown, headers: unknown) => {
+    if (withheld) return WITHHELD;
+    if (typeof value === "string") {
+      const pairs = headers && !Array.isArray(headers) ? Object.entries(headers as Record<string, string>) : [];
+      return redactBodyIn(value, ctx, headerValue(pairs, "content-type"));
+    }
+    return value === undefined ? undefined : walkJson(value, ctx);
+  };
+  const fields = (headers: unknown, base?: string) => {
+    if (headers === undefined) return undefined;
+    if (withheld) return Object.fromEntries(readHeaderMap(headers).headers.map(([name]) => [name, WITHHELD]));
+    return redactHeaderMap(headers, ctx, base);
+  };
+  const diagnostic = (item: unknown) => {
+    if (withheld) return WITHHELD;
+    return typeof item === "string" ? redactTextIn(item, ctx) : walkJson(item, ctx);
+  };
   return {
     complete,
-    emitted: exchange.emit === undefined ? undefined : redactBodyIn(exchange.emit, ctx, "application/json"),
-    url: link(url),
+    emitted: exchange.emit === undefined ? undefined : withheld ? WITHHELD : redactBodyIn(exchange.emit, ctx, "application/json"),
+    url: url === undefined ? undefined : link(url),
     request: request && { url: link(requestUrl), headers: fields(request.headers, requestUrl), body: body(request.body, request.headers) },
     response: response && {
       url: link(response.url), headers: fields(response.headers, finalUrl(requestUrl, response.redirects ?? [])), body: body(response.body, response.headers),
       redirects: response.redirects?.map((hop) => ({ url: link(hop.url), location: link(hop.location, hop.url) })),
     },
-    diagnostics: diagnostics.map((item) => (typeof item === "string" ? redactTextIn(item, ctx) : walkJson(item, ctx))),
+    diagnostics: diagnostics.map(diagnostic),
+    sibling: siblingError === undefined ? undefined : { error: diagnostic(siblingError) },
     echo: echo === undefined ? undefined : registry.scrub(echo),
   };
 }
@@ -335,13 +350,14 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
   if (testCase.entry === "apifn.collectThenScrub") {
     const rows = each<Exchange>(input);
     // Each exchange has a registry of its own.
-    const outputs = rows.map((one) => collectThenScrub(one, registryOf(names, known), names, options.withheld));
+    const outputs = rows.map((one) => collectThenScrub(one, registryOf(names, known), names, Boolean(options.withheld)));
     const details = facts(rows, outputs, options, hidden);
     if (options.complete !== undefined) details.complete = outputs.every((out) => out.complete === options.complete);
-    if (options.withheld !== undefined) details.withheld = outputs.every((out) => (out.withheld === true) === options.withheld);
+    const withheldPaths = options.withheld;
+    if (withheldPaths) details.withheld = outputs.every((out) => withheldPaths.every((path) => fieldAt(out, path) === WITHHELD));
     if (options.parity) details.parity = parity(rows, names, options.parity);
     // The driver's own flags are not part of the redactor's output.
-    const emitted = outputs.map(({ complete: _complete, withheld: _withheld, ...out }) => out);
+    const emitted = outputs.map(({ complete: _complete, ...out }) => out);
     return { output: flatten(emitted), value: emitted, details };
   }
   if (testCase.entry === "apifn.registry") {
@@ -384,7 +400,7 @@ function operation(testCase: RedactionCase, input: unknown, options: ApiFnOption
   const registry = known.length || testCase.entry === "apifn.collectThenScrub" ? registryOf(names, known) : undefined;
   if (testCase.entry === "apifn.collectThenScrub") {
     const exchange = input as Exchange;
-    if (!only) return () => void collectThenScrub(exchange, registry!, names);
+    if (!only) return () => void collectThenScrub(exchange, registry!, names, Boolean(options.withheld));
     return () => {
       try {
         if (only === "request") registry!.collectRequest(exchange.request!);

@@ -66,7 +66,7 @@ const H = "https://h.example.test";
 const GET = `${H}/`;
 
 /** A URL at each report position, as an exchange to collect and then scrub, with a later echo of `value`. */
-type Exchange = { url?: string; request?: Record<string, unknown>; response?: Record<string, unknown>; diagnostics?: unknown[]; echo?: string; emit?: string; controls?: Exchange[] };
+type Exchange = { url?: string; request?: Record<string, unknown>; response?: Record<string, unknown>; diagnostics?: unknown[]; siblingError?: string; echo?: string; emit?: string; controls?: Exchange[] };
 const echoOf = (value: string): string => `echo ${value}`;
 const request = (url: string, more: Record<string, unknown> = {}): Exchange => ({ request: { url, headers: {}, ...more } });
 const response = (more: Record<string, unknown>, url = GET): Exchange => ({ request: { url, headers: {} }, response: { headers: {}, body: "", ...more } });
@@ -164,7 +164,9 @@ function opening(): RedactionCase[] {
     }), [val("interleaved", "000000")], { work: [1000, 8000] }),
     report(301, "nested-url-echo", "round 2: reads a keyed or matrix value as a nested URL and masks its echo", two,
       nested.map((url) => request(url)), { safe: ["/cb/next=https%3A%2F%2Fidp.example.test%2Fx%3F", "/cb;next="] }),
-    row(310, "keyed-url-kept", "round 2: keeps a keyed path segment holding a URL with nothing to mask", "apifn.redactUrl", kept, [], { options: { unchanged: true }, safe: [kept] }),
+    row(310, "keyed-url-kept", "round 2: keeps a keyed path segment holding a URL with nothing to mask", "apifn.collectThenScrub",
+      { ...request(kept), url: kept, diagnostics: [`failed ${two}`] }, [],
+      { options: { shown: ["request.url"], expected: [kept] }, safe: [kept] }),
     report(315, "url-syntax-unregistered", "round 2: never registers URL syntax while collecting diagnostics", two, [{
       url: `${H}/${KEYED}https://u:${two}@o.example.test/cb`, response: { headers: {}, body: echoOf(two) }, diagnostics: [[{ actual: two }]],
     }], { options: { shown: ["url"], expected: [`${H}/${KEYED}${MARK}//${MARK}/${MARK}`] } }),
@@ -174,7 +176,7 @@ function opening(): RedactionCase[] {
       { ...post(JSON.stringify({ [SECRET]: [val("x!y"), number] })), diagnostics: [`got ${number}`], echo: `echo ${number}` }, [String(number)]),
     report(335, "pairs-after-malformed", "round 2: reads the readable pairs after a malformed one", two,
       [{ request: { url: GET, headers: {} }, response: { headers: [[], [AUTH, `Bearer ${two}`]], body: "" } }]),
-    row(343, "fragment-hops-work", "round 2: resolves fragment-only hops without a URL in linear work", "apifn.collectThenScrub", manyHops, [], { work: [2000, 16_000], safe: ["h.example.test"] }),
+    row(343, "fragment-hops-work", "round 2: resolves fragment-only hops without a URL in linear work", "apifn.collectThenScrub", manyHops, [], { work: [2000, 16_000], options: { withheld: ["request.url"] } }),
   ];
 }
 
@@ -275,13 +277,16 @@ function captureRounds(): RedactionCase[] {
       product([Number(digits), BigInt(digits)], ["expected", "actual"]).map(([leaf, place]): Exchange => ({ diagnostics: [[{ passed: false, [place]: { [SECRET]: [leaf] } }]], echo: echoOf(digits) })),
       [digits]),
     report(463, "relative-hop-base", "round 3: a URL header after a hop without its URL is captured", three,
-      relativeHops.map((redirects) => response({ headers: { location: `http:/${ACCESS}=${three}` }, redirects })), { options: { complete: true, withheld: true } }),
+      relativeHops.map((redirects) => ({ ...response({ headers: { location: `http:/${ACCESS}=${three}` }, redirects }), siblingError: echoOf(three) })),
+      { options: { complete: true, withheld: ["response.headers.location", "sibling.error"] } }),
     report(494, "scheme-as-parsed", "round 4: a path's scheme test reads the value as the URL parser does", four,
       build(schemePaths, [REQUEST_URL, LOCATION]), { safe: ["safe.example.test"], options: { keeps: Array(schemePaths.length * 2).fill("safe.example.test") } }),
     report(510, "duplicate-pair-members", "round 4: a duplicate member in a grant pair makes the body an exchange", C, pairBodies.map(exchange)),
     report(522, "wide-container", "round 4: captures a credential in a container wider than any argument list", four,
       [JSON.stringify(wide()), wide(), { items: wide() }].map((body) => post(body))),
-    report(538, "unknown-hop-base", "round 4: a hop Location with an unknown base is collected", four, hops.map((redirects) => response({ redirects })), { options: { complete: true, withheld: true } }),
+    report(538, "unknown-hop-base", "round 4: a hop Location with an unknown base is collected", four,
+      hops.map((redirects) => ({ ...response({ redirects }), siblingError: echoOf(four) })),
+      { options: { complete: true, withheld: ["sibling.error"] } }),
     report(569, "outer-and-nested", "round 5: the outer path reader and the nested reading both apply", five, build([...outer, ...cutScheme], FOUR), { safe: ["safe.example.test"], options: { keeps: Array((outer.length + cutScheme.length) * 4).fill("safe.example.test") } }),
     row(576, "outer-matrix-no-registry", "round 5: masks an outer matrix credential with no registry", "apifn.redactUrl",
       [`${api}/cb/next=https:;session=${five}/safe.example.test/x`, `${api}/cb/next=//safe.example.test/x;session=${five}`], [five]),
@@ -437,9 +442,9 @@ function middleRounds(): RedactionCase[] {
     row(1041, "qualified-start", "round 9: a qualified start tag is a tag whatever its prefix spells", "apifn.redactText", qualified, [nine],
       { options: { stable: true, matches: all(qualified, endsWith("password> tail")) } }),
     row(1067, "offset-map-url", "round 9: the offset map decodes exactly as percentDecode does", "apifn.redactUrl", offsets.map(urlOf), written,
-      { register: written.map(decodeLoose), options: { expected: all(offsets, urlOf(offsetOut)) } }),
+      { options: { registers: written.map((text) => [decodeLoose(text)]), expected: all(offsets, urlOf(offsetOut)) } }),
     row(1067, "offset-map-location", "round 9: the offset map decodes exactly as percentDecode does", "apifn.redactHeaders", offsets.map(location), written,
-      { register: written.map(decodeLoose), options: { base: `${H}/a/`, expected: all(offsets, JSON.stringify(location(offsetOut))) } }),
+      { options: { registers: written.map((text) => [decodeLoose(text)]), base: `${H}/a/`, expected: all(offsets, JSON.stringify(location(offsetOut))) } }),
     row(1088, "matrix-read-work", "round 9: a path's matrix values are emitted in linear work", "apifn.redactUrl", matrixRows, [], { work: [2000, 16_000], safe: ["h.example.test"] }),
     row(1088, "matrix-collect-work", "round 9: a path's matrix values are collected in linear work", "apifn.collectThenScrub", (n: number) => matrixRows(n).map((url) => request(url)), [], { work: [2000, 16_000], times: "request", safe: ["h.example.test"] }),
     row(1093, "matrix-among-many", "round 9: a matrix value among many still masks its nested URL's credential", "apifn.redactUrl",
@@ -736,13 +741,15 @@ function lastRounds(): RedactionCase[] {
 
   const nestedLeads = ["https:", "https:/", "https://", "https%3A", "https%3A%2F%2F"];
   const nestedContents = [
-    `u:${hidden}@h.example.test`, "HOST.example.test", `h.example.test/cb%3f${ACCESS}%3d${hidden}%26r%3da%2fb`,
-    `HOST.example.test:00443/cb%3f${ACCESS}%3d${hidden}%26r%3da%2fb`,
+    { text: `u:${hidden}@h.example.test`, registerHost: false },
+    { text: "HOST.example.test", registerHost: true },
+    { text: `h.example.test/cb%3f${ACCESS}%3d${hidden}%26r%3da%2fb`, registerHost: false },
+    { text: `HOST.example.test:00443/cb%3f${ACCESS}%3d${hidden}%26r%3da%2fb`, registerHost: true },
   ];
-  const nestedRefs = product(nestedLeads, nestedContents).flatMap(([lead, text]) => ["", "/tail"].flatMap((suffix) => [
-    { ref: `../x;next=${lead}${text};m=1${suffix}`, keep: ";m=1" },
-    { ref: `../next=${lead}${text}${suffix}`, keep: "" },
-    ...(["https:", "https%3A"].includes(lead) ? [{ ref: `../x;next=${lead};mode=stable//${text}${suffix}`, keep: ";mode=stable" }] : []),
+  const nestedRefs = product(nestedLeads, nestedContents).flatMap(([lead, { text, registerHost }]) => ["", "/tail"].flatMap((suffix) => [
+    { ref: `../x;next=${lead}${text};m=1${suffix}`, keep: ";m=1", registerHost },
+    { ref: `../next=${lead}${text}${suffix}`, keep: "", registerHost },
+    ...(["https:", "https%3A"].includes(lead) ? [{ ref: `../x;next=${lead};mode=stable//${text}${suffix}`, keep: ";mode=stable", registerHost }] : []),
   ]));
 
   const knownValues = ["&", "\\", ";", "?", "="].flatMap((separator) => ["token", "note"].map((name) => ({ separator, value: `test-prefix${separator}${name}=test-inner-value` })));
@@ -831,7 +838,8 @@ function lastRounds(): RedactionCase[] {
     row(1811, "candidate-limit", "round 14: past 16 unchanged candidates the path is cut", "apifn.redactUrl", [1, 16, 17, 40, 3].map(unchangedRun), [password],
       { options: { keeps: ["", "", "", "", ";x2=custom:;other=%2F;mode=ok/other.example.test/p"] } }),
     row(1835, "nested-written-segments", "round 14: a nested reading's masks are mapped onto the written path", "apifn.redactHeaders", nestedRefs.map((one) => location(one.ref)), [hidden, "HOST.example.test"],
-      { register: ["host.example.test"], options: { base: HOP, segments: true, keeps: nestedRefs.map((one) => one.keep), absent: ["host.example.test", hidden], decoded: true } }),
+      { options: { registers: nestedRefs.map(({ registerHost }) => registerHost ? ["host.example.test"] : []),
+        base: HOP, segments: true, keeps: nestedRefs.map((one) => one.keep), absent: ["host.example.test", hidden], decoded: true } }),
     row(1848, "scheme-relative-userinfo", "round 14: a scheme-relative nested URL keeps its segments, userinfo removed", "apifn.redactHeaders",
       [location(`../x;next=%2F;mode=1/u:${hidden}@other.example.test/t`), location(`../x;next=https:u:${hidden}@h.example.test;m=1/tail`)], [hidden],
       { options: { base: HOP, expected: [JSON.stringify(location("../x;next=%2F;mode=1/other.example.test/t")), JSON.stringify(location("../x;next=https:h.example.test;m=1/tail"))] } }),
