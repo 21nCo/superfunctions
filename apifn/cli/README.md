@@ -325,7 +325,7 @@ The config and router modules are loaded in a separate short-lived Node process 
 
 - It binds `127.0.0.1` only, so other computers cannot reach it. Port `0` picks a free port; the line printed to stderr on start names the one in use.
 - It has no authentication: any program on this computer that can connect to the port can call the tools, with the headers `--header-env` supplies. Hosted serving is not supported.
-- A request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` gets `403`, as does one whose `Origin` is another site; any path other than `/mcp` gets `404`.
+- A request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` (on port 80, also either name without a port) gets `403`, as does one whose `Origin` is another site; any path other than `/mcp` gets `404`.
 - Leaving a route out (`internal`, `hidden`, `--exclude`, a mutation) removes its tool; it is not access control. A tool for `/users/:id` called with the id `stats` requests `/users/stats`, and the API answers as it would to any caller with those headers. Authorize in the API, and supply headers with only the access the tools need.
 - The server's name and version are the document's `info.title` and `info.version`. Skipped operations and why go to stderr on start; `--quiet` leaves them and the listening line out. Nothing is written to stdout.
 - Ctrl-C (SIGINT), SIGTERM or SIGHUP closes the server and its open connections.

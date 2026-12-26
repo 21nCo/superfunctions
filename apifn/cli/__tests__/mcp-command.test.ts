@@ -163,8 +163,8 @@ function untilStderr(child: ReturnType<typeof spawn>, output: { stderr: string }
  * Starts the built CLI's `apifn mcp ... --http 0` (a free port) with the upstream key set and
  * resolves once it listens, with the endpoint it logged and what it has printed so far.
  */
-async function startHttp(args: string[], cwd = FIXTURE_DIR) {
-  const { child, output } = spawnBin(["mcp", ...args, "--http", "0"], { cwd, env: childEnv({ [KEY_ENV]: UPSTREAM_KEY }) });
+async function startHttp(args: string[], cwd = FIXTURE_DIR, nodeArgs: string[] = []) {
+  const { child, output } = spawnBin(["mcp", ...args, "--http", "0"], { cwd, nodeArgs, env: childEnv({ [KEY_ENV]: UPSTREAM_KEY }) });
   // The whole line: a chunk may end inside the URL.
   const [, url] = await untilStderr(child, output, /listening on (http:\/\/\S+)\n/);
   return { child, endpoint: new URL(url), output };
@@ -349,6 +349,14 @@ describe("apifn mcp --http (built CLI)", () => {
     // An upstream that echoes the header back: the value still never reaches the client.
     const echoed = await client.tools.call("listUsers", {});
     expectKeySentNotReturned(received[1], echoed);
+  }, 30_000);
+
+  // Node 18 has no global `crypto` by default; this flag takes it away on the versions that still have the flag.
+  it.skipIf(!process.allowedNodeEnvironmentFlags.has("--experimental-global-webcrypto"))("serves where Node has no global crypto", async () => {
+    const { endpoint } = await startHttp(["--base-url", apiUrl], FIXTURE_DIR, ["--no-experimental-global-webcrypto"]);
+    const client = await connectClient(endpoint);
+    await expectTools(client);
+    expect((await client.tools.call("getUser", { path: { id: "42" } })).structuredContent).toEqual({ id: "42", name: "Ada" });
   }, 30_000);
 
   it("exposes and calls mutations only with --allow-mutations", async () => {

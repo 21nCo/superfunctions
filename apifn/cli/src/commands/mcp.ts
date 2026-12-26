@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { webcrypto } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
@@ -478,6 +479,10 @@ async function serveHttp(
   signal: AbortSignal | undefined,
   log: (text: string) => void
 ): Promise<void> {
+  // @mcpfn/core's HTTP transport calls the global `crypto`, which Node 18 leaves out by default.
+  if (typeof globalThis.crypto === "undefined") {
+    Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true, enumerable: true, writable: true });
+  }
   let boundPort = port;
   const handler = await server.createWebStandardHandler();
   if (signal?.aborted) return;
