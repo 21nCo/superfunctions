@@ -40,11 +40,11 @@
     "@superfunctions/admin": "0.1.9",
     "@superfunctions/db": "0.3.4",
     "@superfunctions/http": "0.2.0",
-    "authfn": "0.13.0"
+    "authfn": "0.13.2"
   },
   "devDependencies": {
-    "@authfn/multi-region": "0.4.0",
-    "@authfn/password": "0.3.2",
+    "@authfn/multi-region": "0.4.2",
+    "@authfn/password": "0.3.5",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"

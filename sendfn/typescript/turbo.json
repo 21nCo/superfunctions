@@ -1,0 +1,13 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/providers.md",
+        "$TURBO_ROOT$/sendfn/docs/content/docs/reference/typescript.md"
+      ]
+    }
+  }
+}
