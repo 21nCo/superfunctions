@@ -25,7 +25,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 
 ## Python SDK
 
-[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. The Python package is versioned separately from the npm packages. See [Python package](/docs/python) to install it from source.
+[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) (**0.1.0**, prepared in source in [`apifn/python/pyproject.toml`](https://github.com/21nCo/superfunctions/blob/dev/apifn/python/pyproject.toml); not yet published to PyPI) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. See [`apifn/python/CHANGELOG.md`](https://github.com/21nCo/superfunctions/blob/dev/apifn/python/CHANGELOG.md) for the prepared changes. The Python package is versioned separately from the npm packages. See [Python package](/docs/python) to install it from source.
 
 ## Quick Start
 

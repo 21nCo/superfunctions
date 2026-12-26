@@ -334,23 +334,23 @@ function checkDocsConsistency(
   }
 
   // Verify release notes list every prepared workspace version and distinguish prepared vs published availability.
-  const releaseSection = extractSection(readme, "### Release notes and npm release dependency order");
+  const releaseSection = extractSection(readme, "### npm release dependency order");
   if (!releaseSection) {
-    errors.push(`${readmeRel} is missing "### Release notes and npm release dependency order" section`);
+    errors.push(`${readmeRel} is missing "### npm release dependency order" section`);
   } else {
-    // A release entry starts with the package(s) being released. Later mentions are dependencies.
-    const packageVersion = /`(@apifn\/[^`\r\n]+)`[ \t]+\*\*([^*\r\n]+)\*\*/g;
-    const releaseItem = new RegExp(
-      `^[ \\t]*(?:\\d+\\.|-)[ \\t]+((?:${packageVersion.source})(?: and ${packageVersion.source})*)`,
-      "gm",
-    );
+    // The first sentence of a numbered item names the packages it releases. Later sentences name dependencies.
+    const packageVersion = /(`@apifn\/[^`\s]+`(?:\s+and\s+`@apifn\/[^`\s]+`)*)\s+\*\*([^*\s]+)\*\*/g;
+    const releaseItem = /^\d+\.[ \t]+([\s\S]*?)\.(?=\s|$)/gm;
     const releaseVersions = new Map<string, string>();
-    for (const [, packages] of releaseSection.matchAll(releaseItem)) {
-      for (const [, pkgName, version] of packages!.matchAll(packageVersion)) {
-        if (releaseVersions.has(pkgName!)) {
-          errors.push(`${readmeRel} release notes have multiple entries for ${pkgName}`);
+    const releaseText = releaseSection.replace(/\s+/g, " ");
+    for (const [, released] of releaseSection.matchAll(releaseItem)) {
+      for (const [, names, version] of released!.matchAll(packageVersion)) {
+        for (const [, pkgName] of names!.matchAll(/`([^`]+)`/g)) {
+          if (releaseVersions.has(pkgName!)) {
+            errors.push(`${readmeRel} release notes have multiple entries for ${pkgName}`);
+          }
+          releaseVersions.set(pkgName!, version!);
         }
-        releaseVersions.set(pkgName!, version!);
       }
     }
     for (const [pkgName, manifest] of metadata.manifests.entries()) {
@@ -359,11 +359,11 @@ function checkDocsConsistency(
       }
     }
     const adminPeer = metadata.manifests.get("@apifn/admin")?.peerDependencies?.["@superfunctions/admin"];
-    if (adminPeer && !releaseSection.includes(`\`@superfunctions/admin\` **${adminPeer}**`)) {
+    if (adminPeer && !releaseText.includes(`\`@superfunctions/admin\` **${adminPeer}**`)) {
       errors.push(`${readmeRel} release notes do not match @apifn/admin peer @superfunctions/admin ${adminPeer}`);
     }
     const coreVersion = metadata.manifests.get("@apifn/core")?.version;
-    if (coreVersion && !releaseSection.includes(`Packages pinning \`@apifn/core\` **${coreVersion}**`)) {
+    if (coreVersion && !releaseText.includes(`These packages pin \`@apifn/core\` **${coreVersion}**`)) {
       errors.push(`${readmeRel} release notes do not record the @apifn/core **${coreVersion}** pin group`);
     }
     if (!/prepared/i.test(releaseSection) || !/published/i.test(releaseSection) || !/unreleased/i.test(releaseSection)) {
@@ -384,17 +384,19 @@ function checkDocsConsistency(
     }
   }
 
-  // Verify Python SDK section matches pyproject.toml version and notes unpublished status.
-  const pythonSection = extractSection(readme, "## Python SDK");
+  // Both Python SDK sections must match pyproject.toml and note the unpublished status.
   const pyVersion = parsePyproject(readUtf8(rootDir, "apifn/python/pyproject.toml")).version;
-  if (!pythonSection) {
-    errors.push(`${readmeRel} is missing "## Python SDK" section`);
-  } else {
+  for (const docPath of WORKFLOW_DOCS) {
+    const pythonSection = extractSection(readUtf8(rootDir, docPath), "## Python SDK");
+    if (!pythonSection) {
+      errors.push(`${docPath} is missing "## Python SDK" section`);
+      continue;
+    }
     if (!pyVersion || !pythonSection.includes(`**${pyVersion}**`)) {
-      errors.push(`${readmeRel} "## Python SDK" does not match pyproject.toml version ${String(pyVersion)}`);
+      errors.push(`${docPath} "## Python SDK" does not match pyproject.toml version ${String(pyVersion)}`);
     }
     if (!/not yet published/i.test(pythonSection)) {
-      errors.push(`${readmeRel} "## Python SDK" must distinguish prepared source from published PyPI availability`);
+      errors.push(`${docPath} "## Python SDK" must distinguish prepared source from published PyPI availability`);
     }
   }
 
@@ -567,11 +569,11 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       expected: /release notes do not record prepared @apifn\/core/,
     },
     {
-      name: "rejects a wrong Svelte version in the shared renderer entry even when DocsFn lists the correct pin",
+      name: "rejects a wrong Svelte version in the shared renderer entry even when a later paragraph names the correct one",
       mutate: (rootDir) => {
         const rel = "apifn/README.md";
         const text = readUtf8(rootDir, rel).replace(
-          /(`@apifn\/svelte` )\*\*[^*]+\*\*(?= \(workspace manifests)/,
+          /(`@apifn\/react` and\s+`@apifn\/svelte` )\*\*[^*]+\*\*(?=, `@apifn\/snippets`)/,
           "$1**0.0.0-test**",
         );
         writeFixtureFile(rootDir, rel, text);
@@ -585,6 +587,14 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
         writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace('version = "0.1.0"', 'version = "0.9.9"'));
       },
       expected: /pyproject\.toml version 0\.9\.9/,
+    },
+    {
+      name: "rejects a public reference that omits the Python publication status",
+      mutate: (rootDir) => {
+        const rel = "apifn/docs/content/docs/reference/overview.md";
+        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace("; not yet published to PyPI", ""));
+      },
+      expected: /overview\.md "## Python SDK" must distinguish/,
     },
     {
       name: "rejects workflow default diverging from CLI install lockfile",

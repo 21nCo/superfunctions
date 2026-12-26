@@ -20,7 +20,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | [`@apifn/sdk`](./sdk) | Generate installable SDKs from an operation catalog through deterministic target adapters; ships the TypeScript `fetch` target and the async Python (`asyncio` + `httpx`) target. |
 | [`@apifn/admin`](./admin) | Optional Super Console operator administration capability (specification registration, comparison, and non-secret environment URLs). |
 
-### Release notes and npm release dependency order
+### npm release dependency order
 
 The prepared workspace releases below include the `@apifn/core` run-report
 redaction engine and sanitized LogFn reporting. The `@apifn/collections` release
@@ -28,25 +28,27 @@ includes a pre-request script worker deadline, frame bounds, and
 [rejection of cookie calls after script completion](./collections/CHANGELOG.md#009).
 The `@apifn/cli` release adds commands for listing MCP tools and serving them
 over localhost HTTP. Exact pins stay aligned across the workspace npm packages.
-The published versions below reflect the npm registry on December 26, 2026.
-Publish in this order:
+Publish in this order.
 
-1. `@apifn/core` **0.4.0** (prepared in workspace; latest published on npm is **0.3.0**).
-2. Packages pinning `@apifn/core` **0.4.0**:
-   - `@apifn/collections` **0.0.9** (prepared in workspace; published on npm: **0.0.8**).
-   - `@apifn/mock` **0.0.9** (prepared in workspace; published on npm: **0.0.8**).
-   - `@apifn/snippets` **0.0.10** (prepared in workspace; published on npm: **0.0.9**).
-   - `@apifn/contracts` **0.1.5** (prepared in workspace; published on npm: **0.1.4**).
-   - `@apifn/admin` **0.1.7** (prepared in workspace; published on npm: **0.1.6**; requires the published `@superfunctions/admin` **^0.1.4** peer).
-   - `@apifn/react` **0.0.7** and `@apifn/svelte` **0.0.7** (workspace manifests pin `@apifn/core` **0.4.0**, while **0.0.7** is already published on npm pinned to `@apifn/core` **0.3.0**; bump both versions before publishing alongside Core **0.4.0**).
-3. Second-tier dependents:
-   - `@apifn/sdk` **0.1.5** after `@apifn/contracts` **0.1.5** (prepared in workspace; published on npm: **0.1.4**).
-   - `@apifn/docsfn` **0.1.4** after `@apifn/core` and both renderers (workspace manifest pins `@apifn/core` **0.4.0**, `@apifn/react` **0.0.7**, and `@apifn/svelte` **0.0.7**, while **0.1.4** is already published on npm pinned to `@apifn/core` **0.3.0**; bump its version and renderer pins before publishing alongside Core **0.4.0**).
-4. `@apifn/cli` **0.2.0** after its `@apifn/*` dependencies are available (prepared in workspace; depends on published `@mcpfn/core` **0.4.1**; published on npm: **0.1.4**).
+1. `@apifn/core` **0.4.0**.
+2. `@apifn/collections` and `@apifn/mock` **0.0.9**, `@apifn/react` and
+   `@apifn/svelte` **0.0.7**, `@apifn/snippets` **0.0.10**, `@apifn/contracts`
+   **0.1.5**, and `@apifn/admin` **0.1.7**. These packages pin `@apifn/core`
+   **0.4.0**. Admin also requires the published `@superfunctions/admin`
+   **^0.1.4** peer.
+3. `@apifn/sdk` **0.1.5** after Contracts, and `@apifn/docsfn` **0.1.4**
+   after both renderers.
+4. `@apifn/cli` **0.2.0** after its dependencies are available, including the
+   published `@mcpfn/core` **0.4.1**.
 
-The prepared workspace builds are **unreleased**. Where a version number above
-is already published, npm still serves the earlier build with its original
-dependency pins.
+These prepared workspace builds are **unreleased**. On December 26, 2026, the
+latest versions published on npm were `@apifn/core` **0.3.0**,
+`@apifn/collections` and `@apifn/mock` **0.0.8**, `@apifn/snippets` **0.0.9**,
+`@apifn/contracts` **0.1.4**, `@apifn/admin` **0.1.6**, `@apifn/sdk` **0.1.4**,
+and `@apifn/cli` **0.1.4**. `@apifn/react` and `@apifn/svelte` **0.0.7** and
+`@apifn/docsfn` **0.1.4** are already published with the Core **0.3.0** pin.
+Bump those three versions, and the renderer pins in `@apifn/docsfn`, before
+publishing them with Core **0.4.0**.
 
 The reusable GitHub Actions workflow revision in the examples below pins
 published `@apifn/cli` **`0.1.2`** (matching both its
