@@ -1070,12 +1070,15 @@ async function markApiKeyUsed(
         if (isNotFoundError(error)) return null;
         throw error;
       }));
+  const farAhead = new Date(now.getTime() + LAST_USED_WRITE_INTERVAL_MS);
+  const readFarAhead = record.lastUsedAt != null && new Date(record.lastUsedAt).getTime() >= farAhead.getTime();
   const mark = () => write([
     // Clauses join from left to right: (never used, or earlier, or far ahead) and all the others.
     // The row still matches once `now` is stored, for adapters that read it back with this condition.
     { field: 'lastUsedAt', operator: 'eq', value: null },
     { field: 'lastUsedAt', operator: 'lte', value: now, connector: 'OR' },
-    { field: 'lastUsedAt', operator: 'gte', value: new Date(now.getTime() + LAST_USED_WRITE_INTERVAL_MS), connector: 'OR' },
+    // Only when the time read was far ahead: one stored since then is a later use, and this write was slow.
+    ...(readFarAhead ? [{ field: 'lastUsedAt', operator: 'gte' as const, value: farAhead, connector: 'OR' as const }] : []),
     ...isKey,
     { field: 'userId', operator: 'eq', value: record.userId ?? null },
     { field: 'revokedAt', operator: 'eq', value: null },

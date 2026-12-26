@@ -164,6 +164,14 @@ describe.each([
     expect((await read(way)).lastUsedAt).toEqual(at(270_000));
   });
 
+  it('does not take a use that a slow write finds a whole interval later for a wrong time', async () => {
+    const { use, read } = context;
+    await use.request(at(0));
+    const slow = aroundNextWrite(context, 'before', () => use.request(at(200_000)));
+    expect(await use.request(at(100_000), { ...slow, apiKeyVerificationCache: cache })).toBe(true);
+    expect((await read()).lastUsedAt).toEqual(at(200_000));
+  });
+
   it('replaces a time an interval or more ahead of the clock, and keeps one closer than that', async () => {
     const { use, read, change, keyId } = context;
     await change('api_keys', keyId, { lastUsedAt: at(59_999) });
