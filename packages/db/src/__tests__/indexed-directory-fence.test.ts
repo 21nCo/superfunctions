@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FencedIndexedDirectoryMutation } from '../adapter/types.js';
+import { cloudflareDurableObjectIndexedDirectoryStore } from '../adapters/cloudflare-do/index.js';
 import { createMemoryIndexedDirectoryStore } from '../adapters/memory/stores.js';
 import {
   dynamoDirectoryFixture,
@@ -686,6 +687,18 @@ it('refuses a DynamoDB fenced delete that exceeds the transaction action limit b
   expect(fixture.indexMembers('status', indexes[0]!)).toEqual([legacy.key]);
   await directory.update({ ...legacy.record!, indexes: { status: indexes.slice(1) } });
   await expect(directory.mutateFenced(deletion)).resolves.toBe('applied');
+});
+
+it.each([
+  ['no result, as an older version does', { ok: true }],
+  ['an empty result', { ok: true, data: null }],
+  ['an unknown result', { ok: true, data: 'test-unknown' }],
+])('rejects a fenced mutation when the Durable Object answers success with %s', async (_name, response) => {
+  const directory = cloudflareDurableObjectIndexedDirectoryStore({
+    idFromName: (name) => name,
+    get: () => ({ fetch: async () => Response.json(response) }),
+  });
+  await expect(directory.mutateFenced(write(1, 0, null))).rejects.toThrow('did not confirm the fenced directory mutation');
 });
 
 it('rolls back the Durable Object payload and index changes when the guard write fails', async () => {

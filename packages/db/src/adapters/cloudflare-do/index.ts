@@ -1,6 +1,7 @@
 import type {
   AtomicKVStoreAdapter,
   FencedIndexedDirectoryMutation,
+  FencedIndexedDirectoryResult,
   FencedIndexedDirectoryStoreAdapter,
   IndexedDirectoryRecord,
   ProvisionableStoreAdapter,
@@ -144,9 +145,14 @@ export function cloudflareDurableObjectIndexedDirectoryStore(
       return call(namespace, options, { operation: 'directory.delete', key });
     },
     async mutateFenced(input) {
-      return call(namespace, options, {
+      const result = await call<FencedIndexedDirectoryResult>(namespace, options, {
         operation: 'directory.mutateFenced', input: snapshotMutation(input).mutation,
       });
+      // An object that runs an older version answers an unknown operation with success and no result.
+      if (!['applied', 'replayed', 'stale'].includes(result)) {
+        throw new Error('The Durable Object did not confirm the fenced directory mutation; it may run an older version');
+      }
+      return result;
     },
     query(input) {
       return call(namespace, options, { operation: 'directory.query', ...input });
