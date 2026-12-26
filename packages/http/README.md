@@ -31,9 +31,10 @@ npm install @superfunctions/http-sveltekit
 
 Router context body parsers (`ctx.json()`, `ctx.text()`, and `ctx.formData()`)
 now allow up to 1 MiB (1,048,576 bytes) by default. Requests exceeding the
-limit receive HTTP 413 when the body is parsed. If your application accepts
-larger bodies through these methods, set a larger finite byte limit on the
-router, for example `createRouter({ routes, maxBodyBytes: 5_000_000 })`.
+limit receive HTTP 413 when the body is parsed, unless a custom `onError`
+handler returns a different response. If your application accepts larger
+bodies through these methods, set a larger finite byte limit on the router,
+for example `createRouter({ routes, maxBodyBytes: 5_000_000 })`.
 
 Malformed encoding in decoded path parameters now returns HTTP 400 with
 `INVALID_PATH_ENCODING` without echoing the path or invoking `onError`.
