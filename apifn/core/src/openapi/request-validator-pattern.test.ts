@@ -71,7 +71,7 @@ const ACCEPTED: Array<[pattern: string, matching: string[], failing: string[]]> 
   ["^(?:asc|desc)$", ["asc", "desc"], ["ascdesc"]],
   ["^(?:-\\d+|\\d+)$", ["-1", "12"], ["--1"]],
   [`^${"(a|a)".repeat(9)}$`, ["a".repeat(9)], ["a".repeat(8)]],
-  [Array.from({ length: 400 }, () => "aaaaaaaaab").join("|"), ["aaaaaaaaab"], ["aaab"]],
+  [Array.from({ length: 90 }, () => "aaaaaaaaab").join("|"), ["aaaaaaaaab"], ["aaab"]],
   // Escapes and an escaped class.
   ["^[\\]\\-^]\\/\\t\\cA\\x41\\0$", ["]/\t\u0001A\0", "-/\t\u0001A\0"], ["\\/\t\u0001A\0"]],
   ["^a{0}$", [""], ["a"]],
@@ -114,12 +114,15 @@ describe("parameter pattern time bound", () => {
     ["\\P{L}{4}\\S\\S{3}", "too long"],
     // A long class written by hand costs as much as a property set.
     [`[^${Array.from({ length: 60 }, (_, index) => String.fromCodePoint(0x1f000 + 2 * index)).join("")}]{8}`, "too long"],
+    [`[^${Array.from({ length: 12 }, (_, index) => String.fromCodePoint(0x10000 + 0x400 * index)).join("")}]{8}`, "too long"],
     // Capture groups are saved on every round.
     [`${"(".repeat(200)}a${")".repeat(200)}*b`, "too long"],
     [`(?:${"()".repeat(300)}a)*b`, "too long"],
     // Refused before their expansion uses much memory.
     [`^${"(a|b)".repeat(9)}${"a{1000}".repeat(100)}$`, "too many alternatives"],
-    ["a".repeat(16_000), "too long"],
+    ["(a|b)".repeat(40), "too many alternatives"],
+    ["a".repeat(1001), "longer than 1000 characters"],
+    [`^(?:${"[a-z]".repeat(150)})+[ -\`]${"(?:x|y)".repeat(10)}$`, "too long"],
     ["^(?:a{1000}){1000}$", "longer than 1000 characters"],
     // Syntax the check does not read.
     ["(?<=a)b", "lookbehind"],

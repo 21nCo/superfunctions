@@ -1,12 +1,18 @@
 /** The longest value, in characters, that a parameter with a `pattern` accepts. */
 export const MAX_PATTERN_VALUE_LENGTH = 1000;
 
+/** The longest pattern, which bounds the work at creation. */
+const MAX_PATTERN_LENGTH = 1000;
 /** The most match steps an accepted pattern may need on a value of that length: a few milliseconds of work. */
 const MAX_STEPS = 5_000_000;
-/** A class written with more characters than this can hold as many ranges as a Unicode property set. */
-const LONG_CLASS = 100;
 /**
- * Steps charged for one Unicode property set or long class, which engines compile during the first matches. Without a
+ * A class with more characters than LONG_CLASS, or more beyond U+FFFF than ASTRAL_CLASS, can split into as
+ * many ranges as a Unicode property set.
+ */
+const LONG_CLASS = 100;
+const ASTRAL_CLASS = 4;
+/**
+ * Steps charged for one such set, which engines compile during the first matches. Without a
  * leading ^ they also build a search table from several sets at once, which costs far more.
  */
 const LARGE_SET_STEPS = 80_000;
@@ -129,7 +135,8 @@ function readSequences(source: string): Item[][] {
     const text = source.slice(start, at);
     const properties = text.match(/\\p\{/gi)?.length ?? 0;
     const cost = 1 + 10 * properties + Math.floor(text.length / 20);
-    const largeSets = properties || (text.length > LONG_CLASS ? 1 : 0);
+    const astral = text.match(/[\u{10000}-\u{10ffff}]|\\u\{/gu)?.length ?? 0;
+    const largeSets = properties || (text.length > LONG_CLASS || astral > ASTRAL_CLASS ? 1 : 0);
     return [[{ matcher: new RegExp(`^${text}$`, "u"), cost, largeSets, members }]];
   };
   const readQuantified = (): Item[][] => {
@@ -175,10 +182,12 @@ function readSequences(source: string): Item[][] {
 /**
  * The most steps one sequence takes on a value of the longest accepted length. After a repetition, every
  * length it can take is tried until a character that neither it nor anything since can match; from there only
- * one of those lengths is left, so the steps of two repetitions add up instead of multiplying.
+ * one of those lengths is left, so the steps of two repetitions add up instead of multiplying. The
+ * comparisons this check itself needs at creation count too.
  */
 function countSteps(sequence: readonly Item[]): number {
   let steps = 1;
+  let comparisons = 0;
   let largeSets = 0;
   let open: { lengths: number; passed: Set<Atom> } | undefined;
   for (const item of sequence) {
@@ -201,13 +210,17 @@ function countSteps(sequence: readonly Item[]): number {
     largeSets += item.largeSets;
     if (!open) continue;
     const passed = [...open.passed];
+    comparisons += passed.length * (item.members?.length ?? 0);
     if (item.members?.every((character) => !passed.some(({ matcher }) => matcher.test(character)))) open = undefined;
     else open.passed.add(item);
   }
   // Without a leading ^, the search starts again at every character.
-  return sequence.find((item) => item !== "(") === "^"
-    ? steps + LARGE_SET_STEPS * largeSets
-    : steps * MAX_PATTERN_VALUE_LENGTH + UNANCHORED_LARGE_SET_STEPS * largeSets;
+  const anchored = sequence.find((item) => item !== "(") === "^";
+  return (
+    comparisons +
+    steps * (anchored ? 1 : MAX_PATTERN_VALUE_LENGTH) +
+    largeSets * (anchored ? LARGE_SET_STEPS : UNANCHORED_LARGE_SET_STEPS)
+  );
 }
 
 /**
@@ -216,13 +229,17 @@ function countSteps(sequence: readonly Item[]): number {
  * cannot place in the accepted syntax is refused. Throws an Error whose message continues "pattern '…'".
  */
 export function compileBoundedPattern(source: string): RegExp {
+  if (source.length > MAX_PATTERN_LENGTH) throw new Error(`is longer than ${MAX_PATTERN_LENGTH} characters`);
   let pattern: RegExp;
   try {
     pattern = new RegExp(source, "u");
   } catch {
     throw new Error("is not a valid Unicode regular expression");
   }
-  const steps = readSequences(source).reduce((total, sequence) => total + countSteps(sequence), 0);
-  if (steps > MAX_STEPS) throw new Error("can take too long on a long value; anchor it with ^ or shorten it");
+  let steps = 0;
+  for (const sequence of readSequences(source)) {
+    steps += countSteps(sequence);
+    if (steps > MAX_STEPS) throw new Error("can take too long on a long value; anchor it with ^ or shorten it");
+  }
   return pattern;
 }
