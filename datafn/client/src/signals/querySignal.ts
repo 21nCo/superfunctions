@@ -1356,5 +1356,5 @@ function createQuerySignal<T>(
       // Note: We keep currentValue intact so get() returns last cached value
     },
   };
-  return signal as DatafnSignal<T>;
+  return signal;
 }
