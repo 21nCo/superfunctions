@@ -1622,10 +1622,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       const refuse = (): Partial<UploadSession> => ({
         status: 'refused',
         completionClaim: revisedClaim(claim),
-        // The version of a replacement without a mark stays (see
-        // deletePublicationRows), so the record an older server's sweep would
-        // delete it by no longer names it.
-        ...(baseVersionId !== null && (!baseGenerationId || file?.currentVersionId === versionId) && { completionPublication: { ...publication, versionId: '' } }),
+        // An older server's sweep deletes the file whose current version this
+        // record names, and may make the version current at any time, so the
+        // record of a refused replacement never names it.
+        ...(baseVersionId !== null && { completionPublication: { ...publication, versionId: '' } }),
       });
       const targetRival = async () => {
         const rival = await requireMarkedFile(fileId);

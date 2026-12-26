@@ -926,7 +926,7 @@ describe('stored file generations', () => {
     }));
   });
 
-  it('does not name a current version in the record of a refused replacement', async () => {
+  it.each(['before', 'after'] as const)('never names the version of a refused replacement that an older server applies %s the file is read', async (applied) => {
     const { database, fileFn, importNote } = setup();
     const { file: { fileId }, version: base } = await importNote();
     const baseGenerationId = (await storedFile(database, fileId))!.generationId;
@@ -936,10 +936,18 @@ describe('stored file generations', () => {
     const [{ id: _id, ...baseRow }] = await storedVersions(database, fileId);
     // The file was imported again, and an older server then applied the replacement to it.
     await database.create({ model: 'fileVersions', namespace, data: { ...baseRow, versionId, generationId: null } });
-    await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { generationId: 'gen_test_second', currentVersionId: versionId } });
+    const update = database.update.bind(database);
+    const apply = () => update({ model: 'files', where: fileWhere(fileId), namespace, data: { currentVersionId: versionId } });
+    await database.update({ model: 'files', where: fileWhere(fileId), namespace, data: { generationId: 'gen_test_second' } });
+    if (applied === 'before') await apply();
     await database.update({
       model: 'uploadSessions', where: fileWhere(fileId), namespace,
       data: { status: 'publishing', completionPublication: pendingPublication(versionId, { baseVersionId: base.versionId, baseGenerationId }) },
+    });
+
+    vi.spyOn(database, 'update').mockImplementation(async (input) => {
+      if (applied === 'after' && (input.data as Partial<UploadSession>).status === 'refused') await apply();
+      return update(input);
     });
 
     await expect(finish()).rejects.toMatchObject({ status: 403 });
