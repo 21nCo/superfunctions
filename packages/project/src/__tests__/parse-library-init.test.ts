@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseLibraryInitializations } from '../utils/parse-library-init.js';
+import { parseLibraryInitializations } from '../source/init-calls.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -41,6 +41,17 @@ describe('parseLibraryInitializations', () => {
       expect(config.namespace).toBeUndefined();
     },
   );
+
+  it('skips a call without a config, with the calls inside it, and still reads the calls after it', () => {
+    const filePath = path.join(testDir, 'nested.ts');
+    fs.writeFileSync(filePath, `
+      wrap(createExample({ name: 'inside-skipped' })).init();
+      createExample({ name: 'after', nested: createExample({ name: 'inside-read' }) });
+    `);
+    const registry = { createExample: 'example', "wrap(createExample({ name: 'inside-skipped' })).init": 'wrapper' };
+    const names = parseLibraryInitializations(filePath, registry).map(({ config }) => config.name);
+    expect(names).toEqual(['after', 'inside-read']);
+  });
 
   it('preserves function-call descriptors and evaluated arguments for authfn plugins', () => {
     const filePath = path.join(testDir, 'auth.ts');

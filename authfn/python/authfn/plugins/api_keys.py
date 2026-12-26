@@ -71,6 +71,39 @@ def is_authfn_user_disabled(user: Dict[str, Any]) -> bool:
     return isinstance(metadata, dict) and metadata.get("disabled") is True
 
 
+def is_api_key_enabled(row: Dict[str, Any]) -> bool:
+    """Whether the stored ``enabled`` flag lets a key authenticate.
+
+    The TypeScript kernel writes the flag when a key is disabled. A row without
+    a value is enabled; any stored false value (a driver may return 0) disables
+    the key. Shared by every API-key authentication path.
+    """
+    enabled = row.get("enabled")
+    return enabled is None or bool(enabled)
+
+
+def _is_api_key_usable(row: Dict[str, Any], now: datetime) -> bool:
+    """Whether the key itself may authenticate; raises for a revoked or expired key."""
+    if row.get("revokedAt") is not None:
+        raise ApiKeyRevokedError("API key has been revoked")
+    if not is_api_key_enabled(row):
+        return False
+    expires_at = _as_utc(row.get("expiresAt"))
+    if expires_at is not None and expires_at <= now:
+        raise ExpiredCredentialsError("API key has expired")
+    return True
+
+
+async def reload_api_key(config: AuthFnConfig, key_id: str) -> Optional[Dict[str, Any]]:
+    """Read a key again just before it authenticates, so that a change stored
+    since its first read (disabled, revoked) counts for the same request."""
+    return await config.database.find_one(
+        model="api_keys",
+        where=[{"field": "id", "operator": "eq", "value": key_id}],
+        namespace=config.namespace,
+    )
+
+
 async def find_active_api_key_owner(
     config: AuthFnConfig, user_id: str
 ) -> Optional[Dict[str, Any]]:
@@ -197,16 +230,13 @@ class ApiKeyService:
         )
         if row is None:
             return None
-        if row.get("revokedAt") is not None:
-            raise ApiKeyRevokedError("API key has been revoked")
-        expires_at = _as_utc(row.get("expiresAt"))
         now = self.plugin_config.now()
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
         else:
             now = now.astimezone(timezone.utc)
-        if expires_at is not None and expires_at <= now:
-            raise ExpiredCredentialsError("API key has expired")
+        if not _is_api_key_usable(row, now):
+            return None
         # An owned key acts as its owner, so the owner must still be able to
         # act: with a deleted or disabled owner the key fails authentication,
         # no session is issued and the key is not touched.
@@ -222,6 +252,9 @@ class ApiKeyService:
             data={"lastUsedAt": now, "updatedAt": now},
             namespace=self.config.namespace,
         )
+        row = await reload_api_key(self.config, row["id"])
+        if row is None or not _is_api_key_usable(row, now):
+            return None
         metadata = dict(row.get("metadata") or {})
         actor = (
             {"actorId": owner["id"], "actorType": "user"}
@@ -237,7 +270,7 @@ class ApiKeyService:
                 "credential": {"type": "api-key", "id": row["id"]},
                 "resourceIds": metadata.get("resourceIds"),
                 "methods": ["api-key"],
-                "expiresAt": expires_at,
+                "expiresAt": _as_utc(row.get("expiresAt")),
                 # Stored key metadata first, so it cannot override the owner
                 # or the stored scopes.
                 "metadata": {
@@ -322,5 +355,6 @@ __all__ = [
     "ApiKeyService",
     "authfn_api_key_plugin",
     "find_active_api_key_owner",
+    "is_api_key_enabled",
     "is_authfn_user_disabled",
 ]

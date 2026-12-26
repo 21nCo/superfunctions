@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The server now validates partial KV saves. A direct partial KV save into stored
+  text, a number, or a list returns `DFQL_INVALID` at `value`, including requests
+  from programs that do not use the DataFn client. Update `@datafn/server` before
+  or together with `@datafn/client`. An older server replaces stored text, a
+  number, or a list with the patch (DATA-212).
+
 ## 0.11.0
 
 Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
@@ -34,9 +44,18 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
   transactions, and a driver that refuses to start one. With these, stop the
   namespace's requests first and run one erase at a time. Upgrade every worker that
   shares the database before you erase a namespace (DATA-175).
+- Creating a public link takes the same fence and has the same requirements. The
+  link, its grant and its activation commit together. While an erase of the
+  namespace is unfinished, or when one starts before the link's directory entry
+  is written, `POST /datafn/public-links` returns 409 `CONFLICT` with
+  `retryable: true` and no link is left once the erase is done. It returns 500 when
+  the entry cannot be written, also if an erase started before. An adapter that reports
+  transactions but has no `rawSql` gets `INTERNAL` with `retryable: false` and
+  a message that says so (DATA-259).
 - `eraseNamespace` checks what it can refuse before it runs a plugin's
-  `eraseNamespace` hook. On MySQL it refuses a `__datafn_idempotency` table that
-  is not InnoDB. It deletes from DataFn's own tables, public links
+  `eraseNamespace` hook. On MySQL it refuses a `__datafn_idempotency` or
+  `__datafn_changes` table that is not InnoDB, and names the `ALTER TABLE`
+  statement to run (DATA-259). It deletes from DataFn's own tables, public links
   included, under a lock. A plugin's own tables are not covered by that lock:
   stop the namespace's requests first and run one erase at a time. If another
   erase claims the namespace while the hooks run, the call fails with
@@ -46,6 +65,9 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
 
 ### Fixed
 
+- A merge through `/mutation` or `/transact` that creates a record now sets its
+  creation timestamp and actor, matching `/push`. Merging into an existing
+  record preserves its creation fields (DATA-256).
 - Closed legacy grant classifier edge cases: exact SQLite `REAL` timestamp
   compare-and-set guards, memory field-presence and `Object.is` compare-and-set
   semantics, physical-locator quarantine for malformed SQLite grant IDs, lossy

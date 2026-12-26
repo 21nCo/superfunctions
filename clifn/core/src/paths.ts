@@ -1,5 +1,5 @@
-import { mkdir, stat } from "node:fs/promises";
 import { appDirResolver, type AppPathsOptions } from "./app-dirs.js";
+import { preparePrivateDirectory } from "./private-directory.js";
 
 export { InvalidAppNameError, InvalidHomeDirectoryError, type AppPathsOptions } from "./app-dirs.js";
 
@@ -26,23 +26,18 @@ export function resolveAppPaths(appName: string, options: AppPathsOptions = {}):
 
 /**
  * Creates `dir` (and missing parents) with mode `0o700` on POSIX when it does not exist, and returns `dir`.
- * An existing directory is left as it is. Concurrent calls on the same path both resolve; a non-directory at
- * `dir` rejects with `ENOTDIR`.
+ * An existing directory is left as it is, with its mode. Concurrent calls on the same path both resolve. A symbolic
+ * link at `dir`, dangling or not, rejects with code `CLIFN_APP_DIR_SYMLINK` and nothing is created through it; any
+ * other non-directory rejects with `ENOTDIR`.
  */
 export async function ensureAppDir(dir: string): Promise<string> {
-  try {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-      throw error;
-    }
-  }
-  const info = await stat(dir);
-  if (!info.isDirectory()) {
-    throw Object.assign(new Error(`ENOTDIR: not a directory, ensureAppDir '${dir}'`), {
-      code: "ENOTDIR",
-      path: dir,
-    });
-  }
+  await preparePrivateDirectory(dir, {
+    label: "ensureAppDir",
+    symlinkError: () =>
+      Object.assign(new Error(`The app directory ${JSON.stringify(dir)} is a symbolic link, so it was not used.`), {
+        code: "CLIFN_APP_DIR_SYMLINK",
+        path: dir,
+      }),
+  });
   return dir;
 }

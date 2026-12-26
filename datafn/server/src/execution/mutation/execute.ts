@@ -34,6 +34,7 @@ import { executeSchemaAwareMerge } from "./merge-decision.js";
 import {
   isKvMergeContentionError,
   isKvMergeUnsupportedError,
+  isKvPartialSave,
   isKvResource,
   isKvValueMerge,
   snapshotKvChange,
@@ -414,7 +415,7 @@ async function executeMutationCore(
             normalizeRelationFkRecord(schema, mutation.resource, mutation.record || {}),
             resolvedCapabilities,
           );
-          const mergeData = injectCapabilityFieldsOnUpdate(
+          const updateData = injectCapabilityFieldsOnUpdate(
             strippedRecord,
             resolvedCapabilities,
             actorId,
@@ -422,6 +423,9 @@ async function executeMutationCore(
           const strictUpdateNotFound =
             db.capabilities?.operations?.strictUpdateNotFound === true;
           const kvValueMerge = isKvValueMerge(mutation);
+          const createData = kvValueMerge
+            ? updateData
+            : injectCapabilityFieldsOnInsert(strippedRecord, resolvedCapabilities, actorId);
           // The complete stored KV record written by a KV value merge, which
           // the change record must carry so a pull never applies a bare patch.
           let kvMergedData: Record<string, unknown> | undefined;
@@ -429,7 +433,7 @@ async function executeMutationCore(
             schema,
             resource: mutation.resource,
             id: mutation.id,
-            delta: mergeData,
+            delta: createData,
             update: async () => {
               if (kvValueMerge) {
                 kvMergedData = await updateKvRecordMerging({
@@ -437,15 +441,16 @@ async function executeMutationCore(
                   resource: mutation.resource,
                   id: mutation.id,
                   namespace,
-                  data: mergeData,
+                  data: updateData,
                   inTransaction,
+                  directPartialSave: isKvPartialSave(updateData, mutation.mutationId),
                 });
                 return;
               }
               const updated = await db.update({
                 model: mutation.resource,
                 where: [{ field: "id", operator: "eq", value: mutation.id }],
-                data: mergeData,
+                data: updateData,
                 namespace,
               });
               if (strictUpdateNotFound && updated === undefined) {
@@ -473,7 +478,7 @@ async function executeMutationCore(
 
           if (mergeResult.ok) {
             resolvedRecord =
-              mergeResult.mode !== "create" && kvMergedData ? kvMergedData : mergeData;
+              mergeResult.mode === "create" ? createData : kvMergedData ?? updateData;
             additionalChanges.push(...await applyInactivePropagation(
               db,
               schema,

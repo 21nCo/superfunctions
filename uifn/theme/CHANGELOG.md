@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.16
+
+- Write an elevation shadow token whose value is `none` as `0 0 transparent` in generated and mounted CSS variables, so a `box-shadow` list that uses it keeps its other shadows and focus rings.
+
 ## 0.0.15
 
 - Reject theme token names, token values and scope selectors that could add declarations or rules to the generated stylesheet. `themeToCSS` and `mountTheme` throw `UIFnThemeError` with `UIFN_THEME_VAR_NAME_INVALID`, `UIFN_THEME_VAR_VALUE_INVALID` or `UIFN_THEME_SCOPE_INVALID` before anything is mounted.

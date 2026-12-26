@@ -3,11 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { processGroupStatus } from "@devfn/processes";
+import { ProcessSupervisor, processGroupStatus } from "@devfn/processes";
 import { registerDomain } from "../src/domains.js";
 import { publishTunnelRoutes, readOwnerBindings, readTunnelBindings, readTunnelState, recoverTunnel, registerTunnelBinding, tunnelPaths, tunnelStatus, unregisterTunnelBinding, withdrawTunnelRoutes, type TunnelServiceOptions } from "../src/tunnel/index.js";
 import { writeTunnelState, type ConnectorRecord, type TunnelState } from "../src/tunnel/state.js";
 import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "./fixtures/tunnel.js";
+import { useFixtureTunnelConnector } from "../../test-support/tunnel-connector.js";
 
 // Every persisted state, as recovery after an interruption at that write would find it; failWrite fails the first write it matches, before it replaces the journal, or every write while persist is set.
 // afterRead runs once, right after the next state read returns, as a transition interleaved with that reader.
@@ -373,6 +374,8 @@ describe("tunnel lifecycle", { timeout: 30_000 }, () => {
   });
 
   it("rejects a publish whose commit write fails while the running connector already routes its names, evicting them", async () => {
+    provider = new FakeTunnelProvider(await useFixtureTunnelConnector(dir, ProcessSupervisor.prototype));
+    options.provider = provider;
     await publishTunnelRoutes(options, "owner-a", [A]);
     provider.records.set(B, "devfn");
     await publishTunnelRoutes(options, "owner-b", [B]);

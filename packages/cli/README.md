@@ -264,6 +264,34 @@ export { getSchema } from './schema/index.js';
 export type { YourLibraryConfig as YourLibrarySchemaConfig } from './schema/index.js';
 ```
 
+### Describe the App Without a Database
+
+`getSchema(config)` is enough for the CLI to read your tables. If your library also starts a server, let apps describe it first and start it second. `superfunctions generate-schema` then loads the exported description itself, so options it cannot read from source, such as plugins, count too.
+
+```typescript
+// your-library/src/app.ts
+export function yourLibrary(config: YourLibraryConfig = {}) {
+  const app = {
+    config,
+    getSchema: () => getSchema(config),
+    createServer: (server: { database: Adapter }) => startServer(config, server),
+  };
+  Object.defineProperty(app, Symbol.for('superfunctions.app'), {
+    value: { libraryName: 'yourLibrary', packageName: '@your-org/your-library' },
+  });
+  return app;
+}
+```
+
+The app exports the description from a file that its CLI config lists in `libraries`:
+
+```typescript
+// app.ts
+export const app = yourLibrary({ plugins });
+```
+
+Importing the package and calling `yourLibrary()` must not open a connection, load a database driver, start a process or need a secret. Those belong to `createServer({ database, ... })`.
+
 ### Add Package Metadata
 
 Add `superfunctions` metadata to your `package.json`:

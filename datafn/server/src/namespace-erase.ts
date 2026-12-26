@@ -671,13 +671,7 @@ export async function eraseDatafnNamespace(
     // The commit-event fence is a per-namespace lock row with no data, like the sequence counter.
     .filter((table) => table !== SYNC_META_TABLE && table !== OUTBOX_TABLE && table !== COMMIT_EVENT_FENCE_TABLE);
   for (const table of [OUTBOX_TABLE, ...fenced ? internalTables : [CHANGES_TABLE, IDEMPOTENCY_TABLE, REVISIONS_TABLE]]) await ensureInternalTable(db, table);
-  // A planned change is recorded and its plan row dropped in one transaction (see replayPlan).
-  if (fenced) await verifyNamespaceReceiptTransaction(db).catch((error) => {
-    throw error instanceof NamespaceEraseFenceError && !error.retryable
-      ? new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_UNSUPPORTED",
-        `table "${IDEMPOTENCY_TABLE}" must use the InnoDB engine; run ALTER TABLE ${IDEMPOTENCY_TABLE} ENGINE=InnoDB, then call the erase again`)
-      : error;
-  });
+  if (fenced) await verifyReplayTables(db);
   const refuseCycles = async (target: Pick<NamespaceEraseInput, "db" | "crossNamespaceDb">) =>
     refuseUndeletableCycles({ ...input, ...target }, plan, await latestChangeSeq(target.db, namespace, true));
   const inFence = <T>(work: (tx: Adapter) => Promise<T>) =>
@@ -1301,6 +1295,18 @@ async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocati
   }
 }
 
+/** A planned change is recorded and its plan row dropped in one transaction, which both tables must roll back with. */
+async function verifyReplayTables(db: Adapter): Promise<void> {
+  for (const table of [IDEMPOTENCY_TABLE, CHANGES_TABLE] as const) {
+    await verifyNamespaceReceiptTransaction(db, table).catch((error) => {
+      throw error instanceof NamespaceEraseFenceError && !error.retryable
+        ? new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_UNSUPPORTED",
+          `table "${table}" must use the InnoDB engine; run ALTER TABLE ${table} ENGINE=InnoDB, then call the erase again (${error.message})`)
+        : error;
+    });
+  }
+}
+
 /**
  * Records every settled part of the namespace's erase plan, this call's and
  * earlier ones' (a repeated part only deletes or revokes again what is
@@ -1332,7 +1338,7 @@ async function replayPlan(input: NamespaceEraseInput, owned: OwnedWrite): Promis
     // With the fence, in one transaction: a call another one took over records nothing, and no part is recorded twice.
     const fenced = supportsNamespaceEraseFence(input.db);
     await input.recordDeletes(part.namespace, changes, fenced ? (work) => owned(input.db, async (tx) => {
-      await verifyNamespaceReceiptTransaction(tx);
+      await verifyReplayTables(tx);
       await work(tx);
       await drop(tx);
     }) : undefined);

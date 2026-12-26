@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.42
+
+- Update theme, component and recipe pins in the preset and source-install catalog for the switched-off elevation shadow fix.
+
 ## 0.0.41
 
 - Refresh the catalog pins for the styled table accessibility fixes.
