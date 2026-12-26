@@ -1,6 +1,6 @@
 import { MemoryStorageAdapter } from "../adapters/memoryStorage.js";
 import { measureNetwork } from "./network-quiet.js";
-import { requestDetails, requestType, requestTypes, type RequestDetails, type RequestType } from "./request-details.js";
+import { mountPath, requestDetails, requestType, requestTypes, type RequestDetails, type RequestType } from "./request-details.js";
 import { addToReport } from "./request-report.js";
 import { onResponseEnd } from "./response-end.js";
 
@@ -88,10 +88,11 @@ async function measureRequests(
   options: FetchBudgetOptions | PageBudgetOptions,
 ): Promise<Measurement> {
   const {
-    page, name = flow.name || "anonymous", storageMode = null, sessionPath,
-    datafnPath = "/datafn", quietMs = 1000, timeoutMs = 25000,
+    page, name = flow.name || "anonymous", storageMode = null, quietMs = 1000, timeoutMs = 25000,
   } = options;
   const max = checkMax(options.max);
+  const datafnPath = mountPath("datafnPath", options.datafnPath ?? "/datafn");
+  const sessionPath = options.sessionPath === undefined ? undefined : mountPath("sessionPath", options.sessionPath);
   if (!Number.isSafeInteger(quietMs) || !Number.isSafeInteger(timeoutMs) ||
       quietMs < 0 || timeoutMs <= quietMs || timeoutMs > 2_147_483_647) {
     throw new Error("Request budget requires 0 <= quietMs < timeoutMs within the timer range.");
@@ -144,7 +145,7 @@ async function measureRequests(
               }, () => {}).finally(parsed);
             }
           }
-          return onResponseEnd(await fetch(input, init), finish);
+          return onResponseEnd(await fetch(input, init), finish, started);
         } catch (error) {
           finish();
           throw error;

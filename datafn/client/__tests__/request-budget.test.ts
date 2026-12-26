@@ -1,7 +1,9 @@
 import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { PassThrough } from "node:stream";
 import { build } from "tsup";
 import { describe, expect, it, vi } from "vitest";
 import manifest from "../package.json";
@@ -46,13 +48,21 @@ async function loadWorker(): Promise<typeof import("../src/testing/index.js")> {
   return import("../src/testing/index.js");
 }
 
-async function inTemporaryFolder(run: (folder: string) => Promise<void>) {
-  const folder = await mkdtemp(join(tmpdir(), "datafn-request-budget-"));
+async function inTemporaryFolder(run: (folder: string) => Promise<void>, parent = tmpdir()) {
+  const folder = await mkdtemp(join(parent, "datafn-request-budget-"));
   try {
     await run(folder);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+}
+
+/** Build the package with its own settings, inside it so that its dependencies resolve. */
+function inBuiltPackage(run: (folder: string) => Promise<void>) {
+  return inTemporaryFolder(async (folder) => {
+    await build({ ...buildConfig, config: false, dts: false, silent: true, metafile: true, outDir: folder });
+    await run(folder);
+  }, join(process.cwd(), "node_modules"));
 }
 
 type BuiltFiles = Record<string, { inputs: Record<string, unknown>; imports: { path: string; external?: boolean }[] }>;
@@ -313,9 +323,82 @@ describe("request budgets", () => {
     });
   });
 
+  it("counts a request that starts just after an idle flow returns", async () => {
+    await expect(expectRequests(async (fetch) => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      setTimeout(() => void fetch(session), 10);
+    }, { ...fetchOptions, quietMs: 50, max: 0 })).rejects.toThrow("Request budget exceeded (total 1 > 0).");
+  });
+
+  it.each(["datafnPath", "sessionPath"])("accepts %s without its first slash and refuses one that cannot match", async (option) => {
+    const url = option === "sessionPath" ? session : endpoint + "/query";
+    const run = (path: string) => expectRequests(async (fetch) => {
+      await fetch(url, { method: "POST", body: JSON.stringify(query) });
+    }, { ...timers, fetch: fetchStub, max: 0, [option]: path });
+    const path = option === "sessionPath" ? "api/session" : "datafn";
+    for (const accepted of [path, `/${path}`, `/${path}/`]) {
+      await expect(run(accepted)).rejects.toThrow("Request budget exceeded (total 1 > 0).");
+    }
+    for (const refused of [
+      `https://example.test/${path}`, `//example.test/${path}`, `localhost:3000/${path}`,
+      `/${path}?mode=test`, `/${path}#top`, `/other/../${path}`,
+    ]) {
+      await expect(run(refused)).rejects.toThrow(`${option} must be a URL pathname`);
+    }
+  });
+
+  it.each([
+    ["a plain object", (json: string) => ({
+      ok: true, status: 200,
+      json: () => new Promise((resolve) => setTimeout(resolve, 120, JSON.parse(json))),
+    })],
+    ["a Node stream", (json: string) => {
+      const body = new PassThrough();
+      setTimeout(() => body.end(json), 120);
+      return {
+        ok: true, status: 200, body,
+        async json() {
+          let received = "";
+          for await (const chunk of this.body) received += chunk;
+          return JSON.parse(received);
+        },
+      };
+    }],
+  ])("waits for the answer of a fetch that returns %s", async (_kind, answer) => {
+    const fetch = (async () => answer('{"ok":true,"result":[]}')) as unknown as typeof globalThis.fetch;
+    const counts = await expectRequests((measured) => {
+      const remote = new DefaultHttpTransport(endpoint, { fetch: measured });
+      void remote.query(query).then(() => remote.query(query));
+    }, { quietMs: 30, timeoutMs: 2000, fetch, max: 2 });
+    expect(counts.query).toBe(2);
+  });
+
+  it("waits for a Node body the app reads itself, and not for one it never reads", async () => {
+    const fetch = (async () => {
+      const body = new PassThrough();
+      setTimeout(() => body.end("done"), 120);
+      return { ok: true, status: 200, body };
+    }) as unknown as typeof globalThis.fetch;
+    const options = { quietMs: 30, timeoutMs: 1000, fetch, sessionPath: "/api/session", max: 2 };
+    const read = await expectRequests(async (measured) => {
+      const { body } = await measured(session);
+      const stream = body as unknown as PassThrough;
+      stream.on("end", () => void measured(session)).resume();
+    }, options);
+    expect(read.session).toBe(2);
+    const unread = await expectRequests(async (measured) => { await measured(session); }, options);
+    expect(unread.session).toBe(1);
+  });
+
+  it("names the table of a clone page when the request lists no tables", async () => {
+    await expect(expectRequests(async (fetch) => {
+      const remote = new DefaultHttpTransport(endpoint, { fetch });
+      await remote.clone({ includeJoins: true, page: { table: "tasks", afterId: "test-record-id", limit: 1 } });
+    }, { ...fetchOptions, max: 0 })).rejects.toThrow('1. POST clone ["tasks"] (0 queries, 0 saves)');
+  });
+
   it("keeps the testing files out of the built main entry", async () => {
-    await inTemporaryFolder(async (folder) => {
-      await build({ ...buildConfig, config: false, dts: false, silent: true, metafile: true, outDir: folder });
+    await inBuiltPackage(async (folder) => {
       const dist = relative(process.cwd(), folder);
       const main = manifest.exports["."];
       const testing = manifest.exports["./testing"];
@@ -328,6 +411,38 @@ describe("request budgets", () => {
         expect(built(mainFile)).toEqual([]);
         expect(built(testingFile)).toContain("src/testing/index.ts");
       }
+    });
+  }, 60_000);
+
+  it("gives a CommonJS test a storage that the built main entry works with", async () => {
+    await inBuiltPackage(async (folder) => {
+      const load = createRequire(join(folder, "index.cjs"));
+      const { createDatafnClient }: typeof import("../src/index.js") = load("./index.cjs");
+      const testing: typeof import("../src/testing/index.js") = load("./testing.cjs");
+      const saved = vi.fn();
+      await testing.eachStorageMode(async ({ storage, expectRequests: measure }) => {
+        if (storage) {
+          // A test that records local writes calls the original adapter.
+          const upsert = storage.upsertRecord.bind(storage);
+          storage.upsertRecord = async (...write) => { saved(write[0]); return upsert(...write); };
+          const client = createDatafnClient({
+            schema: {
+              resources: [{ name: "tasks", version: 1, fields: [{ name: "title", type: "string", required: true }] }],
+              relations: [],
+            },
+            clientId: "test-client",
+            storage,
+            sync: { offlinability: true, remote: endpoint },
+          });
+          const result = await client.mutate({
+            resource: "tasks", version: 1, operation: "insert", id: "tasks:test", record: { title: "test-title" },
+          });
+          expect(result).toMatchObject({ ok: true });
+          await client.destroy();
+        }
+        return measure(() => {}, { ...fetchOptions, max: 0 });
+      });
+      expect(saved).toHaveBeenCalledWith("tasks");
     });
   }, 60_000);
 });

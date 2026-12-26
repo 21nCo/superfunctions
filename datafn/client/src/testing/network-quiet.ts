@@ -42,6 +42,8 @@ export async function measureNetwork(
       deadlineTimer = setTimeout(timeout, timeoutMs);
       Promise.resolve(run(started)).then(() => {
         flowFinished = true;
+        // The flow's last step can still cause a request, so quiet starts here.
+        lastActivity = performance.now();
         check();
       }, reject);
     });

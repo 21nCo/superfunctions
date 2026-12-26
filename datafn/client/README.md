@@ -982,13 +982,16 @@ await expectRequests(async () => {
 A numeric `max` limits the total. A map limits the types it lists. Each HTTP
 request counts once, including a request that carries a batch. The default DataFn
 path is `/datafn`. Set `datafnPath` to the path where the app mounts DataFn and
-`sessionPath` to the pathname of its session check. A slash at the end of an
-address makes no difference, as on the server.
+`sessionPath` to the pathname of its session check. A value with an origin, a query
+or a fragment is refused, because no request could match it. A slash at the end of
+an address makes no difference, as on the server.
 
 The helper waits for the flow to finish and observed requests to end. It then
 keeps counting until no request has started or ended for `quietMs` (default
-1000), so a request caused by a slow answer is counted. A fetch request ends when
-its response body has arrived in full, has failed or was cancelled. A page request
+1000), so a request caused by a slow answer or by the last step of the flow is
+counted. A fetch request ends when its response body has arrived in full, has
+failed or was cancelled. When a fetch stub returns something other than a
+`Response`, each read of its body, such as `json()`, is awaited. A page request
 ends on its `requestfinished` or `requestfailed` event. The deadline for the whole
 measurement is `timeoutMs` (default 25000).
 

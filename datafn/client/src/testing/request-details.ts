@@ -17,6 +17,22 @@ export const requestTypes: readonly RequestType[] = [
 // The server's router ignores one slash at the end of a path.
 const routePath = (path: string) => path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
+/** Check a path the app mounts something at. One that no request can have would hide every request. */
+export function mountPath(option: string, value: string): string {
+  const path = value.startsWith("/") ? value : `/${value}`;
+  let pathname: string | undefined;
+  try {
+    pathname = new URL(path, "https://example.invalid").pathname;
+  } catch {
+    // Refused below.
+  }
+  // A colon before the first slash is an origin such as https: or localhost:3000.
+  if (pathname !== path || /^[^/]*:/.test(value)) {
+    throw new Error(`${option} must be a URL pathname such as "/datafn", without an origin, a query or a fragment.`);
+  }
+  return path;
+}
+
 export function requestType(
   url: string,
   method: string,
@@ -37,12 +53,17 @@ export function requestType(
 
 /**
  * The parser needs a schema to add the tables behind `includeJoins`, and the
- * helper has none. Without the flag it reads the tables the request names.
+ * helper has none. Without the flag it reads the tables the request names. It
+ * names none for a clone without `tables`, so the table of its page goes there.
  */
-function withoutJoins(type: RequestType, payload: unknown): unknown {
+function namedTables(type: RequestType, payload: unknown): unknown {
   if (type !== "clone" && type !== "reconcile") return payload;
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return payload;
   const { includeJoins: _includeJoins, ...named } = payload as Record<string, unknown>;
+  if (type === "clone" && named.tables === undefined) {
+    const table = (named.page as { table?: unknown } | null | undefined)?.table;
+    if (table !== undefined) named.tables = [table];
+  }
   return named;
 }
 
@@ -74,7 +95,7 @@ export function requestDetails(
   } catch {
     return details;
   }
-  const parsed = parseDatafnRequest(type, withoutJoins(type, payload));
+  const parsed = parseDatafnRequest(type, namedTables(type, payload));
   if (!parsed.ok) return details;
 
   const request = parsed.result;
