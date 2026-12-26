@@ -59,6 +59,8 @@ const londonThenKolkata = [
   },
 ];
 
+const inTokyo = [{ id: "timezoneChange:3", timezone: "Asia/Tokyo", effectiveFrom: 0, recordedAt: 0 }];
+
 /** Runs `read` as a process in `zone` does. */
 function inProcessZone<T>(zone: string, read: () => T): T {
   const before = process.env.TZ;
@@ -145,10 +147,17 @@ const setNow = (now: string) => vi.spyOn(Date, "now").mockReturnValue(Date.parse
 const tasks = (temporal: DatafnTemporalClause | DatafnTemporalClause[]) =>
   ({ resource: "task", version: 1, temporal, sort: ["id:asc"] });
 
+/** Stores the timezone changes as the first load of their table does. */
+async function storeChanges(storage: MemoryStorageAdapter, changes: Array<Record<string, any>>) {
+  await storage.setHydrationState(TIMEZONE_CHANGE_RESOURCE_NAME, "hydrating");
+  for (const change of changes) await storage.upsertRecord(TIMEZONE_CHANGE_RESOURCE_NAME, change);
+  await storage.setHydrationState(TIMEZONE_CHANGE_RESOURCE_NAME, "ready");
+}
+
 async function storageWith(rows: Row[], state: "hydrating" | "ready", changes: Array<Record<string, any>> = []) {
   const storage = new MemoryStorageAdapter(["task"]);
   for (const row of rows) await storage.upsertRecord("task", row);
-  for (const change of changes) await storage.upsertRecord(TIMEZONE_CHANGE_RESOURCE_NAME, change);
+  if (changes.length) await storeChanges(storage, changes);
   await storage.setHydrationState("task", "hydrating");
   if (state === "ready") await storage.setHydrationState("task", "ready");
   return storage;
@@ -261,7 +270,7 @@ describe("the timezone of a query sent to the server", () => {
       .toEqual(["Asia/Kolkata", "Asia/Kolkata"]);
   });
 
-  it("follows the timezone changes in storage while the table loads", async () => {
+  it("follows the timezone changes in storage, without a load of them", async () => {
     const server = fakeServer();
     const storage = await storageWith([], "hydrating", londonThenKolkata);
     const day = time.day("due", "2026-04-18T06:30:00.000Z");
@@ -386,7 +395,6 @@ describe("the timezone of a query sent to the server", () => {
 
 describe("the timezone changes of a client without storage", () => {
   const today = tasks(time.day("due"));
-  const inTokyo = [{ id: "timezoneChange:3", timezone: "Asia/Tokyo", effectiveFrom: 0, recordedAt: 0 }];
 
   it("give the person's own timezone after it is set, after a load and on a new page", async () => {
     const server = fakeServer();
@@ -451,6 +459,20 @@ describe("the timezone changes of a client without storage", () => {
     expect(server.zones()).toEqual(["Asia/Tokyo"]);
   });
 
+  it("are those of the newest load when an earlier one ends later", async () => {
+    const server = fakeServer([], inTokyo);
+    const answer = heldAnswer();
+    server.load.mockReturnValueOnce(answer.promise);
+    const client = setup(server);
+    const query = client.query(today);
+    await vi.waitFor(() => expect(server.load).toHaveBeenCalled());
+    await client.temporal.listTimezoneChanges();
+    answer.resolve({ ok: true, result: { data: [], nextCursor: null } });
+    await query;
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Tokyo", "Asia/Tokyo"]);
+  });
+
   it("are not kept when the server refuses them", async () => {
     const server = fakeServer();
     server.mutation.mockResolvedValueOnce({ ok: false, error: { code: "FORBIDDEN", message: "Test refusal" } } as any);
@@ -490,6 +512,67 @@ describe("the timezone changes of a client without storage", () => {
     await setup(server, temporal).query(tasks(clause));
     expect(server.query).toHaveBeenCalledOnce();
     expect(server.load).not.toHaveBeenCalled();
+  });
+});
+
+describe("the timezone changes while storage does not have them yet", () => {
+  const today = tasks(time.day("due"));
+
+  it("are loaded from the server once", async () => {
+    const server = fakeServer([], inTokyo);
+    const client = setup(server, inZone("Asia/Kolkata"), { storage: await storageWith([], "hydrating") });
+    await Promise.all([client.query(today), client.query(today)]);
+    // Reads storage, which has none.
+    await client.temporal.listTimezoneChanges();
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Tokyo", "Asia/Tokyo", "Asia/Tokyo"]);
+    expect(server.load).toHaveBeenCalledOnce();
+  });
+
+  it("include one this client has recorded in storage", async () => {
+    const server = fakeServer();
+    const client = setup(server, inZone("Asia/Kolkata"), { storage: await storageWith([], "hydrating") });
+    await expect(client.temporal.setTimezone("Asia/Tokyo")).resolves.toMatchObject({ changed: true });
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Tokyo"]);
+  });
+
+  it("are those in storage once they arrive there, also when the load ends later", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer();
+    const answer = heldAnswer();
+    server.load.mockReturnValueOnce(answer.promise);
+    const storage = await storageWith([], "hydrating");
+    const client = setup(server, inZone("Asia/Kolkata"), { storage });
+
+    const held = client.query(today);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(server.load).toHaveBeenCalledOnce();
+    await storeChanges(storage, inTokyo);
+    await vi.advanceTimersByTimeAsync(2_100);
+    await held;
+    answer.resolve({ ok: true, result: { data: [{ ...inTokyo[0], timezone: "Europe/London" }], nextCursor: null } });
+    await vi.advanceTimersByTimeAsync(0);
+    await client.query(today);
+
+    expect(server.zones()).toEqual(["Asia/Tokyo", "Asia/Tokyo"]);
+    expect(server.load).toHaveBeenCalledOnce();
+  });
+
+  it("hold a query of a device without a connection for 3 seconds at most", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer();
+    server.load.mockReturnValueOnce(heldAnswer().promise);
+    server.query.mockRejectedValueOnce(new Error("Test device is offline"));
+    const client = setup(server, inZone("Asia/Kolkata"), { storage: await storageWith([], "hydrating") });
+
+    const outcome = client.query(today).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(server.query).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+
+    await expect(outcome).resolves.toMatchObject({ message: "Test device is offline" });
+    expect(server.zones()).toEqual(["Asia/Kolkata"]);
   });
 });
 

@@ -19,7 +19,6 @@ import type {
 } from "@datafn/core";
 import {
   ANCESTOR_INACTIVE_FIELD,
-  TIMEZONE_CHANGE_RESOURCE_NAME,
   endpointIncludes,
   findRelationMatch,
   firstEndpoint,
@@ -1523,8 +1522,7 @@ export async function canQueryRunLocally(
  * @param sendRead - Optional sender that retries a rate-limited remote read
  * @param preparedQuery - What an earlier try of `q` gave `observeQuery`; it is
  *   run as it is, without the beforeQuery hooks
- * @param getTimezoneChanges - The recorded timezone changes for a remote read
- *   of a client without storage
+ * @param getTimezoneChanges - Gives the recorded timezone changes for a remote read
  * @returns Query result(s)
  */
 export async function executeQuery<T = unknown>(
@@ -1572,12 +1570,9 @@ export async function executeQuery<T = unknown>(
   // The server knows neither the client's temporal settings nor its device.
   const nameRemoteTimezones = async (): Promise<unknown> => {
     if (!temporal) return normalizedQuery;
-    let changes: readonly Partial<DatafnTimezoneChangeRecord>[] | undefined;
-    if (readsUserTimezone(normalizedQuery, temporal)) {
-      changes = storage
-        ? await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME).catch(() => [])
-        : await getTimezoneChanges?.();
-    }
+    const changes = readsUserTimezone(normalizedQuery, temporal)
+      ? await getTimezoneChanges?.()
+      : undefined;
     return nameQueryTimezones(normalizedQuery, createClientTemporalConfig(temporal, changes));
   };
   let sentQuery: unknown = normalizedQuery;
