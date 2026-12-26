@@ -649,12 +649,16 @@ export function trackSignUpRegionLookups(userId: string, operationState: Map<sym
 
 /**
  * Undoes the direct directory claims that `registerUserRegion` recorded in
- * `operationState`. An entry that another sign-up owns is never touched.
+ * `operationState`, newest first, because undoing a claim can put the one it
+ * replaced back. An entry that another sign-up owns is never touched. Every
+ * undo runs, and then the first error is thrown.
  */
 export async function releaseRegisteredRegionLookup(operationState: Map<symbol, unknown>): Promise<void> {
-  const results = await Promise.allSettled([...registeredReleases(operationState)].map((release) => release()));
-  const failed = results.find((result) => result.status === 'rejected');
-  if (failed) throw failed.reason;
+  const errors: unknown[] = [];
+  for (const release of [...registeredReleases(operationState)].reverse()) {
+    await release().catch((error: unknown) => errors.push(error));
+  }
+  if (errors.length > 0) throw errors[0];
 }
 
 /** Throws the error of this sign-up's last claim when that claim failed, also if a hook swallowed it. */
@@ -748,7 +752,10 @@ async function isAbandonedLookup(
     || normalizeIdentifier(existing.identifier) !== record.identifier
     || existing.regionId !== record.regionId
     || !matchesClaimScope(config, stored, existing, record)) return false;
-  return !await findUserById(config, existing.userId);
+  const owner = await findUserById(config, existing.userId).catch((cause: unknown) => {
+    throw new AuthFnRegionLookupUnavailableError({ cause });
+  });
+  return !owner;
 }
 
 /**

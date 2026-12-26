@@ -14,7 +14,7 @@ import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 import type { ConditionalKVStoreAdapter, KVStoreAdapter } from '@superfunctions/db';
 import type { AuthFnDeliveryRequest, AuthFnPlugin, AuthFnRuntimeConfig } from '../index.js';
 import { findUserByPrimaryEmail } from '../core/users.js';
-import { buildLookupResult, lookupRegionByIdentifier, registerUserRegion } from '../core/regions.js';
+import { buildLookupResult, lookupRegionByIdentifier, registerUserRegion, releaseRegisteredRegionLookup } from '../core/regions.js';
 import { getLatestOtpChallenge } from '../core/verifications.js';
 import { signUpWithPassword } from '../core/passwords.js';
 import { AuthFnConflictError } from '../core/errors.js';
@@ -1162,6 +1162,7 @@ describe('region lookup answers name no user (AF-10)', () => {
 
 describe('direct sign-up directory claims (AUTH-98)', () => {
   const email = 'race@example.com';
+  const password = 'test-password-for-region-rollback';
   const key = `authfn:region:${email}`;
   const regions = ['us', 'eu'].map((id) => ({
     regionId: id,
@@ -1236,7 +1237,7 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
       signUp: () => auth.router.handle(new Request(`https://${regionId}.account.example.com/auth/sign-up/password`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email, password: 'Sup3rSecurePassphrase!' })
+        body: JSON.stringify({ email, password })
       })),
       signUpWithGoogle: async () => {
         const start = await auth.router.handle(new Request(`https://${regionId}.account.example.com/auth/social/start`, {
@@ -1353,12 +1354,14 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   });
 
   it.each([
-    { mode: 'direct', passState: true, conditional: true, plugin: true },
-    { mode: 'direct', passState: true, conditional: true, plugin: false },
-    { mode: 'direct', passState: false, conditional: true, plugin: true },
-    { mode: 'direct', passState: false, conditional: false, plugin: true },
-    { mode: 'gateway', passState: true, conditional: true, plugin: true }
-  ] as const)('undoes its own $mode entry when a later critical step fails (hook passes state: $passState, swap: $conditional, plugin: $plugin)', async ({ mode, passState, conditional, plugin }) => {
+    { mode: 'direct', passState: true, conditional: true, plugin: 'with a store', claims: 1 },
+    { mode: 'direct', passState: true, conditional: true, plugin: 'with a store', claims: 2 },
+    { mode: 'direct', passState: true, conditional: true, plugin: 'without a store', claims: 1 },
+    { mode: 'direct', passState: true, conditional: true, plugin: 'absent', claims: 1 },
+    { mode: 'direct', passState: false, conditional: true, plugin: 'with a store', claims: 1 },
+    { mode: 'direct', passState: false, conditional: false, plugin: 'with a store', claims: 1 },
+    { mode: 'gateway', passState: true, conditional: true, plugin: 'with a store', claims: 1 }
+  ] as const)('undoes its own $mode entry when a later critical step fails (hook passes state: $passState, swap: $conditional, plugin: $plugin, claims: $claims)', async ({ mode, passState, conditional, plugin, claims }) => {
     const { values, store } = createSharedDirectory();
     const pluginConfig = {
       regions,
@@ -1369,21 +1372,24 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     } as unknown as Parameters<typeof registerUserRegion>[1];
     const config: AuthFnRuntimeConfig = {
       ...createRegion('us', store).config,
-      environment: authFnMultiRegionEnvironment(pluginConfig),
-      ...(plugin ? {} : { plugins: [authFnPasswordPlugin()] })
+      environment: authFnMultiRegionEnvironment(plugin === 'without a store' ? { regions } : pluginConfig),
+      ...(plugin === 'absent' ? { plugins: [authFnPasswordPlugin()] } : {})
     };
 
     await expect(signUpWithPassword(config, {
       afterUserCreate: async (ctx, user) => {
-        await registerUserRegion(config, pluginConfig, {
-          user: { id: String(user.id), primaryEmail: email },
-          environment: { issuer: regions[0].authority, baseUrl: regions[0].authority, regionId: 'us' },
-          ...(passState ? { operationState: ctx.operationState } : {})
-        });
-        expect(values.has(key)).toBe(true);
+        for (let claim = 0; claim < claims; claim += 1) {
+          const before = values.get(key);
+          await registerUserRegion(config, pluginConfig, {
+            user: { id: String(user.id), primaryEmail: email },
+            environment: { issuer: regions[0].authority, baseUrl: regions[0].authority, regionId: 'us' },
+            ...(passState ? { operationState: ctx.operationState } : {})
+          });
+          expect(values.get(key)).not.toBe(before);
+        }
         throw new AuthFnConflictError('later step failed');
       }
-    }, { email, password: 'Sup3rSecurePassphrase!' })).rejects.toThrow('later step failed');
+    }, { email, password })).rejects.toThrow('later step failed');
 
     // Without a swap the claim stays, as this region's reservation.
     expect(values.size).toBe(conditional ? 0 : 1);
@@ -1439,6 +1445,55 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     expect(migrationLost).toBe(true);
     expect(values.get(key)).toBe(ownerlessEntry);
     await expect(config.database.count({ model: 'region_profiles', namespace: 'authfn' })).resolves.toBe(0);
+  });
+
+  it('returns a retryable error when it cannot read whether the old owner is gone', async () => {
+    const { values, store } = createSharedDirectory();
+    const us = createRegion('us', store);
+    const cause = new Error('test owner read failure');
+    const entry = JSON.stringify({
+      ...JSON.parse(ownerlessEntry), userId: 'user_gone', namespace: 'authfn', claimId: 'claim_test_gone'
+    });
+    values.set(key, entry);
+    const { database } = us.config;
+    const findOne = database.findOne.bind(database);
+    database.findOne = async <T>(query: Parameters<typeof findOne>[0]) => {
+      if (query.model === 'users' && query.where.some(({ value }) => value === 'user_gone')) throw cause;
+      return findOne<T>(query);
+    };
+
+    await expect(registerOwner(us.config, store)).rejects.toMatchObject({
+      code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', status: 503, retryable: true, cause
+    });
+    const refused = await us.signUp();
+    expect(refused.status).toBe(503);
+    expect((await refused.json()).error).toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', retryable: true });
+    expect(values.get(key)).toBe(entry);
+    await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+  });
+
+  it('undoes an older claim also when undoing the newest one fails', async () => {
+    const { values, store } = createSharedDirectory();
+    const { config } = createRegion('us', store);
+    const operationState = new Map<symbol, unknown>();
+    const newest = 'newest@example.com';
+    const lookupStore: ConditionalKVStoreAdapter = {
+      ...store,
+      compareAndSet: async (input) => {
+        if (input.key.endsWith(newest)) throw new Error('test undo failure');
+        return store.compareAndSet(input);
+      }
+    };
+    for (const primaryEmail of [email, newest]) {
+      await registerUserRegion(config, { regions, lookupStore }, {
+        user: { id: 'user_owner', primaryEmail },
+        environment: { issuer: regions[0].authority, baseUrl: regions[0].authority, regionId: 'us' },
+        operationState
+      });
+    }
+
+    await expect(releaseRegisteredRegionLookup(operationState)).rejects.toThrow('test undo failure');
+    expect([...values.keys()]).toEqual([`authfn:region:${newest}`]);
   });
 
   /** A region whose server-wide hook, which only observes, registers the user instead of the plugin. */
@@ -1525,6 +1580,7 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     const { claimId: _claimId, ...entry } = JSON.parse(committed ?? '{}');
     expect(entry).toMatchObject({ userId: 'user_owner', regionId: 'us' });
     expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject(entry);
+    if (outcome === 'wins') expect(values.get(key)).toBe(committed);
   });
 
   it.each([
@@ -1636,12 +1692,12 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     const conditionalOnly = {
       ...store,
       compareAndSet: undefined,
-      delete: async () => {
+      delete: vi.fn(async () => {
         throw new Error('a delete could remove a later owner');
-      },
-      set: async () => {
+      }),
+      set: vi.fn(async () => {
         throw new Error('a plain write could replace a later owner');
-      }
+      })
     };
     const us = createRegion('us', {
       ...conditionalOnly,
@@ -1668,6 +1724,8 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
     expect((await retry.json()).error).toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', retryable: true });
     expect(values.get(key)).toBe(reservation);
     await expect(us.rowCounts()).resolves.toEqual([0, 0, 0]);
+    expect(conditionalOnly.delete).not.toHaveBeenCalled();
+    expect(conditionalOnly.set).not.toHaveBeenCalled();
   });
 
   it('keeps social registration when its losing claim names nobody and redirects at session issuance', async () => {

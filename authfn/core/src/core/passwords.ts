@@ -865,14 +865,16 @@ async function rollbackPasswordSignUp(
 ): Promise<void> {
   const failures: string[] = [];
   const multiRegion = getMultiRegionPluginConfig(config);
-  // Gateway placement settles ownership before sign-up runs, and without a
-  // store there is only a cached lookup to drop. A direct entry may belong to
-  // another region, so only this sign-up's own claim is undone, also when a
-  // custom hook made it without the multi-region plugin.
-  await (primaryEmail && multiRegion && (multiRegion.routing?.mode === 'gateway' || !multiRegion.lookupStore)
-    ? unregisterRegionLookupForIdentifier(config, multiRegion, primaryEmail)
-    : releaseRegisteredRegionLookup(operationState))
+  // A direct entry may belong to another region, so only this sign-up's own
+  // claims are undone, also when a custom hook made them in its own store.
+  await releaseRegisteredRegionLookup(operationState)
     .catch((error) => failures.push(readRollbackFailure('region_lookup.delete', error)));
+  // Gateway placement settles ownership before sign-up runs, and without a
+  // store there is only a cached lookup to drop.
+  if (primaryEmail && multiRegion && (multiRegion.routing?.mode === 'gateway' || !multiRegion.lookupStore)) {
+    await unregisterRegionLookupForIdentifier(config, multiRegion, primaryEmail)
+      .catch((error) => failures.push(readRollbackFailure('region_lookup.delete', error)));
+  }
 
   if (credentialId) {
     await config.database.delete({
