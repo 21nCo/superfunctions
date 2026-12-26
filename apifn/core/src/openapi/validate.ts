@@ -455,12 +455,9 @@ function prepareReferences(
     return pointerTarget(source, tokens, options);
   }
 
-  /** The reported fields beside the `$ref` of a value. The keys of a map are names, so there only paths count. */
-  function refSiblings(value: object, mode: OpenAPIReferenceMode): string[] {
-    if (!isRefSibling) return [];
-    const onlyPaths = openAPIReferenceContext.isMap(mode);
-    if (onlyPaths && mode !== "names" && mode !== "extNames") return [];
-    return Object.keys(value).filter((key) => isRefSibling(key) && (!onlyPaths || key.startsWith("/")));
+  /** The reported fields beside the `$ref` of a value. */
+  function refSiblings(value: object): string[] {
+    return isRefSibling ? Object.keys(value).filter(isRefSibling) : [];
   }
 
   /** A second pointer to a reference's target, so the parser cannot answer it from its cache, without the siblings. */
@@ -488,7 +485,7 @@ function prepareReferences(
     if (isLocal && target.source === root &&
         (target.mode !== "literal" || typeof target.value !== "object" || target.value === null)) {
       const pointer = throughLiteralAlias ? encodePointer(pathKeys(target.path)) : canonical;
-      return refSiblings(value, mode).length ? isolate(pointer, canonical) : pointer;
+      return refSiblings(value).length ? isolate(pointer, canonical) : pointer;
     }
 
     // Place imported targets and schemas that refer into a literal payload in
@@ -506,7 +503,7 @@ function prepareReferences(
     }
     // Isolate the parser's cache entry for siblings while keeping exactly one
     // canonical position for self-references within the target.
-    if ((target.source !== root && Object.keys(value).length > 1) || refSiblings(value, mode).length) {
+    if ((target.source !== root && Object.keys(value).length > 1) || refSiblings(value).length) {
       return isolate(preparedRef, isLocal ? canonical : ref);
     }
     return preparedRef;
@@ -538,7 +535,7 @@ function prepareReferences(
       }));
     }
     if (mode !== "literal" && "$ref" in value && typeof value.$ref === "string") {
-      const mark = refSiblings(value, mode);
+      const mark = refSiblings(value);
       if (mark.length) refSiblingMarks.set(copy, mark);
     }
   }
@@ -546,8 +543,7 @@ function prepareReferences(
   let number = 0;
   while (takenNumbers.has(String(number))) number += 1;
   const refSiblingsPrefix = refSiblingMarks.size ? `${REF_SIBLINGS_FIELD}${number}:` : undefined;
-  // An empty object is also valid as an entry of the maps and Callback Objects that have paths as keys.
-  for (const [marked, fields] of refSiblingMarks) for (const name of fields) Reflect.set(marked, refSiblingsPrefix + name, {});
+  for (const [marked, fields] of refSiblingMarks) for (const name of fields) Reflect.set(marked, refSiblingsPrefix + name, true);
   return { copy, referenceCopies, literalReferences, refSiblingsPrefix };
 }
 
@@ -587,8 +583,11 @@ export async function validateAndDereferenceOpenAPI(
   document: OpenAPIDocument,
   options?: OpenAPIValidationOptions
 ): Promise<{ document: OpenAPIDocument; errors: [] } | { document: null; errors: ValidationError[] }> {
-  const result = await dereferenceWithRefSiblings(document, options);
-  return result.document ? { document: result.document, errors: [] } : result;
+  try {
+    return { document: (await dereference(structuredClone(document), options)).document, errors: [] };
+  } catch (error) {
+    return { document: null, errors: toValidationErrors(error) };
+  }
 }
 
 /**
@@ -597,23 +596,33 @@ export async function validateAndDereferenceOpenAPI(
  */
 export async function dereferenceWithRefSiblings(
   document: OpenAPIDocument,
+  options: OpenAPIValidationOptions | undefined,
+  isRefSibling: (field: string) => boolean
+): Promise<{ document: OpenAPIDocument; refSiblings: OpenAPIRefSiblings } | { document: null; errors: ValidationError[] }> {
+  const snapshot = structuredClone(document);
+  const validation = await validateAndDereferenceOpenAPI(snapshot, options);
+  if (!validation.document) return validation;
+  // Validated without the marks, which are not valid everywhere: what an object is depends on what refers to it.
+  return dereference(snapshot, options, isRefSibling);
+}
+
+/** Dereferences a document it may keep parts of. Validates it too, unless it is to report the fields beside a `$ref`. */
+async function dereference(
+  document: OpenAPIDocument,
   options?: OpenAPIValidationOptions,
   isRefSibling?: (field: string) => boolean
-): Promise<{ document: OpenAPIDocument; refSiblings: OpenAPIRefSiblings } | { document: null; errors: ValidationError[] }> {
-  try {
-    const { copy, referenceCopies, literalReferences, refSiblingsPrefix } = prepareReferences(
-      structuredClone(document), options?.externalReferences, isRefSibling,
-    );
-    // Prepared pointers address the copy and need a parser base independent
-    // of filesystem characters in the working directory.
-    const validated = await SwaggerParser.validate("/apifn-validation/openapi.json", copy as never, {
-      resolve: { external: false, file: false, http: false },
-    });
-    const refSiblings = takeRefSiblings(validated, refSiblingsPrefix);
-    restoreReferenceCopies(validated, referenceCopies);
-    for (const [literal, ref] of literalReferences) Reflect.set(literal, "$ref", ref);
-    return { document: validated as unknown as OpenAPIDocument, refSiblings };
-  } catch (error) {
-    return { document: null, errors: toValidationErrors(error) };
-  }
+): Promise<{ document: OpenAPIDocument; refSiblings: OpenAPIRefSiblings }> {
+  const { copy, referenceCopies, literalReferences, refSiblingsPrefix } = prepareReferences(
+    document, options?.externalReferences, isRefSibling,
+  );
+  // Prepared pointers address the copy and need a parser base independent
+  // of filesystem characters in the working directory.
+  const dereferenced = await SwaggerParser.validate("/apifn-validation/openapi.json", copy as never, {
+    resolve: { external: false, file: false, http: false },
+    ...(isRefSibling ? { validate: { schema: false, spec: false } } : {}),
+  });
+  const refSiblings = takeRefSiblings(dereferenced, refSiblingsPrefix);
+  restoreReferenceCopies(dereferenced, referenceCopies);
+  for (const [literal, ref] of literalReferences) Reflect.set(literal, "$ref", ref);
+  return { document: dereferenced as unknown as OpenAPIDocument, refSiblings };
 }

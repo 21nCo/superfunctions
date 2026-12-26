@@ -227,14 +227,32 @@ describe("a field beside the $ref of a parameter, path item or operation", () =>
     }
   });
 
+  it.each(["content", "headers", "links", "properties", "examples", "components", "$defs", "limits"])("finds it in a target stored under %s", async (key) => {
+    const N = { type: "integer", minimum: 10 };
+    const stored = (value: Json) => ({ components: { parameters: { P }, schemas: { N, Shared: { group: { [key]: value } } } } });
+    const $ref = `#/components/schemas/Shared/group/${key}`;
+    for (const [parameter, value, field] of [
+      [query({ $ref }), { $ref: "#/components/schemas/N", minimum: 1 }, "minimum"],
+      [query({ $ref }), { $ref: "#/components/schemas/N", items: loose }, "items"],
+      [{ $ref }, { $ref: "#/components/parameters/P", required: false }, "required"],
+    ] as Array<[Json, Json, string]>) {
+      const { message } = await refusal(createOpenAPIRequestValidator(contract([parameter], stored(value))));
+      expect(message).toContain(`'${field}' beside a $ref`);
+    }
+  });
+
   it("does not take the names in a map for fields", async () => {
     const header = { schema: { type: "string" } };
     const callback = { "/cb": { post: ok } };
-    const extra = { "x-headers": { Other: header }, "x-webhooks": { other: { post: ok } }, components: { callbacks: { C: callback } } };
+    const extra = { "x-headers": { Other: header }, "x-webhooks": { other: { post: ok } }, "x-scopes": { other: "Other" }, components: {
+      callbacks: { C: callback },
+      securitySchemes: { auth: { type: "oauth2", flows: { clientCredentials: { tokenUrl: "https://e.invalid", scopes: { $ref: "#/x-scopes", name: "Name" } } } } },
+    } };
     for (const [operation, webhooks] of [
       [{ responses: { "200": { description: "OK", headers: { $ref: "#/x-headers", name: header, in: header, type: header } } } }, {}],
       [{ ...ok, callbacks: { $ref: "#/components/callbacks", get: callback } }, {}],
       [{ ...ok, callbacks: { c: { $ref: "#/components/callbacks/C", "/other": { post: ok } } } }, {}],
+      [{ ...ok, security: [{ auth: ["name"] }] }, {}],
       [ok, { $ref: "#/x-webhooks", get: { post: ok }, "/hook": { post: ok } }],
     ]) {
       const document = { ...contract([]), ...extra, webhooks, paths: { "/v": { get: { parameters: [P], ...operation } } } };
