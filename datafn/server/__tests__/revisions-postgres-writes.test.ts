@@ -22,6 +22,7 @@ import { decideRelationAuthorization } from "../src/execution/mutation/relation-
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import {
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  datafnCommitEventsPlugin,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
   runCommitEventTransaction,
@@ -31,6 +32,7 @@ import {
   attachmentCleanupPlugin,
   commitEvents,
   serveCleanup,
+  TEST_SECRET,
 } from "./helpers/commit-events-fixture.js";
 import { createPostgresKysely, postgresUrl as url } from "./helpers/postgres.js";
 import * as relationFixture from "./helpers/relation-authorization-fixture.js";
@@ -486,6 +488,26 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
       errors: [{ message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, retryable: true }],
     });
     expect(await currentRows(id)).toMatchObject([{ objectId: "kept" }]);
+    expect((await commitEvents(db)).some((row) => row.record_id === id)).toBe(false);
+  });
+
+  it("deletes an unwatched row when the adapter cannot set isolation for delivery", async () => {
+    const adapter = {
+      ...db,
+      capabilities: {
+        ...db.capabilities,
+        transactions: { ...db.capabilities.transactions, configurableIsolation: false },
+      },
+    } satisfies Adapter;
+    const plugin = datafnCommitEventsPlugin({ resources: ["note"], secret: TEST_SECRET, onDelete() {} });
+    const app = await serveCleanup(adapter, [plugin]);
+    const id = "attachment:unwatched";
+    await app.attach(id, "unwatched-payload");
+
+    const removed = await app.remove(id);
+
+    expect(removed.body.result).toMatchObject({ ok: true, deduped: false });
+    expect(await currentRows(id)).toEqual([]);
     expect((await commitEvents(db)).some((row) => row.record_id === id)).toBe(false);
   });
 

@@ -357,7 +357,7 @@ export function supportsCommitEventTransactions(db: Adapter): boolean {
 
 const DELETE_IMAGE_UNAVAILABLE =
   "This database adapter cannot guarantee the deleted row image required for commit events";
-const protectedDeleteTransactions = new WeakSet<Adapter>();
+const protectedDeleteTransactions = new WeakMap<Adapter, boolean>();
 
 function unsupportedDeleteImage(): DatafnCommitEventsError {
   return new DatafnCommitEventsError("DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER", DELETE_IMAGE_UNAVAILABLE);
@@ -394,11 +394,7 @@ export async function runCommitEventTransaction<T>(
   const transactions = db.capabilities?.transactions;
   const postgres = db.rawSql?.dialect === "postgres";
   const supportsReadCommitted =
-    transactions?.configurableIsolation && transactions.isolation?.includes("read_committed");
-  // The PostgreSQL drainer requires READ COMMITTED to process captured deletes.
-  if (captureDeletes && postgres && !supportsReadCommitted) {
-    throw commitEventsUnavailable(new Error("PostgreSQL commit-event delivery requires READ COMMITTED"));
-  }
+    transactions?.configurableIsolation === true && transactions.isolation?.includes("read_committed") === true;
   const options = fenceNamespace !== undefined && postgres && supportsReadCommitted
     ? { isolationLevel: "read_committed" as const }
     : undefined;
@@ -406,7 +402,8 @@ export async function runCommitEventTransaction<T>(
     if (captureDeletes) verifyCommitEventDeleteTransaction(db, tx);
     if (fenceNamespace !== undefined) await takeCommitEventFence(tx, fenceNamespace);
     if (!captureDeletes) return run(tx);
-    protectedDeleteTransactions.add(tx);
+    // Delivery opens its own transactions using the parent adapter's capabilities.
+    protectedDeleteTransactions.set(tx, !postgres || supportsReadCommitted);
     try {
       return await run(tx);
     } finally {
@@ -778,7 +775,12 @@ export function withCommitEvents(
         COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
       );
     }
-    if (!protectedDeleteTransactions.has(db)) throw unsupportedDeleteImage();
+    const canDeliver = protectedDeleteTransactions.get(db);
+    if (canDeliver === undefined) throw unsupportedDeleteImage();
+    // The PostgreSQL drainer requires READ COMMITTED to process captured deletes.
+    if (!canDeliver) {
+      throw commitEventsUnavailable(new Error("PostgreSQL commit-event delivery requires READ COMMITTED"));
+    }
     const returning = (db as DeleteReturningAdapter).deleteManyReturning;
     if (db.rawSql?.dialect === "postgres") {
       if (typeof returning !== "function") throw unsupportedDeleteImage();

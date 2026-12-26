@@ -59,10 +59,10 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
   fence use `READ COMMITTED` when the adapter supports setting that level.
   These writes can wait for the previous holder even when the database defaults
   to `REPEATABLE READ` or `SERIALIZABLE`. Writes that do not take the fence keep
-  the database's default. When `READ COMMITTED` is unavailable, ordinary writes
-  still report a retryable failure if PostgreSQL rejects the write. Watched
-  deletes are refused before storing an event the adapter cannot deliver
-  (DATA-248).
+  the database's default. When `READ COMMITTED` is unavailable, ordinary writes,
+  including deletes that only affect unwatched resources, use the database's
+  default and still report retryable commit-event fence conflicts. Watched
+  deletes are refused before storing an event the adapter cannot deliver (DATA-248).
 - A merge through `/mutation` or `/transact` that creates a record now sets its
   creation timestamp and actor, matching `/push`. Merging into an existing
   record preserves its creation fields (DATA-256).
