@@ -94,7 +94,7 @@ The scope registry (TypeScript `authfn` 0.6.0 and later). Each owner maps to its
 
 ### `apiKeyVerificationCache`
 
-Boolean, `false` by default. With `true`, the server remembers keys that `verifyApiKey` allowed. While it remembers one as marked as used less than 60 seconds ago, a call with the same root key scope asks for the key and its owner (if it has one) at once and, if the key may still act and its stored last use is as recent, writes nothing. Any other call is a full check. `lastUsedAt` can then be up to 60 seconds behind. Do not turn it on with read replicas or a query cache in front of the database, such as Cloudflare Hyperdrive's default one: a revocation can arrive late there. See [Plugins → API keys → Verification cache](../plugins/api-keys#verification-cache).
+Boolean, `false` by default. With `true`, the server remembers keys that `verifyApiKey` allowed. While it remembers one as marked as used less than 60 seconds ago, a call with the same root key scope asks for the key and its owner (if it has one) at once and, if the key may still act and its stored last use is as recent, writes nothing. Any other call is a full check. No check of a key, a request made with it included, marks it as used again within 60 seconds, and a failure to mark it emits `authfn.api_key.last_used_failed` instead of failing the check. `lastUsedAt` can then be up to 60 seconds behind. Do not turn it on with read replicas or a query cache in front of the database, such as Cloudflare Hyperdrive's default one: a revocation can arrive late there. See [Plugins → API keys → Verification cache](../plugins/api-keys#verification-cache).
 
 ## `app.createServer(config)` — runtime
 

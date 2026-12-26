@@ -314,6 +314,7 @@ export type AuthFnEventType =
   | 'authfn.api_key.rotated'
   | 'authfn.api_key.revoked'
   | 'authfn.api_key.verified'
+  | 'authfn.api_key.last_used_failed'
   | 'authfn.2fa.enabled'
   | 'authfn.2fa.challenged'
   | 'authfn.region.lookup'
@@ -668,7 +669,9 @@ export interface AuthFnConfig<TPlugins extends AuthFnPluginList = AuthFnPluginLi
   scopes?: AuthFnScopeRegistry;
   /**
    * Lets a repeated `verifyApiKey` call for one key and root scope ask for the
-   * key and its owner at once and write nothing. `lastUsedAt` and `updatedAt`
+   * key and its owner at once and write nothing. No check of a key, a request
+   * made with it included, marks it as used again within 60 seconds, and a
+   * failure to mark it does not fail the check. `lastUsedAt` and `updatedAt`
    * can then be up to 60 seconds behind. Every call reads the stored key, so a
    * revocation applies to the next call. With read replicas or a query cache,
    * such as Hyperdrive's default one, a revocation can arrive late while this

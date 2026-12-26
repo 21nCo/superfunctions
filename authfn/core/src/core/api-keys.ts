@@ -7,7 +7,7 @@ import type {
   AuthFnUserRecord
 } from '../types.js';
 import { apiKeyOwnerCacheOf, type KnownApiKey } from './api-key-owner-cache.js';
-import { updateRowOutcome } from './conditional-update.js';
+import { isNotFoundError, updateRowOutcome } from './conditional-update.js';
 import {
   indexAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacements,
@@ -699,8 +699,14 @@ function readErrorCode(error: unknown): string | undefined {
     typeof value === 'string' && /^[A-Z0-9_]{1,40}$/.test(value));
 }
 
+/** What a check of a key reads from the config. */
+type ApiKeyCheckConfig = Pick<
+  AuthFnRuntimeConfig,
+  'database' | 'namespace' | 'observability' | 'apiKeyVerificationCache'
+>;
+
 export async function authenticateApiKey(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'scopes'>,
+  config: ApiKeyCheckConfig & Pick<AuthFnRuntimeConfig, 'scopes'>,
   secret: string,
   options?: { now?: () => Date }
 ): Promise<AuthFnApiKeySession | null> {
@@ -750,7 +756,7 @@ export async function authenticateApiKey(
  * `AUTHFN_API_KEY_REVOKED`. The caller must stay within `rootScope`.
  */
 export async function authenticateRootApiKey(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  config: ApiKeyCheckConfig,
   secret: string,
   options?: { now?: () => Date }
 ): Promise<RootApiKeyPrincipal | null> {
@@ -767,8 +773,8 @@ export async function authenticateRootApiKey(
  * Verifies a customer key for the holder of a root key. `root` is what
  * `authenticateRootApiKey` returned for the caller with the same `config`. The
  * checks are those of `authenticateApiKey`, and an allowed key is marked as
- * used, except by a repeated check with `apiKeyVerificationCache` that finds it
- * marked less than 60 seconds ago. A key outside `root.rootScope`, a root key,
+ * used, except with `apiKeyVerificationCache` when it was marked less than 60
+ * seconds ago. A key outside `root.rootScope`, a root key,
  * and any value that is no key give the same `invalid`. With `apiKeyAdmission`,
  * every key found allowed is admitted or refused before it is marked as used.
  * Emits `authfn.api_key.verified`.
@@ -799,10 +805,10 @@ export async function verifyApiKey(
 }
 
 async function checkApiKeyInRootScope(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'apiKeyVerificationCache' | 'apiKeyAdmission'>,
+  config: ApiKeyCheckConfig & Pick<AuthFnRuntimeConfig, 'apiKeyAdmission'>,
   root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   secretHash: string,
-  options?: { now?: () => Date }
+  options?: { now?: () => Date; requestId?: string }
 ): Promise<ApiKeyCheck> {
   const rootScope: RootApiKeyScope | undefined = root.rootScope;
   const covers = (key: ApiKeyScopeColumns) => coversApiKey(rootScope, key);
@@ -887,7 +893,7 @@ function isAdmissionRefusal(code: string): code is ApiKeyAdmissionRefusal {
   return (API_KEY_ADMISSION_REFUSALS as readonly string[]).includes(code);
 }
 
-/** A key used less than this long ago is not marked as used again by a check that knows its owner. */
+/** With `apiKeyVerificationCache`, a key marked as used less than this long ago is not marked again. */
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
 
 /** A time ahead of this clock, from another server, counts by its distance too. */
@@ -954,7 +960,7 @@ interface RefusedApiKeyCheck {
 
 /** The key's check for an authentication: null for a refused key, and a revoked one throws. */
 async function useApiKey(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  config: ApiKeyCheckConfig,
   secretHashes: string[],
   options?: { now?: () => Date }
 ): Promise<Extract<ApiKeyCheck, { code: 'allowed' }> | null> {
@@ -973,9 +979,9 @@ async function useApiKey(
  * `refuse` can still refuse a key that may act, before it is marked as used.
  */
 async function checkApiKey(
-  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  config: ApiKeyCheckConfig,
   secretHashes: string[],
-  options?: { now?: () => Date },
+  options?: { now?: () => Date; requestId?: string },
   covers?: (key: ApiKeyScopeColumns) => boolean,
   within: WhereClause[] = [],
   refuse?: (record: AuthFnApiKeyRecord, clock: () => Date) => Promise<RefusedApiKeyCheck | null>
@@ -993,8 +999,8 @@ async function checkApiKey(
     return { code: 'invalid' };
   }
 
-  let now = options?.now?.() ?? new Date();
-  const status = readApiKeyStatus(record, now);
+  const clock = () => options?.now?.() ?? new Date();
+  const status = readApiKeyStatus(record, clock());
   if (status !== 'active') {
     return { code: status, record };
   }
@@ -1010,44 +1016,100 @@ async function checkApiKey(
     // An account deletion revokes or deletes the key before its owner.
     const current = await find();
     if (!isCovered(current)) return { code: 'invalid' };
-    const currentStatus = readApiKeyStatus(current, now);
+    const currentStatus = readApiKeyStatus(current, clock());
     return { code: currentStatus === 'active' ? 'disabled' : currentStatus, record: current };
   };
   const orphaned = await refuseWithoutOwner();
   if (orphaned) return orphaned;
 
   if (refuse) {
-    const clock = () => {
-      now = options?.now?.() ?? new Date();
-      return now;
-    };
     // The step can take seconds, and the owner may have been disabled meanwhile.
     const refused = await refuse(record, clock) ?? await refuseWithoutOwner();
     if (refused) return refused;
-    // Nothing is awaited between this look at the expiry and the write, which takes its time.
-    const currentStatus = readApiKeyStatus(record, clock());
-    if (currentStatus !== 'active') return { code: currentStatus, record };
+  }
+  // Nothing is awaited between this look at the expiry and the write, which takes its time.
+  const now = clock();
+  const currentStatus = readApiKeyStatus(record, now);
+  if (currentStatus !== 'active') return { code: currentStatus, record };
+
+  const current = await markApiKeyUsed(config, record, now, within, find, options?.requestId);
+  // A key that changed hands during the check has an owner nobody checked.
+  if (!isCovered(current) || (current.userId ?? null) !== (record.userId ?? null)) return { code: 'invalid' };
+  // The key may have been revoked, disabled or expired since it was read above.
+  const updatedStatus = readApiKeyStatus(current, now);
+  return updatedStatus === 'active'
+    ? { code: 'allowed', record: current, owner }
+    : { code: updatedStatus, record: current };
+}
+
+/**
+ * Marks a key that a check accepted as used at `now` and returns its current
+ * row, null when it is gone. In one statement, the time is stored only while
+ * the key may still act for the same owner, and never replaces a later one. A
+ * stored time a whole interval or more ahead of this clock is wrong, and is
+ * replaced.
+ *
+ * Without `apiKeyVerificationCache`, every check writes, and the row comes from
+ * the write: that still sees a revocation when reads are old. With it, reads
+ * are current: a key marked lately is only read, and a failed write is
+ * reported in an event and left to the next check.
+ */
+async function markApiKeyUsed(
+  config: ApiKeyCheckConfig,
+  record: AuthFnApiKeyRecord,
+  now: Date,
+  within: WhereClause[],
+  find: () => Promise<AuthFnApiKeyRecord | null>,
+  requestId = eventRequestId()
+): Promise<AuthFnApiKeyRecord | null> {
+  const isKey: WhereClause[] = [{ field: 'id', operator: 'eq', value: record.id }, ...within];
+  /** Null when no row matched. */
+  const write = (where: WhereClause[], data: Partial<AuthFnApiKeyRecord>) => keepRowOutOfErrors(() =>
+    config.database.update<AuthFnApiKeyRecord>({ model: 'api_keys', where, data, namespace: namespace(config) })
+      .catch((error: unknown) => {
+        if (isNotFoundError(error)) return null;
+        throw error;
+      }));
+  const mark = () => write([
+    // Clauses join from left to right: (never used, or earlier, or far ahead) and all the others.
+    // The row still matches once `now` is stored, for adapters that read it back with this condition.
+    { field: 'lastUsedAt', operator: 'eq', value: null },
+    { field: 'lastUsedAt', operator: 'lte', value: now, connector: 'OR' },
+    { field: 'lastUsedAt', operator: 'gte', value: new Date(now.getTime() + LAST_USED_WRITE_INTERVAL_MS), connector: 'OR' },
+    ...isKey,
+    { field: 'userId', operator: 'eq', value: record.userId ?? null },
+    { field: 'revokedAt', operator: 'eq', value: null },
+    record.expiresAt
+      ? { field: 'expiresAt', operator: 'gt', value: now }
+      : { field: 'expiresAt', operator: 'eq', value: null },
+    // An ORM model without the column cannot take a condition on it.
+    ...(record.enabled === undefined ? [] : [{ field: 'enabled', operator: 'eq' as const, value: record.enabled }])
+  ], { lastUsedAt: now, updatedAt: now });
+  const markedLately = record.lastUsedAt != null && wasJustUsed(record.lastUsedAt, now);
+
+  if (config.apiKeyVerificationCache === true) {
+    const marked = markedLately ? null : await mark().catch(async (error: AuthFnError) => {
+      const { name, message } = error.cause as Error;
+      await emitAuthEvent(config, {
+        type: 'authfn.api_key.last_used_failed',
+        requestId,
+        outcome: 'failure',
+        metadata: { keyId: record.id, errorType: name, errorCode: message }
+      });
+      return null;
+    });
+    return marked ?? find();
   }
 
-  const updatedRecord = await keepRowOutOfErrors(() => config.database.update<AuthFnApiKeyRecord>({
-    model: 'api_keys',
-    where: [{ field: 'id', operator: 'eq', value: record.id }, ...within],
-    data: {
-      lastUsedAt: now,
-      updatedAt: now
-    },
-    namespace: namespace(config)
-  })).catch(async (error: unknown) => {
+  try {
+    const hasLaterTime = markedLately && new Date(record.lastUsedAt!).getTime() > now.getTime();
+    // Storing the ID it has changes nothing and returns the row.
+    return (hasLaterTime ? null : await mark()) ?? await write(isKey, { id: record.id });
+  } catch (error) {
     // A key deleted or moved since it was read cannot be marked.
     if (await find()) throw error;
     return null;
-  });
-  if (!isCovered(updatedRecord)) return { code: 'invalid' };
-  // The key may have been revoked, disabled or expired since it was read above.
-  const updatedStatus = readApiKeyStatus(updatedRecord, now);
-  return updatedStatus === 'active'
-    ? { code: 'allowed', record: updatedRecord, owner }
-    : { code: updatedStatus, record: updatedRecord };
+  }
 }
 
 function findApiKeyByHash(

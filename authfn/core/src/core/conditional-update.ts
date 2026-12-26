@@ -64,7 +64,7 @@ export async function updateRowOutcome(
   return Number.isFinite(affected) && affected > 0 ? 'applied' : 'unknown';
 }
 
-function isNotFoundError(error: unknown): boolean {
+export function isNotFoundError(error: unknown): boolean {
   return error instanceof NotFoundError
     || Boolean(
       error
