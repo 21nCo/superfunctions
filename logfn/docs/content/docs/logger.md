@@ -5,7 +5,8 @@ description: "Create a logger, log at each level, add child loggers and flush pe
 
 - Levels: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. The default is
   `info` when `NODE_ENV` is `production`, otherwise `debug`.
-- `child({ name, level, ctx, trustedContext, tags })` inherits sinks, pipeline and context.
+- `child({ name, level, ctx, trustedContext, tags, correlation })` inherits sinks, pipeline,
+  context and correlation ids.
 - An `Error` context is logged as `ctx.error`; any other non-record context
   (string, array, `Date`, `String` wrapper, bytes) as `ctx.value`, never
   spread. Non-array tags (also `baseTags` and child `tags`) are ignored; a child without `ctx` adds none.
@@ -83,3 +84,17 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   for `ctx` replaces it. A `trusted` over `MAX_TRAVERSAL` gets that marker
   already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
+
+## Correlation and per-sink event copies
+
+```typescript
+const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
+requestLog.info("request accepted"); // requestId and userId are top-level event fields
+```
+
+- `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
+  `createLogger` or `child()`, is copied from the object's own fields. A child's
+  values are merged over its parent's, and `undefined` clears an inherited
+  value. IDs are strings. Other values are written as text, like tags.
+  `userId` and `tenantId` are hidden only by the pipeline's or sinks' redaction.
+- Each TypeScript sink receives its own copy of an event, so a sink may change it.

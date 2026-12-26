@@ -559,7 +559,8 @@ export async function authenticateSessionToken(
   });
 }
 
-function readAuthorizationCredential(request: Request): { scheme: 'bearer' | 'api-key'; secret: string } | null {
+/** The `Authorization: Bearer` or `Api-Key` credential of a request; it is not authenticated yet. */
+export function readAuthorizationCredential(request: Request): { scheme: 'bearer' | 'api-key'; secret: string } | null {
   const authorization = request.headers.get('authorization');
   if (!authorization) {
     return null;
