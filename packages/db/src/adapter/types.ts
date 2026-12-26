@@ -672,6 +672,12 @@ export interface FencedIndexedDirectoryMutation {
   /** Stable owner of this storage key, including across generations. */
   scope: string;
   stamp: IndexedDirectoryWriteStamp;
+  /**
+   * Set only when no writer, fenced or not, used this key before this operation,
+   * such as a freshly generated key. It spares the key a search for index entries
+   * from before the fence. Ignored when the key already has a record or a fence.
+   */
+  newKey?: boolean;
   /** Upsert this record, or delete when null. A record must use the exact key above. */
   record: IndexedDirectoryRecord | null;
 }

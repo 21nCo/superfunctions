@@ -137,9 +137,49 @@ contract('Redis indexed directory', redisDirectoryFixture);
 contract('DynamoDB indexed directory', dynamoDirectoryFixture);
 contract('Cloudflare Durable Object indexed directory', durableObjectDirectoryFixture);
 
+describe.each([
+  ['Redis', redisDirectoryFixture],
+  ['DynamoDB', dynamoDirectoryFixture],
+  ['Cloudflare Durable Object', durableObjectDirectoryFixture],
+] as const)('%s index entries from before the fence', (_name, create) => {
+  it('never searches the store for a key declared new', async () => {
+    const fixture = create();
+    const directory = fixture.open();
+    const created = write(1, 0, 'test-created');
+    await expect(directory.mutateFenced({ ...created, newKey: true })).resolves.toBe('applied');
+    await expect(directory.mutateFenced(write(1, 1, 'test-changed'))).resolves.toBe('applied');
+    await expect(directory.mutateFenced(write(1, 2, null))).resolves.toBe('applied');
+    expect(fixture.searches()).toBe(0);
+    expect(fixture.indexMembers('status', 'test-created')).toEqual([]);
+    expect(fixture.indexMembers('status', 'test-changed')).toEqual([]);
+  });
+
+  it.each([false, true])('defers the search from upserts to one delete (newKey: %s)', async (newKey) => {
+    const fixture = create();
+    const directory = fixture.open();
+    const legacy = write(0, 0, 'test-orphan');
+    await directory.put(legacy.record!);
+    fixture.expireRecord(legacy.key);
+    await directory.put(write(0, 0, 'test-legacy').record!);
+    await expect(directory.mutateFenced({ ...write(1, 0, 'test-first'), newKey })).resolves.toBe('applied');
+    await expect(directory.mutateFenced(write(1, 1, 'test-second'))).resolves.toBe('applied');
+    expect(fixture.searches()).toBe(0);
+    expect(fixture.indexMembers('status', 'test-legacy')).toEqual([]);
+    expect(fixture.indexMembers('status', 'test-orphan')).toEqual([legacy.key]);
+
+    await expect(fixture.reopen().mutateFenced(write(1, 2, null))).resolves.toBe('applied');
+    expect(fixture.indexMembers('status', 'test-orphan')).toEqual([]);
+    expect(fixture.indexMembers('status', 'test-second')).toEqual([]);
+    await directory.mutateFenced(write(2, 0, 'test-again'));
+    await directory.mutateFenced(write(2, 1, null));
+    expect(fixture.searches()).toBe(1);
+  });
+});
+
 it.each([
   ['Redis', redisDirectoryFixture],
   ['DynamoDB', dynamoDirectoryFixture],
+  ['Cloudflare Durable Object', durableObjectDirectoryFixture],
 ] as const)('%s removes a legacy record’s remaining index entries after payload expiry', async (_name, create) => {
   const fixture = create();
   const directory = fixture.open();
@@ -171,7 +211,39 @@ it('keeps Memory index values isolated from both the writer and readers', async 
   await expect(directory.query({ index: 'status', value: 'test-uncommitted' })).resolves.toEqual({ records: [] });
 });
 
-it.each(['CROSSSLOT', 'NOPERM'])('returns Redis query results when pruning fails with %s', async (error) => {
+it('keeps the index entries of a Redis directory with a nested prefix', async () => {
+  const fixture = redisDirectoryFixture();
+  const outer = fixture.open();
+  const nestedPrefix = 'dir:index:nested:';
+  const nested = fixture.open(undefined, undefined, nestedPrefix);
+  const legacy = write(0, 0, 'test-shared');
+  await outer.put(legacy.record!);
+  await nested.put(legacy.record!);
+
+  await expect(outer.mutateFenced(write(1, 0, null))).resolves.toBe('applied');
+  expect(fixture.indexMembers('status', 'test-shared')).toEqual([]);
+  await expect(nested.query({ index: 'status', value: 'test-shared' })).resolves.toEqual({ records: [legacy.record] });
+
+  await expect(nested.mutateFenced(write(1, 0, null))).rejects.toThrow('cannot attribute legacy directory indexes');
+  await expect(nested.get(legacy.key)).resolves.toEqual(legacy.record);
+});
+
+it('removes legacy Durable Object index entries beyond the first page', async () => {
+  const fixture = durableObjectDirectoryFixture();
+  const directory = fixture.open();
+  const legacy = write(0, 0, 'test-wide');
+  const values = Array.from({ length: 300 }, (_, index) => `test-index-${index}`);
+  legacy.record!.indexes = { status: values };
+  await directory.put(legacy.record!);
+  fixture.expireRecord(legacy.key);
+  await expect(directory.mutateFenced(write(1, 0, null))).resolves.toBe('applied');
+  expect(values.flatMap((value) => fixture.indexMembers('status', value))).toEqual([]);
+});
+
+it.each([
+  ['CROSSSLOT', false],
+  ['NOPERM', true],
+] as const)('returns Redis query results when pruning fails with %s', async (error, keepsStale) => {
   const fixture = redisDirectoryFixture();
   const directory = fixture.open();
   const expired = write(0, 0, 'test-shared');
@@ -184,7 +256,8 @@ it.each(['CROSSSLOT', 'NOPERM'])('returns Redis query results when pruning fails
   await expect(withoutPruning.query({ index: 'status', value: 'test-shared' })).resolves.toEqual({
     records: [live.record],
   });
-  expect(fixture.indexMembers('status', 'test-shared')).toEqual([expired.key, live.key]);
+  // Keys in different slots cannot be fenced, so a plain removal is safe there.
+  expect(fixture.indexMembers('status', 'test-shared')).toEqual([...(keepsStale ? [expired.key] : []), live.key]);
 });
 
 it('retries a DynamoDB transaction conflict and observes the winner’s stamp', async () => {

@@ -15,7 +15,7 @@ import type {
   ProvisionableStoreAdapter,
   StoreProvisioningPlan,
 } from '../../adapter/types.js';
-import { directoryFence, directoryFenceDecision, type DirectoryFence } from '../../adapter/directory-fence.js';
+import { directoryFence, directoryFenceDecision, legacyIndexPlan, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 const KV_SORT_KEY = 'KV';
 const DIRECTORY_RECORD_SORT_KEY = 'RECORD';
@@ -261,9 +261,9 @@ export function dynamoDbIndexedDirectoryStore(
     },
     async mutateFenced(input) {
       const next = directoryFence(input);
-      const nextStamp = JSON.stringify(next);
       const pk = directoryRecordPk(input.key);
       const newEdges = indexEdges(input.record);
+      let discovered: string[] | undefined;
       for (let attempt = 0; attempt < 8; attempt++) {
         const fence = await readItem(input.key, DIRECTORY_FENCE_SORT_KEY);
         const previousStamp = fence?.stamp as string | undefined;
@@ -272,11 +272,18 @@ export function dynamoDbIndexedDirectoryStore(
         const decision = directoryFenceDecision(current, next);
         if (decision) return decision;
 
-        // Legacy TTL removes the payload independently of the index items.
-        // A concurrent fenced writer changes the condition below if discovery races it.
-        const oldIndexKeys = current
-          ? (fence?.indexKeys as string[] | undefined) ?? []
-          : await findLegacyDirectoryIndexes(client, tableName, input.key);
+        // An expired payload still names its edges until DynamoDB removes the item.
+        const legacyItem = current ? undefined : await readItem(input.key);
+        const { discover, deferred } = legacyIndexPlan(current, input, legacyItem !== undefined);
+        // Only fenced writers can race this, and they track their own edges in
+        // the fence, so the result stays valid when the transaction has to retry.
+        if (discover) discovered ??= await findLegacyDirectoryIndexes(client, tableName, input.key);
+        const oldIndexKeys = [
+          ...(current
+            ? (fence?.indexKeys as string[] | undefined) ?? []
+            : itemIndexKeys(legacyItem)),
+          ...(discover ? discovered ?? [] : []),
+        ];
         const expiresAt = ttlEpochSeconds(input.record?.ttlSeconds);
         const recordItem = input.record && toDirectoryItem({
           ...input.record,
@@ -295,7 +302,7 @@ export function dynamoDbIndexedDirectoryStore(
                   Item: {
                     PK: pk,
                     SK: DIRECTORY_FENCE_SORT_KEY,
-                    stamp: nextStamp,
+                    stamp: JSON.stringify({ ...next, ...deferred }),
                     ...(newEdges.length ? { indexKeys: newEdges.map(({ pk }) => pk) } : {}),
                   },
                   ...(previousStamp === undefined
@@ -512,6 +519,11 @@ function indexEdges(record: IndexedDirectoryRecord | null): DirectoryIndexEdge[]
     }
   }
   return [...edges.values()];
+}
+
+function itemIndexKeys(item: Record<string, unknown> | undefined): string[] {
+  if (!isRecord(item?.indexes)) return [];
+  return indexEdges({ key: '', value: '', indexes: normalizeIndexes(item.indexes) }).map(({ pk }) => pk);
 }
 
 function normalizeIndexes(indexes: Record<string, unknown>): Record<string, string | readonly string[]> {

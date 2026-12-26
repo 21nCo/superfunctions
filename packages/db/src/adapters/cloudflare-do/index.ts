@@ -6,7 +6,7 @@ import type {
   ProvisionableStoreAdapter,
   StoreProvisioningPlan,
 } from '../../adapter/types.js';
-import { directoryFence, directoryFenceDecision, type DirectoryFence } from '../../adapter/directory-fence.js';
+import { directoryFence, directoryFenceDecision, legacyIndexPlan, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 export interface CloudflareDurableObjectNamespace {
   idFromName(name: string): unknown;
@@ -21,6 +21,7 @@ interface DirectoryObjectStorage {
   get<T>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
   delete(key: string): Promise<boolean>;
+  list?<T>(options: { prefix: string; limit: number; startAfter?: string }): Promise<Map<string, T>>;
 }
 
 export interface DurableObjectStateLike {
@@ -238,14 +239,18 @@ export class SuperfunctionsStoresDurableObject {
         const { input } = body;
         const next = directoryFence(input);
         const key = `directory:fence:${input.key}`;
-        const decision = directoryFenceDecision(await storage.get<DirectoryFence>(key), next);
+        const current = await storage.get<DirectoryFence>(key);
+        const decision = directoryFenceDecision(current, next);
         if (decision) return decision;
+        const hasRecord = await storage.get(directoryKey(input.key)) !== undefined;
+        const { discover, deferred } = legacyIndexPlan(current, input, hasRecord);
         if (input.record) {
           await writeDirectoryRecord(storage, input.record);
         } else {
           await deleteDirectoryRecord(storage, input.key);
         }
-        await storage.put(key, next);
+        if (discover) await removeLegacyIndexes(storage, input.key);
+        await storage.put(key, { ...next, ...deferred });
         return 'applied';
       }
       case 'directory.query':
@@ -369,6 +374,28 @@ async function removeIndexes(storage: DirectoryObjectStorage, record: IndexedDir
   }
 }
 
+async function removeLegacyIndexes(storage: DirectoryObjectStorage, key: string): Promise<void> {
+  if (!storage.list) {
+    throw new Error('Removing legacy directory indexes requires Durable Object storage that supports list');
+  }
+  const limit = 128;
+  let startAfter: string | undefined;
+  for (;;) {
+    const page = await storage.list<string[]>({
+      prefix: indexKeyPrefix,
+      limit,
+      ...(startAfter === undefined ? {} : { startAfter }),
+    });
+    for (const [index, members] of page) {
+      startAfter = index;
+      if (members.includes(key)) {
+        await writeIndexMembers(storage, index, members.filter((entry) => entry !== key));
+      }
+    }
+    if (page.size < limit) return;
+  }
+}
+
 async function writeIndexMembers(storage: DirectoryObjectStorage, key: string, members: string[]): Promise<void> {
   if (members.length === 0) {
     await storage.delete(key);
@@ -415,8 +442,10 @@ function directoryKey(key: string): string {
   return `directory:record:${key}`;
 }
 
+const indexKeyPrefix = 'directory:index:';
+
 function indexKey(index: string, value: string): string {
-  return `directory:index:${index}:${value}`;
+  return `${indexKeyPrefix}${index}:${value}`;
 }
 
 function json(body: unknown, status = 200): Response {

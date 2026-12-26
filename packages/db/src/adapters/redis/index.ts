@@ -5,7 +5,7 @@ import type {
   ProvisionableStoreAdapter,
   StoreProvisioningPlan,
 } from '../../adapter/types.js';
-import { directoryFence, directoryFenceDecision, type DirectoryFence } from '../../adapter/directory-fence.js';
+import { directoryFence, directoryFenceDecision, legacyIndexPlan, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 export interface RedisCommandClient {
   sendCommand(command: string[]): Promise<unknown>;
@@ -62,7 +62,7 @@ return 1
 `;
 
 // A keyed script routes every scan page to the shard that holds the directory's hash slot.
-const SCAN_DIRECTORY_INDEXES = "return redis.call('SCAN', ARGV[1], 'MATCH', ARGV[2], 'TYPE', 'set')";
+const SCAN_DIRECTORY_INDEXES = "return redis.call('SCAN', ARGV[1], 'MATCH', ARGV[2], 'COUNT', 1000, 'TYPE', 'set')";
 
 export function redisStoreProvisioningPlan(options: RedisStoreOptions = {}): StoreProvisioningPlan {
   return {
@@ -208,16 +208,13 @@ export function redisIndexedDirectoryStore(
       const recordStorageKey = recordKey(prefix, input.key);
       const fenceStorageKey = `${prefix}dir:fence:${input.key}`;
       const newIndexes = directoryIndexKeys(prefix, input.record);
-      const stored: RedisDirectoryFence = {
-        ...next,
-        ...(newIndexes.length ? { indexKeys: newIndexes } : {}),
-      };
       const recordJson = input.record ? JSON.stringify(input.record) : '';
       const ttl = input.record?.ttlSeconds;
       if (ttl !== undefined && ttl > 0 && !Number.isSafeInteger(Math.ceil(ttl))) {
         throw new Error('Invalid Redis directory TTL');
       }
       const expiration = ttl && ttl > 0 ? String(Math.max(1, Math.floor(ttl))) : '';
+      let discovered: string[] | undefined;
       for (let attempt = 0; attempt < 8; attempt++) {
         const pair = await command(client, ['MGET', recordStorageKey, fenceStorageKey]);
         if (!Array.isArray(pair) || pair.length !== 2) throw new Error('Invalid Redis directory snapshot');
@@ -225,12 +222,22 @@ export function redisIndexedDirectoryStore(
         const current: RedisDirectoryFence | undefined = rawFence === null ? undefined : JSON.parse(rawFence);
         const decision = directoryFenceDecision(current, next);
         if (decision) return decision;
-        // Legacy expiry can remove the only reverse lookup. Another fenced writer
-        // that changes membership during discovery also changes the CAS below.
-        const oldIndexes = current
-          ? current.indexKeys ?? []
-          : await findLegacyDirectoryIndexes(client, prefix, recordStorageKey, input.key);
-        const removed = oldIndexes.filter((key) => !newIndexes.includes(key));
+        const { discover, deferred } = legacyIndexPlan(current, input, rawRecord !== null);
+        // Only fenced writers can race this, and they track their own indexes in
+        // the fence, so the result stays valid when the CAS below has to retry.
+        if (discover) discovered ??= await findLegacyDirectoryIndexes(client, prefix, recordStorageKey, input.key);
+        const oldIndexes = new Set([
+          ...(current
+            ? current.indexKeys ?? []
+            : directoryIndexKeys(prefix, rawRecord === null ? null : parseRecord(rawRecord))),
+          ...(discover ? discovered ?? [] : []),
+        ]);
+        const removed = [...oldIndexes].filter((key) => !newIndexes.includes(key));
+        const stored: RedisDirectoryFence = {
+          ...next,
+          ...deferred,
+          ...(newIndexes.length ? { indexKeys: newIndexes } : {}),
+        };
         const keys = [recordStorageKey, fenceStorageKey, ...removed, ...newIndexes];
         const result = await command(client, [
           'EVAL', MUTATE_DIRECTORY, String(keys.length), ...keys,
@@ -261,12 +268,8 @@ export function redisIndexedDirectoryStore(
         }
       }
       if (stale.length > 0) {
-        const keys = [queriedIndexKey, ...stale.map(({ key }) => recordKey(prefix, key))];
-        // Cleanup is optional on legacy clusters or clients without scripting permissions.
-        await command(client, [
-          'EVAL', PRUNE_DIRECTORY_INDEX, String(keys.length), ...keys,
-          ...stale.flatMap(({ key, raw }) => [key, raw ?? '']),
-        ]).catch(() => undefined);
+        // Cleanup is optional: the results are already known.
+        await pruneDirectoryIndex(client, prefix, queriedIndexKey, stale).catch(() => undefined);
       }
       const start = input.cursor ? Number(input.cursor) : 0;
       const limit = input.limit ?? liveRecords.length;
@@ -280,13 +283,56 @@ export function redisIndexedDirectoryStore(
 export const createRedisAtomicKVStore = redisAtomicKVStore;
 export const createRedisIndexedDirectoryStore = redisIndexedDirectoryStore;
 
+interface StaleDirectoryEntry {
+  key: string;
+  raw: string | null;
+}
+
+async function pruneDirectoryIndex(
+  client: RedisCommandClient,
+  prefix: string,
+  index: string,
+  stale: readonly StaleDirectoryEntry[],
+): Promise<void> {
+  const prune = (entries: readonly StaleDirectoryEntry[]) => command(client, [
+    'EVAL', PRUNE_DIRECTORY_INDEX, String(entries.length + 1),
+    index, ...entries.map(({ key }) => recordKey(prefix, key)),
+    ...entries.flatMap(({ key, raw }) => [key, raw ?? '']),
+  ]);
+  try {
+    await prune(stale);
+  } catch (error) {
+    if (!isCrossSlot(error)) throw error;
+    for (const entry of stale) {
+      try {
+        await prune([entry]);
+      } catch (entryError) {
+        if (!isCrossSlot(entryError)) throw entryError;
+        // A fenced write needs this record and index in one slot, so none can
+        // have recreated the membership.
+        await command(client, ['SREM', index, entry.key]);
+      }
+    }
+  }
+}
+
+function isCrossSlot(error: unknown): boolean {
+  return error instanceof Error && error.message.includes('CROSSSLOT');
+}
+
 async function findLegacyDirectoryIndexes(
   client: RedisCommandClient,
   prefix: string,
   recordStorageKey: string,
   key: string,
 ): Promise<string[]> {
-  const pattern = `${`${prefix}dir:index:`.replace(/[\\*?\[\]]/g, '\\$&')}*`;
+  const marker = 'dir:index:';
+  const ownPrefix = `${prefix}${marker}`;
+  // Under a nested prefix, a set can equally belong to the enclosing directory.
+  if (prefix.includes(marker)) {
+    throw new Error(`Redis cannot attribute legacy directory indexes under a prefix containing "${marker}"`);
+  }
+  const pattern = `${ownPrefix.replace(/[\\*?\[\]]/g, '\\$&')}*`;
   const indexes = new Set<string>();
   let cursor = '0';
   do {
@@ -295,9 +341,11 @@ async function findLegacyDirectoryIndexes(
       throw new Error('Invalid Redis directory index scan');
     }
     cursor = page[0];
-    for (const index of page[1] as string[]) {
+    // A second marker means the set can belong to a directory with a nested prefix.
+    const owned = (page[1] as string[]).filter((index) => !index.slice(ownPrefix.length).includes(marker));
+    await Promise.all(owned.map(async (index) => {
       if (await command(client, ['SISMEMBER', index, key]) === 1) indexes.add(index);
-    }
+    }));
   } while (cursor !== '0');
   return [...indexes];
 }

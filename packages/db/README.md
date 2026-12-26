@@ -477,10 +477,23 @@ the fence. The ordinary put, update, and delete methods remain available to
 legacy consumers. Fenced writes need Redis 7 or later (or a compatible
 server with script ACL checks), scripting permissions, and a shared hash slot
 for all directory keys when using a cluster. Keep ordering keys in durable,
-non-evicting storage. On the first fenced mutation for a key, Redis scans the
-directory's index sets and DynamoDB scans the table for matching index items.
-This finds old memberships that outlived a legacy payload. Allow those read
-commands when granting the fenced adapter permissions.
+non-evicting storage.
+
+Index entries from before the fence can outlive their record. Upserts never
+search for them. The first fenced delete of a key searches once and removes them:
+Redis scans the keyspace, DynamoDB scans the whole table, and a Durable Object
+lists its index entries. Allow those read commands when granting the fenced
+adapter permissions. Pass `newKey: true` on the first mutation of a key that no
+writer has used before, such as a freshly generated one, and its deletes never
+search. Leave it out when in doubt. If the key already has a record, the option
+is ignored.
+
+On Redis, the search leaves an index set alone when its index name or value
+contains `dir:index:`, because the set can belong to a directory with a nested
+prefix. Queries still ignore such leftovers. A directory whose own prefix
+contains `dir:index:` cannot run the search, so a delete that needs it is
+rejected before any write. Queries on Redis also remove stale memberships. A
+client without scripting permission skips that cleanup.
 
 DynamoDB uses one transaction for the fence, record, and index edges. It
 rejects a mutation before writing if more than 98 distinct index edges would

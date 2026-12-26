@@ -24,6 +24,14 @@ export interface DirectoryFixture {
   indexMembers?(index: string, value: string): string[];
 }
 
+export interface LegacyDirectoryFixture extends DirectoryFixture {
+  indexMembers(index: string, value: string): string[];
+  /** Drop the payload but keep its index entries, as provider expiry does. */
+  expireRecord(key: string): void;
+  /** Number of store-wide searches for legacy index entries. */
+  searches(): number;
+}
+
 export function memoryDirectoryFixture(): DirectoryFixture {
   const store = createMemoryIndexedDirectoryStore();
   return {
@@ -40,6 +48,7 @@ export function memoryDirectoryFixture(): DirectoryFixture {
 export function redisDirectoryFixture() {
   const values = new Map<string, string>();
   const sets = new Map<string, Set<string>>();
+  let searches = 0;
   const members = (index: string) => {
     const set = sets.get(index) ?? new Set<string>();
     sets.set(index, set);
@@ -57,7 +66,11 @@ export function redisDirectoryFixture() {
       case 'SADD': members(key).add(args[1]!); return 1;
       case 'SREM': return args.slice(1).filter((item) => members(key).delete(item)).length;
       case 'EVAL': {
-        if (key.includes("redis.call('SCAN'")) return ['0', [...sets.keys()]];
+        if (key.includes("redis.call('SCAN'")) {
+          searches += 1;
+          const start = args[4]!.slice(0, -1).replace(/\\(.)/g, '$1');
+          return ['0', [...sets.keys()].filter((index) => index.startsWith(start))];
+        }
         const argStart = 2 + Number(args[1]);
         const [primary, guard, ...indexes] = args.slice(2, argStart);
         const scriptArgs = args.slice(argStart);
@@ -81,23 +94,25 @@ export function redisDirectoryFixture() {
       default: throw new Error(`Unexpected Redis command: ${op}`);
     }
   }
-  const open = (boundary = sendDirectly, prune = sendDirectly) => redisIndexedDirectoryStore({
+  const open = (boundary = sendDirectly, prune = sendDirectly, prefix = '') => redisIndexedDirectoryStore({
     async sendCommand(args) {
       if (args[0] !== 'EVAL' || args[1]?.includes("redis.call('SCAN'")) return execute(args);
       const intercept = args[1]?.includes('local lastOldIndex') ? boundary : prune;
       return intercept(async () => execute(args));
     },
-  });
+  }, { prefix });
   return {
     open,
     reopen: open,
     indexMembers: (index: string, value: string) => [...members(`dir:index:${index}:${value}`)],
     expireRecord: (key: string) => { values.delete(`dir:record:${key}`); },
-  } satisfies DirectoryFixture & { expireRecord(key: string): void };
+    searches: () => searches,
+  } satisfies LegacyDirectoryFixture;
 }
 
 export function dynamoDirectoryFixture() {
   const items = new Map<string, Record<string, unknown>>();
+  let searches = 0;
   const itemId = (item: Record<string, unknown>) => JSON.stringify([item.PK, item.SK]);
   const open = (boundary = sendDirectly) => dynamoDbIndexedDirectoryStore({
     tableName: 'test-directory',
@@ -110,6 +125,7 @@ export function dynamoDirectoryFixture() {
           return { Items: [...items.values()].filter((item) => item.PK === command.input.ExpressionAttributeValues?.[':pk']) };
         }
         if (command instanceof ScanCommand) {
+          searches += 1;
           const key = command.input.ExpressionAttributeValues?.[':key'];
           return { Items: [...items.values()].filter((item) => item.itemType === 'directoryIndex' && item.SK === key) };
         }
@@ -144,13 +160,15 @@ export function dynamoDirectoryFixture() {
     indexMembers: (index, value) => [...items.values()]
       .filter((item) => item.PK === `IDX#${index}#${value}`)
       .map((item) => String(item.dirKey)),
-  } satisfies DirectoryFixture & { expireRecord(key: string): void };
+    searches: () => searches,
+  } satisfies LegacyDirectoryFixture;
 }
 
 export function durableObjectDirectoryFixture() {
-  type Storage = Pick<DurableObjectStateLike['storage'], 'get' | 'put' | 'delete'>;
+  type Storage = Pick<DurableObjectStateLike['storage'], 'get' | 'put' | 'delete' | 'list'>;
   const values = new Map<string, unknown>();
   let rejectKey: string | undefined;
+  let searches = 0;
   const storageFor = (entries: Map<string, unknown>): Storage => ({
     get: async <T>(key: string) => structuredClone(entries.get(key)) as T | undefined,
     put: async (key, value) => {
@@ -161,6 +179,14 @@ export function durableObjectDirectoryFixture() {
       entries.set(key, structuredClone(value));
     },
     delete: async (key) => entries.delete(key),
+    list: async <T>({ prefix, limit, startAfter = '' }: { prefix: string; limit: number; startAfter?: string }) => {
+      if (!startAfter) searches += 1;
+      return new Map([...entries]
+        .filter(([key]) => key.startsWith(prefix) && key > startAfter)
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .slice(0, limit)
+        .map(([key, value]) => [key, structuredClone(value) as T]));
+    },
   });
   let queue = Promise.resolve();
   const load = () => new SuperfunctionsStoresDurableObject({
@@ -199,5 +225,7 @@ export function durableObjectDirectoryFixture() {
     },
     indexMembers: (index, value) => values.get(`directory:index:${index}:${value}`) as string[] ?? [],
     rejectFenceWrite: (key) => { rejectKey = `directory:fence:${key}`; },
-  } satisfies DirectoryFixture & { rejectFenceWrite(key: string): void };
+    expireRecord: (key) => { values.delete(`directory:record:${key}`); },
+    searches: () => searches,
+  } satisfies LegacyDirectoryFixture & { rejectFenceWrite(key: string): void };
 }
