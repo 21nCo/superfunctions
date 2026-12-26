@@ -1,4 +1,5 @@
 import { getTheme, listFirstPartyThemes } from '@uifn/theme';
+import type { DesignTokenTheme } from '@uifn/tokens';
 import postcss, { type Rule } from 'postcss';
 import { compile } from 'tailwindcss-v4';
 import { describe, expect, it } from 'vitest';
@@ -37,7 +38,7 @@ describe('themeToTailwind4Css', () => {
     })).toThrow('Multiple token paths map to the same CSS variable.');
   });
 
-  it.each([
+  it.each<[string, DesignTokenTheme['tokens']]>([
     ['component accent', {
       component: { accent: { $type: 'color', $value: '#ffffff' } },
       'component-accent': { $type: 'color', $value: '#000000' },
