@@ -1408,6 +1408,21 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
       environment: { issuer: regions[0].authority, baseUrl: regions[0].authority, regionId: 'us' }
     });
 
+  it('returns a retryable error when the claim confirmation read fails', async () => {
+    const { values, store } = createSharedDirectory();
+    const { config } = createRegion('us', store);
+    const cause = new Error('test directory read failure');
+    values.set(key, ownerlessEntry);
+    const get = vi.spyOn(store, 'get').mockResolvedValueOnce(ownerlessEntry).mockRejectedValueOnce(cause);
+
+    await expect(registerOwner(config, store)).rejects.toMatchObject({
+      code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', status: 503, retryable: true, cause
+    });
+    expect(get).toHaveBeenNthCalledWith(2, key);
+    expect(values.get(key)).toBe(ownerlessEntry);
+    await expect(config.database.count({ model: 'region_profiles', namespace: 'authfn' })).resolves.toBe(0);
+  });
+
   it.each(['loses', 'wins'] as const)('keeps the entry when a registration that %s the claim fails after its twin committed', async (outcome) => {
     // Both registrations of the same user carry the same timestamps.
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T00:00:00.000Z') });

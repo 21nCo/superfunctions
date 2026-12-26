@@ -654,7 +654,12 @@ async function claimRegionLookup(
 
   const known = await readLookupStoreRecord(store, record.identifier);
   // Only what the key holds now counts: `known` may have been released since.
-  let held = known ? await store.get(key) : null;
+  let held: string | null;
+  try {
+    held = known ? await store.get(key) : null;
+  } catch (cause) {
+    throw new AuthFnRegionLookupUnavailableError({ cause });
+  }
   for (let attempt = 0; attempt < REGION_CLAIM_ATTEMPTS; attempt += 1) {
     if (held !== null) {
       const existing = parseLookupRecord(held);
