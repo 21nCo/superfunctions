@@ -69,6 +69,24 @@ async function stageUpload(fileFn: ReturnType<typeof createFileFn>, fileId?: str
   return () => fileFn.completeUploadSession({ uploadSessionId }, owner);
 }
 
+/** A staged keyed upload whose key is stored where a 0.8 server put it. */
+async function stageKeyedUpload(
+  database: ReturnType<typeof memoryAdapter>, fileFn: ReturnType<typeof createFileFn>, fileId: string,
+) {
+  const { policy, fileName, size, mimeType } = importInput;
+  const init = () => fileFn.createUploadSession({ policy, fileName, size, mimeType, fileId, idempotencyKey: 'test-replay' }, owner);
+  const { uploadSessionId } = await init();
+  const part = await fileFn.services.uploads.uploadPartBytes(uploadSessionId, 1, bytes, size, owner);
+  await fileFn.completeUploadPart({ uploadSessionId, partNumber: 1, etag: part.etag, size: part.size }, owner);
+  const sessionWhere = [{ field: 'uploadSessionId', operator: 'eq' as const, value: uploadSessionId }];
+  const session = await database.findOne<UploadSession>({ model: 'uploadSessions', where: sessionWhere, namespace });
+  await database.update({
+    model: 'uploadSessions', where: sessionWhere, namespace,
+    data: { idempotencyKey: session!.scopedIdempotencyKey, scopedIdempotencyKey: null },
+  });
+  return { init, finish: () => fileFn.completeUploadSession({ uploadSessionId }, owner), sessionWhere };
+}
+
 async function reserveUploadBeforeInsert() {
   const { storage, objects } = createInspectableMemoryStorage();
   const { database, fileFn } = setup({ storage });
@@ -578,6 +596,31 @@ describe('stored file generations', () => {
     await expect((await stageUpload(fileFn, fileId))()).resolves.toMatchObject({ fileId });
   });
 
+  it('replays the keyed session of an older server and still refuses its replacement', async () => {
+    const { database, fileFn, importNote } = setup();
+    const { file: { fileId }, version } = await importNote();
+    const { init, finish, sessionWhere } = await stageKeyedUpload(database, fileFn, fileId);
+    await database.update({ model: 'uploadSessions', where: sessionWhere, namespace, data: { completionPublication: null } });
+
+    expect(await init()).toMatchObject({ uploadSessionId: sessionWhere[0].value, status: 'in_progress' });
+    await expect(finish()).rejects.toMatchObject({ status: 403 });
+    expect(await init()).toMatchObject({ status: 'aborted' });
+    await expectListed(fileFn, fileId, [version.versionId]);
+  });
+
+  it('keeps the publication record when the sweep clears the key of an older server', async () => {
+    const { database, fileFn } = setup();
+    const { finish, sessionWhere } = await stageKeyedUpload(database, fileFn, generateFileFnId('file'));
+    await finish();
+    await database.update({ model: 'uploadSessions', where: sessionWhere, namespace, data: { expiresAt: '2026-01-01T00:00:00Z' } });
+    const read = () => database.findOne<UploadSession>({ model: 'uploadSessions', where: sessionWhere, namespace });
+    const before = await read();
+    expect(before?.idempotencyKey).toMatch(/^idem_/);
+
+    await fileFn.services.uploads.cleanupExpiredSessions();
+    expect(await read()).toEqual({ ...before, idempotencyKey: null, idempotencyPayloadHash: null });
+  });
+
   it.each(['null', 'missing'] as const)('hides a refused replacement with a %s base mark from a file imported again by another owner', async (baseMark) => {
     const { database, fileFn, importNote } = setup({
       authorizer: { canRead: async () => true, canWrite: async () => true, canDelete: async () => true },
@@ -649,13 +692,9 @@ describe('stored file generations', () => {
 
   it('confirms a replayed upload only while its version belongs to the file', async () => {
     const { database, fileFn } = setup();
-    const { policy, fileName, size, mimeType } = importInput;
     const fileId = generateFileFnId('file');
-    const init = () => fileFn.createUploadSession({ policy, fileName, size, mimeType, fileId, idempotencyKey: 'test-replay' }, owner);
-    const { uploadSessionId } = await init();
-    const part = await fileFn.services.uploads.uploadPartBytes(uploadSessionId, 1, bytes, size, owner);
-    await fileFn.completeUploadPart({ uploadSessionId, partNumber: 1, etag: part.etag, size: part.size }, owner);
-    await fileFn.completeUploadSession({ uploadSessionId }, owner);
+    const { init, finish } = await stageKeyedUpload(database, fileFn, fileId);
+    await finish();
     expect(await init()).toMatchObject({ versionConfirmed: true });
 
     await database.update({
