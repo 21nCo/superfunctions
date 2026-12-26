@@ -233,10 +233,10 @@ to the same text (two email keys) keep every value: later ones are stored
 under `"<key>#2"`, `"#3"` and so on, in key order (an allowlisted top-level name too). Schema field names (`msg`, `level`,
 `ctx`, `trusted`, `tags`, the ids) are never renamed or taken: an extra field whose name
 redacts to one is kept under `"<name>#2"`, for `trusted` with its value masked unless it had
-that name before. When a rule renames the field `trusted`, or renames another
-field to `trusted` or to the same name as it, the name written can differ from
-the one the rule gives, so to hide such a field list its original name in the
-`keys` of that same redactor.
+that name before. When a rule would rename the field `trusted`, or gives another
+field the name `trusted` or the name it would give `trusted`, the name written
+can differ from the one the rule gives, so to hide such a field list its
+original name in the `keys` of that same redactor.
 
 Every value kind is handled alike by redaction and sanitization: `NaN` and
 `Infinity` become text; `new String`, `new Number` and `new Boolean` (JS only) become
