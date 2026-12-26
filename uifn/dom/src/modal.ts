@@ -50,8 +50,7 @@ interface ScrollSnapshot {
   readonly scrollX: number;
   readonly scrollY: number;
   readonly restoreScrollPosition: boolean;
-  readonly releaseTouch: () => void;
-  readonly releaseViewport: () => void;
+  readonly releases: Array<() => void>;
 }
 
 const scrollStyles = [
@@ -218,8 +217,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
   const unlockScroll = () => {
     const snapshot = scrollSnapshot;
     if (!snapshot) return;
-    snapshot.releaseTouch();
-    snapshot.releaseViewport();
+    for (const release of snapshot.releases) release();
     Object.assign(snapshot.target.style, snapshot.styles);
     scrollSnapshot = null;
     if (snapshot.restoreScrollPosition) {
@@ -235,8 +233,6 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     const scrollY = scope.window.scrollY;
     const scrollbarWidth = Math.max(0, scope.window.innerWidth - scope.document.documentElement.clientWidth);
     const previousPadding = Number.parseFloat(scope.window.getComputedStyle(target).paddingRight) || 0;
-    let releaseTouch: () => void = () => undefined;
-    let releaseViewport: () => void = () => undefined;
     const iosScrollLock = isIOS(scope.window);
     const snapshot: ScrollSnapshot = {
       target,
@@ -244,12 +240,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
       scrollX,
       scrollY,
       restoreScrollPosition: iosScrollLock,
-      get releaseTouch() {
-        return releaseTouch;
-      },
-      get releaseViewport() {
-        return releaseViewport;
-      },
+      releases: [],
     };
     scrollSnapshot = snapshot;
     style.overflow = 'hidden';
@@ -269,9 +260,9 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
         if (!touchCanScroll(scope, event, activeProtected(current))) event.preventDefault();
       };
       scope.document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
-      releaseTouch = scope.track('listener', () => {
+      snapshot.releases.push(scope.track('listener', () => {
         scope.document.removeEventListener('touchmove', onTouchMove, true);
-      }, 'modal-ios-touchmove');
+      }, 'modal-ios-touchmove'));
       const viewport = scope.window.visualViewport;
       if (viewport) {
         const syncViewport = () => {
@@ -281,10 +272,10 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
         };
         viewport.addEventListener('resize', syncViewport);
         viewport.addEventListener('scroll', syncViewport);
-        releaseViewport = scope.track('listener', () => {
+        snapshot.releases.push(scope.track('listener', () => {
           viewport.removeEventListener('resize', syncViewport);
           viewport.removeEventListener('scroll', syncViewport);
-        }, 'modal-visual-viewport');
+        }, 'modal-visual-viewport'));
       }
     }
   };
