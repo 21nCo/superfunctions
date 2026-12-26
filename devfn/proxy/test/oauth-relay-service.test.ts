@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -15,6 +16,7 @@ import {
 } from "../src/oauth-relay/index.js";
 import { createFakeProvider, createOAuthClientApp, FixtureBrowser } from "./fixtures/oauth.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
+import { stopChild } from "../../test-support/child-processes.mjs";
 
 const DOMAIN = "dev.example.test";
 const loopback = (async () => [{ address: "127.0.0.1", family: 4 }]) as never;
@@ -181,16 +183,25 @@ it("follows the listener claim contract: a sibling lease refuses the start, and 
 it("writes nothing but its readiness line, whatever callbacks it serves", async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "devfn-oauth-relay-silent-"));
   cleanup.push(async () => await rm(stateDir, { recursive: true, force: true }));
+  const leased = await allocateEphemeralPort();
   const child = spawn(RELAY_COMMAND[0], RELAY_COMMAND.slice(1), { stdio: ["pipe", "pipe", "pipe"] });
+  cleanup.push(async () => { if (child.pid !== undefined) await stopChild(child); });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => { stdout += String(chunk); });
   child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-  const exited = new Promise((resolve) => child.once("exit", resolve));
-  const leased = await allocateEphemeralPort();
+  const closed = once(child, "close");
+  let finished = false;
+  let launchError: unknown;
+  void closed.then(() => { finished = true; }, (error: unknown) => { launchError = error; });
+  child.stdin.on("error", (error) => { launchError ??= error; });
   child.stdin.write(`${JSON.stringify({ stateDir, origin: "https://auth.dev.example.test", nonce: "n", port: leased })}\n`);
-  for (let attempt = 0; attempt < 200 && !stdout.includes("\n"); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 25));
-  const { port } = JSON.parse(stdout) as { port: number };
+  await expect.poll(() => stdout.includes("\n") || launchError !== undefined || finished,
+    { timeout: 20_000, message: "Relay did not emit a complete readiness line" }).toBe(true);
+  if (!stdout.includes("\n")) {
+    throw new Error(`Relay stopped before readiness (code ${child.exitCode}, signal ${child.signalCode}): ${stderr}`, { cause: launchError });
+  }
+  const { port } = JSON.parse(stdout.slice(0, stdout.indexOf("\n"))) as { port: number };
   expect(port).toBe(leased);
   child.stdin.end("commit\n");
   const secret = "st_secretsecretsecretsecretsecret";
@@ -204,7 +215,7 @@ it("writes nothing but its readiness line, whatever callbacks it serves", async 
     response.resume(); response.once("end", resolve);
   }));
   child.kill("SIGTERM");
-  await exited;
+  await closed;
   expect(stdout).toBe(`${JSON.stringify({ nonce: "n", port })}\n`);
   expect(stderr).toBe("");
 }, 30_000);

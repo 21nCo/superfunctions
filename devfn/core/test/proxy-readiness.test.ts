@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -21,12 +22,13 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
 });
 
 import { validateDevFnConfig } from "@devfn/config";
-import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, withFileLock } from "@devfn/ports";
+import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isPortAvailable, withFileLock } from "@devfn/ports";
 import { ComposeController } from "@devfn/compose";
 import { ProcessSupervisor, processBirthSignature } from "@devfn/processes";
 import { CaddyProxyController } from "@devfn/proxy";
 import { CADDY_STUB, SERVER, stubbedProxy } from "./proxy-fixture.js";
 import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../src/index.js";
+import { closeListener, tryListen } from "../../test-support/proxy-test-listeners.mjs";
 
 const processConfig = (proxy: boolean) => validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },
   processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"],
@@ -127,18 +129,25 @@ it("keeps the original error when a replacement's route activation fails without
 
 it("removes routes only for instances with conclusive no-lifecycle evidence", async () => {
   const { root, stateDir, birthSignature, restore } = await stubbedProxy("devfn-proxy-orphans-");
+  const orphan = createServer((socket) => socket.destroy());
+  const running = createServer((socket) => socket.destroy());
   try {
     const exited = await exitedProcess();
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
-    const ports: Record<string, number> = {};
-    for (const instanceId of ["dead", "live", "orphan", "running"]) ports[instanceId] = await allocateEphemeralPort();
+    expect(await tryListen(orphan, 0)).toBe(true);
+    expect(await tryListen(running, 0)).toBe(true);
+    const ports: Record<string, number> = { orphan: (orphan.address() as AddressInfo).port, running: (running.address() as AddressInfo).port };
     for (const [instanceId, owner] of [["dead", exited], ["live", { pid: process.pid, birthSignature }]] as const) {
-      await registry.reserve({ projectId: "app", instanceId, invocationId: instanceId, profile: "default", requests: [{ name: "api", spec: { preferred: ports[instanceId], exact: true } }] });
+      const [allocation] = await registry.reserve({ projectId: "app", instanceId, invocationId: instanceId, profile: "default", requests: [{ name: "api", spec: {} }] });
+      ports[instanceId] = allocation.port;
       await registry.markActive(instanceId, { api: { process: owner } });
     }
     await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: Object.entries(ports).map(([instanceId, targetPort]) => ({
       id: `${instanceId}:app`, instanceId, hostname: `${instanceId}.localhost`, targetHost: "127.0.0.1", targetPort, tls: "off", updatedAt: new Date().toISOString() })) }));
-    const sibling = () => new FilePortRegistry(path.join(stateDir, "registry.json")).reserve({ projectId: "app", instanceId: "sibling", invocationId: `sibling-${Date.now()}`,
+    // Stand in for the sibling's listener on the held port. The real registry and route table still decide whether it can claim it.
+    const siblingRegistry = new FilePortRegistry(registry.filePath, undefined,
+      async (port, protocol, host) => port === ports.orphan || await isPortAvailable(port, protocol, host));
+    const sibling = () => siblingRegistry.reserve({ projectId: "app", instanceId: "sibling", invocationId: "sibling",
       profile: "default", requests: [{ name: "api", spec: { preferred: ports.orphan, exact: true } }] });
     await expect(sibling()).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT", details: { instanceId: "orphan", action: expect.stringContaining("devfn ports gc") } });
     // A lifecycle command of "running" holds its instance lock throughout.
@@ -149,7 +158,8 @@ it("removes routes only for instances with conclusive no-lifecycle evidence", as
     expect((await sibling())[0].port).toBe(ports.orphan);
   } finally {
     restore();
-    await rm(root, { recursive: true, force: true });
+    try { await Promise.all([orphan, running].filter((server) => server.listening).map(closeListener)); }
+    finally { await rm(root, { recursive: true, force: true }); }
   }
 }, 60_000);
 

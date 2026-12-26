@@ -20,11 +20,12 @@ import { validateDevFnConfig } from "@devfn/config";
 import { requestedProxySettings, FilePortRegistry, withFileLock } from "@devfn/ports";
 import { processBirthSignature, ProcessSupervisor } from "@devfn/processes";
 import { markOwnerBinding, publishTunnelRoutes, readOwnerBindings, readTunnelState, registerTunnelBinding, tunnelPaths, type TunnelServiceOptions } from "@devfn/proxy/tunnel";
-import { DevFnOrchestrator, planPublicUrls, recoverOrphanedProxyRoutes, resolveInstanceIdentity, type TunnelOverrides } from "../src/index.js";
+import { DevFnOrchestrator, planPublicUrls, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity, type TunnelOverrides } from "../src/index.js";
 import { readClaims } from "../src/outputs.js";
 import { livePublicUrls, publishLifecycleTunnel, withdrawLifecycleTunnel } from "../src/tunnel.js";
 import { writeTunnelState } from "../../proxy/src/tunnel/state.js";
 import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "../../proxy/test/fixtures/tunnel.js";
+import { useFixtureTunnelConnector } from "../../test-support/tunnel-connector.js";
 
 const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 const SERVER = "import { createServer } from 'node:http'; createServer((_request, response) => response.end('ready')).listen(Number(process.env.DEVFN_PORT_WEB), '127.0.0.1');\n";
@@ -84,25 +85,45 @@ it("requires --allow-public before tunnel state or the provider is touched; sele
 });
 
 it("publishes the pre-start public URL after readiness and withdraws only its own routes on down", async () => {
+  provider = new FakeTunnelProvider(await useFixtureTunnelConnector(root, ProcessSupervisor.prototype));
+  overrides = { ...overrides, provider };
+  const shareConfig = validateDevFnConfig({ ...config, ports: { web: { ephemeral: true } } });
   const tunnel = await registerPreview();
   await publishTunnelRoutes(tunnel, "other-worktree", [OTHER]);
-  const planned = await planPublicUrls({ config, root, profile: "share", stateDir });
-  expect(planned).toEqual(await planPublicUrls({ config, root, profile: "share", stateDir }));
+  const planned = await planPublicUrls({ config: shareConfig, root, profile: "share", stateDir });
+  expect(planned).toEqual(await planPublicUrls({ config: shareConfig, root, profile: "share", stateDir }));
   expect(planned.urls.web).toMatch(/^https:\/\/web-devfn-tunnel-lifecycle-[a-z0-9-]+-[a-f0-9]{20}\.tunnel\.example\.test$/);
-  expect(await planPublicUrls({ config, root, stateDir })).toEqual({ urls: {} });
+  expect(await planPublicUrls({ config: shareConfig, root, stateDir })).toEqual({ urls: {} });
 
   await stubLifecycleHost();
-  const orchestrator = new DevFnOrchestrator(overrides);
-  const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
   const hostname = new URL(planned.urls.web).hostname;
+  const routesFile = path.join(stateDir, "proxy-routes.json");
+  const orchestrator = new DevFnOrchestrator({ ...overrides, probeOrigin: async (name) => {
+    if (name !== hostname) return;
+    // The proxy is a stub. Verify its configured upstream answers before the public name is published.
+    const { routes } = JSON.parse(await readFile(routesFile, "utf8")) as { routes: Array<{ hostname: string; targetPort: number }> };
+    const route = routes.find((entry) => entry.hostname === name);
+    if (!route) throw new Error(`Missing public origin route for ${name}`);
+    const response = await fetch(`http://127.0.0.1:${route.targetPort}`, { signal: AbortSignal.timeout(5_000) });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("ready");
+  } });
+  const started = await orchestrator.up({ config: shareConfig, root, stateDir, profile: "share", allowPublic: true }).catch(async (error: unknown) => {
+    const { instanceId } = await resolveInstanceIdentity("fixture", root);
+    const receipt = await readReceipt(shareConfig, root, instanceId).catch(() => undefined);
+    const app = receipt?.processes.find((process) => process.name === "web");
+    const log = app && await readFile(app.logPath, "utf8").catch(() => undefined);
+    if (!log) throw error;
+    throw new Error(`${error instanceof Error ? error.message : String(error)} Web process log: ${log.trim()}`, { cause: error });
+  });
   expect(started).toMatchObject({ state: "ready", publicUrls: planned.urls, tunnel: { binding: "preview", hostnames: [hostname] } });
   // The public origin route never becomes the local URL, though its ID sorts first.
   expect(new URL(started.urls.web).hostname).toMatch(/\.localhost$/);
-  const { routes } = JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")) as { routes: Array<Record<string, unknown>> };
+  const { routes } = JSON.parse(await readFile(routesFile, "utf8")) as { routes: Array<Record<string, unknown>> };
   expect(routes.filter((route) => route.exposure === "public")).toEqual([expect.objectContaining({ hostname, publicDomain: "tunnel.example.test", tls: "internal" })]);
   expect([...provider.records.keys()].sort()).toEqual([OTHER, hostname].sort());
 
-  const stopped = await orchestrator.down({ config, root, stateDir });
+  const stopped = await orchestrator.down({ config: shareConfig, root, stateDir });
   expect(stopped.cleanup).toMatchObject({ withdrawnPublicHostnames: [hostname], errors: [] });
   expect([...provider.records.keys()]).toEqual([OTHER]);
   const state = await readTunnelState(stateDir, "preview");

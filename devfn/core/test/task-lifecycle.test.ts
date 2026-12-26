@@ -12,7 +12,7 @@ import { FilePortRegistry, withFileLock } from "@devfn/ports";
 import { processBirthSignature, ProcessError, processExists, ProcessSupervisor, type ProcessRunResult, type RunProcessInput } from "@devfn/processes";
 import { describe, expect, it, vi } from "vitest";
 
-import { createPlan, DevFnOrchestrator, planResources, readReceipt, readTaskJournal, resolveEndpointTemplates, resolveInstanceIdentity, runtimeDirectory, taskInputRevision, taskScope, type TaskJournal } from "../src/index.js";
+import { createPlan, DevFnError, DevFnOrchestrator, planResources, readReceipt, readTaskJournal, resolveEndpointTemplates, resolveInstanceIdentity, runtimeDirectory, taskInputRevision, taskScope, type TaskJournal } from "../src/index.js";
 import { preflightTasks, runTask, type RunTaskContext } from "../src/tasks.js";
 
 const execFileAsync = promisify(execFile);
@@ -1011,13 +1011,31 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
   }, 90_000);
 
   it("runs a task once for duplicate concurrent starts and keeps secrets out of logs, receipts and journals", async () => {
-    const env = await fixture("concurrent", {}, { sleepMs: 1_000 });
+    const env = await fixture("concurrent");
     const previous = process.env.SETUP_TOKEN;
     process.env.SETUP_TOKEN = "setup-secret-value-123";
     try {
-      const outcomes = await Promise.allSettled([1, 2].map(async () => await env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir })));
+      const start = { config: env.config, root: env.root, stateDir: env.stateDir };
+      const releaseTask = Promise.withResolvers<void>();
+      const first = env.orchestrator.up({ ...start, whileTaskRuns: async (run) => {
+        const [result] = await Promise.all([run(), releaseTask.promise]);
+        return result;
+      } });
+      const duplicate = (async () => {
+        try {
+          await expect.poll(() => exists(path.join(env.root, "task.pid")), { timeout: 20_000 }).toBe(true);
+          // Start while the first invocation still holds the lifecycle lock.
+          return env.orchestrator.up(start);
+        } finally { releaseTask.resolve(); }
+      })();
+      const outcomes = await Promise.allSettled([first, duplicate]);
       // Both return the one lifecycle; only one of them started it.
-      const receipts = outcomes.map((item) => { if (item.status === "rejected") throw item.reason; return item.value; });
+      const receipts = outcomes.map((item) => {
+        if (item.status === "fulfilled") return item.value;
+        const error: unknown = item.reason;
+        if (!(error instanceof DevFnError) || error.details?.causeCode === undefined) throw error;
+        throw new Error(`${error.code} (causeCode: ${error.details.causeCode}): ${error.message}`, { cause: error });
+      });
       expect(new Set(receipts.map((item) => item.invocationId)).size).toBe(1);
       expect(receipts.filter((item) => item.alreadyRunning)).toHaveLength(1);
       expect(await env.runs()).toHaveLength(1);
