@@ -43,7 +43,12 @@ from ..types import (
     UnauthorizedError,
     ValidationError,
 )
-from .api_keys import find_active_api_key_owner, is_api_key_enabled, is_authfn_user_disabled
+from .api_keys import (
+    find_active_api_key_owner,
+    is_api_key_enabled,
+    is_authfn_user_disabled,
+    reload_api_key,
+)
 from .multi_region import MultiRegionPluginConfig
 
 CONTEXT_KIND = "placement-context"
@@ -501,6 +506,15 @@ def _principal_from_cookie_state(state: Any) -> Dict[str, Any]:
     }
 
 
+def _assert_api_key_usable(row: Dict[str, Any], clock: Callable[[], float]) -> None:
+    if row.get("revokedAt") is not None:
+        raise ApiKeyRevokedError("API key has been revoked")
+    if not is_api_key_enabled(row):
+        raise UnauthorizedError(AUTH_REQUIRED)
+    if _credential_expired(row.get("expiresAt"), clock):
+        raise ExpiredCredentialsError("API key has expired")
+
+
 async def _resolve_api_key_principal(
     config: AuthFnConfig,
     secret: str,
@@ -515,12 +529,7 @@ async def _resolve_api_key_principal(
     )
     if row is None:
         return None
-    if row.get("revokedAt") is not None:
-        raise ApiKeyRevokedError("API key has been revoked")
-    if not is_api_key_enabled(row):
-        raise UnauthorizedError(AUTH_REQUIRED)
-    if _credential_expired(row.get("expiresAt"), clock):
-        raise ExpiredCredentialsError("API key has expired")
+    _assert_api_key_usable(row, clock)
     user_id = row.get("userId")
     if not user_id:
         raise UnauthorizedError(AUTH_REQUIRED)
@@ -529,6 +538,10 @@ async def _resolve_api_key_principal(
     user = await find_active_api_key_owner(config, user_id)
     if user is None:
         raise UnauthorizedError(AUTH_REQUIRED)
+    row = await reload_api_key(config, row["id"])
+    if row is None:
+        raise UnauthorizedError(AUTH_REQUIRED)
+    _assert_api_key_usable(row, clock)
     raw_scopes = row.get("scopes")
     scopes = (
         [scope for scope in raw_scopes if isinstance(scope, str)]
