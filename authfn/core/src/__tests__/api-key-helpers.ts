@@ -10,7 +10,7 @@ import { createInMemoryAuthFnPlacementDirectory } from '../core/gateway-routing.
 import { createAuthFnPlacementContextIssuer } from '../core/placement-context.js';
 import { issueSession } from '../core/sessions.js';
 import { createUser } from '../core/users.js';
-import type { AuthFnRuntimeConfig } from '../index.js';
+import type { AuthFnRuntimeConfig, AuthFnServer } from '../index.js';
 import { authFnSqliteSchema, migrationStatements } from './sqlite/fixture.js';
 import { createTestServer } from './test-server.js';
 
@@ -35,6 +35,23 @@ export async function signInToApiKeys(config: AuthFnRuntimeConfig, user: { id: s
     const text = await response.text();
     return { status: response.status, text, body: JSON.parse(text) };
   };
+}
+
+const servers = new WeakMap<AuthFnRuntimeConfig, AuthFnServer>();
+
+/** One server per config, as in a process: what a server remembers lasts from call to call. */
+function serverOf(config: AuthFnRuntimeConfig): AuthFnServer {
+  if (!servers.has(config)) servers.set(config, createTestServer(config));
+  return servers.get(config)!;
+}
+
+/** Calls `POST /auth/api-keys/verify` as a machine does: no cookie, the caller's key in the Authorization header. */
+export async function postApiKeyVerification(config: AuthFnRuntimeConfig, headers: Record<string, string>, body: string) {
+  const response = await serverOf(config).router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-request-id': 'test-request', ...headers }, body
+  }));
+  const text = await response.text();
+  return { status: response.status, headers: response.headers, text, body: JSON.parse(text) };
 }
 
 export type TestDatabase = AuthFnRuntimeConfig['database'];

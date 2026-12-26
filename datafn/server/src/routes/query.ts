@@ -7,15 +7,17 @@
  *   - query/execute.ts    — strategy classification + execution bridge
  */
 
-import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
+import type { DatafnSchema } from "../core-types.js";
+import type { DatafnServerComposablePlugin } from "../server.js";
 import type { Adapter } from "@superfunctions/db";
 import type { SearchProvider } from "../search-provider.js";
 import { allowMissingResourcePolicy, canReadKv, isKvModel, kvAccessDenied, scopeKvReads, type KvKeyAccess } from "../kv-key-access.js";
-import { getBodyFromContext } from "../http/json.js";
-import { errorResponse, okResponse } from "../http/errors.js";
+import { getBodyFromContext, jsonResponse } from "../http/json.js";
+import { errorResponse } from "../http/errors.js";
 import {
   runBeforeQuery,
   runAfterQuery,
+  withQueryRuleBody,
 } from "../plugins/run-hooks.js";
 import { buildSchemaIndex } from "../validation/index.js";
 import { logRequest } from "../logging.js";
@@ -226,7 +228,7 @@ export function createQueryHandler(
   extractNamespace: (ctx: any) => Promise<string>,
   extractActorId: ((ctx: any) => Promise<string | undefined>) | undefined,
   db?: Adapter,
-  plugins: DatafnPlugin[] = [],
+  plugins: DatafnServerComposablePlugin[] = [],
   searchProvider?: SearchProvider,
   timingEmitter?: TimingEmitter | null,
   handlerOpts?: QueryHandlerOpts,
@@ -786,7 +788,12 @@ export function createQueryHandler(
     return async (
       req: Request,
       ctx?: { parsedBody?: unknown },
-      options?: { postWriteReadProbe?: PostWriteReadProbe; kvAccess?: KvKeyAccess },
+      options?: {
+        postWriteReadProbe?: PostWriteReadProbe;
+        kvAccess?: KvKeyAccess;
+        queryKvAccess?: (KvKeyAccess | undefined)[];
+        rest?: true;
+      },
     ): Promise<Response> => {
       const startTime = Date.now();
       let resource: string | undefined;
@@ -815,17 +822,23 @@ export function createQueryHandler(
         const q = body as Record<string, unknown>;
         resource = typeof q.resource === "string" ? q.resource : undefined;
 
-        // Run beforeQuery hooks
-        const hookCtx = { plugins, schema: validatedSchema, context: ctx };
-        const beforeHookResult = await runBeforeQuery(body, hookCtx, plugins);
-        if (!beforeHookResult.ok) {
-          return errorResponse(
-            beforeHookResult.error as any,
-            beforeHookResult.error.code === "FORBIDDEN" ? 403 : 400,
-          );
+        const rest = options?.rest === true;
+        const combined = !rest && Array.isArray(body);
+        const hookCtx = { schema: validatedSchema, context: ctx };
+        const transformedReads: unknown[] = [];
+        for (const read of combined ? body : [body]) {
+          const beforeHookResult = await (combined
+            ? withQueryRuleBody(ctx, read, () => runBeforeQuery(read, hookCtx, plugins, transformedReads.length))
+            : runBeforeQuery(read, hookCtx, plugins));
+          if (!beforeHookResult.ok) {
+            return errorResponse(
+              beforeHookResult.error as any,
+              beforeHookResult.error.code === "FORBIDDEN" ? 403 : 400,
+            );
+          }
+          transformedReads.push(beforeHookResult.query);
         }
-        // Use potentially transformed query from hooks
-        const transformedBody = beforeHookResult.query;
+        const transformedBody = combined ? transformedReads : transformedReads[0];
 
         // Validate queries against schema using validation module
         const validationResult = validateQueryBody(transformedBody, schemaIndex, {
@@ -849,11 +862,34 @@ export function createQueryHandler(
         }
 
         const { isBatch, queries: transformedQueries } = validationResult.result;
+        const kvAccessAt = (index: number) =>
+          options?.queryKvAccess ? options.queryKvAccess[index] : options?.kvAccess;
+
+        const applyReadResultHooks = (read: unknown, result: unknown) =>
+          withQueryRuleBody(ctx, read, () => runAfterQuery(read, result, hookCtx, plugins, logger));
+
+        const applyResultHooks = async (results: unknown[]): Promise<unknown> => {
+          if (rest) {
+            return runAfterQuery(transformedBody, isBatch ? results : results[0], { schema: validatedSchema }, plugins);
+          }
+          if (!combined) {
+            return applyReadResultHooks(transformedBody, isBatch ? results : results[0]);
+          }
+          if (results.length === 0) return results;
+          const hookedResults: unknown[] = [];
+          for (const [index, read] of transformedQueries.entries()) {
+            hookedResults.push(await applyReadResultHooks(read, results[index]));
+          }
+          return withQueryRuleBody(ctx, body, () => runAfterQuery(
+            transformedQueries, hookedResults, hookCtx, plugins, logger, "afterQueryList",
+          ));
+        };
 
         // PHASE_11: Enforce read permissions for each query (VAL-001: deny-by-default)
         for (let i = 0; i < transformedQueries.length; i++) {
           const query = transformedQueries[i] as Record<string, unknown>;
-          if (options?.kvAccess && query.search !== undefined) {
+          const kvAccess = kvAccessAt(i);
+          if (kvAccess && query.search !== undefined) {
             return kvAccessDenied(isBatch ? `[${i}].search` : "search");
           }
           const metadata =
@@ -938,7 +974,7 @@ export function createQueryHandler(
             ? { ...query, select: relationQuerySelectTokens(query.relation, query.select) }
             : query;
           const authzResult = validateQueryAuthz(authzQuery, validatedSchema, {
-            allowUnknownResources: allowMissingResourcePolicy(handlerOpts?.allowUnknownResources, options?.kvAccess, validatedSchema, query.resource),
+            allowUnknownResources: allowMissingResourcePolicy(handlerOpts?.allowUnknownResources, kvAccess, validatedSchema, query.resource),
             debug: handlerOpts?.debug,
           });
           if (!authzResult.ok) {
@@ -976,7 +1012,7 @@ export function createQueryHandler(
                   : undefined;
               const accessMode =
                 metadata?.accessMode === "sharedWithMe" ? "sharedWithMe" : "namespace";
-              const kvReadIds = options?.kvAccess?.readIds;
+              const kvReadIds = kvAccessAt(queryIndex)?.readIds;
               if (query.operation === "getPermissions") {
                 if (!canReadKv(kvReadIds, query.resource, query.id)) return Promise.resolve([]);
                 return (async () => {
@@ -1097,45 +1133,31 @@ export function createQueryHandler(
           }
 
           timer?.startPhase("materialize");
-          let result = isBatch ? results : results[0];
-
           // DATA-41: a `$rev` belongs to the exact row it was certified with,
           // by the query (index) that certified it. What each query returned
           // is captured before the afterQuery hooks, which may change, add,
           // drop or reorder rows and results. Hook output is not modified.
           const ties = captureRevisionTies(transformedQueries, results, validatedSchema, versionedIndexes);
 
-          // Run afterQuery hooks (fail-open)
-          result = await runAfterQuery(transformedBody, result, hookCtx, plugins);
+          const hookedResult = await applyResultHooks(results);
 
-          // The response envelope is serialized once, exactly as okResponse
-          // would send it, so every serializer (toJSON) sees its wire key. A
+          // Serialize the result at its wire key so every serializer (toJSON)
+          // sees the same key it would receive in the response. A
           // server `$rev` that cannot be tied back is removed from that wire
           // form, which is sent.
-          result = withTiedRevisionsOnly(result, isBatch, ties);
+          const result = withTiedRevisionsOnly(hookedResult, isBatch, ties);
           if (timingEmitter && timer) {
             timingEmitter(timer.build("/datafn/query", resource, "query"));
           }
 
-          return okResponse(result);
+          return jsonResponse({ ok: true, result, rulesPerRead: true });
         } else {
           // Phase 01: Return empty results if no DB provided
-          const emptyResult = isBatch
-            ? transformedQueries.map((q) => {
-                const query = q as Record<string, unknown>;
-                if (query.groupBy || hasTemporalGrouping(query)) {
-                    return { groups: [], nextCursor: null };
-                }
-                return { data: [], nextCursor: null };
-            })
-            : (() => {
-                const query = transformedQueries[0] as Record<string, unknown>;
-                if (query.groupBy || hasTemporalGrouping(query)) {
-                    return { groups: [], nextCursor: null };
-                }
-                return { data: [], nextCursor: null };
-            })();
-          return okResponse(emptyResult);
+          const results = transformedQueries.map((query) => query.groupBy || hasTemporalGrouping(query)
+            ? { groups: [], nextCursor: null }
+            : { data: [], nextCursor: null });
+          const result = rest ? (isBatch ? results : results[0]) : await applyResultHooks(results);
+          return jsonResponse({ ok: true, result, rulesPerRead: true });
         }
       } catch (error) {
         logger?.error("Query execution failed", { error: String(error), operation: "query" });
@@ -1269,7 +1291,7 @@ function captureRevisionTies(
  * the hook output's row object at the same position, when that object was
  * captured and still serializes to the wire row. Only the rows of `data`
  * arrays are checked; nested values are left as they are. The returned value
- * is plain JSON, so okResponse re-serializes it byte-identically.
+ * is plain JSON, so the response re-serializes it byte-identically.
  */
 function withTiedRevisionsOnly(result: unknown, isBatch: boolean, ties: RevisionTies | undefined): unknown {
   if (!ties) return result;

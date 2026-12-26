@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.43
+
+- Align the front door with the controlled Toast list in @uifn/core.
+- Align the front door with the scroll-area thumb fix in @uifn/core.
+- Keep the UIfn front door, Core and Registry aligned for the styled card state fixes.
+
 ## 0.0.42
 
 - Keep the UIfn front door, Core and Registry aligned for the switched-off elevation shadow fix.

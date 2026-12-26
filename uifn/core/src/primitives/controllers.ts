@@ -402,7 +402,11 @@ export function createScrollAreaController(
   props: ScrollAreaProps = {},
   env: UIFnEnvironment = {}
 ): ScrollAreaController {
-  const machine = createScrollAreaRuntime(props);
+  const resolvedEnv = createUIFnEnvironment(env);
+  let dir = props.dir;
+  const machine = createScrollAreaRuntime(props, () => dir ?? resolvedEnv.getDirection());
+  // With neither a dir input nor an environment direction, the root has no dir attribute and follows the page.
+  const rootDir = () => (dir ?? resolvedEnv.direction) === undefined ? undefined : machine.getState().dir;
   const { ids } = createControllerIds('ScrollArea', 'scroll-area', ['root', 'viewport', 'content', 'corner'] as const, env);
   const axisState = (axis: Axis) => (axis === 'vertical' ? machine.getState().vertical : machine.getState().horizontal);
   const parts: ScrollAreaControllerParts = {
@@ -412,6 +416,9 @@ export function createScrollAreaController(
       () => ({
         role: 'presentation',
         id: ids.root,
+        // The value comes from the state, so the browser anchors the thumb and signs scrollLeft the way the thumb
+        // travels, also while a live prop is ahead of update().
+        attributes: rootDir() === undefined ? {} : { dir: rootDir() },
         data: {
           type: machine.getState().type,
           corner: machine.getState().cornerVisible,
@@ -482,6 +489,9 @@ export function createScrollAreaController(
       name: 'thumb',
       getProps(axis, userProps) {
         const state = axisState(axis);
+        // translate percentages are relative to the thumb, so scale the track's free space by the thumb size.
+        const travel = (state.thumbPositionPercent * (100 - state.thumbSizePercent)) / state.thumbSizePercent;
+        const inlineTravel = machine.getState().dir === 'rtl' ? -travel : travel;
         return mergePartProps(
           {
             role: 'presentation',
@@ -492,8 +502,8 @@ export function createScrollAreaController(
             },
             style:
               axis === 'vertical'
-                ? { height: `${state.thumbSizePercent}%`, transform: `translateY(${state.thumbPositionPercent}%)` }
-                : { width: `${state.thumbSizePercent}%`, transform: `translateX(${state.thumbPositionPercent}%)` },
+                ? { height: `${state.thumbSizePercent}%`, transform: `translateY(${travel}%)` }
+                : { width: `${state.thumbSizePercent}%`, transform: `translateX(${inlineTravel}%)` },
             hidden: !state.visible,
           },
           userProps,
@@ -516,7 +526,12 @@ export function createScrollAreaController(
     ),
   };
 
-  return createControllerFromRuntime(machine, parts, () => undefined);
+  // Setting or removing a dir that equals the default changes the root part but not the state.
+  const model = { ...machine, getPartVersion: () => String(rootDir()) };
+  return createControllerFromRuntime(model, parts, (inputs) => {
+    if ('dir' in inputs) dir = inputs.dir as ScrollAreaProps['dir'];
+    machine.syncDir();
+  });
 }
 
 export interface SwitchControllerParts {
