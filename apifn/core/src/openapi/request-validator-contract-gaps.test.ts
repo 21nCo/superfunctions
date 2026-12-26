@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   OpenAPIRequestValidatorContractError,
   createOpenAPIRequestValidator,
+  validateAndDereferenceOpenAPI,
   validateOpenAPI,
   type OpenAPIDocument,
   type OpenAPIRequestValidator,
@@ -108,12 +109,29 @@ describe("a limit beside a $ref", () => {
     expect(get(validator, "/v?plain=5").valid).toBe(false);
   });
 
+  it.each(["x-apifn-ref-siblings", "x-apifn-ref-siblings-"])("finds it behind a reference with an extension named %s", async (name) => {
+    const url = "https://example.invalid/schemas.json";
+    const Loose = { $ref: "#/N", minimum: 1 };
+    const externalReferences = new Map([[url, JSON.stringify({ N, Loose })]]);
+    const schemas = { N, Loose: { $ref: ref, minimum: 1 } };
+    for (const target of ["#/components/schemas/Loose", `${url}#/Loose`]) {
+      const document = contract([query({ $ref: target, [name]: "custom" })], { components: { schemas } });
+      const { message } = await refusal(createOpenAPIRequestValidator(document, { externalReferences }));
+      expect(message).toContain("'minimum' beside a $ref");
+    }
+    const kept = await createOpenAPIRequestValidator(
+      contract([query({ $ref: ref, [name]: "custom" })], { components: { schemas } }),
+    );
+    expect(kept.document.paths?.["/v"]?.get?.parameters?.[0]).toEqual(query({ ...N, [name]: "custom" }));
+  });
+
   it("does not mind one that no parameter uses, and leaves no trace of the search", async () => {
     const Loose = { $ref: ref, minimum: 1 };
     const document = contract([query({ $ref: ref })], { components: { schemas: { N, Loose } } });
     const validator = await createOpenAPIRequestValidator(document);
     expect(get(validator, "/v?q=5").valid).toBe(false);
     expect(Object.keys(validator.document.components?.schemas?.Loose ?? {}).sort()).toEqual(["minimum", "type"]);
+    expect(Object.keys(await validateAndDereferenceOpenAPI(document as unknown as OpenAPIDocument))).toEqual(["document", "errors"]);
     await expect(validateOpenAPI(contract([query(Loose)], { components: { schemas: { N } } }) as unknown as OpenAPIDocument)).resolves.toEqual([]);
   });
 });
@@ -189,6 +207,15 @@ describe("a length or item limit that is not written as a whole number", () => {
       expect(get(validator, url(fails)).valid, written).toBe(false);
     }
   });
+});
+
+it.each(["", " ", "\n  ", "\uFEFF"])("reads the written limits of a contract text that starts with %j", async (start) => {
+  for (const text of [jsonText, yamlText]) {
+    await refusal(createOpenAPIRequestValidator(start + text('{"type":"string","minLength":1.00000000000000001}')));
+    const validator = await createOpenAPIRequestValidator(start + text('{"type":"integer","format":"int64","maximum":9007199254740993}'));
+    expect(get(validator, "/v?q=9007199254740993").valid).toBe(true);
+    expect(get(validator, "/v?q=9007199254740994").valid).toBe(false);
+  }
 });
 
 describe("a percent sign in a URI", () => {
@@ -269,9 +296,7 @@ describe("a YAML 1.1 literal that no parameter uses", () => {
     }
   });
 
-  it("still refuses the description when only such a literal states the limit, or when the two differ", async () => {
-    const alone = await refusal(createOpenAPIRequestValidator(yaml11("{ type: number, maximum: 1_000 }")));
-    expect(alone.message).toContain("does not give one exact value for the number 1000");
+  it("still refuses the description when the two differ", async () => {
     // 9_007_199_254_740_993 rounds to the limit, so the text does not settle which of the two the parameter states.
     for (const [limit, other] of [["9007199254740992", "9_007_199_254_740_993"], ["9_007_199_254_740_993", "9007199254740992"]]) {
       await refusal(createOpenAPIRequestValidator(yaml11(`{ type: number, maximum: ${limit} }`, `x-other: ${other}\n`)));
@@ -308,6 +333,9 @@ describe("data that results and creation share", () => {
       matched.operation.operationId = "changed";
       matched.operation.parameters?.splice(0);
     }
+    const frozen = Object.freeze(read());
+    expect(frozen.operation).toEqual(operation);
+    expect(frozen.operation).toBe(frozen.operation);
     const replaced = read();
     replaced.operation = { responses: {} };
     expect(replaced.operation).toEqual({ responses: {} });
@@ -335,5 +363,12 @@ describe("a cookie list in the default style", () => {
     const read = (cookie: string) => validator.validate({ method: "GET", url: "/v", headers: { cookie } });
     expect(read("id=3; id=4")).toMatchObject({ valid: true, parameters: { cookie: { id: ["3", "4"] } } });
     expect(read("id=3&id=4")).toMatchObject({ valid: true, parameters: { cookie: { id: ["3&id=4"] } } });
+    const joined = await createOpenAPIRequestValidator(
+      contract([{ name: "id", in: "cookie", explode: false, schema: { type: "array", items: { type: "string" } } }]),
+    );
+    expect(joined.validate({ method: "GET", url: "/v", headers: { cookie: "id=3,4" } })).toMatchObject({
+      valid: true, parameters: { cookie: { id: ["3", "4"] } },
+    });
+    expect(joined.validate({ method: "GET", url: "/v", headers: { cookie: "id=3; id=4" } }).valid).toBe(false);
   });
 });

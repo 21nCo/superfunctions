@@ -9,7 +9,7 @@ import type {
 } from "../types.js";
 import { parseOpenAPI } from "./parse.js";
 import { compileBoundedPattern, MAX_PATTERN_VALUE_LENGTH } from "./request-validator-pattern.js";
-import { type OpenAPIRefSiblings, type OpenAPIValidationOptions, validateAndDereferenceOpenAPI } from "./validate.js";
+import { dereferenceWithRefSiblings, type OpenAPIRefSiblings, type OpenAPIValidationOptions } from "./validate.js";
 
 export type OpenAPIParameterLocation = "path" | "query" | "header" | "cookie";
 
@@ -799,7 +799,8 @@ function collectContractNumbers(
   };
 
   if (typeof input === "string") {
-    addText(input);
+    // Trimmed as parseOpenAPI trims it: a leading space can change how YAML nests the rest.
+    addText(input.trim());
   } else if (externalReferences?.size) {
     const seen = new Set<object>();
     const pending: unknown[] = [input];
@@ -1376,14 +1377,12 @@ function parseIncomingRequest(
 
 /** A caller's own copy of a matched operation. The operation itself can be large, so it is copied when first read. */
 function copyMatched({ operation, ...rest }: OpenAPIMatchedOperation): OpenAPIMatchedOperation {
-  const copy = { ...rest } as OpenAPIMatchedOperation;
-  const settle = (value: OperationObject): OperationObject => {
-    Object.defineProperty(copy, "operation", { value, enumerable: true, writable: true, configurable: true });
-    return value;
-  };
-  return Object.defineProperty(copy, "operation", {
-    get: () => settle(structuredClone(operation)),
-    set: settle,
+  let own: OperationObject | undefined;
+  return Object.defineProperty({ ...rest } as OpenAPIMatchedOperation, "operation", {
+    get: () => (own ??= structuredClone(operation)),
+    set: (value: OperationObject) => {
+      own = value;
+    },
     enumerable: true,
     configurable: true,
   });
@@ -1405,14 +1404,14 @@ async function loadContract(
   input: string | OpenAPIDocument | Record<string, unknown>,
   options?: OpenAPIRequestValidatorOptions,
 ): Promise<{ document: OpenAPIDocument; facts: ContractFacts }> {
-  let validation: Awaited<ReturnType<typeof validateAndDereferenceOpenAPI>>;
+  let validation: Awaited<ReturnType<typeof dereferenceWithRefSiblings>>;
   let numbers: ContractNumbers;
   try {
     // The caller can change its map and document while this waits, so everything is read before the first await.
     const externalReferences = options?.externalReferences && new Map(options.externalReferences);
     const parsed = parseOpenAPI(input as string | Record<string, unknown>);
     numbers = collectContractNumbers(input, externalReferences);
-    validation = await validateAndDereferenceOpenAPI(parsed, { externalReferences, refSiblingKeywords: REF_SIBLING_KEYWORDS });
+    validation = await dereferenceWithRefSiblings(parsed, { externalReferences }, REF_SIBLING_KEYWORDS);
   } catch (error) {
     if (error instanceof OpenAPIRequestValidatorContractError) throw error;
     throw new OpenAPIRequestValidatorContractError(error instanceof Error ? error.message : String(error));
