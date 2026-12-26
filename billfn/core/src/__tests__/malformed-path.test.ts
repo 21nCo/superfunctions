@@ -5,7 +5,7 @@ import { createBillFn } from '../index.js';
 
 // `onError`: the workspace's shared router as it is, which passes a decoding failure to onError.
 // `plain 400`: a stand-in for a shared router that answers the failure itself, before middleware and onError.
-const sharedRouter = vi.hoisted(() => ({ answersMalformedPaths: false }));
+const sharedRouter = vi.hoisted(() => ({ answersMalformedPaths: false, plain400s: 0 }));
 
 vi.mock('@superfunctions/http', async (importOriginal) => {
   const http = await importOriginal<typeof import('@superfunctions/http')>();
@@ -20,11 +20,15 @@ vi.mock('@superfunctions/http', async (importOriginal) => {
       const handle = async (request: Request) => {
         try {
           const { pathname } = new URL(request.url);
-          // The request's own method first; the others only after a miss, as the router does to tell a 404 from a 405.
+          // The request's own method first; after a miss every route, as the router does to tell a 404 from a 405.
+          // Each route gets a router of its own, because match() stops at the first route that fits.
           if (!router.match(request.method, pathname)) {
-            router.getRoutes().forEach(({ method }) => router.match(method, pathname));
+            router.getRoutes().forEach((entry) =>
+              http.createRouter({ basePath: options.basePath, routes: [entry] }).match(entry.method, pathname)
+            );
           }
         } catch {
+          sharedRouter.plain400s += 1;
           return Response.json({ error: 'Invalid path encoding', code: 'INVALID_PATH_ENCODING' }, { status: 400 });
         }
         return route(request);
@@ -51,6 +55,7 @@ describe.each([
 ])('a path that cannot be decoded (shared router: %s)', (_name, answersMalformedPaths) => {
   beforeEach(() => {
     sharedRouter.answersMalformedPaths = answersMalformedPaths;
+    sharedRouter.plain400s = 0;
   });
 
   it.each([
@@ -62,6 +67,7 @@ describe.each([
   ] as const)('answers %s %s (%s) with a BillFn 400', async (method, path, entry) => {
     const response = await setup()(method, path, entry);
 
+    expect(sharedRouter.plain400s).toBe(answersMalformedPaths ? 1 : 0);
     expect(response.status).toBe(400);
     expect(response.headers.get('content-type')).toBe('application/json');
     const text = await response.text();
@@ -138,6 +144,21 @@ describe.each([
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('test handler body');
+  });
+
+  it('answers a method miss with a BillFn 400 when only a later route decodes the path', async () => {
+    const { router } = createBillFn({ db: memoryAdapter({ debug: false }), catalog: { plans: [] } });
+    const path = '/test/:value';
+    router.addRoute({ method: 'GET', path, decodeParams: false, handler: () => new Response() });
+    router.addRoute({ method: 'GET', path, handler: () => new Response() });
+
+    const response = await router.handle(
+      new Request(`https://billfn.example.test/billfn/test/${MALFORMED}`, { method: 'POST' })
+    );
+
+    expect(sharedRouter.plain400s).toBe(answersMalformedPaths ? 1 : 0);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: 'BILLFN_VALIDATION_ERROR' } });
   });
 
   it('leaves an unknown route with a malformed path as it was', async () => {
