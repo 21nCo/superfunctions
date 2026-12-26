@@ -174,6 +174,18 @@ describe('api key rotation rules', () => {
     expect((await listApiKeys(config, scope)).keys).toHaveLength(1);
   });
 
+  it('leaves no working replacement for a key that expires while it is rotated', async () => {
+    const { config, ada, issue } = await setup();
+    const scope = { userId: ada.id };
+    const old = await issue(ada.id, new Date(NOW.getTime() + 1));
+    let time = NOW.getTime();
+    const ticking = { now: () => new Date(time++) };
+    await expect(rotateApiKey(config, scope, old.keyId, { expiresAt: null }, ticking))
+      .rejects.toMatchObject({ ...CONFLICT, details: { keyId: old.keyId, status: 'expired' } });
+    const { keys } = await listApiKeys(config, scope, ticking);
+    expect(keys.map(({ status }) => status).sort()).toEqual(['expired', 'revoked']);
+  });
+
   it('refuses a second replacement, and rotates the new key before the old one is retired', async () => {
     const { config, ada, issue, authenticate } = await setup();
     const scope = { userId: ada.id };

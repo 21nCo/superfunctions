@@ -273,9 +273,9 @@ export async function rotateApiKey(
     throw stored && (stored.userId ?? null) === (record.userId ?? null) ? alreadyReplaced() : error;
   });
 
-  // A key revoked or disabled since it was read above must not live on in a replacement.
+  // A key that stopped being active since it was read above must not live on in a replacement.
   const current = await findApiKeyById(config, keyId);
-  const currentStatus = current ? readApiKeyStatus(current, now) : 'revoked';
+  const currentStatus = current ? readApiKeyStatus(current, options?.now?.() ?? new Date()) : 'revoked';
   if (currentStatus !== 'active') {
     await revokeApiKeyById(config, newKeyId, options);
     throw new AuthFnConflictError('Only an active API key can be rotated', { keyId, status: currentStatus });
