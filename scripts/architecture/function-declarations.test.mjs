@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 
 const CHECK = path.join(import.meta.dirname, "function-declarations.mjs");
+const LIST = "scripts/architecture/function-declarations.json";
 const SYMBOL = 'Symbol.for("superfunctions.app")';
 const MARK = '{ libraryName: "samplefn", packageName: "samplefn" }';
 const SCHEMA = '{ version: 1, schemas: [{ modelName: "items", fields: { id: { type: "string" } } }] }';
@@ -20,7 +21,7 @@ export function samplefn(config = {}) {
 `;
 
 // Runs the check on a throwaway repository with one function folder, samplefn.
-async function check({ code = source(), entry = {}, manifest = {}, list = {}, folders = {}, files = {}, args = [] } = {}) {
+async function check({ code = source(), entry = {}, manifest = {}, list = {}, folders = {}, files = {}, args = [], base } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "function-declarations-"));
   const put = (file, contents) => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -28,14 +29,25 @@ async function check({ code = source(), entry = {}, manifest = {}, list = {}, fo
   };
   try {
     put("superfunctions.owners.json", { paths: { ".github": "public", packages: "public", scripts: "public", samplefn: "public", ...folders } });
-    put("scripts/architecture/function-declarations.json", {
+    const current = {
       functions: { samplefn: { declaration: { module: "samplefn", export: "samplefn" }, ...entry } }, initFunctions: {}, ...list,
-    });
+    };
+    put(LIST, current);
     put("samplefn/core/package.json", {
       name: "samplefn", type: "module", exports: "./dist/index.js", superfunctions: { initFunction: "samplefn" }, ...manifest,
     });
     if (code) put("samplefn/core/dist/index.js", code);
     for (const [file, contents] of Object.entries(files)) put(file, contents);
+    if (base) {
+      const git = (...command) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...command], { cwd: root });
+      put(LIST, base);
+      git("init", "--quiet");
+      git("add", LIST);
+      git("commit", "--quiet", "-m", "base");
+      put(LIST, current);
+      args = [...args, "--base=HEAD"];
+    }
     const run = spawn(process.execPath, [CHECK, `--root=${root}`, ...args]);
     let output = "";
     for (const stream of [run.stdout, run.stderr]) stream.setEncoding("utf8").on("data", (text) => { output += text; });
@@ -109,6 +121,7 @@ test("the mark migrations: \"own\" needs no getSchema() and no package.json fiel
 
 test("a declaration without the symbol, the schema, the field or createServer() fails", async () => {
   await fails({ code: source({ mark: "undefined" }) }, /carries no superfunctions\.app symbol/);
+  await fails({ code: source({ mark: MARK.replace('packageName: "samplefn"', 'packageName: "oldfn"') }) }, /packageName oldfn is not a package of samplefn/);
   await fails({ code: source({ schema: "" }) }, /has no getSchema\(\)/);
   await fails({ code: source({ schema: "getSchema: () => [],"}) }, /does not return \{ version, schemas \}/);
   await fails({ manifest: { superfunctions: undefined } }, /no superfunctions\.initFunction/);
@@ -141,6 +154,15 @@ test("an exception names its issue and what is missing, and ends when the functi
   await fails({ code, manifest, entry: { exception: { missing: "no declaration" } } }, /the exception names no issue/);
   await fails({ code, manifest, entry: { exception: { issue: "SFNS-1" } } }, /does not say what is missing/);
   await fails({ entry: { exception: EXCEPTION } }, /follows the rule now, so remove its exception/);
+});
+
+test("an exception that the base does not have fails", async () => {
+  const code = "export const other = () => ({});";
+  const manifest = { superfunctions: { initFunction: "gone" } };
+  const now = { code, manifest, entry: { exception: EXCEPTION }, list: { initFunctions: { samplefn: EXCEPTION } } };
+  const had = { functions: { samplefn: { exception: EXCEPTION } }, initFunctions: { samplefn: EXCEPTION } };
+  await passes({ ...now, base: had }, /0 problem/);
+  await fails({ ...now, base: { functions: {}, initFunctions: {} } }, /FAIL samplefn: a new exception[\s\S]*2 problem|2 problem[\s\S]*a new exception/);
 });
 
 test("an exception may name a package that its issue adds", async () => {
@@ -180,6 +202,18 @@ const withPlugins = {
 
 test("plugins in the sample config are built from their own packages", async () => {
   await passes(withPlugins, /ok samplefn \(samplefn\): t_one, t_two/);
+});
+
+test("a call inside another call's arguments is built, and a sample that needs an unbuilt package is left out", async () => {
+  const call = (name, args) => ({ $call: `@samplefn/${name}#plugin`, args });
+  const nested = { "samplefn/two/dist/index.js": "export const plugin = (inner) => ({ table: `two_${inner.table}` });" };
+  const files = { ...withPlugins.files, ...nested };
+  const entryOf = (config) => ({ declaration: { module: "samplefn", export: "samplefn", config } });
+  const inList = { ...withPlugins, files, entry: entryOf({ plugins: [call("two", [call("one", ["t_"])]), call("one", ["t_"])] }) };
+  await passes(inList, /: two_t_one, t_one\n/);
+  await passes({ ...inList, args: ["--filter=./samplefn/core", "--filter=./samplefn/one"] }, /: t_one\n/);
+  const property = { ...withPlugins, files, entry: entryOf({ plugins: [], store: call("one", ["t_"]) }) };
+  await passes({ ...property, args: ["--filter=./samplefn/core"] }, /did not build it: samplefn/);
 });
 
 test("a plugin whose package does not exist fails, with filters too", async () => {

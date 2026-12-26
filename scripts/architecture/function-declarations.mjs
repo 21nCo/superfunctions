@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,10 +8,11 @@ import { walkFiles } from "../ci-utils.mjs";
 // function folder is in function-declarations.json, and every declaration there loads from the built package without a
 // database, a network or secrets. Needs Node.js 22.15 or later.
 //
-//   node scripts/architecture/function-declarations.mjs [--root=<dir>] [--timeout=<ms>] [--filter=<turbo filter>]...
+//   node scripts/architecture/function-declarations.mjs [--root=<dir>] [--timeout=<ms>] [--base=<commit>]
+//     [--filter=<turbo filter>]...
 //
 // Without a filter it loads everything in the list. With filters (the CI job's own build filters) it loads only what
-// the job built, and names what it left out.
+// the job built, and names what it left out. With a base commit it refuses an exception that the list there does not have.
 
 const NOT_FUNCTIONS = new Set(["packages", "scripts"]);
 const ISSUE = /^[A-Z]+-\d+$/;
@@ -25,7 +26,8 @@ const filters = args.filter((arg) => arg.startsWith("--filter="));
 const builtDirs = filters.length > 0 && new Set(filters.map((arg) => arg.replace(/^--filter=(?:\.\.\.)?\.\//, "")));
 
 const readJson = (file) => JSON.parse(readFileSync(path.join(root, file), "utf8"));
-const { functions, initFunctions } = readJson("scripts/architecture/function-declarations.json");
+const LIST = "scripts/architecture/function-declarations.json";
+const { functions, initFunctions } = readJson(LIST);
 const problems = [];
 const leftOut = [];
 const passed = [];
@@ -71,16 +73,20 @@ const missingBuild = (result) => !result.ok && result.message.startsWith("not bu
 const reasonOf = (result) => (result.blocked.length > 0
   ? `it called ${result.blocked.join(", ")} while it was described` : result.message);
 
-// Turns the plugins in a sample config into calls, leaving out the ones the job did not build.
-function sampleConfig(value) {
-  if (Array.isArray(value)) return value.filter((item) => !item?.$call || isBuilt(item.$call)).map(sampleConfig);
-  if (value === null || typeof value !== "object") return value;
-  if (typeof value.$call === "string") return { ...value, $call: target(...value.$call.split("#")) };
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sampleConfig(item)]));
-}
-
+// Every `$call` in a sample config, also inside the arguments of another one.
 const callsIn = (value) => (value === null || typeof value !== "object" ? []
   : [value.$call, ...Object.values(value).flatMap(callsIn)].filter((call) => typeof call === "string"));
+
+function mapItems(value, change) {
+  if (Array.isArray(value)) return value.map(change);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, change(item, key)]));
+}
+
+// Leaves out the plugins in a list that the job did not build.
+const withoutUnbuilt = (value) => mapItems(
+  Array.isArray(value) ? value.filter((item) => !item?.$call || callsIn(item).every(isBuilt)) : value, withoutUnbuilt);
+const withTargets = (value, key) => (key === "$call" ? target(...value.split("#")) : mapItems(value, withTargets));
 
 function checkException(label, { issue, missing } = {}) {
   if (!ISSUE.test(issue ?? "")) problems.push(`${label}: the exception names no issue`);
@@ -108,14 +114,19 @@ function checkFunction(folder, entry) {
     if (!packageOf(call)) problems.push(`${label}: no package in this repository provides ${call}`);
   }
   // A changed plugin loads with its function, which the job built as the plugin's dependency.
-  if (![specifier, ...callsIn(config)].some(isBuilt)) {
+  const sample = withoutUnbuilt(config);
+  if (![specifier, ...callsIn(config)].some(isBuilt) || !callsIn(sample).every(isBuilt)) {
     leftOut.push(folder);
     return;
   }
   const result = load({
-    kind, tables, target: target(specifier, name), config: sampleConfig(config),
+    kind, tables, target: target(specifier, name), config: withTargets(sample),
     cliField: Boolean(packageOf(specifier).manifest.superfunctions?.initFunction),
   });
+  // The CLI imports the package that the symbol names.
+  if (result.ok && result.packageName && packages.get(result.packageName)?.dir.split("/")[0] !== folder) {
+    Object.assign(result, { ok: false, message: `the symbol's packageName ${result.packageName} is not a package of ${folder}` });
+  }
   const complies = result.ok && result.blocked.length === 0;
   if (!entry.exception && complies) passed.push(`${label}: ${result.note ?? result.tables.join(", ")}`);
   if (!entry.exception && !complies) problems.push(`${label}: ${reasonOf(result)}`);
@@ -143,6 +154,20 @@ function checkInitFunction(name, { manifest }) {
   else if (!exception && (!result.ok || result.blocked.length > 0)) problems.push(`${name}: superfunctions.initFunction: ${reasonOf(result)}`);
 }
 
+// An exception may only leave the list. A base without the list is the change that adds it.
+function checkNewExceptions(base) {
+  const git = (...command) => execFileSync("git", command, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  git("rev-parse", "--verify", `${base}^{commit}`);
+  if (!git("ls-tree", "--name-only", base, "--", LIST)) return;
+  const before = JSON.parse(git("show", `${base}:${LIST}`));
+  const added = [
+    ...Object.keys(functions).filter((folder) => functions[folder].exception && !before.functions[folder]?.exception),
+    ...Object.keys(initFunctions).filter((name) => !before.initFunctions[name]),
+  ];
+  for (const name of added) problems.push(`${name}: a new exception; the function follows the rule from the start`);
+}
+
+if (option("base", "")) checkNewExceptions(option("base"));
 for (const folder of folders) {
   if (functions[folder]) checkFunction(folder, functions[folder]);
   else problems.push(`${folder}: no entry in function-declarations.json; a new function follows the rule and gets no exception`);

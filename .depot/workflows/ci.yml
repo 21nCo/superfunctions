@@ -264,7 +264,7 @@ jobs:
       - name: Load every function's declaration without a database
         run: |
           node --test --test-timeout=60000 scripts/architecture/function-declarations.test.mjs
-          node scripts/architecture/function-declarations.mjs ${{ needs.plan.outputs.js_build_filters }}
+          node scripts/architecture/function-declarations.mjs --base=${{ needs.plan.outputs.base_ref }} ${{ needs.plan.outputs.js_build_filters }}
 
       - name: Check the packed SvelteKit adapter on Kit 2 and 3
         if: >-

@@ -16,7 +16,7 @@ const server = auth.createServer({ database, baseUrl });
 
 - `getSchema()`, which returns `{ version, schemas }`, the shape the Superfunctions CLI reads;
 - `createServer(options)`;
-- the symbol `Symbol.for("superfunctions.app")`, whose value is `{ libraryName, packageName }`.
+- the symbol `Symbol.for("superfunctions.app")`, whose value is `{ libraryName, packageName }`. The CLI imports the package it names, so it must be one of the function's own.
 
 Importing the package and building the declaration must work with an empty environment. Neither may connect, listen, look up a name, start a process, or import a database driver. AuthFn (`authfn/core/src/index.ts`) is the model.
 
@@ -45,7 +45,7 @@ The package also carries `superfunctions.initFunction` in its `package.json`. It
 
 `initFunctions` lists the packages whose `superfunctions.initFunction` names a missing function, each with its issue.
 
-To make a function comply, change the package and delete its `exception` in the same pull request. If the final module, export or required config differs from the entry, correct the entry too. A new function gets a `declaration` entry and no exception.
+To make a function comply, change the package and delete its `exception` in the same pull request. If the final module, export or required config differs from the entry, correct the entry too. A new function gets a `declaration` entry and no exception: CI refuses an exception that the base branch does not have.
 
 ## The check
 
@@ -58,7 +58,7 @@ Without a filter it loads everything in the list, which must be built. It needs 
 
 Each declaration loads in a child process of its own with an empty environment and a time limit. Network calls (`fetch`, `WebSocket`, `net`, `tls`, `http`, `http2`, `dgram`, `dns`), child processes, worker threads and known database drivers are closed off. Every blocked call is recorded and fails the check, even when the package catches the error. So does an error after the declaration was returned. A package that is not built fails; it is never skipped.
 
-In CI the step receives the build filters of its job and loads only what the job built. A change to the check or its list builds the packages of the functions that already comply, and those of every entry that changed. When only a plugin changed, its function loads with that plugin and without the sample's other plugins. Functions that were left out are named in the output, and full runs load all of them.
+In CI the step receives the build filters of its job and loads only what the job built. A change to the check or its list builds the packages of the functions that already comply, and those of every entry that changed. When the job built only some of the plugins in a sample, the function loads with those. Functions that were left out are named in the output, and full runs load all of them.
 
 The check catches a package that reaches for a database or the network by accident. It is not a sandbox, and it does not see:
 

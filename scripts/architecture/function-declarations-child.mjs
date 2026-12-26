@@ -108,10 +108,11 @@ function describe(declaration) {
   if (typeof mark?.libraryName !== "string" || typeof mark.packageName !== "string") {
     throw new Error("the declaration carries no superfunctions.app symbol with libraryName and packageName");
   }
-  if (mark.migrations === "own") return { note: "own migrations" };
+  const { packageName } = mark;
+  if (mark.migrations === "own") return { packageName, note: "own migrations" };
   if (typeof declaration.getSchema !== "function") throw new Error("the declaration has no getSchema()");
   if (!request.cliField) throw new Error("its package.json has no superfunctions.initFunction, so the CLI cannot find it");
-  return { tables: tablesOf(declaration.getSchema()) };
+  return { packageName, tables: tablesOf(declaration.getSchema()) };
 }
 
 try {
