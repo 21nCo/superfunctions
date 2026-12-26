@@ -2,6 +2,10 @@ export {
   createAuthFnSessionStore,
   type AuthFnSessionStore
 } from './session-store.js';
+export {
+  createAuthFnSessionsStore,
+  type AuthFnSessionsStore
+} from './sessions-store.js';
 
 import type { AuthFnClient, AuthFnRegionalClient } from '@authfn/client';
 import { getContext, setContext } from 'svelte';

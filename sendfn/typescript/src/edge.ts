@@ -2,13 +2,18 @@ import { resendAdapter } from './email/resend-adapter';
 import { cloudflareEmailAdapter } from './email/cloudflare-email-adapter';
 import { isBareEmail } from './email/address';
 import { assertCustomEmailHeaders } from './email/headers';
-import type { EmailProvider } from './email/provider';
+import {
+  createEmailFailoverRunner,
+  resolveEmailProviderList,
+  type EmailFailoverOptions,
+  type EmailProviderSelection,
+} from './email/failover';
+import type { EdgeEmailTransaction, EdgeWhatsAppTransaction } from './edge-transaction-types';
+import type { EmailSendAttempt, SendEmailRequest } from './email/provider';
 import type { WhatsAppProvider } from './whatsapp/provider';
 import type {
-  EmailTransaction,
   SendEmailParams,
   SendWhatsAppParams,
-  WhatsAppTransaction,
 } from './types';
 
 export { resendAdapter, cloudflareEmailAdapter };
@@ -18,6 +23,7 @@ export type {
   CloudflareEmailMessage,
   CloudflareSendEmailBinding,
 } from './email/cloudflare-email-adapter';
+export type { EmailFailureClass, EmailProvider, EmailSendAttempt } from './email/provider';
 export {
   createSendFnDeliveryProvider,
   type SendFnDeliveryProviderOptions,
@@ -25,8 +31,7 @@ export {
   type SendFnEmailClient
 } from './delivery';
 
-export interface SendFnEdgeConfig {
-  emailProvider?: EmailProvider;
+export interface SendFnEdgeConfig extends EmailProviderSelection, EmailFailoverOptions {
   whatsappProvider?: WhatsAppProvider;
   email?: {
     /**
@@ -43,12 +48,14 @@ export interface SendFnEdgeConfig {
 }
 
 export interface SendFnEdgeClient {
-  email(params: SendEmailParams): Promise<EmailTransaction>;
-  whatsapp(params: SendWhatsAppParams): Promise<WhatsAppTransaction>;
+  email(params: SendEmailParams): Promise<EdgeEmailTransaction>;
+  whatsapp(params: SendWhatsAppParams): Promise<EdgeWhatsAppTransaction>;
   close(): Promise<void>;
 }
 
 export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
+  const emailProviders = resolveEmailProviderList(config);
+  const failover = emailProviders && createEmailFailoverRunner(emailProviders, config);
   let emailInitialized = false;
   let whatsappInitialized = false;
 
@@ -76,10 +83,16 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
 
   return {
     async email(params) {
-      const emailProvider = config.emailProvider;
+      // With a list, the checks below run once, against the first provider.
+      const emailProvider = emailProviders?.[0] ?? config.emailProvider;
       if (!emailProvider) throw new Error('SendFn email provider not configured');
       if (params.templateId !== undefined || params.templateData !== undefined) {
         throw new Error('The SendFn edge client does not render templates; provide subject and inline content.');
+      }
+      if (params.idempotencyKey && emailProviders && emailProviders.length > 1) {
+        throw new Error(
+          'An idempotency key cannot be used with more than one provider: each keeps its own keys, so a repeat could be sent twice.'
+        );
       }
       if (params.idempotencyKey && emailProvider.capabilities.supportsIdempotency !== true) {
         throw new Error('The configured edge email provider does not support idempotency keys.');
@@ -110,8 +123,7 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         throw new Error('Invalid subject. Email header values cannot contain line breaks.');
       }
       assertCustomEmailHeaders(params.headers);
-      await ensureEmailInitialized();
-      const response = await emailProvider.sendEmail({
+      const buildRequest = (): SendEmailRequest => ({
         idempotencyKey: params.idempotencyKey,
         from: sender.header,
         to: recipients,
@@ -129,29 +141,46 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
           : undefined,
       });
 
-      if (!response.success) {
-        throw new Error(response.error?.message ?? 'SendFn email delivery failed');
+      let sentBy = emailProvider;
+      let sentTo = recipients;
+      let details: Pick<SendEmailParams, 'userId' | 'subject' | 'templateId' | 'templateData' | 'metadata'> = params;
+      let response;
+      let attempts: EmailSendAttempt[] | undefined;
+      if (failover) {
+        // Read before the send, so later changes to `params` do not reach the result.
+        const { userId, templateId, templateData } = params;
+        const sent = await failover.send(buildRequest());
+        ({ provider: sentBy, response, attempts } = sent);
+        sentTo = sent.request.to;
+        details = { ...sent.request, userId, templateId, templateData };
+      } else {
+        await ensureEmailInitialized();
+        response = await emailProvider.sendEmail(buildRequest());
+        if (!response.success) {
+          throw new Error(response.error?.message ?? 'SendFn email delivery failed');
+        }
       }
 
       return {
         id: crypto.randomUUID(),
-        userId: params.userId,
-        to: recipients.length === 1 ? recipients[0]! : recipients,
+        userId: details.userId,
+        to: sentTo.length === 1 ? sentTo[0]! : sentTo,
         from: sender.email,
-        subject: params.subject ?? '',
-        templateId: params.templateId ?? null,
-        templateData: params.templateData ?? null,
+        subject: details.subject ?? '',
+        templateId: details.templateId ?? null,
+        templateData: details.templateData ?? null,
         status: 'sent',
-        provider: emailProvider.name,
+        provider: sentBy.name,
+        ...(attempts ? { attempts } : {}),
         providerMessageId: response.providerMessageId ?? response.messageId ?? null,
         deliveredAt: null,
         bouncedAt: null,
         complainedAt: null,
-        metadata: params.metadata ?? {},
+        metadata: details.metadata ?? {},
         createdAt: now,
         updatedAt: now,
         sentAt: response.timestamp
-      } as EmailTransaction;
+      } as EdgeEmailTransaction;
     },
     async whatsapp(params) {
       await ensureWhatsAppInitialized();
@@ -183,11 +212,11 @@ export function createSendFn(config: SendFnEdgeConfig): SendFnEdgeClient {
         },
         createdAt: now,
         updatedAt: now,
-      } as WhatsAppTransaction;
+      } as EdgeWhatsAppTransaction;
     },
     async close() {
       await Promise.all([
-        config.emailProvider?.close(),
+        failover ? failover.close() : config.emailProvider?.close(),
         config.whatsappProvider?.close(),
       ]);
     }

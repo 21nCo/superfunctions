@@ -124,7 +124,7 @@ export interface CreateParams {
 
 export interface FindOneParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   select?: string[];
   join?: JoinConfig;
   namespace?: string;
@@ -138,7 +138,7 @@ export interface FindManyParams extends FindOneParams {
 
 export interface UpdateParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   data: Record<string, any>;
   select?: string[];
   namespace?: string;
@@ -146,7 +146,7 @@ export interface UpdateParams {
 
 export interface DeleteParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   namespace?: string;
 }
 
@@ -159,20 +159,20 @@ export interface CreateManyParams {
 
 export interface UpdateManyParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   data: Record<string, any>;
   namespace?: string;
 }
 
 export interface DeleteManyParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   namespace?: string;
 }
 
 export interface UpsertParams {
   model: string;
-  where: WhereClause[];
+  where: WhereNode[];
   create: Record<string, any>;
   update: Record<string, any>;
   select?: string[];
@@ -183,7 +183,7 @@ export interface UpsertParams {
 
 export interface CountParams {
   model: string;
-  where?: WhereClause[];
+  where?: WhereNode[];
   namespace?: string;
 }
 
@@ -214,8 +214,32 @@ export interface WhereClause {
      */
     | 'json_array_contains_any';
   value: any;
+  /** Joins this clause to everything before it in the top-level list. Ignored inside a group. */
   connector?: 'AND' | 'OR';
 }
+
+/**
+ * A nested boolean group, subject to the adapter's whereGroups capability.
+ *
+ * - `and` matches when every member matches; an empty `and` matches every row.
+ * - `or` matches when any member matches; an empty `or` matches no row.
+ * - `not` negates the AND of its members, so an empty `not` matches no row.
+ *
+ * In the top-level where list a group is joined to everything before it with AND.
+ * Groups nest at most 8 levels deep, and a statement that uses them holds at most
+ * 256 clauses.
+ */
+export interface WhereGroup {
+  group: 'and' | 'or' | 'not';
+  clauses: WhereNode[];
+  // Never set. Code that reads clause fields from a where list still compiles.
+  field?: never;
+  operator?: never;
+  value?: never;
+  connector?: never;
+}
+
+export type WhereNode = WhereClause | WhereGroup;
 
 export interface OrderBy {
   field: string;

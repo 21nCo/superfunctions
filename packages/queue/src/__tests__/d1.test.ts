@@ -2,12 +2,10 @@ import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
 import { drizzle } from 'drizzle-orm/d1';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DatabaseQueueAdapter, createD1QueueClient, type D1DatabaseLike } from '../index.js';
-import { describeQueueContract } from './contract.js';
+import { describeDeliveryIdUpgrade, describeQueueContract, shippedMigration } from './contract.js';
 
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -89,6 +87,8 @@ describeQueueContract('D1 (workerd, @superfunctions/db drizzleAdapter)', async (
   return { queue };
 });
 
+describeDeliveryIdUpgrade('D1 (workerd)', 'queue_jobs_upgrade', () => createD1QueueClient(d1));
+
 describe('D1 inside a Worker', () => {
   it.each(['client', 'drizzle'])('runs the claim statement in workerd and acks every job exactly once (%s)', async (via) => {
     const response = await mf.dispatchFetch('http://queue.test/', {
@@ -104,16 +104,14 @@ describe('D1 inside a Worker', () => {
   });
 
   it('uses the shipped SQLite migration on D1', async () => {
-    const sql = readFileSync(join(packageRoot, 'migrations/sqlite/0001_queue_jobs.sql'), 'utf8').replaceAll(
-      '"queue_jobs',
-      '"queue_jobs_shipped'
-    );
-    for (const statement of sql.split(';').map((part) => part.trim()).filter(Boolean)) {
-      await d1.prepare(statement).bind().all();
+    for (const file of ['0001_queue_jobs.sql', '0002_queue_delivery_id.sql']) {
+      for (const statement of shippedMigration('sqlite', file, 'queue_jobs_shipped')) {
+        await d1.prepare(statement).bind().all();
+      }
     }
     const queue = new DatabaseQueueAdapter<string>({ client: createD1QueueClient(d1), tableName: 'queue_jobs_shipped' });
-    const { id } = await queue.enqueue('jobs', 'x', { dedupeKey: 'k' });
-    expect(await queue.enqueue('jobs', 'y', { dedupeKey: 'k' })).toEqual({ id, deduplicated: true });
-    expect(await queue.claim('jobs', { leaseMs: 1_000 })).toEqual({ id, payload: 'x', attempt: 1 });
+    const { id, deliveryId } = await queue.enqueue('jobs', 'x', { dedupeKey: 'k' });
+    expect(await queue.enqueue('jobs', 'y', { dedupeKey: 'k' })).toEqual({ id, deliveryId, deduplicated: true });
+    expect(await queue.claim('jobs', { leaseMs: 1_000 })).toEqual({ id, deliveryId, payload: 'x', attempt: 1 });
   });
 });

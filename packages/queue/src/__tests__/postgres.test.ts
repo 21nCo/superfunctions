@@ -7,7 +7,7 @@ import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DatabaseQueueAdapter, createPostgresQueueClient, type QueueSqlClient } from '../index.js';
-import { describeQueueContract, drainConcurrently } from './contract.js';
+import { DELIVERY_ID, describeDeliveryIdUpgrade, describeQueueContract, drainConcurrently } from './contract.js';
 
 /**
  * PGlite runs the real Postgres engine in-process, so the Postgres SQL is
@@ -45,11 +45,11 @@ describe('Postgres claim statement', () => {
         return { rows: [] };
       },
     });
-    await new DatabaseQueueAdapter({ client }).claim('jobs', { leaseMs: 1_000 });
+    await new DatabaseQueueAdapter({ client, now: () => 5_000 }).claim('jobs', { leaseMs: 1_000 });
     expect(sent).toHaveLength(1);
     expect(sent[0].text).not.toContain('?');
-    expect(sent[0].text.match(/\$\d+/g)).toEqual(['$1', '$2', '$3', '$4', '$5']);
-    expect(sent[0].values).toHaveLength(5);
+    expect(sent[0].text.match(/\$\d+/g)).toEqual(['$1', '$2', '$3', '$4', '$5', '$6']);
+    expect(sent[0].values).toEqual([6_000, 5_000, expect.stringMatching(DELIVERY_ID), 'jobs', 5_000, 5_000]);
   });
 });
 
@@ -80,6 +80,8 @@ describe('PGlite', () => {
     await queue.migrate();
     return { queue, cleanup: async () => void (await db.query(`DROP TABLE "${tableName}"`)) };
   });
+
+  describeDeliveryIdUpgrade('postgres (PGlite)', nextTable(), () => createPostgresQueueClient(db));
 
   it('stores the payload as JSON and keeps a dead-lettered row', async () => {
     const tableName = nextTable();
@@ -143,6 +145,8 @@ describe.skipIf(!postgresUrl)('Postgres server', () => {
     await queue.migrate();
     return { queue };
   });
+
+  describeDeliveryIdUpgrade('postgres (server)', nextTable(), () => createPostgresQueueClient(admin));
 
   it.each(['client', 'drizzle', 'kysely'] as const)(
     'acks each of 500 jobs exactly once across 8 claimers on separate connections (%s)',
