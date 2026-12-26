@@ -1,3 +1,5 @@
+import asyncio
+import pickle
 import re
 from typing import Any, cast
 from unittest.mock import Mock
@@ -5,6 +7,30 @@ from unittest.mock import Mock
 from logfn import LogCorrelation, LogCorrelationOverrides, Logger, create_logger, with_request_ids
 from logfn.types import LogEvent
 from logfn.validation import MAX_TRAVERSAL
+
+
+class CustomRestoreLogger(Logger):
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(name)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+
+
+def test_old_pickle_with_subclass_hooks_still_delivers() -> None:
+    events: list[LogEvent] = []
+    logger = CustomRestoreLogger("app", [events.extend])
+    del logger.correlation  # State serialized before correlation was added.
+    restored = pickle.loads(pickle.dumps(logger))
+
+    restored.info("restored")
+    restored.child(correlation={"requestId": "child-request"}).info("child")
+    asyncio.run(restored.flush())
+
+    received = restored.sinks[0].__self__
+    assert [event["msg"] for event in received] == ["restored", "child"]
+    assert "requestId" not in received[0]
+    assert received[1]["requestId"] == "child-request"
 
 
 def test_top_level_correlation_inheritance_and_input_isolation() -> None:

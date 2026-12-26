@@ -85,16 +85,11 @@ description: "Create a logger, log at each level, add child loggers and flush pe
   already when the event is sanitized, without `_originalSize`. A custom sink receives the
   sanitized event without a size bound.
 
-## Correlation ids and attached sinks
+## Correlation and per-sink event copies
 
 ```typescript
 const requestLog = logger.child({ correlation: { requestId: "request-123", userId: "user-7" } });
-
-const detach = logger.addSink((batch) => {
-  events.push(...batch); // also receives requestLog's events
-});
 requestLog.info("request accepted"); // requestId and userId are top-level event fields
-detach();
 ```
 
 - `correlation` (`traceId`, `spanId`, `requestId`, `userId`, `tenantId`), on
@@ -102,9 +97,4 @@ detach();
   parent's; `undefined` clears an inherited one. Ids are strings; any other
   value is written as text, like a tag. `userId` and `tenantId` are not hidden
   by default: only the pipeline's and sinks' own redaction applies.
-- `addSink(sink)` attaches a sink to the whole logger family (parents, existing
-  and later children) and returns an idempotent detach. A sink attached twice,
-  or also in `sinks`, receives each event once, until every attachment is
-  detached. `flush()` still waits for calls made before the detach; flush a
-  buffering sink before detaching it.
 - Each sink receives its own copy of an event, so a sink may change it.

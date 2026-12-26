@@ -66,7 +66,7 @@ class Sink(Protocol):
     the MAX_EVENT_SIZE bound applies ``validate_and_serialize`` itself, after
     its own redaction. Both built-in sinks do."""
 
-    def __call__(self, batch: list[LogEvent], /) -> Any: ...
+    def __call__(self, batch: list[LogEvent]) -> Any: ...
 
 
 ErrorHandler = Callable[[BaseException, dict[str, str]], None]

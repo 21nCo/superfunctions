@@ -8,11 +8,8 @@ import contextvars
 import inspect
 import os
 import sys
-import threading
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
-from itertools import islice
-from types import BuiltinMethodType, MethodType, MethodWrapperType
 from typing import Any, cast
 
 from .redact import UNSERIALIZABLE
@@ -120,71 +117,6 @@ def _copy_plain(value: Any) -> Any:
     return value
 
 
-def _same_sink(left: Sink, right: Sink) -> bool:
-    # Identity, never a caller's __eq__. Every ``obj.method`` is a new object, so
-    # bound methods compare their receiver and function, also by identity (a
-    # method's own == compares the functions with ==, which may be a caller's).
-    if left is right:
-        return True
-    if type(left) is MethodType and type(right) is MethodType:
-        return left.__self__ is right.__self__ and left.__func__ is right.__func__
-    # These two compare the receiver by identity in their own ==. The types are
-    # tested with ``is``: ``in`` could call a sink's metaclass __eq__.
-    kind = type(left)
-    return kind is type(right) and (kind is BuiltinMethodType or kind is MethodWrapperType) and left == right
-
-
-def _has_sink(sinks: list[Sink], sink: Sink) -> bool:
-    return any(_same_sink(sink, other) for other in sinks)
-
-
-class _AttachedSinks:
-    """The sinks added by ``add_sink`` to one logger family, which may log
-    from several threads. A list of [sink, count], since a sink may be
-    unhashable."""
-
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-        self._entries: list[list[Any]] = []
-
-    # A lock cannot be pickled or deep-copied, but a logger with serializable
-    # sinks can, for example as a spawned worker's argument: a copy gets its own.
-    # The state is never empty: pickle protocols 0 and 1 skip an empty one.
-    def __getstate__(self) -> dict[str, Any]:
-        with self._lock:
-            return {"entries": [list(entry) for entry in self._entries]}
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self._lock = threading.RLock()
-        self._entries = state["entries"]
-
-    def attach(self, sink: Sink) -> Callable[[], None]:
-        with self._lock:
-            entry = next((entry for entry in self._entries if _same_sink(entry[0], sink)), None)
-            if entry is None:
-                entry = [sink, 0]
-                self._entries.append(entry)
-            entry[1] += 1
-        detached = False
-
-        def detach() -> None:
-            nonlocal detached
-            with self._lock:
-                if detached:
-                    return
-                detached = True
-                entry[1] -= 1
-                if entry[1] == 0:
-                    self._entries = [other for other in self._entries if other is not entry]
-                    entry[0] = None  # A kept detach function does not keep the sink.
-
-        return detach
-
-    def snapshot(self) -> list[Sink]:
-        with self._lock:
-            return [sink for sink, _ in self._entries]
-
-
 class Logger:
     """Structured logger. Logging calls and ``flush()`` never raise: pipeline
     and sink failures go to ``on_error``."""
@@ -214,55 +146,10 @@ class Logger:
         self.correlation = _merge_correlation(correlation)
         self.on_error = on_error or _default_error_handler
         self._pending: set[asyncio.Task[Any]] = set()
-        self._attached = _AttachedSinks()
 
         if not self.sinks:
             # We don't throw here to avoid breaking apps, but it's bad practice
             print("Warning: Logger created without sinks", file=sys.stderr)
-
-    def add_sink(self, sink: Sink) -> Callable[[], None]:
-        """Attach a sink to this logger's whole family: its parents and its
-        existing and future children. A sink attached more than once, or also
-        configured in ``sinks``, receives each event once, until every
-        attachment is detached. The returned detach is idempotent and affects
-        later events only: ``flush()`` still waits for calls already made. A
-        detached sink is no longer flushed, so flush a buffering sink before
-        detaching it."""
-        if not callable(sink):
-            raise TypeError("A sink must be callable")
-        return self._attached.attach(sink)
-
-    def __getattr__(self, name: str) -> LogCorrelation | _AttachedSinks:
-        # Older pickles have neither field, including after a subclass restores its own state.
-        if name == "correlation":
-            return cast(LogCorrelation, self.__dict__.setdefault(name, {}))
-        if name == "_attached":
-            return cast(_AttachedSinks, self.__dict__.setdefault(name, _AttachedSinks()))
-        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
-
-    def _each_sink(self) -> Iterator[Sink]:
-        # The attached sinks are taken once, so attaching or detaching one does not change a
-        # delivery in progress. ``sinks`` is read live: a fallback that on_error appends to it
-        # still gets the event whose delivery failed. An attached sink is listed once, however
-        # often it is configured.
-        attached = self._attached.snapshot()
-        waiting = iter(attached)
-        configured = self.sinks
-        visited = 0
-        listed: list[Sink] = []
-        while True:
-            for sink in islice(configured, visited, None):
-                visited += 1
-                if _has_sink(attached, sink) and _has_sink(listed, sink):
-                    continue
-                listed.append(sink)
-                yield sink
-            # One at a time: an attached sink's failure can append to ``sinks`` too.
-            unlisted = next((sink for sink in waiting if not _has_sink(listed, sink)), None)
-            if unlisted is None:
-                return
-            listed.append(unlisted)
-            yield unlisted
 
     def _report(self, error: BaseException, context: dict[str, str]) -> None:
         # An on_error that logs through a failing sink fails again, at once or
@@ -305,7 +192,7 @@ class Logger:
             "version": DEFAULT_VERSION,
         }
         # Merged again: the attribute is public, and only the ids may be written.
-        event.update(cast(LogEvent, _merge_correlation(self.correlation)))
+        event.update(cast(LogEvent, _merge_correlation(vars(self).get("correlation"))))
         if self.base_context or call_context:
             event["ctx"] = {**self.base_context, **(call_context or {})}
         merged_tags = [*self.base_tags, *_normalize_tags(tags)]
@@ -330,9 +217,7 @@ class Logger:
         # so each sink bounds the size after it redacts.
         final = sanitize_event(current)
 
-        # Each sink gets its own event, so one that changes it does not change
-        # another's. The last one gets a copy too: its failure can add another.
-        for sink in self._each_sink():
+        for sink in self.sinks:
             try:
                 result = sink([cast(LogEvent, _copy_plain(final))])
                 if inspect.isawaitable(result):
@@ -408,11 +293,10 @@ class Logger:
             base_context={**self.base_context, **(_normalize_context(ctx) or {})},
             base_tags=[*self.base_tags, *_normalize_tags(tags)],
             on_error=self.on_error,
-            correlation=_merge_correlation(self.correlation, correlation),
+            correlation=_merge_correlation(vars(self).get("correlation"), correlation),
         )
         # Shared so flush() on either waits for calls made through the shared sinks.
         child._pending = self._pending
-        child._attached = self._attached
         return child
 
     async def _wait_pending(self) -> bool:
@@ -478,13 +362,7 @@ class Logger:
         """Wait for async sink calls scheduled before the call, also on other
         threads' loops and through child loggers, then flush every sink. Sink
         failures are reported to on_error, never raised."""
-        # The sinks are read after the wait, so one added during it is flushed
-        # and one removed from ``sinks`` is not. An attached sink that detaches
-        # during the wait still is.
-        attached = self._attached.snapshot()
         await self._drain()
-        current = list(self._each_sink())
-        sinks = [*current, *(sink for sink in attached if not _has_sink(current, sink))]
 
         async def flush_one(sink: Sink) -> None:
             async def call() -> None:
@@ -501,7 +379,7 @@ class Logger:
             if error is not None:
                 self._report(error, {"sink": _callable_name(sink)})
 
-        await asyncio.gather(*(flush_one(sink) for sink in sinks))
+        await asyncio.gather(*(flush_one(sink) for sink in self.sinks))
         await self._drain()
 
 

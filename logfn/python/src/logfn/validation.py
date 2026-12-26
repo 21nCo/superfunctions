@@ -68,9 +68,9 @@ def _sanitize(value: Any, ancestors: set[int], depth: int, budget: _Budget) -> A
             return value
         # Same text as JavaScript's String(NaN) and String(Infinity).
         return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
-    if _is(value, date):
+    if isinstance(value, date):
         # The built-in method, so a subclass override cannot add text.
-        text = datetime.isoformat(value) if _is(value, datetime) else date.isoformat(value)
+        text = datetime.isoformat(value) if isinstance(value, datetime) else date.isoformat(value)
         return _sanitize(text, ancestors, depth, budget)
     if not isinstance(value, (dict, list, tuple, set, frozenset, BaseException)):
         return UNSERIALIZABLE
