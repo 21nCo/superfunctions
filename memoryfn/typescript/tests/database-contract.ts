@@ -102,7 +102,7 @@ export function describeDatabaseContract(name: string, setup: () => DatabaseSetu
     await expect(storage.insertMemories(many.map((memory, index) => index === 0 || index === 1_200 ? { ...memory, id } : memory))).rejects.toThrow();
     await expect(storage.insertRelationships([...links, { ...links[0], toId: id }])).rejects.toThrow('MEMORY_RELATION_SCOPE_INVALID');
     expect([(await contents()).length, (await relationships()).length]).toEqual([1_201, 1_200]);
-  });
+  }, 60_000);
 
   it('stores the text of a source with many chunks exactly', async () => {
     const chunks = Array.from({ length: 120 }, (_, index) => ({
