@@ -3,7 +3,7 @@
  */
 
 import type { LogEvent, PipelineStage, Sink } from "../types.js";
-import { redactSecFn, setOwn, toError, type RedactionOptions } from "../pipeline/redact.js";
+import { ignoreRejection, redactSecFn, setOwn, toError, type RedactionOptions } from "../pipeline/redact.js";
 import { sanitizeEvent, validateAndSerialize } from "../validation.js";
 
 /** Request passed to the fetch implementation */
@@ -286,9 +286,9 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     return new Promise((resolve) => startTimer(resolve, ms));
   }
 
-  function safely(callback: () => void): void {
+  function safely(callback: () => unknown): void {
     try {
-      callback();
+      ignoreRejection(callback());
     } catch {
       // Callbacks supplied by the caller must not break delivery.
     }

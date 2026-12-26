@@ -48,6 +48,11 @@ export const isErrorValue = (value: unknown): value is Error => (Error as { isEr
     tagOf(value) === "[object Error]" && attempt(() => typeof (value as { [Symbol.toStringTag]?: unknown })[Symbol.toStringTag] !== "string", false)));
 export const toError = (error: unknown): Error => isErrorValue(error) ? error : new Error(attempt(() => String(error), UNSERIALIZABLE));
 
+/** Observes what a caller's callback returned: an async one that rejects must not end the process as an unhandled rejection. */
+export function ignoreRejection(result: unknown): void {
+  void Promise.resolve(result).catch(() => {});
+}
+
 /** Nesting depth after which values are replaced by MAX_DEPTH */
 export const MAX_REDACTION_DEPTH = 32;
 

@@ -113,11 +113,12 @@ when `url` is given.
   together: `{ dropped, sinks: [{ sink, pending, failedFlushes, dropped }] }`.
   - The outer `dropped` counts events lost before any sink, because a pipeline
     stage or the logger failed. Sampled events are not counted.
-  - `sinks` has one entry per sink. Its `dropped` counts events by reason:
+  - `sinks` has one entry per configured sink. Its `dropped` counts events by reason:
     `sink_failed` (the sink threw or rejected) and the `sinkHttp` reasons
     `queue_full`, `delivery_failed`, `closed` and `redaction_failed`, which
     cover every logger that uses that sink. A custom sink can report those too,
-    from a synchronous `stats()` that returns `droppedByReason`.
+    from a synchronous `stats()` that returns `droppedByReason`. It must leave
+    out events whose call threw or rejected: the logger counts those.
   - `pending` counts async calls that have not settled. It keeps rising when a
     custom sink never settles, so bound the queue of such a sink yourself.
   - Reasons are a fixed list and values are numbers, so the counts hold no event
@@ -199,17 +200,25 @@ that has more than 28 characters left without its separators and readable parts
 `validateKeyDecisionEvent` returns the issues. Neither repeats the refused
 input.
 
-Send the event through a logger, not by calling a sink yourself. Logging calls
-never throw or wait for a sink, so a failing sink cannot change or delay the
-decision, and `logger.stats()` counts what was lost:
+Send the event through a logger, not by calling a sink yourself. A logging call
+never throws and never awaits a sink's promise, so a sink that fails or hangs
+asynchronously cannot change or hold up the decision, and `logger.stats()`
+counts what was lost. Synchronous work of a sink still runs inside the call:
 
 ```ts
-logger.child({ correlation: { requestId } }).warn(event.eventType, { keyDecision: event });
+const { requestId, traceId, spanId } = event.correlation;
+const { userId, tenantId } = event.identity;
+const log = logger.child({ correlation: { requestId, traceId, spanId, userId, tenantId } });
+log[event.decision === "deny" ? "warn" : "info"](event.eventType, { keyDecision: event });
 ```
 
+The logger writes its own `name`, `ts` and tags around the event, so a consumer
+must rely only on `ctx.keyDecision`, read with `fromKeyDecisionLogEvent`.
+
 `@logfn/core/conformance/key-decision-events.json` holds fixtures for both sides.
-A producer's `event` becomes `logEvent`, and a consumer reads the same `event`
-back from it (or `received`, where `sinkHttp` redacts scopes). `refused` lists
+`logEvent` is what `toKeyDecisionLogEvent(event)` returns, and a consumer reads
+the same `event` back from it (or `received`, where `sinkHttp` redacts scopes).
+`refused` lists
 events a consumer must refuse. The contract has no minor versions: an older
 consumer refuses any newer version and any added field, so upgrade consumers
 before producers.

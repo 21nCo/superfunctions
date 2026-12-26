@@ -817,7 +817,8 @@ describe("sinkHttp drop reporting", () => {
       sink([event("second")]);
     }
     expect(drops).toEqual([[1, reason]]);
-    expect(sink.stats().dropped).toBe(2); // Every event that was dropped, once.
+    // Every event that was dropped, once.
+    expect(sink.stats()).toMatchObject({ dropped: 2, droppedByReason: { closed: 0, queue_full: 0, [reason]: 2 } });
     await sink.close();
   });
 

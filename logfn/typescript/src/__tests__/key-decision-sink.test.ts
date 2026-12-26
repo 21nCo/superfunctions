@@ -104,15 +104,6 @@ describe("telemetry loss", () => {
     });
   });
 
-  it("counts a drop that is not reported to onDrop because onDrop caused it", () => {
-    const onDrop = vi.fn(() => void sink([toKeyDecisionLogEvent(DENIED)]));
-    const sink = http({ onDrop });
-    void sink.close();
-    sink([toKeyDecisionLogEvent(DENIED)]);
-    expect(onDrop).toHaveBeenCalledTimes(1);
-    expect(sink.stats().droppedByReason).toEqual({ ...NONE, closed: 2 });
-  });
-
   it("shows the losses of the HTTP sink that serverLogger creates", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -166,7 +157,7 @@ describe("telemetry loss", () => {
     const onError = vi.fn();
     const sink = (stats: () => unknown): Sink => Object.assign(() => {}, { stats });
     const sinks = [
-      sink(() => ({ droppedByReason: { queue_full: 4, closed: "many", [DENIED.identity.keyId!]: 1 } })),
+      sink(() => ({ droppedByReason: { queue_full: 4, closed: "many", delivery_failed: Number.NaN, redaction_failed: -1, [DENIED.identity.keyId!]: 1 } })),
       sink(() => {
         throw new Error("test failure");
       }),
@@ -189,7 +180,7 @@ describe("a failing sink", () => {
     ["cannot deliver", http({ fetch: () => { throw new Error("test failure"); }, batch: 1 }), { pending: 0, failed: 0 }],
   ];
 
-  it.each(failures)("that %s neither changes nor delays the decision", async (_name, sink, { pending, failed }) => {
+  it.each(failures)("that %s does not change the decision, which awaits no sink", async (_name, sink, { pending, failed }) => {
     const received: LogEvent[] = [];
     const logger = createLogger({ name: "producer", sinks: [sink, (batch) => void received.push(...batch)], onError: () => {} });
     // No await: the decision and the other sink's event are there before any promise can settle.
@@ -198,5 +189,29 @@ describe("a failing sink", () => {
 
     await new Promise((resolve) => setImmediate(resolve));
     expect(logger.stats().sinks[0]).toMatchObject({ pending, dropped: { sink_failed: failed } });
+  });
+
+  it("stays contained when async error and drop handlers reject", async () => {
+    const unhandled: unknown[] = [];
+    const listeners = process.listeners("unhandledRejection");
+    process.removeAllListeners("unhandledRejection").on("unhandledRejection", (reason) => unhandled.push(reason));
+    try {
+      const rejects = async () => {
+        throw new Error("test handler failure");
+      };
+      const sink = http({ fetch: async () => ({ ok: false, status: 401 }), onError: rejects, onDrop: rejects });
+      const throws: Sink = () => {
+        throw new Error("test failure");
+      };
+      const logger = createLogger({ name: "producer", sinks: [throws, sink], onError: rejects });
+      expect(decide(logger)).toBe("deny");
+      await logger.flush();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(logger.stats().sinks.map(({ dropped }) => dropped)).toMatchObject([{ sink_failed: 1 }, { delivery_failed: 1 }]);
+    } finally {
+      process.removeAllListeners("unhandledRejection");
+      for (const listener of listeners) process.on("unhandledRejection", listener);
+    }
   });
 });

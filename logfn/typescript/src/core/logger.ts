@@ -18,7 +18,7 @@ import type {
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
 import { mergeContext, sanitizeEvent, sanitizeValue, trustedFacts, trustedField, type TrustedFacts } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
-import { isErrorValue, isRecord, setOwn, tagText, toError } from "../pipeline/redact.js";
+import { ignoreRejection, isErrorValue, isRecord, setOwn, tagText, toError } from "../pipeline/redact.js";
 
 // The error handlers whose work is running: those on the stack, plus, while
 // an async sink failure is reported, those that were running when that sink
@@ -87,7 +87,7 @@ function copyPlain<T>(value: T): T {
 /** Loss counters: a fixed set of numbers per sink, so they hold nothing about the events. */
 interface Losses {
   dropped: number;
-  sinks: Map<Sink, { pending: number; failed: number; failedFlushes: number }>;
+  sinks: WeakMap<Sink, { pending: number; failed: number; failedFlushes: number }>;
 }
 
 interface ResolvedOptions {
@@ -112,7 +112,7 @@ export class Logger {
   // of them waits for every call made through the shared sinks.
   private pending = new Set<Promise<void>>();
   // Shared with child loggers too, so stats() on any of them covers all.
-  private losses: Losses = { dropped: 0, sinks: new Map() };
+  private losses: Losses = { dropped: 0, sinks: new WeakMap() };
   // Kept uncut for child loggers, which apply the size limit to their own merged facts; never put into an event.
   private facts: TrustedFacts;
   private trusted?: Record<string, unknown>;
@@ -169,7 +169,7 @@ export class Logger {
     const previous = activeHandlers;
     activeHandlers = new Set(provenance).add(handler);
     try {
-      handler(toError(error), context);
+      ignoreRejection(handler(toError(error), context));
     } catch {
       // A failing error handler must not reach the caller either.
     } finally {
@@ -348,14 +348,19 @@ export class Logger {
 
   private countsOf(sink: Sink) {
     let counts = this.losses.sinks.get(sink);
-    if (!counts) this.losses.sinks.set(sink, (counts = { pending: 0, failed: 0, failedFlushes: 0 }));
+    if (!counts) {
+      counts = { pending: 0, failed: 0, failedFlushes: 0 };
+      // Anything but a function cannot be a weak key; calling it fails and is reported as usual.
+      if (typeof sink === "function") this.losses.sinks.set(sink, counts);
+    }
     return counts;
   }
 
   /**
    * Snapshot of the events lost by this logger, its parent and its children.
    * Includes the `droppedByReason` counts a sink's own stats() returns, as
-   * sinkHttp's does; those cover every logger that uses the sink. Never throws.
+   * sinkHttp's does; those cover every logger that uses the sink.
+   * A sink whose stats() fails is reported to onError.
    */
   stats(): LoggerStats {
     return { dropped: this.losses.dropped, sinks: Array.from(new Set(this.options.sinks), (sink) => this.sinkStats(sink)) };
@@ -367,12 +372,11 @@ export class Logger {
     try {
       const own = (sink as { stats?: unknown }).stats;
       const result: unknown = typeof own === "function" ? own.call(sink) : undefined;
-      // A custom sink's stats() may be async: its counts are not read, and its rejection must not go unhandled.
-      void Promise.resolve(result).catch(() => {});
+      ignoreRejection(result);
       const reasons = isRecord(result) && isRecord(result.droppedByReason) ? result.droppedByReason : {};
       for (const reason of ["queue_full", "delivery_failed", "closed", "redaction_failed"] as const) {
         const count = reasons[reason];
-        if (typeof count === "number") dropped[reason] = count;
+        if (Number.isSafeInteger(count) && (count as number) >= 0) dropped[reason] = count as number;
       }
     } catch (error) {
       this.report(error, { sink: callableName(sink) });
