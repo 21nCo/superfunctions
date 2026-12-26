@@ -207,7 +207,7 @@ const client = createSendFn({
 
 - Set either `emailProvider` or `emailProviders`. A list also takes precedence over the legacy `email.awsSes`.
 - The next provider is tried only when the failure shows that the message was not sent, for example rejected credentials, a rate limit or a refused connection. A refused message, such as an invalid recipient, ends the send.
-- When a provider may already have accepted the message, for example after a timeout, the send fails and is not repeated. `failoverOnUncertain: true` tries the next provider then too, and the recipient can get the message twice.
+- When a provider may already have accepted the message, for example after a timeout or any AWS SES server error (5xx, `ServiceUnavailable` included), the send fails and is not repeated. `failoverOnUncertain: true` tries the next provider then too, and the recipient can get the message twice.
 - A custom provider reports this in `error.failureClass`: `failover`, `never` or `uncertain`. Without one, a failure is `never`.
 - The result has `provider`, which sent the message, and `attempts`, with every provider tried. A failed send throws `EmailProviderError` with the same `attempts`.
 - Addresses and sizes are checked once, against the limits of the first provider.

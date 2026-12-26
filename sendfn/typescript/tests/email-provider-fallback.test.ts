@@ -414,9 +414,11 @@ describe('AWS SES failure classes', () => {
     ['missing permission', answer('AccessDenied', 403), 'failover'],
     ['credentials that cannot be loaded', connection({ name: 'CredentialsProviderError' }), 'failover'],
     ['throttling', answer('Throttling', 400), 'failover'],
+    ['a throttling exception', answer('ThrottlingException', 400), 'failover'],
+    ['too many requests', answer('TooManyRequestsException', 429), 'failover'],
     ['HTTP 429', answer('SlowDown', 429), 'failover'],
     ['a quota', new LimitExceededException(modelled), 'failover'],
-    ['an unavailable service', answer('ServiceUnavailable', 503), 'failover'],
+    ['an unavailable service', answer('ServiceUnavailable', 503), 'uncertain'],
     ['an internal failure', answer('InternalFailure', 500), 'uncertain'],
     ['a gateway error', answer('Unknown', 502), 'uncertain'],
     ['a refused connection', connection({ code: 'ECONNREFUSED', syscall: 'connect' }), 'failover'],
@@ -442,6 +444,17 @@ describe('AWS SES failure classes', () => {
     expect((await adapter(() => ({})).sendEmail(request)).error?.failureClass).toBe('uncertain');
     const refused = await adapter(() => ({ MessageId: 'sent' })).sendEmail({ ...request, headers: { 'Bad Name': 'x' } });
     expect(refused.error?.failureClass).toBe('never');
+  });
+
+  it('sends no second mail after an SES server error, unless the app opted in', async () => {
+    const ses = () => adapter(() => { throw answer('ServiceUnavailable', 503); });
+    const second = new FakeProvider('second');
+    const error = await rejection(client([ses(), second]).email(message));
+    expect(error.attempts).toMatchObject([{ provider: 'aws-ses', outcome: 'uncertain' }]);
+    expect(second.requests).toHaveLength(0);
+    await expect(client([ses(), second], { failoverOnUncertain: true }).email(message)).resolves.toMatchObject({
+      provider: 'second', attempts: [{ provider: 'aws-ses', outcome: 'uncertain' }, { provider: 'second', outcome: 'sent' }],
+    });
   });
 
   it('matches an SES bounce to a message SES sent as the fallback', async () => {

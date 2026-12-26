@@ -402,8 +402,8 @@ function sesFailureClass(error: Error): EmailFailureClass {
   try {
     const { $metadata, $fault } = error as { $metadata?: { httpStatusCode?: unknown }; $fault?: unknown };
     const status = $metadata?.httpStatusCode;
-    // Any other server error can follow a message that SES already accepted.
-    if (typeof status === 'number' && status >= 500) return error.name === 'ServiceUnavailable' ? 'failover' : 'uncertain';
+    // Every server error, ServiceUnavailable included, can follow a message that SES already accepted.
+    if (typeof status === 'number' && status >= 500) return 'uncertain';
     if (status === 429 || SES_CREDENTIAL_ERRORS.has(error.name)) return 'failover';
     if ((typeof status === 'number' && status >= 400) || $fault === 'client') return 'never';
     return requestFailureClass(error);
