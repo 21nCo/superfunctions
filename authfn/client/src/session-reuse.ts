@@ -70,6 +70,8 @@ interface Check extends Identity {
   invalidations: number;
   /** Whether the CSRF cookie was another one as the request left. */
   leftWithOtherCookie: boolean;
+  /** A caller stopped waiting, so later callers should skip this check. */
+  callerAborted: boolean;
   result: Promise<CheckResult>;
 }
 
@@ -101,8 +103,8 @@ export interface SessionReuse {
 }
 
 /**
- * The state behind `sessionReuse`: at most one kept answer and one check in
- * flight, in memory. Returns `undefined` when the option is not set.
+ * The state behind `sessionReuse`: one kept answer and one current check at
+ * most. Returns `undefined` when the option is not set.
  */
 export function createSessionReuse(options: AuthFnSessionReuseOptions | undefined): SessionReuse | undefined {
   if (options === undefined) {
@@ -216,6 +218,7 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       startedAt: readClock(),
       invalidations,
       leftWithOtherCookie: false,
+      callerAborted: false,
       // No caller's signal reaches the shared request. With a signal, even one
       // that never aborts, a body that fails to read settles as an error answer.
       result: asker.source.request(asker, new AbortController().signal, { url, onDispatch })
@@ -261,9 +264,13 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
     if (recent) {
       return recent;
     }
-    const joined = !fresh && joins < MAX_JOINS && inFlight && sameIdentity(inFlight, asker) ? inFlight : undefined;
-    const result = await untilAborted((joined ?? startCheck(asker, asker.url)).result, signal);
+    const joined = !fresh && joins < MAX_JOINS && inFlight && !inFlight.callerAborted && sameIdentity(inFlight, asker)
+      ? inFlight
+      : undefined;
+    const check = joined ?? startCheck(asker, asker.url);
+    const result = await untilAborted(check.result, signal);
     if (result === undefined || signal?.aborted) {
+      check.callerAborted = true;
       return source.aborted(signal as AbortSignal);
     }
     if (joined && result.onlyForStarter) {

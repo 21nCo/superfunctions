@@ -85,6 +85,48 @@ function setup(options: AuthFnClientOptions = {}, answer?: Answer) {
   return { server, client };
 }
 
+async function expectRetryAfterAbort({ client, server }: ReturnType<typeof setup>) {
+  server.state.hold = true;
+  const controller = new AbortController();
+  const first = client.getSession({ signal: controller.signal });
+  await settle();
+  expect(server.checks()).toHaveLength(1);
+  controller.abort();
+  expect(actorOf(await first)).toBe('AUTHFN_NETWORK_ERROR');
+
+  server.state.hold = false;
+  server.state.answer = signedIn('user-b');
+  const retry = client.getSession();
+  await settle();
+  expect(server.checks()).toHaveLength(2);
+  expect(actorOf(await retry)).toBe('user-b');
+}
+
+async function expectSharedRetryAfterJoinerAborts({ client, server }: ReturnType<typeof setup>) {
+  server.state.hold = true;
+  const starter = client.getSession();
+  await settle();
+  const controller = new AbortController();
+  const joiner = client.getSession({ signal: controller.signal });
+  await settle();
+  expect(server.checks()).toHaveLength(1);
+  controller.abort();
+  expect(actorOf(await joiner)).toBe('AUTHFN_NETWORK_ERROR');
+
+  server.state.answer = signedIn('user-b');
+  const retries = [client.getSession(), client.getSession()];
+  await settle();
+  expect(server.checks()).toHaveLength(2);
+  server.requests[1]!.release();
+  expect((await Promise.all(retries)).map(actorOf)).toEqual(['user-b', 'user-b']);
+
+  server.requests[0]!.release();
+  expect(actorOf(await starter)).toBe('user-a');
+  await settle();
+  expect(actorOf(await client.getSession())).toBe('user-b');
+  expect(server.checks()).toHaveLength(2);
+}
+
 beforeEach(() => {
   // setSystemTime moves only the date; advanceTimersByTime lets time pass on both clocks.
   vi.useFakeTimers({ toFake: ['Date', 'performance'], now: START });
@@ -821,6 +863,18 @@ describe('requests that can change the session', () => {
 });
 
 describe('aborted callers', () => {
+  it('sends a new check when the only caller of a hanging check aborts', async () => {
+    await expectRetryAfterAbort(setup());
+  });
+
+  it('still sends a new check after an abort with reuse disabled', async () => {
+    await expectRetryAfterAbort(setup({ sessionReuse: undefined }));
+  });
+
+  it('starts one shared retry after a joiner aborts and gives the starter its original answer', async () => {
+    await expectSharedRetryAfterJoinerAborts(setup());
+  });
+
   it('settles the aborted caller at once and answers the other from the one request', async () => {
     const metrics: AuthFnClientRequestMetric[] = [];
     const { client, server } = setup({ onRequestMetric: (metric) => metrics.push(metric) });
@@ -967,6 +1021,14 @@ describe('regional client', () => {
     });
     return { server, client };
   }
+
+  it('sends a new check in the same region after the caller of a hanging check aborts', async () => {
+    await expectRetryAfterAbort(setupRegional(() => BASE_URL));
+  });
+
+  it('shares the retry in the same region after a joiner aborts and keeps the newer answer', async () => {
+    await expectSharedRetryAfterJoinerAborts(setupRegional(() => BASE_URL));
+  });
 
   it.each([
     ['its own URL', (regionId: string) => `https://${regionId}.example.com/auth`],
