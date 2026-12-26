@@ -267,7 +267,7 @@ export function createMutationHandler(
             {
                 code: error.code as any,
                 message: error.message,
-                details: { path: error.path },
+                details: { path: error.path, ...(error.retryable === true && { retryable: true }) },
             },
             status,
             );
