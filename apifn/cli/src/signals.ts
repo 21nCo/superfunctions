@@ -17,7 +17,7 @@ export interface SignalOwner {
   onPublishing: (publishing: boolean) => void;
   /**
    * `apifn mcp`: true from before it starts its loader until it has stopped, so a signal stops the
-   * loader (disconnect, SIGTERM, SIGKILL after a grace) instead of orphaning it.
+   * loader (disconnect, SIGTERM, SIGKILL after a grace) and closes the HTTP server first.
    */
   onMcpRunning: (running: boolean) => void;
 }
@@ -28,7 +28,7 @@ export interface SignalOwner {
  * Before that no listener is installed, so a signal keeps its default action (for check, even if a
  * router never settles; every other command never asks). While owned, a signal aborts the run;
  * once it has settled (the abort rolled back what check wrote, or stopped mcp's
- * loader), the listeners are removed and the first signal is raised again, so the process still
+ * loader and server), the listeners are removed and the first signal is raised again, so the process still
  * ends by that signal. After ownership ends (check's commit) a signal keeps its default action at once.
  */
 export async function withSignalAbort(run: (owner: SignalOwner) => Promise<number>): Promise<number> {

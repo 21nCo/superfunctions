@@ -1,5 +1,5 @@
 import type { AdapterConfig } from '../index.js';
-import { SCHEMA_VERSIONS_MODEL, sqlitePhysicalModel, type SQLitePhysicalModel } from './adapter-helper.js';
+import { drizzleRegistryKey, SCHEMA_VERSIONS_MODEL, sqlitePhysicalModel, type SQLitePhysicalModel } from './adapter-helper.js';
 import { OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL } from './authfn-marker-schema.js';
 
 export interface SQLiteLocation { schema: string; name: string; exists: boolean }
@@ -13,7 +13,7 @@ export interface SQLiteAuthFnTarget {
   tracker: SQLiteLocation & { namespace: string; version: string; timestamp?: string };
 }
 
-interface SQLiteLibrary { namespace: string; version: number }
+interface SQLiteLibrary { namespace: string; version: number; tables: ReadonlyArray<{ modelName: string }> }
 type Relation = { schema: string; name: string; type: string };
 const AUTHFN_MARKER_VERSION = 4;
 
@@ -32,7 +32,8 @@ export function sqliteQuery(db: any) {
 /**
  * Resolve, from the live catalog, the persistent token table, retirement marker column and
  * schema-version tracker the runtime adapter uses for an AuthFn namespace, and read the
- * physical schema version. Throws when any of them cannot be resolved exactly.
+ * physical schema version. Throws when any of them cannot be resolved exactly, or when a
+ * namespace with no recorded version already has a table the runtime adapter would use.
  */
 export async function resolveSQLiteAuthFnTarget(
   connection: unknown, adapter: AdapterConfig, library: SQLiteLibrary, adapterVersion: number,
@@ -63,9 +64,9 @@ export async function resolveSQLiteAuthFnTarget(
     }
     return { schema: hit.schema, name: hit.name, exists: true };
   };
-  const mapping = (model: string): SQLitePhysicalModel | undefined => {
+  const mapping = (model: string, exactKey?: boolean): SQLitePhysicalModel | undefined => {
     try {
-      return sqlitePhysicalModel(adapter, model);
+      return sqlitePhysicalModel(adapter, model, exactKey);
     } catch (error) {
       return refuse((error as Error).message.replace(/^Cannot resolve /, 'cannot resolve ').replace(/\.$/, ''));
     }
@@ -115,13 +116,30 @@ export async function resolveSQLiteAuthFnTarget(
   // Only an upgrade that crosses v4 needs the token table; later upgrades plan as before.
   if (version >= library.version || version >= AUTHFN_MARKER_VERSION) return { namespace: library.namespace, version, tracker };
 
-  // No tracker row: the fresh-install path, unchanged.
-  if (version === 0) return { namespace: library.namespace, version, tracker };
+  if (version === 0) {
+    // Not installed according to the tracker. A model with no mapping has no table the runtime could
+    // use; for the others only the exact runtime key counts, never one that merely looks similar.
+    for (const { modelName } of library.tables) {
+      const delegate = adapter.prisma?.modelMap?.[modelName];
+      // A mapped delegate the client does not have yet is undefined at runtime too.
+      if (adapter.type === 'prisma' && (!delegate || !adapter.prisma?.prisma?.[delegate])) continue;
+      const model = mapping(modelName, true);
+      const table = model && resolve(`${modelName} table`, model.table, qualifier);
+      if (!table?.exists) continue;
+      const setting = adapter.type === 'prisma' ? 'adapter.prisma.modelMap'
+        : 'adapter.drizzle.schema and adapter.drizzle.namespace';
+      throw new Error(`Cannot plan a fresh SQLite AuthFn install for ${library.namespace}: the ${modelName} table ` +
+        `${table.schema}.${table.name} already exists, but the schema version tracker ${tracker.schema}.${tracker.name} records no installed version. ` +
+        `Set adapter.${adapter.type}.schemaVersionsTable to the tracker that holds the AuthFn version, or, if the runtime adapter does not use this table, ` +
+        `make ${setting} match the runtime adapter.`);
+    }
+    return { namespace: library.namespace, version, tracker };
+  }
 
   const tokenModel = mapping(OAUTH_TOKEN_MODEL);
   if (!tokenModel) {
     const source = adapter.type === 'drizzle'
-      ? adapter.drizzle?.schema ? `the Drizzle registry (adapter.drizzle.schema) has no ${OAUTH_TOKEN_MODEL} key` : 'adapter.drizzle.schema is not configured'
+      ? adapter.drizzle?.schema ? `the Drizzle registry (adapter.drizzle.schema) has no ${drizzleRegistryKey(adapter.drizzle, OAUTH_TOKEN_MODEL)} key` : 'adapter.drizzle.schema is not configured'
       : adapter.type === 'prisma' ? `adapter.prisma.modelMap has no ${OAUTH_TOKEN_MODEL} delegate`
         : 'the Kysely CLI config has no model-to-table mapping';
     refuse(`missing physical mapping for ${OAUTH_TOKEN_MODEL}: ${source}`);
