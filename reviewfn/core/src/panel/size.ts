@@ -58,17 +58,15 @@ function isLiteralPrototype(prototype: object): boolean {
   return sourceOf(creator) === sourceOf(Object) && (creator as ObjectConstructor).prototype === prototype;
 }
 
-/** Whether JSON.stringify would call a `toJSON` method of `value`, or run a getter to look for one. */
+/** Whether JSON.stringify would call a `toJSON` method of `value`, or run a getter or a proxy to look for a member. */
 function hasJsonHook(value: object): boolean {
-  let owner: object | null = value;
-  while (owner !== null) {
-    const hook = Object.getOwnPropertyDescriptor(owner, "toJSON");
-    if (hook) return !("value" in hook) || typeof hook.value === "function";
-    owner = Object.getPrototypeOf(owner);
-    // A proxy in the prototype chain can synthesize the hook or the next prototype.
+  let hook: PropertyDescriptor | undefined;
+  for (let owner: object | null = value; owner !== null; owner = Object.getPrototypeOf(owner)) {
+    // A proxy in the prototype chain can synthesize the hook, the next prototype or an array's missing item.
     if (types.isProxy(owner)) return true;
+    hook ??= Object.getOwnPropertyDescriptor(owner, "toJSON");
   }
-  return false;
+  return hook !== undefined && (!("value" in hook) || typeof hook.value === "function");
 }
 
 /** An array, or an object literal of any realm, whose every member JSON.stringify writes as it is. */
@@ -96,12 +94,16 @@ function ownMember(value: object, key: string | number): unknown {
   return member?.value;
 }
 
+/** Whether JSON.stringify writes `value` as it is, inside the objects in `parents`: one that contains itself is refused. */
+function isPlain(value: unknown, parents: ReadonlySet<object>): boolean {
+  return typeof value === "object" && value !== null ? !parents.has(value) && isPlainObject(value) : !["function", "symbol", "bigint"].includes(typeof value);
+}
+
 /**
- * The pieces of `JSON.stringify(value, null, 2)`. Each member is read only when the pieces before it have been taken.
- * `parents` holds the objects around `value`; one that contains itself is refused.
+ * The pieces of `JSON.stringify(value, null, 2)` for a `value` the caller has checked. Each member is read only when the
+ * pieces before it have been taken, and checked before any piece for it. `parents` holds the objects around `value`.
  */
 function* jsonChunks(value: unknown, indent = "\n", parents = new Set<object>()): Generator<string> {
-  assertPlain(typeof value === "object" && value !== null ? !parents.has(value) && isPlainObject(value) : !["function", "symbol", "bigint"].includes(typeof value));
   if (typeof value === "string") {
     yield* jsonStringChunks(value);
     return;
@@ -120,6 +122,7 @@ function* jsonChunks(value: unknown, indent = "\n", parents = new Set<object>())
   for (let index = 0; index < length; index++) {
     const key = keys ? keys[index] : index;
     const member = ownMember(value, key);
+    assertPlain(isPlain(member, parents));
     if (member === undefined && !isArray) continue;
     yield empty ? inner : `,${inner}`;
     empty = false;
@@ -136,6 +139,7 @@ function* jsonChunks(value: unknown, indent = "\n", parents = new Set<object>())
 
 /** The JSON report copy: indented, with a final newline. */
 function* panelReportJsonChunks(report: PanelReport): Generator<string> {
+  assertPlain(isPlain(report, new Set()));
   yield* jsonChunks(report);
   yield "\n";
 }

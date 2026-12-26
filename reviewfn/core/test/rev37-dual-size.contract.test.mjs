@@ -125,6 +125,34 @@ test("a Proxy with reads that differ from its descriptors is refused before its 
   assert.deepEqual(traps, []);
 });
 
+test("a Proxy behind an array's own toJSON value is refused before its traps run", () => {
+  const traps = [];
+  const parent = new Proxy(Array.prototype, {
+    get(target, key) {
+      traps.push("get");
+      return key === "0" ? "@".repeat(1000) : Reflect.get(target, key);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      traps.push("getOwnPropertyDescriptor");
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+    getPrototypeOf(target) {
+      traps.push("getPrototypeOf");
+      return Reflect.getPrototypeOf(target);
+    },
+    has() {
+      traps.push("has");
+      return false;
+    },
+  });
+  for (const prototype of [parent, Object.create(parent)]) {
+    const list = Object.setPrototypeOf(Object.assign([,], { toJSON: 1 }), prototype);
+    const value = report(whole => { whole.extra = list; });
+    assert.throws(() => measurePanelReport(value), { name: "TypeError", message: /plain JSON data/ });
+  }
+  assert.deepEqual(traps, []);
+});
+
 test("a report that contains itself is refused, and a shared object counts each time", () => {
   const cyclic = report(value => { value.extra = { list: [{ parent: value }] }; });
   assert.throws(() => JSON.stringify(cyclic), TypeError);
@@ -134,6 +162,17 @@ test("a report that contains itself is refused, and a shared object counts each 
   assert.throws(() => measurePanelReport(report(value => { value.extra = loop; })), TypeError);
   const shared = { list: ["fixture"] };
   assertExact(report(value => { value.extra = { first: shared, second: [shared, shared.list] }; }));
+});
+
+test("a member that closes a cycle is refused even when its own separator or name passes the limit", () => {
+  const loop = [];
+  const named = {};
+  for (const [extra, close] of [[loop, () => loop.push(loop)], [named, () => { named["k".repeat(1000)] = named; }]]) {
+    const value = report(whole => { whole.extra = extra; });
+    const limit = assertExact(value).json;
+    close();
+    assert.throws(() => measurePanelReport(value, limit), { name: "TypeError", message: /plain JSON data/ });
+  }
 });
 
 test("long text is counted exactly wherever it is sliced", () => {
