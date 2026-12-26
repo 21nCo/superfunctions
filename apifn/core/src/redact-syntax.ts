@@ -672,11 +672,11 @@ export function slotBudget(limit: number, lost: () => void): ((value: object) =>
     // An accessor marks capture incomplete even when it returns normally. Other snapshot losses mean an unreadable slot.
     for (const [, slot] of slots) if (slot && !("value" in slot)) losses -= 1;
     if (losses > 0) slots.unreadable = true;
-    if (!sameWidth(value, slots)) slots.drift = true;
+    if (!sameWidth(value, slots, width)) slots.drift = true;
     shapes.set(value, { slots, width });
     return slots;
   }, { recheck(drifted: (shape: Shape) => void): void {
-    for (const [value, saved] of shapes) if (saved && !saved.slots.drift && !sameWidth(value, saved.slots)) drifted(saved.slots);
+    for (const [value, saved] of shapes) if (saved && !saved.slots.drift && !sameWidth(value, saved.slots, saved.width)) drifted(saved.slots);
   } });
 }
 

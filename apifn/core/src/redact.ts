@@ -808,6 +808,10 @@ function readUrl(v: View, l: Ledger, depth: number, base: string | undefined, pa
   }
   if (!url) {
     ctx.capture?.unparsed();
+    // A raw / ? # or \\ in a password ends the authority before its @: what precedes the last @ is kept as that password.
+    const late = auth && !file && at < auth[0] ? t.lastIndexOf("@") : -1;
+    const secret = auth && late > auth[1] ? /^[^:@]*:(.+)$/s.exec(t.slice(auth[0], late))?.[1] : undefined;
+    if (secret) ctx.capture?.found(undefined, [secret, percentDecode(secret)]);
     // A URL spanning a path's segments (the outer reading reads its path) loses its userinfo (above) and a known host as written
     // (KNOWN:00443;m=1, a port the parser rejects, keeps its port and the outer matrix parameter).
     const name = t.slice(hostStart, hostEnd).replace(/[:;].*$/, "");
@@ -1169,24 +1173,18 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
     if (inside || (e < elements.length && elements[e][0] < end)) {
       const replayPrefix = (bound: number): void => {
         if (!captured || bound <= start) return;
-        // A tag-shaped run in userinfo does not end the reading.
-        const prefix = text.slice(start, bound);
+        // An enclosing attribute quote ends the reading. Tag-shaped text may belong to a value at any depth of the URL,
+        // so the whole prefix is read, and markup is told apart in what that captured. A reading up to the first tag
+        // finds userinfo that an @ in later text hides.
         const quote = text[start - 1];
-        const scheme = schemeOf(prefix);
-        const schemeEnd = scheme?.length ?? 0;
-        const afterScheme = prefix.slice(schemeEnd);
-        const slashes = /^[\\/\t\r\n]*/.exec(afterScheme)![0];
-        const hasAuthority = scheme !== "file:" && (
-          (scheme !== undefined && SPECIAL_SCHEMES.has(scheme)) || /^[\t\r\n]*[\\/][\t\r\n]*[\\/]/.test(slashes)
-        );
-        const authority = hasAuthority ? afterScheme.slice(slashes.length).split(/[\\/?#]/, 1)[0] : "";
-        const at = authority.lastIndexOf("@");
-        const tagStart = at < 0 ? 0 : schemeEnd + slashes.length + at + 1;
-        const tag = firstTagStart(prefix.slice(tagStart));
-        const quoteEnd = quote === "'" || quote === '"' ? prefix.indexOf(quote) : -1;
-        const stop = Math.min(tag < 0 ? prefix.length : tagStart + tag, quoteEnd < 0 ? prefix.length : quoteEnd);
-        if (stop === prefix.length && bound === end) captured();
-        else for (const [, , , replay] of urlTokenEdits(prefix.slice(0, stop), ctx)) replay?.();
+        const quoteEnd = quote === "'" || quote === '"' ? text.slice(start, bound).indexOf(quote) : -1;
+        const stop = quoteEnd < 0 ? bound : start + quoteEnd;
+        const prefix = text.slice(start, stop);
+        const read = (part: string): void => { for (const [, , , replay] of urlTokenEdits(part, ctx)) replay?.(true); };
+        if (stop === end) captured(true);
+        else read(prefix);
+        const tag = firstTagStart(prefix);
+        if (tag > 0) read(prefix.slice(0, tag));
       };
       let from = start;
       if (inside) {
@@ -1273,12 +1271,21 @@ function baseKeywordRule(text: string, ctx: Context): string {
 }
 
 /** Pass 3: URL tokens (urlTokens) and their redacted forms. */
-function urlTokenEdits(text: string, ctx: Context): Array<[number, number, string, (() => void)?]> {
+function urlTokenEdits(text: string, ctx: Context): Array<[number, number, string, ((markup?: boolean) => void)?]> {
+  // Inside an element, a tag can follow a parameter's value: the value is also kept as it reads before that tag.
+  const beforeTag = (value: unknown): unknown[] => {
+    const tag = typeof value === "string" ? firstTagStart(value) : -1;
+    return tag > 0 ? [(value as string).slice(0, tag)] : [];
+  };
   return urlTokens(text).map(({ start, end, schemeLess, cut, relative }) => {
     const capture = ctx.capture;
     const parts: Array<Parameters<Capture["found"]>> | undefined = capture && ctx.captureEmittedTextOnly ? [] : undefined;
     const observed = parts ? { ...ctx, capture: { found: (...args: Parameters<Capture["found"]>) => void parts.push(args), unparsed: () => undefined } } : ctx;
-    const replay = parts && capture ? () => parts.forEach((args) => capture.found(...args)) : undefined;
+    const replay = parts && capture ? (markup = false) => parts.forEach(([key, values, kind]) => {
+      capture.found(key, values, kind);
+      const heads = markup && key !== undefined ? values.flatMap(beforeTag) : [];
+      if (heads.length) capture.found(key, heads, kind);
+    }) : undefined;
     if (cut !== undefined) return [start, end, text.slice(start, cut) + mask(observed, undefined, () => [text.slice(cut, end)]), replay];
     const token = text.slice(start, end);
     // A token with no query, fragment or userinfo that does not parse (prose: https: alone) records what it holds but never makes the text unread.

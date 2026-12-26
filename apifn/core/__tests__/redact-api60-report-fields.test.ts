@@ -3,6 +3,7 @@ import {
   REDACTED, WITHHELD, contextOf, createCredentialRegistry, redactBody, redactHeaderMap, redactHeaders,
   redactJsonValue, redactText, walkJson, type CredentialRegistry,
 } from "../src/redact.js";
+import { readHeaderMap } from "../src/header-map.js";
 import { TOO_LARGE } from "../src/redact-text.js";
 
 const marker = "test-fixture-123";
@@ -73,6 +74,37 @@ describe("walkjson-unbounded-container-expansion", () => {
     } });
     expect(redactJsonValue({ child, note: 1 })).toEqual({ child: TOO_LARGE, note: 1 });
     expect(late).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["with new members", 1, true],
+    ["with new members", 2, true],
+    ["with hidden members", 1, false],
+    ["with hidden members", 2, false],
+  ] as const)("reads no more slots when a container grows %s after %i key reads", (_kind, stable, enumerable) => {
+    const added = Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`late${i}`, { value: neighbor, enumerable, configurable: true }]));
+    const target = Object.defineProperties({ first: "safe text" }, added);
+    let reads = 0;
+    const slots = vi.fn(Reflect.getOwnPropertyDescriptor);
+    const child = new Proxy(target, {
+      ownKeys: () => ((reads += 1) > stable ? Reflect.ownKeys(target) : ["first"]),
+      getOwnPropertyDescriptor: slots,
+    });
+    expect(redactJsonValue({ child, note: 1 })).toEqual({ child: TOO_LARGE, note: 1 });
+    expect(reads).toBe(stable + 1);
+    expect(slots).toHaveBeenCalledTimes(stable);
+  });
+
+  it("stops at the first new name when a header map grows while it is read", () => {
+    const target = Object.fromEntries([["x-note", "safe note"], ...Array.from({ length: 1_000 }, (_, i) => [`x-late-${i}`, neighbor])]);
+    let reads = 0;
+    const slots = vi.fn(Reflect.getOwnPropertyDescriptor);
+    const headers = new Proxy(target, {
+      ownKeys: () => ((reads += 1) > 1 ? Reflect.ownKeys(target) : ["x-note"]),
+      getOwnPropertyDescriptor: slots,
+    });
+    expect(readHeaderMap(headers)).toEqual({ headers: [["x-note", "safe note"]], complete: false });
+    expect(slots).toHaveBeenCalledTimes(3);
   });
 
   it("measures an oversized shared array once and never reads its indices", () => {
@@ -373,6 +405,18 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
     expectEcho(() => bodyAt(body), echo, maskedEcho);
   });
 
+  /** A value of a masked URL is masked where the same text, JSON leaf or collected body repeats it on its own. */
+  function expectUrlEcho(source: string, value: string, masked: string, { echoFirst = false, incomplete = false } = {}): void {
+    const body = echoFirst ? `echo ${value}\n${source}` : `${source}\necho ${value}`;
+    const output = echoFirst ? `echo ${REDACTED}\n${masked}` : `${masked}\necho ${REDACTED}`;
+    const json = JSON.stringify({ note: source, echo: value });
+    expect(redactText(body)).toBe(output);
+    expect(redactBody(body, { contentType: "text/plain" })).toBe(output);
+    expect(redactBody(json)).toBe(JSON.stringify({ note: masked, echo: REDACTED }, null, 2));
+    expectEcho(() => bodyAt(body), value, REDACTED, incomplete);
+    expectEcho(() => bodyAt(json, "application/json"), value, REDACTED, incomplete);
+  }
+
   it.each([
     ["inside", "pretend>hidden", (url: string) => `<password>${url}</password>`, taggedOutput],
     ["inside with a literal less-than sign", "test<+stub", (url: string) => `<password>${url}</password>`, taggedOutput],
@@ -385,13 +429,29 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
     ["inside an unclosed element", "testplainpass", (url: string) => `<password>${url}`, `<password>${REDACTED}`, true],
   ] as const)("retains URL userinfo masked %s a credential element", (_position, password, wrap, masked, unclosed) => {
     const source = wrap(`https://test-user:${password}@example.test/x`);
-    const body = unclosed ? `echo ${password}\n${source}` : `${source}\necho ${password}`;
-    const output = unclosed ? `echo ${REDACTED}\n${masked}` : `${masked}\necho ${REDACTED}`;
-    const json = JSON.stringify({ note: source, echo: password });
-    expect(redactText(body)).toBe(output);
-    expect(redactBody(body, { contentType: "text/plain" })).toBe(output);
-    expect(redactBody(json)).toBe(JSON.stringify({ note: masked, echo: REDACTED }, null, 2));
-    expectEcho(() => bodyAt(body), password, REDACTED);
-    expectEcho(() => bodyAt(json, "application/json"), password, REDACTED);
+    expectUrlEcho(source, password, masked, { echoFirst: unclosed });
+  });
+
+  const userinfo = (password: string, scheme = "https") => `${scheme}://test-user:${password}@example.test/x`;
+  describe.each([
+    ["inside", (url: string) => `<password>${url}</password>`, taggedOutput],
+    ["in text inside", (url: string) => `<password>see ${url} ok</password>`, taggedOutput],
+    ["inside a quoted attribute of", (url: string) => `<password href="${url}">zz</password>`, `<password href="${REDACTED}">${REDACTED}</password>`],
+    ["directly before", (url: string) => `${url}${tagged}`, `${REDACTED}${taggedOutput}`],
+  ] as const)("a URL %s a credential element", (_position, wrap, masked) => {
+    it.each([
+      ["userinfo of a URL in a query", "test-password", (value: string) => `https://example.test/cb?next=${userinfo(value)}`],
+      ["tagged userinfo of a URL in a query", "test<b>stub", (value: string) => `https://example.test/cb?next=${userinfo(value)}`],
+      ["tagged userinfo of a URL in a fragment", "test<b>stub", (value: string) => `https://example.test/cb#next=${userinfo(value)}`],
+      ["tagged userinfo of a URL two queries deep", "test<b>stub", (value: string) => `https://example.test/cb?a=https://b.test/?next=${userinfo(value)}`],
+      ["tagged userinfo of a URL in an opaque path", "test<b>stub", (value: string) => `custom:${userinfo(value)}`],
+      ["a credential query value with a tag", "test<b>stub", (value: string) => `https://example.test/cb?client_secret=${value}&x=1`],
+      ["a credential query value up to its tag", "test-password", (value: string) => `https://example.test/cb?client_secret=${value}<b>stub&x=1`],
+      ["a credential query value behind tagged userinfo", "test-password", (value: string) => `https://a:b<i>c@example.test/cb?client_secret=${value}<br>x`],
+      ["a tagged password with a backslash", "te\\st<b>stub", (value: string) => userinfo(value), true],
+      ["a tagged password with a backslash under another scheme", "te\\st<b>stub", (value: string) => userinfo(value, "postgres")],
+    ] as const)("retains %s", (_shape, value, url, incomplete) => {
+      expectUrlEcho(wrap(url(value)), value, masked, { incomplete });
+    });
   });
 });
