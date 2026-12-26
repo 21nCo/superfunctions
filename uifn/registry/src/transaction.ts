@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   rmdirSync,
@@ -112,22 +113,20 @@ function restoreOriginal(rootDir: string, stageRoot: string, relativePath: strin
   renameSync(backup, target);
 }
 
-function removeStaging(stageRoot: string): void {
-  // A symlink in the parent path can redirect recursive removal outside the project.
-  if (!lstatSync(path.dirname(stageRoot)).isDirectory()) {
-    throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Cannot verify the project root for staging cleanup.');
-  }
+function removeStaging(stageRoot: string, assertOriginalRoot: () => void): void {
+  assertOriginalRoot();
   rmSync(stageRoot, { recursive: true, force: true });
 }
 
 /** Undoes a failed commit path by path and returns the paths it had to leave alone. */
-function rollBack(rootDir: string, stageRoot: string, steps: UndoStep[], createdParents: CreatedParents[]): string[] {
+function rollBack(rootDir: string, stageRoot: string, steps: UndoStep[], createdParents: CreatedParents[], assertOriginalRoot: () => void): string[] {
   const notRestored = new Set<string>();
   const attempt = (relativePath: string, undo: () => void) => {
     try { undo(); } catch { notRestored.add(relativePath); }
   };
   for (const step of [...steps].reverse()) {
     attempt(step.path, () => {
+      assertOriginalRoot();
       const target = assertContainedPath(rootDir, step.path);
       if (step.backup) restoreOriginal(rootDir, stageRoot, step.path, step.backup);
       else if (existsSync(target)) unlinkSync(target);
@@ -135,11 +134,12 @@ function rollBack(rootDir: string, stageRoot: string, steps: UndoStep[], created
   }
   for (const created of [...createdParents].reverse()) {
     attempt(created.path, () => {
+      assertOriginalRoot();
       const left = removeEmptyParents(assertContainedPath(rootDir, created.path), created.top);
       if (left) notRestored.add(path.relative(rootDir, left).split(path.sep).join('/'));
     });
   }
-  attempt(path.basename(stageRoot), () => removeStaging(stageRoot));
+  attempt(path.basename(stageRoot), () => removeStaging(stageRoot, assertOriginalRoot));
   return [...notRestored];
 }
 
@@ -154,6 +154,16 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
     if (change.operation !== 'delete' && typeof change.contents !== 'string') return { ok: false, committed: [], rolledBack: false, error: { code: 'UIFN_REGISTRY_PLAN_INVALID', message: `Missing contents for ${change.path}` } };
   }
 
+  const originalRoot = lstatSync(rootDir, { bigint: true });
+  if (!originalRoot.isDirectory()) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Consumer project root must be a directory.');
+  const canonicalRoot = realpathSync(rootDir);
+  const assertOriginalRoot = () => {
+    // lstat refuses a symlink at the root itself but follows symlinks in its ancestors.
+    const current = lstatSync(rootDir, { bigint: true });
+    if (!current.isDirectory() || current.dev !== originalRoot.dev || current.ino !== originalRoot.ino || realpathSync(rootDir) !== canonicalRoot) {
+      throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Cannot verify the original project root.');
+    }
+  };
   const stageRoot = mkdtempSync(path.join(rootDir, '.uifn-stage-'));
   const incoming = path.join(stageRoot, 'new');
   const originals = path.join(stageRoot, 'old');
@@ -195,13 +205,13 @@ export function commitTransaction(plan: TransactionPlan, options: TransactionOpt
       if (options.faultAfterWrites === count) throw error('UIFN_REGISTRY_TRANSACTION_INTERRUPTED', `Injected interruption after ${count} committed writes.`);
     }
   } catch (cause) {
-    const notRestored = rollBack(rootDir, stageRoot, steps, createdParents);
+    const notRestored = rollBack(rootDir, stageRoot, steps, createdParents, assertOriginalRoot);
     const code = typeof cause === 'object' && cause && 'code' in cause ? String(cause.code) : 'UIFN_REGISTRY_TRANSACTION_FAILED';
     return { ok: false, committed: [], rolledBack: notRestored.length === 0, ...(notRestored.length > 0 ? { notRestored } : {}), error: { code, message: cause instanceof Error ? cause.message : String(cause) } };
   }
   // The commit is final here. Removing staging deletes the originals, so a failure must not start a rollback.
   try {
-    removeStaging(stageRoot);
+    removeStaging(stageRoot, assertOriginalRoot);
   } catch {
     return { ok: true, committed, rolledBack: false, stagingLeft: path.basename(stageRoot) };
   }

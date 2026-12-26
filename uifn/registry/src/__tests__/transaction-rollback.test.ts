@@ -175,6 +175,29 @@ describe('transaction rollback', () => {
     }
   });
 
+  it.each([1, undefined])('leaves staging alone when an ancestor redirects the project (fault: %s)', (faultAfterWrites) => {
+    const ancestor = path.join(base, 'ancestor');
+    mkdirSync(ancestor);
+    rootDir = path.join(ancestor, 'project');
+    mkdirSync(rootDir);
+    mkdirSync(path.join(outside, 'project'));
+    const target = 'target.ts';
+    seed(target, 'old target\n');
+    const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => {});
+    let stage = '';
+    afterWriting(target, () => {
+      [stage] = stagingLeft();
+      mkdirSync(path.join(outside, 'project', stage));
+      renameOriginal(ancestor, path.join(base, 'moved-ancestor'));
+      symlinkSync(outside, ancestor);
+    });
+    const result = commitTransaction({ rootDir, changes: [change('update', target, 'old target\n')] }, { faultAfterWrites });
+    expect(remove).not.toHaveBeenCalled();
+    expect(result).toMatchObject(faultAfterWrites
+      ? { ok: false, rolledBack: false, notRestored: [target, stage], error: INTERRUPTED }
+      : { ok: true, committed: [target], stagingLeft: stage });
+  });
+
   it('runs the remaining restores and removes staging when one restore throws', () => {
     for (const name of ['a', 'b', 'c']) seed(`src/${name}.ts`, `old ${name}\n`);
     // A directory cannot be replaced by renaming a file over it, so this restore throws.
