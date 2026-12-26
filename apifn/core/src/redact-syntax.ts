@@ -340,8 +340,6 @@ function excludedIn(text: string, key: string | undefined): Uint8Array {
   // The quoted value with its quotes (the opening quote, or the content's last character before a closing one); a
   // generated-looking one is still a value (as any opaque auth-param is).
   for (const match of text.matchAll(DESCRIPTIVE_QUOTED)) if (!isOpaqueValue(match[1])) mark(match.index + match[0].length - match[1].length - 1, match.index + match[0].length);
-  // A closing tag inside a masked XML span can repeat at the span's real boundary. Its slash and name are markup.
-  for (const match of text.matchAll(/<\/[A-Za-z_][\w.:-]*\s*>/g)) mark(match.index, match.index + match[0].length);
   let i = 0;
   while (i < text.length - 1) {
     let authority = -1;

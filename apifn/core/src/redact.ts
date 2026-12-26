@@ -33,7 +33,7 @@ import { readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
   isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, memberName, slotBudget, entriesOf, type Shape, numberForms, basicPasswords, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
 export { finalUrl, headerValue } from "./redact-syntax.js";
-import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
+import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, outsideCredentialTags, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
   isCodeGrant, capturePolicy, collectableBy, isLeafShaped, URL_HEADERS, isBaseBodyKey, collectable, collectableParam, formDecode, isCount,
@@ -1078,14 +1078,15 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
   if (parsed) {
     // Members the parser drops are on the wire: each is walked as a kept one, and what that masks ({"name":"access_token","value":V,"name":"x"})
     // is masked as a JSON value wherever the output holds it, its keys renamed as walkJson's (memberName); a value the registry cannot hold (abc, https:), or a scan past its bound, withholds the body.
-    const [scan, local] = [dropScan(body, ctx.names), new Registry([...ctx.names])];
+    const [scan, local] = [dropScan(body, ctx.names), new Registry()];
+    const derived = new Registry([...ctx.names]);
     let refused = scan.incomplete;
     const found = (values: readonly unknown[]): void => values.forEach((value) => void (local.add(value), (refused ||= !local.has(value))));
-    const capture = local.collecting().capture;
+    const capture = derived.collecting().capture;
     for (const member of scan.dropped) walkJson(member, { ...ctx, capture: { auth: capture.auth, found: (_key, values) => found(values), unparsed: () => void (refused = true) } });
-    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(local.scrub(text)), keys, used), (value as Record<string, unknown>)[key]])))];
+    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
-      typeof value === "string" ? local.scrub(value) : local.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
+      typeof value === "string" ? scrubDerived(local.scrub(value), derived, ctx.names) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
     const value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture });
     const out = JSON.stringify(value, value !== undefined && (!ctx.capture || scan.dropped.length > 0) ? scrubbed : undefined, 2);
     return out ?? mask(ctx, undefined, [body]);
@@ -1109,11 +1110,11 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       unparsed: () => { refused = true; ctx.capture?.unparsed(); },
       leaf: ctx.capture?.leaf,
     } });
-    spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)), ...local.spans(body), ...knownSpans(ctx.registry, body)];
+    spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)), ...outsideCredentialTags(body, local.spans(body), ctx.names), ...knownSpans(ctx.registry, body)];
   }
   const out = form ? emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)),
     mergeSpans(spans).map(([start, end]): Edit => [start, end, quiet(ctx), true])) : undefined;
-  if (out !== undefined && !refused) return local.scrub(ctx.registry.scrub(out));
+  if (out !== undefined && !refused) return scrubDerived(ctx.registry.scrub(out), local, ctx.names);
   ctx.capture?.unparsed();
   return mask(ctx, undefined, [body]);
 }
@@ -1134,7 +1135,12 @@ export function redactText(text: string, options: RedactionOptions = {}): string
 function redactTextLocally(text: string, ctx: Context): string {
   if (ctx.capture) return redactTextIn(text, ctx);
   const local = new Registry([...ctx.names]);
-  return local.scrub(redactTextIn(text, { ...ctx, capture: local.collecting().capture }));
+  return scrubDerived(redactTextIn(text, { ...ctx, capture: local.collecting().capture }), local, ctx.names);
+}
+
+function scrubDerived(text: string, registry: Registry, names: ReadonlySet<string>): string {
+  if (registry.has(text)) return registry.scrub(text);
+  return applySpans(text, outsideCredentialTags(text, registry.spans(text), names));
 }
 
 /**
