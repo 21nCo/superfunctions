@@ -140,6 +140,14 @@ sequenceDiagram
 
 A completed reset revokes all of the user's sessions (cookie and bearer) and any unfinished two-factor sign-in, including those started by someone who knew the old password. API keys are not revoked (on a verified account). On an account whose email was not verified yet, the reset also claims the account: see [Unverified accounts](#unverified-accounts).
 
+## Password change
+
+`POST /auth/password/change` lets a signed-in user replace their password. The body is `{ currentPassword, newPassword }`. The request needs the session cookie with a valid `x-authfn-csrf` header, or a bearer session token. The new password, the end of the user's other sessions and the removal of unfinished two-factor sign-ins are saved in one transaction. The session that made the request stays signed in.
+
+The database adapter must support transactions. Where it doesn't (for example `drizzleAdapter` on SQLite or D1), or where a transaction can't be started, the route answers HTTP 501 `AUTHFN_NOT_IMPLEMENTED`. No password, token or other session changes before that answer. Only the last-used time of the caller's own session may be renewed, as in every signed-in request.
+
+A sign-in with the old password that runs beside a password change leaves no usable session. This is tested on PostgreSQL and MySQL with the Kysely adapter. With the Prisma adapter it is not verified yet.
+
 ## Account-linking interactions
 
 When a user is already authenticated and `accountLinking.passwordForAuthenticatedUser` is `true`, calling `POST /auth/sign-up/password` with the user's own email **adds** a password credential to the existing account instead of creating a new user. A session cookie counts as authentication here only together with a valid `x-authfn-csrf` header (`@authfn/client` sends it); without it the request is treated as unauthenticated and returns `AUTHFN_CONFLICT`. A bearer session token works as before. See [Concepts → Account linking](../core-concepts/account-linking).
