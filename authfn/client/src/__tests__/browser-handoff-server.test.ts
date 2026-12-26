@@ -1,10 +1,10 @@
-import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { AuthFnRuntimeConfig } from 'authfn';
 import { authFnSocialOAuthPlugin } from '@authfn/social-oauth';
 import { authFnTwoFactorPlugin } from '@authfn/two-factor';
 import { createTestServer } from './test-server.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
+import { generateTotp } from '../../../core/src/__tests__/helpers.js';
 import {
   createAuthFnClient,
   createAuthFnRegionalClient,
@@ -17,40 +17,6 @@ import {
 const APP = 'https://app.example.com';
 const TEST_NOW = new Date('2026-11-26T00:00:00.000Z');
 const TEST_2FA_KEY = Buffer.alloc(32, 7);
-const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-
-function decodeBase32(secret: string): Buffer {
-  let buffer = 0;
-  let bits = 0;
-  const bytes: number[] = [];
-  for (const char of secret.replace(/=+$/g, '').toUpperCase()) {
-    const index = BASE32_ALPHABET.indexOf(char);
-    if (index < 0) {
-      continue;
-    }
-    buffer = (buffer << 5) | index;
-    bits += 5;
-    if (bits >= 8) {
-      bytes.push((buffer >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-  return Buffer.from(bytes);
-}
-
-function generateTotp(secret: string, now: Date = TEST_NOW): string {
-  const counter = Math.floor(now.getTime() / 1000 / 30);
-  const buffer = Buffer.alloc(8);
-  buffer.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
-  buffer.writeUInt32BE(counter >>> 0, 4);
-  const digest = createHmac('sha1', decodeBase32(secret)).update(buffer).digest();
-  const offset = digest[digest.length - 1]! & 0x0f;
-  const binary = ((digest[offset]! & 0x7f) << 24)
-    | ((digest[offset + 1]! & 0xff) << 16)
-    | ((digest[offset + 2]! & 0xff) << 8)
-    | (digest[offset + 3]! & 0xff);
-  return String(binary % 1_000_000).padStart(6, '0');
-}
 
 function createIdToken(claims: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
@@ -180,7 +146,7 @@ async function enrollTwoFactor(auth: TestServer, baseUrl: string): Promise<strin
   if (!enrollment.ok) {
     throw new Error(`2fa enrollment failed: ${enrollment.error.code}`);
   }
-  expect((await account.confirmTwoFactor({ code: generateTotp(enrollment.data.secret) })).ok).toBe(true);
+  expect((await account.confirmTwoFactor({ code: generateTotp(enrollment.data.secret, TEST_NOW) })).ok).toBe(true);
   return enrollment.data.secret;
 }
 

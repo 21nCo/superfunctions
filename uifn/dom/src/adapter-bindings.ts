@@ -9,6 +9,7 @@ import {
 import { createUIFnOverlayDomBinding } from './overlay';
 import type { UIFnDomPlatform } from './platform';
 import { createUIFnPopupDomBinding } from './popup';
+import { queryUIFnSelector } from './selector';
 
 // The DOM wiring the headless adapters (@uifn/react, @uifn/svelte, @uifn/solid) install for a mounted primitive.
 // Each generated definition lists the installers its primitive needs, with that primitive's parts and state keys
@@ -82,7 +83,7 @@ export const uifnOverlayAdapterBinding: UIFnAdapterDomBinding = /* @__PURE__ */ 
 export const uifnTourOverlayAdapterBinding: UIFnAdapterDomBinding = /* @__PURE__ */ overlayBinding(
   ({ controller }, content) => {
     const target = (controller?.getState().currentStep as { target?: unknown } | undefined)?.target;
-    return typeof target === 'string' ? content.ownerDocument.querySelector<HTMLElement>(target) : null;
+    return typeof target === 'string' ? queryUIFnSelector<HTMLElement>(content.ownerDocument, target) : null;
   },
 );
 
@@ -348,5 +349,68 @@ export function createUIFnRangeGestureAdapterBinding(
         controller: controller as never,
       }));
     }
+  };
+}
+
+export interface UIFnAdapterStickyHeaderParts {
+  /** The part whose first row sticks to the top of the scrolling root. */
+  readonly header: string;
+  /** The custom property on the root that carries the first header row's rendered height. */
+  readonly property: string;
+}
+
+/**
+ * Publishes the rendered height of a sticky header row on the root, so its scroll padding clears a header that
+ * outgrew its nominal size. Without layout (server rendering, a hidden root) the property is absent.
+ *
+ * Firefox does not scroll a focused control that is already partly in view, even when the scroll padding says the
+ * header covers it, so keyboard focus that stops under the header is scrolled clear by the root itself.
+ */
+export function createUIFnStickyHeaderAdapterBinding(parts: UIFnAdapterStickyHeaderParts): UIFnAdapterDomBinding {
+  return ({ bridge, platform, root, add }) => {
+    const header = bridge.getElement(parts.header);
+    if (!header) return;
+    const sync = (): void => {
+      const cells = header.querySelector('tr')?.children ?? [];
+      const height = Math.max(0, ...Array.from(cells, (cell) => (cell as HTMLElement).offsetHeight || 0));
+      const next = height > 0 ? `${height}px` : '';
+      if (root.style.getPropertyValue(parts.property) === next) return;
+      if (next) root.style.setProperty(parts.property, next);
+      else root.style.removeProperty(parts.property);
+    };
+    sync();
+    const row = header.querySelector('tr');
+    const { modality, scope } = platform;
+    const reveal = (target: Element): void => {
+      // Without a sticky header's scroll padding this is NaN (auto) or 0, and nothing is covered.
+      const padding = Number.parseFloat(scope.window.getComputedStyle(root).scrollPaddingTop);
+      const covered = root.getBoundingClientRect().top + root.clientTop + padding - target.getBoundingClientRect().top;
+      if (covered > 0) root.scrollBy({ top: -covered, behavior: 'instant' });
+    };
+    let cancelReveal = (): void => undefined;
+    const releases = [
+      scope.on('focusin', (event) => {
+        const target = event.target as Element;
+        // Focus has moved on from the control a waiting scroll was for.
+        cancelReveal();
+        // A pointer already reached its target; scrolling would move it from under the press.
+        if (!modality.focusVisible || target === root || !root.contains(target)) return;
+        if (header.querySelector('tr')?.contains(target)) return;
+        // The browser's own focus scrolling comes first.
+        cancelReveal = scope.requestAnimationFrame(() => reveal(target));
+      }),
+      platform.scope.observeResize(header, sync, true),
+      // Rows can trade height without resizing the header around them.
+      ...(row ? [platform.scope.observeResize(row, sync, true)] : []),
+      // An adapter that rewrites the root's style attribute drops the property.
+      platform.scope.observeMutation(root, sync, { attributes: true, attributeFilter: ['style'] }, true),
+    ];
+    add({
+      destroy() {
+        cancelReveal();
+        releases.forEach((release) => release());
+        root.style.removeProperty(parts.property);
+      },
+    });
   };
 }

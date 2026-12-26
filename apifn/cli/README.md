@@ -26,6 +26,7 @@ npx @apifn/cli --help
 | `mock <specPath>` | Start a mock server from a spec |
 | `snippet <specPath> [apiPath]` | Generate a code snippet for an endpoint |
 | `sdk generate` | Generate an SDK package from an operation catalog |
+| `mcp [router]` | List the MCP tools for the router's (or a spec's) operations |
 
 ### Global options
 
@@ -290,6 +291,52 @@ apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out pac
 
 Writes the package and `apifn.sdk-manifest.json` (catalog, config, generator and target provenance, generated and excluded operations, owned file digests, warnings). Exit codes: `0` written or up to date · `1` generation errors, output conflicts (including another run holding the output directory's `.apifn-sdk.lock`), filesystem errors reading or writing it (`SDK_OUTPUT_FAILED`) or `--check` drift (nothing written; with `--format json`, each of these prints one JSON result) · `2` missing or unreadable inputs (a usage message on stderr, with no JSON result in either format).
 
+## mcp
+
+List the MCP tools that the router's operations, or a spec's, become (via [`@mcpfn/core`](../../mcpfn/core)), and the operations that are skipped and why. Routes marked `internal` or `hidden` are left out entirely, as `apifn generate` leaves them out. Serving the tools is not available yet.
+
+```bash
+apifn mcp --list --base-url https://api.example.com
+API_TOKEN=... apifn mcp --list --base-url https://api.example.com --header-env Authorization=API_TOKEN
+apifn mcp --list --spec openapi.yml --include tag:users --allow-mutations
+```
+
+Pass `--list` (or set `mcp.list: true` in the config). Without it `apifn mcp` exits `2` with one line on stderr saying serving is not available yet, writing nothing to stdout and never reading stdin.
+
+- `[router]` or `--spec <path>` — the router (default `config.router`) or an OpenAPI document (YAML or JSON); pass one, not both
+- `--base-url <url>` — where calls go; default: the spec's single `servers` entry (its variables' defaults filled in). Without `--base-url`, a spec with no servers or several exits `2`
+- `--include <selector>`, `--exclude <selector>` — repeatable; an operationId, `tag:<name>` or `"METHOD /path"`. `--exclude` wins
+- `--allow-mutations` — also expose methods other than `GET` and `HEAD` (by default only those are tools, unless `--include` names a mutation's operationId)
+- `--include-deprecated` — also expose deprecated operations
+- `--prefix <prefix>` — prepended to tool names
+- `--header-env <Header>=<ENV_VAR>` — repeatable; sends `Header` on every call with the value of the environment variable. Values never appear in tool results or errors; a variable that is not set exits `2` naming it
+- `--timeout <ms>` — per-call upstream timeout (default `30000`); `--max-response-bytes <n>` — largest upstream body (default 1 MiB)
+- `--list` — print the tools and the skipped operations to stdout, then exit `0` (the config's `mcp.list: true` does the same)
+
+`--base-url`, `--header-env`, `--timeout` and `--max-response-bytes` describe the calls the tools would make: `--list` checks them but calls nothing.
+
+The config and router modules are loaded in a separate short-lived Node process whose stdout and stderr are forwarded to stderr, so anything they print at import (`console`, `process.stdout.write`, or a logger writing to file descriptor 1, such as pino's default destination) never reaches stdout. That process exits once the spec is built: route handlers are not run and timers the modules start do not keep running. Exit codes: `0` listed · `2` usage or setup errors (unreadable router or spec, base URL, missing variable, invalid options, no `--list`).
+
+Defaults can live in the config's `mcp` block, with the same fields (`spec`, `baseUrl`, `include`, `exclude`, `allowMutations`, `includeDeprecated`, `prefix`, `headers`, `timeout`, `maxResponseBytes`, `list`; the block, `headers` (which maps a header to an environment variable name) and `include`/`exclude` must be plain object literals and arrays, and an unknown, inherited, non-enumerable or accessor field is a config error); flags win, and `--header-env` overrides the config's entry for the same header. For a router, the block's `securitySchemes` declares the schemes its routes' `security` names, each sent as a header the operator supplies: `{ type: "apiKey", in: "header", name }` or `{ type: "http", scheme, bearerFormat? }` (an optional `description` too; any other type or field is a config error). They are added to the router's document only by `apifn mcp`, never by `apifn generate`; a route naming a scheme the block does not declare is skipped. With a spec, declare `components.securitySchemes` in the spec instead (the field exits `2`):
+
+```typescript
+export default defineConfig({
+  router: "./src/router.ts",
+  mcp: {
+    baseUrl: "https://api.example.com",
+    headers: { Authorization: "API_TOKEN" },
+    exclude: ["deleteUser"],
+    securitySchemes: { bearer: { type: "http", scheme: "bearer" } },
+  },
+});
+```
+
+Run in process with `runCli(["mcp", ...], options)`, `--list` writes the table to the `options.stdout` callback (else `process.stdout`), and `options.signal` stops loading; the command then returns `0`.
+
+The config, the router and the spec are loaded in a child process, so nothing they print reaches stdout. The document it hands back must be plain data: objects with `Object.prototype` or a null prototype, plain arrays without holes, strings, finite numbers, booleans, `null` and `undefined`. A `Map` or `Set` (YAML `!!omap` or `!!set`), a `Date`, a class instance, an accessor or a symbol key anywhere in the document fails with exit `2`, naming its path. For a router, each route's `security` metadata must be absent or a list of requirement objects whose values are lists of scope strings, on an object `meta` that is not an array or function; anything else (`{ keyAuth: [] }`, a `Map` requirement whatever its prototype, `undefined` scopes, `security` on an array or function `meta`) fails with exit `2` naming the route, because the generated document would otherwise show the operation as needing no credential. `getRoutes()` must return an array, and each route's `method`, `path` and `meta` and each field the generator reads from `meta` (`body`, `query`, `params`, `responses`, `summary`, `operationId`, `tags`, `description`, `deprecated`, `headers`, `security`, `internal`, `hidden`) must be the object's own data property: a getter or setter, a field only inherited from a prototype, or a Proxy on the route, its `meta` or their prototypes fails with exit `2`. For a route whose `internal` or `hidden` is `true`, nothing else in its `meta` is read or checked. The routes are read once, with no router code running while they are read; the document is built from that checked, frozen copy, and each operation's `security` must equal what was checked. The config's `openapi.security` is not applied to router documents, so `apifn mcp` refuses a router config that sets it (exit `2`); declare security on each route instead. The binary turns SIGINT, SIGTERM and SIGHUP during `apifn mcp` into a stop. The loader's IPC channel is closed, it gets SIGTERM, and then SIGKILL after a one-second grace, and the process then ends by the same signal. On Windows only Ctrl-C (SIGINT) reaches this path. A SIGKILL to `apifn` itself cannot be handled. A loader still busy in a user module that ignores both its closed IPC channel and SIGTERM can then outlive it, because Node has no parent-death signal.
+
+Each route's `security` may contain up to 10,000 entries, counting requirements, schemes and scopes every time they occur.
+
 ---
 
 ## Configuration
@@ -310,6 +357,7 @@ export default defineConfig({
   },
   diff: { failOnBreaking: true },
   snippets: ["curl", "python-requests"],
+  mcp: { headers: { Authorization: "API_TOKEN" } }, // see `apifn mcp`
 });
 ```
 

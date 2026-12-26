@@ -2,7 +2,7 @@
 
 import re
 from array import array
-from typing import Dict, Iterable, List, Tuple
+from typing import Collection, Dict, Iterable, List, Mapping, Optional, Tuple
 
 REDACTED = "[redacted]"
 
@@ -21,18 +21,27 @@ def private_key_spans(content: str) -> List[Span]:
     return [(m.start(), m.end()) for m in PRIVATE_KEY_BLOCK.finditer(content)]
 
 
-def occurrence_spans(content: str, values: Iterable[str], ranges: Iterable[Span]) -> List[Span]:
-    """Return merged spans covering every occurrence of any value inside the ranges.
+def occurrence_spans(
+    content: str,
+    values: Iterable[str],
+    ranges: Iterable[Span],
+    endings: Optional[Mapping[str, Collection[int]]] = None,
+) -> List[Span]:
+    """Return merged spans covering every occurrence of any value inside the sorted ranges.
+
+    Each text in endings stands for several values: its last n characters, for
+    every length n listed with it.
 
     All values are searched in one pass (Aho-Corasick), so the work grows with
-    the text plus the total length of the values, not with their product.
+    the text plus the total length of the values, not with their product. Both
+    are read from right to left, so a text and its endings share one path.
     """
     # A trie of the values; node 0 is the root. A node's child is usually the
     # node created right after it, so `following` holds that child's character
     # and only the other children need a dict. This keeps large tries small.
     following: List[str] = [""]
     branches: Dict[int, Dict[str, int]] = {}
-    # Length of the longest value that ends at each node, 0 when none does.
+    # Length of the longest value whose path ends at each node, 0 when none does.
     longest = array("i", [0])
 
     def child(node: int, char: str) -> int:
@@ -41,9 +50,9 @@ def occurrence_spans(content: str, values: Iterable[str], ranges: Iterable[Span]
         others = branches.get(node)
         return others.get(char, 0) if others else 0
 
-    for value in values:
+    def add(value: str, lengths: Collection[int]) -> None:
         node = 0
-        for char in value:
+        for depth, char in enumerate(reversed(value), 1):
             target = child(node, char)
             if not target:
                 target = len(following)
@@ -54,7 +63,13 @@ def occurrence_spans(content: str, values: Iterable[str], ranges: Iterable[Span]
                 else:
                     branches.setdefault(node, {})[char] = target
             node = target
-        longest[node] = len(value)
+            if depth in lengths:
+                longest[node] = depth
+
+    for value in values:
+        add(value, (len(value),))
+    for value, lengths in (endings or {}).items():
+        add(value, lengths)
 
     # Where to continue when a node has no child for the next character: the
     # node of its longest proper suffix that is also in the trie.
@@ -82,17 +97,20 @@ def occurrence_spans(content: str, values: Iterable[str], ranges: Iterable[Span]
         level = deeper
 
     spans: List[Span] = []
-    for range_start, range_end in ranges:
+    for range_start, range_end in reversed(list(ranges)):
         node = 0
-        for end, char in enumerate(content[range_start:range_end], range_start + 1):
+        start = range_end
+        for char in reversed(content[range_start:range_end]):
+            start -= 1
             node = advance(node, char)
             if longest[node]:
-                start = end - longest[node]
+                end = start + longest[node]
                 # Merge as we go: overlapping values would otherwise add a
                 # span per character.
-                while spans and start <= spans[-1][1]:
-                    start = min(start, spans.pop()[0])
+                while spans and end >= spans[-1][0]:
+                    end = max(end, spans.pop()[1])
                 spans.append((start, end))
+    spans.reverse()
     return spans
 
 

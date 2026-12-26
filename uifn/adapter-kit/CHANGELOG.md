@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.40
+
+- Update exact UIfn pins for the styled table accessibility fixes.
+
+## 0.0.39
+
+- Update the exact UIfn pins.
+
+## 0.0.37
+
+- Update exact UIfn dependency pins for theme stylesheet validation.
+
 ## 0.0.36
 
 - `toUIFnPartEvent` passes on whether AltGr is held, so letters typed with it count as text in Select and Listbox typeahead.

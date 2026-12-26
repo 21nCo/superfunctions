@@ -8,10 +8,18 @@ import type { DatafnStorageAdapter } from "./storage.js";
 import { EventBus } from "./events/bus.js";
 import type { DatafnTable } from "./tables/table.js";
 import { DebouncerMap } from "./debounce.js";
+import { cancelIdleWait, type IdleCancellableSignal } from "./signals/derived.js";
 import type { DatafnSignalCacheOptions } from "./signals/options.js";
 
 // Re-export for convenience
 export { kvId, KV_RESOURCE_NAME } from "@datafn/core";
+
+/**
+ * `kv.set` is sent as a `merge` operation, like `kv.merge`. This mutation id
+ * prefix is what marks it as replacing the whole value; the server relies on
+ * the same prefix.
+ */
+export const KV_SET_MUTATION_ID_PREFIX = "kv-set-";
 
 export interface DatafnKvApi {
   get<T = unknown>(key: string): Promise<T | null>;
@@ -67,6 +75,18 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
     void cleanup;
     mergeLocks.set(key, next);
     return next;
+  }
+
+  /** Send a KV mutation and report its outcome in the KV API's result shape. */
+  async function sendMutation(
+    key: string,
+    mutation: Record<string, unknown>,
+  ): Promise<{ ok: true; key: string } | { ok: false; error: unknown }> {
+    const result = (await kvTable.mutate(mutation as any)) as any;
+    if (!result || typeof result !== "object" || !("ok" in result) || !result.ok) {
+      return { ok: false as const, error: result };
+    }
+    return { ok: true as const, key };
   }
 
   return {
@@ -125,32 +145,23 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
 
       const executeMutation = async () => {
         // Use merge operation for upsert semantics (create-or-update)
-        const result = (await kvTable.mutate({
+        return await sendMutation(key, {
           resource: KV_RESOURCE_NAME,
           version: 1,
           operation: "merge",
           id,
           record: { value },
           clientId,
-          mutationId: `kv-set-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          mutationId: `${KV_SET_MUTATION_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`,
           context: params?.context,
-        } as any)) as any;
-
-        if (!result || typeof result !== "object" || !("ok" in result)) {
-          return { ok: false as const, error: result };
-        }
-
-        if (!result.ok) {
-          return { ok: false as const, error: result };
-        }
-
-        return { ok: true as const, key };
+        });
       };
 
       try {
         // If debounceMs is provided, use the DebouncerMap
         if (params?.debounceMs !== undefined && params.debounceMs > 0) {
           const debounceKey = `kv:${key}`;
+          const mutationId = `${KV_SET_MUTATION_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`;
           await debouncerMap.set(
             debounceKey,
             {
@@ -159,19 +170,20 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
               id,
               record: { value },
               clientId,
-              mutationId: `kv-set-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+              mutationId,
               context: params?.context,
             },
             params.debounceMs,
             async (mutation) => {
-              // Execute the mutation directly through kvTable
-              const result = (await kvTable.mutate(mutation as any)) as any;
-              if (!result || typeof result !== "object" || !("ok" in result)) {
-                throw result;
-              }
-              if (!result.ok) {
-                throw result;
-              }
+              // A pending kv.merge this set replaces leaves its mutation id and
+              // patch fields on the coalesced mutation. Send neither, or the
+              // set would be applied as a merge.
+              const sent = await sendMutation(key, {
+                ...mutation,
+                record: { value },
+                mutationId,
+              });
+              if (!sent.ok) throw sent.error;
             },
           );
           return { ok: true as const, key };
@@ -243,7 +255,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         // existing: { id: "kv:k", value: { a: 1, b: 2 } }
         // patch: { value: { a: 10 } }
         // result: { id: "kv:k", value: { a: 10, b: 2 } }
-        const result = (await kvTable.mutate({
+        return await sendMutation(key, {
           resource: KV_RESOURCE_NAME,
           version: 1,
           operation: "merge",
@@ -252,17 +264,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
           clientId,
           mutationId: `kv-merge-${Date.now()}-${Math.random().toString(36).slice(2)}`,
           context: params?.context,
-        } as any)) as any;
-
-        if (!result || typeof result !== "object" || !("ok" in result)) {
-          return { ok: false as const, error: result };
-        }
-
-        if (!result.ok) {
-          return { ok: false as const, error: result };
-        }
-
-        return { ok: true as const, key };
+        });
       };
 
       try {
@@ -302,17 +304,11 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
               const patchValue = mutation.record as Record<string, unknown>;
               
               // Execute the mutation with patch wrapped in value field
-              const result = (await kvTable.mutate({
+              const sent = await sendMutation(key, {
                 ...mutation,
                 record: { value: patchValue },
-              } as any)) as any;
-              
-              if (!result || typeof result !== "object" || !("ok" in result)) {
-                throw result;
-              }
-              if (!result.ok) {
-                throw result;
-              }
+              });
+              if (!sent.ok) throw sent.error;
             },
           );
           return { ok: true as const, key };
@@ -343,7 +339,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
       const id = kvId(key);
 
       try {
-        const result = (await kvTable.mutate({
+        return await sendMutation(key, {
           resource: KV_RESOURCE_NAME,
           version: 1,
           operation: "delete",
@@ -351,17 +347,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
           clientId,
           mutationId: `kv-delete-${Date.now()}-${Math.random().toString(36).slice(2)}`,
           context: params?.context,
-        } as any)) as any;
-
-        if (!result || typeof result !== "object" || !("ok" in result)) {
-          return { ok: false as const, error: result };
-        }
-
-        if (!result.ok) {
-          return { ok: false as const, error: result };
-        }
-
-        return { ok: true as const, key };
+        });
       } catch (error) {
         return { ok: false as const, error };
       }
@@ -432,7 +418,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
 
       // Transform the signal to extract the value field.
       // After the query signal unwrap, baseSignal emits the record array directly.
-      const transformedSignal: DatafnSignal<T> = {
+      const transformedSignal: IdleCancellableSignal<T> = {
         subscribe: (handler: (value: T) => void) => {
           return baseSignal.subscribe((records: any) => {
             if (Array.isArray(records) && records.length > 0) {
@@ -454,6 +440,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         get refreshing() { return baseSignal.refreshing; },
         get nextCursor() { return baseSignal.nextCursor; },
         dispose: () => baseSignal.dispose(),
+        cancelIdleWait: () => cancelIdleWait(baseSignal),
       };
 
       return transformedSignal;
