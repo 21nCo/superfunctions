@@ -182,19 +182,23 @@ describe.each([
     }
   });
 
-  it('is not called for a key that expires while its owner is read', async () => {
+  it.each([
+    ['first', 0], ['second, after the step,', 1]
+  ] as const)('answers expired for a key that expires during the %s read of its owner', async (_name, admissions) => {
     const { config, admission, issue, verify, writes } = context;
-    const { secret } = await issue(at(5_000)());
+    const { keyId, secret } = await issue(at(5_000)());
+    const unused = await findApiKeyById(config, keyId);
     let elapsed = 4_999;
     const { findOne } = config.database;
     vi.spyOn(config.database, 'findOne').mockImplementation(async (params) => {
-      if (params.model === 'users') elapsed = 5_000;
+      if (params.model === 'users' && admission.mock.calls.length === admissions) elapsed = 5_000;
       return findOne.call(config.database, params) as never;
     });
     writes.mockClear();
     expect((await verify(secret, () => at(elapsed)())).code).toBe('expired');
-    expect(admission).not.toHaveBeenCalled();
+    expect(admission).toHaveBeenCalledTimes(admissions);
     expect(writes).not.toHaveBeenCalled();
+    expect(await findApiKeyById(config, keyId)).toEqual(unused);
   });
 
   it.each(['disabled', 'deleted'])('answers disabled on a full check whose owner is %s while the step runs', async (change) => {
@@ -221,7 +225,7 @@ describe.each([
     // Every look at the clock takes a millisecond, and the last one before the expiry is the one after the step.
     let elapsed = 0;
     admission.mockImplementationOnce(() => {
-      elapsed = 4_998;
+      elapsed = 4_997;
       return { code: 'admitted' };
     });
     expect((await verify(secret, () => at(elapsed += 1)())).code).toBe('allowed');

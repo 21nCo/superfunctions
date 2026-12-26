@@ -1017,14 +1017,16 @@ async function checkApiKey(
   if (orphaned) return orphaned;
 
   if (refuse) {
-    // The key is marked as used at the time its expiry was last checked.
-    const refused = await refuse(record, () => {
+    const clock = () => {
       now = options?.now?.() ?? new Date();
       return now;
-    });
+    };
     // The step can take seconds, and the owner may have been disabled meanwhile.
-    const refusedAfter = refused ?? await refuseWithoutOwner();
-    if (refusedAfter) return refusedAfter;
+    const refused = await refuse(record, clock) ?? await refuseWithoutOwner();
+    if (refused) return refused;
+    // Nothing is awaited between this look at the expiry and the write, which takes its time.
+    const currentStatus = readApiKeyStatus(record, clock());
+    if (currentStatus !== 'active') return { code: currentStatus, record };
   }
 
   const updatedRecord = await keepRowOutOfErrors(() => config.database.update<AuthFnApiKeyRecord>({
