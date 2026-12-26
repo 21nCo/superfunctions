@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { CamelCasePlugin, Kysely, SqliteDialect } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
@@ -34,7 +35,7 @@ const creationCases = records.flatMap((entry) =>
 );
 const createdAt = Date.UTC(2026, 0, 1);
 const createdBy = "test-author";
-// Use a fresh disposable database for the real PostgreSQL acceptance run.
+// Use a disposable PostgreSQL database with permission to create schemas.
 const postgresUrl = process.env.DATAFN_MERGE_TEST_POSTGRES_URL;
 const dialects: ("sqlite" | "postgres")[] = postgresUrl ? ["sqlite", "postgres"] : ["sqlite"];
 
@@ -47,15 +48,26 @@ class SnakeCaseColumns extends CamelCasePlugin {
 
 describe.each(dialects)("SQL merge capabilities (%s)", (dialect) => {
   let db: Kysely<any>;
+  let postgresAdmin: Kysely<any> | undefined;
+  let postgresSchema: string | undefined;
   let server: Awaited<ReturnType<typeof createDatafnServer>>;
   let routes: ReturnType<typeof mutationRoutes>;
   let actorId: string | undefined;
-  const isPostgres = dialect === "postgres";
-
   beforeAll(async () => {
-    const connection = isPostgres
-      ? createPostgresKysely(postgresUrl, 2)
-      : new Kysely({ dialect: new SqliteDialect({ database: new Database(":memory:") }) });
+    let connection: Kysely<any>;
+    if (dialect === "postgres" && postgresUrl) {
+      postgresAdmin = createPostgresKysely(postgresUrl, 1);
+      const name = `merge_capability_${randomUUID().replaceAll("-", "")}`;
+      await postgresAdmin.schema.createSchema(name).execute();
+      postgresSchema = name;
+
+      const url = new URL(postgresUrl);
+      const options = url.searchParams.get("options");
+      url.searchParams.set("options", `${options ? `${options} ` : ""}-c search_path=${name}`);
+      connection = createPostgresKysely(url.toString(), 2);
+    } else {
+      connection = new Kysely({ dialect: new SqliteDialect({ database: new Database(":memory:") }) });
+    }
     db = connection.withPlugin(new SnakeCaseColumns());
 
     for (const { name } of schema.resources) {
@@ -88,7 +100,17 @@ describe.each(dialects)("SQL merge capabilities (%s)", (dialect) => {
     try {
       await server?.close();
     } finally {
-      await db?.destroy();
+      try {
+        await db?.destroy();
+      } finally {
+        if (postgresAdmin) {
+          try {
+            if (postgresSchema) await postgresAdmin.schema.dropSchema(postgresSchema).cascade().execute();
+          } finally {
+            await postgresAdmin.destroy();
+          }
+        }
+      }
     }
   });
 
