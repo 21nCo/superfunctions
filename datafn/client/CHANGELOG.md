@@ -10,10 +10,12 @@
   `refreshing` meanwhile. Configure it with `sync.readRateLimitRetry`, which takes
   the same fields as `sync.cloneRateLimitRetry`; `maxRetries: 0` restores the
   earlier behaviour (DATA-216).
-- Table and relation query signals accept `cache.staleTimeMs`, with a client
-  default at `signals.staleTimeMs`. A returning reader can use the last
-  successful result within that time unless a write or sync change may have
-  made it stale. A value of 0 keeps the existing return behavior (DATA-219).
+- Table, relation and batch query signals accept `cache.staleTimeMs`, with a
+  client default at `signals.staleTimeMs`. A returning reader can use the last
+  successful result within that time. Local writes through this client end
+  that freshness window. Changes made on another device may stay hidden until
+  the time passes, even after sync stores them. A value of 0 keeps the existing
+  return behavior (DATA-219).
 
 ### Changed
 

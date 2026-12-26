@@ -4,7 +4,6 @@
  * Apply clone/pull results into local storage with hydration state management.
  */
 
-import { resolveJoinStoreResources, type DatafnSchema } from "@datafn/core";
 import type { DatafnStorageAdapter } from "../storage.js";
 
 export const GLOBAL_CURSOR_KEY = "__global_cursor__";
@@ -56,7 +55,6 @@ export type PullResultCanonical = {
 };
 
 export type PullResult = PullResultGlobalCursor | PullResultCanonical;
-export type SyncWriteGuard = <T>(write: () => Promise<T>) => Promise<T>;
 
 /**
  * Apply clone result to local storage.
@@ -160,39 +158,6 @@ function isGlobalCursorPullResult(result: PullResult): result is PullResultGloba
   return "changes" in result && Array.isArray((result as any).changes);
 }
 
-/** Row changes, excluding empty table entries and cursor-only progress. */
-function pullChangedResources(result: PullResult, schema?: DatafnSchema): string[] {
-  if (!result.ok) return [];
-  const resources = new Set<string>();
-  if (isGlobalCursorPullResult(result)) {
-    for (const change of result.changes) {
-      if (change.op === "delete" || change.record) resources.add(change.resource);
-    }
-  } else {
-    for (const rows of [result.records, result.merged, result.deleted]) {
-      for (const [resource, changes] of Object.entries(rows ?? {})) {
-        if (changes.length > 0) resources.add(resource);
-      }
-    }
-    if (result.joins && schema?.relations) {
-      const endpoints = resolveJoinStoreResources(schema.relations);
-      for (const [key, delta] of Object.entries(result.joins)) {
-        if (delta.upsert.length === 0 && delta.delete.length === 0) continue;
-        for (const resource of endpoints.get(key) ?? []) resources.add(resource);
-      }
-    }
-  }
-  return [...resources].sort();
-}
-
-/** Include the requested record tables so live relation queries still refresh
- * when a pull changes data they read through a filter, sort or projection. */
-export function pullRefreshResources(result: PullResult, schema?: DatafnSchema): string[] {
-  const changed = pullChangedResources(result, schema);
-  if (changed.length === 0 || isGlobalCursorPullResult(result)) return changed;
-  return Array.from(new Set([...changed, ...Object.keys(result.records ?? {})])).sort();
-}
-
 /**
  * Apply pull result to local storage.
  * Supports both global-cursor and canonical per-table cursor formats.
@@ -200,22 +165,16 @@ export function pullRefreshResources(result: PullResult, schema?: DatafnSchema):
 export async function applyPullResult(
   storage: DatafnStorageAdapter,
   result: PullResult,
-  duringWrite?: SyncWriteGuard,
 ): Promise<void> {
   if (!result.ok) {
     return; // Don't apply failed results
   }
 
-  const apply = () => isGlobalCursorPullResult(result)
-    ? applyPullResultGlobalCursor(storage, result)
-    : applyPullResultCanonical(storage, result);
-  const hasJoinChanges = !isGlobalCursorPullResult(result) &&
-    Object.values(result.joins ?? {}).some((delta) => delta.upsert.length > 0 || delta.delete.length > 0);
-  if (duringWrite && (hasJoinChanges || pullChangedResources(result).length > 0)) {
-    await duringWrite(apply);
-    return;
+  if (isGlobalCursorPullResult(result)) {
+    await applyPullResultGlobalCursor(storage, result);
+  } else {
+    await applyPullResultCanonical(storage, result as PullResultCanonical);
   }
-  await apply();
 }
 
 /**

@@ -1301,14 +1301,6 @@ function _buildRawClient<S extends DatafnSchema>(
   lifecycle.remote = remote;
   const debouncerMap = new DebouncerMap();
   const duringSignalWrite = <T>(write: () => Promise<T>) => signalRegistry.duringWrite(write);
-  const nativeSyncUnsubscribe = nativeSyncController?.onEvent(({ event, payload }) => {
-    if (event !== "sync.status" || typeof payload !== "object" || payload === null) return;
-    const { state, action } = payload as { state?: unknown; action?: unknown };
-    // The native engine sends these after applying its startup or background writes.
-    if (state === "running" && (action === "pullNow" || action === "cloneNow")) {
-      signalRegistry.markAllChanged();
-    }
-  });
 
   // Create SyncEngine (for offline push)
   let syncEngine: SyncEngine | undefined;
@@ -1366,7 +1358,6 @@ function _buildRawClient<S extends DatafnSchema>(
     config.e2ee,
     syncEngine?.withLocalWrite.bind(syncEngine),
     syncEngine?.repairEpoch,
-    duringSignalWrite,
   );
 
   // Enhanced sync facade with start/stop/pullNow/cloneNow/reconcileNow
@@ -1382,7 +1373,7 @@ function _buildRawClient<S extends DatafnSchema>(
       try {
         if (nativeSyncController) {
           await awaitNativeBridgeReady();
-          await duringSignalWrite(() => nativeSyncController.start());
+          await nativeSyncController.start();
           syncStatusController.markReady();
           return;
         }
@@ -1413,7 +1404,7 @@ function _buildRawClient<S extends DatafnSchema>(
       try {
         if (nativeSyncController) {
           await awaitNativeBridgeReady();
-          await duringSignalWrite(() => nativeSyncController.pullNow());
+          await nativeSyncController.pullNow();
           syncStatusController.markReady();
           return;
         }
@@ -1433,7 +1424,7 @@ function _buildRawClient<S extends DatafnSchema>(
       try {
         if (nativeSyncController) {
           await awaitNativeBridgeReady();
-          await duringSignalWrite(() => nativeSyncController.cloneNow());
+          await nativeSyncController.cloneNow();
           syncStatusController.markReady();
           return;
         }
@@ -1453,7 +1444,7 @@ function _buildRawClient<S extends DatafnSchema>(
       try {
         if (nativeSyncController) {
           await awaitNativeBridgeReady();
-          await duringSignalWrite(() => nativeSyncController.reconcileNow());
+          await nativeSyncController.reconcileNow();
           syncStatusController.markReady();
           return;
         }
@@ -1857,7 +1848,6 @@ function _buildRawClient<S extends DatafnSchema>(
           }
         }
         extensionEventUnsubscribe?.();
-        nativeSyncUnsubscribe?.();
 
         // 6. Clear event bus
         syncStatusUnsubscribe();

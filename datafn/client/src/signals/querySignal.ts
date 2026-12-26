@@ -224,15 +224,6 @@ function deriveQueryFootprint(query: any, schema: DatafnSchema): Set<string> {
     footprint.add(query.resource);
   }
 
-  if (typeof query.relation === "string" && schema.relations) {
-    const match = findRelationMatch(schema, query.resource, query.relation);
-    if (match) {
-      for (const resource of endpointList(relationTargetEndpoint(match.relation, match.direction))) {
-        footprint.add(resource);
-      }
-    }
-  }
-
   // Parse select array for relation expansion tokens
   if (Array.isArray(query.select) && schema.relations) {
     for (const token of query.select) {
@@ -1094,7 +1085,6 @@ function createQuerySignal<T>(
       const phase = ctx?.phase;
       if (phase === "clone" || phase === "pull" || phase === "reconcile") {
         const affectedResources: string[] = ctx?.resources ?? [];
-        if (phase !== "pull" && affectedResources.length > 0) changedSinceRead = true;
         // Only refresh when specific resources that overlap with this signal's footprint
         // changed.  Removing the "length === 0" broadcast avoids refreshing all signals
         // (including KV) on every pull that returns no records (RC-3 / issue 2026-03-02-k7m4x9r8).

@@ -20,8 +20,6 @@ import { enumerateJoinStoreKeys, getJoinStoreKey, getRelationKeyName } from "@da
 import {
   applyCloneResult,
   applyPullResult,
-  pullRefreshResources,
-  type SyncWriteGuard,
   setCursorMonotonically,
   GLOBAL_CURSOR_KEY,
   type CloneResult,
@@ -503,7 +501,7 @@ export class SyncEngine {
     searchProvider?: SearchProvider,
     searchIndexVersion?: string,
     private e2ee?: DatafnE2eeConfig,
-    private duringSyncWrite: SyncWriteGuard = (write) => write(),
+    private duringOutboxWrite: <T>(write: () => Promise<T>) => Promise<T> = (write) => write(),
   ) {
     this.config = config;
     this.pushBatchSize = config?.pushBatchSize ?? 100;
@@ -1107,14 +1105,12 @@ export class SyncEngine {
                 (entry): entry is [string, string] => typeof entry[1] === "string",
               )
             : [];
-          await this.applyUnlessRepaired(epoch, () => this.duringSyncWrite(() =>
-            applyCloneResult(this.storage, result, {
-              markReady: continuations.length === 0,
-              // A clone may restart a table an earlier pass left incomplete;
-              // keep that pass's older cursor so a pull replays its gap.
-              keepEarliestCursor: true,
-            }),
-          ));
+          await this.applyUnlessRepaired(epoch, () => applyCloneResult(this.storage, result, {
+            markReady: continuations.length === 0,
+            // A clone may restart a table an earlier pass left incomplete;
+            // keep that pass's older cursor so a pull replays its gap.
+            keepEarliestCursor: true,
+          }));
           if (shouldManageSearchIndices) {
             if (!skipCloneIndexing) {
               for (const [resource, records] of Object.entries(result.data)) {
@@ -1582,7 +1578,6 @@ export class SyncEngine {
       let hasMore = true;
       let iterations = 0;
       let lastResult: any = null;
-      const refreshResources = new Set<string>();
 
       while (hasMore && iterations < maxIterations) {
         iterations++;
@@ -1628,8 +1623,7 @@ export class SyncEngine {
           const applying = this.withLocalWrite(async () => {
             // A repair applied since this response was read would be overwritten with older rows.
             if (await this.repairEpoch() !== repairsBefore) return false;
-            await applyPullResult(this.storage, lastResult, this.duringSyncWrite);
-            for (const resource of pullRefreshResources(lastResult, this.schema)) refreshResources.add(resource);
+            await applyPullResult(this.storage, lastResult);
             return true;
           });
           const applied = applying.then(
@@ -1738,7 +1732,9 @@ export class SyncEngine {
           phase: "pull",
           cursors: lastResult.cursors || {},
           cursorDelta,
-          resources: [...refreshResources].sort(),
+          resources: lastResult.records
+            ? Object.keys(lastResult.records).sort()
+            : [],
         },
       });
     } catch (err: any) {
@@ -2667,7 +2663,7 @@ export class SyncEngine {
     record: (response: any) => Promise<void>,
   ): Promise<any> {
     beforeSend();
-    const attempt = this.duringSyncWrite(async () => {
+    const attempt = this.duringOutboxWrite(async () => {
       // The sent mark is stored just before the request leaves, after any header, route and credential
       // setup that can still fail without sending anything.
       const response = await (this.remote instanceof DefaultHttpTransport

@@ -4,7 +4,7 @@
  * local write may have changed it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDatafnClient, type DatafnBridgeEventEnvelope, type DatafnClientConfig } from "../src/client.js";
+import { createDatafnClient, type DatafnClientConfig } from "../src/client.js";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 import { EventBus } from "../src/events/bus.js";
 import { DefaultHttpTransport } from "../src/transport/http.js";
@@ -378,213 +378,73 @@ describe("local writes while no one subscribes", () => {
   });
 });
 
-describe("sync write boundaries", () => {
-  it.each(["clone", "cloneNow", "push"] as const)("invalidates freshness before the %s hook finishes", async (operationName) => {
-    const storage = new MemoryStorageAdapter();
-    const phase = operationName === "cloneNow" ? "clone" : operationName;
-    let finishHook!: () => void;
-    const hookWait = new Promise<void>((resolve) => { finishHook = resolve; });
-    const afterSync = vi.fn((_ctx: unknown, syncPhase: string) => syncPhase === phase ? hookWait : undefined);
-    const client = createClient({
-      storage,
-      schema: {
-        ...schema,
-        resources: schema.resources.map((resource) => ({
-          ...resource,
-          isRemoteOnly: resource.name === "note",
-        })),
-      },
-      sync: { remote: "http://example.com", offlinability: operationName !== "clone", pushInterval: 1_000 },
-      plugins: [{ name: "hold-sync", runsOn: ["client"], afterSync }],
-    });
-    const transport = DefaultHttpTransport.prototype;
-    vi.spyOn(transport, "clone").mockResolvedValue({
-      ok: true,
-      result: { ok: true, data: { other: [{ id: "other:a", label: "new" }] }, cursors: { other: "1" } },
-    });
-
-    if (phase === "push") await client.sync.start();
-    const list = client.table("note").signal({}, fresh);
-    await visit(list);
-    let operation: Promise<unknown> | undefined;
-    try {
-      if (phase === "push") {
-        await storage.changelogAppend({
-          clientId: "test-client",
-          mutationId: "test-outbox-mutation",
-          timestampMs: Date.now(),
-          mutation: { resource: "other", version: 1, ...insert() },
-        });
-        await vi.advanceTimersByTimeAsync(1_000);
-      } else {
-        operation = operationName === "cloneNow" ? client.sync.cloneNow() : client.sync.clone({});
-        await settle();
-      }
-      expect(afterSync.mock.calls.some(([, syncPhase]) => syncPhase === phase)).toBe(true);
-      if (phase === "clone") {
-        expect(await storage.getRecord("other", "other:a")).toMatchObject({ label: "new" });
-      }
-      expect((await comeBack(list)).requests).toBe(1);
-    } finally {
-      finishHook();
-      await operation;
-      await settle();
-    }
+it("invalidates freshness before the outbox push hook finishes", async () => {
+  const storage = new MemoryStorageAdapter();
+  let finishHook!: () => void;
+  const hookWait = new Promise<void>((resolve) => { finishHook = resolve; });
+  const afterSync = vi.fn((_ctx: unknown, phase: string) => phase === "push" ? hookWait : undefined);
+  const client = createClient({
+    storage,
+    schema: {
+      ...schema,
+      resources: schema.resources.map((resource) => ({
+        ...resource,
+        isRemoteOnly: resource.name === "note",
+      })),
+    },
+    sync: { remote: "http://example.com", offlinability: true, pushInterval: 1_000 },
+    plugins: [{ name: "hold-sync", runsOn: ["client"], afterSync }],
+  });
+  vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
+    ok: true,
+    result: { ok: true, data: { other: [{ id: "other:a", label: "new" }] }, cursors: { other: "1" } },
   });
 
-  it.each(["pullNow", "start", "background pull"] as const)("invalidates a cached local read after native %s", async (operation) => {
-    const storage = Object.assign(new MemoryStorageAdapter(), { __datafnNativeBacked: true as const });
-    await storage.setHydrationState("note", "hydrating");
-    await storage.setHydrationState("note", "ready");
-    await storage.upsertRecord("note", { id: "note:a", label: "before" });
-    const write = () => storage.upsertRecord("note", { id: "note:a", label: "after" });
-    let onNativeEvent: ((event: DatafnBridgeEventEnvelope) => void) | undefined;
-    const unsubscribe = vi.fn();
-    const remote = Object.assign(new DefaultHttpTransport("http://example.com"), { __datafnNativeBacked: true as const });
-    const client = createClient({
-      storage,
-      sync: {
-        owner: "native",
-        mode: "sync",
-        offlinability: true,
-        remoteAdapter: remote,
-        native: {
-          remoteMode: "datafn-server",
-          expectedSchemaHash: "test-schema",
-          syncController: {
-            __datafnNativeBacked: true,
-            handshake: async () => ({
-              ok: true,
-              result: {
-                bridgeVersion: 1,
-                schemaHash: "test-schema",
-                namespace: "default",
-                storageBackend: "coredata",
-                syncOwner: "native",
-                remoteMode: "datafn-server",
-                indexedDbDisabled: true,
-                capabilities: ["storage", "remote", "sync", "events", "health"],
-              },
-            }),
-            pullNow: write,
-            start: write,
-            stop: async () => {},
-            cloneNow: async () => {},
-            reconcileNow: async () => {},
-            schedulePush: async () => {},
-            onEvent: (handler) => {
-              onNativeEvent = handler;
-              return unsubscribe;
-            },
-          },
-        },
-      },
+  await client.sync.start();
+  const list = client.table("note").signal({}, fresh);
+  await visit(list);
+  try {
+    await storage.changelogAppend({
+      clientId: "test-client",
+      mutationId: "test-outbox-mutation",
+      timestampMs: Date.now(),
+      mutation: { resource: "other", version: 1, ...insert() },
     });
-    const list = client.table("note").signal({}, fresh);
-    await visit(list);
-    expect(list.get()).toEqual([{ id: "note:a", label: "before" }]);
-    if (operation === "background pull") {
-      await write();
-      onNativeEvent?.({
-        protocol: "datafn-bridge/v1",
-        event: "sync.status",
-        payload: { state: "running", action: "pullNow", backend: "datafn-server", resources: ["note"] },
-      });
-    } else {
-      await client.sync[operation]();
-    }
-    await comeBack(list);
-    expect(list.get()).toEqual([{ id: "note:a", label: "after" }]);
-    await client.destroy();
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
-  });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(afterSync.mock.calls.some(([, phase]) => phase === "push")).toBe(true);
+    expect((await comeBack(list)).requests).toBe(1);
+  } finally {
+    finishHook();
+    await settle();
+  }
 });
 
-describe("pulling into storage", () => {
-  it.each([
-    ["an empty per-table pull", { records: { note: [], other: [] }, deleted: {}, cursors: { note: "1" } }, 0],
-    ["a per-table deletion", { records: {}, deleted: { other: ["other:a"] }, cursors: { other: "1" } }, 1],
-    ["a global-cursor change", { changes: [
-      { serverSeq: 1, resource: "other", id: "other:a", op: "upsert", record: { id: "other:a", label: "new" } },
-    ], nextCursor: "1" }, 1],
-  ])("handles %s", async (_name, result, requests) => {
-    const client = createClient({ storage: new MemoryStorageAdapter() });
-    const list = client.table("note").signal({}, fresh);
-    await visit(list);
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
-      ok: true,
-      result: { ok: true, ...result },
-    });
-    await client.sync.pull({});
-    expect((await comeBack(list)).requests).toBe(requests);
-    expect((await comeBack(list)).requests).toBe(0);
-  });
+it("refreshes a subscribed query after a pull with an empty record bucket", async () => {
+  const storage = new MemoryStorageAdapter();
+  await storage.setCursor("note", "1");
+  await storage.setHydrationState("note", "hydrating");
+  await storage.setHydrationState("note", "ready");
+  await storage.upsertRecord("note", { id: "note:a", label: "before" });
+  const client = createClient({ storage, sync: { remote: "http://example.com", offlinability: true } });
+  const list = client.table("note").signal({});
+  const leave = list.subscribe(() => {});
+  try {
+    await settle();
+    expect(list.get()).toEqual([{ id: "note:a", label: "before" }]);
 
-  it.each([
-    ["a join-only change", {
-      records: { note: [], tag: [] },
-      joins: { join_note_tags_tag: { upsert: [], delete: [{ from: "note:a", to: "tag:a" }] } },
-    }],
-    ["a change to the target record", {
-      records: { note: [], tag: [{ id: "tag:a", label: "new" }] },
-    }],
-  ] as const)("refreshes an open relation after %s", async (_name, result) => {
-    const client = createClient({ storage: new MemoryStorageAdapter() });
-    const list = client.table("note").relation("tags").signal("note:a");
-    const leave = list.subscribe(() => {});
-    await settle();
-    queried.length = 0;
-    const response = { ...result, deleted: {}, cursors: { tag: "1" }, ok: true } as const;
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({ ok: true, result: response });
-    await client.sync.pull({});
-    await settle();
-    leave();
-    expect(queried).toEqual(["note"]);
-  });
-
-  it.each([
-    ["relation filter", { filters: { "tags.label": "new" } }, "pull"],
-    ["bare relation projection", { select: ["label", "tags"] }, "pullNow"],
-  ] as const)("refreshes an open %s when only its related table changes", async (_name, query, operation) => {
-    const client = createClient({
-      storage: new MemoryStorageAdapter(),
-      sync: { remote: "http://example.com", offlinability: true },
-    });
-    const list = client.table("folder").signal(query);
-    const leave = list.subscribe(() => {});
-    await settle();
-    queried.length = 0;
-    vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
+    // A second tab already applied the edit in shared storage.
+    await storage.upsertRecord("note", { id: "note:a", label: "after" });
+    const pull = vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
       ok: true,
-      result: { ok: true, records: { folder: [], tag: [{ id: "tag:a", label: "new" }] }, deleted: {}, cursors: { tag: "1" } },
+      result: { ok: true, records: { note: [] }, deleted: {}, cursors: { note: "1" } },
     });
-    await client.sync[operation]({});
-    await settle();
-    leave();
-    expect(queried).toEqual(["folder"]);
-  });
-
-  it("invalidates a result after an applied page followed by a failed pull", async () => {
-    const storage = new MemoryStorageAdapter();
-    await storage.setCursor("other", "0");
-    const client = createClient({ storage, sync: { remote: "http://example.com", offlinability: true } });
-    const list = client.table("note").signal({}, fresh);
-    await visit(list);
-    const pull = vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValueOnce({
-      ok: true,
-      result: {
-        ok: true,
-        records: { other: [{ id: "other:a", label: "new" }] },
-        deleted: {},
-        cursors: { other: "1" },
-        hasMore: true,
-      },
-    }).mockRejectedValueOnce(new Error("next page failed"));
     await client.sync.pullNow();
-    expect(pull).toHaveBeenCalledTimes(2);
-    expect(await storage.getRecord("other", "other:a")).toMatchObject({ label: "new" });
-    expect((await comeBack(list)).requests).toBe(1);
-  });
+    await settle();
+    expect(pull).toHaveBeenCalledTimes(1);
+    expect(list.get()).toEqual([{ id: "note:a", label: "after" }]);
+  } finally {
+    leave();
+  }
 });
 
 describe("staleTimeMs above idleTtlMs", () => {
