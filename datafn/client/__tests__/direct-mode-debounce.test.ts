@@ -386,6 +386,21 @@ describe("direct-mode debounced writes", () => {
     expect(rows.has("task:a")).toBe(false);
   });
 
+  it("sends an edit saved by an app handler after an idle tab becomes hidden", async () => {
+    const { document } = stubPage();
+    create();
+    const held = deferred();
+    document.addEventListener("visibilitychange", () => {
+      void client.mutate(edit({ title: "hidden autosave" })).then(held.release);
+    }, { once: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    const sentWhileHidden = send.mock.calls.length;
+    await client.flush();
+    await held.wait;
+    expect(sentWhileHidden).toBe(1);
+  });
+
   it("joins adjacent edits after the first write in a page-close batch", async () => {
     const { window } = stubPage();
     const running = deferred();

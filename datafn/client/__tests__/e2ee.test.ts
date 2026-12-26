@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   KV_RESOURCE_NAME,
@@ -294,6 +295,7 @@ describe("DataFn E2EE client transforms", () => {
     try {
       const title = client.mutate({ ...edit, record: { title: "Draft" } });
       const notes = client.mutate({ ...edit, record: { notes: "Saved together" } });
+      await setImmediate();
       await client.flush();
       await Promise.all([title, notes]);
       expect(send).toHaveBeenCalledTimes(1);
@@ -305,6 +307,50 @@ describe("DataFn E2EE client transforms", () => {
       }));
     } finally {
       await client.destroy();
+    }
+  });
+
+  it.each([true, false])("releases a ready encrypted edit while a later one prepares (page close=%s)", async (closing) => {
+    const window = new EventTarget();
+    vi.stubGlobal("window", window);
+    vi.stubGlobal("document", new EventTarget());
+    vi.useFakeTimers();
+    let resumeEncryption!: () => void;
+    const preparing = new Promise<void>((resolve) => { resumeEncryption = resolve; });
+    const provider = createProvider();
+    const encrypt = provider.encrypt;
+    vi.spyOn(provider, "encrypt").mockImplementation(async (input) => {
+      if (input.field === "notes") await preparing;
+      return encrypt(input);
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({
+      ok: true, result: { ok: true, mutationId: "test-save" },
+    }));
+    const client = createDatafnClient({
+      schema,
+      sync: { remote: "https://test.invalid/datafn", http: { fetch } },
+      e2ee: { enabled: true, provider },
+    });
+    const edit = { operation: "merge", resource: "task", version: 1, id: "task:encrypted", debounceKey: "typing" };
+    try {
+      const ready = client.mutate({ ...edit, record: { title: "Send now" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).not.toHaveBeenCalled();
+      const later = client.mutate({ ...edit, record: { notes: "Preparing" } });
+      await vi.advanceTimersByTimeAsync(0);
+      if (closing) window.dispatchEvent(new Event("pagehide"));
+      const drain = closing ? undefined : client.flush();
+      await vi.advanceTimersByTimeAsync(0);
+      const sent = fetch.mock.calls.length;
+      resumeEncryption();
+      await Promise.all([ready, later, drain]);
+      expect(sent).toBe(1);
+      expect(fetch.mock.calls[0][1]?.keepalive === true).toBe(closing);
+    } finally {
+      resumeEncryption();
+      await client.destroy();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
     }
   });
 

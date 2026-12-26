@@ -228,7 +228,7 @@ function mergeDirectRecord(held: DfqlMutation, next: DfqlMutation): void {
 }
 
 export class DirectWriteQueue {
-  private jobs: { payload: unknown; save?: Save }[] = [];
+  private jobs: { save?: Save }[] = [];
   private drains: (() => void)[] = [];
   private active = 0;
   private ordered = false;
@@ -246,13 +246,13 @@ export class DirectWriteQueue {
     unwrapRemoteSuccess(parseDatafnRequest(write.kind, write.payload));
     const queued = this.ordered || this.drains.length || directEdit(write.payload);
     const payload = queued ? snapshotReadPayload(write.payload) : write.payload;
-    const job: { payload: unknown; save?: Save } = { payload };
+    const job: { save?: Save } = {};
     if (queued) {
       this.jobs.push(job);
       this.ordered = true;
     }
     const done: Promise<T> = Promise.resolve().then(() => work(payload, async (prepared, local) => {
-      if (!queued) return { reply: this.send(prepared, done) };
+      if (!queued) return { reply: this.send(prepared, done, false) };
       const readyAt = Date.now();
       const ms = (prepared.payload as DfqlMutation | null)?.debounceMs;
       const due = directEdit(prepared.payload) ? readyAt + (Number.isFinite(ms) ? Math.max(1, ms!) : 1500) : undefined;
@@ -276,14 +276,14 @@ export class DirectWriteQueue {
 
   pageChanged(state?: "hidden" | "closing"): void {
     if (state === "hidden" && this.page === "closing") return;
-    this.page = this.jobs.length ? state : undefined;
+    this.page = state;
     this.advance();
   }
 
-  private async send(write: DirectWrite, done: Promise<unknown>): Promise<unknown> {
+  private async send(write: DirectWrite, done: Promise<unknown>, keepalive = !!this.page): Promise<unknown> {
     this.active++;
     const release = () => { this.active--; this.advance(); };
-    try { return await this.sendDirectWrite(write, !!this.page); }
+    try { return await this.sendDirectWrite(write, keepalive); }
     finally { void done.then(release, release); }
   }
 
@@ -292,7 +292,6 @@ export class DirectWriteQueue {
     clearTimeout(this.timer);
     if (!this.jobs.length) {
       this.ordered = false;
-      this.page = undefined;
       for (const resolve of this.drains.splice(0)) resolve();
       return;
     }
@@ -311,13 +310,9 @@ export class DirectWriteQueue {
         next = this.jobs[1]?.save;
       }
       const wait = (first.due ?? 0) - Date.now();
-      if (!group.length && wait > 0 && !next) {
-        const following = this.jobs[1];
-        const canJoin = directEdit(following?.payload) && compatible(first.write.payload as DfqlMutation, following.payload);
-        if (canJoin || (!following && !this.drains.length && !this.page)) {
-          this.timer = setTimeout(() => this.advance(), Math.min(wait, MAX_TIMER_DELAY));
-          return;
-        }
+      if (!group.length && wait > 0 && !next && !this.drains.length && !this.page) {
+        this.timer = setTimeout(() => this.advance(), Math.min(wait, MAX_TIMER_DELAY));
+        return;
       }
       group.push(this.jobs.shift()!.save!);
     } while (this.page === "closing" && this.remote.sendKeepalive && group.length < 500 &&

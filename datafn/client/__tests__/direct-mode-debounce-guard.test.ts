@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
@@ -37,6 +38,7 @@ it.each([true, false])("applies the guard to the whole joined save (allow=%s)", 
     const outcomes = Promise.allSettled(Array.from({ length: 30 }, (_, index) =>
       client.mutate({ ...edit, record: index % 2 ? { title: saved.title } : { priority: saved.priority } }),
     ));
+    await setImmediate();
     await client.flush();
     expect(guard).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ record: saved }));
     for (const outcome of await outcomes) {
