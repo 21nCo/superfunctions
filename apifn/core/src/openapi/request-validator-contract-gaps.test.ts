@@ -420,7 +420,7 @@ describe("a $ref directly inside a components map", () => {
     const bad = { parameters: { $ref: "#/x-shared/parameters", P: query(loose) } };
     const behind = { $ref: "#/definitions", definitions: { components: bad }, "x-shared": shared };
     expect((await refusal(build({ $ref: `${url}#/components/parameters/P` }, {}, behind))).message)
-      .toBe(`Unsupported '#/definitions/components/parameters' of '${url}': a $ref directly inside`);
+      .toBe(`Unsupported '#' of '${url}': a $ref directly inside`);
     expect((await refusal(build({ $ref: "#/x-part/components/parameters/P" }, {}, shared, { "x-part": { components: bad } }))).message)
       .toBe("Unsupported '#/x-part/components/parameters': a $ref directly inside");
   });
@@ -431,7 +431,7 @@ describe("a $ref directly inside a components map", () => {
     for (const root of [{ $ref: `#/${key}` }, { $ref: "#/hop", hop: { $ref: `#/${key}` } }]) {
       const external = { ...root, [key]: part, good: shared, bad };
       const { message } = await refusal(build({ $ref: `${url}#/components/parameters/P` }, {}, external));
-      expect(message).toBe(`Unsupported '#/bad/parameters' of '${url}': a $ref directly inside`);
+      expect(message).toBe(`Unsupported '#' of '${url}': a $ref directly inside`);
     }
   });
 
@@ -450,7 +450,7 @@ describe("a $ref directly inside a components map", () => {
   });
 });
 
-describe("a definition that a name beside a $ref replaced", () => {
+describe("a definition found under a name beside a $ref", () => {
   const N = { type: "integer", minimum: 10 };
   const loose = { type: "integer", minimum: 1 };
   const base = { required: true, P: query(N), N, limits: { min: 10, types: ["integer"] }, list: [query(N)], item: { get: { parameters: [query(N)], ...ok } } };
@@ -475,97 +475,60 @@ describe("a definition that a name beside a $ref replaced", () => {
     expect((await refusal(build(item, names))).message).toBe("Unsupported '#/x-map': a $ref directly inside");
   });
 
-  it("is accepted where the name replaced nothing, or the parameter takes another name", async () => {
-    for (const [name, names] of [["Q", { Q: query(N), P: query(loose) }], ["P", { Q: query(loose) }]] as Array<[string, Json]>) {
-      const validator = await build(operation([{ $ref: `#/x-map/${name}` }]), names);
-      expect(get(validator, "/v?q=5").valid).toBe(false);
-      expect(get(validator, "/v?q=10").valid).toBe(true);
-    }
-    const undefinedName = { ...contract([query({ $ref: "#/x-map/N" })]), "x-base": { N: undefined }, "x-map": { $ref: "#/x-base", N } };
-    expect(get(await createOpenAPIRequestValidator(undefinedName), "/v?q=5").valid).toBe(false);
+  it("is refused also where the name replaces nothing, and does not matter where a parameter takes another name", async () => {
+    expect((await refusal(build(operation([{ $ref: "#/x-map/Q" }]), { Q: query(N) }))).message).toBe("Unsupported '#/x-map': a $ref directly inside");
+    const validator = await build(operation([{ $ref: "#/x-map/P" }]), { Q: query(loose) });
+    expect(get(validator, "/v?q=5").valid).toBe(false);
+    expect(get(validator, "/v?q=10").valid).toBe(true);
   });
 
-  it.each(["properties", "$defs"])("is not one that a schema with a $ref states in its own %s, or data beside a $ref", async (key) => {
-    const schemas = { Pet: { type: "object", [key]: { a: loose } }, Dog: { $ref: "#/components/schemas/Pet", [key]: { a: N } } };
-    const examples = { E: { value: { $ref: "#/x-other", schema: N } } };
-    for (const $ref of [`#/components/schemas/Dog/${key}/a`, "#/components/examples/E/value/schema"]) {
-      const document = { ...contract([query({ $ref })], { components: { schemas, examples } }), "x-other": { schema: loose } };
-      const validator = await createOpenAPIRequestValidator(document);
-      expect(get(validator, "/v?q=5").valid).toBe(false);
-      expect(get(validator, "/v?q=10").valid).toBe(true);
-    }
-  });
-
-  it("is found when a name holds a slash", async () => {
-    const joined = { "x-base": { a: { b: N } }, "x-map": { $ref: "#/x-base", "a/b": loose } };
-    const target = { "x-a/b": { P: { schema: N } }, "x-a/b/P": {}, "x-map": { $ref: "#/x-a/b", P: { schema: loose } } };
-    for (const [$ref, maps] of [["#/x-map/a/b", joined], ["#/x-map/P/schema", target]] as const) {
-      const { message } = await refusal(createOpenAPIRequestValidator({ ...contract([query({ $ref })]), ...maps }));
-      expect(message).toBe("Unsupported '#/x-map': a $ref directly inside");
-    }
+  it.each<[string, string, Json]>([
+    ["a name with a slash", "#/x-map/a/b", { "x-base": { a: { b: N } }, "x-map": { $ref: "#/x-base", "a/b": loose } }],
+    ["a target whose path has a slash", "#/x-map/P/schema", { "x-a/b": { P: { schema: N } }, "x-a/b/P": {}, "x-map": { $ref: "#/x-a/b", P: { schema: loose } } }],
+    ["a target that took such a name itself", "#/x-b/schema", { "x-base": { p: { schema: N } }, "x-a": { $ref: "#/x-base", p: {} }, "x-b": { $ref: "#/x-a/p", schema: loose } }],
+    ["example data", "#/components/examples/E/value/schema", { "x-base": { schema: N }, components: { examples: { E: { value: { $ref: "#/x-base", schema: loose } } } } }],
+    ["default data", "#/components/schemas/T/default/schema", { "x-base": { schema: N }, components: { schemas: { T: { default: { $ref: "#/x-base", schema: loose } } } } }],
+    ["an extension of a response named default", "#/components/responses/default/x-map/N", {
+      "x-base": { N }, components: { responses: { default: { description: "OK", "x-map": { $ref: "#/x-base", N: loose } } } },
+    }],
+  ])("is refused through %s", async (_label, $ref, parts) => {
+    expect((await refusal(createOpenAPIRequestValidator({ ...contract([query({ $ref })]), ...parts }))).message).toMatch(/: a \$ref directly inside$/);
   });
 });
 
-describe("a schema that states its own parts beside a $ref", () => {
+describe("a part that a schema or map states beside its $ref", () => {
   const N = { type: "integer", minimum: 10 };
   const loose = { type: "integer", minimum: 1 };
   const url = "https://example.invalid/parts.json";
   const to = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+  const withExternal = (parameter: Json, external: Json) =>
+    createOpenAPIRequestValidator(contract([parameter]), { externalReferences: new Map([[url, JSON.stringify(external)]]) });
 
-  it.each<[string, Json, Json, string]>([
-    ["properties", { type: "object", properties: { a: loose } }, { properties: { a: N } }, "properties/a"],
-    ["$defs", { type: "object", $defs: { a: loose } }, { $defs: { a: N } }, "$defs/a"],
-    ["items", { type: "array", items: loose }, { items: N }, "items"],
-  ])("gives a parameter the limits written there, in any order: %s", async (_label, Pet, own, part) => {
-    const uses = { List: { type: "array", items: to("Pet") }, Holder: { type: "object", properties: { l: to("Pet") } } };
-    const Dog = { ...to("Pet"), ...own };
-    for (const schemas of [{ ...uses, Pet, Dog }, { Dog, ...uses, Pet }]) {
-      const { paths, ...rest } = contract([query({ $ref: `#/components/schemas/Dog/${part}` })], { components: { schemas } });
-      const { components, ...head } = rest;
-      for (const document of [{ ...head, components, paths }, { ...head, paths, components }]) {
-        const validator = await createOpenAPIRequestValidator(document);
-        expect(get(validator, "/v?q=5").valid).toBe(false);
-        expect(get(validator, "/v?q=10").valid).toBe(true);
-      }
+  // The parser can return the part of the target instead, depending on the order of the document.
+  it.each(["properties/a", "$defs/a", "items", "propertyNames", "not"])("is refused as the schema of a parameter: %s", async (part) => {
+    const [keyword, name] = part.split("/") as [string, string?];
+    const stated = (schema: Json) => ({ [keyword]: name ? { [name]: schema } : schema });
+    for (const [target, own] of [[loose, N], [N, loose]] as Array<[Json, Json]>) {
+      const { message } = await refusal(create(to(`Dog/${part}`), { Pet: stated(target), Dog: { ...to("Pet"), ...stated(own) } }));
+      expect(message).toBe("Unsupported '#/components/schemas/Dog': a $ref directly inside");
+      expect((await refusal(withExternal(query({ $ref: `${url}#/map/${part}` }), { base: stated(target), map: { $ref: "#/base", ...stated(own) } }))).message)
+        .toBe(`Unsupported '#/map' of '${url}': a $ref directly inside`);
     }
-  });
-
-  it.each<[string, Json, Json]>([
-    ["m/items", { items: query(loose) }, { items: query(N) }],
-    ["m/definitions/P", { definitions: { P: query(loose) } }, { definitions: { P: query(N) } }],
-  ])("is not a map that holds a parameter under %s", async (pointer, names, n) => {
-    const externalReferences = new Map([[url, JSON.stringify({ m: { $ref: "#/n", ...names }, n })]]);
-    const { message } = await refusal(createOpenAPIRequestValidator(contract([{ $ref: `${url}#/${pointer}` }]), { externalReferences }));
-    expect(message).toBe(`Unsupported '#/m' of '${url}': a $ref directly inside`);
-  });
-
-  it("is not a map that holds schemas under a name such as items", async () => {
-    const external = { map: { $ref: "#/base", items: { N: loose } }, base: { items: { N } } };
-    const externalReferences = new Map([[url, JSON.stringify(external)]]);
-    const { message } = await refusal(createOpenAPIRequestValidator(contract([query({ $ref: `${url}#/map/items/N` })]), { externalReferences }));
-    expect(message).toBe(`Unsupported '#/map' of '${url}': a $ref directly inside`);
-  });
-
-  it.each([
-    "items", "additionalProperties", "propertyNames", "contains", "contentSchema", "unevaluatedItems", "unevaluatedProperties", "not", "if", "then", "else",
-  ])("may state %s, which is not taken for a name in a map", async (keyword) => {
-    const schemas = { Pet: { [keyword]: loose }, Dog: { ...to("Pet"), [keyword]: N } };
-    const validator = await create(to(`Dog/${keyword}`), schemas);
+    const validator = await create(to(`Dog/${part}`), { Pet: stated(loose), Dog: stated(N) });
     expect(get(validator, "/v?q=5").valid).toBe(false);
-    expect(get(validator, "/v?q=10").valid).toBe(true);
-    const names = { Pet: { type: "object", properties: { [keyword]: N } }, Dog: { type: "object", properties: { ...to("Pet/properties"), [keyword]: loose } } };
-    expect((await refusal(create(to(`Dog/properties/${keyword}`), names))).message).toBe("Unsupported '#/components/schemas/Dog/properties': a $ref directly inside");
   });
 
-  it("is not the components of an external document or a map in them", async () => {
-    for (const [pointer, components, base] of [
-      ["schemas/items", { schemas: { $ref: "#/base", items: loose } }, { items: N }],
-      ["properties/N", { $ref: "#/base", properties: { N: loose } }, { properties: { N } }],
-    ] as Array<[string, Json, Json]>) {
-      const externalReferences = new Map([[url, JSON.stringify({ components, base })]]);
-      const { message } = await refusal(createOpenAPIRequestValidator(contract([query({ $ref: `${url}#/components/${pointer}` })]), { externalReferences }));
-      expect(message).toContain("a $ref directly inside");
+  it("is refused as a parameter", async () => {
+    const external = { m: { $ref: "#/n", items: query(loose) }, n: { items: query(N) } };
+    expect((await refusal(withExternal({ $ref: `${url}#/m/items` }, external))).message).toBe(`Unsupported '#/m' of '${url}': a $ref directly inside`);
+  });
+
+  it("is refused in a file whose root refers to its own definitions, which can give each its own place instead", async () => {
+    for (const $ref of [url, `${url}#/definitions/N`]) {
+      const { message } = await refusal(withExternal(query({ $ref }), { $ref: "#/definitions/N", definitions: { N } }));
+      expect(message).toBe(`Unsupported '#' of '${url}': a $ref directly inside`);
     }
+    expect(get(await withExternal(query({ $ref: `${url}#/definitions/N` }), { definitions: { N } }), "/v?q=5").valid).toBe(false);
   });
 
   it("does not matter in the items of a single value", async () => {
@@ -573,6 +536,21 @@ describe("a schema that states its own parts beside a $ref", () => {
     const validator = await createOpenAPIRequestValidator({ ...contract([query({ ...N, items: { $ref: "#/x-map/N" } })]), ...maps });
     expect(get(validator, "/v?q=5").valid).toBe(false);
   });
+
+  it("is not needed for a refusal in the components of an external document that a parameter uses", async () => {
+    for (const [components, name] of [[{ schemas: { $ref: "#/base/schemas" } }, "components map 'schemas'"], [{ $ref: "#/base" }, "components"]] as Array<[Json, string]>) {
+      const { message } = await refusal(withExternal(query({ $ref: `${url}#/components/schemas/N` }), { components, base: { schemas: { N } } }));
+      expect(message).toBe(`Unsupported ${name} of '${url}': a $ref directly inside`);
+    }
+  });
+});
+
+it("reads a limit that a reference takes from a string, as the parser does", async () => {
+  const text = { "x-text": "a123456789" };
+  const long = await createOpenAPIRequestValidator({ ...contract([query({ type: "integer", minimum: { $ref: "#/x-text/length" } })]), ...text });
+  expect(["/v?q=9", "/v?q=10"].map((url) => get(long, url).valid)).toEqual([false, true]);
+  const first = await createOpenAPIRequestValidator({ ...contract([query({ type: "string", pattern: { $ref: "#/x-text/0" } })]), ...text });
+  expect(["/v?q=b", "/v?q=a"].map((url) => get(first, url).valid)).toEqual([false, true]);
 });
 
 it("refuses a replaced name before it skips a header or merges parameters", async () => {
@@ -596,24 +574,6 @@ it("prepares an object that is both an operation and a schema once for each", as
   for (const document of [{ openapi, info, paths, components }, { openapi, info, components, paths }]) {
     expect(get(await createOpenAPIRequestValidator(document), "/v?q=5").valid).toBe(false);
   }
-});
-
-it("tells an extension from example data by the keyword, not by a name in a map", async () => {
-  const N = { type: "integer", minimum: 10 };
-  const map = { $ref: "#/x-base", schema: { type: "integer", minimum: 1 } };
-  const base = { "x-base": { schema: N }, "x-more": { "x-map": map } };
-  const response = { description: "OK", "x-map": map };
-  for (const [$ref, components] of [
-    ["#/components/responses/default/x-map/schema", { responses: { default: response } }],
-    ["#/components/examples/E/value/x-map/schema", { examples: { E: { value: { $ref: "#/x-more" } } } }],
-    ["#/components/schemas/example/x-map/schema", { schemas: { example: { type: "object", "x-map": map } } }],
-  ] as Array<[string, Json]>) {
-    const { message } = await refusal(createOpenAPIRequestValidator({ ...contract([query({ $ref })], { components }), ...base }));
-    expect(message).toContain("/x-map': a $ref directly inside");
-  }
-  const schemas = { "x-C": { type: "object", examples: [{ ...map, schema: N }] } };
-  const document = { ...contract([query({ $ref: "#/components/schemas/x-C/examples/0/schema" })], { components: { schemas } }), ...base };
-  expect(get(await createOpenAPIRequestValidator(document), "/v?q=5").valid).toBe(false);
 });
 
 it("keeps the limits of the target when a __proto__ stands beside its $ref", async () => {

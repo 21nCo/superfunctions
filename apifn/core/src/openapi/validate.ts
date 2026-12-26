@@ -18,8 +18,8 @@ export interface OpenAPISource {
   readonly value: unknown;
   /** The fields beside each `$ref` of the chain, which replace those of its target. */
   readonly refSiblings: readonly string[];
-  /** The map with a `$ref` in which the chain takes a name that replaced a definition of the `$ref`'s target. */
-  readonly replacedIn?: string;
+  /** The object with a `$ref` in which the chain takes a name beside that `$ref`. */
+  readonly takenIn?: string;
   member(key: string): OpenAPISource;
 }
 
@@ -54,19 +54,8 @@ interface ReferenceTarget {
   source: ReferenceDocument;
   path?: ReferencePath;
   importSite?: ReferenceSite;
-  taken?: readonly TakenName[];
+  takenIn?: string;
   inSchema?: boolean;
-  inExtension?: boolean;
-}
-
-/** A name that a pointer took beside a `$ref`, with the tokens from that name on. */
-interface TakenName {
-  ref: string;
-  source: ReferenceDocument;
-  path?: ReferencePath;
-  /** How the object with the `$ref` is read. */
-  mode: OpenAPIReferenceMode;
-  tokens: readonly string[];
 }
 
 interface PreparedReferenceTarget extends ReferenceTarget {
@@ -99,7 +88,8 @@ interface PointerOptions {
   aliases?: Set<object>;
   directAlias?: object;
   importSite?: ReferenceSite;
-  start?: ReferenceTarget;
+  /** Also look into strings, as Swagger Parser does. */
+  inStrings?: boolean;
 }
 
 class ReferencePreparationError extends Error {
@@ -282,19 +272,6 @@ const COMPONENT_MAPS = [
   "schemas", "responses", "parameters", "examples", "requestBodies", "headers", "securitySchemes", "links", "callbacks", "pathItems",
 ];
 
-/** The keywords under which a schema states schemas of its own: by name or index, or directly. */
-const SCHEMA_MAPS = new Set(["$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "prefixItems", "allOf", "anyOf", "oneOf"]);
-const SUBSCHEMAS = new Set([
-  "items", "additionalProperties", "propertyNames", "contains", "contentSchema", "unevaluatedItems", "unevaluatedProperties", "not", "if", "then", "else",
-]);
-
-/** Whether the tokens lead from a schema to one of its own. Such a schema stands beside a `$ref` and replaces nothing. */
-function leadToSubschema([keyword, ...rest]: readonly string[]): boolean {
-  if (SCHEMA_MAPS.has(keyword) && rest.length) rest.shift();
-  else if (!SUBSCHEMAS.has(keyword)) return false;
-  return !rest.length || leadToSubschema(rest);
-}
-
 /** Objects are prepared once for each way they are read. In a schema, a custom keyword holds no Reference Object. */
 const contextOf = ({ mode, inSchema }: Pick<ReferenceTarget, "mode" | "inSchema">) => (inSchema ? `${mode} in schema ` : mode);
 
@@ -306,17 +283,14 @@ function hasReference(value: unknown): value is { $ref: string } {
 export function findComponentsReference({ components }: OpenAPIDocument): string | undefined {
   if (typeof components !== "object" || components === null) return undefined;
   const map = COMPONENT_MAPS.find((name) => hasReference(Reflect.get(components, name)));
-  if (map) return placeName(["components", map]);
-  return hasReference(components) ? placeName(["components"]) : undefined;
+  if (map) return componentsName(["components", map]);
+  return hasReference(components) ? "components" : undefined;
 }
 
-/** Names a map of a document for a message. */
-function placeName(keys: string[], uri?: string): string {
-  const [first, map] = keys;
-  const place = first !== "components" || keys.length > 2 || (map !== undefined && !COMPONENT_MAPS.includes(map))
-    ? `'${encodePointer(keys)}'`
-    : map === undefined ? "components" : `components map '${map}'`;
-  return uri === undefined ? place : `${place} of '${uri}'`;
+/** Names the `components` of a document, or one of their maps, for a message. */
+function componentsName([first, map, ...rest]: string[]): string | undefined {
+  if (first !== "components" || rest.length || (map !== undefined && !COMPONENT_MAPS.includes(map))) return undefined;
+  return map === undefined ? "components" : `components map '${map}'`;
 }
 
 function restoreReferenceCopies(document: object, { field, targets, originals }: ReferenceCopies): void {
@@ -385,21 +359,20 @@ function prepareReferences(
 
   function pointerTarget(
     source: ReferenceDocument, tokens: string[],
-    { aliases = new Set<object>(), directAlias, importSite: outerSite, start }: PointerOptions
+    { aliases = new Set<object>(), directAlias, importSite: outerSite, inStrings }: PointerOptions
   ): PointerLookup {
-    let { value, mode, path }: ReferenceTarget = start ?? { value: source.value, mode: "node", source };
+    let value = source.value;
+    let mode: OpenAPIReferenceMode = "node";
+    let path: ReferencePath | undefined;
     let importSite: ReferenceSite | undefined;
     let throughLiteralAlias = false;
-    let taken: readonly TakenName[] = [];
-    let inExtension = false;
-    /** The names taken so far and, unless this is example data, one beside this `$ref`. */
-    const takenBeside = (ref: string): readonly TakenName[] =>
-      mode === "literal" && !inExtension ? taken : [...taken, { ref, source, path, mode, tokens: [] }];
+    let takenIn: string | undefined;
+    const place = () =>
+      (componentsName(pathKeys(path)) ?? `'${encodePointer(pathKeys(path))}'`) + (source.uri === undefined ? "" : ` of '${source.uri}'`);
     const matched: string[] = [];
     const unresolved = (index: number, target?: "reference"): PointerLookup =>
       ({ tokens: [...matched, ...tokens.slice(index)], target });
     for (let index = 0; index < tokens.length; index += 1) {
-      const first = index;
       // Follow aliases before looking up remaining tokens, keeping siblings
       // that Swagger Parser gives precedence over the referenced object.
       const chain = new Set(aliases);
@@ -435,14 +408,15 @@ function prepareReferences(
           aliasTargets.set(value, target);
         }
         if (target.value === value) break;
-        const beside = { source, path, importSite, taken: takenBeside(value.$ref) };
+        const beside = { source, path, importSite, takenIn: takenIn ?? place() };
         for (const [key, sibling] of Object.entries(value)) {
           if (key !== "$ref" && !overrides.has(key)) {
             overrides.set(key, { value: sibling, mode: referenceChildMode(value, mode, key, sibling), ...beside });
           }
         }
-        taken = [...taken, ...target.taken ?? []];
-        inExtension = target.inExtension ?? false;
+        // An external document read as an OpenAPI document may not have a `$ref` for its component names either.
+        if (source !== root && componentsName(pathKeys(path))) takenIn = beside.takenIn;
+        takenIn ??= target.takenIn;
         // A generic alias inherits the target's context. Literal values can
         // also be selected by a schema pointer, so retain that caller context.
         if ((mode === "node" || mode === "literal") && target.mode !== "literal") mode = target.mode;
@@ -452,6 +426,7 @@ function prepareReferences(
         path = target.path;
         value = target.value;
       }
+      if (inStrings && typeof value === "string") value = Object(value);
       if (typeof value !== "object" || value === null) return unresolved(index);
       const parent = overrides.size
         ? { ...value, ...Object.fromEntries([...overrides].map(([key, entry]) => [key, entry.value])) }
@@ -472,19 +447,16 @@ function prepareReferences(
       if (sibling) {
         source = sibling.source;
         importSite = sibling.importSite;
-        taken = sibling.taken ?? [];
+        takenIn = sibling.takenIn;
       } else if (hasReference(value)) {
-        // A `$ref` that was not followed, in an extension or in a cycle.
-        taken = takenBeside(value.$ref);
+        // A `$ref` that was not followed, in data or in a cycle.
+        takenIn ??= place();
       }
-      taken = taken.map((name) => ({ ...name, tokens: [...name.tokens, ...tokens.slice(first, index + 1)] }));
       path = { key, parent: sibling ? sibling.path : path };
-      const wasData = mode === "literal";
       mode = sibling?.mode ?? referenceChildMode(parent, mode, key, child);
-      if (!wasData) inExtension = key.startsWith("x-");
       value = child;
     }
-    return { tokens: matched, target: { value, mode, source, path, importSite, taken, inExtension }, throughLiteralAlias };
+    return { tokens: matched, target: { value, mode, source, path, importSite, takenIn }, throughLiteralAlias };
   }
 
   function lookupPointer(
@@ -552,43 +524,30 @@ function prepareReferences(
     return preparedRef;
   }
 
-  /** Whether the `$ref` beside a taken name also leads to a definition at the pointer's place. */
-  function replacesDefinition({ ref, source, tokens }: TakenName): boolean {
-    try {
-      const destination = location(source, ref);
-      const { target: start } = lookupPointer(destination.source, destination.fragment);
-      if (!start || start === "reference") return false;
-      const { target } = pointerTarget(start.source, [...tokens], { start });
-      return target !== undefined && target !== "reference" && target.value !== undefined;
-    } catch {
-      return false; // No definition can be reached there.
-    }
-  }
-
   /** Follows the `$ref`s of a value in the documents as written, which preparing them leaves unchanged. */
   function sourceOf(start: ReferenceTarget): OpenAPISource {
     const refSiblings: string[] = [];
     const chain = new Set<unknown>();
     let current = start;
-    let replaced: TakenName | undefined;
+    let takenIn: string | undefined;
     while (start.mode !== "literal" && hasReference(current.value) && (current.value.$ref || current.source !== root) && !chain.has(current.value)) {
       chain.add(current.value);
       refSiblings.push(...Object.keys(current.value).filter((key) => key !== "$ref" && key !== "__proto__"));
       const destination = location(current.source, current.value.$ref);
-      const { target } = lookupPointer(destination.source, destination.fragment);
+      const { target } = lookupPointer(destination.source, destination.fragment, { inStrings: true });
       if (!target || target === "reference") break;
       current = target;
-      replaced ??= target.taken?.find((name) => !(start.inSchema && name.mode === "node" && leadToSubschema(name.tokens)) && replacesDefinition(name));
+      takenIn ??= target.takenIn;
     }
     const { value, source } = current;
     return {
       value,
       refSiblings,
-      replacedIn: replaced && placeName(pathKeys(replaced.path), replaced.source.uri),
+      takenIn,
       member: (key) => {
         if (typeof value !== "object" || value === null || !Object.hasOwn(value, key)) return sourceOf({ value: undefined, mode: "literal", source });
         const child: unknown = Reflect.get(value, key);
-        return sourceOf({ value: child, mode: referenceChildMode(value, start.mode, key, child), source, inSchema: key === "schema" || key === "items" });
+        return sourceOf({ value: child, mode: referenceChildMode(value, start.mode, key, child), source });
       },
     };
   }

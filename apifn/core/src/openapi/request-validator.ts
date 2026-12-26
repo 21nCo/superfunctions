@@ -419,7 +419,7 @@ function mergeParameters(
   const add = (list: Array<ParameterObject | { $ref: string }> | undefined, holder: OpenAPISource) => {
     if (!Array.isArray(list)) return;
     const listSource = holder.member("parameters");
-    refuseReplaced(listSource);
+    refuseTaken(listSource);
     for (const [index, entry] of list.entries()) {
       if (!entry || "$ref" in entry || (entry.in !== "path" && entry.in !== "query" && entry.in !== "header" && entry.in !== "cookie")) {
         throw new OpenAPIRequestValidatorContractError(`Unsupported parameter declaration in '${pathTemplate}'`);
@@ -965,7 +965,7 @@ const PATHS_FIELDS = { has: (field: string) => field.startsWith("/") };
 
 /**
  * Dereferencing let a field beside a `$ref` replace the same field of the referenced object, so its limits may be gone.
- * Also refuses a definition, here or as the value of one of the fields, that a name beside a `$ref` replaced.
+ * Also refuses an object that a pointer found under a name beside a `$ref`: it can replace a definition in the same way.
  */
 function refuseRefSiblings(source: OpenAPISource, fields: { has(field: string): boolean }, what: string): void {
   const siblings = [...new Set(source.refSiblings)].filter((field) => fields.has(field));
@@ -974,17 +974,17 @@ function refuseRefSiblings(source: OpenAPISource, fields: { has(field: string): 
       `Unsupported ${what}: ${siblings.map((field) => `'${field}'`).join(", ")} beside a $ref`,
     );
   }
-  refuseReplaced(source);
+  refuseTaken(source);
 }
 
-function refuseReplaced(source: OpenAPISource): void {
-  if (source.replacedIn) throw new OpenAPIRequestValidatorContractError(`Unsupported ${source.replacedIn}: a $ref directly inside`);
+function refuseTaken(source: OpenAPISource): void {
+  if (source.takenIn) throw new OpenAPIRequestValidatorContractError(`Unsupported ${source.takenIn}: a $ref directly inside`);
 }
 
-/** The fields of an object, and the items of those that are lists, as the documents state them. Refuses a replaced one. */
+/** The fields of an object, and the items of those that are lists, as the documents state them. Refuses one found beside a `$ref`. */
 function statedFields(source: OpenAPISource, fields: Iterable<string>): Record<string, unknown> {
   const stated = (member: OpenAPISource): unknown => {
-    refuseReplaced(member);
+    refuseTaken(member);
     return Array.isArray(member.value) ? member.value.map((_item, index) => stated(member.member(String(index)))) : member.value;
   };
   return Object.fromEntries([...fields].map((field) => [field, stated(source.member(field))]));
@@ -1000,7 +1000,7 @@ const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
   ].map((key) => [key, isAnyValue] as const),
 ]);
 
-/** Reads a schema from the documents: for a part of a schema with a `$ref`, the parser can return that of its target. */
+/** Reads a schema from the documents as written, which the resolved copy need not match beside a `$ref`. */
 function readSchema(where: string, facts: ContractFacts, source: OpenAPISource): Record<string, unknown> {
   if (!isPlainRecord(source.value)) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: declare a schema object with a type`);
