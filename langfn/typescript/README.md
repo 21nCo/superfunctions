@@ -36,6 +36,44 @@ console.log(response.content);
 
 Swap `MockChatModel` for a provider model such as `OpenAIChatModel` from `langfn/models` to call a real model.
 
+## OpenAI options
+
+`OpenAIChatModel` takes a temperature, an output limit and a JSON output format. They apply to every `complete()`,
+`chat()` and `stream()` call of that model. `OpenAIEmbeddings` takes the vector size.
+
+```typescript
+import { OpenAIChatModel } from "langfn/models";
+import { OpenAIEmbeddings } from "langfn/rag";
+
+const apiKey = process.env.OPENAI_API_KEY;
+
+const model = new OpenAIChatModel({
+  apiKey,
+  temperature: 0,
+  maxTokens: 500,
+  responseFormat: {
+    type: "json_schema",
+    name: "city",
+    strict: true,
+    schema: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+      additionalProperties: false
+    }
+  }
+});
+
+const embeddings = new OpenAIEmbeddings({ apiKey, model: "text-embedding-3-large", dimensions: 1536 });
+```
+
+- `responseFormat: { type: "json_object" }` asks for any JSON object; the prompt must then mention JSON.
+- `OpenAIEmbeddings` also takes `organization` and `project`, as `OpenAIChatModel` does.
+- `embedDocuments()` throws a `ProviderError` when the answer does not hold exactly one vector for each text.
+- Options you leave out are not sent.
+- A completion `cache` on the client is looked up by prompt, provider, model name and metadata, not by these options. Give
+  models with different options their own cache.
+
 ## Imports
 
 The root export is the client; each area of the SDK has its own subpath.
