@@ -12,6 +12,7 @@ let shadow: ShadowRoot;
 function append(parent: ParentNode, id: string): HTMLElement {
   const element = document.createElement('div');
   element.id = id;
+  element.textContent = id;
   parent.append(element);
   return element;
 }
@@ -107,6 +108,33 @@ describe('modal isolation around a nested portal container', () => {
     modal.destroy();
     expect(isolated(background, host, main, sibling)).toEqual([false, false, false, false]);
     expect(main.style.pointerEvents).toBe('');
+  });
+
+  it('isolates within a separate popup wrapper and leaves an empty target ready for a later popup', () => {
+    const dialogs = append(app, 'dialogs');
+    const dialog = append(dialogs, 'dialog');
+    const popovers = append(app, 'popovers');
+    const related = append(append(popovers, 'popup-container'), 'related');
+    related.setAttribute('data-uifn-portal-id', 'test-related');
+    const backgroundInWrapper = append(popovers, 'background-in-wrapper');
+    backgroundInWrapper.setAttribute('aria-hidden', 'false');
+    backgroundInWrapper.style.pointerEvents = 'auto';
+    const lateTarget = document.createElement('div');
+    app.append(lateTarget);
+
+    const modal = openModal(dialog, document, dialog);
+    expect(isolated(popovers, related, backgroundInWrapper)).toEqual([false, false, true]);
+    expect(lateTarget.hasAttribute('aria-hidden')).toBe(false);
+    expect(lateTarget.inert).toBeFalsy();
+
+    const latePopup = append(lateTarget, 'late');
+    latePopup.setAttribute('data-uifn-portal-id', 'test-late');
+    expect(lateTarget.style.pointerEvents).toBe('');
+    modal.destroy();
+
+    expect(backgroundInWrapper.getAttribute('aria-hidden')).toBe('false');
+    expect(backgroundInWrapper.inert).toBe(false);
+    expect(backgroundInWrapper.style.pointerEvents).toBe('auto');
   });
 
   it('keeps isolating lower modals in a shared container', () => {
