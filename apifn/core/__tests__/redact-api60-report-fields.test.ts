@@ -376,8 +376,12 @@ describe("standalone-redact-body-derived-pieces-not-registered", () => {
   it.each([
     ["inside", "pretend>hidden", (url: string) => `<password>${url}</password>`, taggedOutput],
     ["inside with a literal less-than sign", "test<+stub", (url: string) => `<password>${url}</password>`, taggedOutput],
+    ["inside with <b> in the password", "test<b>stub", (url: string) => `<password>${url}</password>`, taggedOutput],
+    ["inside with <stub> in the password", "aa<stub>bb", (url: string) => `<password>${url}</password>`, taggedOutput],
     ["before", "plainpass", (url: string) => `${url}${tagged}`, `${REDACTED}${taggedOutput}`],
     ["before with a literal less-than sign", "test<stub", (url: string) => `${url}${tagged}`, `${REDACTED}${taggedOutput}`],
+    ["before with <b> in the password", "test<b>stub", (url: string) => `${url}${tagged}`, `${REDACTED}${taggedOutput}`],
+    ["before with <stub> in the password", "aa<stub>bb", (url: string) => `${url}${tagged}`, `${REDACTED}${taggedOutput}`],
     ["inside an unclosed element", "testplainpass", (url: string) => `<password>${url}`, `<password>${REDACTED}`, true],
   ] as const)("retains URL userinfo masked %s a credential element", (_position, password, wrap, masked, unclosed) => {
     const source = wrap(`https://test-user:${password}@example.test/x`);

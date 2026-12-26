@@ -1169,12 +1169,22 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
     if (inside || (e < elements.length && elements[e][0] < end)) {
       const replayPrefix = (bound: number): void => {
         if (!captured || bound <= start) return;
-        // Only a tag label or the enclosing attribute's quote ends the reading. Angle brackets can occur in userinfo.
+        // A tag-shaped run in userinfo does not end the reading.
         const prefix = text.slice(start, bound);
         const quote = text[start - 1];
-        const tag = firstTagStart(prefix);
+        const scheme = schemeOf(prefix);
+        const schemeEnd = scheme?.length ?? 0;
+        const afterScheme = prefix.slice(schemeEnd);
+        const slashes = /^[\\/\t\r\n]*/.exec(afterScheme)![0];
+        const hasAuthority = scheme !== "file:" && (
+          (scheme !== undefined && SPECIAL_SCHEMES.has(scheme)) || /^[\t\r\n]*[\\/][\t\r\n]*[\\/]/.test(slashes)
+        );
+        const authority = hasAuthority ? afterScheme.slice(slashes.length).split(/[\\/?#]/, 1)[0] : "";
+        const at = authority.lastIndexOf("@");
+        const tagStart = at < 0 ? 0 : schemeEnd + slashes.length + at + 1;
+        const tag = firstTagStart(prefix.slice(tagStart));
         const quoteEnd = quote === "'" || quote === '"' ? prefix.indexOf(quote) : -1;
-        const stop = Math.min(tag < 0 ? prefix.length : tag, quoteEnd < 0 ? prefix.length : quoteEnd);
+        const stop = Math.min(tag < 0 ? prefix.length : tagStart + tag, quoteEnd < 0 ? prefix.length : quoteEnd);
         if (stop === prefix.length && bound === end) captured();
         else for (const [, , , replay] of urlTokenEdits(prefix.slice(0, stop), ctx)) replay?.();
       };
