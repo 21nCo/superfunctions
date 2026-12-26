@@ -3,29 +3,40 @@ export const MAX_PATTERN_VALUE_LENGTH = 1000;
 
 /** The most match steps an accepted pattern may need on a value of that length: a few milliseconds of work. */
 const MAX_STEPS = 5_000_000;
-/** The most sequences the alternatives of one pattern may expand to. */
-const MAX_SEQUENCES = 1000;
+/** A class written with more characters than this can hold as many ranges as a Unicode property set. */
+const LONG_CLASS = 100;
+/**
+ * Steps charged for one Unicode property set or long class, which engines compile during the first matches. Without a
+ * leading ^ they also build a search table from several sets at once, which costs far more.
+ */
+const LARGE_SET_STEPS = 80_000;
+const UNANCHORED_LARGE_SET_STEPS = 2_400_000;
+/** The most items copied while one pattern is expanded, which bounds the work at creation. */
+const MAX_EXPANSION = 200_000;
 /** The largest character class that can count as the required character between two repetitions. */
-const MAX_MEMBERS = 1000;
+const MAX_MEMBERS = 100;
 
 /**
  * One character position. `cost` is its share of the step limit: engines test Unicode property sets and long
- * classes far more slowly than one character. `members` lists every character it matches, when that is a
- * short, known list.
+ * classes far more slowly than one character. `largeSets` counts those sets. `members` lists every character
+ * it matches, when that is a short, known list.
  */
 interface Atom {
   matcher: RegExp;
   cost: number;
+  largeSets: number;
   members?: readonly string[];
 }
 
-/** Atoms repeated a variable number of times, taking up to `longest` characters. */
+/** Atoms repeated a variable number of times, taking up to `longest` characters and saving `captures` each time. */
 interface Repetition {
   repeated: readonly Atom[];
+  captures: number;
   longest: number;
 }
 
-type Item = Atom | Repetition | "^" | "$";
+/** "(" marks a capture group, whose position the engine saves and restores. */
+type Item = Atom | Repetition | "^" | "$" | "(";
 
 const ESCAPE =
   /\\(?:[dDwWsS]|[pP]\{[^}]+\}|[tnvfr0]|c[A-Za-z]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|u\{[\da-fA-F]+\}|[\^$\\.*+?()[\]{}|/-])/uy;
@@ -54,7 +65,7 @@ function escapeMembers(escape: string): readonly string[] | undefined {
   if (kind === "x" || kind === "u") {
     const code = Number.parseInt(escape.slice(2).replace(/[{}]/g, ""), 16);
     // Two surrogate escapes in a row are one character, which this reader does not join.
-    if (code >= 0xd800 && code <= 0xdfff) throw new Error("uses a surrogate escape; write the character itself");
+    if (code >= 0xd800 && code <= 0xdfff) throw new Error("uses a surrogate escape; write \\u{…} or the character itself");
     return [String.fromCodePoint(code)];
   }
   return [CONTROL_ESCAPES[kind] ?? kind];
@@ -63,6 +74,11 @@ function escapeMembers(escape: string): readonly string[] | undefined {
 /** Reads a valid Unicode-mode pattern into the sequences its alternatives expand to. Throws on any other syntax. */
 function readSequences(source: string): Item[][] {
   let at = 0;
+  let expansion = 0;
+  const expand = (items: number) => {
+    expansion += items;
+    if (expansion > MAX_EXPANSION) throw new Error("is too long or combines too many alternatives");
+  };
   const eat = (text: string) => {
     if (!source.startsWith(text, at)) return false;
     at += text.length;
@@ -102,16 +118,19 @@ function readSequences(source: string): Item[][] {
     if (eat("^")) return [["^"]];
     if (eat("$")) return [["$"]];
     if (eat("(")) {
-      if (source[at] === "?" && !eat("?:")) throw new Error("uses a lookahead, lookbehind, named group or inline flag");
+      const captures = source[at] !== "?";
+      if (!captures && !eat("?:")) throw new Error("uses a lookahead, lookbehind, named group or inline flag");
       const group = readAlternatives();
       at += 1;
-      return group;
+      return captures ? group.map((sequence): Item[] => ["(", ...sequence]) : group;
     }
     const start = at;
     const members = eat("[") ? readClass() : eat(".") ? undefined : readMember();
     const text = source.slice(start, at);
-    const cost = 1 + 10 * (text.match(/\\p\{/gi)?.length ?? 0) + Math.floor(text.length / 20);
-    return [[{ matcher: new RegExp(`^${text}$`, "u"), cost, members }]];
+    const properties = text.match(/\\p\{/gi)?.length ?? 0;
+    const cost = 1 + 10 * properties + Math.floor(text.length / 20);
+    const largeSets = properties || (text.length > LONG_CLASS ? 1 : 0);
+    return [[{ matcher: new RegExp(`^${text}$`, "u"), cost, largeSets, members }]];
   };
   const readQuantified = (): Item[][] => {
     const term = readTerm();
@@ -119,8 +138,10 @@ function readSequences(source: string): Item[][] {
     if (!quantifier) return term;
     if (source[at] === "?") throw new Error("uses a lazy repetition");
     if (term.length > 1) throw new Error("repeats a group that holds alternatives");
-    const atoms = term[0]!.filter((item): item is Atom => typeof item === "object" && "matcher" in item);
-    if (atoms.length < term[0]!.length) throw new Error("repeats a group that holds a variable repetition or an anchor");
+    const items = term[0]!;
+    const atoms = items.filter((item): item is Atom => typeof item === "object" && "matcher" in item);
+    const captures = items.filter((item) => item === "(").length;
+    if (atoms.length + captures < items.length) throw new Error("repeats a group that holds a variable repetition or an anchor");
     if (atoms.length === 0) throw new Error("repeats an empty group");
 
     const [symbol, least, comma, most] = quantifier;
@@ -128,10 +149,11 @@ function readSequences(source: string): Item[][] {
       if (atoms.length * Number(least) > MAX_PATTERN_VALUE_LENGTH) {
         throw new Error(`needs a value longer than ${MAX_PATTERN_VALUE_LENGTH} characters`);
       }
-      return [Array.from({ length: Number(least) }, () => atoms).flat()];
+      expand(items.length * Number(least));
+      return [Array.from({ length: Number(least) }, () => items).flat()];
     }
     const times = symbol === "?" ? 1 : Number(most || Infinity);
-    return [[{ repeated: atoms, longest: Math.min(atoms.length * times, MAX_PATTERN_VALUE_LENGTH) }]];
+    return [[{ repeated: atoms, captures, longest: Math.min(atoms.length * times, MAX_PATTERN_VALUE_LENGTH) }]];
   };
   const readAlternatives = (): Item[][] => {
     const alternatives: Item[][] = [];
@@ -139,11 +161,11 @@ function readSequences(source: string): Item[][] {
       let sequences: Item[][] = [[]];
       while (at < source.length && source[at] !== "|" && source[at] !== ")") {
         const next = readQuantified();
-        if (sequences.length * next.length > MAX_SEQUENCES) throw new Error("combines too many alternatives");
+        for (const head of sequences) for (const tail of next) expand(1 + head.length + tail.length);
         sequences = sequences.flatMap((head) => next.map((tail) => [...head, ...tail]));
       }
-      alternatives.push(...sequences);
-      if (alternatives.length > MAX_SEQUENCES) throw new Error("combines too many alternatives");
+      expand(sequences.length);
+      for (const sequence of sequences) alternatives.push(sequence);
     } while (eat("|"));
     return alternatives;
   };
@@ -157,26 +179,35 @@ function readSequences(source: string): Item[][] {
  */
 function countSteps(sequence: readonly Item[]): number {
   let steps = 1;
+  let largeSets = 0;
   let open: { lengths: number; passed: Set<Atom> } | undefined;
   for (const item of sequence) {
-    if (typeof item === "string") continue;
+    if (typeof item === "string") {
+      steps += open ? open.lengths : 1;
+      continue;
+    }
     if ("repeated" in item) {
       if (open) {
         throw new Error("has two variable repetitions without a required character between them that the first cannot match");
       }
       open = { lengths: item.longest, passed: new Set(item.repeated) };
       // Each character is matched once and given back once.
-      steps += 2 * item.longest * Math.max(...item.repeated.map(({ cost }) => cost));
+      steps += 2 * item.longest * (item.captures + Math.max(...item.repeated.map(({ cost }) => cost)));
+      // Engines write out up to three rounds of a repetition before its loop, so its sets are compiled four times.
+      for (const atom of item.repeated) largeSets += 4 * atom.largeSets;
       continue;
     }
     steps += item.cost * (open ? open.lengths : 1);
+    largeSets += item.largeSets;
     if (!open) continue;
     const passed = [...open.passed];
     if (item.members?.every((character) => !passed.some(({ matcher }) => matcher.test(character)))) open = undefined;
     else open.passed.add(item);
   }
   // Without a leading ^, the search starts again at every character.
-  return sequence[0] === "^" ? steps : steps * MAX_PATTERN_VALUE_LENGTH;
+  return sequence.find((item) => item !== "(") === "^"
+    ? steps + LARGE_SET_STEPS * largeSets
+    : steps * MAX_PATTERN_VALUE_LENGTH + UNANCHORED_LARGE_SET_STEPS * largeSets;
 }
 
 /**

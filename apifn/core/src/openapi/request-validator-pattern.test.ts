@@ -60,7 +60,10 @@ const ACCEPTED: Array<[pattern: string, matching: string[], failing: string[]]> 
   ["^[ab]+[ab]{500}c$", [`${"ab".repeat(251)}c`], ["abc"]],
   ["^[ab]+[ab]{990}c$", [`${"a".repeat(991)}c`], ["abc"]],
   ["[ab]+[ab]c", ["abc"], ["ac"]],
-  ["^\\P{L}*\\P{L}{300}1$", [`${"-".repeat(300)}1`], ["-1"]],
+  ["^\\P{L}*\\P{L}{40}1$", [`${"-".repeat(40)}1`], ["-1"]],
+  ["\\P{L}{2}", ["a--"], ["a-"]],
+  ["^(?:(a)(b))+$", ["abab"], ["aba"]],
+  [`^${"(".repeat(200)}a${")".repeat(200)}*b$`, ["aab"], ["a"]],
   ["^[^\\p{L}]*1", ["- 1"], ["a1"]],
   [".*x$", ["abx"], ["xa"]],
   ["[ab]{998}c", [`${"a".repeat(998)}c`], ["ac"]],
@@ -106,6 +109,17 @@ describe("parameter pattern time bound", () => {
     // Sets of Unicode properties are slow to test, above all on characters outside the basic plane.
     ["[^\\p{L}]+\\P{L}{2}$", "too long"],
     ["\\P{L}*\\P{L}$", "too long"],
+    ["\\p{L}{2}\\p{L}{2}\\p{L}{2}\\p{L}{2}", "too long"],
+    ["(?:\\P{L}\\P{L}){3,9}\\P{L}", "too long"],
+    ["\\P{L}{4}\\S\\S{3}", "too long"],
+    // A long class written by hand costs as much as a property set.
+    [`[^${Array.from({ length: 60 }, (_, index) => String.fromCodePoint(0x1f000 + 2 * index)).join("")}]{8}`, "too long"],
+    // Capture groups are saved on every round.
+    [`${"(".repeat(200)}a${")".repeat(200)}*b`, "too long"],
+    [`(?:${"()".repeat(300)}a)*b`, "too long"],
+    // Refused before their expansion uses much memory.
+    [`^${"(a|b)".repeat(9)}${"a{1000}".repeat(100)}$`, "too many alternatives"],
+    ["a".repeat(16_000), "too long"],
     ["^(?:a{1000}){1000}$", "longer than 1000 characters"],
     // Syntax the check does not read.
     ["(?<=a)b", "lookbehind"],
@@ -123,6 +137,16 @@ describe("parameter pattern time bound", () => {
 
   it("refuses a risky pattern on list items", async () => {
     await expect(createPatternValidator("^(a+)+$", true)).rejects.toThrow("the items of query parameter 'q' of '/v'");
+  });
+
+  // Runs before any other use of these patterns: engines compile a pattern during its first matches.
+  it.each(ACCEPTED)("answers the first values for %s in bounded time", async (pattern) => {
+    const validator = await createPatternValidator(pattern);
+    for (const value of ["漢", "a", "漢a"]) {
+      const start = performance.now();
+      check(validator, value);
+      expect(performance.now() - start).toBeLessThan(100);
+    }
   });
 
   it.each(ACCEPTED)("accepts %s and matches as before", async (pattern, matching, failing) => {
