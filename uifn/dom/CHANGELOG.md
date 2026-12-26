@@ -5,6 +5,7 @@
 - Update dependency pins for the controlled Toast list in @uifn/core.
 - Dragging a scroll-area thumb keeps the grabbed point under the pointer, also in RTL. The position used to be measured against the moving thumb itself, so it jumped. The thumb stays with the pointer when its track or content changes size during a drag.
 - Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
 
 ## 0.0.41
 

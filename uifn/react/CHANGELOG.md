@@ -4,6 +4,7 @@
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
 - Update dependency pins for the scroll-area thumb fix in @uifn/core.
+- Update exact UIfn pins for the styled card state fixes.
 
 ## 0.0.43
 

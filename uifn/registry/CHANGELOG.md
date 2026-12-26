@@ -4,6 +4,7 @@
 
 - Refresh the catalog for the controlled Toast list in @uifn/core.
 - Refresh the catalog for the scroll-area thumb fix in @uifn/core.
+- Refresh the catalog pins for the styled card state fixes.
 
 ## 0.0.42
 
