@@ -74,3 +74,6 @@ export type {
   HttpSinkResponse,
   HttpSinkStats,
 } from "./sinks/http.js";
+
+// Key-decision event contract
+export * from "./key-decision.js";

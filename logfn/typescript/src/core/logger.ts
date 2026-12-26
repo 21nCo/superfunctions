@@ -13,7 +13,7 @@ import type {
   Sink,
 } from "../types.js";
 import { LOG_LEVEL_VALUES, DEFAULT_VERSION } from "../types.js";
-import { mergeContext, sanitizeEvent } from "../validation.js";
+import { mergeContext, sanitizeEvent, sanitizeValue, trustedFacts, trustedField, type TrustedFacts } from "../validation.js";
 import { sinkConsole } from "../sinks/console.js";
 import { isErrorValue, isRecord, setOwn, tagText, toError } from "../pipeline/redact.js";
 
@@ -100,6 +100,9 @@ export class Logger {
   private pending = new Set<Promise<void>>();
   // Sinks added by addSink() and how often each is attached, shared with child loggers.
   private attached = new Map<Sink, number>();
+  // Kept uncut for child loggers, which apply the size limit to their own merged facts; never put into an event.
+  private facts: TrustedFacts;
+  private trusted?: Record<string, unknown>;
 
   constructor(options: LoggerOptions) {
     // An own-key check: `in` would accept inherited names such as "toString".
@@ -125,6 +128,8 @@ export class Logger {
       correlation: mergeCorrelation(options.correlation),
       onError: options.onError ?? defaultErrorHandler,
     };
+    this.facts = trustedFacts({}, normalizeContext(options.trustedContext));
+    this.trusted = trustedField(this.facts);
   }
 
   /**
@@ -240,6 +245,11 @@ export class Logger {
       event.ctx = mergeContext(this.options.baseContext, callContext);
     }
 
+    // A copy per event, so a stage that changes one event changes no later one.
+    if (this.trusted) {
+      event.trusted = sanitizeValue(this.trusted) as Record<string, unknown>;
+    }
+
     // Like the Python logger, an event without tags has no tags field.
     const mergedTags = [...(this.options.baseTags ?? []), ...(Array.isArray(tags) ? tags : [])];
     if (mergedTags.length > 0) {
@@ -353,6 +363,8 @@ export class Logger {
     });
     child.pending = this.pending;
     child.attached = this.attached;
+    child.facts = trustedFacts(this.facts, normalizeContext(overrides.trustedContext));
+    child.trusted = trustedField(child.facts);
     return child;
   }
 

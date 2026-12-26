@@ -24,13 +24,13 @@
     "verify:function-agnostic": "node scripts/verify-function-agnostic.mjs"
   },
   "dependencies": {
-    "@mcpfn/core": "0.4.0",
+    "@mcpfn/core": "0.4.1",
     "@superfunctions/admin": "0.1.9",
     "@sveltejs/kit": "2.70.4",
-    "@uifn/components": "0.0.28",
-    "@uifn/components-svelte": "0.0.41",
-    "@uifn/theme": "0.0.15",
-    "@uifn/theme-tailwind": "0.0.20",
+    "@uifn/components": "0.0.29",
+    "@uifn/components-svelte": "0.0.42",
+    "@uifn/theme": "0.0.16",
+    "@uifn/theme-tailwind": "0.0.21",
     "svelte": "5.59.2"
   },
   "devDependencies": {

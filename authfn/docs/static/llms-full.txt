@@ -2255,6 +2255,7 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_PLUGIN_ABORTED` | 500 | no | A plugin's `before*` hook threw / aborted. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | The request was rate-limited (by an external limiter or by an authfn-internal counter). |
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or OAuth `redirect_uri`) is not in `allowlistedReturnTo` / `allowlistedRedirectUris`. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. |
 | `AUTHFN_REGION_MISMATCH` | 409 | no | This request must continue against a different region authority. The response `details.redirectTo` says where. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | The region lookup yielded no record for the given identifier. |
 | `AUTHFN_ROUTING_ASSERTION_INVALID` | 401 | no | A cell rejected a missing, expired, replayed, or request-mismatched gateway assertion. |
@@ -2300,6 +2301,7 @@ The first-party SDKs throw a typed `AuthFnError` so you can `try`/`catch` and br
 - `AUTHFN_RATE_LIMITED` — wait and retry; the response should carry `details.retryAfterMs` if known.
 - `AUTHFN_INTERNAL_ERROR` — kernel-side glitch; safe to retry once with backoff.
 - `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` — retry after the canonical placement coordinator recovers.
+- `AUTHFN_REGION_LOOKUP_UNAVAILABLE` — retry the sign-up. AuthFn tries to roll back its writes, and `authfn.password.signup.rollback_failed` reports what it could not undo.
 - `AUTHFN_PLACEMENT_MOVING` — retry after the fenced identity move completes or rolls back.
 
 `AUTHFN_ROUTING_CELL_UNAVAILABLE` is deliberately not retryable: an internal transport failure can happen after the cell starts executing. Retry only when a signed mismatch proves `executionStarted: false`, or when the operation has its own idempotency guarantee.
@@ -2700,6 +2702,10 @@ interface AuthFnEvent {
 | `authfn.oauth.completed` | OAuth callback succeeded; identity resolved. |
 | `authfn.oauth.failed` | OAuth callback failed (provider error, callback mismatch, state replay). |
 | `authfn.api_key.created` | An API key was issued. |
+| `authfn.api_key.updated` | An API key's name, scopes, metadata or expiry changed. |
+| `authfn.api_key.disabled` | An API key was disabled. |
+| `authfn.api_key.enabled` | An API key was enabled. |
+| `authfn.api_key.rotated` | A key was issued to replace an API key. |
 | `authfn.api_key.revoked` | An API key was revoked. |
 | `authfn.2fa.enabled` | A user enrolled in 2FA. |
 | `authfn.2fa.challenged` | A 2FA challenge was issued (`primaryMethod` carried). |
@@ -2726,7 +2732,7 @@ interface AuthFnEvent {
 
 ## Redaction
 
-The kernel redacts before emitting. Anything keyed `token`, `secret`, `authorization`, `bearer`, `password`, or `key` (case-insensitive) in the metadata is replaced with `[REDACTED]`. Nested objects are walked recursively. This matches the redaction applied to OAuth error details when they bubble out as `AuthFn*Error`.
+The kernel redacts before emitting. Any value whose key contains `password`, `secret`, `token`, `code`, `hash`, `access` or `refresh` (case-insensitive) is replaced with `[redacted]`, except `errorCode`. A key named `key` is not redacted: on `authfn.rate_limited` it holds a [hash](./rate-limiting#observability). Nested objects are walked recursively.
 
 If you add to `metadata` from a hook, follow the same rule: never include secrets. The kernel won't redact secrets you pass under unrecognized keys.
 
@@ -3341,7 +3347,13 @@ If you're multi-region and want a shared global limit (so that a credential-stuf
 
 ## Observability
 
-Every `429` response emits `authfn.rate_limited`. The event carries `metadata` with the route, the limiter that fired, and any `retryAfterMs`.
+Every request the built-in limiter refuses emits one `authfn.rate_limited` event with `outcome: 'rejected'`. Its `metadata` has:
+
+- `scope`: the route category, such as `password` or `otp-send`.
+- `dimension`: the limit that refused the request, `ip` or `identifier`.
+- `key`: the SHA-256 hash (hex) of the client IP or the identifier, so you can group refusals without the raw value. The hash is unsalted, so someone with the event can still test a guessed IP or email against it. Treat it as pseudonymous, not anonymous.
+
+A sink that fails doesn't change the `429`. AuthFn doesn't await this event, but like every failed request the refusal also emits `authfn.request.failed`, which it does await. A slow sink, or one that writes events one after another, can therefore still delay the response. A `429` thrown by your own hook, or by a used-up OTP or two-factor challenge, doesn't emit this event.
 
 ## Related
 
@@ -3490,7 +3502,9 @@ When a user signs up in direct mode, authfn writes a `region_profiles` row with 
 
 ## Conflicts and races
 
-If two regions both attempt to register the same email at the same time, the lookup store's `putIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+If two regions both attempt to register the same email at the same time, the lookup store's `setIfAbsent` semantics decide a winner. The losing region throws `AUTHFN_REGION_MISMATCH` and emits an `authfn.region.lookup.conflict` event with the existing record's authority.
+
+A password sign-up that fails undoes only its own claim, so the winner's entry stays. When the store does not show who holds the entry after a claim, the sign-up fails with the retryable `AUTHFN_REGION_LOOKUP_UNAVAILABLE`. See [Conflicts and races](../plugins/multi-region#conflicts-and-races).
 
 ## Caching
 
@@ -5264,7 +5278,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Bet
 `authFnApiKeyPlugin` lets signed-in users issue user-owned API keys and use them as bearer tokens against your service. Trusted TypeScript server code can also issue unowned service keys with the exported `createApiKey` helper. Keys are:
 
 - **User-owned or unowned** — cookie-session routes bind keys to the signed-in user's `userId`; trusted server code can explicitly pass `userId: null` to issue an unowned service key.
-- **Hashed at rest** — the plaintext is shown once at creation; only `secretHash` is persisted.
+- **Hashed at rest** — the plaintext is shown once at creation. Only its hash (`secretHash`) and a short [display prefix](#schema) that cannot authenticate are stored.
 - **Scoped** — keys carry `<owner>:<action>` scopes from the registry your app declares; `requireScopes` enforces them.
 - **Named** — for a user's UI or a service ("CI", "personal laptop", "retrieval-worker").
 - **Revocable** — cookie-session routes revoke the caller's user-owned keys; trusted server code can revoke unowned keys with `revokeApiKeyById`. Both set `revokedAt`.
@@ -5284,9 +5298,9 @@ const authApp = authfn({
 | Option | Default | Notes |
 | --- | --- | --- |
 | `secretPrefix` | `'authfn_'` | Prefix for the issued secret string. Useful for vendor-specific keys (`sk_live_`, `prj_`). |
-| `recentAuthenticationSeconds` | unset | When set, creating a key needs a cookie session signed in within this many seconds; a session issued by a handoff from another session does not count. Otherwise the request fails with `AUTHFN_REAUTHENTICATION_REQUIRED` (403). |
+| `recentAuthenticationSeconds` | unset | When set, creating, updating, enabling or rotating a key needs a cookie session signed in within this many seconds; a session issued by a handoff from another session does not count. Otherwise the request fails with `AUTHFN_REAUTHENTICATION_REQUIRED` (403). |
 | `defaultExpiresInSeconds` | unset | Expiry applied when the request omits `expiresAt`. |
-| `maxExpiresInSeconds` | unset | Longest allowed lifetime; a later or missing `expiresAt` fails with `AUTHFN_VALIDATION_ERROR`. |
+| `maxExpiresInSeconds` | unset | Longest allowed lifetime; a later or missing `expiresAt` fails with `AUTHFN_VALIDATION_ERROR`. An update that sets `expiresAt` counts from the key's creation, a rotation from the rotation. |
 | `now` | `() => new Date()` | Clock injection for tests. |
 
 The scope registry is the `scopes` option on `authfn()` itself, not a plugin option; see [Scopes](#scopes).
@@ -5296,14 +5310,28 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 | Method | Path | Operation ID | Notes |
 | --- | --- | --- | --- |
 | `POST` | `/auth/api-keys` | `createApiKey` | Body: `{ name?, scopes?, expiresAt?, metadata? }`. Returns plaintext once. A scope outside the registry fails with HTTP 400 and stores nothing. |
-| `GET` | `/auth/api-keys` | `listApiKeys` | Lists the caller's keys. Plaintext is never returned again. |
-| `DELETE` | `/auth/api-keys/:keyId` | `revokeApiKey` | Revokes a key. |
+| `POST` | `/auth/api-keys/root` | `issueRootApiKey` | Body: `{ rootScope, name?, metadata?, expiresAt? }`. Issues a [root key](#root-keys) for one of the caller's tenants. Returns plaintext once. |
+| `GET` | `/auth/api-keys` | `listApiKeys` | One page of the caller's keys as [safe metadata](#listing-and-reading-keys). Query: `limit` and `cursor`. |
+| `GET` | `/auth/api-keys/:keyId` | `getApiKey` | One of the caller's keys, as `{ key }` with the same fields. |
+| `PATCH` | `/auth/api-keys/:keyId` | `updateApiKey` | Body: any of `{ name, scopes, metadata, expiresAt }`. Returns `{ key }`. See [Changing, disabling and revoking keys](#changing-disabling-and-revoking-keys). |
+| `POST` | `/auth/api-keys/:keyId/disable` | `disableApiKey` | Stops a key until it is enabled. Returns `{ key }`. |
+| `POST` | `/auth/api-keys/:keyId/enable` | `enableApiKey` | Enables a disabled key. Returns `{ key }`. |
+| `POST` | `/auth/api-keys/:keyId/rotate` | `rotateApiKey` | Issues a key that replaces this one. Body: `{ expiresAt? }`. Returns the new plaintext once. See [Rotating a key](#rotating-a-key). |
+| `DELETE` | `/auth/api-keys/:keyId` | `revokeApiKey` | Revokes a key, and retires a rotated one. |
 
 ## Schema
 
 | Table | Purpose |
 | --- | --- |
-| `authfn_api_keys` | One row per key: `{ id, userId, secretHash, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
+| `authfn_api_keys` | One row per key: `{ id, userId, externalIdentity, secretHash, displayPrefix, enabled, name, scopes, metadata, expiresAt, revokedAt, lastUsedAt, createdAt, updatedAt }`. |
+
+`externalIdentity`, `displayPrefix` and `enabled` were added in AuthFn schema version 5 and are nullable. Add them before deploying the release that declares them; a key created earlier has no value in them, counts as enabled and keeps working. See the [changelog](../reference/changelog).
+
+- `externalIdentity` names the customer, organization or tenant a key is for, in your application's own terms (at most 255 characters). Trusted server code sets it with `createApiKey(config, { userId, name, externalIdentity })`. Several keys may share one, and it is scoped to the key's owner: `listApiKeysForUser(config, userId, { externalIdentity })` returns only that owner's keys.
+- `displayPrefix` is the secret prefix and the first six random characters, for telling keys apart in a list. It never authenticates.
+- `enabled` set to `false` stops the key from authenticating without revoking it. A Python cell that shares the database refuses the key only when its database adapter returns this column, which the Python schema does not declare yet. If you are not sure that it does, revoke the key to stop it there too.
+
+A custom `schema` that already uses one of these column names for another field fails at startup with a duplicate column mapping error. Declare the new field with another `fieldName` to keep both.
 
 ## Authentication via API key
 
@@ -5311,7 +5339,7 @@ When a request carries `Authorization: Bearer <secret>`, the TypeScript `authfn`
 
 1. Looks up the key by `secretHash`; returns `null` if no key matches.
 2. Throws `AUTHFN_API_KEY_REVOKED` if `revokedAt` is set.
-3. Returns `null` if `expiresAt` is at or before the current time.
+3. Returns `null` if `enabled` is `false` or `expiresAt` is at or before the current time.
 4. For a user-owned key, loads the owner; returns `null` if the owner was deleted or is disabled (`metadata.disabled === true` on the user record). Such a key fails authentication (401) and no session is issued, and the key is not marked as used. Session cookies and bearer session tokens of a disabled user are refused the same way while the flag is set (including for placement contexts). The session records are kept, so clearing the flag restores bearer tokens; a browser whose cookies were cleared by a `GET /session` in the meantime signs in again.
 5. Updates `lastUsedAt`.
 6. Synthesizes an `AuthFnSession` with `type: 'api-key'`, `methods: ['api-key']`, `scopes` set to the key's stored scopes that the registry can grant (`[]` when it has none), and `credential: { type: 'api-key', id: <keyId> }`.
@@ -5323,6 +5351,30 @@ In the TypeScript `authfn` package (0.5.0 and later), a user-owned key acts as i
 > **Python SDK:** the Python `authfn` package (0.2.0 and later) applies the same actor, `credential` and owner rules: an owned key acts as its owner, and a key whose owner was deleted or disabled fails authentication. It has no scope registry or `require_scopes` yet. See [SDKs → Python](../sdk/python#api-key-sessions).
 
 The synthesized session is what `auth.provider.authenticate(request)` returns. To tell a key apart from an interactive sign-in, branch on `session.type` (or `session.credential`), not on `session.actorType`. In TypeScript (`authfn` 0.7.0 and later), `AuthFnSession` is the union `AuthFnUserSession | AuthFnApiKeySession`: checking `session.type === 'api-key'` narrows `session.credential` to a required `{ type: 'api-key', id }`, and `session.type === 'session'` narrows it to `undefined`. A custom authenticator that returns `type: 'api-key'` without `credential` no longer compiles. To authorize a request, call `requireScopes` (below) on any session rather than branching on its type.
+
+## Listing and reading keys
+
+Lists and key detail return safe metadata: `id`, `userId`, `name`, `externalIdentity`, `role`, `rootScope`, `displayPrefix`, `enabled`, `status`, `replacesKeyId`, `replacedByKeyId`, `scopes`, `metadata`, `expiresAt`, `revokedAt`, `lastUsedAt`, `createdAt` and `updatedAt`. They never contain the secret or its hash; the secret is in the response that creates the key only. `status` is the key's own state: `revoked`, `expired`, `disabled` or `active`, the first that applies. `replacesKeyId` and `replacedByKeyId` link the two keys of a [rotation](#rotating-a-key) and are `null` otherwise. `role` is `customer` or `root`, and `rootScope` is what a [root key](#root-keys) covers (`null` for a customer key).
+
+`GET /auth/api-keys` returns `{ keys, nextCursor }`, oldest key first. A page holds at most 100 keys: that is the default, and a higher `limit` is lowered to it. Pass `nextCursor` back as `cursor` for the next page; it is `null` on the last one. A key that belongs to someone else gets the same `AUTHFN_NOT_FOUND` as a key that does not exist.
+
+The Python kernel has no paging, `status`, rotation links or key detail route yet: its list route returns every key of the caller as `{ keys }`.
+
+Trusted server code uses the same reads with an explicit scope:
+
+```ts
+import { getApiKey, listApiKeys } from 'authfn/core/api-keys';
+
+// One owner's keys, optionally for one external identity.
+const page = await listApiKeys(config, { userId }, { externalIdentity: 'org_acme', limit: 20 });
+
+// Every key of the namespace, unowned service keys included. AuthFn does not
+// decide who is an operator: authorize the caller first.
+const all = await listApiKeys(config, { operator: true }, { cursor });
+const key = await getApiKey(config, { operator: true }, keyId);
+```
+
+An operator scope can name one owner with `userId`, or only unowned keys with `userId: null`. Reading the whole namespace has no index for the order, so its cost grows with the table. `listApiKeysForUser` still returns all of one owner's keys in one unbounded array; do not answer a request with it.
 
 ## Issued plaintext shape
 
@@ -5427,15 +5479,95 @@ Keep a durable, access-controlled inventory mapping each `keyId` to its service 
 
 Inventory persistence, secret delivery, and recovery are application-owned. The helpers do not make inventory or audit writes atomic with issuance. If inventory persistence fails, do not distribute the secret; use the still-known key ID to attempt revocation and reconcile any cleanup failure through your application's operational tooling.
 
-Direct `createApiKey` and `revokeApiKeyById` calls do **not** emit the HTTP route events listed below. Audit successful service-key issuance and revocation in your application, recording the authorized management actor, service principal, key ID, timestamp, and relevant scopes. Exclude the plaintext secret and secret hash from inventory and audit logs.
+Direct `createApiKey`, `issueRootApiKey`, `rotateApiKey`, `updateApiKey`, `setApiKeyEnabled` and `revokeApiKeyById` calls do **not** emit the HTTP route events listed below. Audit successful service-key issuance and revocation in your application, recording the authorized management actor, service principal, key ID, timestamp, and relevant scopes. Exclude the plaintext secret and secret hash from inventory and audit logs.
 
-## Revocation
+## Changing, disabling and revoking keys
+
+| Action | Route | Trusted server code |
+| --- | --- | --- |
+| Change `name`, `scopes`, `metadata` or `expiresAt` | `PATCH /auth/api-keys/:keyId` | `updateApiKey(config, scope, keyId, changes)` |
+| Disable | `POST /auth/api-keys/:keyId/disable` | `setApiKeyEnabled(config, scope, keyId, false)` |
+| Enable | `POST /auth/api-keys/:keyId/enable` | `setApiKeyEnabled(config, scope, keyId, true)` |
+| Revoke | `DELETE /auth/api-keys/:keyId` | `revokeApiKeyById(config, keyId, { userId })` |
+
+The routes need a cookie session and its CSRF token, and reach only the caller's own keys. `scope` is the one `listApiKeys` and `getApiKey` take: `{ userId }` for an owner, or `{ operator: true }` once your application has authorized an operator. `revokeApiKeyById` takes it as the option `scope`, instead of `userId`; without either it has an operator's reach.
+
+- **Missing and foreign keys look the same.** Every action answers `AUTHFN_NOT_FOUND` (404) for a key that does not exist and for one that belongs to someone else.
+- **The change holds from the next check.** Once a disable or revoke call returns, the next authentication with the key fails. AuthFn does not cache keys. A signed placement context issued earlier stays valid until it expires (at most five minutes).
+- **Disabling needs the `enabled` column.** If the ORM model lacks it, disabling and enabling fail with `AUTHFN_CONFIG_INVALID` instead of reporting a change that was not stored. If only the table lacks it, the database refuses the change, and with an adapter that reads the model's columns by name (Drizzle, Prisma) every read of a key fails, authentication included. Apply the migration before you deploy the new model.
+- **Revocation is final.** Changing, disabling or enabling a revoked key fails with `AUTHFN_CONFLICT` (409). Revoking it again succeeds and keeps the first `revokedAt`.
+- **Concurrent changes are kept.** Each update writes only the fields it was given: changes of different fields all last, and the last write of one field wins. `scopes` and `metadata` are replaced as a whole.
+- **The secret, owner and `externalIdentity` are fixed.** An update that names any other field fails with `AUTHFN_VALIDATION_ERROR`. `expiresAt: null` removes the expiry.
+- **Placement cells.** On a cell with [credential placement](#multi-region-credential-placement), an update cannot move a user-owned key's expiry later, because its index entry keeps the expiry the key was issued with. A later one fails with `AUTHFN_CONFLICT`. Each update compares with the expiry it read, so of two overlapping updates the last write wins, even when it is the later of the two.
 
 ```ts
 await client.revokeApiKey({ keyId });
 ```
 
 After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API_KEY_REVOKED`. AuthFn's HTTP error handler maps that error to HTTP 401; application-owned endpoints should return HTTP 401 as shown above. Unknown or expired keys instead authenticate to `null`.
+
+## Rotating a key
+
+Rotation has two steps, so that a client can move to the new secret without an outage:
+
+```ts
+import { revokeApiKeyById, rotateApiKey } from 'authfn/core/api-keys';
+
+// 1. Issue the replacement. Both keys work from here on.
+const next = await rotateApiKey(config, { userId }, keyId);
+// next.keyId, next.secret: shown once, as for a created key.
+
+// 2. When every client uses the new secret, retire the old key.
+await revokeApiKeyById(config, keyId, { userId });
+```
+
+Signed-in users do the same with `POST /auth/api-keys/:keyId/rotate`, which returns `{ keyId, secret, secretReturnedOnce, replacesKeyId }`, and then `DELETE /auth/api-keys/:keyId`.
+
+- **What the new key gets.** Its own ID, secret and display prefix, and the old key's owner, name, scopes, metadata, `externalIdentity` and expiry. Pass `expiresAt` for another expiry, or `null` for none. With `maxExpiresInSeconds` (for `rotateApiKey`, an option of the call), the expiry may be at most that long after the rotation, also when it is the old key's; otherwise the request fails with `AUTHFN_VALIDATION_ERROR` and needs an `expiresAt`. Any other change of the old key that is stored while it is being rotated may miss the new key.
+- **Scopes must still be registered.** If the old key holds a scope that the registry no longer has, rotation fails with `AUTHFN_VALIDATION_ERROR`. Update the key's scopes first.
+- **Nothing retires the old key for you.** It keeps working, unchanged, until you revoke it. Retiring is revoking: the next authentication fails, it cannot be undone, and repeating it keeps the first `revokedAt`.
+- **Only an active key can be rotated.** A revoked, disabled or expired key fails with `AUTHFN_CONFLICT` (409, with its `status` in `details`). Enable a disabled key first; create a new key instead of an expired or revoked one. If the old key is revoked, disabled or expires while it is being rotated, the call fails and its replacement is revoked too; the old key then counts as replaced, so create a new key if you still need one.
+- **A key is replaced once.** Rotating it again fails with `AUTHFN_CONFLICT`, and of several concurrent rotations exactly one issues a key. The new key can be rotated in turn, before or after the old one is retired. So if the response with a new secret is lost, find the new key as the old one's `replacedByKeyId`, rotate that key, and revoke it. If the new key was already revoked, create a new key instead.
+- **The IDs show the link.** The replacement of `key_1` is `key_1_rot2`, and the next one `key_1_rot3`. The link therefore needs no schema change and outlives revocation. Read it from `replacesKeyId` and `replacedByKeyId` rather than from the ID, and do not give keys that you import such an ID.
+- **Placement cells.** On a cell with [credential placement](#multi-region-credential-placement), the new user-owned key is indexed before it is returned, and revoking the old key retires the old entry.
+
+The routes emit `authfn.api_key.rotated` and, for the old key, `authfn.api_key.revoked`. The Python kernel has no rotation route. It accepts a rotated key like any other and refuses the old one once it is revoked.
+
+## Root keys
+
+A root key is a separate credential for a server that checks other people's keys, such as an API gateway. It is bound to one scope when it is issued, for good:
+
+| `rootScope` | Covers | Who can issue it |
+| --- | --- | --- |
+| `{ type: 'tenant', userId, externalIdentity }` | One tenant: the keys that one owner issued for one `externalIdentity` (`userId: null` for unowned service keys) | That owner, or an operator |
+| `{ type: 'installation' }` | The whole installation: every key of the AuthFn `namespace` | An operator of the whole namespace |
+
+A root key has verification authority only. This release issues, authenticates, rotates and revokes root keys; AuthFn has no function or route yet that verifies another key with one.
+
+```ts
+import { authenticateRootApiKey, issueRootApiKey } from 'authfn/core/api-keys';
+
+const root = await issueRootApiKey(config, { userId }, {
+  name: 'gateway',
+  rootScope: { type: 'tenant', userId, externalIdentity: 'org_acme' }
+});
+// root.keyId, root.secret: shown once, as for a created key.
+
+const principal = await authenticateRootApiKey(config, root.secret);
+// { type: 'root-key', keyId, rootScope, expiresAt }, or null.
+```
+
+A signed-in user does the same for their own tenants with `POST /auth/api-keys/root` and `{ "name": "gateway", "rootScope": { "type": "tenant", "externalIdentity": "org_acme" } }`. No route issues an installation key; trusted server code does, with `{ operator: true }`.
+
+- **It is never a customer key, and no customer key is one.** `auth.provider.authenticate`, `authenticateApiKey` and the placement-context issuer, in TypeScript and in Python, refuse a root key like an unknown one. `authenticateRootApiKey` refuses every customer key. The role is part of the stored hash, which nothing changes, so a key cannot be turned into the other kind.
+- **It manages nothing.** The key routes need a signed-in user's cookie session, so a root key cannot list, read, change, rotate or revoke any key, its own included.
+- **Its scope is fixed.** An update can change its name, metadata and expiry. Any other field, `scopes` included, fails with `AUTHFN_VALIDATION_ERROR`: a root key has no scopes.
+- **Another scope looks like a missing key.** Issuing for another owner's tenant, or for the installation without an operator of the whole namespace, fails with `AUTHFN_NOT_FOUND` (404). An operator limited to one owner, or to unowned keys, does not reach installation keys either.
+- **Rotation and revocation are the ones above.** [Rotating](#rotating-a-key) a root key gives a root key of the same scope, and revoking it makes its next check fail with `AUTHFN_API_KEY_REVOKED`. A disabled or expired root key, or one whose owner was deleted or disabled, gives `null`.
+- **The secret starts with `<secretPrefix>_root_`**, so that people can tell it apart. The same expiry limits and recent sign-in apply as for creating a key.
+- **It is not routed.** A root key is not in the [credential placement](#multi-region-credential-placement) index, so the canonical gateway does not route it.
+
+Root keys need no schema change. Upgrade every TypeScript server that shares the table before you issue one. An older one refuses it as a credential, but lists it as an ordinary key, and its credential placement backfill stops at the row. The Python kernel refuses a root key too, lists it without its role, and cannot issue, authenticate or rotate one.
 
 ## Multi-region credential placement
 
@@ -5445,11 +5577,15 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 
 | Code | When |
 | --- | --- |
-| `AUTHFN_VALIDATION_ERROR` | Invalid name or expiresAt, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). |
+| `AUTHFN_VALIDATION_ERROR` | Invalid name, metadata or expiresAt, an update without a field or with one that cannot change, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys. |
 | `AUTHFN_INSUFFICIENT_SCOPE` | `requireScopes` found a needed scope the session does not grant (`details.missingScopes`). |
 | `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session). |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
-| `AUTHFN_NOT_FOUND` | `revokeApiKey` for a missing key id. |
+| `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, moving a key's expiry later on a cell with credential placement, or rotating a key that is not active or already has a replacement. |
+| `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating, enabling or rotating a key without the recent sign-in `recentAuthenticationSeconds` asks for. |
+| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it, or failed while a key was looked up to authenticate it. The message is fixed; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
+| `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. |
+| `AUTHFN_NOT_FOUND` | Reading, changing, rotating or revoking a key that does not exist or belongs to someone else, or issuing a root key for a scope that is not the caller's. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 
 ## Events
@@ -5457,6 +5593,10 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 The cookie-session HTTP routes emit these events:
 
 - `authfn.api_key.created`
+- `authfn.api_key.updated`
+- `authfn.api_key.disabled`
+- `authfn.api_key.enabled`
+- `authfn.api_key.rotated`
 - `authfn.api_key.revoked`
 
 Trusted persistence helpers do not emit them; direct service-key lifecycle auditing is the application's responsibility.
@@ -5464,8 +5604,13 @@ Trusted persistence helpers do not emit them; direct service-key lifecycle audit
 ## Quick UI: list and revoke keys
 
 ```ts
-const { keys } = await client.listApiKeys();
-keys.forEach(({ id, name, lastUsedAt, scopes, createdAt }) => render({ id, name, lastUsedAt, scopes, createdAt }));
+let cursor: string | undefined;
+do {
+  const page = await client.listApiKeys({ cursor });
+  if (!page.ok) throw new Error(page.error.message);
+  page.data.keys.forEach(({ id, name, status, lastUsedAt, scopes }) => render({ id, name, status, lastUsedAt, scopes }));
+  cursor = page.data.nextCursor ?? undefined;
+} while (cursor);
 
 // On user clicks "revoke":
 await client.revokeApiKey({ keyId });
@@ -6299,11 +6444,34 @@ The losing region also rolls back any local writes it had begun. Implement
 `lookupStore.setIfAbsent` *before* you do any irreversible write in custom
 flows.
 
+A password sign-up completes its claim when it inserts the entry, confirms the
+entry already names its user, or claims an eligible entry through
+`compareAndSet`. If the store omits the holder or the write fails, AuthFn
+reads the entry again. An unresolved claim returns the retryable
+`AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503) and rolls back local writes.
+
+A failed claim also fails the sign-up when your own server-wide
+`afterUserCreate` hook made it with `registerUserRegion`. Other errors from
+that hook are still only observed.
+
+If password sign-up fails later, AuthFn uses `compareAndSet` to expire its
+exact claim in place, or restore the previous value when it replaced a legacy
+entry without a user ID. The claim ID makes the write identifiable. A store
+that ignores TTL keeps the named claim. A retry can take it over when the
+namespace, region and authority match and its user is gone. Other regions
+return `AUTHFN_REGION_MISMATCH`.
+
+Both bundled stores support `compareAndSet`. With a custom store that omits
+it, password sign-up cannot safely undo an insert or claim an entry without
+a user ID. A same-region retry can return 503 until an operator verifies
+and clears the abandoned or ownerless entry.
+
 ## Errors
 
 | Code | When |
 | --- | --- |
 | `AUTHFN_REGION_MISMATCH` | This authority is not the right one for this user. `details.redirectTo` says where. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | AuthFn could not confirm the identifier's claim during password sign-up. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | The identifier has no region pinning yet. Typically not user-visible — the kernel uses the current region. |
 | `AUTHFN_VALIDATION_ERROR` | `lookupRegion` called with a bad identifier. |
 
@@ -6311,6 +6479,8 @@ flows.
 
 - `authfn.region.lookup` — successful lookup (every privileged route).
 - `authfn.region.lookup.conflict` — registration race lost.
+- `authfn.region.lookup` with outcome `release-failed` — writing the region profile failed during a password sign-up and its claim could not be undone then.
+- `authfn.password.signup.rollback_failed` — a failed password sign-up could not undo its claim or remove its local rows. `failures` names what is left.
 
 ## Client integration
 
@@ -6614,6 +6784,14 @@ sequenceDiagram
 ```
 
 A completed reset revokes all of the user's sessions (cookie and bearer) and any unfinished two-factor sign-in, including those started by someone who knew the old password. API keys are not revoked (on a verified account). On an account whose email was not verified yet, the reset also claims the account: see [Unverified accounts](#unverified-accounts).
+
+## Password change
+
+`POST /auth/password/change` lets a signed-in user replace their password. The body is `{ currentPassword, newPassword }`. The request needs the session cookie with a valid `x-authfn-csrf` header, or a bearer session token. The new password, the end of the user's other sessions and the removal of unfinished two-factor sign-ins are saved in one transaction. The session that made the request stays signed in.
+
+The database adapter must support transactions. Where it doesn't (for example `drizzleAdapter` on SQLite or D1), or where a transaction can't be started, the route answers HTTP 501 `AUTHFN_NOT_IMPLEMENTED`. No password, token or other session changes before that answer. Only the last-used time of the caller's own session may be renewed, as in every signed-in request.
+
+A sign-in with the old password that runs beside a password change leaves no usable session. This needs the `@authfn/two-factor` version released with this one. This is tested on PostgreSQL and MySQL with the Kysely adapter. With the Prisma adapter it is not verified yet.
 
 ## Account-linking interactions
 
@@ -8606,10 +8784,85 @@ The gateway:
 1. Classifies the route and derives a stable identity key from trusted request material. Email/password and OTP flows may use a normalized, keyed email digest; session, refresh, revoke, API-key, OAuth-callback, handoff, deletion, and email-change flows should use a verified opaque routing handle.
 2. Reads or atomically claims `{ identityKey, regionId, epoch, state }` in the placement directory.
 3. Resolves the region through a private cell registry. The registry owns the destination handle; placement never contains a URL or service binding.
-4. Removes every incoming `x-authfn-routing-*` header and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, audience, and nonce. The path, query, and body are bound by a keyed request MAC instead of appearing in the assertion (see [Request binding](#request-binding)).
+4. Removes every incoming `x-authfn-routing-*` and `x-authfn-caller-*` header (see [Reserved headers](#reserved-headers)) and creates a short-lived HMAC assertion bound to identity, region, epoch, request id, method, audience, and nonce. The path, query, and body are bound by a keyed request MAC instead of appearing in the assertion (see [Request binding](#request-binding)).
 5. Dispatches internally. A cell verifies the assertion, atomically claims its nonce, and rereads placement before rate limiting, authentication hooks, database reads/writes, OTP delivery, token issuance, or any other auth side effect.
 
 The cell returns a signed mismatch only when it can prove `executionStarted: false`. The gateway refreshes placement and retries exactly once. Other failures, an unsigned mismatch, a second mismatch, or any response after execution began are returned without retry.
+
+### Reserved headers
+
+Only a gateway may set request headers that start with `x-authfn-routing-` or `x-authfn-caller-`. The TypeScript and Python gateways remove every such header a client sends, in any letter case and with `_` in place of any `-` (`x_authfn_caller_key_id`), before the identity resolver, the global handler or a cell sees the request. There is no setting to turn this off. If your clients or an ingress proxy already send a header of your own under either prefix, rename it, or it will not reach the cell. This removal touches no other header: `authorization`, `x-api-key`, cookies and `x-authfn-csrf` still reach the cell.
+
+The two gateways differ in what they set: when its identity resolver returns a verified caller and the cell's region is [trusted](#trusted-backends), the TypeScript gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, while the Python gateway only removes these headers and never sets them.
+
+### Trusted backends
+
+By default the TypeScript gateway sends the caller headers to no backend. Name the regions whose backends may trust them in `callerIdentity`:
+
+```ts
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup below
+  callerIdentity: {
+    regions, // every region, as given to authFnMultiRegionEnvironment
+    trustedRegionIds: ['us-east-1'],
+  },
+});
+```
+
+- A region covers everything `dispatch` can reach in it. If `dispatch` picks between several services in one region, trust the region only when all of them may see the caller.
+- A backend in any other region receives the request without the three headers. The gateway decides for each dispatch, so a stale-placement retry that moves from a trusted region to another one carries no caller header.
+- Without `callerIdentity`, or with an empty `trustedRegionIds`, no backend receives them, even when the resolver returns a verified caller.
+- `createAuthFnCanonicalGateway` throws `AuthFnConfigError` when either list is not an array or holds an empty or non-string region ID, and when `trustedRegionIds` repeats a region or names one that is not in `regions`. `regions` itself may repeat a region ID, as it does with one entry per product domain.
+
+The routing assertion carries a digest of the caller headers sent with it (`callerSha256`). A backend that something other than the gateway can reach must read them as [Direct backend access](#direct-backend-access) describes, never from the headers alone.
+
+A `dispatch` built on `fetch` must not follow redirects: pass `redirect: 'manual'`. A followed redirect sends the request's headers, the caller headers included, to wherever the backend points.
+
+### Direct backend access
+
+A request sent straight to a backend can carry any `x-authfn-caller-*` header its sender likes. `createAuthFnVerifiedCallerReader` tells such a request from one the gateway sent. Give it the same settings as the cell and branch on the result:
+
+```ts
+import { createAuthFnVerifiedCallerReader } from '@authfn/multi-region';
+
+const readVerifiedCaller = createAuthFnVerifiedCallerReader({
+  regionId: process.env.REGION_ID!,
+  audience: `authfn-cell:${process.env.REGION_ID}`, // what resolveCell returns for this region
+  keyring,
+  replayStore, // atomic, and shared by everything that verifies this audience
+});
+
+export async function handleNotes(request: Request): Promise<Response> {
+  const result = await readVerifiedCaller(request);
+  if (result.status !== 'verified') return new Response(null, { status: 401 });
+  const { actorId, scopes } = result.caller.session;
+  if (!scopes?.includes('notes:read')) return new Response(null, { status: 403 });
+  return listNotes(actorId);
+}
+```
+
+| Request | Result |
+| --- | --- |
+| From the gateway, with the caller headers it sent | `{ status: 'verified', caller }`: the routing key, the decoded `actorId`, the API key as `credential` when there is one, and the scopes |
+| From the gateway, which sent no caller | `{ status: 'none' }` |
+| No routing assertion, with or without caller headers | `{ status: 'refused', reason: 'assertion-missing' }` |
+| An assertion that is forged, expired, replayed, or belongs to another request or cell | `{ status: 'refused', reason: 'assertion-invalid' }` |
+| A valid assertion, but a caller header was added, removed or changed, or the gateway did not sign the headers | `{ status: 'refused', reason: 'caller-mismatch' }` |
+| The replay store failed, or the body was already read, is over the size limit or did not arrive within 5 seconds | `{ status: 'refused', reason: 'unavailable' }` |
+
+- The function never throws for a request and never returns part of a caller. Refuse the request on `refused`; whether `none` is allowed is up to the route.
+- Without the cell middleware, call it once per request, before you read the body. It claims the assertion's nonce, so a second call for the same request is refused as a replay. The body of an accepted request stays readable. Bodies over 64 KiB are refused; pass `{ maxBodyBytes }` as the second argument when the gateway's `resourceRoutes.maxBodyBytes` is higher.
+- Behind `createAuthFnCellPlacementMiddleware`, call it in the handler with the same `Request` object the middleware passed on. You can call it again until the handler finishes, also after reading the body. The middleware has already claimed the nonce, so a copy of the request is refused as a replay.
+- Use the `audience` the gateway's `resolveCell` returns for the region. A gateway signs one audience per region, whichever service `dispatch` picks there, so every service it reaches in a region must share one replay store, the cell included. With separate stores, each service would accept the same assertion once. Everything that shares a store must also use the same clock skew (`clockSkewSeconds`, in Python `clock_skew_seconds`): a claim lasts only as long as the skew of whoever made it, so a service with a larger skew could accept the assertion again. A service that cannot share the store needs its own gateway configuration with its own audience.
+- On its own it does not read the placement directory. Use the cell middleware as well when the backend must refuse an identity that has moved to another region.
+
+Roll it out in this order, after the [request binding](#request-binding) steps:
+
+1. Upgrade every gateway to a release that signs the caller headers. Cells of earlier releases, TypeScript and Python, ignore the added field and keep accepting the assertion.
+2. Upgrade every Python cell that shares a replay store with a backend. A Python cell of an earlier release keeps a claim one second less than the reader needs. TypeScript cells need no upgrade for this.
+3. Switch the backends to `createAuthFnVerifiedCallerReader`. A backend switched earlier refuses caller headers from a gateway that does not sign them yet with `caller-mismatch`.
+
+Roll back in the reverse order: the backends first, then the Python cells and the gateways. A backend that no longer uses the reader must not trust the caller headers unless only the gateway can reach it.
 
 ## TypeScript setup
 
@@ -10161,8 +10414,10 @@ export default {
 ## API keys on SQLite
 
 `POST /auth/api-keys` returns the secret once, with `secretReturnedOnce: true`.
-Only its SHA-256 hex digest is stored, in `authfn_api_keys.secret_hash`, and
-`GET /auth/api-keys` never returns either. Every successful validation writes
+Its SHA-256 hex digest is stored in `authfn_api_keys.secret_hash`, and
+`GET /auth/api-keys` never returns the secret or the digest. Releases with
+AuthFn schema version 5, later than the versions installed above, also store a
+short prefix that cannot authenticate in `display_prefix` and return it. Every successful validation writes
 `last_used_at`, so each API-key request costs one D1 write.
 
 ## Concurrency
@@ -10196,8 +10451,27 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 
 ## Unreleased
 
+- API keys can carry an owner-scoped `externalIdentity` (a customer, organization or tenant), store a public `displayPrefix` that never authenticates, and have an `enabled` flag; a key stored with `enabled: false` fails authentication. `listApiKeysForUser` and `GET /auth/api-keys` return the three fields. See [API keys](../plugins/api-keys#schema).
+- `GET /auth/api-keys` returns at most 100 keys per page, oldest first, with a `nextCursor`; before, it returned every key. An owner with more keys needs `limit` and `cursor`, which `client.listApiKeys({ limit, cursor })` also takes. The new `GET /auth/api-keys/:keyId` returns one of the caller's keys. Both return each key's `status` and never its secret or hash. Trusted server code has `listApiKeys` and `getApiKey` with an owner or operator scope. The Python kernel still returns every key and has no detail route. See [Listing and reading keys](../plugins/api-keys#listing-and-reading-keys).
+- A signed-in user can change a key's name, scopes, metadata or expiry with `PATCH /auth/api-keys/:keyId`, and turn it off and on with `POST /auth/api-keys/:keyId/disable` and `/enable`. A disabled key fails its next authentication; a revoked key cannot be changed or enabled again (`AUTHFN_CONFLICT`, 409). `recentAuthenticationSeconds` also covers updating and enabling a key, and `maxExpiresInSeconds` counts from the key's creation. Trusted server code has `updateApiKey` and `setApiKeyEnabled` with an owner or operator scope. New events: `authfn.api_key.updated`, `authfn.api_key.disabled` and `authfn.api_key.enabled`. `revokeApiKeyById` with an empty `userId` is refused; before, it revoked the key whoever owned it. The Python kernel refuses a disabled key only when its database adapter returns the `enabled` column. A key that is disabled or revoked while a request is being authenticated with it gets no session or placement context for that request either, when the change is stored before AuthFn reads the key a second time. See [Changing, disabling and revoking keys](../plugins/api-keys#changing-disabling-and-revoking-keys).
+- A signed-in user can rotate a key in two steps: `POST /auth/api-keys/:keyId/rotate` issues a replacement with the same name, scopes, metadata and expiry and returns its secret once, and `DELETE /auth/api-keys/:keyId` retires the old key, which works until then. Key lists and details have two new fields, `replacesKeyId` and `replacedByKeyId`. Only an active key can be rotated, and only once. Rotation needs no schema change. Trusted server code has `rotateApiKey` with an owner or operator scope. New event: `authfn.api_key.rotated`. See [Rotating a key](../plugins/api-keys#rotating-a-key).
+- Root keys: a separate credential bound to one tenant (an owner's `externalIdentity`) or to the installation (the namespace), for a server that will verify other keys. A signed-in user issues one for their own tenants with `POST /auth/api-keys/root`; trusted server code has `issueRootApiKey`, and `authenticateRootApiKey` to authenticate one. A root key authenticates no customer request and manages no key, a customer key is never accepted as a root key, and rotating or updating a key changes neither its role nor its scope. Key lists and details have two new fields, `role` and `rootScope`. No schema change; upgrade every TypeScript server that shares the table before you issue one. See [Root keys](../plugins/api-keys#root-keys).
+- When the database refuses to store an API key or a change of it, or fails while `authenticateApiKey` looks a key up, AuthFn no longer passes on the adapter's error text, which could put the hash of the key's secret in an `authfn.request.failed` event. `createApiKey` and the other key functions now throw `AUTHFN_INTERNAL_ERROR` with a fixed message, and the error's class and code as its `cause`, instead of the adapter's own error.
 - The two-factor plugin takes an optional `pluginRuntime.twoFactor.authorizeEnrollment` callback that decides which signed-in users may enroll an authenticator. It runs on `/2fa/enroll` and `/2fa/confirm`; anything but `true`, including an error, refuses the request with the new error code `AUTHFN_2FA_ENROLLMENT_FORBIDDEN` (403). Sign-in, recovery codes and disabling two-factor are not affected, and without the callback nothing changes. See [Restricting enrollment](../plugins/two-factor#restricting-enrollment).
 - `POST /2fa/confirm` checks the submitted code on every call, also when the enrollment is already confirmed. A wrong code is refused with `AUTHFN_2FA_INVALID_CODE`, counts as a failed attempt and does not add `two-factor` to the session's methods; each code works once, so a repeated request needs a new code. A right code gets the same answer as before, and `confirmedAt` keeps its first value.
+- The password plugin adds `POST /password/change`: a signed-in user confirms the current password and stores a new one. The other sessions and unfinished two-factor sign-ins end in the same transaction; the current session stays. It needs a database adapter with transactions and answers `AUTHFN_NOT_IMPLEMENTED` (501) without them. Attempts count under the `password` rate limit, together with password sign-ins. With the Prisma adapter, a sign-in that runs beside a password change is not verified yet. See [Password change](../plugins/password#password-change).
+- `POST /sign-in/password` and `POST /2fa/challenge` wait for an open password change of the same user before they answer. Password sign-in can answer a retryable 503 when the database cannot confirm the stored password. A two-factor challenge that a password change or reset removed answers `AUTHFN_NOT_FOUND` (404).
+- With query debugging on, the `@superfunctions/db` adapters log model names, field names and operators, and no record or filter values.
+- Every request the built-in rate limiter refuses now emits one `authfn.rate_limited` event with the route category, the limit that refused it (`ip` or `identifier`) and a hashed key, never the raw IP or identifier. See [Rate limiting](../core-concepts/rate-limiting#observability).
+- When a direct multi-region password sign-up fails, it uses the lookup store's `compareAndSet` to undo only its own write. An indeterminate claim now returns `AUTHFN_REGION_LOOKUP_UNAVAILABLE` (503). With `compareAndSet`, a retry in the same region can take over an abandoned claim. Without it, a failed password sign-up can leave a claim that an operator must remove before the next sign-up. Upgrade `authfn` and `@authfn/multi-region` together. See [Conflicts and races](../plugins/multi-region#conflicts-and-races).
+- The TypeScript canonical gateway can pass the caller it verified to a backend. When the identity resolver returns a `verifiedCaller`, the gateway sends `x-authfn-caller-identity`, plus `x-authfn-caller-key-id` when the caller used an API key and `x-authfn-caller-scopes` when it has scopes, but only to the regions named in the new `callerIdentity.trustedRegionIds` option. The default is to forward nowhere: without the option, no backend receives these headers. **This changes earlier unreleased builds**, which sent them on every dispatch as soon as the resolver returned a `verifiedCaller`; name the trusted regions to keep receiving them. An invalid or unknown region is refused with `AuthFnConfigError` when the gateway is created. See [Trusted backends](../recipes/canonical-gateway-multi-region#trusted-backends).
+- A backend that can be reached without the gateway can tell the caller headers the gateway sent from forged ones. `createAuthFnVerifiedCallerReader` in `@authfn/multi-region` returns the verified caller only when the routing assertion is valid for the request and the headers are the ones the gateway signed; it refuses everything else with a typed reason and never throws for a request. The TypeScript gateway adds the field `callerSha256` to the assertion when it sends caller headers. Every earlier TypeScript and Python cell ignores the field, so deployed cells keep working. Upgrade the gateways before backends use the reader: it refuses caller headers that are not signed. See [Direct backend access](../recipes/canonical-gateway-multi-region#direct-backend-access).
+- The Python cell keeps a used routing assertion's nonce claimed until `expiresAt` plus the clock skew plus one second, as the TypeScript cell does, so cells of both languages can share a replay store without a gap at the end of the window. It also refuses an assertion whose window closed while the replay store answered.
+
+### Migration
+
+1. Every host of `@authfn/api-keys` adds three nullable columns to `api_keys` before deploying the release: `external_identity` (at most 255 characters), `display_prefix` (text) and `enabled` (boolean; an integer on SQLite and D1), and the index `idx_authfn_api_keys_external_identity_created_at` on `(external_identity, created_at)`. Regenerate the schema with `@superfunctions/cli generate-schema`, then generate and apply the migration with your migration tool. The AuthFn schema version is now 5. `superfunctions generate-migration` can leave plugin tables out and still record version 5, after which it reports the schema as up to date. Do not apply its output unless it adds the three columns; use your own migration tool instead. Existing keys need no backfill: they count as enabled and keep authenticating.
+2. A custom `schema` passed to `authFnApiKeyPlugin` gets the three columns added where it has none. Add the index to it yourself.
 
 ## authfn 0.13.0, @authfn/multi-region 0.4.0, @authfn/api-keys 0.3.4 and @authfn/oauth-provider 0.6.0
 
@@ -10577,6 +10851,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or `state.returnTo`) wasn't on the allowlist. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | A limit refused the request, such as the HTTP rate limiter or the two-factor enrollment lock (`details.reason: 'enrollment-locked'`). `details.resetAt`, when present, is when to try again; some refusals (for example a compromised-password provider that is rate limiting) carry none. |
 | `AUTHFN_REGION_MISMATCH` | 409 | yes | Request landed on the wrong region. `details.redirectTo`. |
+| `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. AuthFn tries to roll the sign-up back, and `authfn.password.signup.rollback_failed` reports what it could not undo. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | Identifier isn't registered to any region (anti-enumeration friendly: usually 200 with a fake answer is preferred — see plugin config). |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | 503 | yes | Canonical identity placement could not be read or atomically updated. Gateway mode fails closed. |
 | `AUTHFN_PLACEMENT_MOVING` | 503 | yes | The identity is fenced during a cell move. No auth side effect started. |
@@ -10672,7 +10947,11 @@ type AuthFnEvent = {
 | `authfn.oauth.started` | OAuth `start` issued a state and redirected. | success | `provider`, `intent` |
 | `authfn.oauth.completed` | OAuth callback completed and a session was issued. | success | `provider` |
 | `authfn.oauth.failed` | OAuth callback didn't complete. | failure | `provider`, `errorCode` |
-| `authfn.api_key.created` | An API key was issued. | success | `apiKeyId`, `scopes` |
+| `authfn.api_key.created` | An API key was issued. | success | `keyId`, `scopes`, `role` (`root`) for a root key |
+| `authfn.api_key.updated` | An API key's name, scopes, metadata or expiry changed. | success | `keyId`, `fields` (the changed field names), `scopes` when they changed |
+| `authfn.api_key.disabled` | An API key was disabled. | success | `keyId` |
+| `authfn.api_key.enabled` | An API key was enabled. | success | `keyId` |
+| `authfn.api_key.rotated` | A key was issued to replace an API key, which still works. | success | `keyId` (the old key), `replacedByKeyId` (the new key), `scopes`, `role` (`root`) for a root key |
 | `authfn.api_key.revoked` | An API key was revoked. | success | `apiKeyId`, `cause` |
 | `authfn.2fa.enabled` | 2FA was enrolled and confirmed. | success | `userId` |
 | `authfn.2fa.challenged` | A 2FA challenge was completed (or failed). | success / failure | `errorCode` |
@@ -10693,7 +10972,7 @@ type AuthFnEvent = {
 | `authfn.handoff.started` | A handoff code was issued. | success | `kind` (`native` / `web`) |
 | `authfn.handoff.exchanged` | A handoff code was exchanged for a session. | success | `kind` |
 | `authfn.handoff.failed` | Handoff exchange failed. | failure | `kind`, `errorCode` |
-| `authfn.rate_limited` | A rate limiter rejected a request. | failure | `route`, `key`, `retryAfter` |
+| `authfn.rate_limited` | The built-in rate limiter refused a request. | rejected | `scope`, `dimension` (`ip` or `identifier`), hashed `key` |
 | `authfn.request.failed` | A request failed with a non-domain error (e.g., AUTHFN_INTERNAL_ERROR). | failure | `route`, `errorCode` |
 | `authfn.plugin.failed` | A plugin or config hook threw outside the domain envelope. Operator alarm. | failure | `pluginName`, `hookName`, `metadata.errorCode` |
 
@@ -10808,8 +11087,14 @@ The interactive [API reference](../api) renders the same data with request / res
 
 | Method | Path | Operation | Notes |
 | --- | --- | --- | --- |
-| `GET` | `/auth/api-keys` | `listApiKeys` | List the current user's API keys. |
+| `GET` | `/auth/api-keys` | `listApiKeys` | List the current user's API keys, at most 100 per page. Query: `limit`, `cursor`. |
 | `POST` | `/auth/api-keys` | `createApiKey` | Create a new API key — secret returned once. |
+| `POST` | `/auth/api-keys/root` | `issueRootApiKey` | Issue a root key for one of the current user's tenants — secret returned once. |
+| `GET` | `/auth/api-keys/{keyId}` | `getApiKey` | Read one of the current user's API keys. |
+| `PATCH` | `/auth/api-keys/{keyId}` | `updateApiKey` | Change a key's name, scopes, metadata or expiry. |
+| `POST` | `/auth/api-keys/{keyId}/disable` | `disableApiKey` | Stop a key from authenticating until it is enabled. |
+| `POST` | `/auth/api-keys/{keyId}/enable` | `enableApiKey` | Enable a disabled key. |
+| `POST` | `/auth/api-keys/{keyId}/rotate` | `rotateApiKey` | Issue a key that replaces this one — secret returned once. |
 | `DELETE` | `/auth/api-keys/{keyId}` | `revokeApiKey` | Revoke an API key. |
 
 ## Multi-region plugin
@@ -11014,7 +11299,10 @@ Tracking tables for consent records and (rare) provider revocation failures. Use
 | `id` | text PK |  |
 | `userId` | text FK |  |
 | `name` | text |  |
+| `externalIdentity` | text | Nullable. The customer, organization or tenant the key is for, scoped to `userId`. |
 | `secretHash` | text | SHA-256 of the key. |
+| `displayPrefix` | text | Nullable. Leading characters of the key, for display only. |
+| `enabled` | boolean | Nullable; no value means enabled. |
 | `scopes` | json |  |
 | `expiresAt` | timestamp |  |
 | `revokedAt` | timestamp |  |
@@ -11132,6 +11420,7 @@ interface AuthFnClientOptions {
   cookieAccessor?: () => string | undefined;
   cookiePrefix?: string;
   credentials?: RequestCredentials;
+  sessionReuse?: { maxAgeMs: number };
   onRequestMetric?(metric: AuthFnClientRequestMetric): void;
 }
 ```
@@ -11144,6 +11433,7 @@ interface AuthFnClientOptions {
 | `cookieAccessor` | DOM `document.cookie` | For non-browser cookie environments. |
 | `cookiePrefix` | `'authfn'` | Match the kernel's `cookie.prefix`. |
 | `credentials` | `'include'` | Browser fetch credentials policy. |
+| `sessionReuse` | unset | Share and reuse `getSession` answers. See [Reusing a recent session check](#reusing-a-recent-session-check). |
 | `onRequestMetric` | unset | Per-request observability hook. |
 
 ## Returned client
@@ -11151,7 +11441,7 @@ interface AuthFnClientOptions {
 ```ts
 interface AuthFnClient {
   // Sessions
-  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  getSession(input?: { signal?: AbortSignal; fresh?: boolean }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   listSessions(): Promise<AuthFnListSessionsEnvelope | AuthFnErrorEnvelope>;
   revokeSession(input: { sessionId: string }): Promise<…>;
   signOut(input?: { allSessions?: boolean }): Promise<…>;
@@ -11180,7 +11470,7 @@ interface AuthFnClient {
 
   // API keys
   createApiKey(input): Promise<…>;
-  listApiKeys(): Promise<…>;
+  listApiKeys(input?: { limit?; cursor? }): Promise<…>;
   revokeApiKey(input: { keyId }): Promise<…>;
 
   // Two-factor
@@ -11192,6 +11482,12 @@ interface AuthFnClient {
   // Multi-region
   lookupRegion(input: { identifier }): Promise<…>;
   getEnvironment(): Promise<…>;
+}
+
+// Both create functions return this too. It is not part of AuthFnClient, so
+// your own implementations and test doubles do not need it.
+interface AuthFnSessionReuseClient {
+  invalidateSession(): void;
 }
 ```
 
@@ -11234,6 +11530,35 @@ const result = await client.signInWithPassword({
 if (result.ok && result.data.token) {
   credentialStore.setToken(result.data.token);
 }
+```
+
+## Reusing a recent session check
+
+By default every `getSession` call sends a request. An app that checks the session in several places can turn on reuse:
+
+```ts
+const client = createAuthFnClient({
+  baseUrl: 'https://api.example.com/auth',
+  sessionReuse: { maxAgeMs: 60_000 },
+});
+
+await client.getSession();                // may use a recent answer
+await client.getSession({ fresh: true }); // always sends a request
+client.invalidateSession();               // the next call sends a request
+```
+
+- **Sharing.** Calls made while a check is in flight wait for that check. Each caller gets its own copy of the answer. A caller whose `signal` aborts settles at once; the shared request goes on, and reports one metric.
+- **Reuse.** A signed-in answer is used again until `maxAgeMs` after its request started, or until the session's `expiresAt` if that is sooner. "Signed out" answers and errors are never kept. `maxAgeMs` must be a finite number of 0 or more, or creating the client throws a `TypeError`; with `0`, only checks in flight are shared. The answer stays in the memory of this client: it is not stored or sent to other tabs.
+- **Account changes.** Every POST or DELETE sent through the client (sign-in, sign-out, code checks and so on, but not a region lookup) drops the answer, whether it succeeds or fails. An answer is also used only with the URL, bearer token and readable CSRF cookie it was asked with, so a `bearerToken` function runs on every `getSession` call and once more when an answer is kept. Pass credentials that change through `bearerToken`; if your own `fetch` changes them, call `invalidateSession()` each time they change, because the client cannot see it. A regional client takes the option in `clientOptions`; an operation in one region drops the answer of any other.
+- **A wrapped `fetch`.** Reuse works the same when a monitoring tool wraps the global `fetch`, and with your own `fetch` when `baseUrl` is a full URL. With a relative `baseUrl` (the default `/auth` is one) and your own `fetch`, nothing is shared or kept: only your `fetch` knows where the address leads, so every call sends its own request with the address unchanged. The same goes for a relative `baseUrl` with no page to resolve it against, as on a server.
+- **A cookie that changes during a check.** If the readable CSRF cookie differs when the request is handed to `fetch` or when the answer arrives, a signed-in answer goes only to the call that started the check. Calls that joined it ask again, which can send another request. After an operation through the client, `invalidateSession()` or a `fresh` call, the calls already waiting still get the answer.
+- **A cookie that changes and changes back.** The CSRF cookie is compared when a caller asks, when the request is handed to `fetch` and when the answer arrives. A `fetch` wrapper or a service worker can hold the request in between. If the cookies become another account's while it is held, and the exact earlier values are back before the answer arrives, the client cannot tell, and it can use the other account's answer for up to `maxAgeMs`. This is very rare. In a tab that starts signed in, every new session gets a random CSRF value, so an ordinary sign-out and sign-in is noticed. A tab that starts signed out has no CSRF cookie, so there it is enough that another tab signs in and signs out again while the request is held. The server still authorizes every request by the cookies it carries. If your app restores saved cookies to switch accounts, or learns of a sign-in or sign-out in another tab, call `invalidateSession()` after each change.
+- **Changes the client cannot see.** The session cookie is HttpOnly. If the CSRF cookie cannot be read either (for example, because the auth server is on another domain), a change of account in another tab or through another client instance is noticed only after `maxAgeMs`. Call `invalidateSession()` when your own API answers 401 and when the tab gets focus.
+
+With [`createRestorableSession`](#restorable-session), ask for a fresh check so that it always hears from the server:
+
+```ts
+fetchSession: ({ signal }) => client.getSession({ signal, fresh: true }),
 ```
 
 ## Browser social handoff
@@ -11794,6 +12119,7 @@ API-key sessions in the Python SDK (0.2.0 and later) follow the same rules as th
 
 - A user-owned key acts as its owner: `actor_type` is `'user'`, and `actor_id` and `subject.actor_id` are the owner's user ID. An unowned service key keeps `actor_type` `'api-key'` with the key ID as `actor_id`.
 - Every API-key session carries `credential` (`AuthFnApiKeyCredential`, `type='api-key'` and the key ID as `id`). Check `session.type == "api-key"` or `session.credential is not None` to detect a key.
+- A key disabled in the TypeScript kernel fails authentication when the database adapter returns the `enabled` column of `api_keys`. The Python schema does not declare that column yet, so an adapter that returns only declared fields must include it; otherwise only revoking the key stops it in Python.
 - A key whose owner was deleted or is disabled (`metadata["disabled"]` is `True` on the user record) fails authentication: `ApiKeyService.authenticate` returns `None`, no session is issued and the key's `lastUsedAt` is not updated. Through `auth.provider.authenticate` (the example above), a valid cookie session on the same request still takes precedence; otherwise the key raises `InvalidCredentialsError`, as any `Authorization` header that does not authenticate does. The placement-context issuer applies the same check and raises `UnauthorizedError`. Re-enabling the owner restores the key. In a placement context, an owned key's `subject` is its owner and `actor_type` stays `'api-key'`, as in TypeScript; an unowned key gets no placement context.
 - A revoked key raises `ApiKeyRevokedError`, as in TypeScript. An expired key raises `ExpiredCredentialsError`, where TypeScript returns no session.
 - `metadata["ownerUserId"]` (the owner's ID, or `None` for an unowned key) and `metadata["scopes"]` (the key's stored scopes) are written after the metadata stored on the key, so stored metadata cannot override them. Read `actor_id` instead of `ownerUserId`.

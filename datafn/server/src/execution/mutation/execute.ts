@@ -34,6 +34,7 @@ import { executeSchemaAwareMerge } from "./merge-decision.js";
 import {
   isKvMergeContentionError,
   isKvMergeUnsupportedError,
+  isKvPartialSave,
   isKvResource,
   isKvValueMerge,
   snapshotKvChange,
@@ -50,7 +51,6 @@ import {
 import { getDatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
-  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   commitEventsUnavailable,
   DatafnCommitEventsError,
   ensureCommitEventTables,
@@ -63,6 +63,11 @@ import {
   runCommitEventTransaction,
   withCommitEvents,
 } from "../commit-events.js";
+import {
+  NamespaceEraseFenceError,
+  prepareNamespaceWriteFence,
+  type NamespaceWriteFence,
+} from "../../namespace-erase-state.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   ChangeTrackingService,
@@ -410,7 +415,7 @@ async function executeMutationCore(
             normalizeRelationFkRecord(schema, mutation.resource, mutation.record || {}),
             resolvedCapabilities,
           );
-          const mergeData = injectCapabilityFieldsOnUpdate(
+          const updateData = injectCapabilityFieldsOnUpdate(
             strippedRecord,
             resolvedCapabilities,
             actorId,
@@ -418,6 +423,9 @@ async function executeMutationCore(
           const strictUpdateNotFound =
             db.capabilities?.operations?.strictUpdateNotFound === true;
           const kvValueMerge = isKvValueMerge(mutation);
+          const createData = kvValueMerge
+            ? updateData
+            : injectCapabilityFieldsOnInsert(strippedRecord, resolvedCapabilities, actorId);
           // The complete stored KV record written by a KV value merge, which
           // the change record must carry so a pull never applies a bare patch.
           let kvMergedData: Record<string, unknown> | undefined;
@@ -425,7 +433,7 @@ async function executeMutationCore(
             schema,
             resource: mutation.resource,
             id: mutation.id,
-            delta: mergeData,
+            delta: createData,
             update: async () => {
               if (kvValueMerge) {
                 kvMergedData = await updateKvRecordMerging({
@@ -433,15 +441,16 @@ async function executeMutationCore(
                   resource: mutation.resource,
                   id: mutation.id,
                   namespace,
-                  data: mergeData,
+                  data: updateData,
                   inTransaction,
+                  directPartialSave: isKvPartialSave(updateData, mutation.mutationId),
                 });
                 return;
               }
               const updated = await db.update({
                 model: mutation.resource,
                 where: [{ field: "id", operator: "eq", value: mutation.id }],
-                data: mergeData,
+                data: updateData,
                 namespace,
               });
               if (strictUpdateNotFound && updated === undefined) {
@@ -469,7 +478,7 @@ async function executeMutationCore(
 
           if (mergeResult.ok) {
             resolvedRecord =
-              mergeResult.mode !== "create" && kvMergedData ? kvMergedData : mergeData;
+              mergeResult.mode === "create" ? createData : kvMergedData ?? updateData;
             additionalChanges.push(...await applyInactivePropagation(
               db,
               schema,
@@ -1415,6 +1424,22 @@ export async function executeMutation(
   // clientId and mutationId are optional. When absent, skip idempotency tracking.
   // EXE-009: Use crypto.randomUUID() for unpredictable anonymous mutation IDs
   const effectiveMutationId = mutation.mutationId || randomUUID();
+  const eraseFenceFailure = (error: NamespaceEraseFenceError): MutationResult => ({
+    ok: false,
+    mutationId: effectiveMutationId,
+    affectedIds: [],
+    errors: [{ code: error.code, message: error.message, path: "$", retryable: error.retryable }],
+    deduped: false,
+  });
+  let eraseFence: NamespaceWriteFence | undefined;
+  if (!insideTransaction) {
+    try {
+      eraseFence = await prepareNamespaceWriteFence(db, namespace);
+    } catch (error) {
+      if (error instanceof NamespaceEraseFenceError) return eraseFenceFailure(error);
+      throw error;
+    }
+  }
   // DATA-41: a stored revision is issued only while the current server and
   // resource issue revisions, and only to a retry of the record the stored
   // revision belongs to.
@@ -1432,20 +1457,21 @@ export async function executeMutation(
   // Recheck the receipt under the fence and store success before commit, so
   // a retry cannot delete a new row that reused the same id.
   const txIdempotencyStore =
-    useCommitEventFence && mutation.clientId && mutation.mutationId && idempotencyStore.withDb
+    (useCommitEventFence || eraseFence) && mutation.clientId && mutation.mutationId && idempotencyStore.withDb
       ? idempotencyStore
       : null;
   let txReplay: MutationResult | null = null;
   let txReceiptConflict = false;
   let txIdempotencyStored = false;
   /** Returns true when a stored result settles this write inside the transaction. */
-  const replayInsideTransaction = async (txAdapter: Adapter): Promise<boolean> => {
-    if (!txIdempotencyStore) return false;
+  const replayInsideTransaction = async (txStore: IdempotencyStore | undefined): Promise<boolean> => {
+    if (!txStore) return false;
+    if (eraseFence) await txStore.verifyWriteTransaction?.();
     let stored: MutationResult | null;
     try {
-      stored = await txIdempotencyStore.withDb!(txAdapter).get(mutation.clientId!, mutation.mutationId!, mutation);
+      stored = await txStore.get(mutation.clientId!, mutation.mutationId!, mutation);
     } catch (error) {
-      throw commitEventsUnavailable(error);
+      throw commitEventsUnavailable(error, useCommitEventFence);
     }
     if (!stored) return false;
     // A concurrent request may have recorded the same receipt key for another record.
@@ -1455,9 +1481,8 @@ export async function executeMutation(
     return true;
   };
   /** Stores a successful result through the transaction, and reads it back. */
-  const storeInsideTransaction = async (txAdapter: Adapter, result: MutationResult): Promise<void> => {
-    if (!txIdempotencyStore || !result.ok) return;
-    const txStore = txIdempotencyStore.withDb!(txAdapter);
+  const storeInsideTransaction = async (txStore: IdempotencyStore | undefined, result: MutationResult): Promise<void> => {
+    if (!txStore || !result.ok) return;
     // A store may log and swallow a failed write; the write must not commit
     // without its result, so read it back and roll back when it is missing.
     // Either failure (a deadlock or lost connection, say) leaves nothing
@@ -1467,7 +1492,7 @@ export async function executeMutation(
       const stored = await txStore.get(mutation.clientId!, mutation.mutationId!);
       if (!stored?.ok) throw new Error("The mutation result could not be stored with the write");
     } catch (error) {
-      throw commitEventsUnavailable(error);
+      throw commitEventsUnavailable(error, useCommitEventFence);
     }
     txIdempotencyStored = true;
   };
@@ -1639,7 +1664,7 @@ export async function executeMutation(
       mutationId: effectiveMutationId,
       affectedIds: [],
       errors: [unavailable
-        ? { code: "INTERNAL", message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, path: "$", retryable: true }
+        ? { code: "INTERNAL", message: (err as Error).message, path: "$", retryable: true }
         : invalid
           ? { code: "INTERNAL", message: err.message, path: "$", retryable: false }
           : { code: "INTERNAL", message: "Transaction failed", path: "$", retryable: false }],
@@ -1653,8 +1678,8 @@ export async function executeMutation(
     (db.capabilities?.transactions?.supported !== false) &&
     typeof db.transaction === "function";
 
-  if (hasGuard && hasTransaction) {
-    // Wrap guard evaluation + full operation + change tracking in a single transaction
+  if (hasTransaction) {
+    // Keep guards, relation effects, revisions and change tracking with the write.
     let txMutationResult: MutationResult | null = null;
     let guardFailed = false;
 
@@ -1665,24 +1690,18 @@ export async function executeMutation(
       // No DDL inside the transaction (MySQL commits it implicitly).
       if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
       const fenceNamespace = useCommitEventFence ? namespace : undefined;
-      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
-        if (await replayInsideTransaction(txAdapter)) return;
+      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace, eraseFence }, async (txAdapter) => {
+        const txStore = txIdempotencyStore?.withDb!(txAdapter);
+        if (await replayInsideTransaction(txStore)) return;
         // DATA-41: the write's own statements decide which revisions it raises.
         const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
-        // DI-002: Re-read record inside transaction to prevent TOCTOU
-        const guardResult = await evaluateGuard(
-          txDb,
-          mutation.resource,
-          mutation.id,
-          mutation.if!,
-          schema,
-          namespace,
-        );
-
-        if (!guardResult.match) {
-          guardFailed = true;
-          // Signal transaction abort (will be caught below)
-          throw { __datafnGuardFailed: true };
+        if (mutation.if) {
+          // DI-002: Evaluate the guard under the transaction that applies it.
+          const guard = await evaluateGuard(txDb, mutation.resource, mutation.id, mutation.if, schema, namespace);
+          if (!guard.match) {
+            guardFailed = true;
+            throw { __datafnGuardFailed: true };
+          }
         }
 
         // Execute the operation within the transaction
@@ -1707,10 +1726,14 @@ export async function executeMutation(
           // effects and change tracking together.
           throw { __datafnMutationFailed: true };
         }
-        await storeInsideTransaction(txAdapter, txMutationResult);
+        await storeInsideTransaction(txStore, txMutationResult);
       });
     } catch (err: any) {
-      if (err?.__datafnGuardFailed) {
+      if (err instanceof NamespaceEraseFenceError) {
+        await releasePermissionDirectoryTask();
+        return eraseFenceFailure(err);
+      }
+      if (hasGuard && err?.__datafnGuardFailed) {
         guardFailed = true;
       } else if (!err?.__datafnMutationFailed) {
         logger?.error("Mutation transaction failed", {
@@ -1798,71 +1821,6 @@ export async function executeMutation(
         );
       }
       return result;
-    }
-  }
-
-  // Relation delete policies may update or cascade through several records.
-  // Keep those effects, the parent delete, and their change records atomic
-  // even when the caller did not supply a guard.
-  if (!hasGuard && hasTransaction) {
-    let txMutationResult: MutationResult | null = null;
-    try {
-      await changeTracking.ensureReady();
-      await changeTracking.ensureRevisionsReady();
-      if (useCommitEventFence) await ensureCommitEventTables(db, namespace);
-      // No DDL inside the transaction (MySQL commits it implicitly).
-      if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
-      const fenceNamespace = useCommitEventFence ? namespace : undefined;
-      await runCommitEventTransaction(db, { captureDeletes, fenceNamespace }, async (txAdapter) => {
-        if (await replayInsideTransaction(txAdapter)) return;
-        const txDb = trackWrite(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
-        txMutationResult = await executeMutationCore(
-          mutation,
-          txDb,
-          schema,
-          namespace,
-          effectiveMutationId,
-          changeTracking.withDb(txDb, true, true),
-          actorId,
-          logger,
-          multiRegionRuntime,
-          true,
-        );
-        if (txMutationResult.ok && shouldQueuePermissionDirectorySync) {
-          await queuePermissionDirectorySync(txDb);
-        }
-        if (!txMutationResult.ok) {
-          throw { __datafnMutationFailed: true };
-        }
-        await storeInsideTransaction(txAdapter, txMutationResult);
-      });
-    } catch (err: any) {
-      if (!err?.__datafnMutationFailed) {
-        logger?.error("Mutation transaction failed", {
-          error: String(err),
-          operation: mutation.operation,
-          resource: mutation.resource,
-          ...commitEventsLogDiagnostics(err),
-        });
-        txMutationResult = transactionFailure(err);
-      }
-    }
-
-    if (txReplay) return await settleTxReplay();
-    if (txMutationResult) {
-      await releasePermissionDirectoryTask();
-      if ((txMutationResult as MutationResult).ok) {
-        await reconcilePermissionDirectoryAfterCommit();
-      } else if (mutation.operation === "unshare") {
-        await syncPermissionDirectoryAfterCommit(db);
-      }
-      if ((txMutationResult as MutationResult).ok) {
-        await updateSearchAfterCommit();
-      }
-      if (mutation.clientId && mutation.mutationId && !commitEventsUncached && !txIdempotencyStored) {
-        await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
-      }
-      return txMutationResult as MutationResult;
     }
   }
 

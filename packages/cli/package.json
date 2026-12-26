@@ -19,15 +19,21 @@
     "dist"
   ],
   "scripts": {
+    "prebuild": "npm run build:deps",
     "build": "tsc",
+    "build:deps": "node ../../scripts/build-outside-turbo.mjs --filter=@superfunctions/cli^... --filter=authfn",
+    "pretest": "npm run build:deps",
     "test": "vitest",
+    "pretest:watch": "npm run build:deps",
     "test:watch": "vitest --watch",
     "lint": "echo 'lint not configured'",
+    "pretypecheck": "npm run build:deps",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
   },
   "dependencies": {
     "@superfunctions/db": "0.2.0",
+    "@superfunctions/project": "0.1.0",
     "commander": "^12.0.0",
     "chalk": "^5.3.0",
     "glob": "^10.3.10",

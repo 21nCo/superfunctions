@@ -2,6 +2,7 @@ import { createBillFnHttpClient } from './http-client.js';
 import type { BillFnClient, BillFnClientOptions } from './types.js';
 
 export type * from './types.js';
+export * from './checkout.js';
 export * from './plan-selection.js';
 
 export function createBillFnClient(options: BillFnClientOptions = {}): BillFnClient {

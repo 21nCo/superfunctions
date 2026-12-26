@@ -14,7 +14,7 @@
 
 import type { Adapter } from "@superfunctions/db";
 import type { InternalWhereClause } from "@superfunctions/db/types";
-import type { SequenceStore } from "./sequence-store.js";
+import { sequenceCasWhere, type SequenceStore } from "./sequence-store.js";
 import { adapterIdentity, ensureChangesRevColumn, ensureInternalTable } from "../internal-tables.js";
 import { assignWriteRevisions, ensureRevisionsTable, issuesRevisions, revisionsEnabled } from "../revisions.js";
 import type { DatafnSchema } from "../../core-types.js";
@@ -348,7 +348,7 @@ export class ChangeTrackingService {
    * then do change rows certify their row as the state at their revision.
    */
   withDb(txDb: Adapter, emitChanges = true, inTransaction = false): ChangeTrackingService {
-    const sequenceStore = this.sequenceStore?.withDb?.(txDb) ?? this.sequenceStore;
+    const sequenceStore = this.sequenceStore?.withDb?.(txDb, inTransaction) ?? this.sequenceStore;
     const bound = new ChangeTrackingService(
       txDb,
       this.namespace,
@@ -427,6 +427,7 @@ export class ChangeTrackingService {
               });
               return Array.from({ length: count }, (_, i) => 1 + i);
             } catch (createError) {
+              if (this.inTransaction) throw createError;
               continue;
             }
           } else {
@@ -435,10 +436,7 @@ export class ChangeTrackingService {
             try {
               const affected = await this.db.internal.update(
                 "__datafn_meta",
-                [
-                  { field: "namespace", op: "eq", value: this.namespace },
-                  { field: "next_server_seq", op: "eq", value: currentSeq },
-                ],
+                sequenceCasWhere(this.db, this.namespace, meta, currentSeq),
                 { next_server_seq: currentSeq + count },
               );
 
@@ -449,10 +447,12 @@ export class ChangeTrackingService {
 
               return Array.from({ length: count }, (_, i) => currentSeq + i);
             } catch (updateError) {
+              if (this.inTransaction) throw updateError;
               continue;
             }
           }
         } catch (error) {
+          if (this.inTransaction) throw error;
           if (attempt === MAX_RETRIES - 1) {
             this.logger?.error("Failed to get next serverSeq after max retries", {
               error: String(error),
