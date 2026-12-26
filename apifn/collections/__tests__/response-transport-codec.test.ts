@@ -8,6 +8,7 @@ import {
   resolveTransportValue,
   snapshotGraph,
   TRANSPORT_CHUNK_BYTES,
+  type CollectedEdits,
 } from "../src/runner/response-transport.js";
 
 it("streams a shared caller object in bounded frames and omits an unsupported root", async () => {
@@ -173,4 +174,65 @@ it("refuses to scan an array whose new length exceeds the edit budget", () => {
   worker.length = MAX_TRANSPORT_BYTES + 1;
 
   expect(collect).toThrow(/Script edit scan exceeds the 10 MiB script transport limit/);
+});
+
+it("carries hidden own values and keeps holes in a newly assigned array", () => {
+  const worker: { value: unknown } = { value: "original" };
+  const live = { ...worker };
+  const collect = snapshotGraph([worker]);
+  const array = new Array(3);
+  Object.defineProperty(array, 1, { value: "hidden" });
+  worker.value = array;
+
+  const { edits, skipped } = collect();
+  expect(skipped).toBe(0);
+  expect(applyTransportOps([live], edits)).toBe(0);
+  expect(live.value).toStrictEqual([, "hidden", ,]);
+});
+
+it.each<PropertyDescriptor>([
+  { value: new Uint8Array([1]) },
+  { get() { throw new Error("must not read this accessor"); } },
+])("skips a new array with an uncarryable hidden index", (descriptor) => {
+  const worker: { value: unknown } = { value: "original" };
+  const collect = snapshotGraph([worker]);
+  worker.value = Object.defineProperty([], 0, descriptor);
+
+  expect(collect()).toEqual({ edits: [], skipped: 1 });
+});
+
+it.each([() => {}, { nested: new Uint8Array([1]) }])(
+  "leaves indexed changes out of a resize with an uncarryable item",
+  (unavailable) => {
+    const worker: unknown[] = ["first", "last"];
+    const collect = snapshotGraph([worker]);
+    worker.unshift(unavailable);
+    Object.assign(worker, { label: "updated" });
+
+    const live = ["first", "last"];
+    const { edits, skipped } = collect();
+    expect(skipped).toBe(4);
+    expect(applyTransportOps([live], edits)).toBe(0);
+    expect(live).toStrictEqual(Object.assign(["first", "last"], { label: "updated" }));
+  },
+);
+
+it("copies native Map and Set contents without calling their replaceable iterator methods", () => {
+  const map = new Map([["first", 1]]);
+  const set = new Set(["first"]);
+  const unexpected = () => { throw new Error("must use the native collection contents"); };
+  const entries = vi.spyOn(Map.prototype, "entries").mockImplementation(unexpected);
+  const values = vi.spyOn(Set.prototype, "values").mockImplementation(unexpected);
+  let result: CollectedEdits;
+  try {
+    const collect = snapshotGraph([map, set]);
+    map.set("second", 2);
+    set.add("second");
+    result = collect();
+  } finally {
+    entries.mockRestore();
+    values.mockRestore();
+  }
+
+  expect(result).toEqual({ edits: [["J", 0, "second", 2], ["A", 1, "second"]], skipped: 0 });
 });

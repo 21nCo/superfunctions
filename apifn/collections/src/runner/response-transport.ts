@@ -441,7 +441,7 @@ const NOT_CARRIED = -1;
 /** Whether a value could not be carried, told from its encoding so that no object is looked through again. */
 const isLost = (value: unknown, encoded: TransportValue) => encoded === undefined && value !== undefined;
 
-const readOwn = Reflect.getOwnPropertyDescriptor;
+const readOwn = (node: object, key: PropKey) => Reflect.getOwnPropertyDescriptor(node, key);
 
 /** Encodes graph values and their new nodes, keeping the numbers already assigned to live objects. */
 function createGraphEncoder(live: object[], meter: Meter, collectingEdits = false) {
@@ -551,8 +551,9 @@ function createGraphEncoder(live: object[], meter: Meter, collectingEdits = fals
       yield ["l", id, length];
       for (let index = 0; index < length; index++) {
         const item = readOwn(node, index);
-        if (onLost && item?.enumerable && !("value" in item)) onLost();
-        yield item?.enumerable ? ["p", id, index, encodeMember(item.value)] : undefined;
+        // A newly assigned array carries every own index value, including hidden ones.
+        if (item && onLost && !("value" in item)) onLost();
+        yield item && (onLost || item.enumerable) ? ["p", id, index, encodeMember(item.value)] : undefined;
       }
     }
     const names = Object.keys(node);
@@ -800,6 +801,8 @@ export function applyTransportOps(
 const UNREADABLE = Symbol("value cannot be carried back");
 const mapSize = readOwn(Map.prototype, "size")!.get!;
 const setSize = readOwn(Set.prototype, "size")!.get!;
+const { forEach: eachMapEntry, set: setMapEntry } = Map.prototype;
+const { forEach: eachSetMember, add: addSetMember } = Set.prototype;
 
 interface Snapshot {
   props?: Map<PropKey, unknown>;
@@ -811,12 +814,22 @@ interface Snapshot {
 
 function snapshot(node: object, kind: NodeKind | "empty" | undefined, scan: Meter): Snapshot {
   if (kind === "map") {
-    scan.spend(8 * mapSize.call(node));
-    return { entries: new Map(Map.prototype.entries.call(node)) };
+    scan.reserve(8 * mapSize.call(node));
+    const entries = new Map<unknown, unknown>();
+    eachMapEntry.call(node, (value, key) => {
+      scan.spend(8);
+      setMapEntry.call(entries, key, value);
+    });
+    return { entries };
   }
   if (kind === "set") {
-    scan.spend(8 * setSize.call(node));
-    return { members: new Set(Set.prototype.values.call(node)) };
+    scan.reserve(8 * setSize.call(node));
+    const members = new Set<unknown>();
+    eachSetMember.call(node, (value) => {
+      scan.spend(8);
+      addSetMember.call(members, value);
+    });
+    return { members };
   }
   if (kind === "date") return { scalar: ["date", readTime.call(node)] };
   if (kind === "url") return { scalar: ["url", canReadAddress(node) ? readUrl(node, "href") : UNREADABLE] };
@@ -851,6 +864,9 @@ function appended(now: Iterable<unknown>, before: Iterable<unknown>): unknown[] 
 }
 
 type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => TransportOp) => void;
+
+const isIndexedArrayEdit = (op: TransportOp) =>
+  op[0] === "l" || op[0] === "g" || ((op[0] === "p" || op[0] === "x") && typeof op[2] === "number");
 
 /** Compares snapshots so that unchanged entries keep their live values and order. */
 function collectChanges(id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit): void {
@@ -932,7 +948,13 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
       return true;
     };
 
+    const resizedArrays = new Set<number>();
+    const incompleteResizes = new Set<number>();
     let skipped = 0;
+    const skip = (op: TransportOp) => {
+      skipped++;
+      if (resizedArrays.has(op[1]) && isIndexedArrayEdit(op)) incompleteResizes.add(op[1]);
+    };
     const emit: EmitEdit = (build) => {
       let lost = false;
       const op = build((value) => {
@@ -941,14 +963,16 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
         return encoded;
       });
       drainDeclarations();
-      if (lost || !stage(op)) skipped++;
+      if (lost || !stage(op)) skip(op);
       else changes.push(op);
     };
     for (let id = 0; id < firstNew; id++) {
       if (kinds[id]) {
         scan.spend(8);
         const node = live[id];
-        collectChanges(id, node, before[id], snapshot(node, kinds[id], scan), emit);
+        const now = snapshot(node, kinds[id], scan);
+        if (now.length !== before[id].length) resizedArrays.add(id);
+        collectChanges(id, node, before[id], now, emit);
       }
     }
 
@@ -988,8 +1012,16 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
         else if (part !== null && typeof part === "object" && "s" in part) usedTexts.add(part.s);
       }
     };
-    const supported = changes.filter((op) => {
+    const valid = changes.filter((op) => {
       if (op.some((part) => newReference(part) && invalid.has(part.r))) {
+        skip(op);
+        return false;
+      }
+      return true;
+    });
+    // A resize can move indexed values. Sending only part of it can leave gaps or duplicate entries.
+    const supported = valid.filter((op) => {
+      if (incompleteResizes.has(op[1]) && isIndexedArrayEdit(op)) {
         skipped++;
         return false;
       }
