@@ -672,6 +672,10 @@ Works with JavaScript too. Just point to `.js` files in `libraries` array.
 - ✅ Don't want to maintain file list
 - ✅ Standard project structure (src/, lib/, etc.)
 
+In a Git worktree, automatic discovery of library initializations and configs skips untracked files
+that Git ignores. To generate migrations or schemas from an ignored initialization file, list its
+path explicitly in `libraries`.
+
 **Performance note:** Auto-discovery scans your codebase which can be slow in large projects. Explicit paths are always faster.
 
 ---
