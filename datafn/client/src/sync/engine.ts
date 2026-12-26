@@ -2290,11 +2290,12 @@ export class SyncEngine {
           for (const id of deletes) if (errors.get(id)?.retryable !== false) ambiguousDeletes.add(id);
         }
         const updates: ChangelogUpdate[] = [];
-        const refusedTimezones: Array<{ entry: DatafnChangelogEntry; error: PushMutationError }> = [];
+        const refusedTimezones: DatafnChangelogEntry[] = [];
         for (const entry of await liveBatch()) {
           const id = getChangelogMutationId(entry);
           if (!id || settled.has(id) || refused.has(id)) continue;
           const error = errors.get(id);
+          const isRefusedTimezone = error?.retryable === false && entry.mutation.resource === TIMEZONE_CHANGE_RESOURCE_NAME;
           const deletes = compacted.replacingDeleteIdsByMutationId.get(id) ?? [];
           const successors = compacted.supersedingWriteIdsByMutationId.get(id) ?? [];
           const superseded = [...deletes, ...successors].some((successor) => applied.has(successor));
@@ -2307,7 +2308,9 @@ export class SyncEngine {
               [...deletes].some((candidate) => cutoffIds(candidate) || ambiguousDeletes.has(candidate)) ||
               (entry.mutation.operation === "delete" && error?.retryable !== false &&
                 batchPending.some((later) => later.seq > entry.seq && targetKey(later) === targetKey(entry) &&
-                  applied.has(getChangelogMutationId(later))))) {
+                  applied.has(getChangelogMutationId(later)))) ||
+              // Only the server can tell which timezone change it has after a conflict or a refused edit.
+              (isRefusedTimezone && (error.code === "CONFLICT" || entry.mutation.operation !== "insert"))) {
             // Preserve ambiguous compacted writes for repair. Replaying them
             // could resurrect a deleted record or delete a confirmed recreate.
             refused.add(id);
@@ -2316,26 +2319,25 @@ export class SyncEngine {
           } else if (error?.retryable === false) {
             settled.add(id);
             updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
-            // A conflict means that the server has the change already.
-            if (entry.mutation.resource === TIMEZONE_CHANGE_RESOURCE_NAME &&
-                entry.mutation.operation === "insert" && error.code !== "CONFLICT") {
-              refusedTimezones.push({ entry, error });
-            }
+            if (isRefusedTimezone) refusedTimezones.push(entry);
           }
         }
         // Every date is read in the stored timezone changes, so a refused one may not stay.
         // First, as a settled entry is not looked at again after a restart.
-        for (const { entry } of refusedTimezones) {
+        const refusedIds = refusedTimezones.map(({ mutation }) => mutation.id as string);
+        for (const entry of refusedTimezones) {
           await this.storage.deleteRecord(TIMEZONE_CHANGE_RESOURCE_NAME, entry.mutation.id as string);
+          // Later edits of it, made while the request was under way, are still to be sent.
+          for (const later of await this.readOutbox()) {
+            if (later.seq > entry.seq && targetKey(later) === targetKey(entry) &&
+                !later.settled && !later.repairPending && !later.staging) await this.reapplyEdit(later);
+          }
         }
         await this.updateOutbox(updates);
         await this.clearSettledPrefix();
-        for (const { entry, error } of refusedTimezones) this.eventBus.emit({
-          type: "mutation_rejected", resource: TIMEZONE_CHANGE_RESOURCE_NAME, ids: [entry.mutation.id as string],
-          mutationId: getChangelogMutationId(entry), clientId: getChangelogClientId(entry),
-          timestampMs: this.getTimestamp(), action: "insert",
-          context: { code: error.code, message: error.message, path: error.path },
-        });
+        emitTimezoneDeletes(this.eventBus, {
+          ok: true, records: {}, deleted: { [TIMEZONE_CHANGE_RESOURCE_NAME]: refusedIds }, cursors: {},
+        }, "reconcile", this.getTimestamp);
       });
       let pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult, markSent);
       if (pushResult === PUSH_AGE_LIMIT_REACHED) {
@@ -2572,20 +2574,8 @@ export class SyncEngine {
             rejected.push(entry);
             continue;
           }
-          try {
-            await validateOfflineMutation(this.storage, this.schema, entry.mutation);
-          } catch (error) {
-            const code = (error as { code?: unknown } | null)?.code;
-            if (code !== "NOT_FOUND" && code !== "RELATION_RESTRICTED" &&
-                code !== "DFQL_UNKNOWN_RELATION" && code !== "DFQL_UNSUPPORTED" && code !== "DFQL_INVALID") throw error;
-            // Keep the younger write queued. A discarded predecessor may have
-            // created the relation it depended on, so it cannot be shown locally.
-            continue;
-          }
           // A storage failure ends this attempt: the repair entries stay pending and it runs again.
-          await applyOptimisticMutationToStorage(
-            this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
-          );
+          await this.reapplyEdit(entry);
         }
         assertCurrent();
       } catch (error) {
@@ -2613,6 +2603,23 @@ export class SyncEngine {
         ...(snapshot.changes.deleted[resource] ?? []),
       ], indexWasCurrent.has(resource)]);
     }));
+  }
+
+  /** Shows a queued edit in storage again after the row it changes was put back. */
+  private async reapplyEdit(entry: DatafnChangelogEntry): Promise<void> {
+    try {
+      await validateOfflineMutation(this.storage, this.schema, entry.mutation);
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code !== "NOT_FOUND" && code !== "RELATION_RESTRICTED" &&
+          code !== "DFQL_UNKNOWN_RELATION" && code !== "DFQL_UNSUPPORTED" && code !== "DFQL_INVALID") throw error;
+      // Keep the younger write queued. A discarded predecessor may have
+      // created the relation it depended on, so it cannot be shown locally.
+      return;
+    }
+    await applyOptimisticMutationToStorage(
+      this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
+    );
   }
 
   private async readForRepair<T>(read: (signal: AbortSignal) => Promise<T>, stopped: AbortSignal): Promise<T> {

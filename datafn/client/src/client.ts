@@ -1650,11 +1650,15 @@ function _buildRawClient<S extends DatafnSchema>(
     // Subscribe to mutation_applied events and relay them to other tabs
     // Exclude: silent mutations (they don't emit events) and fromRemoteTab events (prevent echo)
     eventBus.subscribe((event) => {
-      if (
-        event.type === "mutation_applied" &&
-        !(event as any).fromRemoteTab // Don't relay events from other tabs
-      ) {
+      if ((event as any).fromRemoteTab) return; // Don't relay events from other tabs
+      if (event.type === "mutation_applied") {
         crossTabRelay!.broadcast(event);
+      } else if (
+        event.type === "sync_applied" && event.action === "delete" &&
+        event.resource === TIMEZONE_CHANGE_RESOURCE_NAME
+      ) {
+        // Every date is read in these. Other tabs follow it as a delete of the row.
+        crossTabRelay!.broadcast({ ...event, type: "mutation_applied" });
       }
     });
   }
@@ -1902,6 +1906,7 @@ function _buildRawClient<S extends DatafnSchema>(
         debouncerMap.discard();
         if (syncEngine) await syncEngine.clearLocalStorage();
         else await resolvedStorage.clearAll();
+        temporalApi.forgetWrites();
 
         // 2. Reset hydration states
         // clearAll() already cleared the hydration state metadata, so all resources

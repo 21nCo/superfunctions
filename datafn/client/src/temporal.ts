@@ -86,6 +86,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   knownTimezoneChanges(): readonly DatafnTimezoneChangeRecord[] | undefined;
   /** Follows writes and syncs that can change the timezone changes. */
   handleEvent(event: DatafnEvent): void;
+  /** Lets go of the changes this client wrote, after its storage was cleared. */
+  forgetWrites(): void;
 } {
   let cachedChanges: DatafnTimezoneChangeRecord[] = [];
   let hasReadChanges = false;
@@ -103,6 +105,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   const awaitedChanges = new Map<string, DatafnTimezoneChangeRecord>();
   // Deleted changes, with the last load started before: its answer may still have them.
   const deletedChanges = new Map<string, number>();
+  // Changes being written; one deleted or cleared meanwhile is taken out.
+  const pendingWrites = new Set<string>();
 
   const detectTimezone =
     deps.detectTimezone ??
@@ -210,24 +214,27 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   };
 
   const handleEvent = (event: DatafnEvent): void => {
-    const isApplied = event.type === "mutation_applied" || event.type === "sync_applied";
-    if (!isApplied && event.type !== "mutation_rejected") return;
+    if (event.type !== "mutation_applied" && event.type !== "sync_applied") return;
     if (event.resource === TIMEZONE_CHANGE_RESOURCE_NAME) {
-      for (const id of event.ids ?? []) {
-        if (isApplied && event.action === "delete") {
-          deletedChanges.set(id, startedLoads);
-          serverChanges = serverChanges.filter((change) => change.id !== id);
-          writtenChanges.delete(id);
-          awaitedChanges.delete(id);
-        } else if (!isApplied && event.action === "insert") {
-          // What the server itself has given still counts: the write may have
-          // failed because the server has the change already. With storage, a
-          // recorded change may only have been queued for the server so far.
-          if (deps.storage) writtenChanges.delete(id);
-          awaitedChanges.delete(id);
-        }
+      // The sync engine reports a refused change that was queued as a delete. Any
+      // other failed write says nothing about a change recorded before it.
+      for (const id of event.action === "delete" ? event.ids ?? [] : []) {
+        deletedChanges.set(id, startedLoads);
+        serverChanges = serverChanges.filter((change) => change.id !== id);
+        writtenChanges.delete(id);
+        awaitedChanges.delete(id);
+        pendingWrites.delete(id);
       }
     } else if (event.type !== "sync_applied") return;
+    readChangesAgain();
+  };
+
+  const forgetWrites = (): void => {
+    pendingWrites.clear();
+    writtenChanges.clear();
+    awaitedChanges.clear();
+    // The next query loads again, which brings those the server has.
+    keptLoad = 0;
     readChangesAgain();
   };
 
@@ -315,6 +322,8 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
 
     handleEvent,
 
+    forgetWrites,
+
     async listTimezoneChanges(): Promise<DatafnTimezoneChangeRecord[]> {
       return loadChanges();
     },
@@ -379,6 +388,7 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
       // What counted before, so that live queries notice the difference.
       if (!hasReadChanges) await readChanges().catch(() => {});
 
+      pendingWrites.add(record.id);
       try {
         const result = (await deps.temporalTable.mutate({
           operation: "insert",
@@ -393,14 +403,18 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
           return { ok: false as const, error: result };
         }
 
-        writtenChanges.set(record.id, { record, load: startedLoads });
-        deletedChanges.delete(record.id);
-        if (deps.storage) awaitedChanges.set(record.id, record);
+        if (pendingWrites.has(record.id)) {
+          writtenChanges.set(record.id, { record, load: startedLoads });
+          deletedChanges.delete(record.id);
+          if (deps.storage) awaitedChanges.set(record.id, record);
+        }
         changesVersion++;
         await readChanges().catch(() => {});
         return { ok: true as const, record };
       } catch (error) {
         return { ok: false as const, error };
+      } finally {
+        pendingWrites.delete(record.id);
       }
     },
 

@@ -849,14 +849,16 @@ describe("a recorded timezone change that storage does not show yet", () => {
     expect(client.temporal.resolveRangeSync({ scale: "day" }).timezone).toBe("Asia/Tokyo");
   });
 
-  it("stops counting everywhere once it is refused", async () => {
+  it.each(["CONFLICT", "FORBIDDEN"])("still counts everywhere when another write of the same record fails with %s", async (code) => {
     const { client, server, expectZone } = await setupLateStorage();
     const { id, ...record } = await setTokyo(client);
-    await expectZone("Asia/Tokyo");
-    server.mutation.mockResolvedValueOnce({ ok: false, error: { code: "FORBIDDEN", message: "Test refusal" } } as any);
+    server.mutation.mockResolvedValueOnce({ ok: false, error: { code, message: "Test refusal" } } as any);
+    const events: string[] = [];
+    client.subscribe(({ type }) => { events.push(type); });
     await client.table(TIMEZONE_CHANGE_RESOURCE_NAME as any)
       .mutate({ operation: "insert", id, record }).catch(() => {});
-    await expectZone("Asia/Kolkata");
+    expect(events).toContain("mutation_rejected");
+    await expectZone("Asia/Tokyo");
   });
 
   it("stops counting everywhere once it is deleted, before anything was read", async () => {
@@ -1041,6 +1043,91 @@ describe("a mounted live query when the account stays and its server or storage 
   });
 });
 
+describe("a mounted live query whose new timezone is not known yet", () => {
+  const rows = rowsAround(KOLKATA);
+  const day = time.day("due", "2026-05-16T19:00:00.000Z");
+  const always = (timezone: string) => [{ id: `timezoneChange:${timezone}`, timezone, effectiveFrom: 0, recordedAt: 0 }];
+
+  it.each([
+    ["Europe/London", 5],
+    ["Asia/Kolkata", 24],
+  ])("shows no rows or counts until the lookup of the new server ends with %s", async (zone, size) => {
+    const client = setup(fakeServer(rows, always("Europe/London")), inZone("Europe/Berlin"));
+    const list: any = client.table("task").signal({ temporal: day });
+    const count: any = client.resourceCountsSignal({ resources: ["task"], queriesByResource: { task: { temporal: day } } });
+    const all: any = client.table("task").signal({});
+    const heard: any[][] = [list, count].map((signal) => {
+      const values: any[] = [];
+      signal.subscribe((value: any) => { values.push(value); });
+      return values;
+    });
+    all.subscribe(() => {});
+    await vi.waitFor(() => expect(list.get()).toEqual(rows.slice(0, 5)));
+    await vi.waitFor(() => expect(count.get()).toEqual({ task: 5 }));
+    await vi.waitFor(() => expect(all.get()).toHaveLength(72));
+
+    const second = fakeServer(rows, always(zone));
+    const lookup = heldAnswer();
+    second.load.mockReturnValueOnce(lookup.promise);
+    const answer = second.query.getMockImplementation()!;
+    const read = heldAnswer();
+    second.query.mockImplementation(async (input: any) => { await read.promise; return answer(input); });
+    await client.switchContext({ sync: second.sync });
+    await vi.waitFor(() => expect(second.load).toHaveBeenCalled());
+
+    for (const signal of [list, count]) {
+      expect(signal.get()).toBeUndefined();
+      expect(signal.loading).toBe(true);
+      const late = vi.fn();
+      signal.subscribe(late)();
+      expect(late).not.toHaveBeenCalled();
+    }
+    // Rows without dates are of no timezone.
+    expect(all.get()).toHaveLength(72);
+
+    lookup.resolve({ ok: true, result: { data: always(zone), nextCursor: null } });
+    await vi.waitFor(() => expect(second.query).toHaveBeenCalledTimes(3));
+    const isSame = zone === "Europe/London";
+    expect(list.get()).toEqual(isSame ? rows.slice(0, 5) : undefined);
+    expect(count.get()).toEqual(isSame ? { task: 5 } : undefined);
+    read.resolve(undefined);
+    await vi.waitFor(() => expect(list.loading || count.loading).toBe(false));
+    await vi.waitFor(() => expect(count.get()).toEqual({ task: size }));
+    expect(list.get()).toEqual(rows.slice(0, size));
+    for (const values of heard) expect(values.includes(undefined)).toBe(!isSame);
+  });
+
+  it.each(["answers", "fails"])("lets go of rows when a plugin names another timezone and the read %s", async (outcome) => {
+    let zone = "Europe/London";
+    const plugin: any = {
+      name: "test-plugin", runsOn: ["client"],
+      beforeQuery: (_ctx: unknown, query: any) => ({ ...query, temporal: { ...query.temporal, timezone: zone } }),
+    };
+    const server = fakeServer(rows);
+    const client = setup(server, inZone("Europe/Berlin"), { plugins: [plugin] });
+    const list: any = client.table("task").signal({ temporal: day });
+    const values: any[] = [];
+    list.subscribe((value: any) => { values.push(value); });
+    await vi.waitFor(() => expect(list.get()).toEqual(rows.slice(0, 5)));
+
+    zone = "Asia/Kolkata";
+    const held = heldAnswer();
+    server.query.mockImplementationOnce(() => held.promise);
+    server.mutation.mockResolvedValueOnce({ ok: true, result: { ok: true } });
+    await client.table("task").mutate({ operation: "insert", id: "task:new", record: { due: 1 } });
+    await vi.waitFor(() => expect(server.query).toHaveBeenCalledTimes(2));
+    expect(list.get()).toBeUndefined();
+    expect(values.at(-1)).toBeUndefined();
+
+    held.resolve(outcome === "answers"
+      ? { ok: true, result: { data: rows.slice(0, 24), nextCursor: null } }
+      : { ok: false, error: { code: "INTERNAL", message: "Test read failed" } });
+    await vi.waitFor(() => expect(list.loading).toBe(false));
+    expect(list.get()).toEqual(outcome === "answers" ? rows.slice(0, 24) : undefined);
+    expect(server.zones()).toEqual(["Europe/London", "Asia/Kolkata"]);
+  });
+});
+
 describe("a mounted live query of a client without a temporal setting", () => {
   it("reads \"user\" dates in storage again after a timezone change, and only those", async () => {
     const rows = rowsAround(KOLKATA);
@@ -1096,33 +1183,127 @@ describe("a timezone change whose outcome a sync brings", () => {
     return { client, server, storage, expectDay };
   }
 
-  it.each([
-    ["FORBIDDEN", "stops counting", false],
-    ["CONFLICT", "still counts, as the server has it,", true],
-  ])("refused with %s by a later push %s", async (code, _name, isKept) => {
-    const { client, server, storage, expectDay } = await setupStorage({ offlinability: true });
+  /** Every push is held, then refused with `code` for good, except for the edits `accepts` names. */
+  function refusePushes(server: ReturnType<typeof fakeServer>, code: string, accepts = (_mutation: any) => false) {
     const answer = heldAnswer();
     const push = vi.fn(async ({ mutations }: any) => {
       await answer.promise;
-      const errors = mutations.map(({ mutationId }: any) => ({ mutationId, code, message: "Test refusal", retryable: false }));
-      return { ok: true, result: { ok: false, applied: [], errors } };
+      const errors = mutations.filter((mutation: any) => !accepts(mutation))
+        .map(({ mutationId }: any) => ({ mutationId, code, message: "Test refusal", retryable: false }));
+      const applied = mutations.filter(accepts).map(({ mutationId }: any) => mutationId);
+      return { ok: true, result: { ok: errors.length === 0, applied, errors } };
     });
     (server.sync.remoteAdapter as any).push = push;
-    const events: any[] = [];
-    client.subscribe((event) => { events.push(event); });
+    return { push, refuse: () => answer.resolve(undefined) };
+  }
+
+  it.each([
+    ["FORBIDDEN", "stops counting", false],
+    ["CONFLICT", "stops counting when the server does not have it", false],
+    ["CONFLICT", "still counts when the server has it", true],
+  ])("refused with %s by a later push %s", async (code, _name, isKept) => {
+    const { client, server, storage, expectDay } = await setupStorage({ offlinability: true });
+    const { push, refuse } = refusePushes(server, code);
+    const recorded: any = client.table(TIMEZONE_CHANGE_RESOURCE_NAME as any).signal({});
+    recorded.subscribe(() => {});
 
     const set: any = await client.temporal.setTimezone("Asia/Tokyo", { effectiveFrom: 0 });
     expect(set).toMatchObject({ ok: true, changed: true });
     await expectDay(inTokyoDay);
+    await vi.waitFor(() => expect(recorded.get()).toHaveLength(1));
     await vi.waitFor(() => expect(push).toHaveBeenCalledOnce());
 
-    answer.resolve(undefined);
-    await vi.waitFor(() => expect(events.some(({ type }) => type === "sync_failed")).toBe(true));
+    if (isKept) server.load.mockResolvedValue({ ok: true, result: { data: [set.record], nextCursor: null } });
+    const settled = new Promise<void>((resolve) => {
+      client.subscribe(({ type, context }: any) => {
+        if (type === "sync_applied" && context?.phase === "reconcile") resolve();
+      });
+    });
+    refuse();
+    await settled;
     await expectDay(isKept ? inTokyoDay : inKolkata);
     expect(await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME)).toHaveLength(isKept ? 1 : 0);
-    expect(events.filter(({ type }) => type === "mutation_rejected")).toMatchObject(isKept ? [] : [
-      { resource: TIMEZONE_CHANGE_RESOURCE_NAME, ids: [set.record.id], action: "insert", context: { code } },
-    ]);
+    await vi.waitFor(() => expect(recorded.get()).toHaveLength(isKept ? 1 : 0));
+  });
+
+  it("refused by a push keeps an edit made while the push was under way", async () => {
+    const { client, server, storage, expectDay } = await setupStorage({ offlinability: true });
+    const { push, refuse } = refusePushes(server, "FORBIDDEN", ({ operation }) => operation === "merge");
+    const set: any = await client.temporal.setTimezone("Asia/Kolkata", { effectiveFrom: 0 });
+    expect(set).toMatchObject({ changed: false });
+    const first: any = await client.temporal.recordTimezoneChange({ timezone: "Europe/London", effectiveFrom: 0 });
+    await vi.waitFor(() => expect(push).toHaveBeenCalledOnce());
+    const { id, ...record } = first.record;
+    await client.table(TIMEZONE_CHANGE_RESOURCE_NAME as any)
+      .mutate({ operation: "merge", id, record: { ...record, timezone: "Asia/Tokyo" } });
+
+    refuse();
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2));
+    await expectDay(inTokyoDay);
+    expect(await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME)).toMatchObject([{ id, timezone: "Asia/Tokyo" }]);
+  });
+
+  it("deleted here comes back when a push refuses the delete", async () => {
+    const { client, server, expectDay } = await setupStorage({ offlinability: true });
+    const { push, refuse } = refusePushes(server, "FORBIDDEN", ({ operation }) => operation === "insert");
+    refuse();
+    const set: any = await client.temporal.setTimezone("Asia/Tokyo", { effectiveFrom: 0 });
+    await vi.waitFor(() => expect(push).toHaveBeenCalledOnce());
+    server.load.mockResolvedValue({ ok: true, result: { data: [set.record], nextCursor: null } });
+    await client.table(TIMEZONE_CHANGE_RESOURCE_NAME as any).delete(set.record.id);
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2));
+    await expectDay(inTokyoDay);
+  });
+
+  it("refused by a push stops counting in another tab too", async () => {
+    const { client, server, storage } = await setupStorage({ offlinability: true, crossTab: true });
+    const { push, refuse } = refusePushes(server, "FORBIDDEN");
+    const other = setup(server, inZone("Asia/Kolkata"), { storage, sync: { ...server.sync, crossTab: true } });
+    const live = other.table("task").signal({ temporal: time.day("due"), sort: ["id:asc"] });
+    live.subscribe(() => {});
+    await vi.waitFor(() => expect(live.get()).toEqual(inKolkata));
+
+    await client.temporal.setTimezone("Asia/Tokyo", { effectiveFrom: 0 });
+    await vi.waitFor(() => expect(live.get()).toEqual(inTokyoDay));
+    await vi.waitFor(() => expect(push).toHaveBeenCalledOnce());
+    refuse();
+    await vi.waitFor(() => expect(live.get()).toEqual(inKolkata));
+  });
+
+  it.each(["refused", "cleared"])("%s before it is recorded in full does not count", async (outcome) => {
+    const refused = heldAnswer();
+    const { client, server, expectDay } = await setupStorage({ offlinability: true });
+    const { refuse } = refusePushes(server, "FORBIDDEN");
+    client.subscribe(({ type, action }) => { if (type === "sync_applied" && action === "delete") refused.resolve(undefined); });
+    const table: any = client.table(TIMEZONE_CHANGE_RESOURCE_NAME as any);
+    // The write of the row itself, without the client's own record of it.
+    const set = client.temporal.setTimezone("Asia/Tokyo", { effectiveFrom: 0 });
+    if (outcome === "refused") {
+      refuse();
+      await refused.promise;
+    } else {
+      await vi.waitFor(async () => expect((await table.query({})).data).toHaveLength(1), { interval: 0 });
+      await client.clear();
+    }
+    await set;
+    expect(await client.temporal.currentTimezone()).toBe("Asia/Kolkata");
+    if (outcome === "refused") await expectDay(inKolkata);
+  });
+
+  it("still queued when the app clears its local data stops counting", async () => {
+    const { client, server } = await setupStorage({ offlinability: true });
+    const { push } = refusePushes(server, "FORBIDDEN");
+    const live = client.table("task").signal({ temporal: time.day("due"), sort: ["id:asc"] });
+    await client.temporal.setTimezone("Asia/Tokyo", { effectiveFrom: 0 });
+    await vi.waitFor(() => expect(live.get()).toEqual(inTokyoDay));
+    await vi.waitFor(() => expect(push).toHaveBeenCalledOnce());
+
+    await client.clear();
+    await vi.waitFor(() => expect(live.get()).toEqual(inKolkata));
+    expect(await client.temporal.currentTimezone()).toBe("Asia/Kolkata");
+    server.query.mockClear();
+    await client.query(today);
+    expect(server.zones()).toEqual(["Asia/Kolkata"]);
   });
 
   it("queued while the timezone table loads and refused later stops counting", async () => {
@@ -1134,7 +1315,7 @@ describe("a timezone change whose outcome a sync brings", () => {
       ({ ok: true, result: { ok: false, applied: [], errors: mutations.map(errorOf) } });
     const client = setup(server, inZone("Asia/Kolkata"), { storage, sync: { ...server.sync, offlinability: true } });
     const rejected = new Promise<void>((resolve) => {
-      client.subscribe((event) => { if (event.type === "mutation_rejected") resolve(); });
+      client.subscribe(({ type, action }) => { if (type === "sync_applied" && action === "delete") resolve(); });
     });
     server.mutation.mockRejectedValueOnce(Object.assign(new Error("Test device is offline"), { code: "TRANSPORT_ERROR" }));
     await expect(client.temporal.setTimezone("Asia/Tokyo", { effectiveFrom: 0 })).resolves.toMatchObject({ changed: true });

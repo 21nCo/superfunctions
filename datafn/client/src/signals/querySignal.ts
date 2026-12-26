@@ -650,7 +650,10 @@ function createQuerySignal<T>(
   // its dates were read in. A change of them outdates the signal for good.
   // Empty until the plugins have made theirs.
   let datedQueries: unknown[] = [];
-  let timezoneKey: string | undefined;
+  // One key for each of them: the plugins' query may name its timezone while
+  // that of the caller's is not known.
+  let timezoneKeys: Array<string | undefined> = [];
+  const readTimezoneKeys = () => datedQueries.map((query) => timezones?.keyOf([query]));
   let outdated = false;
   // One controller per running read; aborting it cancels a rate-limit wait.
   // The value is the query the plugins produced, once they have.
@@ -683,14 +686,10 @@ function createQuerySignal<T>(
         return await observedQuery(
           query,
           (effectiveQuery) => {
-            const isFirst = datedQueries.length === 0;
-            if (isFirst) datedQueries = [fullQuery, effectiveQuery];
+            // A plugin may name another timezone than for the value shown.
+            if (queryHooks.length > 0) datedQueries = [fullQuery, effectiveQuery];
             timezones?.follow();
             if (outdated) throw createClientError("DFQL_ABORTED", "Read aborted", { path: "signal" });
-            if (queryHooks.length > 0 && !isFirst) {
-              datedQueries = [fullQuery, effectiveQuery];
-              timezoneKey = timezones?.keyOf(datedQueries);
-            }
             runningReads.set(read, effectiveQuery);
             observeQuery?.(effectiveQuery);
           },
@@ -841,7 +840,7 @@ function createQuerySignal<T>(
   const queryHooks = clientPlugins.filter((plugin) => typeof plugin.beforeQuery === "function");
   if (queryHooks.length === 0) {
     datedQueries = [fullQuery];
-    timezoneKey = timezones?.keyOf(datedQueries);
+    timezoneKeys = readTimezoneKeys();
   }
   const baseMembershipFields = clientPlugins.some(
     (plugin) => typeof plugin.afterQuery === "function",
@@ -1286,15 +1285,17 @@ function createQuerySignal<T>(
 
     /** See timezoneKeyOf() in derived.ts. */
     get timezoneKey(): string | undefined {
-      return timezoneKey;
+      const effectiveKey = timezoneKeys.at(-1);
+      if (timezoneKeys.length < 2 || effectiveKey === undefined) return effectiveKey;
+      return timezoneKeys.some(Boolean) ? JSON.stringify(timezoneKeys) : "";
     },
 
     /** Whether the timezones changed, when the signal is of no use any more, or became known. */
     followTimezones(): boolean {
-      const next = datedQueries.length > 0 ? timezones?.keyOf(datedQueries) : undefined;
-      if (timezoneKey === undefined || next === timezoneKey) {
-        const isNew = next !== timezoneKey;
-        timezoneKey = next;
+      const next = readTimezoneKeys();
+      if (!timezoneKeys.some((key, index) => key !== undefined && key !== next[index])) {
+        const isNew = next.some((key, index) => key !== timezoneKeys[index]);
+        timezoneKeys = next;
         return isNew;
       }
       outdated = true;

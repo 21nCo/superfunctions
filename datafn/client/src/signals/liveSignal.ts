@@ -89,6 +89,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     let detachOnceAttached = false;
     const unsub = this.raw.subscribe((value) => {
       if (this.isSettling()) return;
+      this.carriedTimezones = undefined;
       if (value !== undefined || !(this.raw?.loading || this.raw?.error)) this.dropped = false;
       if (attaching && absorbReplay) {
         this.lastValue = value;
@@ -138,7 +139,17 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   }
 
   private current(): T | undefined {
-    return this.isSettling() ? this.lastValue : this.raw?.get() ?? this.lastValue;
+    return this.isSettling() ? this.keptValue() : this.raw?.get() ?? this.keptValue();
+  }
+
+  /** The last value, unless its dates may be of another timezone than the one that counts now. */
+  private keptValue(): T | undefined {
+    return this.isTimezoneUnknown() ? undefined : this.lastValue;
+  }
+
+  /** Whether the new raw signal cannot tell yet if it reads the dates of the last value as before. */
+  private isTimezoneUnknown(): boolean {
+    return !!this.carriedTimezones && timezoneKeyOf(this.raw) === undefined;
   }
 
   private isSettling(): boolean {
@@ -180,7 +191,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
    */
   rebind(): void {
     if (this.disposed) return;
-    if (this.raw && !this.isSettling()) this.carriedTimezones = timezoneKeyOf(this.raw);
+    if (this.raw && !this.isSettling() && !this.isTimezoneUnknown()) this.carriedTimezones = timezoneKeyOf(this.raw);
     this.unbindRaw();
     this.currentError = null;
     this.settling = this.dropped || this.lastValue !== undefined;
@@ -207,7 +218,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
    */
   dropCarriedValue(): void {
     const next = timezoneKeyOf(this.raw);
-    if (this.lastValue === undefined || !this.isSettling()) return;
+    if (this.lastValue === undefined) return;
     if (next === undefined || this.carriedTimezones === undefined || next === this.carriedTimezones) return;
     this.drops++;
     this.dropped = true;
@@ -242,9 +253,8 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     // Follow the raw signal again before delivering, so its replay on
     // subscribe and the cached value reach this reader once.
     if (wasIdle) this.attachRaw(true);
-    if (this.lastValue !== undefined) {
-      handler(this.lastValue);
-    }
+    const value = this.keptValue();
+    if (value !== undefined) handler(value);
     if (wasIdle && hadValue) {
       queueMicrotask(() => {
         // Skip when returning already started a re-read (a write arrived
@@ -308,7 +318,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 
   /** See isValueDropped() in derived.ts. */
   get valueDropped(): boolean {
-    return (this.dropped && this.current() === undefined) || (this.disposed && this.disposedAt !== this.scope.changes);
+    return ((this.dropped || this.isTimezoneUnknown()) && this.current() === undefined) || (this.disposed && this.disposedAt !== this.scope.changes);
   }
 
   /** See namespaceChanges() in derived.ts. */

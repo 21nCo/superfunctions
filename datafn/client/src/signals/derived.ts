@@ -235,7 +235,8 @@ export function combineSignals<TValue>(
     },
     get timezoneKey(): string | undefined {
       const keys = sources.map(timezoneKeyOf);
-      return keys.includes(undefined) ? undefined : JSON.stringify(keys);
+      if (keys.includes(undefined)) return undefined;
+      return keys.some(Boolean) ? JSON.stringify(keys) : "";
     },
   };
   return signal;
