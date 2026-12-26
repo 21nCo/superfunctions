@@ -9,7 +9,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | Package | Description |
 |---------|-------------|
 | [`@apifn/core`](./core) | Route introspection, schema conversion (Zod/TypeBox → JSON Schema), OpenAPI 3.1 generation, diff, and ecosystem integrations. The other ApiFn npm packages build on it. |
-| [`@apifn/cli`](./cli) | The `apifn` command — generate, export, import, validate, diff, test, mock, serve, snippet, sdk. |
+| [`@apifn/cli`](./cli) | The `apifn` command — generate, check, export, import, validate, diff, test, mock, serve, snippet, sdk. The prepared 0.2.0 workspace release adds `mcp`. |
 | [`@apifn/collections`](./collections) | OpenCollection YAML read/write/run: portable request collections with assertions, scripting, and reporters. |
 | [`@apifn/mock`](./mock) | Framework-free mock server from any OpenAPI spec, with schema/example/random responses and request validation. |
 | [`@apifn/snippets`](./snippets) | Generate request code snippets for 11 languages/clients (curl, fetch, axios, Python, Go, Java, …). |
@@ -18,31 +18,49 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | [`@apifn/docsfn`](./docsfn) | docsfn plugin — render an OpenAPI spec as an interactive API reference. |
 | [`@apifn/contracts`](./contracts) | Versioned operation catalog, release descriptor and client-failure event contracts, with JSON Schemas and shared fixtures for SDK generators, agent tools and failure reporting. |
 | [`@apifn/sdk`](./sdk) | Generate installable SDKs from an operation catalog through deterministic target adapters; ships the TypeScript `fetch` target and the async Python (`asyncio` + `httpx`) target. |
+| [`@apifn/admin`](./admin) | Optional Super Console operator administration capability (specification registration, comparison, and non-secret environment URLs). |
 
 ### npm release dependency order
 
-The collection runner, OpenAPI validation, watchFn middleware and request idempotency updates keep exact pins aligned across the npm packages. Publish in this order.
+The prepared workspace releases below include the `@apifn/core` run-report
+redaction engine and sanitized LogFn reporting. The `@apifn/collections` release
+includes a pre-request script worker deadline, frame bounds, and
+[rejection of cookie calls after script completion](./collections/CHANGELOG.md#009).
+The `@apifn/cli` release adds commands for listing MCP tools and serving them
+over localhost HTTP. Exact pins stay aligned across the workspace npm packages.
+Publish in this order.
 
-1. `@apifn/core` **0.3.0**.
-2. `@apifn/collections` and `@apifn/mock` **0.0.8**, `@apifn/react` and
-   `@apifn/svelte` **0.0.7**, `@apifn/snippets` **0.0.9**, `@apifn/contracts`
-   **0.1.4**, and `@apifn/admin` **0.1.6**. These packages pin Core. Admin also
-   requires the published `@superfunctions/admin` **^0.1.4** peer.
-3. `@apifn/sdk` **0.1.4** after Contracts, and `@apifn/docsfn` **0.1.4**
+1. `@apifn/core` **0.4.0**.
+2. `@apifn/collections` and `@apifn/mock` **0.0.9**, `@apifn/react` and
+   `@apifn/svelte` **0.0.7**, `@apifn/snippets` **0.0.10**, `@apifn/contracts`
+   **0.1.5**, and `@apifn/admin` **0.1.7**. These packages pin `@apifn/core`
+   **0.4.0**. Admin also requires the published `@superfunctions/admin`
+   **^0.1.4** peer.
+3. `@apifn/sdk` **0.1.5** after Contracts, and `@apifn/docsfn` **0.1.4**
    after both renderers.
-4. `@apifn/cli` **0.1.4** after its dependencies are available.
+4. `@apifn/cli` **0.2.0** after its dependencies are available, including the
+   published `@mcpfn/core` **0.4.1**.
 
-The npm registry lists `@apifn/react` and `@apifn/svelte` up to **0.0.5** and
-`@apifn/docsfn` up to **0.1.2**, so `@apifn/react` and `@apifn/svelte`
-**0.0.7** and `@apifn/docsfn` **0.1.4** are unreleased and ship the Core
-**0.3.0** pin.
+These prepared workspace builds are **unreleased**. On December 26, 2026, the
+latest versions published on npm were `@apifn/core` **0.3.0**,
+`@apifn/collections` and `@apifn/mock` **0.0.8**, `@apifn/snippets` **0.0.9**,
+`@apifn/contracts` **0.1.4**, `@apifn/admin` **0.1.6**, `@apifn/sdk` **0.1.4**,
+and `@apifn/cli` **0.1.4**. `@apifn/react` and `@apifn/svelte` **0.0.7** and
+`@apifn/docsfn` **0.1.4** are already published with the Core **0.3.0** pin.
+Bump those three versions, and the renderer pins in `@apifn/docsfn`, before
+publishing them with Core **0.4.0**.
 
-The reusable workflow can move to the fixed CLI after it is published. API-6
-tracks the lockfile pin, workflow default, and external caller example.
+The reusable GitHub Actions workflow revision in the examples below pins
+published `@apifn/cli` **`0.1.2`** (matching both its
+`cli_version` default and
+[`.github/apifn-cli-install/package-lock.json`](https://github.com/21nCo/superfunctions/blob/6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf/.github/apifn-cli-install/package-lock.json)),
+rather than the prepared workspace `@apifn/cli` **`0.2.0`** or latest published
+**`0.1.4`**. Moving the workflow to a newer CLI release happens in a separate
+lockfile and workflow-default update after that release is published.
 
 ## Python SDK
 
-[`apifn`](./python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. The Python package is versioned separately from the npm packages.
+[`apifn`](./python) (**0.1.0**, prepared in source in [`apifn/python/pyproject.toml`](./python/pyproject.toml); not yet published to PyPI) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. See [`apifn/python/CHANGELOG.md`](./python/CHANGELOG.md) for the prepared changes. The Python package is versioned separately from the npm packages.
 
 ## Quick Start
 
@@ -119,7 +137,7 @@ permissions:
   pull-requests: write
 jobs:
   api-check:
-    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf # dev
     with:
       router_path: src/router.ts
       spec_path: .apifn/openapi.yml
@@ -130,19 +148,23 @@ Without `router_path` it validates a committed spec and diffs it against the bas
 branch, as before (same-repo callers can use `uses: ./.github/workflows/apifn-api-check.yml`):
 
 ```yaml
+permissions:
+  contents: read
+  pull-requests: write
 jobs:
   api-check:
-    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf # dev
     with:
       spec_path: openapi.yml
       collection_dir: .apifn/collection
 ```
 
-Pin a commit or release tag instead of `@dev` when the caller requires an
-immutable workflow. Omit `cli_version` to use the workflow's static default
-(`0.1.2`), which must stay equal to that revision's lockfile pin. If you set it
+The examples above pin a full commit SHA on `21nCo/superfunctions` for an
+immutable workflow revision; update the SHA when adopting a newer workflow
+revision. Omit `cli_version` to use the workflow's static default (`0.1.2`),
+which must stay equal to that revision's lockfile pin. If you set it
 explicitly, read the version from the same ref in the
-[workflow's CLI lockfile](../.github/apifn-cli-install/package-lock.json); the
+[workflow's CLI lockfile](https://github.com/21nCo/superfunctions/blob/6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf/.github/apifn-cli-install/package-lock.json); the
 input is an assertion, not a package selector. For GitLab/Jenkins/Buildkite,
 run the CLI commands in [Non-GitHub CI](#non-github-ci).
 

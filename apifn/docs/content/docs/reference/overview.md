@@ -12,7 +12,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 | Package | Description |
 |---------|-------------|
 | [`@apifn/core`](/docs/reference/core) | Route introspection, schema conversion (Zod/TypeBox → JSON Schema), OpenAPI 3.1 generation, diff, and ecosystem integrations. The other ApiFn npm packages build on it. |
-| [`@apifn/cli`](/docs/reference/cli) | The `apifn` command — generate, export, import, validate, diff, test, mock, serve, snippet, sdk. |
+| [`@apifn/cli`](/docs/reference/cli) | The `apifn` command — generate, check, export, import, validate, diff, test, mock, serve, snippet, sdk. The prepared 0.2.0 workspace release adds `mcp`. |
 | [`@apifn/collections`](/docs/reference/collections) | OpenCollection YAML read/write/run: portable request collections with assertions, scripting, and reporters. |
 | [`@apifn/mock`](/docs/reference/mock) | Framework-free mock server from any OpenAPI spec, with schema/example/random responses and request validation. |
 | [`@apifn/snippets`](/docs/reference/snippets) | Generate request code snippets for 11 languages/clients (curl, fetch, axios, Python, Go, Java, …). |
@@ -25,7 +25,7 @@ Your router is the source of truth: introspect it into OpenAPI 3.1, then drive v
 
 ## Python SDK
 
-[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. The Python package is versioned separately from the npm packages. See [Python package](/docs/python) to install it from source.
+[`apifn`](https://github.com/21nCo/superfunctions/tree/dev/apifn/python) (**0.1.0**, prepared in source in [`apifn/python/pyproject.toml`](https://github.com/21nCo/superfunctions/blob/dev/apifn/python/pyproject.toml); not yet published to PyPI) provides Python helpers for OpenAPI generation, diffing, collections, FastAPI, and Flask. The base package and Flask extra require Python 3.10 or newer. The FastAPI extra requires Python 3.11 or newer. See [`apifn/python/CHANGELOG.md`](https://github.com/21nCo/superfunctions/blob/dev/apifn/python/CHANGELOG.md) for the prepared changes. The Python package is versioned separately from the npm packages. See [Python package](/docs/python) to install it from source.
 
 ## Quick Start
 
@@ -108,7 +108,7 @@ permissions:
   pull-requests: write
 jobs:
   api-check:
-    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf
     with:
       router_path: src/router.ts
       spec_path: .apifn/openapi.yml
@@ -124,7 +124,7 @@ permissions:
   pull-requests: write
 jobs:
   api-check:
-    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@dev
+    uses: 21nCo/superfunctions/.github/workflows/apifn-api-check.yml@6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf
     with:
       spec_path: openapi.yml
       collection_dir: .apifn/collection
@@ -132,11 +132,11 @@ jobs:
 
 The workflow doesn't start your API, and a job that calls it can't add steps of its own. `collection_dir` runs the collection against the URLs its environment holds, so point that environment at an API the workflow's runner can reach, such as a deployed preview. To test against the spec instead, set `start_mock_server: true` and import the collection with `--base-url http://localhost:<mock_port>`. Leave `collection_dir` out and the tests are reported as not run.
 
-Pin a commit or release tag instead of `@dev` when the caller requires an
-immutable workflow. Omit `cli_version` to use the workflow's static default
+The examples pin a full commit SHA for an immutable workflow revision.
+Omit `cli_version` to use that revision's static default
 (`0.1.2`), which must stay equal to that revision's lockfile pin. If you set it
 explicitly, read the version from the same ref in the
-[workflow's CLI lockfile](https://github.com/21nCo/superfunctions/blob/dev/.github/apifn-cli-install/package-lock.json); the
+[workflow's CLI lockfile](https://github.com/21nCo/superfunctions/blob/6a3f6c77a5b8cfde1fe43da7e5f28c323ec4fabf/.github/apifn-cli-install/package-lock.json); the
 input is an assertion, not a package selector. For GitLab/Jenkins/Buildkite,
 run the CLI commands in [Non-GitHub CI](#non-github-ci).
 
