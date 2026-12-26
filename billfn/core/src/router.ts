@@ -580,27 +580,36 @@ export function createBillFnRouter(config: BillFnConfig) {
     }
   ];
 
-  // Requests that got past route matching: their responses and errors come from a handler, never from path decoding.
-  const dispatched = new WeakSet<Request>();
-  const isMalformedPath = (request: Request) => !dispatched.has(request) && !hasDecodablePath(request);
+  // Responses are tracked, not requests, so that a request handled twice is judged anew each time.
+  const handlerResponses = new WeakSet<Response>();
+  const uriErrorResponses = new WeakSet<Response>();
   const router = createRouter({
     basePath: normalizeBasePath(config.basePath, '/billfn'),
     routes,
     middleware: [
-      async (request, _context, next) => {
-        dispatched.add(request);
-        return next();
+      async (_request, _context, next) => {
+        // Runs only after route matching; an error thrown further down arrives here as onError's response.
+        const response = await next();
+        handlerResponses.add(response);
+        return response;
       }
     ],
-    // Some versions of the shared router pass a path parameter's decoding failure here.
-    onError: async (error, request) =>
-      errorResponse(error instanceof URIError && isMalformedPath(request) ? malformedPath() : error)
+    onError: async (error) => {
+      const response = errorResponse(error);
+      if (error instanceof URIError) {
+        uriErrorResponses.add(response);
+      }
+      return response;
+    }
   });
-  // Other versions answer it themselves with a plain 400, before middleware and onError.
   const routeRequest = router.handle;
   const handle = async (request: Request): Promise<Response> => {
     const response = await routeRequest(request);
-    return response.status === 400 && isMalformedPath(request) ? errorResponse(malformedPath()) : response;
+    // Some versions of the shared router pass a decoding failure to onError, others answer it with a plain 400.
+    const mayBeMalformedPath = response.status === 400 || uriErrorResponses.has(response);
+    return mayBeMalformedPath && !handlerResponses.has(response) && !hasDecodablePath(request)
+      ? errorResponse(malformedPath())
+      : response;
   };
   router.handle = handle;
   router.handler = handle;

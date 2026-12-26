@@ -20,8 +20,10 @@ vi.mock('@superfunctions/http', async (importOriginal) => {
       const handle = async (request: Request) => {
         try {
           const { pathname } = new URL(request.url);
-          // Matching any method decodes the parameters, as the router does to tell a 404 from a 405.
-          router.getRoutes().forEach(({ method }) => router.match(method, pathname));
+          // The request's own method first; the others only after a miss, as the router does to tell a 404 from a 405.
+          if (!router.match(request.method, pathname)) {
+            router.getRoutes().forEach(({ method }) => router.match(method, pathname));
+          }
         } catch {
           return Response.json({ error: 'Invalid path encoding', code: 'INVALID_PATH_ENCODING' }, { status: 400 });
         }
@@ -103,6 +105,38 @@ describe.each([
     const response = await call('GET', `/test/${value}`);
 
     expect(response.status).toBe(400);
+    expect(await response.text()).toBe('test handler body');
+  });
+
+  it('judges a request again each time it is handled', async () => {
+    const { router } = createBillFn({ db: memoryAdapter({ debug: false }), catalog: { plans: [] } });
+    const route: Route = {
+      method: 'GET',
+      path: '/test/:value',
+      decodeParams: false,
+      handler: () => new Response('test handler body', { status: 400 })
+    };
+    router.addRoute(route);
+    const request = new Request(`https://billfn.example.test/billfn/test/${MALFORMED}`);
+
+    const fromHandler = await router.handle(request);
+    route.decodeParams = true;
+    const fromRouter = await router.handle(request);
+
+    expect(await fromHandler.text()).toBe('test handler body');
+    expect(fromRouter.status).toBe(400);
+    expect(await fromRouter.json()).toMatchObject({ error: { code: 'BILLFN_VALIDATION_ERROR' } });
+  });
+
+  it('reaches a handler that takes the raw path when another method decodes it', async () => {
+    const { router } = createBillFn({ db: memoryAdapter({ debug: false }), catalog: { plans: [] } });
+    const path = '/test/:value';
+    router.addRoute({ method: 'POST', path, handler: () => new Response() });
+    router.addRoute({ method: 'GET', path, decodeParams: false, handler: () => new Response('test handler body') });
+
+    const response = await router.handle(new Request(`https://billfn.example.test/billfn/test/${MALFORMED}`));
+
+    expect(response.status).toBe(200);
     expect(await response.text()).toBe('test handler body');
   });
 
