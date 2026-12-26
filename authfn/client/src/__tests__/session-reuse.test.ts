@@ -867,6 +867,32 @@ describe('aborted callers', () => {
     await expectRetryAfterAbort(setup());
   });
 
+  it('sends a new check when reading the retry cookie aborts the waiting caller', async () => {
+    const controller = new AbortController();
+    let abortOnRead = false;
+    const { client, server } = setup({
+      cookieAccessor: () => {
+        if (abortOnRead) {
+          controller.abort();
+        }
+        return undefined;
+      }
+    });
+    server.state.hold = true;
+    const first = client.getSession({ signal: controller.signal });
+    await settle();
+    expect(server.checks()).toHaveLength(1);
+
+    server.state.hold = false;
+    server.state.answer = signedIn('user-b');
+    abortOnRead = true;
+    const retry = client.getSession();
+    expect(actorOf(await first)).toBe('AUTHFN_NETWORK_ERROR');
+    await settle();
+    expect(server.checks()).toHaveLength(2);
+    expect(actorOf(await retry)).toBe('user-b');
+  });
+
   it('still sends a new check after an abort with reuse disabled', async () => {
     await expectRetryAfterAbort(setup({ sessionReuse: undefined }));
   });

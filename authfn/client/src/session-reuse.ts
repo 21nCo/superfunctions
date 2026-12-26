@@ -268,9 +268,11 @@ export function createSessionReuse(options: AuthFnSessionReuseOptions | undefine
       ? inFlight
       : undefined;
     const check = joined ?? startCheck(asker, asker.url);
-    const result = await untilAborted(check.result, signal);
-    if (result === undefined || signal?.aborted) {
+    // A retry can be reading its cookie when a caller aborts this wait.
+    const result = await untilAborted(check.result, signal, () => {
       check.callerAborted = true;
+    });
+    if (result === undefined || signal?.aborted) {
       return source.aborted(signal as AbortSignal);
     }
     if (joined && result.onlyForStarter) {
@@ -429,12 +431,19 @@ function copyAsJson(details: Record<string, unknown> | undefined): Record<string
 }
 
 /** `pending`, or `undefined` as soon as `signal` aborts. */
-function untilAborted<T>(pending: Promise<T>, signal: AbortSignal | undefined): Promise<T | undefined> {
+function untilAborted<T>(
+  pending: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void
+): Promise<T | undefined> {
   if (!signal) {
     return pending;
   }
   return new Promise((resolve, reject) => {
-    const abort = () => resolve(undefined);
+    const abort = () => {
+      onAbort?.();
+      resolve(undefined);
+    };
     if (signal.aborted) {
       // Starting `pending` can run app code that aborts, and then no event follows.
       abort();
