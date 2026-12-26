@@ -174,6 +174,51 @@ Python exposes the equivalent `CanonicalGateway`, `CanonicalRoutingConfig`, `InM
 
 After a request is authenticated at the canonical authority, trusted application code can derive placement-bound context for a downstream data plane. See [Placement-bound auth context](./placement-bound-auth-context). AuthFn still does not mint DataFn tickets or expose regional AuthFn URLs to clients.
 
+## Protected routes
+
+The gateway can also stand in front of backends of your own that have nothing to do with regions or identity placement. Declare each route and the backend that serves it:
+
+```ts
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup above
+  protectedRoutes: {
+    backends: {
+      notes: { baseUrl: 'http://notes.internal:8080' },
+      billing: { baseUrl: 'https://billing.internal' },
+    },
+    routes: [
+      { path: '/v1/notes/**', backend: 'notes' },
+      { path: '/v1/billing/*', methods: ['GET', 'POST'], backend: 'billing' },
+    ],
+    admit: async ({ request, route }) => ({ admitted: await mayUse(request, route) }),
+    maxBodyBytes: 1024 * 1024, // default 64 KiB
+  },
+});
+```
+
+**Admission.** A declared route is served only when `admit` answers `{ admitted: true }`. The gateway calls it once per request, before it reads the body, with the method, the URL and the headers the backend would get. Throw an `AuthFnError` to choose the refusal; any other answer is refused with `AUTHFN_UNAUTHENTICATED` (401), and any other error with `AUTHFN_INTERNAL_ERROR` (500). `admit` is required: without it, or with any invalid or unknown setting, `createAuthFnCanonicalGateway` throws `AuthFnConfigError`.
+
+**Matching.**
+
+- A path segment is literal text, `*` for any one segment, or a final `**` for any number of segments, none included. The most specific path wins, whatever the order: from the left, literal text comes before `*`, which comes before `**`.
+- `methods` lists upper-case methods; leave it out for all of them. The most specific path owns the request, so a method it does not declare is refused with `AUTHFN_METHOD_NOT_ALLOWED` (405) and falls through to no other route. `HEAD` and `OPTIONS` are methods like any other.
+- Paths are compared percent-decoded, without regard to letter case, one trailing slash or `;parameters`. The backend receives the path as the request's URL has it. Dot segments are resolved before matching, as in every URL.
+- A path that backends read in different ways (an empty segment, an encoded `/`, `\\` or dot segment, double encoding) is refused with `AUTHFN_VALIDATION_ERROR` (400) when one of its readings could be a declared route. So an ID that contains an encoded slash cannot be used in a protected route. A path with an encoded control character is always refused.
+- AuthFn's own routes come first: everything under `basePath`, and `GET /environment`, `GET /discovery`, `GET /.well-known/*` and `POST /regions/lookup`. A declaration that names one is refused. Any path that no declaration owns is served as without this option, `resourceRoutes` included.
+
+**What the backend receives.** The request goes to the configured `baseUrl`, an `http` or `https` origin without a path; nothing in a request can change that. The gateway:
+
+- removes the [reserved headers](#reserved-headers), hop-by-hop headers and those named in `Connection`, `X-Forwarded-Port`, `X-Forwarded-Prefix`, and the headers some frameworks route by instead of the URL (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override` and its variants);
+- sets `X-Forwarded-Host` and `X-Forwarded-Proto` from `publicAuthority`, `x-request-id`, and `Accept-Encoding: identity`;
+- passes every other header, credentials and cookies included. Normalize `Forwarded` and `X-Forwarded-For` at the ingress, as described above;
+- sends no routing assertion and no `x-authfn-caller-*` header, so a backend cannot yet tell the gateway from another sender. Make it reachable only through the gateway.
+
+**Responses.** Request bodies are read in full, up to `maxBodyBytes`, before they are sent; response bodies are streamed. Redirects go to the client as they are, so a backend should build them from a relative path or the forwarded host. WebSocket upgrades are not supported.
+
+When a backend cannot be reached, closes the connection early or sends something that is not a valid response, the client gets `AUTHFN_BACKEND_UNAVAILABLE` (502) without any detail, and `onEvent` receives `authfn.routing.backend_unavailable` with the backend's ID and the runtime's error code. The backend may have executed the request, so do not repeat it blindly. If the backend breaks off after the response has started, the status is already sent: the body then fails with the same error instead of ending as if it were complete.
+
+The gateway sets no time limit of its own on a backend. Node's `fetch` gives up when no response headers arrive for 300 seconds, which counts as a failure as above; on Cloudflare Workers the platform's limits apply.
+
 ## Request binding
 
 The gateway binds each forwarded request to its assertion with a keyed MAC (`bindingVersion: 2`, `requestMac`). It is HMAC-SHA256 under a key derived from the routing key that signs the assertion, over the assertion nonce, method, path and query, and the SHA-256 of the body. The path and query are the form a WHATWG URL parser serializes (the `pathname` and `search` of a Fetch `Request`), so `;` parameters, dot segments, and characters such as `'` in a query bind the same way in both languages. A Python gateway sending the keyed binding converts the request target to that form once, before it classifies the route, resolves the identity, binds and forwards the request. A Python cell refuses a keyed request whose received target denotes different characters from that form (dot segments, backslashes, or added whitespace, for example), so a handler never runs a target other than the one bound. The assertion therefore carries no path, query string, or body digest: a password, a reset token in a query string, or a digest that could be used to test password guesses never appears in the `x-authfn-routing-assertion` header, in cell logs that record it, or in routing events and errors. The nonce makes every binding distinct, so two equal requests cannot be linked by their assertions. The cell recomputes the MAC from the request it received and refuses a changed method, path, query, or body, a changed request id, or another cell's audience with `AUTHFN_ROUTING_ASSERTION_INVALID` before claiming the nonce or running any handler. The TypeScript and Python packages compute the same binding, so a gateway in one language can route to a cell in the other.
@@ -230,6 +275,7 @@ Invalidate gateway placement caches after every claim, move, tombstone, and oper
 - Placement `deleting`: return `AUTHFN_PLACEMENT_MOVING`; the durable deletion fence must be finalized or restored before identity traffic resumes.
 - Missing/tombstoned established placement: fail closed. Do not enumerate the identity through the public lookup route.
 - Cell missing or internal dispatch failure: `AUTHFN_ROUTING_CELL_UNAVAILABLE`.
+- No usable response from a [protected route](#protected-routes)'s backend: `AUTHFN_BACKEND_UNAVAILABLE`.
 - Gateway outage: restore the canonical gateway. Do not expose regional authorities as an automatic fallback because that changes issuer, callback, cookie, and topology contracts.
 - Direct mode remains a separately configured compatibility mode for existing regional clients.
 

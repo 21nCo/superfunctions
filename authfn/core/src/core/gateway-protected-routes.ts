@@ -14,8 +14,9 @@ const HOP_BY_HOP_HEADERS = [
 ];
 /** Also what the runtime writes itself, and headers some backends route by instead of the URL. */
 const DROPPED_REQUEST_HEADERS = [
-  ...HOP_BY_HOP_HEADERS, 'content-length', 'expect', 'host', 'x-forwarded-port', 'x-forwarded-prefix',
-  'x-http-method', 'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url'
+  ...HOP_BY_HOP_HEADERS, 'content-length', 'expect', 'host',
+  'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-prefix', 'x-forwarded-proto', 'x-http-method',
+  'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url'
 ];
 
 export interface AuthFnGatewayProtectedRoute {

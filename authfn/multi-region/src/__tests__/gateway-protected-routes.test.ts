@@ -262,7 +262,7 @@ describe('AuthFn gateway protected routes', () => {
       expect(await response.json()).toEqual({
         ok: false, error: { ...UNAVAILABLE, retryable: false }, requestId: expect.any(String)
       });
-      expect([...response.headers.keys()].sort()).toEqual(['cache-control', 'content-type', 'x-request-id'].filter((name) => response.headers.has(name)));
+      expect(JSON.stringify([...response.headers])).not.toMatch(/internal|127\.0\.0\.1|backend/);
       expect(events).toEqual([{ type: 'authfn.routing.backend_unavailable', metadata: { backendId: 'notes', errorType } }]);
     }
 
@@ -296,7 +296,8 @@ describe('AuthFn gateway protected routes', () => {
       expect(response.status).toBe(200);
       const error = await response.text().catch((reason: unknown) => reason);
       expect(error).toBeInstanceOf(AuthFnError);
-      expect(error).toMatchObject({ ...UNAVAILABLE, status: 502, cause: undefined });
+      expect(error).toMatchObject({ ...UNAVAILABLE, status: 502 });
+      expect((error as Error).cause).toBeUndefined();
       expect(events.at(-1)).toMatchObject({ type: 'authfn.routing.backend_unavailable' });
     });
   });

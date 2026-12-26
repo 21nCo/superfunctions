@@ -40,10 +40,10 @@ it('forwards a request and passes a redirect through on workerd', async () => {
 });
 
 it('answers a failed backend with the typed error on workerd', async () => {
-  fetchMock.get(BACKEND).intercept({ path: '/notes/1' }).replyWithError(new Error('internal text'));
+  // Nothing is intercepted and the network is off, so the fetch itself fails.
   const response = await send('/notes/1');
   expect(response.status).toBe(502);
   const text = await response.text();
   expect(text).toContain('AUTHFN_BACKEND_UNAVAILABLE');
-  expect(text).not.toContain('internal text');
+  expect(text).not.toContain('notes.test');
 });
