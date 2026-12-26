@@ -3835,7 +3835,7 @@ describe('idempotency key admission of overlapping inits', () => {
     expect(manifest.superfunctions.schemaVersion).toBe(getSchema().version);
   });
 
-  it('gives a 0.7 server\u2019s identical retry the session pending admission, never a conflict or a second session', async () => {
+  it('keeps its key out of a 0.7 server\u2019s sight, whose identical retry starts a second session', async () => {
     const base = memoryAdapter();
     let reach!: () => void;
     const reached = new Promise<void>((resolve) => { reach = resolve; });
@@ -3856,30 +3856,56 @@ describe('idempotency key admission of overlapping inits', () => {
     const app = createApp({ mode: 'multipart', database });
     const init = app.init('alice', CLIENT_ID, bytes, KEY);
     await reached;
-    // A 0.7 server looks the scoped key up and compares the stored payload
-    // hash exactly: a match is replayed, a mismatch is a conflict, and no row
-    // means it inserts a session of its own.
+    // A 0.7 server looks the scoped key up in the old column only, and no row
+    // there means it inserts a session of its own.
     const [pending] = await base.findMany<{ scopedIdempotencyKey: string; idempotencyPayloadHash: string }>({ model: 'uploadSessions', namespace: 'filefn' });
     expect(pending).toMatchObject({ admission: 'pending' });
     const scopedKey = pending.scopedIdempotencyKey;
-    const seenByOldServer = await base.findOne<{ uploadSessionId: string; idempotencyPayloadHash: string }>({
+    const seenByOldServer = () => base.findOne<{ uploadSessionId: string; idempotencyPayloadHash: string }>({
       model: 'uploadSessions',
-      where: [{ field: 'scopedIdempotencyKey', operator: 'eq', value: scopedKey }],
+      where: [{ field: 'idempotencyKey', operator: 'eq', value: scopedKey }],
       namespace: 'filefn',
     });
+    expect(await seenByOldServer()).toBeNull();
     open();
     const admitted = await init;
     expect(admitted.status).toBe(200);
     const [row] = await keyedSessions(base) as Array<{ scopedIdempotencyKey: string; idempotencyPayloadHash: string; admission?: string | null }>;
     expect(row.scopedIdempotencyKey).toBe(scopedKey);
-    // The old server replays the session this init then admitted.
-    expect(seenByOldServer).toMatchObject({ uploadSessionId: admitted.json.data.uploadSessionId, idempotencyPayloadHash: row.idempotencyPayloadHash });
+    expect(await seenByOldServer()).toBeNull();
     expect(row).toMatchObject({ admission: null });
     expect(pending.idempotencyPayloadHash).toBe(row.idempotencyPayloadHash);
+    // So the key has two sessions (documented in the schema reference), and
+    // this server keeps answering with its own.
+    await base.create({
+      model: 'uploadSessions',
+      data: { ...row, id: undefined, uploadSessionId: 'test-old-server-session', scopedIdempotencyKey: null, idempotencyKey: scopedKey },
+      namespace: 'filefn',
+    });
+    expect(await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })).toHaveLength(2);
     expect((await app.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
     const other = await app.init('alice', CLIENT_ID, Buffer.from('a different payload'), KEY);
     expect(other.status).toBe(409);
     expect(other.json.error.code).not.toBe('FILEFN_UPLOAD_COMPLETION_IN_PROGRESS');
+  });
+
+  it('shares a session an 0.8 server left pending in the old column with a 0.7 server', async () => {
+    const base = memoryAdapter();
+    const app = createApp({ mode: 'multipart', database: base });
+    const { uploadSessionId } = (await app.init('alice', CLIENT_ID, bytes, KEY)).json.data;
+    const [{ scopedIdempotencyKey: scopedKey, idempotencyPayloadHash }] = await base.findMany<{ scopedIdempotencyKey: string; idempotencyPayloadHash: string }>({ model: 'uploadSessions', namespace: 'filefn' });
+    const patch = (data: Record<string, unknown>) =>
+      base.updateMany({ model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], data, namespace: 'filefn' });
+    // As an 0.8 server stores a session it has not admitted yet.
+    await patch({ scopedIdempotencyKey: null, idempotencyKey: scopedKey, admission: 'pending' });
+    // A 0.7 server compares the stored payload hash exactly: a match is replayed.
+    expect(await base.findOne({ model: 'uploadSessions', where: [{ field: 'idempotencyKey', operator: 'eq', value: scopedKey }], namespace: 'filefn' }))
+      .toMatchObject({ uploadSessionId, idempotencyPayloadHash });
+    expect((await app.init('alice', CLIENT_ID, bytes, KEY)).json.error).toMatchObject({ code: 'FILEFN_UPLOAD_COMPLETION_IN_PROGRESS' });
+    // Once its init is taken for dead, this server admits the same session.
+    await patch({ createdAt: new Date(Date.now() - SERIALIZED_WAIT_TIMEOUT_MS - 1).toISOString() });
+    expect((await app.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(uploadSessionId);
+    expect(await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })).toHaveLength(1);
   });
 
   it('keeps a pending session a 0.7 server gave out and the client began uploading as the key\u2019s session', async () => {

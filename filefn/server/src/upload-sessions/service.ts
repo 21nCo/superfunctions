@@ -299,6 +299,10 @@ function hashPayload(
 // admitOwnKey): this server never gives it to a replay. Its key and payload
 // hash are stored as for an admitted session.
 const PENDING_ADMISSION = 'pending';
+// How many expired keys of earlier servers one sweep clears: batches of at most
+// 90 session IDs (D1 binds at most 100 parameters), two queries each.
+const LEGACY_KEY_BATCH = 90;
+const LEGACY_KEY_BATCHES = 10;
 
 /**
  * The value stored in `uploadSessions.scopedIdempotencyKey`: the client's key
@@ -1499,11 +1503,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       const undoAfterDelete = async (created: boolean): Promise<UploadSession | null | undefined> => {
         if (!created) return undefined;
         const now = await readNow();
-        // A session gone meanwhile was refused (or aborted) and swept, or was
-        // an expired completed one of an earlier server (see
-        // cleanupExpiredSessions): its version was missing here, so its
-        // file was deleted since. No other completed session, and no
-        // publishing one, is ever deleted.
+        // A session gone meanwhile was refused (or aborted) and swept: no
+        // publishing or completed session is ever deleted.
         if (now && now.status !== 'refused' && !now.completionPublication?.fileDeleted) return undefined;
         await deletePublicationRows(fileId, versionId);
         return now;
@@ -1759,19 +1760,18 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   // rows. The rows are kept while any delete failed, an unfinished import
   // claims an object or the sweep could not confirm the target: they are how
   // the expiry sweep finds the session again.
-  async function deleteCompletedUploads(session: UploadSession, unusedKeys: string[], check: ReferenceCheck): Promise<boolean> {
+  async function deleteCompletedUploads(session: UploadSession, unusedKeys: string[], check: ReferenceCheck): Promise<void> {
     // Outside the sweep the part objects are deleted where the policy says now,
     // not on the target the completion wrote its object to.
     const partsDeleted = await deleteProxyTempPartObjects(session, check.confirm && check);
     const unusedDeleted = await deleteUnreferenced(unusedKeys, check);
     // Asked even after a failed delete: it logs the session it keeps.
-    if (!isConfirmed(check) || !partsDeleted || !unusedDeleted) return false;
+    if (!isConfirmed(check) || !partsDeleted || !unusedDeleted) return;
     await db.deleteMany({
       model: 'uploadParts',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
       namespace,
     });
-    return true;
   }
 
   const service = {
@@ -3269,27 +3269,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const mayOwnFinalizedObject = (session: UploadSession) =>
             session.uploadMode !== 'proxy' && ownsFinalObject(session);
         const candidateRefs = new Set<string>();
-        // Clean up the completed sessions finished above, those with part
-        // rows left by failed cleanup, and expired completed legacy sessions.
+        // The completed sessions to clean up: those finished above, and those
+        // whose failed cleanup kept their part rows (see deleteCompletedUploads).
         const partRows = await db.findMany<{ uploadSessionId: string }>({
             model: 'uploadParts',
             where: [],
             select: ['uploadSessionId'],
             namespace
         });
-        const expiredLegacyRows = await db.findMany<{ uploadSessionId: string }>({
-            model: 'uploadSessions',
-            where: [
-                { field: 'expiresAt', operator: 'lt', value: now },
-                { field: 'status', operator: 'eq', value: 'completed' },
-                { field: 'idempotencyKey', operator: 'ne', value: null },
-            ],
-            select: ['uploadSessionId'],
-            namespace,
-        });
-        const expiredLegacyIds = new Set(expiredLegacyRows.map((row) => row.uploadSessionId));
         const completedSessions: UploadSession[] = [];
-        for (const uploadSessionId of new Set([...toFinish, ...partRows, ...expiredLegacyRows].map((row) => row.uploadSessionId))) {
+        for (const uploadSessionId of new Set([...toFinish, ...partRows].map((row) => row.uploadSessionId))) {
             const session = await readSession(uploadSessionId);
             if (session?.status === 'completed') completedSessions.push(session);
         }
@@ -3478,32 +3467,41 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             // With no object of its own left, only the part rows remain: they name no bucket.
             const hasObjects = session.uploadMode === 'proxy' || unusedKeys.length > 0;
             const target = hasObjects ? confirmedTarget(session) : undefined;
-            const check = target !== undefined ? checkFor(session, target) : { target, use };
-            const cleaned = (!hasObjects || target !== undefined) && await deleteCompletedUploads(session, unusedKeys, check);
-            if (!expiredLegacyIds.has(session.uploadSessionId) || session.idempotencyKey == null) continue;
+            if (target !== undefined) await deleteCompletedUploads(session, unusedKeys, checkFor(session, target));
+            else if (!hasObjects) await deleteCompletedUploads(session, [], { target, use });
+        }
 
-            const claim = session.completionClaim ?? null;
-            if (claim === FILE_DELETED_CLAIM) {
-                // Keep the record of late publication rows when retiring its key.
-                await updateSessionIf(
-                    session.uploadSessionId,
-                    { status: 'completed', completionClaim: claim },
-                    { idempotencyKey: null, idempotencyPayloadHash: null },
-                    (row) => row.idempotencyKey == null,
-                ).catch(() => undefined);
-            } else if (cleaned) {
-                // A failed cleanup leaves the session for the next sweep. A
-                // concurrent file delete changes its claim and keeps its row.
-                deletedSessions += await db.deleteMany({
+        // An earlier server's key ends with its completed session's expiry. The
+        // row stays, as every completed session's does: a completion call
+        // resuming late and a running file delete still read it. Last and in
+        // bounded batches, since an upgraded app has all its old rows at once;
+        // a cleared row leaves the selection, so the next sweep goes on.
+        try {
+            for (let batch = 0; batch < LEGACY_KEY_BATCHES; batch++) {
+                const rows = await db.findMany<{ uploadSessionId: string }>({
                     model: 'uploadSessions',
                     where: [
-                        { field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId },
+                        { field: 'expiresAt', operator: 'lt', value: now },
                         { field: 'status', operator: 'eq', value: 'completed' },
-                        { field: 'completionClaim', operator: 'eq', value: claim },
+                        { field: 'idempotencyKey', operator: 'ne', value: null },
                     ],
+                    select: ['uploadSessionId'],
+                    limit: LEGACY_KEY_BATCH,
                     namespace,
                 });
+                if (rows.length === 0) break;
+                await db.updateMany({
+                    model: 'uploadSessions',
+                    where: [{ field: 'uploadSessionId', operator: 'in', value: rows.map((row) => row.uploadSessionId) }],
+                    data: { idempotencyKey: null, idempotencyPayloadHash: null },
+                    namespace,
+                });
+                if (rows.length < LEGACY_KEY_BATCH) break;
             }
+        } catch (err) {
+            logger?.warn('Expired idempotency keys of earlier servers not cleared; the next sweep retries it', {
+                error: err instanceof Error ? err.message : String(err),
+            });
         }
 
         return { deletedSessions, abortedMultipart };

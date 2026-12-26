@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import type { Adapter } from '@superfunctions/db';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFileFn, getSchema, getSchemaMap } from '../src/index.js';
+import { uploadText } from './local-storage-harness.js';
 
 type Caller = { principalId: string; tenantId?: string };
 type Row = Record<string, any>;
@@ -39,25 +40,30 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
     await rm(rootDir, { recursive: true, force: true });
   });
 
-  function makeServer(hooks: { afterInsert?: (row: Row) => Promise<void> } = {}) {
-    const base = memoryAdapter();
+  /** `afterWrite` can hold a call behind a row it wrote; `base` shares another server's rows. */
+  function makeServer(options: { afterWrite?: (model: string, data: Row) => Promise<void>; base?: Adapter; createFileFn?: typeof createFileFn } = {}) {
+    const base = options.base ?? memoryAdapter();
     // Enforces both unique key columns, as the declared indexes do.
     const database = {
       ...base,
       async create(params: any) {
-        if (params.model !== 'uploadSessions') return base.create(params);
-        for (const field of ['scopedIdempotencyKey', 'idempotencyKey']) {
+        for (const field of params.model === 'uploadSessions' ? ['scopedIdempotencyKey', 'idempotencyKey'] : []) {
           const value = params.data[field];
           if (value != null && (await base.findOne({ model: 'uploadSessions', where: [{ field, operator: 'eq', value }], namespace: 'filefn' }))) {
             throw new Error(`test-unique-violation ${field}`);
           }
         }
         const created = await base.create(params);
-        await hooks.afterInsert?.(params.data);
+        await options.afterWrite?.(params.model, params.data);
         return created;
       },
+      async update(params: any) {
+        const updated = await base.update(params);
+        await options.afterWrite?.(params.model, params.data);
+        return updated;
+      },
     } as Adapter;
-    const fileFn = createFileFn({
+    const fileFn = (options.createFileFn ?? createFileFn)({
       database,
       storage: createLocalStorageAdapter({ rootDir }),
       namespace: 'filefn',
@@ -76,13 +82,8 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
       /** Rewrites a session's key as an earlier server stored it. */
       storeAsLegacy: (id: string, idempotencyKey: string, data: Row = {}) =>
         server.patch(id, { scopedIdempotencyKey: null, idempotencyKey, ...data }),
-      async upload(caller: Caller, key: string, request: Partial<Request> = {}) {
-        const { uploadSessionId } = await server.init(caller, key, request);
-        const part = await fileFn.services.uploads.uploadPartBytes(uploadSessionId, 1, BODY, BODY.length, caller);
-        await fileFn.completeUploadPart({ uploadSessionId, partNumber: 1, etag: part.etag, size: part.size }, caller);
-        const { fileId, versionId } = await fileFn.completeUploadSession({ uploadSessionId }, caller);
-        return { uploadSessionId, fileId, versionId };
-      },
+      upload: (caller: Caller, key: string, request: Partial<Request> = {}) =>
+        uploadText(fileFn, caller, REQUEST.fileName, BODY.toString(), REQUEST.policy, { fileId: FILE, ...request, idempotencyKey: key }),
     };
     return server;
   }
@@ -102,6 +103,22 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
     await expect(server.init(ALICE, KEY, { fileName: 'b.txt' })).rejects.toMatchObject(CONFLICT);
     expect(await server.sessions()).toHaveLength(1);
   });
+
+  /** Holds the first write `matches` accepts, once it is stored, until `release`. */
+  function holdWrite(matches: (model: string, data: Row) => boolean) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    let held = false;
+    const afterWrite = async (model: string, data: Row) => {
+      if (held || !matches(model, data)) return;
+      held = true;
+      reach();
+      await released;
+    };
+    return { afterWrite, reached, release };
+  }
 
   it('admits one session for concurrent inits of one caller, and one each for callers sharing a raw key', async () => {
     const server = makeServer();
@@ -186,8 +203,8 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
   it('gives way to a session an 0.8 server stored for the key during the init', async () => {
     let race = true;
     const server = makeServer({
-      async afterInsert(row) {
-        if (!race) return;
+      async afterWrite(model, row) {
+        if (!race || model !== 'uploadSessions') return;
         race = false;
         await server.base.create({
           model: 'uploadSessions',
@@ -201,7 +218,7 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
     expect((await server.sessions()).filter((row) => row.status === 'pending')).toHaveLength(1);
   });
 
-  it('sweeps expired completed legacy sessions, and no other completed session', async () => {
+  it('clears the expired key of completed legacy sessions, and keeps every completed row', async () => {
     const server = makeServer();
     const upload = (key: string) => server.upload(ALICE, key, { fileId: undefined });
     const raw = await upload('test-raw');
@@ -213,11 +230,39 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
     await server.storeAsLegacy(live.uploadSessionId, 'test-live');
     await server.patch(current.uploadSessionId, { expiresAt: past() });
 
-    expect(await server.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 2 });
-    expect((await server.sessions()).map((row) => row.uploadSessionId).sort()).toEqual([live.uploadSessionId, current.uploadSessionId].sort());
-    // Only the sessions went: every published version stays, and the key is free again.
+    expect(await server.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
+    for (const { uploadSessionId } of [raw, scopedLegacy]) {
+      expect(await server.session(uploadSessionId)).toMatchObject({ status: 'completed', idempotencyKey: null, idempotencyPayloadHash: null });
+    }
+    expect(await server.session(live.uploadSessionId)).toMatchObject({ idempotencyKey: 'test-live', idempotencyPayloadHash: expect.any(String) });
+    expect(await server.session(current.uploadSessionId)).toMatchObject({ scopedIdempotencyKey: scoped(ALICE, 'test-current'), idempotencyPayloadHash: expect.any(String) });
     expect(await server.versions()).toHaveLength(4);
-    expect((await server.init(ALICE, 'test-raw', { fileId: undefined })).uploadSessionId).not.toBe(raw.uploadSessionId);
+    for (const [key, old] of [['test-raw', raw], ['test-scoped', scopedLegacy]] as const) {
+      expect((await server.init(ALICE, key, { fileId: undefined })).uploadSessionId).not.toBe(old.uploadSessionId);
+    }
+  });
+
+  it('clears expired legacy keys in bounded batches, so a later sweep goes on where one stopped', async () => {
+    const server = makeServer();
+    const { uploadSessionId } = await server.upload(ALICE, KEY);
+    const stored = (await server.session(uploadSessionId))!;
+    for (let i = 0; i < 1000; i++) {
+      const { id: _id, ...row } = stored;
+      await server.base.create({
+        model: 'uploadSessions',
+        data: { ...row, uploadSessionId: `test-old-${i}`, scopedIdempotencyKey: null, idempotencyKey: `test-old-key-${i}`, expiresAt: past() },
+        namespace: 'filefn',
+      });
+    }
+    const keyed = async () => (await server.sessions()).filter((row) => row.idempotencyKey != null).length;
+    const queries = vi.spyOn(server.base, 'updateMany');
+    await server.fileFn.cleanupExpiredSessions();
+    expect(await keyed()).toBe(100);
+    // D1 binds at most 100 values in one query.
+    for (const [{ where }] of queries.mock.calls) expect((where![0].value as string[]).length).toBeLessThanOrEqual(90);
+    await server.fileFn.cleanupExpiredSessions();
+    expect(await keyed()).toBe(0);
+    expect(await server.sessions()).toHaveLength(1001);
   });
 
   it('keeps the record of a deleted file when its legacy session expires, without its key', async () => {
@@ -232,18 +277,57 @@ describe('upload idempotency keys in their own column (FILE-44)', () => {
     expect((await server.init(ALICE, KEY)).uploadSessionId).not.toBe(done.uploadSessionId);
   });
 
-  it('keeps an expired legacy session until the sweep can confirm its storage target', async () => {
+  it('clears an expired legacy key although the sweep cannot confirm its storage target', async () => {
     const server = makeServer();
     const { uploadSessionId } = await server.upload(ALICE, KEY);
     await server.storeAsLegacy(uploadSessionId, KEY, { expiresAt: past(), policy: 'test-unregistered-policy' });
+    // A part row its cleanup left, which only a confirmed target may delete.
+    await server.base.create({
+      model: 'uploadParts',
+      data: { uploadSessionId, partNumber: 1, etag: 'test-etag', size: BODY.length, createdAt: past() },
+      namespace: 'filefn',
+    });
 
-    expect(await server.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 0 });
-    expect(await server.session(uploadSessionId)).toMatchObject({ idempotencyKey: KEY });
+    await server.fileFn.cleanupExpiredSessions();
+    expect(await server.session(uploadSessionId)).toMatchObject({ status: 'completed', idempotencyKey: null });
+    expect(await server.base.findMany({ model: 'uploadParts', namespace: 'filefn' })).toHaveLength(1);
+    expect((await server.init(ALICE, KEY)).uploadSessionId).not.toBe(uploadSessionId);
+  });
 
-    server.fileFn.definePolicy('test-unregistered-policy', { contentTypes: ['text/plain'], visibility: 'private' });
-    expect(await server.fileFn.cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
-    expect(await server.session(uploadSessionId)).toBeNull();
-    expect(await server.versions()).toHaveLength(1);
+  it('keeps the published file when a completion stalls after its create while a sweep finishes its expired legacy session', async () => {
+    const hold = holdWrite((model) => model === 'files');
+    const server = makeServer({ afterWrite: hold.afterWrite });
+    const completion = server.upload(ALICE, KEY);
+    await hold.reached;
+    const [{ uploadSessionId }] = await server.sessions();
+    await server.storeAsLegacy(uploadSessionId, KEY, { expiresAt: past() });
+
+    // Another process, whose sweep is not serialized behind the stalled call.
+    vi.resetModules();
+    const other = makeServer({ base: server.base, createFileFn: (await import('../src/index.js')).createFileFn });
+    await other.fileFn.cleanupExpiredSessions();
+    hold.release();
+
+    const { fileId, versionId } = await completion;
+    expect(await server.base.findMany({ model: 'files', namespace: 'filefn' })).toMatchObject([{ fileId, currentVersionId: versionId }]);
+    expect((await server.versions()).map((row) => row.versionId)).toEqual([versionId]);
+    expect(await server.session(uploadSessionId)).toMatchObject({ status: 'completed', idempotencyKey: null });
+  });
+
+  it('lets a file delete finish when a sweep runs between its first mark and its claim', async () => {
+    const hold = holdWrite((model, data) => model === 'uploadSessions' && data.completionPublication?.fileDeleted && !data.completionClaim);
+    const server = makeServer({ afterWrite: hold.afterWrite });
+    const done = await server.upload(ALICE, KEY);
+    await server.storeAsLegacy(done.uploadSessionId, KEY, { expiresAt: past() });
+    const deletion = server.fileFn.services.files.deleteFile(done.fileId, ALICE);
+    await hold.reached;
+    await server.fileFn.cleanupExpiredSessions();
+    hold.release();
+
+    await deletion;
+    expect(await server.base.findMany({ model: 'files', namespace: 'filefn' })).toEqual([]);
+    expect(await server.versions()).toEqual([]);
+    expect(await server.session(done.uploadSessionId)).toMatchObject({ status: 'completed', completionClaim: 'file-deleted', idempotencyKey: null });
   });
 
   describe('shared rows fixture', () => {
