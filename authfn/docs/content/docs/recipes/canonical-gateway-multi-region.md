@@ -46,9 +46,53 @@ const gateway = createAuthFnCanonicalGateway({
 - Without `callerIdentity`, or with an empty `trustedRegionIds`, no backend receives them, even when the resolver returns a verified caller.
 - `createAuthFnCanonicalGateway` throws `AuthFnConfigError` when either list is not an array or holds an empty or non-string region ID, and when `trustedRegionIds` repeats a region or names one that is not in `regions`. `regions` itself may repeat a region ID, as it does with one entry per product domain.
 
-The routing assertion does not cover the caller headers. A backend may trust them only when it can be reached solely through the gateway.
+The routing assertion carries a digest of the caller headers sent with it (`callerSha256`). A backend that something other than the gateway can reach must read them as [Direct backend access](#direct-backend-access) describes, never from the headers alone.
 
 A `dispatch` built on `fetch` must not follow redirects: pass `redirect: 'manual'`. A followed redirect sends the request's headers, the caller headers included, to wherever the backend points.
+
+### Direct backend access
+
+A request sent straight to a backend can carry any `x-authfn-caller-*` header its sender likes. `createAuthFnVerifiedCallerReader` tells such a request from one the gateway sent. Give it the same settings as the cell and branch on the result:
+
+```ts
+import { createAuthFnVerifiedCallerReader } from '@authfn/multi-region';
+
+const readVerifiedCaller = createAuthFnVerifiedCallerReader({
+  regionId: process.env.REGION_ID!,
+  audience: `authfn-cell:${process.env.REGION_ID}`,
+  keyring,
+  replayStore, // atomic and shared by every instance of the backend
+});
+
+export async function handleNotes(request: Request): Promise<Response> {
+  const result = await readVerifiedCaller(request);
+  if (result.status !== 'verified') return new Response(null, { status: 401 });
+  const { actorId, scopes } = result.caller.session;
+  if (!scopes?.includes('notes:read')) return new Response(null, { status: 403 });
+  return listNotes(actorId);
+}
+```
+
+| Request | Result |
+| --- | --- |
+| From the gateway, with the caller headers it sent | `{ status: 'verified', caller }`: the routing key, the decoded `actorId`, the API key as `credential` when there is one, and the scopes |
+| From the gateway, which sent no caller | `{ status: 'none' }` |
+| No routing assertion, with or without caller headers | `{ status: 'refused', reason: 'assertion-missing' }` |
+| An assertion that is forged, expired, replayed, or belongs to another request or cell | `{ status: 'refused', reason: 'assertion-invalid' }` |
+| A valid assertion, but a caller header was added, removed or changed, or the gateway did not sign the headers | `{ status: 'refused', reason: 'caller-mismatch' }` |
+| The replay store failed, or the body was already read | `{ status: 'refused', reason: 'unavailable' }` |
+
+- The function never throws for a request and never returns part of a caller. Refuse the request on `refused`; whether `none` is allowed is up to the route.
+- Call it once per request, before you read the body. It claims the assertion's nonce, so a second call for the same request is refused as a replay. The body stays readable.
+- Behind `createAuthFnCellPlacementMiddleware`, call it in the handler with the same `Request` object the middleware passed on. The middleware has already claimed the nonce, so a copy of the request is refused as a replay.
+- On its own it does not read the placement directory. Use the cell middleware as well when the backend must refuse an identity that has moved to another region.
+
+Roll it out in this order, after the [request binding](#request-binding) steps:
+
+1. Upgrade every gateway to a release that signs the caller headers. Cells of earlier releases, TypeScript and Python, ignore the added field and keep accepting the assertion.
+2. Switch the backends to `createAuthFnVerifiedCallerReader`. A backend switched earlier refuses caller headers from a gateway that does not sign them yet with `caller-mismatch`.
+
+Roll back in the reverse order: the backends first, then the gateways. A backend that no longer uses the reader must not trust the caller headers unless only the gateway can reach it.
 
 ## TypeScript setup
 
