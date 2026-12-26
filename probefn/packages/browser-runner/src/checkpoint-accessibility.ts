@@ -86,6 +86,11 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
     const labelText = new WeakMap<HTMLLabelElement, string | null>();
     const labelNodes = new WeakMap<Node, string>();
     const normalize = (text: string) => text.trim().replace(/\s+/g, ' ');
+    // A page can update a control before the name that repeats its serialized value.
+    const matchingValue = (field: FormField, text: string): string | undefined => {
+      const live = (field instanceof HTMLInputElement ? inputValue : textareaValue).call(field) as string;
+      return [live, field.defaultValue].find(value => value.trim() && normalize(value) === normalize(text));
+    };
     const protectText = (node: Node, value: string | null) => {
       const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
       if (!value || !(element instanceof Element)) return value;
@@ -94,16 +99,15 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
       if (!label) return value;
       if (!labelText.has(label)) {
         const control = label.control;
-        const original = control && isSensitive(control)
-          ? (control instanceof HTMLInputElement ? inputValue : textareaValue).call(control) as string
-          : '';
+        const field = control && isSensitive(control) ? control : undefined;
         const walker = document.createTreeWalker(label, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, child => {
           if (child instanceof HTMLTextAreaElement && isSensitive(child)) return NodeFilter.FILTER_REJECT;
           return child.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
         });
         let text = '';
-        if (original.trim()) while (walker.nextNode()) text += originalTextContent.call(walker.currentNode) as string;
-        const replacement = original.trim() && normalize(text) === normalize(original) ? mask(original) : null;
+        if (field) while (walker.nextNode()) text += originalTextContent.call(walker.currentNode) as string;
+        const original = field && matchingValue(field, text);
+        const replacement = original === undefined ? null : mask(original);
         labelText.set(label, replacement);
         if (replacement === args.marker) {
           walker.currentNode = label;
@@ -132,8 +136,7 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
         if (!value || !isSensitive(this)) return value;
         if (key === 'value') return mask(value);
         if (key === 'aria-label' || key === 'title' || key === 'alt' || key === 'placeholder') {
-          const original = this instanceof HTMLInputElement ? inputValue.call(this) : textareaValue.call(this);
-          if (typeof original === 'string' && value.trim() === original.trim()) return mask(value);
+          if (matchingValue(this, value) !== undefined) return mask(value);
         }
         return value;
       },

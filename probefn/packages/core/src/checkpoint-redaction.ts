@@ -1,5 +1,7 @@
 import { types } from 'node:util';
-import { isSensitiveDataKey, redactSnapshotText, type RedactionRange } from '@probefn/storage';
+import {
+  applyRedactions, isSensitiveDataKey, redactSnapshotText, snapshotTextRedactions, type RedactionRange,
+} from '@probefn/storage';
 
 import { mergeRedactions, type CheckpointTextCredential, type RedactedText } from './checkpoint-html.js';
 import { compileEscapedCheckpointPattern, compileLiteralCheckpointPattern } from './checkpoint-long-pattern.js';
@@ -343,7 +345,11 @@ export function createCheckpointValueRedactor(
   options?: Parameters<typeof createCheckpointValueRanges>[2],
 ): ValueRedactor {
   const ranges = createCheckpointValueRanges(formValues, textCredentials, options);
-  return (text, allowShort) => redactSnapshotText(text, ranges(text, allowShort));
+  const marker = options?.captureMarker;
+  if (!marker) return (text, allowShort) => redactSnapshotText(text, ranges(text, allowShort));
+  // A credential pattern can match a mask that the capture already applied.
+  return (text, allowShort) => applyRedactions(text, snapshotTextRedactions(text, ranges(text, allowShort))
+    .filter(({ start, end }) => text.slice(start, end) !== marker));
 }
 
 const SNAPSHOT_TEXT_FIELDS = new Set(['name', 'text', 'label', 'value']);

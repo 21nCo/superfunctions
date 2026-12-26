@@ -18,9 +18,16 @@ export interface ViewportSize {
   height: number;
 }
 
-/** Live values are keyed by the exclusive end offset of their serialized start tags. */
+/**
+ * Live values are keyed by the exclusive end offset of their serialized start tags.
+ * Form values belong to controls outside the markup, such as those in shadow roots.
+ */
 export class CapturedCheckpointDom {
-  constructor(readonly html: string, readonly liveValues: ReadonlyMap<number, CheckpointLiveFormValue>) {}
+  constructor(
+    readonly html: string,
+    readonly liveValues: ReadonlyMap<number, CheckpointLiveFormValue>,
+    readonly formValues: readonly string[] = [],
+  ) {}
 }
 
 /** An accessibility snapshot whose source masked form values in the same capture. */
@@ -128,23 +135,24 @@ export async function createCheckpoint(
     const capture = await source.domSnapshot();
     const boundDom = capture instanceof CapturedCheckpointDom ? capture : undefined;
     const domSnapshot = validateDomSnapshot(boundDom ? { html: boundDom.html } : capture);
-    const formValues = new Set<string>();
+    const formValues = new Set(boundDom?.formValues);
     const textCredentials: CheckpointTextCredential[] = [];
     const sensitiveFields = { present: false };
     const redactKeys = options.redactSensitiveSnapshotKeys;
+    // Accessibility also samples controls that the DOM markup does not contain.
+    const accessibility = await source.accessibilitySnapshot();
+    const boundAccessibility = accessibility instanceof CapturedCheckpointAccessibility ? accessibility : undefined;
+    for (const value of boundAccessibility?.formValues ?? []) formValues.add(value);
     const dom = serializeCheckpointSnapshot(
       domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials,
         values => createCheckpointValueRanges(values, [], { literalMarkers: true }), boundDom?.liveValues),
     );
-    const accessibility = await source.accessibilitySnapshot();
-    const boundAccessibility = accessibility instanceof CapturedCheckpointAccessibility ? accessibility : undefined;
     if (sensitiveFields.present && !boundAccessibility) {
       throw new Error('Checkpoint source must bind accessibility redaction to the captured sensitive controls');
     }
     const axSnapshot = validateAccessibilitySnapshot(
       boundAccessibility ? { snapshot: boundAccessibility.marked?.snapshot ?? boundAccessibility.snapshot } : accessibility,
     );
-    for (const value of boundAccessibility?.formValues ?? []) formValues.add(value);
 
     const captures: Array<{ kind: 'ax' | 'layout' | 'styles'; path: string; snapshot: unknown }> = [
       { kind: 'ax', path: checkpointPaths.axPath, snapshot: axSnapshot },
@@ -161,7 +169,6 @@ export async function createCheckpoint(
         if (kind !== 'ax' && sensitiveFields.present && !metadata) {
           throw new Error(`Checkpoint source must bind ${kind} redaction to the captured sensitive controls`);
         }
-        const captureRedactionCount = kind === 'ax' ? boundAccessibility?.redactionCount : metadata?.count;
         const marker = kind === 'ax' ? boundAccessibility?.marked?.marker : metadata?.marked?.marker;
         // Layout and styles can each observe a newer field value than DOM and AX did.
         const newValues = metadata?.formValues.filter(value => !formValues.has(value)) ?? [];
@@ -172,8 +179,10 @@ export async function createCheckpoint(
         const redacted = serializeCheckpointSnapshot(
           metadata?.marked?.snapshot ?? snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false),
         );
-        const contents = marker ? redacted.contents.replaceAll(marker, '[REDACTED]') : redacted.contents;
-        return { kind, path, contents, redactionCount: redacted.redactionCount + (captureRedactionCount ?? 0) };
+        // A wider replacement can absorb a capture mask. Count only the masks still present.
+        const parts = marker ? redacted.contents.split(marker) : [redacted.contents];
+        const captureCount = marker ? parts.length - 1 : kind === 'ax' ? boundAccessibility?.redactionCount : metadata?.count;
+        return { kind, path, contents: parts.join('[REDACTED]'), redactionCount: redacted.redactionCount + (captureCount ?? 0) };
       }),
     ];
 

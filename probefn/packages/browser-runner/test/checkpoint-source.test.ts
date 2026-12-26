@@ -482,4 +482,70 @@ describe('browser checkpoint source', () => {
       await browser.close();
     }
   });
+
+  it.each(['default', 'ai'] as const)('masks nested control copies and previous label values in %s mode', async ariaMode => {
+    const shadow = 'test-shadow-copy-value';
+    const inner = 'test-inner-shadow-value';
+    const frame = 'test-frame-copy-value';
+    const store = new ArtifactStore({ repoRoot: projectRoot, artifactRoot: `.evidence-nested-${ariaMode}` });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <div id="host"></div><p title="Copy ${shadow}">Shadow copy <b>${shadow}</b></p><p>Inner copy ${inner}</p>
+        <iframe srcdoc='<input name="otp">'></iframe><p>Frame copy ${frame}</p>
+        <label for="stale-label"><span>71</span></label><input id="stale-label" name="otp" value="71"><button>71</button>
+        <input name="otp" aria-label="73" title="73" data-testid="73" value="73"><button>73</button>
+        <label for="stale-area">76</label><textarea id="stale-area" name="otp">76</textarea>
+        <div>TOKEN=<label for="joined">75</label></div><input id="joined" name="otp" value="75">
+      `);
+      await page.locator('#host').evaluate((host, [outerValue, innerValue]) => {
+        const add = (parent: Element, value: string) => {
+          const root = parent.attachShadow({ mode: 'open' });
+          const field = document.createElement('input');
+          field.name = 'otp';
+          field.value = value;
+          const child = document.createElement('div');
+          root.append(field, child);
+          return child;
+        };
+        add(add(host, outerValue!), innerValue!);
+      }, [shadow, inner]);
+      await page.frameLocator('iframe').locator('input').fill(frame);
+      await page.locator('#stale-label').fill('72');
+      await page.getByTestId('73').fill('74');
+      await page.locator('#stale-area').fill('77');
+      const result = await createCheckpoint({
+        repoRoot: projectRoot, artifactStore: store, sessionId: 'sess_healthy', runId: 'run_healthy',
+        name: 'nested-copies', browser: 'chromium', includeStyles: true,
+        delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
+        source: createPageCheckpointSource(page, { ariaMode, includeStyles: true, screenshot: async () => Buffer.from('png') }),
+      });
+      const manifest = await readCheckpointJson<CheckpointManifest>(projectRoot, result.manifestPath);
+      for (const artifact of manifest.artifacts.filter(entry => entry.redactionCount !== undefined)) {
+        const contents = await readFile(path.resolve(projectRoot, artifact.path), 'utf8');
+        for (const value of [shadow, inner, frame]) expect(contents).not.toContain(value);
+        for (const copy of ['Inner', 'Frame']) expect(contents).toContain(`${copy} copy [REDACTED]`);
+        expect(artifact.redactionCount, artifact.kind).toBe(contents.split('[REDACTED]').length - 1);
+        const data = JSON.parse(contents);
+        if (artifact.kind === 'dom') {
+          expect(data.html).toContain('<p title="Copy [REDACTED]">Shadow copy <b>[REDACTED]</b></p>');
+          expect(data.html).toContain('<label for="stale-label"><span>[REDACTED]</span></label>');
+          expect(data.html).toContain('<button>71</button>');
+          expect(data.html).toContain('<button>73</button>');
+        } else if (artifact.kind === 'ax') {
+          expect(data.snapshot).not.toMatch(/7[2-7]"?$|textbox "7\d"|(?:text|generic)[^\n]*: "?7\d/m);
+          expect(data.snapshot).toMatch(/button "71"/);
+          expect(data.snapshot).toMatch(/button "73"/);
+        } else {
+          const rows: Array<{ role: string; name: string; text: string }> = data.elements;
+          expect(rows.filter(row => /^7\d$/.test(row.name) || /^7\d$/.test(row.text)).map(row => [row.role, row.text]))
+            .toEqual([['button', '71'], ['button', '73']]);
+          expect(rows).toContainEqual(expect.objectContaining({ text: 'TOKEN=[REDACTED]' }));
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  });
 });

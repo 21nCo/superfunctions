@@ -143,7 +143,7 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
   const marker = redactFormValues ? randomUUID() : '';
   const { pageStyles, elements, formValues } = await page.evaluate(({ includeStyles, sensitiveSelector, marker }) => {
     type FormField = HTMLInputElement | HTMLTextAreaElement;
-    const values = new Map<Element, string>();
+    const values = new Map<Element, Set<string>>();
     const sampledValues = new Set<string>();
     const omitted = new Set<Element>();
     const maskedLabels = new Set<Element>();
@@ -169,21 +169,21 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
       (element): element is FormField => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement,
     ) : [];
     for (const field of fields) {
-      const sampled = field.value;
-      const value = normalize(sampled);
-      if (value && value !== '[REDACTED]') {
-        values.set(field, value);
+      // A name can still repeat the serialized value after the live value changes.
+      const known = new Set<string>();
+      for (const sampled of [field.value, field.defaultValue]) {
+        const value = normalize(sampled);
+        if (!value || value === '[REDACTED]') continue;
+        known.add(value);
         sampledValues.add(sampled);
       }
+      values.set(field, known);
       if (field instanceof HTMLTextAreaElement) {
         omitted.add(field);
         markAffected(field);
       }
     }
-    const mask = (element: Element, text: string) => {
-      const value = values.get(element);
-      return value !== undefined && value === normalize(text) ? marker : text;
-    };
+    const mask = (element: Element, text: string) => values.get(element)?.has(normalize(text)) ? marker : text;
     const textContent = (element: Element): string => {
       if (!affected.has(element)) return element.textContent ?? '';
       if (omitted.has(element)) return '';

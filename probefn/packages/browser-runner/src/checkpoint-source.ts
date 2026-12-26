@@ -35,6 +35,28 @@ async function captureDom(page: Page): Promise<CapturedCheckpointDom> {
         if (field instanceof HTMLInputElement && ['checkbox', 'file', 'radio'].includes(field.type)) return [];
         return [{ index, value }];
       });
+      // Open shadow roots and same-origin frames are absent from this markup,
+      // but the page can repeat their control values in it.
+      const formValues = new Set<string>();
+      const nested: ParentNode[] = [];
+      const enter = (container: ParentNode) => {
+        for (const element of Array.from(container.querySelectorAll('*'))) {
+          if (element.shadowRoot) nested.push(element.shadowRoot);
+          const { contentDocument } = element as HTMLIFrameElement;
+          if (contentDocument) nested.push(contentDocument);
+        }
+      };
+      enter(doc);
+      for (const container of nested) {
+        enter(container);
+        // Frame elements belong to another realm, so instanceof cannot identify them.
+        for (const field of Array.from(container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(selector))) {
+          if (['checkbox', 'file', 'radio'].includes(field.type)) continue;
+          for (const value of [field.value, field.defaultValue]) {
+            if (value?.trim() && value !== '[REDACTED]') formValues.add(value);
+          }
+        }
+      }
       // Tag a detached copy to identify the serialized controls without
       // changing their values, labels, or attributes in the live page.
       const copy = samples.length ? doc.implementation.createHTMLDocument().importNode(root, true) : root;
@@ -61,9 +83,9 @@ async function captureDom(page: Page): Promise<CapturedCheckpointDom> {
       if (offsets.length !== samples.length || (samples.length && html !== doctype + root.outerHTML)) {
         throw new Error('Checkpoint DOM could not locate all live controls in its serialization');
       }
-      return { html, offsets };
+      return { html, offsets, formValues: [...formValues] };
     }, { selector: sensitiveCheckpointFormSelector, marker: `data-probefn-${randomUUID()}` },
   );
   if (!captured) throw new Error('Checkpoint DOM frame detached during capture');
-  return new CapturedCheckpointDom(captured.result.html, new Map(captured.result.offsets));
+  return new CapturedCheckpointDom(captured.result.html, new Map(captured.result.offsets), captured.result.formValues);
 }

@@ -72,6 +72,39 @@ describe('checkpoint redaction', () => {
     await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
   });
 
+  it('masks DOM copies of values sampled outside the markup', async () => {
+    const shadow = 'test-shadow-value';
+    const frame = 'test-frame-value';
+    await capture({
+      domSnapshot: async () => new CapturedCheckpointDom(`<p title="${shadow}">Copy ${shadow}</p><p>${frame}</p>`, new Map(), [shadow]),
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility('- paragraph: Public', [frame], 0),
+    });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, paths.domPath))
+      .toEqual({ html: '<p title="[REDACTED]">Copy [REDACTED]</p><p>[REDACTED]</p>' });
+  });
+
+  it('counts a capture mask once when a credential pattern also covers it', async () => {
+    const marker = '00000000-0000-4000-8000-000000000001';
+    const rows = [`TOKEN=${marker}`, `TOKEN=${marker}-tail`, `Bearer ${marker}`, `Code ${marker}`, 'Literal [REDACTED]'];
+    const snapshot = rows.map(row => `- paragraph: ${row}`).join('\n');
+    await capture({
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility(
+        snapshot.replaceAll(marker, '[REDACTED]'), [password], 4, { snapshot, marker },
+      ),
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions(
+        { elements: rows.map(text => ({ text })) }, 4, [], marker,
+      ),
+    });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, paths.layoutPath)).toEqual({
+      elements: ['TOKEN=[REDACTED]', 'TOKEN=[REDACTED]', 'Bearer [REDACTED]', 'Code [REDACTED]', 'Literal [REDACTED]']
+        .map(text => ({ text })),
+    });
+    const manifest = await readCheckpointJson<CheckpointManifest>(root, paths.manifestPath);
+    expect(manifest.artifacts.filter(({ kind }) => kind === 'ax' || kind === 'layout').map(entry => entry.redactionCount)).toEqual([4, 4]);
+  });
+
   it('rejects a DOM capture with an unattributed live control sample before writing', async () => {
     const write = vi.spyOn(store, 'writeArtifact');
     await expect(capture({
