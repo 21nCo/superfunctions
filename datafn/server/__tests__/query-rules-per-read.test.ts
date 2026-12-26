@@ -216,8 +216,12 @@ describe("server rules for combined reads", () => {
     { stage: "host", status: 403, code: "FORBIDDEN", denial: "authorize-callback" },
     { stage: "before", status: 403, code: "FORBIDDEN" },
     { stage: "before", status: 400, code: "TEST_BEFORE_FAILED" },
-    { stage: "before", status: 400, code: "DFQL_INVALID" },
-  ])("stops on a refusal from $stage ($code)", async ({ stage, status, code, denial }) => {
+    { stage: "before", status: 400, code: "DFQL_INVALID", replacement: [noteRead] },
+    { stage: "before", status: 400, code: "DFQL_INVALID", replacement: null },
+    { stage: "before", status: 400, code: "DFQL_INVALID", replacement: false },
+    { stage: "before", status: 400, code: "DFQL_INVALID", replacement: 0 },
+    { stage: "before", status: 400, code: "DFQL_INVALID", replacement: "" },
+  ])("stops on a refusal from $stage ($code, replacement: $replacement)", async ({ stage, status, code, denial, replacement }) => {
     const calls: string[] = [];
     const events: DataFnEvent[] = [];
     const check = (rule: string, payload: unknown) => {
@@ -225,7 +229,7 @@ describe("server rules for combined reads", () => {
       calls.push(`${rule}:${resource}`);
       return rule === stage && resource === "note";
     };
-    const repairArray = vi.fn((_ctx: unknown, payload: unknown) => Array.isArray(payload) ? payload[0] : undefined);
+    const replaceRead = vi.fn(() => noteRead);
     const { database, send } = await start({
       plugins: [{
         name: "refuse-note",
@@ -233,13 +237,13 @@ describe("server rules for combined reads", () => {
         authorize: ({ payload }) => !check("plugin", payload),
         beforeQuery: (_ctx, payload) => {
           if (!check("before", payload)) return;
-          if (code === "DFQL_INVALID") return [payload];
+          if (code === "DFQL_INVALID") return replacement;
           throw Object.assign(new Error("Test query refusal"), { code });
         },
       }, {
-        name: "repair-array",
+        name: "replace-read",
         runsOn: ["server"],
-        beforeQuery: repairArray,
+        beforeQuery: replaceRead,
       }],
       authorize: (_ctx, _action, payload) => !check("host", payload),
       observability: { events: (event) => { events.push(event as DataFnEvent); } },
@@ -252,7 +256,7 @@ describe("server rules for combined reads", () => {
     expect(findMany).not.toHaveBeenCalled();
     expect(findOne).not.toHaveBeenCalled();
     if (code === "DFQL_INVALID") {
-      expect(repairArray).toHaveBeenCalledExactlyOnceWith(expect.anything(), taskRead);
+      expect(replaceRead).toHaveBeenCalledExactlyOnceWith(expect.anything(), taskRead);
       expect(response.body.error.details).toMatchObject({ path: "[1]" });
     }
     expect(calls).toEqual([

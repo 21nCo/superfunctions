@@ -38,7 +38,11 @@ export async function runBeforeQuery(
   for (const group of groups) {
     const result = await runBeforeHook(group, "server", "beforeQuery", hookCtx, current);
     if (!result.ok) return result;
-    if (combinedReadIndex !== undefined && Array.isArray(result.value)) {
+    const replacement = result.value;
+    if (
+      combinedReadIndex !== undefined &&
+      (replacement === null || typeof replacement !== "object" || Array.isArray(replacement))
+    ) {
       return {
         ok: false,
         error: {
@@ -48,7 +52,7 @@ export async function runBeforeQuery(
         },
       };
     }
-    current = result.value;
+    current = replacement;
   }
   return { ok: true, query: current };
 }
