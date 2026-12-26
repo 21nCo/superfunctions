@@ -106,34 +106,52 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await unmountAdapterScenario(page);
   });
 
-  test(`${framework} portal-nested-popups: popups in the modal's container stay usable`, async ({ page }) => {
-    await mountAdapterScenario(page, framework, 'portal-nested-popups');
-    const dialog = page.getByRole('dialog', { name: 'Dialog', exact: true });
-    const background = page.getByText('App background', { exact: true });
-    const select = dialog.getByRole('combobox', { name: 'Dialog select' });
-    const menu = page.locator('[data-portaled="dialog-menu"]');
+  for (const { scenario, target, separate } of [
+    { scenario: 'portal-nested-popups', target: 'app-portal-root', separate: false },
+    { scenario: 'portal-separate-nested-popups', target: 'popup-target', separate: true },
+  ]) {
+    test(`${framework} ${scenario}: modal popups stay usable`, async ({ page }) => {
+      await mountAdapterScenario(page, framework, scenario);
+      const dialog = page.getByRole('dialog', { name: 'Dialog', exact: true });
+      const background = page.getByText('App background', { exact: true });
+      const popupBackground = page.getByText('Popup background', { exact: true });
+      const select = dialog.getByRole('combobox', { name: 'Dialog select' });
+      const menu = page.locator('[data-portaled="dialog-menu"]');
 
-    await page.getByText('Open dialog', { exact: true }).click();
-    await expect(background).toHaveAttribute('aria-hidden', 'true');
-    expect(await background.evaluate((node) => (node as HTMLElement).inert)).toBe(true);
+      await page.getByText('Open dialog', { exact: true }).click();
+      await expect(background).toHaveAttribute('aria-hidden', 'true');
+      expect(await background.evaluate((node) => (node as HTMLElement).inert)).toBe(true);
 
-    await select.click();
-    const options = page.locator('[data-portaled="dialog-select"]');
-    expect(await options.evaluate((node) => node.parentElement?.id)).toBe('app-portal-root');
-    await options.getByRole('option', { name: 'Alpha' }).click();
-    await expect(select).toHaveText('Alpha');
+      if (separate) {
+        await expect(popupBackground).toHaveAttribute('aria-hidden', 'true');
+        await expect(popupBackground).toHaveCSS('pointer-events', 'none');
+        expect(await popupBackground.evaluate((node) => (node as HTMLElement).inert)).toBe(true);
+        await expect(page.locator('#popovers')).not.toHaveAttribute('inert');
+      }
 
-    await dialog.getByRole('button', { name: 'Dialog menu' }).click();
-    expect(await menu.evaluate((node) => node.parentElement?.id)).toBe('app-portal-root');
-    await menu.getByRole('menuitem', { name: 'Act' }).click();
-    await expect(menu).toBeHidden();
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole('button', { name: 'Close dialog' }).click();
-    await expect(background).not.toHaveAttribute('aria-hidden', 'true');
-    await expect(page.locator('#app-portal-root [inert]')).toHaveCount(0);
-    expect(await background.evaluate((node) => (node as HTMLElement).inert)).toBe(false);
-    await unmountAdapterScenario(page);
-  });
+      await select.click();
+      const options = page.locator('[data-portaled="dialog-select"]');
+      expect(await options.evaluate((node) => node.parentElement?.id)).toBe(target);
+      await options.getByRole('option', { name: 'Alpha' }).click();
+      await expect(select).toHaveText('Alpha');
+
+      await dialog.getByRole('button', { name: 'Dialog menu' }).click();
+      expect(await menu.evaluate((node) => node.parentElement?.id)).toBe(target);
+      await menu.getByRole('menuitem', { name: 'Act' }).click();
+      await expect(menu).toBeHidden();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Close dialog' }).click();
+      await expect(background).not.toHaveAttribute('aria-hidden', 'true');
+      await expect(page.locator('#app-portal-root [inert]')).toHaveCount(0);
+      expect(await background.evaluate((node) => (node as HTMLElement).inert)).toBe(false);
+      if (separate) {
+        await expect(popupBackground).toHaveAttribute('aria-hidden', 'false');
+        await expect(popupBackground).toHaveCSS('pointer-events', 'auto');
+        await expect(page.locator('#popovers [inert]')).toHaveCount(0);
+      }
+      await unmountAdapterScenario(page);
+    });
+  }
 
   for (const { scenario, expected, when } of STYLESHEET_SCENARIOS) {
     test(`${framework} ${scenario}: ${expected.length ? 'warns once' : 'does not warn'} ${when}`, async ({ page }) => {

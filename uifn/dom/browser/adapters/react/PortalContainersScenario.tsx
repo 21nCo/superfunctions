@@ -4,7 +4,7 @@ import { PORTAL_ITEMS, type PortalScenarioOptions } from '../portal-containers';
 
 const style = { color: 'var(--app-accent)' };
 
-export function PortalContainersScenario({ container, environment, marker, nestedPopups }: PortalScenarioOptions) {
+export function PortalContainersScenario({ container, environment, marker, nestedPopups, popupContainer }: PortalScenarioOptions) {
   return (
     <>
       <Menu environment={environment}>
@@ -40,13 +40,13 @@ export function PortalContainersScenario({ container, environment, marker, neste
               {nestedPopups && <>
                 <Select items={PORTAL_ITEMS} environment={environment}>
                   <Select.Trigger aria-label="Dialog select"><Select.ValueText /></Select.Trigger>
-                  <Select.Positioner data-portaled="dialog-select">
+                  <Select.Positioner container={popupContainer} data-portaled="dialog-select">
                     <Select.Content aria-label="Dialog choices"><Select.Item value="alpha">Alpha</Select.Item></Select.Content>
                   </Select.Positioner>
                 </Select>
                 <Menu items={[{ id: 'alpha' }]} environment={environment}>
                   <Menu.Trigger>Dialog menu</Menu.Trigger>
-                  <Menu.Content data-portaled="dialog-menu"><Menu.Item value="alpha">Act</Menu.Item></Menu.Content>
+                  <Menu.Content container={popupContainer} data-portaled="dialog-menu"><Menu.Item value="alpha">Act</Menu.Item></Menu.Content>
                 </Menu>
               </>}
           </Dialog.Content>

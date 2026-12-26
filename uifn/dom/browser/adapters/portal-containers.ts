@@ -7,6 +7,7 @@ export interface PortalScenarioOptions {
   readonly container?: UIFnPortalTarget;
   readonly environment?: UIFnEnvironment;
   readonly nestedPopups?: boolean;
+  readonly popupContainer?: HTMLElement;
   /** What the styled components add to each portaled part; headless parts have none of it. */
   readonly marker?: Readonly<Record<'data-uifn-component', string>>;
 }
@@ -75,14 +76,27 @@ function appendLink(shadow: ShadowRoot, href: string): void {
 }
 
 // An app whose themed overlay root sits inside its own root, next to its content.
-function nestedContainer(nestedPopups = false): PortalScenarioOptions {
+function nestedContainer(nestedPopups = false, separate = false): PortalScenarioOptions {
   const app = document.createElement('div');
   const main = document.createElement('button');
   main.textContent = 'App background';
   const container = appPortalRoot();
   app.append(main, container);
   document.body.append(app);
-  return { nestedPopups, environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: container } } };
+  let popupContainer: HTMLElement | undefined;
+  if (separate) {
+    const wrapper = document.createElement('div');
+    wrapper.id = 'popovers';
+    const besidePopup = document.createElement('button');
+    besidePopup.textContent = 'Popup background';
+    besidePopup.setAttribute('aria-hidden', 'false');
+    besidePopup.style.pointerEvents = 'auto';
+    popupContainer = document.createElement('div');
+    popupContainer.id = 'popup-target';
+    wrapper.append(besidePopup, popupContainer);
+    app.append(wrapper);
+  }
+  return { nestedPopups, popupContainer, environment: { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: container } } };
 }
 
 /** Each scenario mounts the same popups with one container form, or with only an environment default. */
@@ -109,6 +123,7 @@ export const PORTAL_SCENARIOS: Readonly<Record<string, () => PortalScenarioOptio
   },
   'portal-nested-environment-default': () => nestedContainer(),
   'portal-nested-popups': () => nestedContainer(true),
+  'portal-separate-nested-popups': () => nestedContainer(true, true),
   'portal-stylesheet-missing': styledShadowScenario(() => undefined),
   'portal-stylesheet-missing-default': () => ({ environment: reportingEnvironment('development', styledShadowRoot()), marker }),
   'portal-stylesheet-missing-headless': () => ({ container: styledShadowRoot(), environment: reportingEnvironment('development') }),
