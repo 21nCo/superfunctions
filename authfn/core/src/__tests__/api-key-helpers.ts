@@ -54,6 +54,9 @@ export function createDatabase(kind: 'memory' | 'sqlite'): TestDatabase {
   return drizzleAdapter({ db: drizzle(sqlite, { schema: authFnSqliteSchema }), dialect: 'sqlite' });
 }
 
+/** What `setup` configures by default; `api-key-verify-cache.test.ts` turns the cache on and runs other files' tests again. */
+export const setupDefaults = { apiKeyVerificationCache: false };
+
 /** A runtime with two users, the plugin routes, the provider and a placement-context issuer on one clock. */
 export async function setup(options: { database?: TestDatabase; plugin?: ApiKeyPluginConfig } = {}) {
   const clock = { value: NOW.getTime() };
@@ -63,6 +66,7 @@ export async function setup(options: { database?: TestDatabase; plugin?: ApiKeyP
     database: options.database ?? createDatabase('memory'),
     namespace: 'authfn',
     scopes: { docs: ['read', 'write'] },
+    apiKeyVerificationCache: setupDefaults.apiKeyVerificationCache,
     plugins: [authFnApiKeyPlugin(options.plugin)],
     pluginRuntime: { apiKey: { now } },
     observability: { events: { emit: async (event: Record<string, any>) => { events.push(event); } } } as never
