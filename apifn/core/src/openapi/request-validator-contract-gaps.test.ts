@@ -264,6 +264,24 @@ describe("a field beside the $ref of a parameter, path item or operation", () =>
     }
   });
 
+  it("takes a required list beside a $ref for the schema keyword, and a required boolean for the parameter field", async () => {
+    const required = ["id"];
+    const schemas = {
+      A: { type: "array", items: { $ref: "#/components/schemas/C", description: "d" } },
+      C: { type: "array", items: { $ref: "#/components/schemas/A", required } },
+    };
+    const schema = { type: "object", properties: { a: { $ref: "#/components/schemas/A" }, c: { $ref: "#/components/schemas/C", required } } };
+    const responses = { "200": { description: "OK", content: { "application/json": { schema } } } };
+    const document = (parameter: Json) => ({
+      ...contract([], { components: { parameters: { P }, schemas } }), paths: { "/v": { get: { parameters: [parameter], responses } } },
+    });
+    const validator = await createOpenAPIRequestValidator(document({ $ref: "#/components/parameters/P" }));
+    expect(get(validator, "/v").valid).toBe(false);
+    expect(get(validator, "/v?q=10").valid).toBe(true);
+    const { message } = await refusal(createOpenAPIRequestValidator(document({ $ref: "#/components/parameters/P", required: false })));
+    expect(message).toBe("Unsupported query parameter 'q' of '/v': 'required' beside a $ref");
+  });
+
   it("does not take the names in a map for fields", async () => {
     const header = { schema: { type: "string" } };
     const callback = { "/cb": { post: ok } };

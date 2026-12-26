@@ -950,8 +950,9 @@ const PATH_ITEM_FIELDS: ReadonlySet<string> = new Set([...HTTP_METHODS, "paramet
 const DOCUMENT_FIELDS: ReadonlySet<string> = new Set(["paths"]);
 const PATHS_FIELDS = { has: (field: string) => field.startsWith("/") };
 
-const isRefSibling = (field: string) =>
-  [VALIDATION_KEYWORDS, PARAMETER_FIELDS, PATH_ITEM_FIELDS, DOCUMENT_FIELDS, PATHS_FIELDS].some((fields) => fields.has(field));
+/** A `required` that is a list is the schema keyword, which this validator does not read. */
+const isRefSibling = (field: string, value: unknown) =>
+  !(field === "required" && Array.isArray(value)) && [VALIDATION_KEYWORDS, PARAMETER_FIELDS, PATH_ITEM_FIELDS, DOCUMENT_FIELDS, PATHS_FIELDS].some((fields) => fields.has(field));
 
 /** Dereferencing let a field beside a `$ref` replace the same field of the referenced object, so its limits may be gone. */
 function refuseRefSiblings(value: object, fields: { has(field: string): boolean }, what: string, facts: ContractFacts): void {

@@ -286,7 +286,7 @@ function restoreReferenceCopies(document: object, { field, targets, originals }:
 }
 
 function prepareReferences(
-  document: OpenAPIDocument, externalReferences?: ReadonlyMap<string, string>, isRefSibling?: (field: string) => boolean
+  document: OpenAPIDocument, externalReferences?: ReadonlyMap<string, string>, isRefSibling?: (field: string, value: unknown) => boolean
 ) {
   const root: ReferenceDocument = { value: document, location: workingDirectoryLocation() };
   const supplied = new Map<string, ReferenceDocument>();
@@ -457,7 +457,7 @@ function prepareReferences(
 
   /** The reported fields beside the `$ref` of a value. */
   function refSiblings(value: object): string[] {
-    return isRefSibling ? Object.keys(value).filter(isRefSibling) : [];
+    return isRefSibling ? Object.keys(value).filter((key) => isRefSibling(key, Reflect.get(value, key))) : [];
   }
 
   /** A second pointer to a reference's target, so the parser cannot answer it from its cache, without the siblings. */
@@ -594,7 +594,7 @@ export async function validateAndDereferenceOpenAPI(
 export async function dereferenceWithRefSiblings(
   document: OpenAPIDocument,
   options?: OpenAPIValidationOptions,
-  isRefSibling?: (field: string) => boolean
+  isRefSibling?: (field: string, value: unknown) => boolean
 ): Promise<{ document: OpenAPIDocument; refSiblings: OpenAPIRefSiblings } | { document: null; errors: ValidationError[] }> {
   try {
     const { copy, referenceCopies, literalReferences, refSiblingsPrefix } = prepareReferences(
