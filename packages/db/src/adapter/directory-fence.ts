@@ -1,6 +1,7 @@
 import type {
   FencedIndexedDirectoryMutation,
   FencedIndexedDirectoryResult,
+  IndexedDirectoryRecord,
   IndexedDirectoryWriteStamp,
 } from './types.js';
 
@@ -10,22 +11,50 @@ export interface DirectoryFence extends IndexedDirectoryWriteStamp {
   legacyIndexes?: true;
 }
 
-export function directoryFence(input: FencedIndexedDirectoryMutation): DirectoryFence {
-  const { key, scope, stamp, record, newKey } = input;
+/**
+ * Copy and check a mutation, reading each caller-owned property once. Adapters
+ * call this before their first await and use only the copy, so a later change to
+ * the caller's object cannot reach storage unchecked.
+ */
+export function snapshotMutation(
+  input: FencedIndexedDirectoryMutation,
+): { mutation: FencedIndexedDirectoryMutation; fence: DirectoryFence } {
+  const { key, scope, stamp: suppliedStamp, record: suppliedRecord, newKey } = input;
+  const stamp = { generation: suppliedStamp?.generation, order: suppliedStamp?.order };
+  const record = suppliedRecord === null ? null : snapshotRecord(suppliedRecord);
   if (typeof key !== 'string' || !key || typeof scope !== 'string' || !scope) {
     throw new TypeError('Fenced directory mutations require a key and an ownership scope');
   }
-  if (!stamp || !Number.isSafeInteger(stamp.generation) || stamp.generation < 0
+  if (!Number.isSafeInteger(stamp.generation) || stamp.generation < 0
     || !Number.isSafeInteger(stamp.order) || stamp.order < 0) {
     throw new TypeError('Directory generation and order must be non-negative safe integers');
   }
-  if (record !== null && (record?.key !== key || typeof record.value !== 'string')) {
+  if (record !== null && (record.key !== key || typeof record.value !== 'string')) {
     throw new TypeError('The directory record must use the fenced storage key and a string value');
+  }
+  if (record?.ttlSeconds !== undefined && typeof record.ttlSeconds !== 'number') {
+    throw new TypeError('The directory record TTL must be a number');
+  }
+  if (Object.values(record?.indexes ?? {}).some((value) =>
+    value != null && [value].flat().some((entry) => typeof entry !== 'string'))) {
+    throw new TypeError('Directory index values must be strings or lists of strings');
   }
   if (newKey !== undefined && typeof newKey !== 'boolean') {
     throw new TypeError('The directory newKey option must be a boolean');
   }
-  return { scope, generation: stamp.generation, order: stamp.order };
+  return { mutation: { key, scope, stamp, record, newKey }, fence: { scope, ...stamp } };
+}
+
+function snapshotRecord(record: IndexedDirectoryRecord | undefined): IndexedDirectoryRecord {
+  const { key, value, indexes, ttlSeconds } = record ?? {} as IndexedDirectoryRecord;
+  return {
+    key,
+    value,
+    ...(indexes ? {
+      indexes: Object.fromEntries(Object.entries(indexes).map(([name, entry]) => [name, Array.isArray(entry) ? [...entry] : entry])),
+    } : {}),
+    ...(ttlSeconds == null ? {} : { ttlSeconds }),
+  };
 }
 
 /**

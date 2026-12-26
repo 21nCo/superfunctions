@@ -4,7 +4,7 @@ import type {
   FencedIndexedDirectoryStoreAdapter,
   RuntimeStores,
 } from '../../adapter/types.js';
-import { directoryFence, directoryFenceDecision, type DirectoryFence } from '../../adapter/directory-fence.js';
+import { directoryFenceDecision, snapshotMutation, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 type MemoryValue = {
   value: string;
@@ -119,15 +119,17 @@ export function createMemoryIndexedDirectoryStore(now: () => number = Date.now):
       records.delete(key);
     },
     async mutateFenced(input) {
-      const next = directoryFence(input);
-      const decision = directoryFenceDecision(fences.get(input.key), next);
+      const { mutation: { key, record }, fence } = snapshotMutation(input);
+      // The injected clock can start another mutation, so read it before the check.
+      const normalized = record && normalize(record);
+      const decision = directoryFenceDecision(fences.get(key), fence);
       if (decision) return decision;
-      if (input.record) {
-        records.set(input.key, normalize(input.record));
+      if (normalized) {
+        records.set(key, normalized);
       } else {
-        records.delete(input.key);
+        records.delete(key);
       }
-      fences.set(input.key, next);
+      fences.set(key, fence);
       return 'applied';
     },
     async query(input) {

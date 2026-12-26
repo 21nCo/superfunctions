@@ -5,7 +5,7 @@ import type {
   ProvisionableStoreAdapter,
   StoreProvisioningPlan,
 } from '../../adapter/types.js';
-import { directoryFence, directoryFenceDecision, legacyIndexPlan, type DirectoryFence } from '../../adapter/directory-fence.js';
+import { directoryFenceDecision, legacyIndexPlan, snapshotMutation, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 export interface RedisCommandClient {
   sendCommand(command: string[]): Promise<unknown>;
@@ -248,8 +248,8 @@ export function redisIndexedDirectoryStore(
     async delete(key) {
       await mutateUnfenced(key, null);
     },
-    async mutateFenced(input) {
-      const next = directoryFence(input);
+    async mutateFenced(request) {
+      const { mutation: input, fence: next } = snapshotMutation(request);
       const recordStorageKey = recordKey(prefix, input.key);
       for (let attempt = 0; attempt < 8; attempt++) {
         const entry = await read(input.key);
@@ -319,16 +319,10 @@ async function pruneDirectoryIndex(
     await prune(stale);
   } catch (error) {
     if (!isCrossSlot(error)) throw error;
-    for (const entry of stale) {
-      try {
-        await prune([entry]);
-      } catch (entryError) {
-        if (!isCrossSlot(entryError)) throw entryError;
-        // A fenced write needs this record and index in one slot, so none can
-        // have recreated the membership.
-        await command(client, ['SREM', index, entry.key]);
-      }
-    }
+    // An entry whose record is in another slot than the index cannot be checked
+    // and removed in one step. It stays, because an ordinary write may have
+    // recreated the record. Queries skip it by reading the record.
+    await Promise.allSettled(stale.map((entry) => prune([entry])));
   }
 }
 

@@ -15,7 +15,7 @@ import type {
   ProvisionableStoreAdapter,
   StoreProvisioningPlan,
 } from '../../adapter/types.js';
-import { directoryFence, directoryFenceDecision, legacyIndexPlan, type DirectoryFence } from '../../adapter/directory-fence.js';
+import { directoryFenceDecision, legacyIndexPlan, snapshotMutation, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 const KV_SORT_KEY = 'KV';
 const DIRECTORY_RECORD_SORT_KEY = 'RECORD';
@@ -259,8 +259,8 @@ export function dynamoDbIndexedDirectoryStore(
         ],
       }));
     },
-    async mutateFenced(input) {
-      const next = directoryFence(input);
+    async mutateFenced(request) {
+      const { mutation: input, fence: next } = snapshotMutation(request);
       const pk = directoryRecordPk(input.key);
       let discovered: string[] | undefined;
       for (let attempt = 0; attempt < 8; attempt++) {
@@ -272,15 +272,14 @@ export function dynamoDbIndexedDirectoryStore(
         if (decision) return decision;
 
         // An expired payload still names its edges until DynamoDB removes the item.
-        const legacyItem = current ? undefined : await readItem(input.key);
-        const { discover, deferred } = legacyIndexPlan(current, input, legacyItem !== undefined);
+        const storedItem = await readItem(input.key);
+        const { discover, deferred } = legacyIndexPlan(current, input, storedItem !== undefined);
         // Only fenced writers can race this, and they track their own edges in
         // the fence, so the result stays valid when the transaction has to retry.
         if (discover) discovered ??= await findLegacyDirectoryIndexes(client, tableName, input.key);
         const oldIndexKeys = [
-          ...(current
-            ? (fence?.indexKeys as string[] | undefined) ?? []
-            : itemIndexKeys(legacyItem)),
+          ...(fence?.indexKeys as string[] | undefined) ?? [],
+          ...itemIndexKeys(storedItem),
           ...(discover ? discovered ?? [] : []),
         ];
         const expiresAt = ttlEpochSeconds(input.record?.ttlSeconds);
@@ -289,7 +288,13 @@ export function dynamoDbIndexedDirectoryStore(
           indexes: normalizeIndexes(input.record.indexes ?? {}),
         }, expiresAt) : undefined;
         const newEdges = indexEdges(directoryItemIndexes(recordItem));
-        const edgeChanges = directoryEdgeChanges(tableName, input.key, oldIndexKeys, newEdges, expiresAt);
+        // Every write commits a record with all its edges, so the stored record
+        // proves which edges exist. An edge that expires, now or before, is
+        // written again: its own expiry has to follow the record's.
+        const unchanged = new Set(
+          expiresAt === undefined && storedItem?.expiresAt === undefined ? itemIndexKeys(storedItem) : [],
+        );
+        const edgeChanges = directoryEdgeChanges(tableName, input.key, oldIndexKeys, newEdges, expiresAt, unchanged);
         if (edgeChanges.length > 98) {
           throw new Error('DynamoDB fenced directory mutation supports at most 98 distinct changed index edges');
         }
@@ -315,7 +320,11 @@ export function dynamoDbIndexedDirectoryStore(
                 },
               },
               recordItem
-                ? { Put: { TableName: tableName, Item: recordItem } }
+                ? { Put: {
+                    TableName: tableName,
+                    Item: recordItem,
+                    ...(newEdges.some(({ pk }) => unchanged.has(pk)) ? sameEdgesCondition(storedItem!) : {}),
+                  } }
                 : { Delete: { TableName: tableName, Key: { PK: pk, SK: DIRECTORY_RECORD_SORT_KEY } } },
               ...edgeChanges,
             ],
@@ -439,11 +448,13 @@ function directoryEdgeChanges(
   oldIndexKeys: readonly string[],
   newEdges: readonly DirectoryIndexEdge[],
   expiresAt?: number,
+  unchanged: ReadonlySet<string> = new Set(),
 ): NonNullable<TransactWriteCommand['input']['TransactItems']> {
   const sortKey = `R#${key}`;
   const removed = new Set(oldIndexKeys);
-  const puts = newEdges.map((edge) => {
+  const puts = newEdges.flatMap((edge) => {
     removed.delete(edge.pk);
+    if (unchanged.has(edge.pk)) return [];
     return {
       Put: {
         TableName: tableName,
@@ -463,6 +474,19 @@ function directoryEdgeChanges(
     ...[...removed].map((pk) => ({ Delete: { TableName: tableName, Key: { PK: pk, SK: sortKey } } })),
     ...puts,
   ];
+}
+
+/** Holds while the stored record still names the edges that a mutation leaves unwritten. */
+function sameEdgesCondition({ indexes, protoIndex }: Record<string, unknown>) {
+  const proto = protoIndex === undefined ? 'attribute_not_exists(protoIndex)' : 'protoIndex = :protoIndex';
+  return {
+    ConditionExpression: `attribute_not_exists(expiresAt) AND #indexes = :indexes AND ${proto}`,
+    ExpressionAttributeNames: { '#indexes': 'indexes' },
+    ExpressionAttributeValues: {
+      ':indexes': indexes,
+      ...(protoIndex === undefined ? {} : { ':protoIndex': protoIndex }),
+    },
+  };
 }
 
 function documentClient(options: DynamoDbStoreOptions): DynamoDBDocumentClient {

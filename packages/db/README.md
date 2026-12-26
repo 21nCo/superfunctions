@@ -461,7 +461,8 @@ The Memory, Redis, DynamoDB and Cloudflare Durable Object directory factories
 also return a `FencedIndexedDirectoryStoreAdapter`. Call
 `mutateFenced({ key, scope, stamp: { generation, order }, record })` to upsert or
 pass `record: null` to delete. Both stamp components are non-negative safe
-integers. A newer generation takes precedence even when its order starts at
+integers. The mutation is copied and checked when you call, so later changes to
+the object you passed have no effect. A newer generation takes precedence even when its order starts at
 zero. The result is `applied`, `replayed` for the current stamp, or `stale` for
 an older stamp or a different scope. Retries must reuse the original stamp and
 operation.
@@ -500,11 +501,20 @@ nested directory. A directory whose own prefix contains `dir:index:` cannot
 run the search. Redis queries remove stale memberships from unambiguous sets
 when the client has scripting permission.
 
+In a Redis cluster, a query leaves a stale membership in place when the record
+and the index are in different hash slots, because it cannot check and remove
+them in one step. Results never include it, but each later query of that index
+value reads its record again. Give the directory one hash slot, for example with
+a hash tag in `prefix`, to have stale memberships removed.
+
 DynamoDB uses one transaction for the fence, record, and index edges. It
 rejects a mutation before writing if more than 98 distinct index edges would
-change. Before adopting a legacy key with a live record, count its distinct
-existing edges together with any new edges. If the count exceeds 98, reduce
-the legacy memberships through the unfenced adapter before switching writers.
+change. An edge changes when it is added or removed, and every edge of a record
+that has or had a TTL changes with each upsert, because its expiration moves
+with the record. Unchanged edges are not written again. A record can therefore
+grow past 98 edges over several upserts, but a delete removes them all: first
+upsert it with fewer indexes until at most 98 remain. The same applies before
+the first fenced delete of a legacy key.
 A Durable Object must expose transactional storage.
 
 The package test suite runs Memory and PGlite conformance checks. Point

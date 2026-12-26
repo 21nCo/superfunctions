@@ -6,7 +6,7 @@ import type {
   ProvisionableStoreAdapter,
   StoreProvisioningPlan,
 } from '../../adapter/types.js';
-import { directoryFence, directoryFenceDecision, legacyIndexPlan, type DirectoryFence } from '../../adapter/directory-fence.js';
+import { directoryFenceDecision, legacyIndexPlan, snapshotMutation, type DirectoryFence } from '../../adapter/directory-fence.js';
 
 export interface CloudflareDurableObjectNamespace {
   idFromName(name: string): unknown;
@@ -143,8 +143,10 @@ export function cloudflareDurableObjectIndexedDirectoryStore(
     delete(key) {
       return call(namespace, options, { operation: 'directory.delete', key });
     },
-    mutateFenced(input) {
-      return call(namespace, options, { operation: 'directory.mutateFenced', input });
+    async mutateFenced(input) {
+      return call(namespace, options, {
+        operation: 'directory.mutateFenced', input: snapshotMutation(input).mutation,
+      });
     },
     query(input) {
       return call(namespace, options, { operation: 'directory.query', ...input });
@@ -236,8 +238,7 @@ export class SuperfunctionsStoresDurableObject {
         await deleteDirectoryRecord(storage, body.key);
         return null;
       case 'directory.mutateFenced': {
-        const { input } = body;
-        const next = directoryFence(input);
+        const { mutation: input, fence: next } = snapshotMutation(body.input);
         const key = `directory:fence:${input.key}`;
         const current = await storage.get<DirectoryFence>(key);
         const decision = directoryFenceDecision(current, next);

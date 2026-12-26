@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FencedIndexedDirectoryMutation } from '../adapter/types.js';
+import { createMemoryIndexedDirectoryStore } from '../adapters/memory/stores.js';
 import {
   dynamoDirectoryFixture,
   durableObjectDirectoryFixture,
@@ -16,6 +17,21 @@ function write(generation: number, order: number, value: string | null, scope = 
     stamp: { generation, order },
     record: value === null ? null : { key, value, indexes: { status: value } },
   };
+}
+
+/** Redefine properties so that only their first reading returns the current value. */
+function changeAfterFirstRead(target: object, later: Record<string, unknown>) {
+  for (const [name, value] of Object.entries(later)) {
+    let next = Reflect.get(target, name) as unknown;
+    Object.defineProperty(target, name, {
+      enumerable: true,
+      get() {
+        const current = next;
+        next = value;
+        return current;
+      },
+    });
+  }
 }
 
 function pauseOnce() {
@@ -129,6 +145,66 @@ function contract(name: string, create: () => DirectoryFixture) {
       if (fixture.indexMembers) expect(fixture.indexMembers('status', 'test-legacy')).toEqual([]);
       await expect(live.get(draft.key)).resolves.toMatchObject(draft.record!);
     });
+
+    it('stores the mutation as it was when called, whatever the caller changes later', async () => {
+      const directory = create().open();
+      const other = write(5, 0, 'test-other', 'test-scope-b');
+      await directory.mutateFenced(other);
+      const supplied = write(1, 0, 'test-supplied');
+      const values = ['test-supplied'];
+      supplied.record!.indexes = { status: values };
+      const expected = structuredClone(supplied);
+
+      const pending = directory.mutateFenced(supplied);
+      values.push('test-late');
+      Object.assign(supplied.record!, { key: other.key, value: 'test-late' });
+      Object.assign(supplied.stamp, { generation: 9 });
+      Object.assign(supplied, { key: other.key, scope: other.scope });
+
+      await expect(pending).resolves.toBe('applied');
+      await expect(directory.get(expected.key)).resolves.toMatchObject(expected.record!);
+      await expect(directory.get(other.key)).resolves.toMatchObject(other.record!);
+      await expect(directory.query({ index: 'status', value: 'test-supplied' })).resolves.toMatchObject({ records: [expected.record] });
+      await expect(directory.query({ index: 'status', value: 'test-late' })).resolves.toEqual({ records: [] });
+      await expect(directory.mutateFenced(expected)).resolves.toBe('replayed');
+    });
+
+    it('checks and stores the same single reading of every property', async () => {
+      const directory = create().open();
+      const supplied = write(1, 0, 'test-supplied');
+      const expected = structuredClone(supplied);
+      changeAfterFirstRead(supplied.stamp, { generation: Infinity, order: Infinity });
+      changeAfterFirstRead(supplied.record!.indexes!, { status: 'test-late' });
+      changeAfterFirstRead(supplied.record!, { key: 'test-late', value: 'test-late', indexes: {} });
+      changeAfterFirstRead(supplied, { key: 'test-late', scope: 'test-late', stamp: null, record: null });
+
+      await expect(directory.mutateFenced(supplied)).resolves.toBe('applied');
+      await expect(directory.get(expected.key)).resolves.toMatchObject(expected.record!);
+      await expect(directory.query({ index: 'status', value: 'test-supplied' })).resolves.toMatchObject({ records: [expected.record] });
+      await expect(directory.mutateFenced(expected)).resolves.toBe('replayed');
+      await expect(directory.mutateFenced(write(1, 1, 'test-next'))).resolves.toBe('applied');
+    });
+
+    it.each([
+      ['key', { key: '' }],
+      ['scope', { scope: '' }],
+      ['missing stamp', { stamp: undefined }],
+      ['generation', { stamp: { generation: Infinity, order: 0 } }],
+      ['order', { stamp: { generation: 1, order: -1 } }],
+      ['newKey', { newKey: 'yes' }],
+      ['missing record', { record: undefined }],
+      ['record key', { record: { key: 'test-other', value: 'test-value' } }],
+      ['TTL', { ttlSeconds: '30' }],
+      ['index value', { indexes: { status: 1 } }],
+      ['index list entry', { indexes: { status: ['test-value', null] } }],
+    ])('rejects an invalid %s before writing', async (_name, { ttlSeconds, indexes, ...change }: Record<string, unknown>) => {
+      const directory = create().open();
+      const mutation = write(1, 0, 'test-invalid');
+      Object.assign(mutation.record!, ttlSeconds === undefined ? {} : { ttlSeconds }, indexes === undefined ? {} : { indexes });
+      const { key } = mutation;
+      await expect(directory.mutateFenced(Object.assign(mutation, change))).rejects.toThrow(TypeError);
+      await expect(directory.get(key)).resolves.toBeNull();
+    });
   });
 }
 
@@ -211,6 +287,22 @@ it('keeps Memory index values isolated from both the writer and readers', async 
   await expect(directory.query({ index: 'status', value: 'test-uncommitted' })).resolves.toEqual({ records: [] });
 });
 
+it('keeps a newer Memory delete that starts while the clock is read for a TTL', async () => {
+  const deletion = write(2, 0, null);
+  let nested: Promise<unknown> | undefined;
+  const directory = createMemoryIndexedDirectoryStore(() => {
+    nested ??= directory.mutateFenced(deletion);
+    return 0;
+  });
+  const older = write(1, 0, 'test-older');
+  older.record!.ttlSeconds = 30;
+
+  await expect(directory.mutateFenced(older)).resolves.toBe('stale');
+  await expect(nested).resolves.toBe('applied');
+  await expect(directory.get(older.key)).resolves.toBeNull();
+  await expect(directory.mutateFenced(deletion)).resolves.toBe('replayed');
+});
+
 it.each([
   ['Redis', redisDirectoryFixture],
   ['Cloudflare Durable Object', durableObjectDirectoryFixture],
@@ -288,6 +380,9 @@ it('uses the legacy Redis command set for ordinary directory writes', async () =
   await directory.delete(next.key);
   expect(fixture.indexMembers('status', next.value)).toEqual([]);
   await expect(directory.putIfAbsent(next)).resolves.toEqual({ inserted: true });
+  await expect(directory.get(next.key)).resolves.toEqual(next);
+  // Scripts are refused too, so none of the writes above can have used one.
+  await expect(directory.mutateFenced(write(1, 0, 'test-fenced'))).rejects.toThrow('Redis command unavailable');
   await expect(directory.get(next.key)).resolves.toEqual(next);
 });
 
@@ -388,10 +483,7 @@ it('removes legacy Durable Object index entries beyond the first page', async ()
   expect(values.flatMap((value) => fixture.indexMembers('status', value))).toEqual([]);
 });
 
-it.each([
-  ['CROSSSLOT', false],
-  ['NOPERM', true],
-] as const)('returns Redis query results when pruning fails with %s', async (error, keepsStale) => {
+it.each(['CROSSSLOT', 'NOPERM'])('returns only live Redis records and keeps memberships when pruning fails with %s', async (error) => {
   const fixture = redisDirectoryFixture();
   const directory = fixture.open();
   const expired = write(0, 0, 'test-shared');
@@ -401,11 +493,53 @@ it.each([
   fixture.expireRecord(expired.key);
   const withoutPruning = fixture.open(undefined, async () => { throw new Error(error); });
 
-  await expect(withoutPruning.query({ index: 'status', value: 'test-shared' })).resolves.toEqual({
-    records: [live.record],
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(withoutPruning.query({ index: 'status', value: 'test-shared' })).resolves.toEqual({
+      records: [live.record],
+    });
+    expect(fixture.indexMembers('status', 'test-shared')).toEqual([expired.key, live.key]);
+  }
+});
+
+it('keeps a Redis record visible when an ordinary write recreates it during a cross-slot cleanup', async () => {
+  const fixture = redisDirectoryFixture();
+  const live = fixture.open();
+  const record = write(0, 0, 'test-shared').record!;
+  await live.put(record);
+  fixture.expireRecord(record.key);
+  const crossSlot = fixture.open(undefined, async () => {
+    await live.put(record);
+    throw new Error('CROSSSLOT');
   });
-  // Keys in different slots cannot be fenced, so a plain removal is safe there.
-  expect(fixture.indexMembers('status', 'test-shared')).toEqual([...(keepsStale ? [expired.key] : []), live.key]);
+
+  const query = { index: 'status', value: 'test-shared' };
+  await expect(crossSlot.query(query)).resolves.toEqual({ records: [] });
+  await expect(live.query(query)).resolves.toEqual({ records: [record] });
+});
+
+it('checks Redis entries at the same time after a cross-slot batch and removes those that share the index slot', async () => {
+  const fixture = redisDirectoryFixture();
+  const directory = fixture.open();
+  const scopes = ['test-same-slot-a', 'test-other-slot', 'test-same-slot-b'];
+  const records = scopes.map((scope) => write(0, 0, 'test-shared', scope).record!);
+  for (const record of records) {
+    await directory.put(record);
+    fixture.expireRecord(record.key);
+  }
+  let running = 0;
+  let mostRunning = 0;
+  const clustered = fixture.open(undefined, undefined, '', async (args, send) => {
+    if (args[0] !== 'EVAL') return send();
+    mostRunning = Math.max(mostRunning, ++running);
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    running -= 1;
+    if (args.some((arg) => arg.startsWith('dir:record:test-other-slot'))) throw new Error('CROSSSLOT');
+    return send();
+  });
+
+  await expect(clustered.query({ index: 'status', value: 'test-shared' })).resolves.toEqual({ records: [] });
+  expect(fixture.indexMembers('status', 'test-shared')).toEqual([records[1]!.key]);
+  expect(mostRunning).toBe(records.length);
 });
 
 it.each([
@@ -433,6 +567,8 @@ it.each([
   if (operation === 'fenced upsert') {
     await expect(reopened.mutateFenced(mutation)).resolves.toBe('replayed');
     await expect(reopened.query(query)).resolves.toEqual({ records: [record] });
+    await expect(reopened.mutateFenced({ ...mutation, stamp: { generation: 1, order: 1 } })).resolves.toBe('applied');
+    await expect(reopened.query(query)).resolves.toEqual({ records: [record] });
   }
 
   await expect(reopened.mutateFenced(write(2, 0, null))).resolves.toBe('applied');
@@ -454,6 +590,87 @@ it('retries a DynamoDB transaction conflict and observes the winner’s stamp', 
 
   await expect(directory.mutateFenced(write(1, 0, null))).resolves.toBe('stale');
   await expect(directory.get(winner.key)).resolves.toMatchObject(winner.record!);
+});
+
+it('reads the winner’s stamp after a DynamoDB transaction is cancelled by the fence condition', async () => {
+  const fixture = dynamoDirectoryFixture();
+  const winner = write(2, 0, 'test-winner');
+  let cancelled: unknown;
+  const directory = fixture.open(async (send) => {
+    await fixture.open().mutateFenced(winner);
+    return send().catch((error: unknown) => {
+      cancelled = error;
+      throw error;
+    });
+  });
+
+  await expect(directory.mutateFenced(write(1, 0, null))).resolves.toBe('stale');
+  expect(cancelled).toMatchObject({
+    name: 'TransactionCanceledException',
+    CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+  });
+});
+
+it('counts only the DynamoDB index edges that change', async () => {
+  const fixture = dynamoDirectoryFixture();
+  const directory = fixture.open();
+  const values = Array.from({ length: 197 }, (_, index) => `test-index-${index}`);
+  const upsert = (order: number, status: string[]) => {
+    const mutation = write(1, order, 'test-wide');
+    mutation.record!.indexes = { status };
+    return directory.mutateFenced(mutation);
+  };
+  const { key } = write(1, 0, null);
+
+  await expect(upsert(0, values.slice(0, 98))).resolves.toBe('applied');
+  await expect(upsert(1, values.slice(0, 99))).resolves.toBe('applied');
+  await expect(upsert(2, values.slice(1, 100))).resolves.toBe('applied');
+  expect(values.filter((value) => fixture.indexMembers('status', value).includes(key))).toEqual(values.slice(1, 100));
+  await expect(upsert(3, values.slice(1, 197))).resolves.toBe('applied');
+  await expect(upsert(4, [])).rejects.toThrow('98 distinct changed index edges');
+  await expect(upsert(5, values.slice(0, 98))).rejects.toThrow('98 distinct changed index edges');
+  await expect(upsert(6, values.slice(99, 197))).resolves.toBe('applied');
+  await expect(directory.mutateFenced(write(1, 7, null))).resolves.toBe('applied');
+  expect(values.flatMap((value) => fixture.indexMembers('status', value))).toEqual([]);
+});
+
+it.each([
+  [60, undefined],
+  [undefined, 60],
+  [60, 6000],
+])('moves the expiration of a kept DynamoDB index edge from a TTL of %s to %s', async (before, after) => {
+  const fixture = dynamoDirectoryFixture();
+  const directory = fixture.open();
+  const withTtl = (order: number, ttlSeconds?: number) => {
+    const mutation = write(1, order, 'test-kept');
+    return { ...mutation, record: { ...mutation.record!, ttlSeconds } };
+  };
+  const { key } = write(1, 0, null);
+  await directory.mutateFenced(withTtl(0, before));
+  const previous = fixture.edgeExpiry('status', 'test-kept', key);
+  await expect(directory.mutateFenced(withTtl(1, after))).resolves.toBe('applied');
+  const current = fixture.edgeExpiry('status', 'test-kept', key);
+  if (after === undefined) expect(current).toBeUndefined();
+  else expect(current).toBeGreaterThan(Number(previous ?? 0));
+});
+
+it('restores a DynamoDB index edge that an ordinary write removes during a fenced upsert', async () => {
+  const fixture = dynamoDirectoryFixture();
+  const live = fixture.open();
+  await live.mutateFenced(write(1, 0, 'test-kept'));
+  let interrupted = false;
+  const directory = fixture.open(async (send) => {
+    if (!interrupted) {
+      interrupted = true;
+      await live.put(write(0, 0, 'test-moved').record!);
+    }
+    return send();
+  });
+  const latest = write(1, 1, 'test-kept');
+
+  await expect(directory.mutateFenced(latest)).resolves.toBe('applied');
+  await expect(live.query({ index: 'status', value: 'test-kept' })).resolves.toEqual({ records: [latest.record] });
+  expect(fixture.indexMembers('status', 'test-moved')).toEqual([]);
 });
 
 it('refuses a DynamoDB fenced delete that exceeds the transaction action limit before changing state', async () => {

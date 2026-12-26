@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   GetCommand,
   QueryCommand,
@@ -116,13 +117,14 @@ export function redisDirectoryFixture() {
     boundary = sendDirectly,
     prune = sendDirectly,
     prefix = '',
-    legacy: (args: string[], send: () => unknown) => unknown = (_args, send) => send(),
+    authorize: (args: string[], send: () => unknown) => unknown = (_args, send) => send(),
   ) => redisIndexedDirectoryStore({
     async sendCommand(args) {
-      if (args[0] !== 'EVAL') return legacy(args, () => execute(args));
-      if (args[1]?.includes("redis.call('SCAN'")) return execute(args);
-      const intercept = args[1]?.includes('local lastOldIndex') ? boundary : prune;
-      return intercept(async () => execute(args));
+      return authorize(args, () => {
+        if (args[0] !== 'EVAL' || args[1]?.includes("redis.call('SCAN'")) return execute(args);
+        const intercept = args[1]?.includes('local lastOldIndex') ? boundary : prune;
+        return intercept(async () => execute(args));
+      });
     },
   }, { prefix });
   return {
@@ -137,6 +139,22 @@ export function redisDirectoryFixture() {
     },
     searches: () => searches,
   } satisfies LegacyDirectoryFixture;
+}
+
+type TransactionPut = NonNullable<NonNullable<TransactWriteCommand['input']['TransactItems']>[number]['Put']>;
+
+/** Evaluates conditions that join equality and attribute_not_exists with AND, and accepts the ordinary claim. */
+function conditionHolds(put: TransactionPut | undefined, current: Record<string, unknown> | undefined): boolean {
+  const { ConditionExpression: condition, ExpressionAttributeNames: names, ExpressionAttributeValues: values } = put ?? {};
+  if (!condition || condition.startsWith('(')) return true;
+  const read = (name: string) => current?.[names?.[name] ?? name];
+  return condition.split(' AND ').every((test) => {
+    const absent = /^attribute_not_exists\((.+)\)$/.exec(test);
+    if (absent) return read(absent[1]!) === undefined;
+    const equal = /^(\S+) = (:\S+)$/.exec(test);
+    if (!equal) throw new Error(`Unexpected DynamoDB condition: ${test}`);
+    return current !== undefined && isDeepStrictEqual(read(equal[1]!), values?.[equal[2]!]);
+  });
 }
 
 export function dynamoDirectoryFixture() {
@@ -161,16 +179,17 @@ export function dynamoDirectoryFixture() {
         const transaction = command.input.TransactItems!;
         const commit = async () => {
           const visited = new Set<string>();
-          for (const { Put, Delete } of transaction) {
+          const reasons = transaction.map(({ Put, Delete }) => {
             const id = itemId(Put?.Item ?? Delete!.Key!);
             if (visited.has(id)) throw new Error('Duplicate item in transaction');
             visited.add(id);
-            const current = items.get(id);
-            const expression = Put?.ConditionExpression;
-            const fails = expression === 'attribute_not_exists(PK)'
-              ? current !== undefined
-              : expression === '#stamp = :stamp' && current?.stamp !== Put?.ExpressionAttributeValues?.[':stamp'];
-            if (fails) throw Object.assign(new Error('Directory CAS missed'), { name: 'ConditionalCheckFailedException' });
+            return { Code: conditionHolds(Put, items.get(id)) ? 'None' : 'ConditionalCheckFailed' };
+          });
+          if (reasons.some(({ Code }) => Code !== 'None')) {
+            throw Object.assign(new Error('Directory CAS missed'), {
+              name: 'TransactionCanceledException',
+              CancellationReasons: reasons,
+            });
           }
           for (const { Put, Delete } of transaction) {
             if (Put) {
@@ -195,6 +214,8 @@ export function dynamoDirectoryFixture() {
     indexMembers: (index, value) => [...items.values()]
       .filter((item) => item.PK === `IDX#${index}#${value}`)
       .map((item) => String(item.dirKey)),
+    edgeExpiry: (index: string, value: string, key: string) =>
+      items.get(itemId({ PK: `IDX#${index}#${value}`, SK: `R#${key}` }))?.expiresAt,
     searches: () => searches,
   } satisfies LegacyDirectoryFixture;
 }
