@@ -6,6 +6,7 @@ import {
   resolveTemporalPeriodRange,
   time,
   timezoneChangeId,
+  type DatafnEvent,
   type DatafnTemporalBucketInput,
   type DatafnTemporalPeriodInput,
   type DatafnTimezoneChangeRecord,
@@ -65,6 +66,8 @@ export interface TemporalApiDeps {
   getTimestamp: () => number;
   defaultTimezone?: string | (() => string | undefined);
   detectTimezone?: () => string | undefined;
+  /** Called each time the timezone changes that count have been read. */
+  onChangesRead?: () => void;
 }
 
 /** Longest time a query waits for the timezone changes. */
@@ -77,8 +80,17 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
    * once, and gives those known so far when that fails or takes too long.
    */
   timezoneChangesForQuery(): Promise<readonly DatafnTimezoneChangeRecord[]>;
+  /** The timezone changes for a read from storage: the same ones, without a load. */
+  timezoneChangesForLocalRead(): Promise<readonly DatafnTimezoneChangeRecord[]>;
+  /** The timezone changes as last read; undefined before the first read. */
+  knownTimezoneChanges(): readonly DatafnTimezoneChangeRecord[] | undefined;
+  /** Follows writes and syncs that can change the timezone changes. */
+  handleEvent(event: DatafnEvent): void;
 } {
   let cachedChanges: DatafnTimezoneChangeRecord[] = [];
+  let hasReadChanges = false;
+  // Counts what can change the outcome of a read that is under way.
+  let changesVersion = 0;
   let serverChanges: DatafnTimezoneChangeRecord[] = [];
   let startedLoads = 0;
   // The load whose answer is kept; 0 while none has succeeded.
@@ -86,6 +98,10 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   let changesWait: Promise<void> | undefined;
   // Changes this client has recorded.
   const writtenChanges: DatafnTimezoneChangeRecord[] = [];
+  // Those of them that storage has not shown yet.
+  const awaitedChanges = new Map<string, DatafnTimezoneChangeRecord>();
+  // Changes that were refused or deleted; only storage can bring one back.
+  const removedIds = new Set<string>();
 
   const detectTimezone =
     deps.detectTimezone ??
@@ -127,13 +143,11 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   };
 
   const loadChanges = async (): Promise<DatafnTimezoneChangeRecord[]> => {
-    if (!deps.storage) return loadServerChanges();
-    const records = await deps.storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
-    cachedChanges = normalizeChanges(records);
-    return cachedChanges;
+    if (!deps.storage) await loadServerChanges();
+    return readChanges();
   };
 
-  const loadServerChanges = async (): Promise<DatafnTimezoneChangeRecord[]> => {
+  const loadServerChanges = async (): Promise<void> => {
     const writtenBefore = writtenChanges.length;
     const load = ++startedLoads;
     const result = (await deps.temporalTable.query({
@@ -144,25 +158,67 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
     const changes = mergeChanges(normalizeChanges(result.data ?? []), writtenChanges.slice(writtenBefore));
     if (load > keptLoad) {
       keptLoad = load;
-      keepServerChanges(changes);
+      serverChanges = changes;
+      readChangesAgain();
     }
-    return changes;
-  };
-
-  const keepServerChanges = (changes: DatafnTimezoneChangeRecord[]): void => {
-    serverChanges = changes;
-    if (!deps.storage) cachedChanges = changes;
   };
 
   const readStoredChanges = async () => {
-    try {
-      // The state first: once it is "ready", the records are complete.
-      const state = await deps.storage?.getHydrationState(TIMEZONE_CHANGE_RESOURCE_NAME);
-      const records = await deps.storage?.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
-      return { isComplete: state === "ready", changes: normalizeChanges(records ?? []) };
-    } catch {
-      return { isComplete: false, changes: [] };
+    // The state first: once it is "ready", the records are complete.
+    const state = await deps.storage?.getHydrationState(TIMEZONE_CHANGE_RESOURCE_NAME);
+    const records = await deps.storage?.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
+    return { isComplete: state === "ready", changes: normalizeChanges(records ?? []) };
+  };
+
+  /** Storage first, then what it does not have yet. */
+  const mergeKnownChanges = (stored: Awaited<ReturnType<typeof readStoredChanges>>) => {
+    for (const { id } of stored.changes) awaitedChanges.delete(id);
+    const loaded = stored.isComplete ? [] : serverChanges.filter(({ id }) => !removedIds.has(id));
+    return mergeChanges(mergeChanges(loaded, stored.changes), [...awaitedChanges.values()]);
+  };
+
+  /**
+   * The one place that decides which timezone changes count. With `forQuery`
+   * it loads them when they are not known, and does without a storage that fails.
+   */
+  const readChanges = async (forQuery = false): Promise<DatafnTimezoneChangeRecord[]> => {
+    let mayLoad = forQuery;
+    for (;;) {
+      const version = changesVersion;
+      const stored = await readStoredChanges().catch((error: unknown) => {
+        if (!forQuery) throw error;
+        return { isComplete: false, changes: [] };
+      });
+      if (mayLoad && !stored.isComplete && !keptLoad) {
+        mayLoad = false;
+        await (changesWait ??= loadWithinLimit());
+      } else if (version === changesVersion) {
+        cachedChanges = mergeKnownChanges(stored);
+        hasReadChanges = true;
+        deps.onChangesRead?.();
+        return cachedChanges;
+      }
     }
+  };
+
+  /** Before the first read nothing follows the changes yet. */
+  const readChangesAgain = (): void => {
+    changesVersion++;
+    if (hasReadChanges) void readChanges().catch(() => {});
+  };
+
+  const handleEvent = (event: DatafnEvent): void => {
+    if (event.type === "sync_applied") return readChangesAgain();
+    const isRejected = event.type === "mutation_rejected";
+    if (event.resource !== TIMEZONE_CHANGE_RESOURCE_NAME) return;
+    if (!isRejected && event.type !== "mutation_applied") return;
+    if (event.action === (isRejected ? "insert" : "delete")) {
+      for (const id of event.ids ?? []) {
+        removedIds.add(id);
+        awaitedChanges.delete(id);
+      }
+    }
+    readChangesAgain();
   };
 
   const loadWithinLimit = async (): Promise<void> => {
@@ -175,15 +231,6 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
       changesWait = undefined;
     };
     await Promise.race([loadServerChanges().then(settle, settle), limit]);
-  };
-
-  const timezoneChangesForQuery = async (): Promise<readonly DatafnTimezoneChangeRecord[]> => {
-    let stored = await readStoredChanges();
-    if (!stored.isComplete && !keptLoad) {
-      await (changesWait ??= loadWithinLimit());
-      stored = await readStoredChanges();
-    }
-    return stored.isComplete ? stored.changes : mergeChanges(serverChanges, stored.changes);
   };
 
   const resolverForChanges = (changes: readonly DatafnTimezoneChangeRecord[]) =>
@@ -250,7 +297,13 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   return {
     detectTimezone,
 
-    timezoneChangesForQuery,
+    timezoneChangesForQuery: () => readChanges(true),
+
+    timezoneChangesForLocalRead: () => readChanges(),
+
+    knownTimezoneChanges: () => (hasReadChanges ? cachedChanges : undefined),
+
+    handleEvent,
 
     async listTimezoneChanges(): Promise<DatafnTimezoneChangeRecord[]> {
       return loadChanges();
@@ -313,6 +366,9 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
         source: input.source ?? "manual",
       };
 
+      // What counted before, so that live queries notice the difference.
+      if (!hasReadChanges) await readChanges().catch(() => {});
+
       try {
         const result = (await deps.temporalTable.mutate({
           operation: "insert",
@@ -328,7 +384,10 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
         }
 
         writtenChanges.push(record);
-        keepServerChanges(mergeChanges(serverChanges, [record]));
+        serverChanges = mergeChanges(serverChanges, [record]);
+        if (deps.storage) awaitedChanges.set(record.id, record);
+        changesVersion++;
+        await readChanges().catch(() => {});
         return { ok: true as const, record };
       } catch (error) {
         return { ok: false as const, error };

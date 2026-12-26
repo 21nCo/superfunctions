@@ -37,18 +37,62 @@ export function createClientTemporalConfig(
 }
 
 /**
+ * The timezones the periods and groupings of a query, or of a batch, are read
+ * in. Undefined when one is the user's and `changes` are not known yet.
+ */
+export function queryTimezoneKey(
+  query: unknown,
+  temporal: DatafnClientTemporalConfig | undefined,
+  changes: readonly DatafnTimezoneChangeRecord[] | undefined,
+): string | undefined {
+  if (!temporal) return "";
+  try {
+    const queries = (Array.isArray(query) ? query : [query]).map((entry) => entry ?? {});
+    const clauses = queries.flatMap(getTemporalClauses);
+    if (!clauses.length) return "";
+    const groups = clauses.filter(({ groupBy }) => groupBy);
+    const isUserGroup = groups.some((clause) => periodTimezone(clause, temporal) === "user");
+    if (!changes && (isUserGroup || readsUserTimezone(queries, temporal))) return undefined;
+
+    const config = createClientTemporalConfig(temporal, changes);
+    return JSON.stringify([
+      nameQueryTimezones(queries, config).flatMap(getTemporalClauses).map(({ timezone }) => timezone),
+      groups.map((clause) => periodTimezone(clause, temporal)),
+      // Each group is cut in the timezone of its own time.
+      isUserGroup && [
+        changes!.map(({ effectiveFrom, timezone }) => [effectiveFrom, timezone]),
+        groups.map(({ field }) => config.timezoneResolver?.({ instant: Date.now(), field })),
+      ],
+    ]);
+  } catch {
+    // The read of the query reports the error.
+    return "failed";
+  }
+}
+
+/**
  * Names the timezone each period of a query, or of a batch, is read in: the
  * clause's own, else the configured one, else UTC, with "user" resolved at the
  * period's instant. A date given as text becomes the instant this device reads
- * in it. Works on a copy; ranges and groupings stay as they are.
+ * in it. A week, also of a grouping, gets the configured first day unless it
+ * has its own. Works on a copy; the rest of ranges and groupings stays as it is.
  */
 export function nameQueryTimezones<T>(query: T, config: DatafnTemporalConfig): T {
   if (Array.isArray(query)) {
     return query.map((entry) => nameQueryTimezones(entry, config)) as T;
   }
-  if (!unnamedPeriods(query).length) return query;
+  const lacksWeekStart = (clause: DatafnTemporalClause): boolean =>
+    config.weekStartsOn !== undefined &&
+    typeof clause?.field === "string" &&
+    clause.weekStartsOn === undefined &&
+    (clause.period?.scale === "week" || clause.groupBy?.scale === "week");
+  if (!getTemporalClauses(query ?? {}).some((clause) => isUnnamedPeriod(clause) || lacksWeekStart(clause))) {
+    return query;
+  }
 
   const { temporal, resource } = query as Record<string, unknown>;
+  const nameClause = (clause: DatafnTemporalClause): DatafnTemporalClause =>
+    nameTimezone(lacksWeekStart(clause) ? { ...clause, weekStartsOn: config.weekStartsOn } : clause);
   const nameTimezone = (clause: DatafnTemporalClause): DatafnTemporalClause => {
     if (!isUnnamedPeriod(clause)) return clause;
     const { at, scale } = clause.period;
@@ -67,8 +111,8 @@ export function nameQueryTimezones<T>(query: T, config: DatafnTemporalConfig): T
   return {
     ...query,
     temporal: Array.isArray(temporal)
-      ? temporal.map(nameTimezone)
-      : nameTimezone(temporal as DatafnTemporalClause),
+      ? temporal.map(nameClause)
+      : nameClause(temporal as DatafnTemporalClause),
   };
 }
 

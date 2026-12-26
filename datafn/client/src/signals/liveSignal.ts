@@ -9,7 +9,7 @@
 
 import type { DatafnSignal, DatafnError } from "@datafn/core";
 import { dfqlKey } from "@datafn/core";
-import { cancelIdleWait } from "./derived.js";
+import { cancelIdleWait, isValueDropped } from "./derived.js";
 import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./options.js";
 
 type SignalFactory<T> = () => DatafnSignal<T>;
@@ -36,6 +36,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   private tellReaders = false;
   private dropped = false;
   private disposedAt = 0;
+  private drops = 0;
 
   /** Counts the namespace changes; set by the registry. */
   scope = { changes: 0 };
@@ -126,11 +127,11 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     );
   }
 
-  /** Stops when a reader changes the namespace, as the value is an old one then. */
+  /** Stops when a reader changes the namespace or the timezone, as the value is an old one then. */
   private deliver(value: T): void {
-    const { changes } = this.scope;
+    const changes = this.namespaceChanges;
     this.subscribers.forEach((fn) => {
-      if (changes === this.scope.changes) fn(value);
+      if (changes === this.namespaceChanges) fn(value);
     });
   }
 
@@ -154,12 +155,18 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     this.raw = null;
   }
 
+  /** Whether what was read is of a timezone that no longer counts; see SignalRegistry. */
+  get isOutdated(): boolean {
+    return isValueDropped(this.raw);
+  }
+
   /**
-   * Lets go of what was read in the namespace the client leaves. rebind()
+   * Lets go of what was read in the namespace or timezone the client leaves. rebind()
    * tells the readers, once the read of the new namespace has started.
    */
   dropValue(): void {
     if (this.disposed) return;
+    this.drops++;
     this.tellReaders = this.dropped = true;
     this.unbindRaw();
     this.lastValue = undefined;
@@ -284,7 +291,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 
   /** See namespaceChanges() in derived.ts. */
   get namespaceChanges(): number {
-    return this.scope.changes;
+    return this.scope.changes + this.drops;
   }
 
   get error(): DatafnError | null {
@@ -478,11 +485,17 @@ export class LiveSignalRegistry {
    * them let go of their values before the first one reads again.
    */
   rebindAll(namespaceChanged = false): void {
-    const signals = Array.from(this.signals.values());
-    if (namespaceChanged) {
-      this.scope.changes++;
-      signals.forEach((signal) => signal.dropValue());
-    }
+    if (namespaceChanged) this.scope.changes++;
+    this.rebind(Array.from(this.signals.values()), namespaceChanged);
+  }
+
+  /** Binds the signals again whose dates are now read in another timezone. */
+  rebindOutdated(): void {
+    this.rebind(Array.from(this.signals.values()).filter((signal) => signal.isOutdated), true);
+  }
+
+  private rebind(signals: LiveSignal<any>[], dropValues: boolean): void {
+    if (dropValues) signals.forEach((signal) => signal.dropValue());
     for (const signal of signals) {
       try {
         signal.rebind();

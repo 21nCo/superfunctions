@@ -9,13 +9,14 @@ export type IdleCancellableSignal<TValue> = DatafnSignal<TValue> & {
 
 /**
  * Whether the signal let go of its value because the client changed its
- * namespace, and has no new one yet. There is nothing to derive from it then.
+ * namespace or the timezone of the query's dates, and has no new one yet.
+ * There is nothing to derive from it then.
  */
-function isValueDropped(signal: DatafnSignal<any>): boolean {
-  return (signal as { valueDropped?: boolean }).valueDropped === true;
+export function isValueDropped(signal: DatafnSignal<any> | null): boolean {
+  return (signal as { valueDropped?: boolean } | null)?.valueDropped === true;
 }
 
-/** Tells whether an app's function changed the namespace while it ran. */
+/** Tells whether an app's function changed the namespace or a timezone while it ran. */
 function namespaceChanges(...signals: readonly DatafnSignal<any>[]): number {
   return signals.reduce((sum, signal) => sum + ((signal as any).namespaceChanges ?? 0), 0);
 }
