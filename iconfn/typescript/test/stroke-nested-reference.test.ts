@@ -69,6 +69,7 @@ describe("stroke tokens for a nested use copy", () => {
 
   it.each([
     ["a displayed path", definitions + inheriting + inheriting + '<path stroke="currentColor"/>'],
+    ["a use of an ID outside the SVG", definitions + inheriting + inheriting + '<use href="#host" stroke="currentColor"/>'],
     ["a copy hidden only by visibility", definitions.replace('display="none"', 'visibility="hidden"') + inheriting + inheriting],
     ["a copy hidden only by opacity", definitions.replace('display="none"', 'opacity="0"') + inheriting + inheriting],
     ["a copy hidden only by host CSS", definitions.replace('display="none"', 'class="hidden"') + inheriting + inheriting],

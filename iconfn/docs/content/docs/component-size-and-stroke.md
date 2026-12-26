@@ -38,8 +38,9 @@ inherit their width, and the artwork has any of these:
 
 Other complex artwork can also lose the token. For this check, a stroke is hidden
 only by `display: none` in the SVG itself, as an attribute or an inline style.
-`visibility`, `opacity` and host CSS do not hide it. Hidden shapes and
-fixed-colour shapes count towards the two, and so does each `use` copy of a
-shape. Shapes inside masks or clip paths, and unused definitions, do not count.
+`visibility`, `opacity` and host CSS do not hide it. A `currentColor` `use` of an
+ID that is not in the SVG counts as displayed. Hidden shapes and fixed-colour
+shapes count towards the two, and so does each `use` copy of a shape. Shapes
+inside masks or clip paths, and unused definitions, do not count.
 
 Style variants and sprites determine token eligibility from visible artwork.
