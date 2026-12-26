@@ -33,6 +33,8 @@ const tenantOf = (userId: string | null, externalIdentity = 'org_one'): RootApiK
   ({ type: 'tenant', userId, externalIdentity });
 
 const COLD = ['findOne api_keys', 'findOne api_keys', 'findOne users', 'update api_keys'];
+/** A full check of a key marked as used lately reads it once more instead of writing. */
+const COLD_MARKED = [...COLD.slice(0, 3), 'findOne api_keys'];
 const UNKNOWN = ['findOne api_keys'];
 /** Both reads start before either has answered. */
 const WARM = ['findOne api_keys', 'findOne users'];
@@ -230,13 +232,13 @@ describe.each(['memory', 'sqlite'] as const)('the verification cache on %s', (ki
     await own(secret);
     await refuseAll();
     // The installation covers the key, but starts without an entry of its own; so does the tenant after it.
-    expect((await installation(secret)).calls).toEqual(COLD);
+    expect((await installation(secret)).calls).toEqual(COLD_MARKED);
     await refuseAll();
     for (const verify of [own, installation]) expect((await verify(secret)).calls).toEqual(WARM);
 
     const other = await issue(ada.id);
     await installation(other.secret);
-    expect((await own(other.secret)).calls).toEqual(COLD);
+    expect((await own(other.secret)).calls).toEqual(COLD_MARKED);
   });
 
   it('remembers only allowed keys, and holds no secret and no stored hash', async () => {
@@ -277,14 +279,14 @@ it('is used by the HTTP route from one request to the next', async () => {
   const { secret: root, keyId: rootKeyId } = await issueRootApiKey(config, OPERATOR, { name: 'test-root', rootScope: INSTALLATION });
   const { secret, keyId } = await createApiKey(config, { userId: ada.id, name: 'test-key' });
   const { router } = createTestServer(config);
-  for (const elapsed of [0, 1_000]) {
+  for (const [elapsed, marked] of [[0, 0], [59_999, 0], [60_000, 60_000]] as const) {
     clock.value = at(elapsed)().getTime();
     const response = await router.handle(new Request('https://account.example.com/auth/api-keys/verify', {
       method: 'POST', headers: { authorization: `Bearer ${root}`, 'content-type': 'application/json' }, body: JSON.stringify({ secret })
     }));
     expect(await response.json()).toMatchObject({ data: { code: 'allowed' } });
-    expect((await findApiKeyById(config, rootKeyId))!.lastUsedAt).toEqual(at(elapsed)());
-    expect((await findApiKeyById(config, keyId))!.lastUsedAt).toEqual(at(0)());
+    expect((await findApiKeyById(config, rootKeyId))!.lastUsedAt).toEqual(at(marked)());
+    expect((await findApiKeyById(config, keyId))!.lastUsedAt).toEqual(at(marked)());
   }
 });
 
