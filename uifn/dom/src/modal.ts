@@ -115,8 +115,8 @@ function isIOS(window: Window): boolean {
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
-function isElement(value: unknown): value is Element {
-  return !!value && typeof value === 'object' && (value as Node).nodeType === 1;
+function isElement(target: EventTarget): target is Element {
+  return (target as Node).nodeType === 1;
 }
 
 function touchCanScroll(scope: UIFnDomScope, event: TouchEvent, protectedElements: readonly Element[]): boolean {
