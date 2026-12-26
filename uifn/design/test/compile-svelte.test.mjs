@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { compile as compileComponent } from 'svelte/compiler';
 
 import { compileSvelte } from '../dist/index.mjs';
 import { canvasMetadata, component, text } from './compile-fixtures.mjs';
@@ -16,6 +15,9 @@ import { example } from './fixtures.mjs';
 
 const designRoot = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
+const { devDependencies } = require('../package.json');
+const frameworkPackages = ['@uifn/components-svelte', '@iterbar/svelte', 'svelte']
+  .map((name) => `${name}@${devDependencies[name]}`);
 
 function compile(document) {
   const result = compileSvelte(document, canvasMetadata);
@@ -30,7 +32,21 @@ function fixture(t, code) {
   return directory;
 }
 
+function runNpm(directory, args) {
+  return execFileSync('npm', args, { cwd: directory, encoding: 'utf8', timeout: 30_000 });
+}
+
+function installFixture(directory, packages = []) {
+  writeFileSync(join(directory, 'package.json'), JSON.stringify({ name: 'uifn-design-svelte-consumer', private: true }));
+  runNpm(directory, [
+    'install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error',
+    ...frameworkPackages, ...packages,
+  ]);
+}
+
 async function bundle(directory, mode) {
+  const fixtureRequire = createRequire(join(directory, 'package.json'));
+  const { compile: compileComponent } = fixtureRequire('svelte/compiler');
   const result = await build({
     stdin: {
       contents: `
@@ -40,14 +56,9 @@ async function bundle(directory, mode) {
       `,
       resolveDir: directory,
     },
-    nodePaths: [join(designRoot, 'node_modules'), join(designRoot, '../../node_modules')],
     plugins: [{
       name: 'svelte-fixture',
       setup(context) {
-        // Every component must use the same Svelte runtime, including workspace dependencies.
-        context.onResolve({ filter: /^svelte(\/|$)/ }, (args) => args.pluginData ? undefined : context.resolve(args.path, {
-          kind: args.kind, resolveDir: designRoot, pluginData: true,
-        }));
         context.onLoad({ filter: /\.svelte$/ }, ({ path }) => {
           const { js, warnings } = compileComponent(readFileSync(path, 'utf8'), { filename: path, dev: mode === 'development' });
           if (path === join(directory, 'Design.svelte')) assert.deepEqual(warnings, []);
@@ -105,6 +116,7 @@ test('the shared design compiles deterministically to Svelte and switches only i
   assert.match(code, /value=\{tokens\["density\.comfortable"\]\}/);
 
   const directory = fixture(t, code);
+  installFixture(directory);
   const development = await bundle(directory, 'development');
   const { app, window, errors } = mount(t, development);
   const content = part(app, 'card', 'content');
@@ -144,7 +156,9 @@ test('nested alternatives keep their order, and text and props survive markup an
     ],
   };
   const code = compile({ ...example, nodes: [variants] });
-  const { app, window, errors } = mount(t, await bundle(fixture(t, code), 'development'));
+  const directory = fixture(t, code);
+  installFixture(directory);
+  const { app, window, errors } = mount(t, await bundle(directory, 'development'));
   const parent = window.__ITERBAR__.getSnapshot().slots.find(({ slot }) => slot === 'parent');
   assert.deepEqual([...parent.variants], names);
   assert.equal(designText(app), `Before${value}`);
@@ -179,13 +193,11 @@ test('a catalog version mismatch or missing component mapping returns only path-
 
 test('the packed design API emits runnable Svelte from both ESM and CJS', { timeout: 90_000 }, async (t) => {
   const directory = fixture(t);
-  const npm = (args) => execFileSync('npm', args, { cwd: directory, encoding: 'utf8', timeout: 30_000 });
   const tokensRoot = dirname(dirname(require.resolve('@uifn/tokens')));
-  const packages = [tokensRoot, designRoot].map((root) => npm([
+  const packages = [tokensRoot, designRoot].map((root) => runNpm(directory, [
     'pack', root, '--ignore-scripts', '--offline', '--loglevel=error',
   ]).trim());
-  writeFileSync(join(directory, 'package.json'), JSON.stringify({ name: 'uifn-design-svelte-consumer', private: true }));
-  npm(['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', ...packages.map((file) => `./${file}`)]);
+  installFixture(directory, packages.map((file) => `./${file}`));
   writeFileSync(join(directory, 'input.json'), JSON.stringify([example, canvasMetadata]));
   const expected = compile(example);
   for (const [flag, load] of [
