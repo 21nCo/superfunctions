@@ -1,7 +1,7 @@
 import { types } from "node:util";
 import { DefaultSerializer } from "node:v8";
 import type { AssertionResult } from "../types.js";
-import { createMeter, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
+import { createMeter, MAX_FRAME_ENTRIES, MAX_TRANSPORT_BYTES, TRANSPORT_CHUNK_BYTES, type Meter } from "./response-transport.js";
 
 const MAX_DEPTH = 128;
 const MAX_BIGINT_BYTES = 1024;
@@ -72,7 +72,9 @@ const unsupported = (what = "This kind of value", reason = "unsupported type") =
 const extraOrMissing = () =>
   unsupported("An array with gaps, or a built-in object with properties of its own,", "array with gaps or extra properties");
 const tooDeep = () => unsupported("A value nested this deeply", "nested too deeply");
-const notValid = () => new TypeError("Script transport frame is not valid");
+const tooManyEntries = () =>
+  unsupported(`Sets and Maps with more than ${MAX_FRAME_ENTRIES} entries`, `more than ${MAX_FRAME_ENTRIES} Set and Map entries`);
+const notValid = (cause?: unknown) => new TypeError("Script transport frame is not valid", cause === undefined ? undefined : { cause });
 
 /** The kinds from `Date` on are objects, which can be referred to and count as a level. */
 const enum Tag {
@@ -128,6 +130,7 @@ class Pieces {
   private readonly ids = new Map<object, number>();
   private nextId = 0;
   private listedItems = 0;
+  private entries = 0;
 
   /**
    * `work` is given for a diagnostic. It limits the time spent on objects, and a view is then written with
@@ -300,18 +303,23 @@ class Pieces {
     }
     const isMap = types.isMap(value);
     if (!isMap && !types.isSet(value) && !types.isDate(value) && !types.isAnyArrayBuffer(value)) return this.object(value, depth);
-    this.requireKeys(value, 0);
     if (types.isDate(value)) {
+      this.requireKeys(value, 0);
       this.byte(Tag.Date);
       return this.double(Date.prototype.getTime.call(value));
     }
     if (types.isAnyArrayBuffer(value)) {
+      this.requireKeys(value, 0);
       // A copy cannot stay shared or resizable.
       if (types.isSharedArrayBuffer(value) || arrayBufferResizable?.call(value)) throw unsupported("A shared or resizable buffer", "shared or resizable buffer");
       return this.bytes(value, 0, arrayBufferLength.call(value));
     }
+    const size = (isMap ? mapSize : setSize).call(value);
+    if (size > MAX_FRAME_ENTRIES - this.entries) throw tooManyEntries();
+    this.entries += size;
+    this.requireKeys(value, 0);
     this.byte(isMap ? Tag.Map : Tag.Set);
-    this.count((isMap ? mapSize : setSize).call(value));
+    this.count(size);
     if (!isMap) for (const item of Set.prototype.values.call(value)) this.add(item, depth + 1);
     else for (const entry of Map.prototype.entries.call(value)) for (const item of entry) this.add(item, depth + 1);
   }
@@ -330,7 +338,12 @@ function isPlain(object: object): boolean {
   if (prototype === null || prototype === Object.prototype) return true;
   if (types.isProxy(prototype) || Object.getPrototypeOf(prototype) !== null) return false;
   const type = Reflect.getOwnPropertyDescriptor(prototype, "constructor")?.value;
-  return typeof type === "function" && !types.isProxy(type) && Function.prototype.toString.call(type) === "function Object() { [native code] }";
+  return (
+    typeof type === "function"
+    && !types.isProxy(type)
+    && Reflect.getOwnPropertyDescriptor(type, "prototype")?.value === prototype
+    && Function.prototype.toString.call(type) === "function Object() { [native code] }"
+  );
 }
 
 /** Recognises the objects that the platform's own check accepts, in the same time whatever they hold. */
@@ -376,6 +389,7 @@ function decode(bytes: Uint8Array): unknown {
   const objects: object[] = [];
   let position = 0;
   let items = 0;
+  let entries = 0;
 
   const take = (length: number): number => {
     const start = position;
@@ -442,6 +456,8 @@ function decode(bytes: Uint8Array): unknown {
       case Tag.Map: {
         const map = add(new Map());
         const size = count();
+        if (size > MAX_FRAME_ENTRIES - entries) throw notValid(tooManyEntries());
+        entries += size;
         for (let left = size; left > 0; left--) {
           const key = read(depth + 1);
           map.set(key, read(depth + 1));
@@ -452,6 +468,8 @@ function decode(bytes: Uint8Array): unknown {
       case Tag.Set: {
         const set = add(new Set());
         const size = count();
+        if (size > MAX_FRAME_ENTRIES - entries) throw notValid(tooManyEntries());
+        entries += size;
         for (let left = size; left > 0; left--) set.add(read(depth + 1));
         return set.size === size ? set : fail();
       }

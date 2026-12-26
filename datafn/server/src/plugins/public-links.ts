@@ -225,6 +225,13 @@ export interface DatafnPublicLinksPlugin<TSession = unknown> extends DatafnPlugi
   }): Route[];
 }
 
+const publicLinkErases = new WeakSet<object>();
+
+/** Whether `hook` is this module's own `eraseNamespace`, which an erase runs under its fence. */
+export function isPublicLinkErase(hook: object): boolean {
+  return publicLinkErases.has(hook);
+}
+
 export class DatafnPublicLinkInputError extends Error {
   readonly path: string;
 
@@ -547,6 +554,7 @@ export function createDatafnPublicLinksPlugin<TSession = unknown>(
     }
   };
 
+  publicLinkErases.add(plugin.eraseNamespace!);
   return plugin;
 }
 

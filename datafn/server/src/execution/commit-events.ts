@@ -11,6 +11,7 @@ import type { Adapter } from "@superfunctions/db";
 
 import type { DatafnPlugin, DatafnRelationSchema, DatafnSchema } from "../core-types.js";
 import type { DatafnLogger } from "../logger.js";
+import { runNamespaceWriteTransaction, type NamespaceWriteFence } from "../namespace-erase-state.js";
 import { adapterIdentity, ensureInternalTable, registerAdapterWrapper } from "./internal-tables.js";
 import {
   commitEventSealKeys,
@@ -146,11 +147,12 @@ export function commitEventsLogDiagnostics(error: unknown): { diagnostics?: Read
 export const COMMIT_EVENTS_UNAVAILABLE_MESSAGE =
   "The write could not complete its commit-event capture; retry it";
 
-export function commitEventsUnavailable(error: unknown): DatafnCommitEventsError {
+/** `capturing` is false for a write without commit events that could not read or store its result. */
+export function commitEventsUnavailable(error: unknown, capturing = true): DatafnCommitEventsError {
   if (error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_UNAVAILABLE") return error;
   return new DatafnCommitEventsError(
     "DATAFN_COMMIT_EVENTS_UNAVAILABLE",
-    COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+    capturing ? COMMIT_EVENTS_UNAVAILABLE_MESSAGE : "The write could not store its result; retry it",
     { cause: error },
   );
 }
@@ -381,15 +383,18 @@ type DeleteReturningAdapter = Adapter & {
 
 export async function runCommitEventTransaction<T>(
   db: Adapter,
-  { captureDeletes, fenceNamespace }: { captureDeletes: boolean; fenceNamespace?: string },
+  { captureDeletes, fenceNamespace, eraseFence }: {
+    captureDeletes: boolean;
+    fenceNamespace?: string;
+    eraseFence?: NamespaceWriteFence;
+  },
   run: (tx: Adapter) => Promise<T>,
 ): Promise<T> {
   if (captureDeletes) assertCommitEventDeleteSupport(db);
   const postgres = captureDeletes && db.rawSql?.dialect === "postgres";
   // READ COMMITTED: each delete is one statement that returns the rows it removed.
   const options = postgres ? { isolationLevel: "read_committed" as const } : undefined;
-  return db.transaction(async (transaction) => {
-    const tx = transaction as unknown as Adapter;
+  return runNamespaceWriteTransaction(db, eraseFence, async (tx) => {
     if (captureDeletes) verifyCommitEventDeleteTransaction(db, tx);
     if (fenceNamespace !== undefined) await takeCommitEventFence(tx, fenceNamespace);
     if (!captureDeletes) return run(tx);

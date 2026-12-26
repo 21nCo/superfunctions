@@ -41,6 +41,8 @@ export interface ApifnMcpConfig {
   /** Per-call timeout in milliseconds. */
   timeout?: number;
   maxResponseBytes?: number;
+  /** Serve Streamable HTTP on this port of 127.0.0.1 (0 picks a free one), as `--http` does. */
+  http?: number;
   /** Print the tools and skipped operations, then exit, as `--list` does. */
   list?: boolean;
   /**
@@ -90,6 +92,7 @@ const MCP_FIELDS = new Set([
   "headers",
   "timeout",
   "maxResponseBytes",
+  "http",
   "list",
   "securitySchemes",
 ]);
@@ -204,6 +207,7 @@ function validateMcpConfig(value: unknown): void {
   // The largest delay a Node timer accepts.
   ensureInteger(mcp.timeout, "mcp.timeout", 1, 2_147_483_647);
   ensureInteger(mcp.maxResponseBytes, "mcp.maxResponseBytes", 1, Number.MAX_SAFE_INTEGER);
+  ensureInteger(mcp.http, "mcp.http", 0, 65_535);
   if (mcp.headers !== undefined) {
     // A plain object only: a Map or Headers has no own enumerable entries, so its credentials
     // would be dropped without a word.

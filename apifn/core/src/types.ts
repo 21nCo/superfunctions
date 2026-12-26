@@ -328,7 +328,7 @@ export interface ComponentsObject {
 }
 
 export interface OpenAPIDocument {
-  openapi: "3.1.0";
+  openapi: `3.1.${number}`;
   info: OpenAPIInfoObject;
   servers?: ServerObject[];
   paths: PathsObject;

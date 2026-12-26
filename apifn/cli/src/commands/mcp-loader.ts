@@ -19,15 +19,15 @@ import { bindAliasesWithinBudget, ContractExpansionError, ContractParseError } f
 import { buildSpecFromRouter } from "./generate.js";
 import type { Router } from "@superfunctions/http";
 import { assertPlainData, assertSecurityRequirements } from "./mcp-plain-data.js";
-import { SERVING_UNAVAILABLE } from "./mcp-args.js";
+import { NO_MODE } from "./mcp-args.js";
 
 export interface McpLoadRequest {
   cwd: string;
   configPath?: string;
   routerPath?: string;
   specPath?: string;
-  /** `--list` was passed; otherwise the config must set `mcp.list`. */
-  list: boolean;
+  /** `--list` or `--http` was passed; otherwise the config must set `mcp.list` or `mcp.http`. */
+  modeFlag: boolean;
 }
 
 /**
@@ -60,7 +60,7 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
   // Every validated field, inherited or non-enumerable ones included: IPC keeps only own
   // enumerable properties, which would drop them without a word.
   const mcp = snapshotMcpConfig(config.mcp ?? {});
-  if (!request.list && mcp.list !== true) throw new Error(SERVING_UNAVAILABLE);
+  if (!request.modeFlag && mcp.list !== true && mcp.http === undefined) throw new Error(NO_MODE);
   const specPath = request.specPath ?? (request.routerPath === undefined ? mcp.spec : undefined);
   if (specPath !== undefined) {
     const parsed = parseSpec(await readFile(path.resolve(cwd, specPath), "utf8"), specPath);

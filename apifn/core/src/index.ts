@@ -88,6 +88,27 @@ export type { FromRouterOptions } from "./openapi/from-router.js";
 export { parseOpenAPI } from "./openapi/parse.js";
 export { validateAndDereferenceOpenAPI, validateOpenAPI } from "./openapi/validate.js";
 export type { OpenAPIValidationOptions } from "./openapi/validate.js";
+export {
+  OpenAPIRequestValidatorContractError,
+  createOpenAPIRequestValidator,
+} from "./openapi/request-validator.js";
+export type {
+  OpenAPIInvalidMethodResult,
+  OpenAPIInvalidParametersResult,
+  OpenAPIInvalidRequestResult,
+  OpenAPIInvalidRouteResult,
+  OpenAPIMatchedOperation,
+  OpenAPIParameterLocation,
+  OpenAPIRequestInput,
+  OpenAPIRequestValidationFailure,
+  OpenAPIRequestValidationIssue,
+  OpenAPIRequestValidationResult,
+  OpenAPIRequestValidator,
+  OpenAPIRequestValidatorOptions,
+  OpenAPIValidRequestResult,
+  OpenAPIValidatedParameters,
+  OpenAPIValidationIssueCode,
+} from "./openapi/request-validator.js";
 export { upconvertFrom3_0 } from "./openapi/upconvert.js";
 export { diffOpenAPI } from "./diff/diff.js";
 export { formatDiffAsJson, formatDiffAsText } from "./diff/format.js";

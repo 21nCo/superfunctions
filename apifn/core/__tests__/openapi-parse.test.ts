@@ -53,6 +53,19 @@ paths:
     expect(parsed).toBe(input);
   });
 
+  it.each(["3.1.1", "3.1.2"])("accepts an OpenAPI %s document unchanged", async (version) => {
+    const input = { openapi: version, info: { title: "Patch API", version: "1.0.0" }, paths: {} };
+
+    const parsed = parseOpenAPI(input);
+    expect(parsed).toBe(input);
+    await expect(validateOpenAPI(parsed)).resolves.toEqual([]);
+  });
+
+  it.each(["3.2.0", "3.10.0", "3.1", "3.1.x"])("refuses OpenAPI version %s", (version) => {
+    const input = { openapi: version, info: { title: "Other API", version: "1.0.0" }, paths: {} };
+    expect(() => parseOpenAPI(input)).toThrow(`Unsupported OpenAPI version: ${version}`);
+  });
+
   it("TV-OPENAPI-011 NEG: throws descriptive error for invalid input", () => {
     expect(() => parseOpenAPI("openapi: : : invalid")).toThrow(/failed to parse/i);
   });

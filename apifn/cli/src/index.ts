@@ -35,7 +35,7 @@ export interface CliRunOptions {
   /**
    * Called with true when `apifn mcp` starts (before it starts the child process that loads the
    * config and router) and with false once it has stopped; the `apifn` binary turns SIGINT,
-   * SIGTERM and SIGHUP into an abort of `signal` meanwhile, so the loader stops first.
+   * SIGTERM and SIGHUP into an abort of `signal` meanwhile, so the loader and the HTTP server stop first.
    */
   onMcpRunning?: (running: boolean) => void;
 }
@@ -560,7 +560,7 @@ export async function runCli(
 
   let mcpArgs: McpArgs | undefined;
   const mcpCommand = cli
-    .command("mcp [routerPath]", "List the MCP tools for the router's or a spec's operations")
+    .command("mcp [routerPath]", "List or serve the router's or a spec's operations as MCP tools")
     .option("--spec <path>", "OpenAPI document to read instead of the router")
     .option("--base-url <url>", "API base URL (default: the spec's single servers entry)")
     .option("--include <selector>", "Expose only matching operations: operationId, tag:<name> or 'METHOD /path' (repeatable)")
@@ -571,6 +571,7 @@ export async function runCli(
     .option("--header-env <headerEnv>", "Send header <Header> with the value of environment variable <ENV_VAR>: <Header>=<ENV_VAR> (repeatable)")
     .option("--timeout <ms>", "Per-call upstream timeout in milliseconds (default: 30000)")
     .option("--max-response-bytes <n>", "Largest upstream response body (default: 1048576)")
+    .option("--http <port>", "Serve Streamable HTTP at http://127.0.0.1:<port>/mcp")
     .option("--list", "Print the tools and skipped operations, then exit")
     // The options above are declared for help and for cac's own parse errors; the action reads
     // the arguments itself (see mcp-args.ts), so cac's number coercion never reaches the command.
@@ -584,6 +585,7 @@ export async function runCli(
           cwd: runOptions.cwd,
           writeStdout: runOptions.stdout,
           writeStderr: runOptions.stderr,
+          quiet: getGlobals().quiet,
           signal: runOptions.signal,
         });
         // Until the loader's output is delivered, a signal must still get the owner's drain.

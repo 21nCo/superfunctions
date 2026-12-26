@@ -23,6 +23,26 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
   (source-breaking for callers treating `id` as `string`) and results include a
   physical `locator` when quarantining malformed non-string SQLite grant IDs
   (DATA-157).
+- With a SQL adapter that supports transactions and row-level namespace
+  isolation, mutations, pushes and atomic transacts take the namespace's erase
+  fence. They need the adapter's `rawSql` (Kysely or Drizzle) and, on MySQL, `__datafn_meta` with the InnoDB
+  engine. A write with a `clientId` and `mutationId` also needs InnoDB for
+  `__datafn_idempotency`, which holds its receipt. Without these they fail with
+  `INTERNAL` and `retryable: false`. While an erase of the namespace is
+  unfinished they return a retryable `CONFLICT`. The fence does not work with
+  adapters that cannot take it: the Prisma adapter, an adapter that reports no
+  transactions, and a driver that refuses to start one. With these, stop the
+  namespace's requests first and run one erase at a time. Upgrade every worker that
+  shares the database before you erase a namespace (DATA-175).
+- `eraseNamespace` checks what it can refuse before it runs a plugin's
+  `eraseNamespace` hook. On MySQL it refuses a `__datafn_idempotency` table that
+  is not InnoDB. It deletes from DataFn's own tables, public links
+  included, under a lock. A plugin's own tables are not covered by that lock:
+  stop the namespace's requests first and run one erase at a time. If another
+  erase claims the namespace while the hooks run, the call fails with
+  `DATAFN_NAMESPACE_ERASE_SUPERSEDED` ("another erase has claimed this
+  namespace") and deletes nothing more; repeat it to complete the erase
+  (DATA-175).
 
 ### Fixed
 

@@ -493,6 +493,91 @@ describe('generate-migration AuthFn v4 preflight', () => {
       }
     });
 
+    it.each([4, 2])('refuses a fresh v%i install over an existing AuthFn table with no files and no dry-run content', async (targetVersion) => {
+      const { db, catalog } = sqliteFixture({ version: 0 });
+      authFnTargetVersion = targetVersion;
+      try {
+        postgresAdapter!.drizzle!.schema = { [tokenTable]: sqliteToken };
+        postgresAdapter!.drizzle!.namespace = { enabled: true, name: authNamespace };
+        db.exec(`CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY)`);
+        const before = catalog();
+        for (const args of [[], ['--dry-run']]) {
+          const { stdout, stderr } = await runCli({ mixed: false, args });
+          expect(process.exitCode).toBe(1);
+          expect(stderr).toContain(`the oauth_provider_tokens table main.${tokenTable} already exists`);
+          expect(stdout).not.toMatch(/Generated:|File:|From version|Writing migration|Introspecting/);
+          expect(fs.existsSync(migrationsDir)).toBe(false);
+          expect(catalog()).toBe(before);
+          process.exitCode = undefined;
+        }
+      } finally {
+        db.close();
+      }
+    });
+
+    it.each([4, 2])('plans the other library when plugin discovery fails for a fresh v%i AuthFn over an existing table', async (targetVersion) => {
+      const { db } = sqliteFixture({ version: 0 });
+      authFnTargetVersion = targetVersion;
+      try {
+        db.exec(`CREATE TABLE ${tokenTable} (id TEXT NOT NULL PRIMARY KEY)`);
+        const { stdout, stderr } = await runCli({ mixed: true, extraAuthConfig: ['plugins: [passwordPlugin]'], args: ['--dry-run'] });
+        expect(stderr).toMatch(/Error processing authfn:\s+Cannot read plugin schema/);
+        expect(stderr).not.toContain('already exists');
+        expect(process.exitCode).toBeUndefined();
+        expect(stdout).toMatch(/File: \d+_plugfn_v2\.sql/);
+        expect(stdout).not.toMatch(new RegExp(`File: \\d+_${authNamespace}_v`));
+      } finally {
+        db.close();
+      }
+    });
+
+    it.each([
+      { scenario: 'an upgrade', adapterSeesTracker: true, diagnostic: /Cannot resolve AuthFn plugin declarations \(passwordPlugin\)/ },
+      { scenario: 'a v3 tracker row hidden from the adapter', adapterSeesTracker: false, diagnostic: /records v3, but the adapter reads v0/ },
+      { scenario: 'a v1 tracker row hidden from the adapter for a v2 target', version: 1, targetVersion: 2, adapterSeesTracker: false,
+        diagnostic: /records v1, but the adapter reads v0/ },
+    ])('still refuses $scenario when plugin discovery fails', async ({ version, targetVersion = 4, adapterSeesTracker, diagnostic }) => {
+      const { db } = sqliteFixture({ version, adapterSeesTracker });
+      authFnTargetVersion = targetVersion;
+      try {
+        const { stdout, stderr } = await runCli({ mixed: true, extraAuthConfig: ['plugins: [passwordPlugin]'], args: ['--dry-run'] });
+        expect(process.exitCode).toBe(1);
+        expect(stderr).toMatch(diagnostic);
+        expect(stdout).not.toMatch(/File:|From version|Introspecting/);
+      } finally {
+        db.close();
+      }
+    });
+
+    it('still plans an upgrade of a target below v4 from its recorded version', async () => {
+      const { db } = sqliteFixture({ version: 1 });
+      authFnTargetVersion = 2;
+      try {
+        const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
+        expect(stderr).toBe('');
+        expect(stdout).toContain('Current version: v1');
+        expect(stdout).toContain('File: ');
+      } finally {
+        db.close();
+      }
+    });
+
+    it.each([0, 3])('refuses a target below v4 when its version changes from v1 to v%i while planning', async (later) => {
+      const { db } = sqliteFixture({ version: 1 });
+      authFnTargetVersion = 2;
+      try {
+        const connection = await connect.getMockImplementation()!();
+        connection.adapter.getSchemaVersion = vi.fn(async () => later).mockResolvedValueOnce(1);
+        connect.mockResolvedValue(connection);
+        const { stdout, stderr } = await runCli({ mixed: false, args: ['--dry-run'] });
+        expect(process.exitCode).toBe(1);
+        expect(stderr).toContain(`changed from v1 to v${later} while planning`);
+        expect(stdout).not.toMatch(/File:|From version/);
+      } finally {
+        db.close();
+      }
+    });
+
     it('refuses a fresh plan when an AuthFn install commits before introspection', async () => {
       const { db, read } = sqliteFixture({ version: 0 });
       try {
