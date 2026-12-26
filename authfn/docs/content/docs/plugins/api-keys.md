@@ -41,6 +41,7 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 | --- | --- | --- | --- |
 | `POST` | `/auth/api-keys` | `createApiKey` | Body: `{ name?, scopes?, expiresAt?, metadata? }`. Returns plaintext once. A scope outside the registry fails with HTTP 400 and stores nothing. |
 | `POST` | `/auth/api-keys/root` | `issueRootApiKey` | Body: `{ rootScope, name?, metadata?, expiresAt? }`. Issues a [root key](#root-keys) for one of the caller's tenants. Returns plaintext once. |
+| `POST` | `/auth/api-keys/verify` | `verifyApiKey` | For servers, with a root key instead of a session. Body: `{ secret }`. See [Verify a key from your server](#verify-a-key-from-your-server). |
 | `GET` | `/auth/api-keys` | `listApiKeys` | One page of the caller's keys as [safe metadata](#listing-and-reading-keys). Query: `limit` and `cursor`. |
 | `GET` | `/auth/api-keys/:keyId` | `getApiKey` | One of the caller's keys, as `{ key }` with the same fields. |
 | `PATCH` | `/auth/api-keys/:keyId` | `updateApiKey` | Body: any of `{ name, scopes, metadata, expiresAt }`. Returns `{ key }`. See [Changing, disabling and revoking keys](#changing-disabling-and-revoking-keys). |
@@ -272,7 +273,7 @@ A root key is a separate credential for a server that checks other people's keys
 | `{ type: 'tenant', userId, externalIdentity }` | One tenant: the keys that one owner issued for one `externalIdentity` (`userId: null` for unowned service keys) | That owner, or an operator |
 | `{ type: 'installation' }` | The whole installation: every key of the AuthFn `namespace` | An operator of the whole namespace |
 
-A root key has verification authority only. Trusted server code [verifies other keys](#verifying-a-key-with-a-root-key) with one; AuthFn has no route for that yet.
+A root key has verification authority only: a server [verifies other keys](#verify-a-key-from-your-server) with one over HTTP, and trusted server code can [call the function](#verifying-a-key-with-a-root-key).
 
 ```ts
 import { authenticateRootApiKey, issueRootApiKey } from 'authfn/core/api-keys';
@@ -290,7 +291,7 @@ const principal = await authenticateRootApiKey(config, root.secret);
 A signed-in user does the same for their own tenants with `POST /auth/api-keys/root` and `{ "name": "gateway", "rootScope": { "type": "tenant", "externalIdentity": "org_acme" } }`. No route issues an installation key; trusted server code does, with `{ operator: true }`.
 
 - **It is never a customer key, and no customer key is one.** `auth.provider.authenticate`, `authenticateApiKey` and the placement-context issuer, in TypeScript and in Python, refuse a root key like an unknown one. `authenticateRootApiKey` refuses every customer key. The role is part of the stored hash, which nothing changes, so a key cannot be turned into the other kind.
-- **It manages nothing.** The key routes need a signed-in user's cookie session, so a root key cannot list, read, change, rotate or revoke any key, its own included.
+- **It manages nothing.** Every key route but `POST /auth/api-keys/verify` needs a signed-in user's cookie session, so a root key cannot list, read, change, rotate or revoke any key, its own included.
 - **Its scope is fixed.** An update can change its name, metadata and expiry. Any other field, `scopes` included, fails with `AUTHFN_VALIDATION_ERROR`: a root key has no scopes.
 - **Another scope looks like a missing key.** Issuing for another owner's tenant, or for the installation without an operator of the whole namespace, fails with `AUTHFN_NOT_FOUND` (404). An operator limited to one owner, or to unowned keys, does not reach installation keys either.
 - **Rotation and revocation are the ones above.** [Rotating](#rotating-a-key) a root key gives a root key of the same scope, and revoking it makes its next check fail with `AUTHFN_API_KEY_REVOKED`. A disabled or expired root key, or one whose owner was deleted or disabled, gives `null`.
@@ -298,6 +299,38 @@ A signed-in user does the same for their own tenants with `POST /auth/api-keys/r
 - **It is not routed.** A root key is not in the [credential placement](#multi-region-credential-placement) index, so the canonical gateway does not route it.
 
 Root keys need no schema change. Upgrade every TypeScript server that shares the table before you issue one. An older one refuses it as a credential, but lists it as an ordinary key, and its credential placement backfill stops at the row. The Python kernel refuses a root key too, lists it without its role, and cannot issue, authenticate or rotate one.
+
+### Verify a key from your server
+
+Send the root key in the `Authorization` header (`Bearer` or `Api-Key`) and the key you were given in the body:
+
+```ts
+const response = await fetch('https://account.example.com/auth/api-keys/verify', {
+  method: 'POST',
+  headers: {
+    authorization: `Bearer ${process.env.AUTHFN_ROOT_KEY}`, // such as ak_root_example-root-key
+    'content-type': 'application/json'
+  },
+  body: JSON.stringify({ secret: presentedKey }) // such as ak_example-customer-key
+});
+const answer = await response.json();
+if (!answer.ok) throw new Error(answer.error.code); // The call failed; nothing was verified.
+if (answer.data.code === 'allowed') {
+  // answer.data.key: { keyId, userId, externalIdentity, expiresAt }
+  // answer.data.scopes: what the key grants
+}
+```
+
+Every verification answers 200, with the [result of `verifyApiKey`](#verifying-a-key-with-a-root-key) as `data`. Serve the request only when `code` is `allowed`; the other codes also come with status 200.
+
+- **Only a root key gets an answer.** A session cookie, a session token, a customer key, no credential, and a revoked, disabled or expired root key all get the same `AUTHFN_UNAUTHENTICATED` (401). Cookies are not read, so the call needs no CSRF token.
+- **A key of another tenant or installation is `invalid`**, like a key that does not exist. `POST /auth/api-keys` cannot set an `externalIdentity`, so a key created there belongs to no tenant and is `invalid` for a tenant root key; an installation root key covers it.
+- **A body other than `{ "secret": "..." }`** fails with `AUTHFN_VALIDATION_ERROR` (400). Never put either key in a URL.
+- **Do not cache the answer.** It is sent with `Cache-Control: no-store`, because a key can be revoked at any time.
+- **Keep the root key on the server.** The browser client has no method for this route.
+- **Rate limits.** When the [built-in limiter](../core-concepts/rate-limiting) is on, the route counts under the `account` category, per client IP.
+- **On a cell in gateway mode** the request must come through the gateway, like for every key route, and the credential placement index does not know root keys. Unless your own identity resolver routes them, call `verifyApiKey` in the cell's server code instead. A server without gateway mode serves the route directly.
+- **The answer has no timing headers.** AuthFn leaves out the `Server-Timing` header and the `x-authfn-*` call counts and durations that observability adds to its other routes.
 
 ### Verifying a key with a root key
 
@@ -326,11 +359,33 @@ if (result.code === 'allowed') {
 
 - **The codes are stable**, and the first that applies in the order revoked, expired, disabled is returned.
 - **A key outside the root key's scope is `invalid`**, exactly like a value that is no key: another tenant's key, a root key, a mistyped secret. Such a key is not changed either. A tenant root key covers the keys with its `userId` and its `externalIdentity`, so a key without an `externalIdentity` is verified only by an installation root key.
-- **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time.
+- **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time. The [verification cache](#verification-cache) changes both points for repeated calls.
 - **`scopes` can hold `*` and `<owner>:*`.** Check them with `requireScopes(result, 'repo:read')`. A refused key has none.
 - **The result never contains** the secret, its hash, the display prefix, the name or the metadata. A database failure throws `AUTHFN_INTERNAL_ERROR` with a fixed message.
 
 Each completed call emits `authfn.api_key.verified` with the code as its `outcome`, the root key's ID and, unless the code is `invalid`, the key's ID. Pass `requestId` in the options to link the event to a request. The Python kernel has no such function.
+
+#### Verification cache
+
+Verifying a user's key takes three reads, one after the other, and a write when the answer is `allowed`; a refused key can take fewer reads and is not marked as used. A server that verifies the same keys again and again can turn on `apiKeyVerificationCache`. It is off by default.
+
+```ts
+const authApp = authfn({
+  apiKeyVerificationCache: true,
+  plugins: [authFnApiKeyPlugin()]
+});
+```
+
+It applies to `verifyApiKey` and `POST /auth/api-keys/verify`, and to nothing else.
+
+**Turn it on only when database reads return every stored change.** With read replicas, or with a query cache in front of the database, a revocation can arrive late: a revoked or disabled key can stay `allowed` until the replica or the cache catches up. Cloudflare Hyperdrive caches reads by default, so use a configuration with caching disabled. Without this option the usage write still catches the change when the adapter returns the updated row from the primary database, as on PostgreSQL.
+
+- **What it saves.** After a key is `allowed`, the server remembers which user owns it and when it was last marked as used. If that is less than 60 seconds ago, the next check with the same root key scope asks for the key and its owner at once and writes nothing, as long as the key may still act and its stored last use is as recent. An unowned key takes one read. Every other check is a full one, which marks an allowed key as used: the first on each server and for each root key scope, one whose entry was dropped, and one 60 seconds or more after the time this server remembers.
+- **Changes still apply at once.** Every check reads the stored key, and its owner when the answer depends on one. A key that was disabled, revoked, expired or given other scopes before the call, or whose owner was disabled or deleted, gets its new answer on the very next call, whichever server or program stored the change. No schema change is needed.
+- **A change during the call.** A change stored while the two reads run may count only from the next call on, as with any read. Without the cache, AuthFn reads the key once more when it marks it as used, so it still sees a change that lands before that.
+- **What lags.** A repeated check from memory does not mark the key as used again. So `lastUsedAt` and `updatedAt`, and `authenticatedAt` in a placement context made from the key, can be up to 60 seconds behind.
+- **What is kept.** At most 10,000 entries in memory for each server, the least recently used dropped first. An entry holds the owner's ID and the last-used time under a keyed hash that no other process can compute, never the secret or its stored hash. It is used only for the root key scope it was made for.
+- **Keep the server.** The entries belong to the server that `createServer` returns. Create it once and reuse it: with a new server for every request, as in a Worker that calls `createServer` inside `fetch`, nothing is ever remembered. When you call `verifyApiKey` with a `config` of your own, set the option there and reuse the same `database` object.
 
 ## Multi-region credential placement
 
@@ -340,9 +395,9 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 
 | Code | When |
 | --- | --- |
-| `AUTHFN_VALIDATION_ERROR` | Invalid name, metadata or expiresAt, an update without a field or with one that cannot change, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys. |
+| `AUTHFN_VALIDATION_ERROR` | Invalid name, metadata or expiresAt, an update without a field or with one that cannot change, `scopes` that is present but not an array of strings, `null` included (`details.field` is `scopes`), or a scope outside the registry (`details.unknownScopes`). Also an invalid `limit` or `cursor` when listing keys, or a malformed body when verifying one. |
 | `AUTHFN_INSUFFICIENT_SCOPE` | `requireScopes` found a needed scope the session does not grant (`details.missingScopes`). |
-| `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session). |
+| `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session), or `POST /auth/api-keys/verify` was called without a root key that may act. |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
 | `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, moving a key's expiry later on a cell with credential placement, or rotating a key that is not active or already has a replacement. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating, enabling or rotating a key without the recent sign-in `recentAuthenticationSeconds` asks for. |
@@ -362,7 +417,7 @@ The cookie-session HTTP routes emit these events:
 - `authfn.api_key.rotated`
 - `authfn.api_key.revoked`
 
-`verifyApiKey` emits `authfn.api_key.verified`. The other trusted persistence helpers emit no event; direct service-key lifecycle auditing is the application's responsibility.
+`verifyApiKey` emits `authfn.api_key.verified`, also when `POST /auth/api-keys/verify` calls it. The other trusted persistence helpers emit no event; direct service-key lifecycle auditing is the application's responsibility.
 
 ## Quick UI: list and revoke keys
 

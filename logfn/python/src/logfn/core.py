@@ -10,19 +10,22 @@ import os
 import sys
 from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, cast
 
+from .redact import UNSERIALIZABLE
 from .sinks import _FAILURE, SinkConsole
 from .types import (
     DEFAULT_VERSION,
     LOG_LEVEL_VALUES,
     ErrorHandler,
+    LogCorrelation,
+    LogCorrelationOverrides,
     LogEvent,
     LogLevel,
     PipelineStage,
     Sink,
 )
-from .validation import sanitize_event
+from .validation import _tag_text, sanitize_event, sanitize_value
 
 # How often flush() checks that another loop it waits on is still running.
 _FOREIGN_POLL_SECONDS = 0.05
@@ -36,6 +39,8 @@ _active_handlers: contextvars.ContextVar[frozenset[int]] = contextvars.ContextVa
 # The scheduled call a sink runs in, and each open flush() drain's caller, once per drain (atomic list ops).
 _sink_call: contextvars.ContextVar[asyncio.Task[Any] | None] = contextvars.ContextVar("logfn_sink_call", default=None)
 _flushing_calls: list[asyncio.Task[Any] | None] = []
+
+_CORRELATION_FIELDS = ("traceId", "spanId", "requestId", "userId", "tenantId")
 
 
 def default_now() -> datetime:
@@ -82,9 +87,35 @@ def _normalize_tags(tags: Any) -> list[Any]:
     return list(tags) if isinstance(tags, (list, tuple)) else []
 
 
+def _id_text(value: Any) -> str:
+    # The real type decides: a proxy or mock only reports a scalar class.
+    if issubclass(type(value), str):
+        # In full, so a pipeline stage can shorten it: the size limits apply after the pipeline.
+        return str.__str__(value)
+    try:
+        return _tag_text(sanitize_value(value)) if issubclass(type(value), (int, float)) else UNSERIALIZABLE
+    except ValueError:
+        return UNSERIALIZABLE
+
+
+def _merge_correlation(*layers: LogCorrelation | LogCorrelationOverrides | None) -> LogCorrelation:
+    # A copy of the correlation fields only, later layers winning, so no other
+    # key of a caller's dict can reach the top level of an event. A field set
+    # to None clears the inherited value. Ids are text: any other value is
+    # written the way a tag is, so a sink never gets a number for a string.
+    merged: dict[str, Any] = {}
+    for layer in layers:
+        if isinstance(layer, dict):
+            values = cast(dict[str, Any], layer)
+            merged.update({field: values[field] for field in _CORRELATION_FIELDS if field in values})
+    return cast(LogCorrelation, {field: _id_text(value) for field, value in merged.items() if value is not None})
+
+
 class Logger:
     """Structured logger. Logging calls and ``flush()`` never raise: pipeline
     and sink failures go to ``on_error``."""
+
+    _logfn_correlation: LogCorrelation = {}
 
     def __init__(
         self,
@@ -96,6 +127,7 @@ class Logger:
         base_context: dict[str, Any] | None = None,
         base_tags: list[str] | None = None,
         on_error: ErrorHandler | None = None,
+        correlation: LogCorrelation | None = None,
     ):
         if level is not None and level not in LOG_LEVEL_VALUES:
             raise ValueError(f"Unknown log level: {level!r}")
@@ -107,6 +139,7 @@ class Logger:
         self.now = now or default_now
         self.base_context = dict(_normalize_context(base_context) or {})
         self.base_tags = _normalize_tags(base_tags)
+        self._logfn_correlation = _merge_correlation(correlation)
         self.on_error = on_error or _default_error_handler
         self._pending: set[asyncio.Task[Any]] = set()
 
@@ -154,6 +187,7 @@ class Logger:
             "name": self.name,
             "version": DEFAULT_VERSION,
         }
+        event.update(cast(LogEvent, self._logfn_correlation))
         if self.base_context or call_context:
             event["ctx"] = {**self.base_context, **(call_context or {})}
         merged_tags = [*self.base_tags, *_normalize_tags(tags)]
@@ -243,6 +277,7 @@ class Logger:
         level: LogLevel | None = None,
         ctx: dict[str, Any] | None = None,
         tags: list[str] | None = None,
+        correlation: LogCorrelation | LogCorrelationOverrides | None = None,
     ) -> Logger:
         child = Logger(
             name=name or self.name,
@@ -253,6 +288,7 @@ class Logger:
             base_context={**self.base_context, **(_normalize_context(ctx) or {})},
             base_tags=[*self.base_tags, *_normalize_tags(tags)],
             on_error=self.on_error,
+            correlation=_merge_correlation(self._logfn_correlation, correlation),
         )
         # Shared so flush() on either waits for calls made through the shared sinks.
         child._pending = self._pending
@@ -382,6 +418,7 @@ def create_logger(
     base_tags: list[str] | None = None,
     now: Callable[[], datetime] | None = None,
     on_error: ErrorHandler | None = None,
+    correlation: LogCorrelation | None = None,
 ) -> Logger:
     """Create a logger. Without sinks it writes to the local console only."""
     return Logger(
@@ -393,4 +430,5 @@ def create_logger(
         base_context=base_context,
         base_tags=base_tags,
         on_error=on_error,
+        correlation=correlation,
     )

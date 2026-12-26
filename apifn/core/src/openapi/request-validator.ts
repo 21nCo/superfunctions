@@ -8,6 +8,7 @@ import type {
   ValidationError,
 } from "../types.js";
 import { parseOpenAPI } from "./parse.js";
+import { bodyKindOf, DEFAULT_MAX_BODY_BYTES, readBodyBytes, readContentType, trimOptionalWhitespace } from "./request-body.js";
 import { compileBoundedPattern, MAX_PATTERN_VALUE_LENGTH } from "./request-validator-pattern.js";
 import { dereferenceWithSource, findComponentsReference, isPlainRecord, type OpenAPISource, type OpenAPIValidationOptions } from "./validate.js";
 
@@ -20,11 +21,26 @@ export type OpenAPIValidationIssueCode =
   | "invalid_parameter"
   | "invalid_request";
 
+export type OpenAPIBodyIssueCode =
+  | "missing_body"
+  | "malformed_body"
+  | "invalid_body"
+  | "body_too_large"
+  | "unsupported_content_type";
+
 export interface OpenAPIRequestValidationIssue {
   code: OpenAPIValidationIssueCode;
   location: OpenAPIParameterLocation | "route" | "method" | "request";
   name?: string;
   path?: string;
+  message: string;
+}
+
+/** An issue in a request body. `path` is a JSON Pointer; "" is the whole body. */
+export interface OpenAPIBodyValidationIssue {
+  code: OpenAPIBodyIssueCode;
+  location: "body";
+  path: string;
   message: string;
 }
 
@@ -93,6 +109,30 @@ export type OpenAPIRequestValidationResult =
   | OpenAPIValidRequestResult
   | OpenAPIRequestValidationFailure;
 
+/** What `validateRequest` found of the request body. Only a `json` body was read and checked. */
+export type OpenAPIValidatedBody =
+  /** `value` is the parsed body and `bytes` what was received; the request's own body has been read. */
+  | { kind: "json"; contentType: string; value: unknown; bytes: Uint8Array }
+  /** A binary body, left to the caller to stream: its size was not checked and it may be empty. */
+  | { kind: "unread"; contentType: string }
+  /** The operation declares an optional body and the request has none. */
+  | { kind: "absent" }
+  /** The operation declares no body. One that the request may still have was not read. */
+  | { kind: "undeclared" };
+
+export interface OpenAPIInvalidBodyResult {
+  valid: false;
+  code: OpenAPIBodyIssueCode;
+  status: 400 | 413 | 415;
+  matched: OpenAPIMatchedOperation;
+  issues: readonly OpenAPIBodyValidationIssue[];
+}
+
+export type OpenAPIRequestWithBodyValidationResult =
+  | (OpenAPIValidRequestResult & { body: OpenAPIValidatedBody })
+  | OpenAPIRequestValidationFailure
+  | OpenAPIInvalidBodyResult;
+
 export interface OpenAPIRequestInput {
   method: string;
   url?: string;
@@ -103,11 +143,15 @@ export interface OpenAPIRequestInput {
     | ReadonlyArray<readonly [string, string]>
     | ReadonlyMap<string, string>
     | Record<string, string | undefined>;
+  /** The encoded body, read only by `validateRequest`. */
+  body?: ReadableStream<Uint8Array> | Uint8Array | string | null;
 }
 
 export interface OpenAPIRequestValidatorOptions extends OpenAPIValidationOptions {
   /** Optional mount prefix stripped from incoming request paths before matching OpenAPI paths. */
   basePath?: string;
+  /** The most bytes of a JSON body that `validateRequest` accepts. Defaults to 1 MiB (1,048,576). */
+  maxBodyBytes?: number;
 }
 
 /**
@@ -118,10 +162,15 @@ export interface OpenAPIRequestValidatorOptions extends OpenAPIValidationOptions
  * A numeric value is returned as a number only when that number equals the integer, or prints as the fraction, that the
  * client sent. An `int64` beyond the safe integer range is returned as a bigint; any other inexact number is an invalid
  * parameter. Limits, `const` and `enum` numbers in contract text are compared as written.
+ *
+ * Creation also throws for a declared request body outside the supported content types and schema keywords.
  */
 export interface OpenAPIRequestValidator {
   readonly document: OpenAPIDocument;
+  /** Checks the method, route and parameters. It does not look at the body. */
   validate(request: Request | OpenAPIRequestInput): OpenAPIRequestValidationResult;
+  /** Makes the checks of `validate`, then reads and checks the body. It never rejects. */
+  validateRequest(request: Request | OpenAPIRequestInput): Promise<OpenAPIRequestWithBodyValidationResult>;
 }
 
 export class OpenAPIRequestValidatorContractError extends Error {
@@ -211,9 +260,23 @@ interface CompiledParameter {
   rule: { kind: "scalar"; scalar: ScalarRule } | { kind: "list"; list: ListRule };
 }
 
+/** What a JSON value must be: a part for each kind of value that its types allow. */
+export interface BodyRule {
+  expected: string;
+  scalar?: ScalarRule;
+  list?: { item: BodyRule; minItems?: number; maxItems?: number; uniqueItems: boolean };
+  object?: { properties: ReadonlyMap<string, BodyRule>; required: readonly string[]; additional: BodyRule | boolean };
+}
+
+interface CompiledBody {
+  required: boolean;
+  content: ReadonlyMap<string, BodyRule | "unread">;
+}
+
 interface CompiledOperation {
   matched: OpenAPIMatchedOperation;
   parameters: CompiledParameter[];
+  body?: CompiledBody;
 }
 
 interface CompiledRoute {
@@ -440,6 +503,7 @@ function mergeParameters(
 
 function compileRoutes(document: OpenAPIDocument, facts: ContractFacts): CompiledRoute[] {
   const routes: CompiledRoute[] = [];
+  const bodyRules = new Map<unknown, BodyRule>();
   let order = 0;
 
   refuseRefSiblings(facts.source, DOCUMENT_FIELDS, "document");
@@ -483,6 +547,7 @@ function compileRoutes(document: OpenAPIDocument, facts: ContractFacts): Compile
       operations.set(method, {
         matched: { method, pathTemplate, operationId: operation.operationId, operation },
         parameters,
+        body: compileRequestBody(operationSource, `request body of ${method} '${pathTemplate}'`, facts, bodyRules),
       });
     }
     if (operations.size === 0) continue;
@@ -906,22 +971,23 @@ function readString(raw: string, rule: ScalarRule): ReadResult<ScalarValue> {
   return messages.length > 0 ? { ok: false, messages } : { ok: true, value: raw, key };
 }
 
+function readLiteral(value: boolean | null, rule: ScalarRule): ReadResult<ScalarValue> {
+  const key = scalarKey(value);
+  const messages = checkAllowed(key, rule);
+  return messages.length > 0 ? { ok: false, messages } : { ok: true, value, key };
+}
+
 /** Reads one wire value as the first declared type that accepts it, trying string before the others. */
 function readScalar(raw: string, rule: ScalarRule): ReadResult<ScalarValue> {
   const { types } = rule;
   const results: ReadResult<ScalarValue>[] = [];
-  const literal = (value: boolean | null) => {
-    const key = scalarKey(value);
-    const messages = checkAllowed(key, rule);
-    results.push(messages.length > 0 ? { ok: false, messages } : { ok: true, value, key });
-  };
   if (types.has("string")) results.push(readString(raw, rule));
-  if (types.has("boolean") && (raw === "true" || raw === "false")) literal(raw === "true");
+  if (types.has("boolean") && (raw === "true" || raw === "false")) results.push(readLiteral(raw === "true", rule));
   if (types.has("integer") || types.has("number")) {
     const read = readNumber(raw, rule);
     if (read) results.push(read);
   }
-  if (types.has("null") && raw === "null") literal(null);
+  if (types.has("null") && raw === "null") results.push(readLiteral(null, rule));
   return results.find((result) => result.ok) ?? results[0] ?? rejected(`Expected type ${[...types].join(" | ")}`);
 }
 
@@ -952,7 +1018,7 @@ const VALIDATION_KEYWORDS = new Map<string, (value: unknown) => boolean>([
 const PARAMETER_FIELDS: ReadonlySet<string> = new Set([
   "name", "in", "required", "schema", "content", "style", "explode", "allowReserved", "allowEmptyValue",
 ]);
-const OPERATION_FIELDS: ReadonlySet<string> = new Set(["parameters"]);
+const OPERATION_FIELDS: ReadonlySet<string> = new Set(["parameters", "requestBody"]);
 const PATH_ITEM_FIELDS: ReadonlySet<string> = new Set([...HTTP_METHODS, "parameters"]);
 const DOCUMENT_FIELDS: ReadonlySet<string> = new Set(["paths"]);
 const PATHS_FIELDS = { has: (field: string) => field.startsWith("/") };
@@ -995,21 +1061,46 @@ const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
   ].map((key) => [key, isAnyValue] as const),
 ]);
 
+const isFalse = (value: unknown) => value === false;
+
+/** The formats checked on a value. A parameter ignores any other; in a body schema it is refused. */
+const CHECKED_FORMATS: ReadonlySet<unknown> = new Set([
+  "uuid", "email", "date", "date-time", "uri", "ipv4", "ipv6", "int32", "int64",
+]);
+
+/** The keywords a body schema may use. Those that cannot be applied exactly to a request body are left out. */
+const BODY_KEYWORDS = new Map<string, (value: unknown) => boolean>([
+  ...[...SCHEMA_KEYWORDS].filter(([key]) => key !== "$id" && !key.startsWith("content")),
+  ["format", (value) => CHECKED_FORMATS.has(value)],
+  // OpenAPI 3.0 and 3.1 disagree on a required property that is read-only, and 3.1 has no `nullable`.
+  ["readOnly", isFalse],
+  ["nullable", isFalse],
+  ["properties", isPlainRecord],
+  ["required", (value) => Array.isArray(value) && value.every(isText)],
+  ["additionalProperties", (value) => typeof value === "boolean" || isPlainRecord(value)],
+]);
+const BODY_ANNOTATIONS = new Set([...BODY_KEYWORDS.keys()].filter((key) =>
+  !VALIDATION_KEYWORDS.has(key) && !["readOnly", "nullable", "properties", "required", "additionalProperties"].includes(key)));
+/** What may not stand beside the `$ref` of a body schema: everything but annotations. */
+const BODY_REF_SIBLINGS = { has: (field: string) => !field.startsWith("x-") && !BODY_ANNOTATIONS.has(field) };
+const ANY_FIELD = { has: () => true };
+
 /** Reads a schema from the documents as written, which the resolved copy need not match beside a `$ref`. */
-function readSchema(where: string, facts: ContractFacts, source: OpenAPISource): Record<string, unknown> {
-  refuseRefSiblings(source, VALIDATION_KEYWORDS, `schema for ${where}`);
+function readSchema(where: string, facts: ContractFacts, source: OpenAPISource, inBody = false): Record<string, unknown> {
+  const supported = inBody ? BODY_KEYWORDS : SCHEMA_KEYWORDS;
+  refuseRefSiblings(source, inBody ? BODY_REF_SIBLINGS : VALIDATION_KEYWORDS, `schema for ${where}`);
   if (!isPlainRecord(source.value)) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: declare a schema object with a type`);
   }
   // The items matter only to a list, which reads them as a schema.
-  const keywords = Object.keys(source.value).filter((key) => key !== "items" && VALIDATION_KEYWORDS.has(key));
+  const keywords = Object.keys(source.value).filter((key) => key !== "items" && (VALIDATION_KEYWORDS.has(key) || (inBody && supported.has(key) && !BODY_ANNOTATIONS.has(key))));
   const schema = { ...Object.fromEntries(source.refSiblings.map((key) => [key, undefined])), ...source.value, ...statedFields(source, keywords) };
-  if ([schema.type].flat().includes("object")) {
+  if (!inBody && [schema.type].flat().includes("object")) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported object schema for ${where}`);
   }
   for (const [key, value] of Object.entries(schema)) {
     if (key.startsWith("x-")) continue;
-    const accepts = SCHEMA_KEYWORDS.get(key);
+    const accepts = supported.get(key);
     if (!accepts) throw new OpenAPIRequestValidatorContractError(`Unsupported schema keyword '${key}' for ${where}`);
     if (!accepts(value)) throw new OpenAPIRequestValidatorContractError(`Invalid value of schema keyword '${key}' for ${where}`);
   }
@@ -1107,6 +1198,311 @@ function compileScalar(schema: Record<string, unknown>, where: string, facts: Co
   };
 }
 
+/**
+ * Compiles a body schema and those it refers to. Each schema object of the documents is compiled once, from a work list,
+ * so a recursive schema gives a rule that refers to itself and the work is bounded by the size of the documents. `known`
+ * holds the rules of earlier calls and takes those of this one when all its schemas are supported.
+ *
+ * As for parameters, a schema states its `type`, or implies it with scalar `const` or `enum` values; a list states its
+ * `items`; `const` and `enum` do not go with an object or list type; and beside a `$ref` stand only annotations. Every
+ * other schema is refused, so none is applied in part.
+ */
+export function compileBodySchema(root: OpenAPISource, rootName: string, facts: ContractFacts, known: Map<unknown, BodyRule>): BodyRule {
+  const pending: Array<{ source: OpenAPISource; where: string; rule: BodyRule }> = [];
+  const added = new Map<unknown, BodyRule>();
+  const ruleOf = (source: OpenAPISource, where: string): BodyRule => {
+    refuseRefSiblings(source, BODY_REF_SIBLINGS, `schema for ${where}`);
+    let rule = known.get(source.value) ?? added.get(source.value);
+    if (!rule) {
+      rule = { expected: "" };
+      added.set(source.value, rule);
+      pending.push({ source, where, rule });
+    }
+    return rule;
+  };
+  const compiled = ruleOf(root, rootName);
+  for (const { source, where, rule } of pending) {
+    const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: ${detail}`);
+    const schema = readSchema(where, facts, source, true);
+    const types = schema.type === undefined ? [] : [schema.type].flat();
+    const [isObject, isList] = [types.includes("object"), types.includes("array")];
+    for (const key of isObject ? [] : ["properties", "required", "additionalProperties"]) {
+      if (schema[key] !== undefined) throw refuse(`'${key}' without type 'object'`);
+    }
+    if (!isList && schema.items !== undefined) throw refuse("'items' without type 'array'");
+    if ((isObject || isList) && (Object.hasOwn(schema, "const") || schema.enum !== undefined)) throw refuse("const or enum on an object or list");
+
+    const scalars = types.filter((type) => type !== "object" && type !== "array");
+    if (scalars.length > 0 || !(isObject || isList)) {
+      rule.scalar = compileScalar(schema.type === undefined ? schema : { ...schema, type: scalars }, where, facts);
+    }
+    if (isList) {
+      const items = source.member("items");
+      const itemTypes = [items.member("type").value].flat();
+      if (schema.uniqueItems === true && (itemTypes.includes("object") || itemTypes.includes("array"))) {
+        throw refuse("uniqueItems on a list of objects or lists");
+      }
+      rule.list = {
+        item: ruleOf(items, `the items of ${where}`),
+        minItems: schema.minItems as number | undefined,
+        maxItems: schema.maxItems as number | undefined,
+        uniqueItems: schema.uniqueItems === true,
+      };
+    }
+    if (isObject) {
+      const properties = source.member("properties");
+      refuseRefSiblings(properties, ANY_FIELD, `properties for ${where}`);
+      const { additionalProperties = true } = schema;
+      rule.object = {
+        properties: new Map(Object.keys(schema.properties ?? {}).map((name) => [name, ruleOf(properties.member(name), `'${name}' of ${where}`)])),
+        required: [...new Set((schema.required ?? []) as string[])],
+        additional: typeof additionalProperties === "boolean"
+          ? additionalProperties
+          : ruleOf(source.member("additionalProperties"), `the additional properties of ${where}`),
+      };
+    }
+    rule.expected = `Expected type ${[...(rule.scalar?.types ?? []), ...(isObject ? ["object"] : []), ...(isList ? ["array"] : [])].join(" | ")}`;
+  }
+  for (const [schema, rule] of added) known.set(schema, rule);
+  return compiled;
+}
+
+/** The most levels of objects and lists a JSON body may nest. */
+const MAX_BODY_DEPTH = 64;
+/** The most issues reported for one body. */
+const MAX_BODY_ISSUES = 100;
+const ANY_NUMBER: ScalarRule = { types: new Set(["number"]), allowed: [], bounds: [] };
+
+/** A place in a body. Below a name that the contract does not declare it stays where it is, so that no name is echoed. */
+interface BodyPlace {
+  pointer: string;
+  declared: boolean;
+}
+
+/**
+ * Reads a JSON text against a rule in one pass, so that a number is judged by its digits and a repeated name is seen.
+ * A number that JavaScript cannot hold exactly is an issue in undeclared properties too. `value` is the parsed body when
+ * there are no issues.
+ */
+export function readJsonBody(text: string, root: BodyRule): { value: unknown; issues: OpenAPIBodyValidationIssue[] } {
+  const refused = (code: OpenAPIBodyIssueCode, path: string, message: string) =>
+    ({ value: undefined, issues: [{ code, location: "body" as const, path, message }] });
+  // The reading below relies on a valid syntax. The parser's own message can quote the body.
+  if (!isJson(text)) return refused("malformed_body", "", "Body must be valid JSON");
+  const issues: OpenAPIBodyValidationIssue[] = [];
+  let at = 0;
+  const report = ({ pointer }: BodyPlace, ...messages: string[]) => {
+    for (const message of messages) {
+      if (issues.length < MAX_BODY_ISSUES) issues.push({ code: "invalid_body", location: "body", path: pointer, message });
+    }
+  };
+  const inside = ({ pointer, declared }: BodyPlace, name?: string | number): BodyPlace =>
+    declared && name !== undefined
+      ? { pointer: `${pointer}/${String(name).replaceAll("~", "~0").replaceAll("/", "~1")}`, declared }
+      : { pointer, declared: false };
+  const skipSpace = () => {
+    while (text.charCodeAt(at) <= 0x20) at += 1;
+  };
+  /** Moves past `char` when it comes next. */
+  const eat = (char: string) => {
+    skipSpace();
+    if (text[at] !== char) return false;
+    at += 1;
+    return true;
+  };
+  const readText = (): string => {
+    const start = at;
+    at += 1;
+    while (text[at] !== '"') at += text[at] === "\\" ? 2 : 1;
+    at += 1;
+    return JSON.parse(text.slice(start, at)) as string;
+  };
+  const readSingle = (rule: BodyRule | undefined): ReadResult<ScalarValue> => {
+    const types = rule?.scalar?.types;
+    const mismatch = rejected(rule?.expected ?? "");
+    if (text[at] === '"') {
+      const value = readText();
+      if (!rule) return { ok: true, value, key: "" };
+      return types?.has("string") ? readString(value, rule.scalar!) : mismatch;
+    }
+    for (const value of [true, false, null]) {
+      if (!text.startsWith(String(value), at)) continue;
+      at += String(value).length;
+      if (!rule) return { ok: true, value, key: "" };
+      return types?.has(value === null ? "null" : "boolean") ? readLiteral(value, rule.scalar!) : mismatch;
+    }
+    const start = at;
+    while (at < text.length && "0123456789.eE+-".includes(text[at]!)) at += 1;
+    if (rule && !types?.has("number") && !types?.has("integer")) return mismatch;
+    return readNumber(text.slice(start, at), rule?.scalar ?? ANY_NUMBER) ?? mismatch;
+  };
+  const readList = (rule: BodyRule | undefined, place: BodyPlace, depth: number): unknown[] => {
+    const values: unknown[] = [];
+    const keys = new Set<string>();
+    while (!eat("]")) {
+      const read = readValue(rule?.list?.item, inside(place, values.length), depth);
+      values.push(read.value);
+      // An item that failed has no key; its own place gives it one, so it never counts as repeated.
+      if (rule?.list?.uniqueItems) keys.add(read.key ?? `invalid ${values.length}`);
+      eat(",");
+    }
+    if (rule?.list) {
+      const { minItems = 0, maxItems = Infinity, uniqueItems } = rule.list;
+      if (values.length < minItems) report(place, `Array must contain at least ${minItems} item(s)`);
+      if (values.length > maxItems) report(place, `Array must contain at most ${maxItems} item(s)`);
+      if (uniqueItems && keys.size < values.length) report(place, "Array items must be unique");
+    }
+    return values;
+  };
+  const readObject = (rule: BodyRule | undefined, place: BodyPlace, depth: number): Record<string, unknown> => {
+    const value: Record<string, unknown> = {};
+    while (!eat("}")) {
+      skipSpace();
+      const name = readText();
+      eat(":");
+      if (Object.hasOwn(value, name)) report(place, "Object must not repeat a property name");
+      const property = rule?.object?.properties.get(name);
+      const additional = rule?.object?.additional ?? true;
+      if (!property && additional === false) report(place, "Object must not have properties that are not declared");
+      const propertyRule = property ?? (typeof additional === "object" ? additional : undefined);
+      setDataProperty(value, name, readValue(propertyRule, inside(place, property && name), depth).value);
+      eat(",");
+    }
+    for (const name of rule?.object?.required ?? []) {
+      // Each name is then either in the text or an issue, which keeps the work linear in the text.
+      if (issues.length === MAX_BODY_ISSUES) break;
+      if (!Object.hasOwn(value, name)) report(place, `Required property '${name}' is missing`);
+    }
+    return value;
+  };
+  const readValue = (rule: BodyRule | undefined, place: BodyPlace, depth: number): { value: unknown; key?: string } => {
+    skipSpace();
+    const isObject = text[at] === "{";
+    if (!isObject && text[at] !== "[") {
+      const read = readSingle(rule);
+      if (read.ok) return read;
+      report(place, ...read.messages);
+      return { value: undefined };
+    }
+    if (depth === MAX_BODY_DEPTH) throw new BodyDepthError(place.pointer);
+    at += 1;
+    if (rule && !(isObject ? rule.object : rule.list)) report(place, rule.expected);
+    return { value: (isObject ? readObject : readList)(rule, place, depth + 1) };
+  };
+  try {
+    const { value } = readValue(root, { pointer: "", declared: true }, 0);
+    return { value: issues.length === 0 ? value : undefined, issues };
+  } catch (error) {
+    if (!(error instanceof BodyDepthError)) throw error;
+    return refused("invalid_body", error.pointer, `Body must not nest objects and lists more than ${MAX_BODY_DEPTH} levels deep`);
+  }
+}
+
+class BodyDepthError extends Error {
+  constructor(readonly pointer: string) {
+    super();
+  }
+}
+
+/** Compiles the request body an operation declares, refusing any content type or schema this validator cannot apply exactly. */
+function compileRequestBody(
+  operation: OpenAPISource,
+  where: string,
+  facts: ContractFacts,
+  known: Map<unknown, BodyRule>,
+): CompiledBody | undefined {
+  const source = operation.member("requestBody");
+  refuseRefSiblings(source, new Set(["content", "required"]), where);
+  if (source.value === undefined) return undefined;
+  const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported ${detail} for ${where}`);
+  const { required = false } = statedFields(source, ["required"]);
+  if (typeof required !== "boolean") throw refuse("value of 'required'");
+  const declared = source.member("content");
+  refuseRefSiblings(declared, ANY_FIELD, `content for ${where}`);
+  if (!isPlainRecord(declared.value) || Object.keys(declared.value).length === 0) throw refuse("empty content");
+
+  const content = new Map<string, BodyRule | "unread">();
+  for (const name of Object.keys(declared.value)) {
+    const mediaType = name.toLowerCase();
+    const kind = bodyKindOf(name);
+    if (!kind || content.has(mediaType)) throw refuse(`content type '${name}'`);
+    const media = declared.member(name);
+    refuseRefSiblings(media, new Set(["schema"]), `content type '${name}' for ${where}`);
+    const schema = media.member("schema");
+    if (kind === "json") {
+      content.set(mediaType, compileBodySchema(schema, `'${name}' ${where}`, facts, known));
+      continue;
+    }
+    // Binary data has no schema in OpenAPI 3.1, and this one in 3.0.
+    refuseRefSiblings(schema, BODY_REF_SIBLINGS, `schema for '${name}' ${where}`);
+    const { type, format } = statedFields(schema, ["type", "format"]);
+    const isBinary = isPlainRecord(schema.value) && type === "string" && format === "binary" &&
+      Object.keys(schema.value).every((key) => key === "type" || key === "format" || !BODY_REF_SIBLINGS.has(key));
+    if (schema.value !== undefined && !isBinary) throw refuse(`schema of content type '${name}'`);
+    content.set(mediaType, kind);
+  }
+  return { required, content };
+}
+
+type BodyOutcome =
+  | { ok: true; body: OpenAPIValidatedBody }
+  | { ok: false; code: OpenAPIBodyIssueCode; issues: OpenAPIBodyValidationIssue[] };
+
+const BODY_STATUS = {
+  missing_body: 400, malformed_body: 400, invalid_body: 400, body_too_large: 413, unsupported_content_type: 415,
+} as const;
+
+const bodyFailure = (code: OpenAPIBodyIssueCode, message: string): BodyOutcome =>
+  ({ ok: false, code, issues: [{ code, location: "body", path: "", message }] });
+
+/** Reads and checks the body of a request whose parameters are valid; undefined when it cannot be read. */
+async function readRequestBody(
+  request: Request | OpenAPIRequestInput,
+  headers: ParameterSource,
+  { required, content }: CompiledBody,
+  maxBodyBytes: number,
+): Promise<BodyOutcome | undefined> {
+  const header = (name: string) => {
+    const own = headers.byKey.get(name) ?? [];
+    return own.length === 1 ? own[0]!.value : "";
+  };
+  const { body, bodyUsed } = request as { body?: unknown; bodyUsed?: unknown };
+  if (bodyUsed === true || (body as { locked?: unknown } | null | undefined)?.locked === true) {
+    return undefined;
+  }
+  if (body instanceof ReadableStream) {
+    try {
+      // Refuses a stream that was read before, which `bodyUsed` of a plain input need not tell, and does not read it itself.
+      new Response(body as ReadableStream<Uint8Array>);
+    } catch {
+      void body.cancel().catch(() => undefined);
+      return undefined;
+    }
+  }
+
+  const contentType = readContentType(header("content-type"));
+  const rule = contentType === undefined ? undefined : content.get(contentType);
+  if (rule === "unread" && body !== undefined && body !== null) return { ok: true, body: { kind: "unread", contentType: contentType! } };
+  // Without a supported type, one byte is enough to tell a body from none.
+  const length = header("content-length");
+  const bytes = await readBodyBytes(body, rule ? maxBodyBytes : 0, /^\d+$/.test(length) && Number(length) > maxBodyBytes);
+  if (bytes === "unreadable") return undefined;
+  if (bytes === "too_large") {
+    return rule
+      ? bodyFailure("body_too_large", `Request body must be at most ${maxBodyBytes} bytes`)
+      : bodyFailure("unsupported_content_type", `Request Content-Type must be one of: ${[...content.keys()].join(", ")}`);
+  }
+  if (bytes.length === 0) return required ? bodyFailure("missing_body", "Required request body is missing") : { ok: true, body: { kind: "absent" } };
+
+  try {
+    const { value, issues } = readJsonBody(new TextDecoder("utf-8", { fatal: true }).decode(bytes), rule as BodyRule);
+    if (issues.length > 0) return { ok: false, code: issues[0]!.code, issues };
+    return { ok: true, body: { kind: "json", contentType: contentType!, value, bytes } };
+  } catch {
+    return bodyFailure("malformed_body", "Request body must be UTF-8 text");
+  }
+}
+
 const LIST_STYLES: Record<OpenAPIParameterLocation, readonly string[]> = {
   path: ["simple"],
   query: ["form", "spaceDelimited", "pipeDelimited"],
@@ -1181,16 +1577,6 @@ interface ParameterSource {
 }
 
 const decodeQueryComponent = (raw: string) => decodeURIComponent(raw.replace(/\+/g, " "));
-
-/** Strips HTTP optional whitespace (space and tab) only; trim() would also remove field data such as U+00A0. */
-function trimOptionalWhitespace(value: string): string {
-  const isOptional = (index: number) => value[index] === " " || value[index] === "\t";
-  let start = 0;
-  let end = value.length;
-  while (start < end && isOptional(start)) start += 1;
-  while (end > start && isOptional(end - 1)) end -= 1;
-  return value.slice(start, end);
-}
 
 /** Splits a parameter's own wire entries into decoded items. Throws URIError on malformed encoding. */
 function listParts(param: CompiledParameter, list: ListRule, own: WireEntry[], decode: (entry: WireEntry) => string): string[] | string {
@@ -1456,7 +1842,7 @@ function stripBasePath(pathname: string, basePath: string): string | null {
   return rest.length === 0 ? "/" : `/${rest.join("/")}`;
 }
 
-async function loadContract(
+export async function loadContract(
   input: string | OpenAPIDocument | Record<string, unknown>,
   options?: OpenAPIRequestValidatorOptions,
 ): Promise<{ document: OpenAPIDocument; facts: ContractFacts }> {
@@ -1488,109 +1874,135 @@ export async function createOpenAPIRequestValidator(
 ): Promise<OpenAPIRequestValidator> {
   const { document, facts } = await loadContract(input, options);
   const basePath = normalizeBasePath(options?.basePath);
+  const maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) {
+    throw new OpenAPIRequestValidatorContractError("Invalid maxBodyBytes: must be a positive whole number of bytes");
+  }
   const routes = compileRoutes(document, facts);
+
+  /** `onMatch` gets the operation and headers of a request that matches one, before its parameters are checked. */
+  const check = (
+    request: Request | OpenAPIRequestInput,
+    onMatch?: (operation: CompiledOperation, headers: ParameterSource) => void,
+  ): OpenAPIRequestValidationResult => {
+    const parsedReq = parseIncomingRequest(request);
+    if (!parsedReq.ok) return parsedReq.result;
+
+    const { method, pathname } = parsedReq;
+    const strippedPath = stripBasePath(pathname, basePath);
+    const routeMatch = strippedPath === null ? null : matchRoute(routes, strippedPath);
+
+    if (!routeMatch) {
+      return {
+        valid: false,
+        code: "route_not_found",
+        status: 404,
+        path: pathname,
+        method,
+        issues: [
+          {
+            code: "route_not_found",
+            location: "route",
+            message: `No OpenAPI route matches path '${pathname}'`,
+          },
+        ],
+      };
+    }
+
+    const compiledOp = routeMatch.route.operations.get(method);
+    if (!compiledOp) {
+      return {
+        valid: false,
+        code: "method_not_allowed",
+        status: 405,
+        path: pathname,
+        pathTemplate: routeMatch.route.pathTemplate,
+        method,
+        allowedMethods: [...routeMatch.route.allowedMethods],
+        issues: [
+          {
+            code: "method_not_allowed",
+            location: "method",
+            name: method,
+            message: `Method '${method}' is not allowed for '${routeMatch.route.pathTemplate}' (allowed: ${routeMatch.route.allowedMethods.join(", ")})`,
+          },
+        ],
+      };
+    }
+
+    onMatch?.(compiledOp, parsedReq.headers);
+    const issues: OpenAPIRequestValidationIssue[] = [];
+    const validated: OpenAPIValidatedParameters = { path: {}, query: {}, header: {}, cookie: {} };
+    const failedPathDecode = new Set<string>();
+    const pathSource = createSource(decodeURIComponent);
+
+    for (const [name, raw] of routeMatch.rawParams.entries()) {
+      addWireEntry(pathSource, name, raw, true);
+      try {
+        setDataProperty(validated.path, name, decodeURIComponent(raw));
+      } catch {
+        failedPathDecode.add(name);
+        issues.push({
+          code: "invalid_parameter",
+          location: "path",
+          name,
+          message: `Path parameter '${name}' contains malformed percent-encoding`,
+        });
+      }
+    }
+
+    const sources: Record<OpenAPIParameterLocation, ParameterSource> = {
+      path: pathSource,
+      query: parsedReq.query,
+      header: parsedReq.headers,
+      cookie: parsedReq.cookies,
+    };
+
+    for (const param of compiledOp.parameters) {
+      if (param.in === "path" && failedPathDecode.has(param.name)) continue;
+      const issue = (code: OpenAPIValidationIssueCode, message: string, path?: string) =>
+        issues.push({ code, location: param.in, name: param.name, ...(path ? { path } : {}), message });
+
+      const read = readParameter(param, sources[param.in]);
+      if (read === undefined) {
+        if (param.required) issue("missing_parameter", `Required ${param.in} parameter '${param.name}' is missing`);
+      } else if (!read.ok) {
+        for (const { message, path } of read.issues) issue("invalid_parameter", message, path);
+      } else {
+        setDataProperty(validated[param.in], param.name, read.value);
+      }
+    }
+
+    if (issues.length > 0) {
+      return {
+        valid: false,
+        code: "invalid_parameters",
+        status: 400,
+        matched: copyMatched(compiledOp.matched),
+        issues,
+      };
+    }
+
+    return { valid: true, matched: copyMatched(compiledOp.matched), parameters: validated };
+  };
 
   return {
     document,
-    validate(request: Request | OpenAPIRequestInput): OpenAPIRequestValidationResult {
-      const parsedReq = parseIncomingRequest(request);
-      if (!parsedReq.ok) return parsedReq.result;
-
-      const { method, pathname } = parsedReq;
-      const strippedPath = stripBasePath(pathname, basePath);
-      const routeMatch = strippedPath === null ? null : matchRoute(routes, strippedPath);
-
-      if (!routeMatch) {
-        return {
-          valid: false,
-          code: "route_not_found",
-          status: 404,
-          path: pathname,
-          method,
-          issues: [
-            {
-              code: "route_not_found",
-              location: "route",
-              message: `No OpenAPI route matches path '${pathname}'`,
-            },
-          ],
-        };
+    validate: (request) => check(request),
+    async validateRequest(request) {
+      let match: { operation: CompiledOperation; headers: ParameterSource } | undefined;
+      const result = check(request, (operation, headers) => (match = { operation, headers }));
+      if (!result.valid) return result;
+      const { operation, headers } = match!;
+      if (!operation.body) return { ...result, body: { kind: "undeclared" } };
+      const read = await readRequestBody(request, headers, operation.body, maxBodyBytes).catch(() => undefined);
+      if (!read) {
+        const message = "Request body was already read, is locked or could not be read";
+        return { valid: false, code: "invalid_request", status: 400, issues: [{ code: "invalid_request", location: "request", message }] };
       }
-
-      const compiledOp = routeMatch.route.operations.get(method);
-      if (!compiledOp) {
-        return {
-          valid: false,
-          code: "method_not_allowed",
-          status: 405,
-          path: pathname,
-          pathTemplate: routeMatch.route.pathTemplate,
-          method,
-          allowedMethods: [...routeMatch.route.allowedMethods],
-          issues: [
-            {
-              code: "method_not_allowed",
-              location: "method",
-              name: method,
-              message: `Method '${method}' is not allowed for '${routeMatch.route.pathTemplate}' (allowed: ${routeMatch.route.allowedMethods.join(", ")})`,
-            },
-          ],
-        };
-      }
-
-      const issues: OpenAPIRequestValidationIssue[] = [];
-      const validated: OpenAPIValidatedParameters = { path: {}, query: {}, header: {}, cookie: {} };
-      const failedPathDecode = new Set<string>();
-      const pathSource = createSource(decodeURIComponent);
-
-      for (const [name, raw] of routeMatch.rawParams.entries()) {
-        addWireEntry(pathSource, name, raw, true);
-        try {
-          setDataProperty(validated.path, name, decodeURIComponent(raw));
-        } catch {
-          failedPathDecode.add(name);
-          issues.push({
-            code: "invalid_parameter",
-            location: "path",
-            name,
-            message: `Path parameter '${name}' contains malformed percent-encoding`,
-          });
-        }
-      }
-
-      const sources: Record<OpenAPIParameterLocation, ParameterSource> = {
-        path: pathSource,
-        query: parsedReq.query,
-        header: parsedReq.headers,
-        cookie: parsedReq.cookies,
-      };
-
-      for (const param of compiledOp.parameters) {
-        if (param.in === "path" && failedPathDecode.has(param.name)) continue;
-        const issue = (code: OpenAPIValidationIssueCode, message: string, path?: string) =>
-          issues.push({ code, location: param.in, name: param.name, ...(path ? { path } : {}), message });
-
-        const read = readParameter(param, sources[param.in]);
-        if (read === undefined) {
-          if (param.required) issue("missing_parameter", `Required ${param.in} parameter '${param.name}' is missing`);
-        } else if (!read.ok) {
-          for (const { message, path } of read.issues) issue("invalid_parameter", message, path);
-        } else {
-          setDataProperty(validated[param.in], param.name, read.value);
-        }
-      }
-
-      if (issues.length > 0) {
-        return {
-          valid: false,
-          code: "invalid_parameters",
-          status: 400,
-          matched: copyMatched(compiledOp.matched),
-          issues,
-        };
-      }
-
-      return { valid: true, matched: copyMatched(compiledOp.matched), parameters: validated };
+      if (read.ok) return { ...result, body: read.body };
+      const { code, issues } = read;
+      return { valid: false, code, status: BODY_STATUS[code], matched: result.matched, issues };
     },
   };
 }

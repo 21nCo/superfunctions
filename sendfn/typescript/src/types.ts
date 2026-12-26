@@ -1,3 +1,5 @@
+// The exported schemas are zod v3 schemas, also when zod 4 is installed (it ships the v3 API as `zod/v3`).
+// The README section "Zod schemas" describes what that means for zod 4 consumers.
 import { z } from 'zod/v3';
 import type { EdgeEmailTransaction, EdgeWhatsAppTransaction } from './edge-transaction-types';
 import { Adapter } from '@superfunctions/db';
