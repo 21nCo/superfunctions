@@ -86,9 +86,9 @@ export function createProtectedRouteHandler(
     const { method, signal } = request;
     const { pathname, search } = new URL(request.url);
     const unavailable = async (error: unknown) => {
-      const errorType = signal.aborted ? 'CLIENT_ABORTED' : transportErrorCode(error);
-      const metadata = { outcome: 'unknown', backendId: route.backend, errorType };
-      await gateway.emit(request, 'authfn.routing.backend_unavailable', metadata);
+      const metadata = { outcome: 'unknown', backendId: route.backend, errorType: transportErrorCode(error) };
+      // A client that went away is no failure of the backend.
+      if (!signal.aborted) await gateway.emit(request, 'authfn.routing.backend_unavailable', metadata);
       return new AuthFnError('AUTHFN_BACKEND_UNAVAILABLE', 'The backend did not return a usable response', { status: 502 });
     };
     try {
@@ -202,7 +202,7 @@ function invalid(problem: string): AuthFnConfigError {
  * one trailing slash, so a spelling a lenient backend takes for the route is the route.
  * `ambiguous` marks a path backends split or resolve differently; `names` is null when it has
  * control characters or too many layers of encoding to read. `fewest` is the least number of
- * segments any backend can see in it.
+ * segments a backend can see in it: 0 when it has a `..`.
  */
 function readPath(pathname: string): { names: string[] | null; ambiguous: boolean; fewest: number } {
   const names: string[] = [];
@@ -230,11 +230,22 @@ function matches({ open, fixed }: CompiledRoute, names: readonly string[]): bool
     && fixed.every((segment, index) => segment === '*' || segment === names[index]);
 }
 
-/** Every reading of a path is made of some of its names, in their order. */
+/**
+ * Whether some reading of the path fits the route. `states` holds how many of its segments the
+ * names so far can fill. A name drops out of a reading only when it is empty or a dot, a `..` is
+ * about, or it belongs to one longer segment that `*` or `**` took.
+ */
 function couldMean({ open, fixed }: CompiledRoute, names: readonly string[], fewest: number): boolean {
-  let found = 0;
-  for (const name of names) if (fixed[found] === '*' || fixed[found] === name) found += 1;
-  return found === fixed.length && (open || fixed.length >= fewest);
+  let states = new Set([0]);
+  for (const name of names) {
+    const next = new Set<number>();
+    for (const filled of states) {
+      if (fewest === 0 || /^\.?$/.test(name) || fixed[filled - 1] === '*' || (open && filled === fixed.length)) next.add(filled);
+      if (fixed[filled] === '*' || fixed[filled] === name) next.add(filled + 1);
+    }
+    states = next;
+  }
+  return states.has(fixed.length) && (open || fixed.length >= fewest);
 }
 
 /** Copies the headers without `dropped`, the gateway's own and those `Connection` names. */
@@ -253,7 +264,7 @@ function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
 function passOn(response: Response, unavailable: (error: unknown) => Promise<AuthFnError>): Response {
   const { status, statusText } = response;
   const headers = withoutHeaders(response.headers, HOP_BY_HOP_HEADERS);
-  const encoding = headers.get('content-encoding');
+  const encoding = response.headers.get('content-encoding');
   const reader = response.body?.getReader();
   let canceled = false;
   const body = reader && new ReadableStream<Uint8Array>({

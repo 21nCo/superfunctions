@@ -207,10 +207,10 @@ describe('AuthFn gateway protected routes', () => {
   });
 
   it('leaves a path with an encoded slash alone when no reading fits a declaration', async () => {
-    const gateway = createGateway({ routes: [{ path: '/*', backend: 'notes' }, { path: '/v1/*/admin', backend: 'notes' }] });
-    for (const path of ['/assets/acme%2Flogo.svg', '/v1/admin%2Fx']) expect(await (await send(gateway, path)).text()).toBe('from cell');
+    const gateway = createGateway({ routes: [{ path: '/*', backend: 'notes' }, { path: '/v1/*/admin', backend: 'notes' }, NOTES] });
+    for (const path of ['/assets/acme%2Flogo.svg', '/v1/admin%2Fx', '/archive/v1%2Fnotes', '/v1/old/notes%2F1']) expect(await (await send(gateway, path)).text()).toBe('from cell');
     cells = [];
-    for (const path of ['/acme%2Flogo.svg', '/x/..%2flogo.svg', '/v1//admin']) {
+    for (const path of ['/acme%2Flogo.svg', '/x/..%2flogo.svg', '/v1//admin', '/v1/x%2Fadmin%2Fy/admin', '/x/..%2fv1/notes']) {
       await expectRefusal(await send(gateway, path), 400, 'AUTHFN_VALIDATION_ERROR');
     }
   });
@@ -239,6 +239,14 @@ describe('AuthFn gateway protected routes', () => {
     expect((await pending).done).toBe(true);
     await new Promise((resolve) => { setTimeout(resolve, 20); });
     expect(events.map(({ type }) => type)).toEqual(['authfn.routing.forwarded']);
+  });
+
+  it('reports no failure when the client leaves before the backend answers', async () => {
+    const client = new AbortController();
+    const notes = await listen(createServer(() => client.abort()));
+    const gateway = createGateway({ backends: { notes: { baseUrl: notes } }, routes: [NOTES] });
+    expect((await send(gateway, '/v1/notes', { signal: client.signal })).status).toBe(502);
+    expect(events).toEqual([]);
   });
 
   it('streams the response body', async () => {
@@ -299,6 +307,7 @@ describe('AuthFn gateway protected routes', () => {
       ['ends inside the headers', 'HTTP/1.1 200 OK\r\nx-internal: 1', expect.any(String)],
       ['does not speak HTTP', 'internal text\r\n\r\n', expect.stringMatching(/^HPE_/)],
       ['sends a status outside HTTP', 'HTTP/1.1 999 internal\r\ncontent-length: 0\r\n\r\n', 'UNKNOWN'],
+      ['hides its encoding', 'HTTP/1.1 200 OK\r\nconnection: content-encoding\r\ncontent-encoding: compress\r\ncontent-length: 1\r\n\r\nx', 'UNKNOWN'],
       ['sends an encoding nobody asked for', 'HTTP/1.1 200 OK\r\ncontent-encoding: br\r\ncontent-length: 1\r\n\r\nx', 'UNKNOWN']
     ])('answers 502 when the backend %s', async (_label, bytes, errorType) => {
       await expectUnavailable(await startRawBackend(bytes), errorType);
