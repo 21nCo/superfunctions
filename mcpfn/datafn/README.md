@@ -5,7 +5,7 @@
 - no resource is exposed unless named in `expose`;
 - every read uses a fixed output projection;
 - filters and sort fields are allowlisted;
-- writes require explicit writable fields and a caller-supplied idempotency key;
+- create and update require explicit writable fields; all writes require a caller-supplied idempotency key;
 - principal and namespace context comes from the server, never tool arguments;
 - all calls execute through `DatafnExecutor`, preserving DataFn validation, permissions, hooks, authorization, namespace isolation, rate limits, and idempotency.
 
@@ -14,7 +14,6 @@ import { createMcpFnServer } from "@mcpfn/core";
 import { createDatafnMcpRegistry } from "@mcpfn/datafn";
 
 const registry = createDatafnMcpRegistry({
-  schema,
   executor: datafnServer.executor,
   context: (mcpContext) => ({
     workspaceId: mcpContext.workspaceId,
@@ -53,7 +52,15 @@ explicit `filterFields`.
 ## Install
 
 `@datafn/server` is a peer dependency: install a version in `>=0.7.0 <0.8.0`
-beside `@mcpfn/datafn`.
+beside `@mcpfn/datafn`. `@mcpfn/datafn` 0.3.1 depends on exactly
+`@mcpfn/core` 0.4.0. Install that core version with it so the adapter and your
+server share one `McpFnRegistry` type; with another core version next to it,
+such as 0.4.1, passing `adapter.registry` to `createMcpFnServer` fails to
+typecheck:
+
+```sh
+npm install @mcpfn/datafn@0.3.1 @mcpfn/core@0.4.0 @datafn/server@0.7.0
+```
 
 ## Scope-aware tools
 
@@ -130,8 +137,10 @@ const server = createMcpFnServer({
   combine it with your own hook as
   `toolVisibility: async (input) => (await adapter.toolVisibility(input)) && mine(input)`.
 - With `sessionScopes`, every enabled operation needs a non-empty, unique list
-  of concrete `<owner>:<action>` scopes, each part lowercase letters, digits,
-  `_`, `.` or `-` (no `*` or `<owner>:*`); without it, declaring scopes fails.
+  of concrete `<owner>:<action>` scopes, each part 1 to 64 characters that
+  start with a lowercase letter or digit and continue with lowercase letters,
+  digits, `_`, `.` or `-` (no `*` or `<owner>:*`); without it, declaring scopes
+  fails.
   A resolver result that is not an array grants nothing.
 
 This adapter is appropriate for bounded data operations. Domain workflows with additional authorization, auditing, asset grants, or version-resolution semantics should remain explicit McpFn tools.
@@ -140,7 +149,7 @@ This adapter is appropriate for bounded data operations. Domain workflows with a
 
 - `fields` is the fixed list/get projection and must be non-empty, unique, and allowed by DataFn read policy.
 - `list` and `get` default to enabled after the resource itself is explicitly present in `expose`; pass `false` to disable either one.
-- `list.filterFields` defaults to `fields`; `sortFields` defaults to `id`; `defaultLimit` defaults to `50`; `maxLimit` defaults to `100`.
+- `list.filterFields` defaults to `fields`; `sortFields` defaults to `id`; `defaultLimit` defaults to `min(50, maxLimit)`; `maxLimit` defaults to `100`.
 - `create`, `update`, and `delete` default off. Create/update require a writable `fields` allowlist. All writes require `mutationId` and use the trusted `clientId` resolver.
 - Default names are `datafn_<resource>_<operation>`; `toolPrefix`, per-operation `name`, and descriptions can be overridden.
 - `scopes.read` covers list and get; `scopes.write` covers create, update and delete.
