@@ -108,15 +108,18 @@ describe("walkjson-unbounded-container-expansion", () => {
   });
 
   it.each([
-    ["record", () => ({ note: "initial" }), "note"],
-    ["array", () => ["initial"], "0"],
-  ] as const)("reports a shared %s as incomplete when a sibling replaces its value between two owners", (_kind, make, slot) => {
+    ["record", () => ({ note: neighbor }), "note"],
+    ["record as a new member", () => ({ note: neighbor }), "late"],
+    ["array", () => [neighbor], "0"],
+    ["array with a hole", () => Object.assign(new Array(2), [neighbor]), "1"],
+  ] as const)("captures what a sibling writes into a shared %s between two owners and reports it incomplete", (_kind, make, slot) => {
     const body = () => {
       const shared = make();
       const trigger = new Proxy({}, { ownKeys: () => (Reflect.set(shared, slot, marker), []) });
       return { plain: shared, trigger, password: shared };
     };
-    expectEcho(() => bodyAt(body(), "application/json"), "ordinary", "ordinary", true);
+    expectEcho(() => bodyAt(body(), "application/json"), `echo ${marker} / ${neighbor}`, `echo ${REDACTED} / ${REDACTED}`, true);
+    expect(JSON.stringify(redactJsonValue(body()))).not.toContain(marker);
   });
 
   it("measures an oversized shared array once and never reads its indices", () => {
@@ -249,10 +252,11 @@ describe("free-text-auth-scheme-case-sensitivity", () => {
     expectEcho(() => bodyAt(body), `echo ${token}`, `echo ${REDACTED}`);
   });
 
-  it("captures a mixed-case value before a full stop in masked prose", () => {
-    const body = "Login failed for password: TestMarker. Try again.";
+  it.each(["TestMarker.", "Testfixture."])("captures a capitalised value before a full stop in masked prose (%s)", (value) => {
+    const body = `Login failed for password: ${value} Try again.`;
     expect(redactText(body)).toBe(`Login failed for password: ${REDACTED}`);
-    expectEcho(() => bodyAt(body), "rejected TestMarker.", `rejected ${REDACTED}`);
+    expectEcho(() => bodyAt(body), `rejected ${value}`, `rejected ${REDACTED}`);
+    expectEcho(() => bodyAt(`Bearer ${value} ${body}`), `rejected ${value}`, `rejected ${REDACTED}`);
   });
 
   it("masks a long encoded spelling of a short credential beside word characters", () => {

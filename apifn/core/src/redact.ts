@@ -238,7 +238,8 @@ class Registry implements CredentialRegistry {
   collecting(oauth?: ExchangeScope, exchange = false): Context & { capture: Capture } {
     const named = (piece: string, name?: string): boolean => name === undefined || !isParamName(name, this.names) || collectableParam(name, piece, this.names);
     const opaque = (piece: string, name?: string): boolean => isOpaqueValue(piece) && named(piece, name);
-    const textPiece = (piece: string, name?: string): boolean => opaque(piece, name) && !isProseAuthWord(piece);
+    // Prose the Bearer and Basic scan masked, exempt only where it is the whole masked span.
+    const prose = new Set<string>();
     return {
       names: this.names,
       registry: (EMPTY ??= new Registry()),
@@ -246,7 +247,7 @@ class Registry implements CredentialRegistry {
         auth: (scheme, token) => {
           if (token.length > MAX_VALUE_LENGTH) { this.incompleteSeen = true; return; }
           const passwords = scheme.toLowerCase() === "basic" ? basicPasswords(token) : [];
-          if (passwords.length || !isProseAuthWord(token)) this.retainExact(token);
+          if (passwords.length || !isProseAuthWord(token)) this.retainExact(token); else prose.add(token);
           for (const password of passwords) this.retainExact(password);
         },
         explicit: (key, raw, confirmed) => {
@@ -274,7 +275,7 @@ class Registry implements CredentialRegistry {
             else {
               // A mask can consume a closing tag or another label as part of a free-text value.
               const labels = (kind === "text" || kind === "text-param") && value.includes("<") ? tagLabelNames(value) : undefined;
-              for (const piece of derivePieces(blankMarkers(value), key, kind === "text" ? textPiece : passed ? named : opaque)) {
+              for (const piece of derivePieces(blankMarkers(value), key, kind === "text" && prose.has(value) ? () => false : kind !== "text" && passed ? named : opaque)) {
                 this.add(piece, MIN_VALUE_LENGTH, labels?.has(piece));
               }
             }
@@ -1014,7 +1015,7 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
  */
 /** @internal Shared with report-redaction.ts. */
 export function walkJson(root: unknown, ctx: Context): unknown {
-  const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed());
+  const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed(), ctx.capture !== undefined);
   const unreadable = new Set<object>();
   const value = walkJsonSlots(root, ctx, budget, mask, redactTextIn, { unreadable });
   if (!unreadable.size || value === null || typeof value !== "object") return value;

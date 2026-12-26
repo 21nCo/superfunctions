@@ -2,7 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, the auth vocabulary of credential headers, and bounded traversal of JSON slots.
  */
-import { ownSlots, sameValues, sameWidth, slotValue, type Slot } from "./header-map.js";
+import { ownSlots, sameSlots, sameWidth, slotValue, type Slot } from "./header-map.js";
 import { NAME_KEYS, REDACTED, VALUE_KEYS, formDecode, isBaseBodyKey, isOpaqueValue, capturePolicy, credentialNameOf, isCount, isCredentialMember, isCredentialPair, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
 
 import type { Context, mask } from "./redact.js";
@@ -650,17 +650,20 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 export type Shape = Slot[] & { drift?: true; unreadable?: true; readEntries?: Array<[string | number, unknown]> };
 
 /** Reserve the width on every visit, reusing the snapshot (or rejection) under every capture owner. */
-export function slotBudget(limit: number, lost: () => void): ((value: object) => Shape | undefined) & { recheck(drifted: (shape: Shape) => void): void } {
-  const shapes = new Map<object, { slots: Shape; width: number } | undefined>();
+export function slotBudget(limit: number, lost: () => void, capturing = false): ((value: object) => Shape | undefined) & { recheck(drifted: (shape: Shape) => void): void } {
+  const shapes = new Map<object, { slots: Shape; width: number; first: Shape; all: Shape } | undefined>();
   let used = 0;
   return Object.assign((value: object): Shape | undefined => {
+    let first: Shape | undefined;
     if (shapes.has(value)) {
       const saved = shapes.get(value);
       if (!saved || used + saved.width > limit) return undefined;
       used += saved.width;
-      // A value replaced since admission (a sibling's trap or getter that writes) is not in the snapshot: the capture is incomplete.
-      if (!sameValues(value, saved.slots)) lost();
-      return saved.slots;
+      if (!capturing || (sameSlots(value, saved.slots) && sameWidth(value, saved.slots, saved.width))) return saved.all;
+      // A slot replaced or added since admission (a sibling's trap or getter that writes): the capture is incomplete, and the container is
+      // admitted and charged again below, so this owner's walk captures what it holds now and what it held first. Output keeps the first snapshot.
+      lost();
+      first = saved.first;
     }
     const array = safe(() => Array.isArray(value), undefined);
     shapes.set(value, undefined);
@@ -675,8 +678,11 @@ export function slotBudget(limit: number, lost: () => void): ((value: object) =>
     for (const [, slot] of slots) if (slot && !("value" in slot)) losses -= 1;
     if (losses > 0) slots.unreadable = true;
     if (!sameWidth(value, slots, width)) slots.drift = true;
-    shapes.set(value, { slots, width });
-    return slots;
+    const read = first?.readEntries;
+    const held = first?.map(([key, slot], i): Slot => [key, read ? { value: read[i][1], enumerable: true } : slot]);
+    const all: Shape = held ? Object.assign(slots.concat(held), slots.drift && { drift: slots.drift }, slots.unreadable && { unreadable: slots.unreadable }) : slots;
+    shapes.set(value, { slots, width, first: first ?? slots, all });
+    return all;
   }, { recheck(drifted: (shape: Shape) => void): void {
     for (const [value, saved] of shapes) if (saved && !saved.slots.drift && !sameWidth(value, saved.slots, saved.width)) drifted(saved.slots);
   } });
