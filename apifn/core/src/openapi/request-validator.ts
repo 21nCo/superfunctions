@@ -211,6 +211,14 @@ interface CompiledParameter {
   rule: { kind: "scalar"; scalar: ScalarRule } | { kind: "list"; list: ListRule };
 }
 
+/** What a JSON value must be: a part for each kind of value that its types allow. */
+export interface BodyRule {
+  expected: string;
+  scalar?: ScalarRule;
+  list?: { item: BodyRule; minItems?: number; maxItems?: number; uniqueItems: boolean };
+  object?: { properties: ReadonlyMap<string, BodyRule>; required: readonly string[]; additional: BodyRule | boolean };
+}
+
 interface CompiledOperation {
   matched: OpenAPIMatchedOperation;
   parameters: CompiledParameter[];
@@ -906,22 +914,23 @@ function readString(raw: string, rule: ScalarRule): ReadResult<ScalarValue> {
   return messages.length > 0 ? { ok: false, messages } : { ok: true, value: raw, key };
 }
 
+function readLiteral(value: boolean | null, rule: ScalarRule): ReadResult<ScalarValue> {
+  const key = scalarKey(value);
+  const messages = checkAllowed(key, rule);
+  return messages.length > 0 ? { ok: false, messages } : { ok: true, value, key };
+}
+
 /** Reads one wire value as the first declared type that accepts it, trying string before the others. */
 function readScalar(raw: string, rule: ScalarRule): ReadResult<ScalarValue> {
   const { types } = rule;
   const results: ReadResult<ScalarValue>[] = [];
-  const literal = (value: boolean | null) => {
-    const key = scalarKey(value);
-    const messages = checkAllowed(key, rule);
-    results.push(messages.length > 0 ? { ok: false, messages } : { ok: true, value, key });
-  };
   if (types.has("string")) results.push(readString(raw, rule));
-  if (types.has("boolean") && (raw === "true" || raw === "false")) literal(raw === "true");
+  if (types.has("boolean") && (raw === "true" || raw === "false")) results.push(readLiteral(raw === "true", rule));
   if (types.has("integer") || types.has("number")) {
     const read = readNumber(raw, rule);
     if (read) results.push(read);
   }
-  if (types.has("null") && raw === "null") literal(null);
+  if (types.has("null") && raw === "null") results.push(readLiteral(null, rule));
   return results.find((result) => result.ok) ?? results[0] ?? rejected(`Expected type ${[...types].join(" | ")}`);
 }
 
@@ -995,21 +1004,46 @@ const SCHEMA_KEYWORDS = new Map<string, (value: unknown) => boolean>([
   ].map((key) => [key, isAnyValue] as const),
 ]);
 
+const isFalse = (value: unknown) => value === false;
+
+/** The formats checked on a value. A parameter ignores any other; in a body schema it is refused. */
+const CHECKED_FORMATS: ReadonlySet<unknown> = new Set([
+  "uuid", "email", "date", "date-time", "uri", "ipv4", "ipv6", "int32", "int64",
+]);
+
+/** The keywords a body schema may use. Those that cannot be applied exactly to a request body are left out. */
+const BODY_KEYWORDS = new Map<string, (value: unknown) => boolean>([
+  ...[...SCHEMA_KEYWORDS].filter(([key]) => key !== "$id" && !key.startsWith("content")),
+  ["format", (value) => CHECKED_FORMATS.has(value)],
+  // OpenAPI 3.0 and 3.1 disagree on a required property that is read-only, and 3.1 has no `nullable`.
+  ["readOnly", isFalse],
+  ["nullable", isFalse],
+  ["properties", isPlainRecord],
+  ["required", (value) => Array.isArray(value) && value.every(isText)],
+  ["additionalProperties", (value) => typeof value === "boolean" || isPlainRecord(value)],
+]);
+const BODY_ANNOTATIONS = new Set([...BODY_KEYWORDS.keys()].filter((key) =>
+  !VALIDATION_KEYWORDS.has(key) && !["readOnly", "nullable", "properties", "required", "additionalProperties"].includes(key)));
+/** What may not stand beside the `$ref` of a body schema: everything but annotations. */
+const BODY_REF_SIBLINGS = { has: (field: string) => !field.startsWith("x-") && !BODY_ANNOTATIONS.has(field) };
+const ANY_FIELD = { has: () => true };
+
 /** Reads a schema from the documents as written, which the resolved copy need not match beside a `$ref`. */
-function readSchema(where: string, facts: ContractFacts, source: OpenAPISource): Record<string, unknown> {
-  refuseRefSiblings(source, VALIDATION_KEYWORDS, `schema for ${where}`);
+function readSchema(where: string, facts: ContractFacts, source: OpenAPISource, inBody = false): Record<string, unknown> {
+  const supported = inBody ? BODY_KEYWORDS : SCHEMA_KEYWORDS;
+  refuseRefSiblings(source, inBody ? BODY_REF_SIBLINGS : VALIDATION_KEYWORDS, `schema for ${where}`);
   if (!isPlainRecord(source.value)) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: declare a schema object with a type`);
   }
   // The items matter only to a list, which reads them as a schema.
-  const keywords = Object.keys(source.value).filter((key) => key !== "items" && VALIDATION_KEYWORDS.has(key));
+  const keywords = Object.keys(source.value).filter((key) => key !== "items" && (VALIDATION_KEYWORDS.has(key) || (inBody && supported.has(key) && !BODY_ANNOTATIONS.has(key))));
   const schema = { ...Object.fromEntries(source.refSiblings.map((key) => [key, undefined])), ...source.value, ...statedFields(source, keywords) };
-  if ([schema.type].flat().includes("object")) {
+  if (!inBody && [schema.type].flat().includes("object")) {
     throw new OpenAPIRequestValidatorContractError(`Unsupported object schema for ${where}`);
   }
   for (const [key, value] of Object.entries(schema)) {
     if (key.startsWith("x-")) continue;
-    const accepts = SCHEMA_KEYWORDS.get(key);
+    const accepts = supported.get(key);
     if (!accepts) throw new OpenAPIRequestValidatorContractError(`Unsupported schema keyword '${key}' for ${where}`);
     if (!accepts(value)) throw new OpenAPIRequestValidatorContractError(`Invalid value of schema keyword '${key}' for ${where}`);
   }
@@ -1105,6 +1139,219 @@ function compileScalar(schema: Record<string, unknown>, where: string, facts: Co
     pattern,
     format: schema.format as string | undefined,
   };
+}
+
+/**
+ * Compiles a body schema and those it refers to. Each schema object of the documents is compiled once, from a work list,
+ * so a recursive schema gives a rule that refers to itself and the work is bounded by the size of the documents. `known`
+ * holds the rules of earlier calls and takes those of this one when all its schemas are supported.
+ *
+ * As for parameters, a schema states its `type`, or implies it with scalar `const` or `enum` values; a list states its
+ * `items`; `const` and `enum` do not go with an object or list type; and beside a `$ref` stand only annotations. Every
+ * other schema is refused, so none is applied in part.
+ */
+export function compileBodySchema(root: OpenAPISource, rootName: string, facts: ContractFacts, known: Map<unknown, BodyRule>): BodyRule {
+  const pending: Array<{ source: OpenAPISource; where: string; rule: BodyRule }> = [];
+  const added = new Map<unknown, BodyRule>();
+  const ruleOf = (source: OpenAPISource, where: string): BodyRule => {
+    refuseRefSiblings(source, BODY_REF_SIBLINGS, `schema for ${where}`);
+    let rule = known.get(source.value) ?? added.get(source.value);
+    if (!rule) {
+      rule = { expected: "" };
+      added.set(source.value, rule);
+      pending.push({ source, where, rule });
+    }
+    return rule;
+  };
+  const compiled = ruleOf(root, rootName);
+  for (const { source, where, rule } of pending) {
+    const refuse = (detail: string) => new OpenAPIRequestValidatorContractError(`Unsupported schema for ${where}: ${detail}`);
+    const schema = readSchema(where, facts, source, true);
+    const types = schema.type === undefined ? [] : [schema.type].flat();
+    const [isObject, isList] = [types.includes("object"), types.includes("array")];
+    for (const key of isObject ? [] : ["properties", "required", "additionalProperties"]) {
+      if (schema[key] !== undefined) throw refuse(`'${key}' without type 'object'`);
+    }
+    if (!isList && schema.items !== undefined) throw refuse("'items' without type 'array'");
+    if ((isObject || isList) && (Object.hasOwn(schema, "const") || schema.enum !== undefined)) throw refuse("const or enum on an object or list");
+
+    const scalars = types.filter((type) => type !== "object" && type !== "array");
+    if (scalars.length > 0 || !(isObject || isList)) {
+      rule.scalar = compileScalar(schema.type === undefined ? schema : { ...schema, type: scalars }, where, facts);
+    }
+    if (isList) {
+      const items = source.member("items");
+      const itemTypes = [items.member("type").value].flat();
+      if (schema.uniqueItems === true && (itemTypes.includes("object") || itemTypes.includes("array"))) {
+        throw refuse("uniqueItems on a list of objects or lists");
+      }
+      rule.list = {
+        item: ruleOf(items, `the items of ${where}`),
+        minItems: schema.minItems as number | undefined,
+        maxItems: schema.maxItems as number | undefined,
+        uniqueItems: schema.uniqueItems === true,
+      };
+    }
+    if (isObject) {
+      const properties = source.member("properties");
+      refuseRefSiblings(properties, ANY_FIELD, `properties for ${where}`);
+      const { additionalProperties = true } = schema;
+      rule.object = {
+        properties: new Map(Object.keys(schema.properties ?? {}).map((name) => [name, ruleOf(properties.member(name), `'${name}' of ${where}`)])),
+        required: [...new Set((schema.required ?? []) as string[])],
+        additional: typeof additionalProperties === "boolean"
+          ? additionalProperties
+          : ruleOf(source.member("additionalProperties"), `the additional properties of ${where}`),
+      };
+    }
+    rule.expected = `Expected type ${[...(rule.scalar?.types ?? []), ...(isObject ? ["object"] : []), ...(isList ? ["array"] : [])].join(" | ")}`;
+  }
+  for (const [schema, rule] of added) known.set(schema, rule);
+  return compiled;
+}
+
+/** The most levels of objects and lists a JSON body may nest. */
+const MAX_BODY_DEPTH = 64;
+/** The most issues reported for one body. */
+const MAX_BODY_ISSUES = 100;
+const ANY_NUMBER: ScalarRule = { types: new Set(["number"]), allowed: [], bounds: [] };
+
+/** A place in a body. Below a name that the contract does not declare it stays where it is, so that no name is echoed. */
+interface BodyPlace {
+  pointer: string;
+  declared: boolean;
+}
+
+/** An issue in a JSON body. `path` is a JSON Pointer; "" is the whole body. */
+export interface BodyIssue {
+  code: "malformed_body" | "invalid_body";
+  location: "body";
+  path: string;
+  message: string;
+}
+
+/**
+ * Reads a JSON text against a rule in one pass, so that a number is judged by its digits and a repeated name is seen.
+ * A number that JavaScript cannot hold exactly is an issue in undeclared properties too. `value` is the parsed body when
+ * there are no issues.
+ */
+export function readJsonBody(text: string, root: BodyRule): { value: unknown; issues: BodyIssue[] } {
+  const refused = (code: BodyIssue["code"], path: string, message: string) =>
+    ({ value: undefined, issues: [{ code, location: "body" as const, path, message }] });
+  // The reading below relies on a valid syntax. The parser's own message can quote the body.
+  if (!isJson(text)) return refused("malformed_body", "", "Body must be valid JSON");
+  const issues: BodyIssue[] = [];
+  let at = 0;
+  const report = ({ pointer }: BodyPlace, ...messages: string[]) => {
+    for (const message of messages) {
+      if (issues.length < MAX_BODY_ISSUES) issues.push({ code: "invalid_body", location: "body", path: pointer, message });
+    }
+  };
+  const inside = ({ pointer, declared }: BodyPlace, name?: string | number): BodyPlace =>
+    declared && name !== undefined
+      ? { pointer: `${pointer}/${String(name).replaceAll("~", "~0").replaceAll("/", "~1")}`, declared }
+      : { pointer, declared: false };
+  const skipSpace = () => {
+    while (text.charCodeAt(at) <= 0x20) at += 1;
+  };
+  /** Moves past `char` when it comes next. */
+  const eat = (char: string) => {
+    skipSpace();
+    if (text[at] !== char) return false;
+    at += 1;
+    return true;
+  };
+  const readText = (): string => {
+    const start = at;
+    at += 1;
+    while (text[at] !== '"') at += text[at] === "\\" ? 2 : 1;
+    at += 1;
+    return JSON.parse(text.slice(start, at)) as string;
+  };
+  const readSingle = (rule: BodyRule | undefined): ReadResult<ScalarValue> => {
+    const types = rule?.scalar?.types;
+    const mismatch = rejected(rule?.expected ?? "");
+    if (text[at] === '"') {
+      const value = readText();
+      if (!rule) return { ok: true, value, key: "" };
+      return types?.has("string") ? readString(value, rule.scalar!) : mismatch;
+    }
+    for (const value of [true, false, null]) {
+      if (!text.startsWith(String(value), at)) continue;
+      at += String(value).length;
+      if (!rule) return { ok: true, value, key: "" };
+      return types?.has(value === null ? "null" : "boolean") ? readLiteral(value, rule.scalar!) : mismatch;
+    }
+    const start = at;
+    while (at < text.length && "0123456789.eE+-".includes(text[at]!)) at += 1;
+    if (rule && !types?.has("number") && !types?.has("integer")) return mismatch;
+    return readNumber(text.slice(start, at), rule?.scalar ?? ANY_NUMBER) ?? mismatch;
+  };
+  const readList = (rule: BodyRule | undefined, place: BodyPlace, depth: number): unknown[] => {
+    const values: unknown[] = [];
+    const keys = new Set<string>();
+    while (!eat("]")) {
+      const read = readValue(rule?.list?.item, inside(place, values.length), depth);
+      values.push(read.value);
+      // An item that failed has no key; its own place gives it one, so it never counts as repeated.
+      if (rule?.list?.uniqueItems) keys.add(read.key ?? `invalid ${values.length}`);
+      eat(",");
+    }
+    if (rule?.list) {
+      const { minItems = 0, maxItems = Infinity, uniqueItems } = rule.list;
+      if (values.length < minItems) report(place, `Array must contain at least ${minItems} item(s)`);
+      if (values.length > maxItems) report(place, `Array must contain at most ${maxItems} item(s)`);
+      if (uniqueItems && keys.size < values.length) report(place, "Array items must be unique");
+    }
+    return values;
+  };
+  const readObject = (rule: BodyRule | undefined, place: BodyPlace, depth: number): Record<string, unknown> => {
+    const value: Record<string, unknown> = {};
+    while (!eat("}")) {
+      skipSpace();
+      const name = readText();
+      eat(":");
+      if (Object.hasOwn(value, name)) report(place, "Object must not repeat a property name");
+      const property = rule?.object?.properties.get(name);
+      const additional = rule?.object?.additional ?? true;
+      if (!property && additional === false) report(place, "Object must not have properties that are not declared");
+      const propertyRule = property ?? (typeof additional === "object" ? additional : undefined);
+      setDataProperty(value, name, readValue(propertyRule, inside(place, property && name), depth).value);
+      eat(",");
+    }
+    for (const name of rule?.object?.required ?? []) {
+      // Each name is then either in the text or an issue, which keeps the work linear in the text.
+      if (issues.length === MAX_BODY_ISSUES) break;
+      if (!Object.hasOwn(value, name)) report(place, `Required property '${name}' is missing`);
+    }
+    return value;
+  };
+  const readValue = (rule: BodyRule | undefined, place: BodyPlace, depth: number): { value: unknown; key?: string } => {
+    skipSpace();
+    const isObject = text[at] === "{";
+    if (!isObject && text[at] !== "[") {
+      const read = readSingle(rule);
+      if (read.ok) return read;
+      report(place, ...read.messages);
+      return { value: undefined };
+    }
+    if (depth === MAX_BODY_DEPTH) throw new BodyDepthError(place.pointer);
+    at += 1;
+    if (rule && !(isObject ? rule.object : rule.list)) report(place, rule.expected);
+    return { value: (isObject ? readObject : readList)(rule, place, depth + 1) };
+  };
+  try {
+    return { value: readValue(root, { pointer: "", declared: true }, 0).value, issues };
+  } catch (error) {
+    if (!(error instanceof BodyDepthError)) throw error;
+    return refused("invalid_body", error.pointer, `Body must not nest objects and lists more than ${MAX_BODY_DEPTH} levels deep`);
+  }
+}
+
+class BodyDepthError extends Error {
+  constructor(readonly pointer: string) {
+    super();
+  }
 }
 
 const LIST_STYLES: Record<OpenAPIParameterLocation, readonly string[]> = {
@@ -1456,7 +1703,7 @@ function stripBasePath(pathname: string, basePath: string): string | null {
   return rest.length === 0 ? "/" : `/${rest.join("/")}`;
 }
 
-async function loadContract(
+export async function loadContract(
   input: string | OpenAPIDocument | Record<string, unknown>,
   options?: OpenAPIRequestValidatorOptions,
 ): Promise<{ document: OpenAPIDocument; facts: ContractFacts }> {
