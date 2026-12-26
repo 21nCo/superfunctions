@@ -146,7 +146,7 @@ A completed reset revokes all of the user's sessions (cookie and bearer) and any
 
 The database adapter must support transactions. Where it doesn't (for example `drizzleAdapter` on SQLite or D1), or where a transaction can't be started, the route answers HTTP 501 `AUTHFN_NOT_IMPLEMENTED`. No password, token or other session changes before that answer. Only the last-used time of the caller's own session may be renewed, as in every signed-in request.
 
-A sign-in with the old password that runs beside a password change leaves no usable session. This is tested on PostgreSQL and MySQL with the Kysely adapter. With the Prisma adapter it is not verified yet.
+A sign-in with the old password that runs beside a password change leaves no usable session. This needs the `@authfn/two-factor` version released with this one. This is tested on PostgreSQL and MySQL with the Kysely adapter. With the Prisma adapter it is not verified yet.
 
 ## Account-linking interactions
 
