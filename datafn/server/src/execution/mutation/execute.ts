@@ -34,6 +34,7 @@ import { executeSchemaAwareMerge } from "./merge-decision.js";
 import {
   isKvMergeContentionError,
   isKvMergeUnsupportedError,
+  isKvPartialSave,
   isKvResource,
   isKvValueMerge,
   snapshotKvChange,
@@ -442,6 +443,7 @@ async function executeMutationCore(
                   namespace,
                   data: updateData,
                   inTransaction,
+                  directPartialSave: isKvPartialSave(updateData, mutation.mutationId),
                 });
                 return;
               }
