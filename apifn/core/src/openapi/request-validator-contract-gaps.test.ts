@@ -340,6 +340,91 @@ describe("a field beside the $ref of a parameter, path item or operation", () =>
   });
 });
 
+describe("a $ref directly inside a components map", () => {
+  const url = "https://example.invalid/shared.json";
+  const N = { type: "integer", minimum: 10 };
+  const loose = { type: "integer", minimum: 1 };
+  const viaP = { $ref: "#/components/parameters/P" };
+  const viaN = query({ $ref: "#/components/schemas/N" });
+  const shared = { parameters: { P: query(N) }, viaN: { P: viaN }, schemas: { N } };
+  const build = (parameter: Json, components: Json, external: Json = shared, more: Json = {}) =>
+    createOpenAPIRequestValidator(
+      { ...contract([parameter], { components }), "x-shared": shared, ...more },
+      { externalReferences: new Map([[url, JSON.stringify(external)]]) },
+    );
+
+  it.each<[string, string, Json, Json]>([
+    ["parameters, alone", "parameters", viaP, { parameters: { $ref: "#/x-shared/parameters" } }],
+    ["parameters, with a name beside it", "parameters", viaP, { parameters: { $ref: "#/x-shared/parameters", P: query(loose) } }],
+    ["schemas, with a name beside it", "schemas", viaN, { schemas: { $ref: "#/x-shared/schemas", N: loose } }],
+    ["schemas, to an external document", "schemas", viaN, { schemas: { $ref: `${url}#/schemas`, N: loose } }],
+    ["schemas, used by a shared parameter", "schemas", { $ref: "#/x-shared/viaN/P" }, { schemas: { $ref: "#/x-shared/schemas", N: loose } }],
+  ])("is refused in %s", async (_label, map, parameter, components) => {
+    const { message } = await refusal(build(parameter, components));
+    expect(message).toBe(`Unsupported components map '${map}': a $ref directly inside`);
+  });
+
+  it.each([
+    "schemas", "responses", "parameters", "examples", "requestBodies", "headers", "securitySchemes", "links", "callbacks", "pathItems",
+  ])("is refused in %s, also when nothing uses the map", async (map) => {
+    const { message } = await refusal(build(query(N), { [map]: { $ref: `#/x-shared/${map}` } }));
+    expect(message).toContain(`components map '${map}'`);
+  });
+
+  it("is refused in an external document", async () => {
+    const external = { shared: shared.parameters, components: { parameters: { $ref: "#/shared", P: query(loose) } } };
+    const { message } = await refusal(build({ $ref: `${url}#/components/parameters/P` }, {}, external));
+    expect(message).toBe(`Unsupported components map 'parameters' of '${url}': a $ref directly inside`);
+  });
+
+  it("is refused in the components themselves, which could name such a map elsewhere", async () => {
+    const bad = { parameters: { $ref: "#/x-shared/parameters", P: query(loose) } };
+    expect((await refusal(build(viaP, { $ref: "#/x-bad" }, shared, { "x-bad": bad }))).message).toBe("Unsupported components: a $ref directly inside");
+    const external = { components: { $ref: "#/shared", parameters: { P: query(loose) } }, shared };
+    const { message } = await refusal(build({ $ref: `${url}#/components/parameters/P` }, {}, external));
+    expect(message).toBe(`Unsupported components of '${url}': a $ref directly inside`);
+  });
+
+  it("reads the document once, so it cannot differ from what is checked", async () => {
+    let reads = 0;
+    const document = Object.defineProperty({ ...contract([viaP]), "x-shared": shared }, "components", {
+      enumerable: true, get: () => ({ parameters: reads++ ? { $ref: "#/x-shared/parameters", P: query(loose) } : shared.parameters }),
+    });
+    const validator = await createOpenAPIRequestValidator(document);
+    expect(get(validator, "/v?q=5").valid).toBe(false);
+  });
+
+  it("is not needed: the same definitions written out are accepted and keep their limits", async () => {
+    const components = { parameters: shared.parameters, schemas: shared.schemas };
+    for (const parameter of [viaP, viaN, { $ref: "#/x-shared/viaN/P" }, { $ref: `${url}#/components/parameters/P` }]) {
+      const validator = await build(parameter, components, { components });
+      expect(get(validator, "/v?q=5").valid).toBe(false);
+      expect(get(validator, "/v?q=10").valid).toBe(true);
+    }
+  });
+
+  it("does not mind a $ref of an entry, or a definition, property or annotation named components", async () => {
+    const toN = { $ref: "#/components/schemas/N" };
+    const components = {
+      parameters: { P: { $ref: "#/x-shared/parameters/P" } },
+      schemas: { N, components: toN, Product: { type: "object", properties: { components: toN } }, Note: { type: "string", components: { schemas: toN } } },
+      "x-note": { $ref: "#/nowhere" },
+    };
+    const external = { component: N, components: { type: "array", items: { $ref: "#/component" } } };
+    const validator = await build(viaP, components, external);
+    expect(get(validator, "/v?q=5").valid).toBe(false);
+    expect(get(validator, "/v?q=10").valid).toBe(true);
+  });
+
+  // API-124: only resolving the references shows that they lead to these maps, so this rule leaves them alone.
+  it("is not looked for behind a $ref of an external document, or inside an extension", async () => {
+    const bad = { parameters: { $ref: "#/x-shared/parameters", P: query(loose) } };
+    const behind = { $ref: "#/definitions", definitions: { components: bad }, "x-shared": shared };
+    await expect(build({ $ref: `${url}#/components/parameters/P` }, {}, behind)).resolves.toBeDefined();
+    await expect(build({ $ref: "#/x-part/components/parameters/P" }, {}, shared, { "x-part": { components: bad } })).resolves.toBeDefined();
+  });
+});
+
 describe("a path placeholder without a parameter", () => {
   const id = { name: "id", in: "path", required: true, schema: { type: "string", minLength: 2 } };
   const document = (item: Json, path = "/i/{id}") => ({ ...contract([]), paths: { [path]: item } });
