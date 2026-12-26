@@ -68,7 +68,7 @@ Run the LangFn release gate from the repository root:
 npm run gate:langfn-release
 ```
 
-This gate builds `langfn` and the workspace packages it depends on, type-checks `langfn/typescript`, runs the full TypeScript test suite, and imports `langfn`, `langfn/models`, `langfn/http` and `langfn/mcp` from the built package. It runs no Python tests: the Python SDK is not in this repository. [RELEASE_GATE.md](./RELEASE_GATE.md) is the TypeScript release checklist.
+This gate builds `langfn` and the workspace packages it depends on, type-checks `langfn/typescript`, runs the full TypeScript test suite, and imports `langfn`, `langfn/models`, `langfn/http` and `langfn/mcp` from the built package. It runs no Python tests: only the Python SDK's core types, utilities, prompts and structured output are in this repository so far, in [`langfn/python`](./python/), and that package has its own checks in CI. [RELEASE_GATE.md](./RELEASE_GATE.md) is the TypeScript release checklist.
 
 ## More docs
 
