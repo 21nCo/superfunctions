@@ -110,6 +110,27 @@ describe("server rules for combined reads", () => {
     },
   );
 
+  it("gives afterQuery the same context for a standalone read and a combined read", async () => {
+    const { calls, config } = recordRules();
+    const { send } = await start(config);
+    const transformed = { ...taskRead, limit: 1 };
+
+    for (const input of [taskRead, [taskRead]]) {
+      calls.length = 0;
+      const response = await send("query", input);
+      expect(response.status).toBe(200);
+      const after = calls.find((call) => call.rule === "after");
+      const responseHook = calls.find((call) => call.rule === "response");
+      expect(after).toEqual({
+        rule: "after",
+        context: responseHook?.context,
+        payload: transformed,
+        parsedBody: transformed,
+      });
+      expect(responseHook?.parsedBody).toEqual(input);
+    }
+  });
+
   it.each([
     { stage: "plugin", status: 403, code: "FORBIDDEN", denial: "plugin-authorize" },
     { stage: "host", status: 403, code: "FORBIDDEN", denial: "authorize-callback" },
@@ -124,6 +145,7 @@ describe("server rules for combined reads", () => {
       calls.push(`${rule}:${resource}`);
       return rule === stage && resource === "note";
     };
+    const repairArray = vi.fn((_ctx: unknown, payload: unknown) => Array.isArray(payload) ? payload[0] : undefined);
     const { database, send } = await start({
       plugins: [{
         name: "refuse-note",
@@ -134,6 +156,10 @@ describe("server rules for combined reads", () => {
           if (code === "DFQL_INVALID") return [payload];
           throw Object.assign(new Error("Test query refusal"), { code });
         },
+      }, {
+        name: "repair-array",
+        runsOn: ["server"],
+        beforeQuery: repairArray,
       }],
       authorize: (_ctx, _action, payload) => !check("host", payload),
       observability: { events: (event) => { events.push(event as DataFnEvent); } },
@@ -145,6 +171,10 @@ describe("server rules for combined reads", () => {
     expect(response.body).not.toHaveProperty("rulesPerRead");
     expect(findMany).not.toHaveBeenCalled();
     expect(findOne).not.toHaveBeenCalled();
+    if (code === "DFQL_INVALID") {
+      expect(repairArray).toHaveBeenCalledExactlyOnceWith(expect.anything(), taskRead);
+      expect(response.body.error.details).toMatchObject({ path: "[1]" });
+    }
     expect(calls).toEqual([
       "plugin:task", "plugin:note",
       ...(stage === "plugin" ? [] : ["plugin:task", "host:task", "host:note"]),

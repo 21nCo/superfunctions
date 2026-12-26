@@ -28,13 +28,29 @@ export async function withQueryRuleBody<T>(
 
 export async function runBeforeQuery(
   query: unknown,
-  ctx: { plugins: DatafnPlugin[]; schema: any; context?: unknown },
+  ctx: { schema: DatafnHookContext["schema"]; context?: unknown },
   plugins: DatafnPlugin[],
+  combinedReadIndex?: number,
 ): Promise<{ ok: true; query: unknown } | { ok: false; error: HookError }> {
   const hookCtx: DatafnHookContext = { env: "server", schema: ctx.schema, context: ctx.context };
-  const result = await runBeforeHook(plugins, "server", "beforeQuery", hookCtx, query);
-  if (!result.ok) return { ok: false, error: result.error };
-  return { ok: true, query: result.value };
+  const groups = combinedReadIndex === undefined ? [plugins] : plugins.map((plugin) => [plugin]);
+  let current = query;
+  for (const group of groups) {
+    const result = await runBeforeHook(group, "server", "beforeQuery", hookCtx, current);
+    if (!result.ok) return result;
+    if (combinedReadIndex !== undefined && Array.isArray(result.value)) {
+      return {
+        ok: false,
+        error: {
+          code: "DFQL_INVALID",
+          message: "Invalid DFQL: a combined request requires one query object per read",
+          details: { path: `[${combinedReadIndex}]` },
+        },
+      };
+    }
+    current = result.value;
+  }
+  return { ok: true, query: current };
 }
 
 export async function runBeforeSearch(

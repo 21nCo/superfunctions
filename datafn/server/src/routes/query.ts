@@ -822,24 +822,17 @@ export function createQueryHandler(
         resource = typeof q.resource === "string" ? q.resource : undefined;
 
         const combined = Array.isArray(body);
-        const hookCtx = { plugins, schema: validatedSchema, context: ctx };
+        const hookCtx = { schema: validatedSchema, context: ctx };
         const transformedReads: unknown[] = [];
         for (const read of combined ? body : [body]) {
           const beforeHookResult = await (combined
-            ? withQueryRuleBody(ctx, read, () => runBeforeQuery(read, hookCtx, plugins))
+            ? withQueryRuleBody(ctx, read, () => runBeforeQuery(read, hookCtx, plugins, transformedReads.length))
             : runBeforeQuery(read, hookCtx, plugins));
           if (!beforeHookResult.ok) {
             return errorResponse(
               beforeHookResult.error as any,
               beforeHookResult.error.code === "FORBIDDEN" ? 403 : 400,
             );
-          }
-          if (combined && Array.isArray(beforeHookResult.query)) {
-            return errorResponse({
-              code: "DFQL_INVALID",
-              message: "Invalid DFQL: a combined request requires one query object per read",
-              details: { path: `[${transformedReads.length}]` },
-            });
           }
           transformedReads.push(beforeHookResult.query);
         }
@@ -870,19 +863,20 @@ export function createQueryHandler(
         const kvAccessAt = (index: number) =>
           options?.queryKvAccess ? options.queryKvAccess[index] : options?.kvAccess;
 
+        const applyReadResultHooks = (read: unknown, result: unknown) =>
+          withQueryRuleBody(ctx, read, () => runAfterQuery(read, result, hookCtx, plugins, logger));
+
         const applyResultHooks = async (results: unknown[]): Promise<unknown> => {
           if (!combined) {
-            return runAfterQuery(transformedBody, isBatch ? results : results[0], { schema: validatedSchema }, plugins);
+            return applyReadResultHooks(transformedBody, isBatch ? results : results[0]);
           }
           if (results.length === 0) return results;
           const hookedResults: unknown[] = [];
           for (const [index, read] of transformedQueries.entries()) {
-            hookedResults.push(await withQueryRuleBody(ctx, read, () =>
-              runAfterQuery(read, results[index], { schema: validatedSchema, context: ctx }, plugins, logger),
-            ));
+            hookedResults.push(await applyReadResultHooks(read, results[index]));
           }
           return runAfterQuery(
-            transformedQueries, hookedResults, { schema: validatedSchema, context: ctx }, plugins, logger, "afterQueryList",
+            transformedQueries, hookedResults, hookCtx, plugins, logger, "afterQueryList",
           );
         };
 
