@@ -133,6 +133,7 @@ _SCHEMA_ORDER = ("msg", "tags", "ctx", *_METADATA_FIELDS)
 # The schema fields. Walked on their own budget, so no other field can turn
 # ctx, level or an id into MAX_SIZE, and no other field takes their names.
 SCHEMA_FIELDS = frozenset(_SCHEMA_ORDER)
+_SCHEMA_NAMES = {name: name for name in _SCHEMA_ORDER}
 
 
 def _unserializable(_value: object) -> str:
@@ -215,8 +216,9 @@ def sanitize_event(event: LogEvent) -> LogEvent:
 
     stopped = False
     for raw_key, value in event.items():
-        if isinstance(raw_key, str) and raw_key in SCHEMA_FIELDS:
-            copy(str.__str__(raw_key) if _is(raw_key, str) else _plain_text(raw_key), value, _Budget())
+        field = _SCHEMA_NAMES.get(raw_key) if isinstance(raw_key, str) else None
+        if field is not None:
+            copy(field, value, _Budget())
             continue
         key = _plain_text(raw_key)
         stopped = not shared.charge(len(key))

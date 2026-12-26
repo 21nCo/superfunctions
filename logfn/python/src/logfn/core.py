@@ -121,6 +121,8 @@ class Logger:
     """Structured logger. Logging calls and ``flush()`` never raise: pipeline
     and sink failures go to ``on_error``."""
 
+    _logfn_correlation: LogCorrelation = {}
+
     def __init__(
         self,
         name: str,
@@ -143,7 +145,7 @@ class Logger:
         self.now = now or default_now
         self.base_context = dict(_normalize_context(base_context) or {})
         self.base_tags = _normalize_tags(base_tags)
-        self.correlation = _merge_correlation(correlation)
+        self._logfn_correlation = _merge_correlation(correlation)
         self.on_error = on_error or _default_error_handler
         self._pending: set[asyncio.Task[Any]] = set()
 
@@ -191,8 +193,7 @@ class Logger:
             "name": self.name,
             "version": DEFAULT_VERSION,
         }
-        # Merged again: the attribute is public, and only the ids may be written.
-        event.update(cast(LogEvent, _merge_correlation(vars(self).get("correlation"))))
+        event.update(cast(LogEvent, self._logfn_correlation))
         if self.base_context or call_context:
             event["ctx"] = {**self.base_context, **(call_context or {})}
         merged_tags = [*self.base_tags, *_normalize_tags(tags)]
@@ -293,7 +294,7 @@ class Logger:
             base_context={**self.base_context, **(_normalize_context(ctx) or {})},
             base_tags=[*self.base_tags, *_normalize_tags(tags)],
             on_error=self.on_error,
-            correlation=_merge_correlation(vars(self).get("correlation"), correlation),
+            correlation=_merge_correlation(self._logfn_correlation, correlation),
         )
         # Shared so flush() on either waits for calls made through the shared sinks.
         child._pending = self._pending

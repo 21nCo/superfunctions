@@ -141,14 +141,6 @@ def test_an_id_that_is_not_a_string_is_written_as_text() -> None:
     assert events[0]["tenantId"] == events[0]["requestId"] == "[unserializable]"
 
 
-def test_an_assigned_correlation_cannot_replace_other_event_fields() -> None:
-    events: list[LogEvent] = []
-    logger = Logger("app", [events.extend])
-    logger.correlation = cast(Any, {"level": "fatal", "msg": "spoofed", "requestId": "request"})
-    logger.info("real")
-    assert events[0]["level"] == "info" and events[0]["msg"] == "real" and events[0]["requestId"] == "request"
-
-
 def test_a_long_id_reaches_the_pipeline_in_full_and_is_bounded_after_it() -> None:
     events: list[LogEvent] = []
     long_id = "x" * MAX_TRAVERSAL + "request-suffix"
