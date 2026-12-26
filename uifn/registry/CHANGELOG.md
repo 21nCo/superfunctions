@@ -3,6 +3,7 @@
 ## 0.0.43
 
 - Refresh the catalog for the controlled Toast list in @uifn/core.
+- Refresh the catalog for the scroll-area thumb fix in @uifn/core.
 
 ## 0.0.42
 

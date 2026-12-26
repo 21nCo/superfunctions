@@ -6,6 +6,11 @@
 - Toast keeps every toast that is added from a store subscriber, and a slot freed by a removed toast goes to the queue before a toast added from `onRemove`. Content or a duration changed from a subscriber or `onAnnounce` is kept.
 - Toast ignores the fields an app keeps on a `toasts` entry for itself, such as an undo callback, when the list changes after creation. A queued toast is announced with the politeness of the newest list, also when a store subscriber frees its slot during the update, and a toast added again after its id leaves the list is announced once for the new record.
 - A `toasts` change that leaves a toast's duration as it is keeps its running timer, so new text does not keep the toast open longer. No timer starts when `onAnnounce` destroys the controller.
+- The scroll-area thumb reaches both ends of its track: its `transform` now scales the scroll position by the space the thumb leaves free, where it used to stop after one thumb length.
+- In an RTL scroll area the horizontal thumb travels from the right edge to the left, and the negative `scrollLeft` a browser reports is accepted. `state.viewport.scrollLeft` holds the distance from the inline start.
+- The scroll-area root now renders a `dir` attribute when `dir` or the environment's `direction` is set, so the thumb starts at the edge the direction calls for even inside a page of the other direction. With neither set there is no attribute and the content follows the page, as before. ArrowLeft and ArrowRight move an RTL horizontal thumb the way they point.
+- Changing `dir` on a mounted scroll area now changes the thumb, scroll offsets, arrow keys and root attribute together. The scroll position keeps its distance from the inline start. Removing `dir` returns all of them to the environment's direction; without one the attribute goes too and the thumb uses `ltr`, as in an area that never had a `dir`. Inside an RTL page, set `dir` or the environment's `direction`.
+- An environment made with `createUIFnEnvironment` keeps the configured `direction` as an optional property, so a component can tell it from the default that `getDirection()` returns.
 
 ## 0.0.42
 
