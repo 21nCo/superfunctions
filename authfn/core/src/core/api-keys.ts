@@ -590,7 +590,7 @@ export async function setApiKeyRateLimit(
   const setting = rateLimit === null ? null : assertValidApiKeyRateLimit(rateLimit, bounds);
   const record = await findRateLimitedApiKey(config, access, keyId);
   const { applied, stored } = await writeUnrevokedApiKey(
-    config, keyId, rateLimitColumns(setting), options?.now?.() ?? new Date()
+    config, keyId, rateLimitColumns(setting), options?.now?.() ?? new Date(), readRateLimitRow
   );
   if (!applied) {
     throw new AuthFnConflictError('A revoked API key cannot be changed', { keyId });
@@ -632,21 +632,29 @@ function rateLimitColumns(setting: ApiKeyRateLimit | null) {
   return { rateLimit: setting?.limit ?? null, rateLimitWindowSeconds: setting?.windowSeconds ?? null };
 }
 
+/**
+ * Only what is needed: decoding the rest of a row could fail, which would show
+ * that a foreign key exists, or hide that a covered one was changed.
+ */
+function readRateLimitRow(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  keyId: string
+): Promise<AuthFnApiKeyRecord | null> {
+  return keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
+    model: 'api_keys',
+    where: [{ field: 'id', operator: 'eq', value: keyId }],
+    select: ['id', 'userId', 'externalIdentity', 'secretHash', 'revokedAt', 'rateLimit', 'rateLimitWindowSeconds'],
+    namespace: namespace(config)
+  }), 'The API key could not be read');
+}
+
 async function findRateLimitedApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   access: ApiKeyRateLimitAccess,
   keyId: string
 ): Promise<AuthFnApiKeyRecord> {
   if (!isRootAccess(access)) assertValidReadScope(access);
-  const record = isStorableText(keyId)
-    ? await keepRowOutOfErrors(() => config.database.findOne<AuthFnApiKeyRecord>({
-        model: 'api_keys',
-        where: [{ field: 'id', operator: 'eq', value: keyId }],
-        // Only what is needed: decoding the rest of a foreign row could fail, and show that it exists.
-        select: ['id', 'userId', 'externalIdentity', 'secretHash', 'rateLimit', 'rateLimitWindowSeconds'],
-        namespace: namespace(config)
-      }), 'The API key could not be read')
-    : null;
+  const record = isStorableText(keyId) ? await readRateLimitRow(config, keyId) : null;
   const isRootKey = record !== null && readApiKeyRole(record) === 'root';
   if (!record || record.id !== keyId
     || !(isRootAccess(access) ? !isRootKey && coversApiKey(access.rootScope, record) : isInReadScope(record, access))) {
@@ -803,7 +811,8 @@ async function writeUnrevokedApiKey(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
   keyId: string,
   changes: Partial<AuthFnApiKeyRecord>,
-  now: Date
+  now: Date,
+  readBack = findApiKeyById
 ): Promise<{ applied: boolean; stored: AuthFnApiKeyRecord }> {
   const outcome = await keepRowOutOfErrors(() => updateRowOutcome(
     config,
@@ -812,7 +821,7 @@ async function writeUnrevokedApiKey(
     [{ field: 'revokedAt', operator: 'eq', value: null }],
     { ...changes, updatedAt: now }
   ));
-  const stored = await findApiKeyById(config, keyId);
+  const stored = await readBack(config, keyId);
   if (!stored) {
     throw new AuthFnNotFoundError('API key not found', { keyId });
   }

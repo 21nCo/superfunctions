@@ -65,7 +65,7 @@ The scope registry is the `scopes` option on `authfn()` itself, not a plugin opt
 - `enabled` set to `false` stops the key from authenticating without revoking it. A Python cell that shares the database refuses the key only when its database adapter returns this column, which the Python schema does not declare yet. If you are not sure that it does, revoke the key to stop it there too.
 - `rateLimit` and `rateLimitWindowSeconds` are the key's own [rate limit](#rate-limit-per-key), always set or empty together. A row with only one of them, or with a value below 1, counts as a key without a setting. The Python kernel neither reads nor writes them, and its schema does not declare them.
 
-A custom `schema` that already uses one of these column names for another field fails at startup with a duplicate column mapping error. Declare the new field with another `fieldName` to keep both.
+A custom `schema` that already uses one of these column names for another field fails at startup with a duplicate column mapping error. Declare the new field with another `fieldName` to keep both. A field that your `schema` already declares under one of the new field names keeps your definition, so it must be nullable and of the same type.
 
 ## When a key was last used
 

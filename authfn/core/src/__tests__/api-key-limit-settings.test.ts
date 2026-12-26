@@ -354,10 +354,12 @@ describe.each(['memory', 'sqlite'] as const)('API key rate limit settings on %s'
   });
 });
 
-it('answers for a foreign key whose other columns cannot be decoded like for a missing one', async () => {
-  const { keys, roots, managed } = await limitSetup('sqlite');
+it('does not depend on the other columns of a key, a foreign or a covered one', async () => {
+  const { keys, roots, managed, changes } = await limitSetup('sqlite');
   openSqlite().prepare('UPDATE authfn_api_keys SET metadata = ? WHERE id = ?').run('{test-broken', keys.bob.keyId);
   for (const body of [undefined, KEY]) expect((await managed(roots.ada.secret, keys.bob.keyId, body)).status).toBe(404);
+  expect(await managed(roots.bob.secret, keys.bob.keyId, KEY)).toMatchObject({ status: 200, body: { data: { override: KEY } } });
+  expect(changes()).toHaveLength(1);
 });
 
 it('needs a recent sign-in to set a limit where one is configured', async () => {
