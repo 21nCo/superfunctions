@@ -432,10 +432,10 @@ const NOT_CARRIED = -1;
 /** Whether a value could not be carried, told from its encoding so that no object is looked through again. */
 const isLost = (value: unknown, encoded: TransportValue) => encoded === undefined && value !== undefined;
 
-/** The value of an own property, undefined for an accessor, which is never run. */
-const readOwn = (node: object, key: PropKey): { value?: unknown } | undefined => {
+/** The value of an own property, undefined for an accessor, which is never run, and whether it is enumerable. */
+const readOwn = (node: object, key: PropKey): { value?: unknown; enumerable?: boolean } | undefined => {
   const found = Reflect.getOwnPropertyDescriptor(node, key);
-  return found && { value: found.value };
+  return found && { value: found.value, enumerable: found.enumerable };
 };
 
 /**
@@ -533,7 +533,7 @@ function* describeGraph(roots: unknown[], live: object[], meter: Meter): Generat
       yield ["l", id, length];
       for (let index = 0; index < length; index++) {
         const item = readOwn(node, index);
-        yield item && ["p", id, index, encode(item.value)];
+        yield item?.enumerable ? ["p", id, index, encode(item.value)] : undefined;
       }
     }
     const names = Object.keys(node);

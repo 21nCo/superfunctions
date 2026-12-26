@@ -99,6 +99,14 @@ describe("encodeGraph", () => {
     expect(copy.foreign).toEqual({ a: [1] });
   });
 
+  it("leaves out an array item that is not enumerable, as structuredClone does", async () => {
+    const list = Object.defineProperty([1, 2, 3], 1, { enumerable: false });
+    const { received: [copy] } = await transfer([list]);
+    expect(Object.keys(copy)).toEqual(["0", "2"]);
+    expect(copy).toEqual(structuredClone(list));
+    expect(copy).toHaveLength(3);
+  });
+
   it("reads dates and URLs through the native accessors", async () => {
     const date = new Date(100);
     const url = new URL(`https://example.test/${"a".repeat(70_000)}`);
