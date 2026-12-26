@@ -138,6 +138,46 @@ function parsePreloadedDocument(contents: string): unknown {
   return value;
 }
 
+/**
+ * What holds a `$ref` where OpenAPI takes only component names: a map such as `schemas`, or the components of the
+ * document. Names beside it would replace definitions of its target. Reads the document as written; data is skipped.
+ */
+function componentsReference(document: unknown): string | undefined {
+  const isReference = (value: unknown) => typeof value === "object" && value !== null && typeof Reflect.get(value, "$ref") === "string";
+  const seen = new Map<OpenAPIReferenceMode, Set<unknown>>();
+  const pending: Array<[unknown, OpenAPIReferenceMode]> = [[document, "node"]];
+  while (pending.length) {
+    const [value, mode] = pending.pop()!;
+    const visited = seen.get(mode) ?? new Set();
+    if (typeof value !== "object" || value === null || mode === "literal" || visited.has(value)) continue;
+    seen.set(mode, visited.add(value));
+    for (const [key, child] of Object.entries(value)) {
+      if (mode === "components" && !key.startsWith("x-") && isReference(child)) return `components map '${key}'`;
+      const childMode = referenceChildMode(value, mode, key, child);
+      if (value === document && childMode === "components" && isReference(child)) return "components";
+      pending.push([child, childMode]);
+    }
+  }
+  return undefined;
+}
+
+/** For callers inside this package: the first such `$ref` of a document or of any external document supplied with it. */
+export function findComponentsReference(document: OpenAPIDocument, externalReferences?: ReadonlyMap<string, string>): string | undefined {
+  const found = componentsReference(document);
+  if (found) return found;
+  for (const [uri, contents] of externalReferences ?? []) {
+    let external: unknown;
+    try {
+      external = parsePreloadedDocument(contents);
+    } catch {
+      continue; // Dereferencing reports it if the document refers to it.
+    }
+    const foundIn = componentsReference(external);
+    if (foundIn) return `${foundIn} of '${uri}'`;
+  }
+  return undefined;
+}
+
 function decodeFragment(fragment: string): string {
   try {
     return decodeURIComponent(fragment);
