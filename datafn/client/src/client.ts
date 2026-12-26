@@ -1329,7 +1329,9 @@ function _buildRawClient<S extends DatafnSchema>(
   const schedulePush: MutationPushScheduler | undefined = nativeSyncController
     ? async () => {
         await awaitNativeBridgeReady();
-        await nativeSyncController.schedulePush();
+        // A request queued behind a native push can return early. The call
+        // draining the queue keeps its write guard until that drain settles.
+        await duringSignalWrite(() => nativeSyncController.schedulePush());
       }
     : syncEngine
       ? () => {
@@ -1893,9 +1895,9 @@ function _buildRawClient<S extends DatafnSchema>(
       if (resolvedStorage) {
         // 1. Clear all data. Debounced edits that wait to publish are dropped with it.
         debouncerMap.discard();
-        if (syncEngine) await syncEngine.clearLocalStorage();
-        else await resolvedStorage.clearAll();
-        signalRegistry.markAllChanged();
+        await duringSignalWrite(() =>
+          syncEngine ? syncEngine.clearLocalStorage() : resolvedStorage.clearAll(),
+        );
 
         // 2. Reset hydration states
         // clearAll() already cleared the hydration state metadata, so all resources

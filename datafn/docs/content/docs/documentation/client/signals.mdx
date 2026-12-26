@@ -140,15 +140,7 @@ const pinned = client.table("todos").signal({ limit: 10 }, { cache: { keepAlive:
 const shortLived = client.table("todos").signal({ limit: 10 }, { cache: { idleTtlMs: 1000 } });
 ```
 
-### Stale Time
-
-By default a signal re-reads its query each time it gets its first subscriber again. With `cache.staleTimeMs`, a reader that returns within that time after the last successful read gets the cached result without a request:
-
-```typescript
-const recent = client.table("todos").signal({ limit: 10 }, { cache: { staleTimeMs: 30_000 } });
-```
-
-Any write made through this client, to any resource, causes a re-read on return. A returning reader may use its cached result until the stale time expires, even if sync has already stored changes from another device. Keep `idleTtlMs` at least as long as `staleTimeMs`. Set a default for all signals with the client's [`signals`](/docs/reference/client/config) option.
+Set `cache.staleTimeMs` to let a returning reader reuse the last successful result within that time, or set a client default with `signals.staleTimeMs`. Keep `idleTtlMs` at least as long as `staleTimeMs`. A write through this client to any resource causes a re-read on return. A returning reader may use the cached result until the stale time expires, even if sync has already stored changes from another device.
 
 Relation signals accept the same option. With a positive stale time, a relation signal re-reads on return once the result expires. With zero or no stale time, it keeps its usual write-driven refresh behavior. Relation signals do not use the idle TTL.
 

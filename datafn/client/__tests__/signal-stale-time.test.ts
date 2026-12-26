@@ -4,7 +4,7 @@
  * local write may have changed it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDatafnClient, type DatafnClientConfig } from "../src/client.js";
+import { createDatafnClient, type DatafnClientConfig, type DatafnNativeSyncController } from "../src/client.js";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 import { EventBus } from "../src/events/bus.js";
 import { DefaultHttpTransport } from "../src/transport/http.js";
@@ -376,6 +376,99 @@ describe("local writes while no one subscribes", () => {
     await comeBack(list);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
+
+  it("re-reads after clear deletes the rows while the cursor write is pending", async () => {
+    const storage = new MemoryStorageAdapter();
+    await storage.upsertRecord("note", { id: "note:a", label: "before" });
+    await storage.setHydrationState("note", "hydrating");
+    await storage.setHydrationState("note", "ready");
+    const client = createClient({ storage, sync: { remote: "http://example.com", offlinability: true } });
+    const list = client.table("note").signal({}, fresh);
+    await visit(list);
+    expect(list.get()).toEqual([{ id: "note:a", label: "before" }]);
+
+    let finishCursor!: () => void;
+    const cursorPending = new Promise<void>((resolve) => { finishCursor = resolve; });
+    const setCursor = vi.spyOn(storage, "setCursor").mockReturnValueOnce(cursorPending);
+    const clearing = client.clear();
+    try {
+      await settle();
+      expect(setCursor).toHaveBeenCalledTimes(1);
+      expect(await storage.listRecords("note")).toEqual([]);
+      vi.mocked(DefaultHttpTransport.prototype.query).mockResolvedValueOnce({
+        ok: true,
+        result: { data: [], nextCursor: null },
+      });
+      await comeBack(list);
+      expect(list.get()).toEqual([]);
+    } finally {
+      finishCursor();
+      await clearing;
+    }
+  });
+});
+
+it("re-reads through the native outbox drain when a queued push returns early", async () => {
+  let finishDrain!: () => void;
+  const drain = new Promise<void>((resolve) => { finishDrain = resolve; });
+  const schedulePush = vi.fn(async () => {}).mockReturnValueOnce(drain);
+  const noOp = async () => {};
+  const syncController: DatafnNativeSyncController = {
+    __datafnNativeBacked: true,
+    handshake: async () => ({
+      ok: true,
+      result: {
+        bridgeVersion: 1,
+        schemaHash: "test-schema",
+        namespace: "default",
+        storageBackend: "coredata",
+        syncOwner: "native",
+        remoteMode: "datafn-server",
+        indexedDbDisabled: true,
+        capabilities: ["storage", "remote", "sync", "events", "health"],
+      },
+    }),
+    start: noOp,
+    stop: noOp,
+    pullNow: noOp,
+    cloneNow: noOp,
+    reconcileNow: noOp,
+    schedulePush,
+    onEvent: () => () => {},
+  };
+  const client = createClient({
+    schema: {
+      ...schema,
+      resources: schema.resources.map((resource) => ({
+        ...resource,
+        isRemoteOnly: resource.name === "note",
+      })),
+    },
+    storage: Object.assign(new MemoryStorageAdapter(), { __datafnNativeBacked: true }),
+    sync: {
+      owner: "native",
+      mode: "sync",
+      offlinability: true,
+      remoteAdapter: Object.assign(new DefaultHttpTransport("http://example.com"), { __datafnNativeBacked: true }),
+      native: { syncController, remoteMode: "datafn-server", expectedSchemaHash: "test-schema" },
+    },
+  });
+  const list = client.table("note").signal({}, fresh);
+  await visit(list);
+
+  const sending = client.sync.schedulePush();
+  try {
+    await settle();
+    await client.sync.schedulePush();
+    expect(schedulePush).toHaveBeenCalledTimes(2);
+    expect((await comeBack(list)).requests).toBe(1);
+    expect((await comeBack(list)).requests).toBe(1);
+  } finally {
+    finishDrain();
+    await sending;
+  }
+  expect((await comeBack(list)).requests).toBe(1);
+  expect((await comeBack(list)).requests).toBe(0);
 });
 
 it("invalidates freshness before the outbox push hook finishes", async () => {
