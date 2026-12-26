@@ -390,11 +390,15 @@ export function validateEvidence(evidence, options = {}) {
     failures.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
   } else {
     const maximumExpiry = completedAt + Math.min(...classExpiryHours) * 60 * 60 * 1000;
-    if (expiresAt > maximumExpiry) failures.push(issue('UIFN_EVIDENCE_STALE', {
-      expiresAt: evidence.expiresAt,
-      maximumExpiresAt: new Date(maximumExpiry).toISOString(),
-      reason: 'evidence-class-expiry-policy',
-    }));
+    if (expiresAt > maximumExpiry) {
+      const maximumExpiryDate = new Date(maximumExpiry);
+      const failure = issue('UIFN_EVIDENCE_STALE', {
+        expiresAt: evidence.expiresAt,
+        reason: 'evidence-class-expiry-policy',
+      });
+      if (Number.isFinite(maximumExpiryDate.getTime())) failure.maximumExpiresAt = maximumExpiryDate.toISOString();
+      failures.push(failure);
+    }
   }
   if (evidence.source?.dirty === true) failures.push(issue('UIFN_EVIDENCE_DIRTY'));
   if (evidence.status === 'blocked') failures.push(issue('UIFN_EVIDENCE_BLOCKED'));

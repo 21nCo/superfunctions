@@ -106,6 +106,15 @@ test('an object without a callable toString is rejected as a policy window', () 
   ]);
 });
 
+test('an expiry limit outside the Date range still reports stale evidence', () => {
+  const policy = readJson(`${contracts}/defect-policy.json`);
+  policy.evidenceExpiryHours.browserCompatibility = -3_000_000_000;
+  const evidence = evidenceOfClass('browser-compatibility');
+  assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, policy }), [
+    { code: 'UIFN_EVIDENCE_STALE', expiresAt: evidence.expiresAt, reason: 'evidence-class-expiry-policy' },
+  ]);
+});
+
 test('class diagnostics survive another malformed field without duplicating the code', () => {
   const policy = readJson(`${contracts}/defect-policy.json`);
   delete policy.evidenceExpiryHours.browserCompatibility;
