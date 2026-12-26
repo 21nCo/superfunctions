@@ -1,5 +1,3 @@
-type Started = () => () => void;
-
 /** Forward a body as it arrives and call `finished` when it ends, fails or is cancelled. */
 function forwardBody(body: ReadableStream<Uint8Array>, finished: () => void): ReadableStream<Uint8Array> {
   const reader = body.getReader();
@@ -28,51 +26,23 @@ function forwardBody(body: ReadableStream<Uint8Array>, finished: () => void): Re
   });
 }
 
-const bodyReaders = new Set<PropertyKey>(["arrayBuffer", "blob", "bytes", "formData", "json", "text"]);
-
-/**
- * A test stub or a fetch polyfill may have no web stream to follow. Each read
- * the app makes of it counts as activity instead, until the read has settled.
- */
-function followReads(response: Response, started: Started): Response {
-  // The target has no properties of its own, so a frozen response works too.
-  return new Proxy<Response>(Object.create(response), {
-    get(_target, key) {
-      const value: unknown = Reflect.get(response, key, response);
-      if (typeof value !== "function" || key === "constructor") return value;
-      if (key === "clone") return () => followReads(value.call(response), started);
-      if (!bodyReaders.has(key)) return value.bind(response);
-      return async () => {
-        const finished = started();
-        try {
-          return await value.call(response);
-        } finally {
-          finished();
-        }
-      };
-    },
-  });
-}
-
 /**
  * Pass a response on and call `finished` when its body has arrived in full,
  * has failed or was cancelled. The body is read as it arrives, like a browser
- * does, so an answer the app never reads still finishes.
+ * does, so an answer the app never reads still finishes. An answer that is not
+ * a standard Response with a web stream stays as it is and finishes at once.
  */
-export function onResponseEnd(response: Response, finished: () => void, started: Started): Response {
-  const body = response?.body;
-  // Go by the body: a polyfill has its own Response class, a test environment may have none.
-  const streams = typeof body?.getReader === "function" &&
-    typeof Response !== "undefined" && typeof ReadableStream !== "undefined";
-  if (!streams || body.locked || response.bodyUsed) {
+export function onResponseEnd(response: Response, finished: () => void): Response {
+  // A test environment may have no global Response, or one without web streams.
+  const body = typeof Response === "function" && response instanceof Response ? response.body : null;
+  if (typeof body?.getReader !== "function" || body.locked || response.bodyUsed) {
     finished();
-    return streams || !response ? response : followReads(response, started);
+    return response;
   }
 
   // A constructed response has no address of its own; keep the original's.
-  const { ok, status, statusText, headers, url, redirected, type } = response;
+  const { status, statusText, headers, url, redirected, type } = response;
   const describe = (copy: Response): Response => Object.defineProperties(copy, {
-    ok: { value: ok },
     url: { value: url },
     redirected: { value: redirected },
     type: { value: type },

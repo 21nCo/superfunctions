@@ -990,11 +990,14 @@ The helper waits for the flow to finish and observed requests to end. It then
 keeps counting until no request has started or ended for `quietMs` (default
 1000), so a request caused by a slow answer or by the last step of the flow is
 counted. A fetch request ends when its response body has arrived in full, has
-failed or was cancelled. When a fetch stub returns something without a web stream,
-each read of it, such as `json()`, is awaited instead. The helper does not wait for
-a Node stream that the app reads directly through `response.body`. A page request
-ends on its `requestfinished` or `requestfailed` event. The deadline for the whole
-measurement is `timeoutMs` (default 25000).
+failed or was cancelled. A page request ends on its `requestfinished` or
+`requestfailed` event. The deadline for the whole measurement is `timeoutMs`
+(default 25000).
+
+Return a real `Response` from a fetch stub, as `Response.json()` does. Any other
+answer, such as a plain object or the response of node-fetch or the undici package,
+counts as ended when its headers arrive. A request that such an answer causes after
+more than `quietMs` can be missed.
 
 Use `eachStorageMode(({ storage, expectRequests }) => ...)` to run the same unit
 test with no storage and with a fresh `MemoryStorageAdapter`. Pass `storage` to

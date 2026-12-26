@@ -145,7 +145,7 @@ async function measureRequests(
               }, () => {}).finally(parsed);
             }
           }
-          return onResponseEnd(await fetch(input, init), finish, started);
+          return onResponseEnd(await fetch(input, init), finish);
         } catch (error) {
           finish();
           throw error;
