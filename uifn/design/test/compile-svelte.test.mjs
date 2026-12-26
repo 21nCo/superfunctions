@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build } from 'esbuild';
-import { JSDOM } from 'jsdom';
+import { JSDOM, VirtualConsole } from 'jsdom';
 import { compile as compileComponent } from 'svelte/compiler';
 
 import { compileSvelte } from '../dist/index.mjs';
@@ -66,14 +66,19 @@ async function bundle(directory, mode) {
 }
 
 function mount(t, script, query = '') {
-  const dom = new JSDOM('<!doctype html><div id="app"></div>', {
-    url: `https://design.example/${query}`, runScripts: 'outside-only', pretendToBeVisual: true,
-  });
-  t.after(() => dom.window.close());
   const errors = [];
-  dom.window.console.error = (...args) => errors.push(args.join(' '));
-  dom.window.eval(script);
-  return { app: dom.window.document.getElementById('app'), window: dom.window, errors };
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on('error', (...args) => errors.push(args.join(' ')));
+  virtualConsole.on('jsdomError', (error) => errors.push(error.message));
+  const { window } = new JSDOM('<!doctype html><div id="app"></div>', {
+    url: new URL(query, 'https://design.example/').href,
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+    virtualConsole,
+  });
+  t.after(() => window.close());
+  window.eval(script);
+  return { app: window.document.getElementById('app'), window, errors };
 }
 
 const part = (app, primitive, name) => app.querySelector(`[data-uifn-component="${primitive}"][data-uifn-part="${name}"]`);
