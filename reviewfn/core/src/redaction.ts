@@ -9,11 +9,12 @@ const whitespaceAndValue = /\s+[A-Za-z0-9._~+\/-]{8,}/;
 const textCredentialPattern = new RegExp(`(${credentialMarker.source})${whitespaceAndValue.source}`, "gi");
 const displayCredentialPattern = new RegExp(`${credentialMarker.source}(?=(${whitespaceAndValue.source}))`, "gi");
 // A scheme-prefixed value can contain spaces and multiple parameters. Hide the rest of the header line.
-const authHeaderCredentialPattern = /(\b(?:proxy-)?authorization[ \t]*[:=][ \t]*)[\w-]+[ \t]+[^\r\n]+/gi;
-const authSchemePattern = /(\b(?:proxy-)?authorization[ \t]*[:=][ \t]*)[\w-]+[ \t]+(?=\S)/gi;
-const cookieHeaderCredentialPattern = /(\bcookie[ \t]*:[ \t]*)[^ \t\r\n][^\r\n]*/gi;
-const credentialAssignment = /\b(?:password|secret|(?:access[-_]?)?token|(?:proxy-)?authorization|api[-_]?key|cookie)[ \t]*[:=][ \t]*/gi;
-const credentialFlag = /--?(?:(?:access[-_]?)?token|password|secret|authorization|api[-_]?key|cookie)/;
+const authHeaderCredentialPattern = /((?:\b|(?<=_))(?:proxy-)?authorization[ \t]*[:=][ \t]*)[\w-]+[ \t]+[^\r\n]+/gi;
+const authSchemePattern = /((?:\b|(?<=_))(?:proxy-)?authorization[ \t]*[:=][ \t]*)[\w-]+[ \t]+(?=\S)/gi;
+const cookieHeaderCredentialPattern = /((?:\b|(?<=_))cookie[ \t]*:[ \t]*)[^ \t\r\n][^\r\n]*/gi;
+const credentialAssignment = /(?:\b|(?<=_))(?:password|secret|(?:access[-_]?)?token|(?:proxy-)?authorization|api[-_]?key|cookie)[ \t]*[:=][ \t]*/gi;
+// A flag name can have parts before the credential word. "--no-" and "--skip-" flags take no value.
+const credentialFlag = /(?:--(?!(?:no|skip)-)|-)(?:[a-z0-9]+[-_])*(?:(?:access[-_]?)?token|password|secret|authorization|api[-_]?key|cookie)/;
 const flagCredentialPattern = new RegExp(String.raw`(?:^|(?<=\s))${credentialFlag.source}([ \t]+)(?=\S)`, "gi");
 const standaloneCredentialFlag = new RegExp(`^${credentialFlag.source}$`, "i");
 const fullyRedactedValue = /^(?:\s*\[REDACTED\])+$/;
@@ -129,7 +130,7 @@ function* displaySpanCandidates(
   for (const match of input.matchAll(skCredentialPattern)) {
     yield { start: match.index, end: match.index + match[0].length, prefixSpace: false };
   }
-  for (const secret of [...new Set(secrets)].filter((s): s is string => typeof s === "string" && s.length > 0)) {
+  for (const secret of [...new Set(Array.isArray(secrets) ? secrets : [])].filter((s): s is string => typeof s === "string" && s.length > 0)) {
     let start = input.indexOf(secret);
     while (start !== -1) {
       let end = start + secret.length;

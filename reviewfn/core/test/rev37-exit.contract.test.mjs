@@ -17,7 +17,7 @@ const {
   gateReceiptId,
 } = await import("../src/panel/gates.ts");
 const { runPanelGates } = await import("../src/panel/gate-runner.ts");
-const { redactDisplayText } = await import("../src/redaction.ts");
+const { redactArgv, redactDisplayText } = await import("../src/redaction.ts");
 
 const exitFixture = JSON.parse(
   readFileSync(new URL("./fixtures/rev37-exit-gates.json", import.meta.url), "utf8"),
@@ -1216,4 +1216,56 @@ test("own __proto__ receipt fields, mutated context caps, and pre-invocation dea
     assert.equal(result.outcomes[0].reason, "timed-out");
     assert.equal(result.receipts.length, 0);
   }
+});
+
+for (const exitCode of [0, 7]) {
+  test(`a completed receipt with exit ${exitCode} that also carries a cleanup field is malformed`, async () => {
+    const { store } = memoryArtifactStore();
+    const result = await runPanelGates(stageRequest({
+      store,
+      runGate: async req => ({ ...(await liveCompletedReceipt(store, req, exitCode)), cleanup: { container: "unconfirmed" } }),
+    }));
+    assert.equal(result.coverage, "incomplete");
+    assert.equal(result.outcomes[0].reason, "malformed-proof");
+    assert.deepEqual([result.receipts, result.evidence, result.findings], [[], [], []]);
+  });
+}
+
+test("display redaction works as an array callback and ignores secrets that are not a list", () => {
+  assert.deepEqual(["Bearer test-credential", "exit=1"].map(redactDisplayText), ["Bearer [REDACTED]", "exit=1"]);
+  assert.deepEqual([["fixture-check", "--password", "test-value"], ["exit=1"]].map(redactArgv), [["fixture-check --password [REDACTED]"], ["exit=1"]]);
+});
+
+for (const { argv, display } of [
+  { argv: ["env", "DB_PASSWORD=test-password", "fixture-check"], display: "env DB_PASSWORD=[REDACTED] fixture-check" },
+  { argv: ["env", "GITHUB_TOKEN=test-value", "fixture-check"], display: "env GITHUB_TOKEN=[REDACTED] fixture-check" },
+  { argv: ["fixture-check", "--client-secret", "test-value", "fixture-target"], display: "fixture-check --client-secret [REDACTED] fixture-target" },
+  { argv: ["sh", "-c", "fixture-check --db_password test-value fixture-target"], display: "sh -c fixture-check --db_password [REDACTED] fixture-target" },
+  { argv: ["fixture-check", "HTTP_AUTHORIZATION: Basic", "test-value", "fixture-target"], display: "fixture-check HTTP_AUTHORIZATION: [REDACTED] fixture-target" },
+  { argv: ["fixture-check", "--no-cookie", "fixture-target"], display: "fixture-check --no-cookie fixture-target" },
+  { argv: ["fixture-check", "--skip-client-secret", "fixture-target"], display: "fixture-check --skip-client-secret fixture-target" },
+]) {
+  test(`gate receipts and findings show ${display}`, async () => {
+    const { store } = memoryArtifactStore();
+    const result = await runPanelGates(stageRequest({
+      gates: [{ ...exitFixture.gates[0], argv }], store, runGate: req => liveCompletedReceipt(store, req, 1),
+    }));
+    assert.equal(result.receipts[0].command.join(" "), display);
+    for (const field of [result.evidence[0].description, result.findings[0].trigger]) assert.ok(field.includes(display));
+  });
+}
+
+for (const [name, prefix, suffix] of [["assignment", "a_".repeat(40_000), " password="], ["flag", "--" + "a-".repeat(40_000), "secret "]]) {
+  test(`a credential ${name} with a long repetitive name is masked within a second`, () => {
+    const before = performance.now();
+    const shown = redactDisplayText(`${prefix}${suffix}test-value`);
+    const elapsed = performance.now() - before;
+    assert.ok(shown === `${prefix}${suffix}[REDACTED]`, "expected only the value to be masked");
+    assert.ok(elapsed < 1_000, `elapsed=${elapsed}ms`);
+  });
+}
+
+test("text redaction masks whole headers whose names have an underscore prefix", () => {
+  const diagnostic = "HTTP_AUTHORIZATION: Basic test-value\nHTTP_COOKIE: theme=test-dark; session=test-session-value\nexit=1";
+  assert.equal(redactDisplayText(diagnostic), "HTTP_AUTHORIZATION: [REDACTED]\nHTTP_COOKIE: [REDACTED]\nexit=1");
 });

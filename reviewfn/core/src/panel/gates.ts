@@ -137,7 +137,8 @@ function snapshotLiveReceipt(liveReceipt: unknown): {
     }
     if (terminalCopy.status === "completed") {
       const keys = Object.keys(rawTerminal);
-      if (keys.length !== 2 || !keys.includes("status") || !keys.includes("exitCode")) {
+      // The adapter reports a failed cleanup as a crash, so a completed receipt that carries one contradicts itself.
+      if ("cleanup" in raw || keys.length !== 2 || !keys.includes("status") || !keys.includes("exitCode")) {
         return { receipt: undefined, terminalStatus: undefined, terminalReason: undefined };
       }
     }
