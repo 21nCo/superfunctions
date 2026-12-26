@@ -60,8 +60,15 @@ function isLiteralPrototype(prototype: object): boolean {
 
 /** Whether JSON.stringify would call a `toJSON` method of `value`, or run a getter to look for one. */
 function hasJsonHook(value: object): boolean {
-  const own = Object.getOwnPropertyDescriptor(value, "toJSON");
-  return own ? !("value" in own) || typeof own.value === "function" : typeof (value as { toJSON?: unknown }).toJSON === "function";
+  let owner: object | null = value;
+  while (owner !== null) {
+    const hook = Object.getOwnPropertyDescriptor(owner, "toJSON");
+    if (hook) return !("value" in hook) || typeof hook.value === "function";
+    owner = Object.getPrototypeOf(owner);
+    // A proxy in the prototype chain can synthesize the hook or the next prototype.
+    if (types.isProxy(owner)) return true;
+  }
+  return false;
 }
 
 /** An array, or an object literal of any realm, whose every member JSON.stringify writes as it is. */

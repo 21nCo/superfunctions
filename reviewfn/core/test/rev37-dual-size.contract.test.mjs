@@ -86,6 +86,17 @@ test("text that JSON would not show as an own value is refused before Markdown i
   assert.equal(reads, 0);
 });
 
+test("an inherited toJSON getter is refused without running it", () => {
+  let reads = 0;
+  const parent = Object.create(Array.prototype, {
+    toJSON: { get() { reads++; return undefined; } },
+  });
+  const value = report(whole => { whole.extra = Object.setPrototypeOf([], parent); });
+
+  assert.throws(() => measurePanelReport(value), { name: "TypeError", message: /plain JSON data/ });
+  assert.equal(reads, 0);
+});
+
 test("a report that contains itself is refused, and a shared object counts each time", () => {
   const cyclic = report(value => { value.extra = { list: [{ parent: value }] }; });
   assert.throws(() => JSON.stringify(cyclic), TypeError);
