@@ -158,7 +158,7 @@ Every request the built-in limiter refuses emits one `authfn.rate_limited` event
 - `dimension`: the limit that refused the request, `ip` or `identifier`.
 - `key`: the SHA-256 hash (hex) of the client IP or the identifier, so you can group refusals without the raw value. The hash is unsalted, so someone with the event can still test a guessed IP or email against it. Treat it as pseudonymous, not anonymous.
 
-AuthFn doesn't wait for your sink to finish with this event, and a sink that fails doesn't change the `429`. Like every failed request, the refusal also emits `authfn.request.failed`, which AuthFn does wait for, so keep your sink fast. A `429` thrown by your own hook, or by a used-up OTP or two-factor challenge, doesn't emit this event.
+A sink that fails doesn't change the `429`. AuthFn doesn't await this event, but like every failed request the refusal also emits `authfn.request.failed`, which it does await. A slow sink, or one that writes events one after another, can therefore still delay the response. A `429` thrown by your own hook, or by a used-up OTP or two-factor challenge, doesn't emit this event.
 
 ## Related
 
