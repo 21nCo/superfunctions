@@ -77,7 +77,7 @@ registerHooks({
 async function load({ module, export: name, from }) {
   importFrom = from;
   const value = (await import(module))[name];
-  if (typeof value !== "function") throw new Error(`${module} exports no function ${name}`);
+  if (typeof value !== "function") throw Object.assign(new Error(`${module} exports no function ${name}`), { missingExport: true });
   return value;
 }
 
@@ -127,5 +127,5 @@ try {
   // A workspace package resolves to its real folder, so a missing file outside node_modules is a missing build output.
   const file = missing?.startsWith("file:") ? fileURLToPath(missing) : missing;
   const notBuilt = file?.startsWith(request.root) && !file.includes("/node_modules/");
-  report({ ok: false, message: notBuilt ? `not built: ${file.slice(request.root.length + 1)} is missing` : message });
+  report({ ok: false, missingExport: error?.missingExport === true, message: notBuilt ? `not built: ${file.slice(request.root.length + 1)} is missing` : message });
 }

@@ -83,9 +83,9 @@ function mapItems(value, change) {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, change(item, key)]));
 }
 
-// Leaves out the plugins in a list that the job did not build. The arguments of a call are not such a list.
-const withoutUnbuilt = (value) => (value?.$call ? value : mapItems(
-  Array.isArray(value) ? value.filter((item) => !item?.$call || callsIn(item).every(isBuilt)) : value, withoutUnbuilt));
+// Leaves out the items of a `plugins` list that the job did not build. Anything else in a sample is needed.
+const withoutUnbuilt = (value, key) => (value?.$call ? value : mapItems(
+  key === "plugins" && Array.isArray(value) ? value.filter((item) => !item?.$call || callsIn(item).every(isBuilt)) : value, withoutUnbuilt));
 const withTargets = (value, key) => (key === "$call" ? target(...value.split("#")) : mapItems(value, withTargets));
 
 function checkException(label, { issue, missing } = {}) {
@@ -152,10 +152,11 @@ function checkInitFunction(name, { manifest }) {
     leftOut.push(name);
     return;
   }
-  const result = load({ kind: "export", target: target(name, initFunction) });
+  const result = manifest.exports || manifest.main ? load({ kind: "export", target: target(name, initFunction) })
+    : { ok: false, missingExport: true, blocked: [], message: "the package has no module to import" };
   if (missingBuild(result)) problems.push(`${name}: ${result.message}`);
   else if (result.ok && exception) problems.push(`${name}: ${initFunction} exists now, so remove its exception`);
-  else if (!exception && (!result.ok || result.blocked.length > 0)) problems.push(`${name}: superfunctions.initFunction: ${reasonOf(result)}`);
+  else if (!(exception ? result.missingExport : result.ok && result.blocked.length === 0)) problems.push(`${name}: superfunctions.initFunction: ${reasonOf(result)}`);
 }
 
 // An exception may only leave the list. A base without the list is the change that adds it.

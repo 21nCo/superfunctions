@@ -187,6 +187,11 @@ test("superfunctions.initFunction must name an exported function, or be an excep
   const code = source({ before: 'await import("pg").catch(() => {});' });
   await fails({ code, entry: { declaration: undefined, outside: "no server" } }, /initFunction: it called database driver pg/);
   await fails({ manifest: { superfunctions: { initFunction: "alsoGone" } }, list }, /its exception is for gone, but .* names alsoGone/);
+  await fails({ manifest, list, code: 'throw new Error("broken");', entry: { declaration: undefined, outside: "no server" } }, /initFunction: broken/);
+  const cli = { exports: undefined, ...manifest };
+  const outside = { declaration: undefined, outside: "no server" };
+  await passes({ manifest: cli, list, entry: outside }, /0 problem/);
+  await fails({ manifest: cli, entry: outside }, /initFunction: the package has no module to import/);
   await fails({ list: { initFunctions: { samplefn: { ...EXCEPTION, names: "samplefn" } } } }, /samplefn exists now, so remove its exception/);
   await fails({ manifest: { superfunctions: undefined }, list }, /has no superfunctions\.initFunction now/);
 });
@@ -218,6 +223,8 @@ test("a call inside another call's arguments is built, and a sample that needs a
   await passes({ ...inList, args: ["--filter=./samplefn/core", "--filter=./samplefn/one"] }, /: t_one\n/);
   const property = { ...withPlugins, files, entry: entryOf({ plugins: [], store: call("one", ["t_"]) }) };
   await passes({ ...property, args: ["--filter=./samplefn/core"] }, /did not build it: samplefn/);
+  const stores = { ...withPlugins, files, entry: entryOf({ plugins: [], stores: [call("one", ["t_"])] }) };
+  await passes({ ...stores, args: ["--filter=./samplefn/core"] }, /did not build it: samplefn/);
   const argument = { ...withPlugins, files, entry: entryOf({ plugins: [], store: call("two", [call("one", ["t_"])]) }) };
   await passes({ ...argument, args: ["--filter=./samplefn/core", "--filter=./samplefn/two"] }, /did not build it: samplefn/);
 });
