@@ -17,12 +17,15 @@ import type {
 import {
   AUTHFN_CACHE_TTL_SECONDS,
   createAuthFnCacheKey,
+  deleteCachedValue,
   getAuthFnCacheStore,
   getCachedJson,
   setCachedJson
 } from './cache.js';
 import {
   AuthFnConfigError,
+  AuthFnError,
+  AuthFnRegionLookupUnavailableError,
   AuthFnRegionMismatchError,
   AuthFnValidationError
 } from './errors.js';
@@ -35,6 +38,11 @@ import { emitAuthEvent, eventRequestId } from './observability.js';
 import { findUserById, findUserByPrimaryEmail } from './users.js';
 
 const multiRegionEnvironmentConfig = Symbol.for('authfn.multiRegionEnvironmentConfig');
+const REGION_LOOKUP_RELEASES = Symbol.for('authfn.regionLookupReleases');
+const REGION_CLAIM_FAILURE = Symbol.for('authfn.regionClaimFailure');
+const REGION_CLAIM_ATTEMPTS = 3;
+/** The sign-ups running now, by the id of the user each one created. */
+const runningSignUps = new Map<string, Map<symbol, unknown>>();
 
 export interface AuthFnMultiRegionEnvironmentResolver extends AuthFnEnvironmentResolver {
   readonly [multiRegionEnvironmentConfig]: MultiRegionPluginRuntimeConfig;
@@ -396,6 +404,11 @@ export async function registerUserRegion(
     user: Pick<AuthFnUserRecord, 'id' | 'primaryEmail'>;
     environment: AuthFnEnvironment;
     request?: Request;
+    /**
+     * Receives the claim's undo step, for `releaseRegisteredRegionLookup`.
+     * Defaults to the running sign-up that created this user.
+     */
+    operationState?: Map<symbol, unknown>;
   }
 ): Promise<AuthFnRegionProfileRecord | null> {
   const userIdLength = Array.from(input.user.id).length;
@@ -438,6 +451,8 @@ export async function registerUserRegion(
   };
 
   let insertedLookup = false;
+  let releaseLookup: (() => Promise<void>) | undefined;
+  const operationState = input.operationState ?? runningSignUps.get(input.user.id);
   if (input.user.primaryEmail) {
     const identifier = normalizeIdentifier(input.user.primaryEmail);
     const cacheKey = createAuthFnCacheKey(config, 'region', identifier);
@@ -451,18 +466,57 @@ export async function registerUserRegion(
       updatedAt: record.updatedAt
     };
 
-    if (pluginConfig.lookupStore && pluginConfig.routing?.mode !== 'gateway') {
-      const migratedRecord = await readLookupStoreRecord(pluginConfig.lookupStore, identifier);
-      const result = migratedRecord
-        ? { inserted: false, existing: serializeLookupRecord(migratedRecord) }
-        : await pluginConfig.lookupStore.setIfAbsent({
-            key: regionLookupStoreKey(identifier),
-            value: serializeLookupRecord(lookupRecord)
-          });
-      const existingRecord = parseLookupRecord(result.existing);
-      insertedLookup = result.inserted;
-      if (!result.inserted && existingRecord && !recordsReferToSameRegionUser(existingRecord, lookupRecord)) {
-        const existing = lookupFromRecord(existingRecord);
+    const store = pluginConfig.lookupStore;
+    if (store && pluginConfig.routing?.mode !== 'gateway') {
+      let conflict: AuthFnRegionLookupRecord | undefined;
+      if (operationState) {
+        let undoClaim: (() => Promise<void>) | undefined;
+        releaseLookup = async () => {
+          if (!undoClaim) return;
+          await undoClaim();
+          await deleteCachedValue(getAuthFnCacheStore(config), cacheKey);
+        };
+        registeredReleases(operationState).add(releaseLookup);
+        conflict = await claimRegionLookup(config, store, lookupRecord, (undo) => {
+          undoClaim = undo;
+        }).catch(async (error: unknown) => {
+          operationState.set(REGION_CLAIM_FAILURE, error);
+          // Drop the miss cached before the claim, so the next lookup asks the store.
+          await deleteCachedValue(getAuthFnCacheStore(config), cacheKey);
+          throw error;
+        });
+        if (!conflict) operationState.delete(REGION_CLAIM_FAILURE);
+      } else {
+        const migratedRecord = await readLookupStoreRecord(store, identifier);
+        const result = migratedRecord
+          ? { inserted: false, existing: serializeLookupRecord(migratedRecord) }
+          : await store.setIfAbsent({
+              key: regionLookupStoreKey(identifier),
+              value: serializeLookupRecord(lookupRecord)
+            });
+        const existingRecord = parseLookupRecord(result.existing);
+        insertedLookup = result.inserted;
+        if (!result.inserted && existingRecord) {
+          if (!recordsReferToSameRegionUser(existingRecord, lookupRecord)) {
+            conflict = existingRecord;
+          } else if (shouldRefreshExistingLookup(existingRecord, lookupRecord)) {
+            await store.set({
+              key: regionLookupStoreKey(identifier),
+              value: serializeLookupRecord(lookupRecord)
+            });
+          }
+        }
+      }
+      if (conflict) {
+        const existing = lookupFromRecord(conflict);
+        const mismatch = new AuthFnRegionMismatchError('Identifier is already registered in another region authority', {
+          identifier,
+          regionId: existing.regionId,
+          authority: existing.authority,
+          redirectTo: existing.authority,
+          continueLocally: false
+        });
+        operationState?.set(REGION_CLAIM_FAILURE, mismatch);
         await setCachedJson(getAuthFnCacheStore(config), {
           key: cacheKey,
           value: {
@@ -485,19 +539,7 @@ export async function registerUserRegion(
             authority: existing.authority
           }
         });
-        throw new AuthFnRegionMismatchError('Identifier is already registered in another region authority', {
-          identifier,
-          regionId: existing.regionId,
-          authority: existing.authority,
-          redirectTo: existing.authority,
-          continueLocally: false
-        });
-      }
-      if (!result.inserted && existingRecord && shouldRefreshExistingLookup(existingRecord, lookupRecord)) {
-        await pluginConfig.lookupStore.set({
-          key: regionLookupStoreKey(identifier),
-          value: serializeLookupRecord(lookupRecord)
-        });
+        throw mismatch;
       }
     }
   }
@@ -527,6 +569,21 @@ export async function registerUserRegion(
       const identifier = normalizeIdentifier(input.user.primaryEmail);
       await pluginConfig.lookupStore?.delete(regionLookupStoreKey(identifier));
       await getAuthFnCacheStore(config)?.delete(createAuthFnCacheKey(config, 'region', identifier));
+    } else if (releaseLookup) {
+      // Another registration of this user may have stored the profile that this
+      // entry belongs to. A sign-up that rolls the user back still releases it.
+      const committed = existing ? null : await findRegionProfileByUserId(config, userId).catch(() => null);
+      if (committed?.regionId !== record.regionId) {
+        // Keep the profile failure as the reported error.
+        await releaseLookup().catch((releaseError: unknown) => emitAuthEvent(config, {
+          type: 'authfn.region.lookup',
+          requestId: eventRequestId(input.request),
+          userId,
+          regionId: record.regionId,
+          outcome: 'release-failed',
+          metadata: { errorCode: readErrorCode(releaseError) }
+        }));
+      }
     }
     throw error;
   }
@@ -576,6 +633,195 @@ export async function registerUserRegion(
   }
 
   return record;
+}
+
+/**
+ * Lets `registerUserRegion` find the state of the sign-up that created
+ * `userId`, also when a custom hook does not pass it on. Returns the function
+ * that ends this.
+ */
+export function trackSignUpRegionLookups(userId: string, operationState: Map<symbol, unknown>): () => void {
+  runningSignUps.set(userId, operationState);
+  return () => {
+    runningSignUps.delete(userId);
+  };
+}
+
+/**
+ * Undoes the direct directory claims that `registerUserRegion` recorded in
+ * `operationState`, newest first, because undoing a claim can put the one it
+ * replaced back. An entry that another sign-up owns is never touched. Every
+ * undo runs, and then the first error is thrown.
+ */
+export async function releaseRegisteredRegionLookup(operationState: Map<symbol, unknown>): Promise<void> {
+  const errors: unknown[] = [];
+  for (const release of [...registeredReleases(operationState)].reverse()) {
+    await release().catch((error: unknown) => errors.push(error));
+  }
+  if (errors.length > 0) throw errors[0];
+}
+
+/** Throws the error of this sign-up's last claim when that claim failed, also if a hook swallowed it. */
+export function assertRegionLookupClaimed(operationState: Map<symbol, unknown>): void {
+  if (operationState.has(REGION_CLAIM_FAILURE)) throw operationState.get(REGION_CLAIM_FAILURE);
+}
+
+function registeredReleases(operationState: Map<symbol, unknown>): Set<() => Promise<void>> {
+  const registered = operationState.get(REGION_LOOKUP_RELEASES);
+  if (registered instanceof Set) return registered as Set<() => Promise<void>>;
+  const releases = new Set<() => Promise<void>>();
+  operationState.set(REGION_LOOKUP_RELEASES, releases);
+  return releases;
+}
+
+type RegionLookupStore = NonNullable<MultiRegionPluginRuntimeConfig['lookupStore']>;
+
+/** Receives the step that undoes a claim's latest write, if it landed. */
+type OnRegionClaimUndo = (undo: () => Promise<void>) => void;
+
+/**
+ * Claims the identifier for `record`. Returns the entry of another owner that
+ * holds it, or nothing once the identifier is this user's. Throws when the
+ * store shows neither.
+ *
+ * An entry is only ever changed by an atomic swap. A store without one keeps
+ * every entry, so an entry there that does not name this user, but no other
+ * owner either, makes the claim fail.
+ */
+async function claimRegionLookup(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  store: RegionLookupStore,
+  record: AuthFnRegionLookupRecord,
+  onUndo: OnRegionClaimUndo
+): Promise<AuthFnRegionLookupRecord | undefined> {
+  const key = regionLookupStoreKey(record.identifier);
+  // The claim id makes this value unique, so finding it proves this very write.
+  const value = JSON.stringify({ ...record, namespace: namespace(config), claimId: createIdentifier('claim') });
+
+  let held: string | null;
+  try {
+    const known = await readLookupStoreRecord(store, record.identifier);
+    // Only what the key holds now counts: `known` may have been released since.
+    held = known ? await store.get(key) : null;
+  } catch (cause) {
+    if (cause instanceof AuthFnError) throw cause;
+    throw new AuthFnRegionLookupUnavailableError({ cause });
+  }
+  for (let attempt = 0; attempt < REGION_CLAIM_ATTEMPTS; attempt += 1) {
+    if (held !== null) {
+      const existing = parseLookupRecord(held);
+      if (!existing) throw new AuthFnRegionLookupUnavailableError();
+      const sameOwner = recordsReferToSameRegionUser(existing, record);
+      // A concurrent registration can undo its own claim. Replace it only
+      // when the claim was made in this namespace at this authority.
+      if (sameOwner && existing.userId
+        && !(store.compareAndSet && matchesClaimScope(config, held, existing, record))) return undefined;
+      if (!sameOwner && !await isAbandonedLookup(config, held, existing, record)) return existing;
+      if (!store.compareAndSet) throw new AuthFnRegionLookupUnavailableError();
+    }
+    held = await writeRegionLookup(store, { key, expected: held, value }, onUndo);
+    if (held === value) return undefined;
+  }
+  throw new AuthFnRegionLookupUnavailableError();
+}
+
+function matchesClaimScope(
+  config: Pick<AuthFnRuntimeConfig, 'namespace'>,
+  stored: string,
+  existing: AuthFnRegionLookupRecord,
+  record: AuthFnRegionLookupRecord
+): boolean {
+  const claim = JSON.parse(stored) as { namespace?: unknown; claimId?: unknown };
+  return typeof claim.claimId === 'string'
+    && claim.namespace === namespace(config)
+    && normalizeAuthority(existing.authority) === normalizeAuthority(record.authority);
+}
+
+/**
+ * Whether the entry was left by a sign-up of this same region that was rolled
+ * back without undoing its claim: its user is not in this region's database,
+ * where the new user already holds the email.
+ */
+async function isAbandonedLookup(
+  config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>,
+  stored: string,
+  existing: AuthFnRegionLookupRecord,
+  record: AuthFnRegionLookupRecord
+): Promise<boolean> {
+  if (!existing.userId
+    || normalizeIdentifier(existing.identifier) !== record.identifier
+    || existing.regionId !== record.regionId
+    || !matchesClaimScope(config, stored, existing, record)) return false;
+  const owner = await findUserById(config, existing.userId).catch((cause: unknown) => {
+    throw new AuthFnRegionLookupUnavailableError({ cause });
+  });
+  return !owner;
+}
+
+/**
+ * Writes `value` when the key still holds `expected` (null: holds nothing) and
+ * returns what the key holds then.
+ */
+async function writeRegionLookup(
+  store: RegionLookupStore,
+  input: { key: string; expected: string | null; value: string },
+  onUndo: OnRegionClaimUndo
+): Promise<string> {
+  const { key, expected, value } = input;
+  const swap = store.compareAndSet?.bind(store);
+  if (swap) {
+    // Registered before the write, whose outcome may stay unknown. The value is
+    // unique, so this swap can be repeated and only ever changes this write.
+    // An entry of this user, or of no named user, gets its old value back.
+    const previous = parseLookupRecord(expected);
+    const restore = previous && (!previous.userId || previous.userId === parseLookupRecord(value)?.userId);
+    onUndo(async () => {
+      if (restore && expected) await swap({ key, expected: value, value: expected });
+      else await expireRegionLookup(swap, key, value);
+    });
+  }
+
+  let stored: string | null | undefined;
+  let cause: unknown;
+  try {
+    if (expected === null) {
+      const result = await store.setIfAbsent({ key, value });
+      stored = result.inserted ? value : result.existing;
+    } else if (swap) {
+      const result = await swap({ key, expected, value });
+      stored = result.updated ? value : result.existing;
+    }
+  } catch (error) {
+    cause = error;
+  }
+  if (!stored) {
+    // The store failed or did not name the holder, so read the key once more.
+    stored = await store.get(key).catch((error: unknown) => {
+      cause ??= error;
+      return null;
+    });
+  }
+  if (!stored) throw new AuthFnRegionLookupUnavailableError({ cause });
+  return stored;
+}
+
+/**
+ * Expires the entry only while the key still holds `current`. A store that
+ * ignores TTL keeps the named claim, which older regions never refresh over.
+ */
+async function expireRegionLookup(
+  swap: NonNullable<RegionLookupStore['compareAndSet']>,
+  key: string,
+  current: string
+): Promise<{ updated: boolean; existing?: string }> {
+  // In the past, so that a region whose clock is behind sees it expired too.
+  const result = await swap({ key, expected: current, value: current, ttlSeconds: -60 });
+  if (result.updated) {
+    // Some stores keep a value whose lifetime is not positive. Where the first
+    // swap expired the entry, this one finds nothing to change.
+    await swap({ key, expected: current, value: current, ttlSeconds: 0.001 }).catch(() => undefined);
+  }
+  return result;
 }
 
 function recordsReferToSameRegionUser(

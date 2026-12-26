@@ -272,7 +272,7 @@ A root key is a separate credential for a server that checks other people's keys
 | `{ type: 'tenant', userId, externalIdentity }` | One tenant: the keys that one owner issued for one `externalIdentity` (`userId: null` for unowned service keys) | That owner, or an operator |
 | `{ type: 'installation' }` | The whole installation: every key of the AuthFn `namespace` | An operator of the whole namespace |
 
-A root key has verification authority only. This release issues, authenticates, rotates and revokes root keys; AuthFn has no function or route yet that verifies another key with one.
+A root key has verification authority only. Trusted server code [verifies other keys](#verifying-a-key-with-a-root-key) with one; AuthFn has no route for that yet.
 
 ```ts
 import { authenticateRootApiKey, issueRootApiKey } from 'authfn/core/api-keys';
@@ -299,6 +299,39 @@ A signed-in user does the same for their own tenants with `POST /auth/api-keys/r
 
 Root keys need no schema change. Upgrade every TypeScript server that shares the table before you issue one. An older one refuses it as a credential, but lists it as an ordinary key, and its credential placement backfill stops at the row. The Python kernel refuses a root key too, lists it without its role, and cannot issue, authenticate or rotate one.
 
+### Verifying a key with a root key
+
+`verifyApiKey` checks a key that somebody presented to the holder of a root key. Give it what `authenticateRootApiKey` returned for that holder, with the same `config`:
+
+```ts
+import { authenticateRootApiKey, verifyApiKey } from 'authfn/core/api-keys';
+
+const root = await authenticateRootApiKey(config, rootSecret);
+if (!root) throw new Error('Not a root key');
+
+const result = await verifyApiKey(config, root, presentedSecret);
+if (result.code === 'allowed') {
+  // result.key: { keyId, userId, externalIdentity, expiresAt }
+  // result.scopes: what the key grants, for requireScopes
+}
+```
+
+| `code` | Meaning | Also returned |
+| --- | --- | --- |
+| `allowed` | The key authenticates now. | `key`, `scopes` |
+| `revoked` | The key was revoked. | `key` |
+| `expired` | The key's expiry has passed. | `key` |
+| `disabled` | The key is disabled, or its owner was deleted or is disabled. | `key` |
+| `invalid` | No key in the root key's scope. | nothing |
+
+- **The codes are stable**, and the first that applies in the order revoked, expired, disabled is returned.
+- **A key outside the root key's scope is `invalid`**, exactly like a value that is no key: another tenant's key, a root key, a mistyped secret. Such a key is not changed either. A tenant root key covers the keys with its `userId` and its `externalIdentity`, so a key without an `externalIdentity` is verified only by an installation root key.
+- **The checks are those of `authenticateApiKey`.** An allowed key is marked as used (`lastUsedAt`), and a key that is disabled or revoked during the call is refused when the change is stored before AuthFn reads the key a second time.
+- **`scopes` can hold `*` and `<owner>:*`.** Check them with `requireScopes(result, 'repo:read')`. A refused key has none.
+- **The result never contains** the secret, its hash, the display prefix, the name or the metadata. A database failure throws `AUTHFN_INTERNAL_ERROR` with a fixed message.
+
+Each completed call emits `authfn.api_key.verified` with the code as its `outcome`, the root key's ID and, unless the code is `invalid`, the key's ID. Pass `requestId` in the options to link the event to a request. The Python kernel has no such function.
+
 ## Multi-region credential placement
 
 On a regional cell that opts in with `credentialPlacement` in its multi-region settings, each user-owned key is indexed in the credential placement index before the key is returned, and its entry is retired when the key is revoked or removed by an account claim or deletion. The route and direct `createApiKey` and `revokeApiKeyById` calls given the cell's AuthFn runtime config do this; pass `credentialPlacement: null` to skip it, or pass a resolved placement when you call them with a storage-only config. If the index fails during issuance, or does not answer within three seconds, no key is stored or returned and the call fails with the retryable `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE`. If it fails after a revocation, or does not confirm the retirement within three seconds, the key stays revoked and the call fails with the retryable `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` (the route still emits `authfn.api_key.revoked`); repeat it to retire the entry. An account claim or deletion never holds its local removal back on the index: it revokes the user's keys, and removes the user's other access (sessions, OAuth grants, the account itself on deletion), before it retires the keys' entries once, then deletes the keys whose entries were retired. A key stored meanwhile is revoked before it returns. When the index fails or does not answer within a second, the revoked keys stay (deletion reports them in `counts.apiKeysAwaitingPlacementRetirement`) and the cell refuses them. The same holds when the keys cannot be read back after they are revoked: the claim or deletion still finishes, and deletion also reports `counts.credentialInventoriesAwaitingBackfill`. In either case, a backfill retires their entries and deletes the rows of a deleted account, and a repeated claim deletes a claimed account's rows. Deletion resolves the user's `identityKeyForUserId` before it deletes the user (waiting at most a second), so a resolver that loads the user still works; when a backfill can no longer resolve a deleted owner, it retires the key's entry under the identity the entry names and then deletes the row. Unowned service keys have no identity to route to, so they are never indexed and the canonical gateway does not route them. Run `backfillAuthFnCredentialPlacements` from `@authfn/multi-region` to index keys issued before the cell opted in; it also leaves the hash of every unexpired revoked key, and of every key whose owner was deleted, retired, so a stale write cannot index it again.
@@ -313,7 +346,7 @@ On a regional cell that opts in with `credentialPlacement` in its multi-region s
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
 | `AUTHFN_CONFLICT` | Changing, disabling or enabling a revoked key, moving a key's expiry later on a cell with credential placement, or rotating a key that is not active or already has a replacement. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | Creating, updating, enabling or rotating a key without the recent sign-in `recentAuthenticationSeconds` asks for. |
-| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it, or failed while a key was looked up to authenticate it. The message is fixed; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
+| `AUTHFN_INTERNAL_ERROR` | The database refused to store a key or a change of it, or failed while a key or its owner was looked up to authenticate or verify it. The message is fixed; the adapter's error text, which can hold the key's row, is dropped. The error's class and code are its `cause`, and are in the `authfn.request.failed` event, not in the response. |
 | `AUTHFN_CONFIG_INVALID` | Disabling or enabling a key while the ORM model has no `enabled` column. |
 | `AUTHFN_NOT_FOUND` | Reading, changing, rotating or revoking a key that does not exist or belongs to someone else, or issuing a root key for a scope that is not the caller's. |
 | `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
@@ -329,7 +362,7 @@ The cookie-session HTTP routes emit these events:
 - `authfn.api_key.rotated`
 - `authfn.api_key.revoked`
 
-Trusted persistence helpers do not emit them; direct service-key lifecycle auditing is the application's responsibility.
+`verifyApiKey` emits `authfn.api_key.verified`. The other trusted persistence helpers emit no event; direct service-key lifecycle auditing is the application's responsibility.
 
 ## Quick UI: list and revoke keys
 

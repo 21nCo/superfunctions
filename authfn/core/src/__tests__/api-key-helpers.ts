@@ -43,6 +43,9 @@ export type Setup = Awaited<ReturnType<typeof setup>>;
 const open: Database.Database[] = [];
 afterEach(() => open.splice(0).forEach((sqlite) => sqlite.close()));
 
+/** The connection behind the last SQLite database of the test, for a row no adapter would write. */
+export const openSqlite = () => open[open.length - 1]!;
+
 export function createDatabase(kind: 'memory' | 'sqlite'): TestDatabase {
   if (kind === 'memory') return memoryAdapter({ debug: false });
   const sqlite = new Database(':memory:');
