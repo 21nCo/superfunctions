@@ -426,6 +426,7 @@ function mergeParameters(
       }
       const source = listSource.member(String(index));
       refuseRefSiblings(source, PARAMETER_FIELDS, `${entry.in} parameter '${entry.name}' of '${pathTemplate}'`);
+      statedFields(source, ["name", "in"]);
       if (entry.in === "header" && isIgnoredHeaderParameter(entry.name)) continue;
       const supported: SupportedParameterObject = { ...entry, in: entry.in };
       const key = `${supported.in}:${supported.in === "header" ? supported.name.toLowerCase() : supported.name}`;

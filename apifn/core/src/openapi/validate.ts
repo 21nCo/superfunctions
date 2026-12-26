@@ -64,6 +64,8 @@ interface TakenName {
   ref: string;
   source: ReferenceDocument;
   path?: ReferencePath;
+  /** How the object with the `$ref` is read. */
+  mode: OpenAPIReferenceMode;
   tokens: readonly string[];
 }
 
@@ -282,7 +284,9 @@ const COMPONENT_MAPS = [
 
 /** The keywords under which a schema states schemas of its own: by name or index, or directly. */
 const SCHEMA_MAPS = new Set(["$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "prefixItems", "allOf", "anyOf", "oneOf"]);
-const SUBSCHEMAS = new Set(["items", "additionalProperties", "contains", "contentSchema", "not", "if", "then", "else"]);
+const SUBSCHEMAS = new Set([
+  "items", "additionalProperties", "propertyNames", "contains", "contentSchema", "unevaluatedItems", "unevaluatedProperties", "not", "if", "then", "else",
+]);
 
 /** Whether the tokens lead from a schema to one of its own. Such a schema stands beside a `$ref` and replaces nothing. */
 function leadToSubschema([keyword, ...rest]: readonly string[]): boolean {
@@ -292,7 +296,7 @@ function leadToSubschema([keyword, ...rest]: readonly string[]): boolean {
 }
 
 /** Objects are prepared once for each way they are read. In a schema, a custom keyword holds no Reference Object. */
-const contextOf = ({ mode, inSchema }: Pick<ReferenceTarget, "mode" | "inSchema">) => (inSchema && mode !== "node" ? `${mode} in schema ` : mode);
+const contextOf = ({ mode, inSchema }: Pick<ReferenceTarget, "mode" | "inSchema">) => (inSchema ? `${mode} in schema ` : mode);
 
 function hasReference(value: unknown): value is { $ref: string } {
   return typeof value === "object" && value !== null && typeof Reflect.get(value, "$ref") === "string";
@@ -390,7 +394,7 @@ function prepareReferences(
     let inExtension = false;
     /** The names taken so far and, unless this is example data, one beside this `$ref`. */
     const takenBeside = (ref: string): readonly TakenName[] =>
-      mode === "literal" && !inExtension ? taken : [...taken, { ref, source, path, tokens: [] }];
+      mode === "literal" && !inExtension ? taken : [...taken, { ref, source, path, mode, tokens: [] }];
     const matched: string[] = [];
     const unresolved = (index: number, target?: "reference"): PointerLookup =>
       ({ tokens: [...matched, ...tokens.slice(index)], target });
@@ -574,7 +578,7 @@ function prepareReferences(
       const { target } = lookupPointer(destination.source, destination.fragment);
       if (!target || target === "reference") break;
       current = target;
-      replaced ??= target.taken?.find((name) => !(start.inSchema && leadToSubschema(name.tokens)) && replacesDefinition(name));
+      replaced ??= target.taken?.find((name) => !(start.inSchema && name.mode === "node" && leadToSubschema(name.tokens)) && replacesDefinition(name));
     }
     const { value, source } = current;
     return {
