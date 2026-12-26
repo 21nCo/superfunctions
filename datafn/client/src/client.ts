@@ -2627,6 +2627,25 @@ export function createDatafnClient<S extends DatafnSchema>(
             );
           };
         }
+        if (prop === "relation") {
+          return (relationName: string) => {
+            const relation = () => realClient.table(typedTableName).relation(relationName);
+            return {
+              query: (id: string, q?: any) => relation().query(id, q),
+              signal: (id: string, q?: any, options?: DatafnSignalOptions) => {
+                const { version } = realClient.table(typedTableName) as any;
+                const ownQuery = snapshotReadPayload(q);
+                return liveRegistry.getOrCreateTableSignal(
+                  tableName,
+                  version,
+                  { ...ownQuery, resource: tableName, version, relation: relationName, id },
+                  options,
+                  () => relation().signal(id, ownQuery, options),
+                );
+              },
+            };
+          };
+        }
         // Delegate all other property accesses to the current realClient's raw table.
         // This ensures non-signal methods (mutate, query, subscribe) are always bound
         // to the current underlying client, not a stale snapshot.
@@ -2727,9 +2746,10 @@ export function createDatafnClient<S extends DatafnSchema>(
       ...storageOverride,
     };
     let nextClient: DatafnClient<S> | undefined;
+    const namespaceChanged = newConfig.namespace !== currentConfig.namespace;
 
     try {
-      const previousScope = newConfig.namespace === currentConfig.namespace ? undefined : lifecycle;
+      const previousScope = namespaceChanged ? lifecycle : undefined;
       nextClient = _buildRawClient(newConfig, nextLifecycle, previousScope);
       if (newConfig.sync?.mode === "sync") {
         await nextClient.sync.start();
@@ -2750,7 +2770,7 @@ export function createDatafnClient<S extends DatafnSchema>(
 
     // Rebind all LiveSignals to the new realClient BEFORE notifying subscribers (PROXY-006).
     // Ordering is critical: factories use the updated realClient, and subscribers see rebound signals.
-    liveRegistry.rebindAll();
+    liveRegistry.rebindAll(namespaceChanged);
 
     // Notify subscribers with the stable outer proxy
     for (const fn of subscribers) {

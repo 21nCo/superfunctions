@@ -234,10 +234,11 @@ function toSvelteStoreDirect<T>(
   return readable<DatafnSvelteValue<T>>(
     initialValue,
     (set) => {
-      let lastValue: DatafnSvelteValue<T> = initialValue;
+      let lastValue: DatafnSvelteValue<T> = createValue(readNow(signal));
+      set(lastValue);
       const emit = (value: T) => {
         const nextValue = createValue(value);
-        if (areSvelteValuesEqual(lastValue, nextValue, options.equals)) return;
+        if (areSvelteValuesEqual(lastValue, nextValue, options)) return;
         lastValue = nextValue;
         set(nextValue);
       };
@@ -263,20 +264,24 @@ function toSvelteStoreSignalFactory<T>(
     nextCursor: null,
   };
 
+  // A store opened again uses a signal it has had before: nothing to defer.
+  let started = false;
   return readable<DatafnSvelteValue<T>>(
     initialValue,
     (set) => {
       let currentSignal: DatafnSignal<T> | null = null;
       let currentUnsubSignal: (() => void) | null = null;
       let lastValue: DatafnSvelteValue<T> = initialValue;
+      set(initialValue);
 
       const emit = (nextValue: DatafnSvelteValue<T>) => {
-        if (areSvelteValuesEqual(lastValue, nextValue, options.equals)) return;
+        if (areSvelteValuesEqual(lastValue, nextValue, options)) return;
         lastValue = nextValue;
         set(nextValue);
       };
 
       const start = () => {
+        started = true;
         currentSignal = signalFactory();
 
         const createValue = (data: T) => ({
@@ -293,7 +298,7 @@ function toSvelteStoreSignalFactory<T>(
         });
       };
 
-      const cancelStart = scheduleStart(options.defer, start);
+      const cancelStart = scheduleStart(started ? undefined : options.defer, start);
 
       return () => {
         cancelStart();
@@ -328,9 +333,10 @@ function toSvelteStoreFactory<T, C>(
       let currentSignal: DatafnSignal<T> | null = null;
       let currentUnsubSignal: (() => void) | null = null;
       let lastValue: DatafnSvelteValue<T> = initialValue;
+      set(initialValue);
 
       const emit = (nextValue: DatafnSvelteValue<T>) => {
-        if (areSvelteValuesEqual(lastValue, nextValue, options.equals)) return;
+        if (areSvelteValuesEqual(lastValue, nextValue, options)) return;
         lastValue = nextValue;
         set(nextValue);
       };
@@ -373,19 +379,22 @@ function toSvelteDataStoreSignalFactory<T>(
     options.initialData,
   );
 
+  let started = false;
   return readable<T | undefined>(
     initialValue,
     (set) => {
       let currentUnsubSignal: (() => void) | null = null;
       let lastValue: T | undefined = initialValue;
+      set(initialValue);
 
       const emit = (nextValue: T | undefined) => {
-        if (areDataValuesEqual(lastValue, nextValue, options.equals)) return;
+        if (areDataValuesEqual(lastValue, nextValue, options)) return;
         lastValue = nextValue;
         set(nextValue);
       };
 
       const start = () => {
+        started = true;
         const currentSignal = signalFactory();
         emit(normalizeData(currentSignal.get(), options.initialData));
 
@@ -394,7 +403,7 @@ function toSvelteDataStoreSignalFactory<T>(
         });
       };
 
-      const cancelStart = scheduleStart(options.defer, start);
+      const cancelStart = scheduleStart(started ? undefined : options.defer, start);
 
       return () => {
         cancelStart();
@@ -416,9 +425,10 @@ function toSvelteDataStoreDirect<T>(
   return readable<T | undefined>(
     initialValue,
     (set) => {
-      let lastValue: T | undefined = initialValue;
+      let lastValue: T | undefined = normalizeData(readNow(signal), options.initialData);
+      set(lastValue);
       const emit = (nextValue: T | undefined) => {
-        if (areDataValuesEqual(lastValue, nextValue, options.equals)) return;
+        if (areDataValuesEqual(lastValue, nextValue, options)) return;
         lastValue = nextValue;
         set(nextValue);
       };
@@ -447,9 +457,10 @@ function toSvelteDataStoreFactory<T, C>(
     (set) => {
       let currentUnsubSignal: (() => void) | null = null;
       let lastValue: T | undefined = initialValue;
+      set(initialValue);
 
       const emit = (nextValue: T | undefined) => {
-        if (areDataValuesEqual(lastValue, nextValue, options.equals)) return;
+        if (areDataValuesEqual(lastValue, nextValue, options)) return;
         lastValue = nextValue;
         set(nextValue);
       };
@@ -473,31 +484,49 @@ function toSvelteDataStoreFactory<T, C>(
   );
 }
 
+/** A derived signal's function can throw; the signal reports that once followed. */
+function readNow<T>(signal: DatafnSignal<T>): T {
+  try {
+    return signal.get();
+  } catch {
+    return undefined as T;
+  }
+}
+
 function normalizeData<T>(data: T, initialData?: T): T {
   const value = data ?? initialData;
   if (Array.isArray(value)) return [...value] as T;
   return value as T;
 }
 
+/** Whether the data is what a store shows for a signal without a value. */
+function isPlaceholder(data: unknown, initialData: unknown): boolean {
+  if (data === undefined || Object.is(data, initialData)) return true;
+  return Array.isArray(data) && Array.isArray(initialData) &&
+    data.length === initialData.length && data.every((item, index) => Object.is(item, initialData[index]));
+}
+
 function areSvelteValuesEqual<T>(
   previous: DatafnSvelteValue<T>,
   next: DatafnSvelteValue<T>,
-  equals?: (previous: T | undefined, next: T | undefined) => boolean,
+  options: ToSvelteStoreOptions<T>,
 ): boolean {
   return (
     previous.loading === next.loading &&
     previous.refreshing === next.refreshing &&
     previous.error === next.error &&
     previous.nextCursor === next.nextCursor &&
-    areDataValuesEqual(previous.data, next.data, equals)
+    areDataValuesEqual(previous.data, next.data, options)
   );
 }
 
 function areDataValuesEqual<T>(
   previous: T | undefined,
   next: T | undefined,
-  equals?: (previous: T | undefined, next: T | undefined) => boolean,
+  options: ToSvelteStoreOptions<T>,
 ): boolean {
+  const { equals, initialData } = options;
+  if (isPlaceholder(previous, initialData) !== isPlaceholder(next, initialData)) return false;
   return equals ? equals(previous, next) : Object.is(previous, next);
 }
 
