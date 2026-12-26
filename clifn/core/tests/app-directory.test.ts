@@ -17,9 +17,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createCliAuth } from "../src/auth/index.js";
 import { CliAuthError } from "../src/auth/oauth.js";
 import { withSessionLock } from "../src/auth/session-lock.js";
 import { createProjectConfig, InvalidConfigError } from "../src/config.js";
+import { createCredentialStore } from "../src/credentials.js";
 import { ensureAppDir, resolveAppPaths } from "../src/paths.js";
 import { settleCacheWrites } from "../src/update-check-cache.js";
 import { startUpdateCheck, type UpdateCheckFetch } from "../src/update-check.js";
@@ -187,6 +189,26 @@ describe("path spellings that would resolve the link", () => {
   });
 });
 
+describe("login with a linked credential directory", () => {
+  it.each(["browser", "device"] as const)("rejects the %s flow before the profile, the issuer and the user", async (flow) => {
+    const target = join(root, "elsewhere");
+    // Read through the link, this profile would give `credential_profile_conflict`.
+    createCredentialStore(join(target, "credentials")).setProfile("clifn-oauth", {
+      backend: "https://example.test",
+      key: "test-api-key",
+    });
+    symlinkSync(target, join(root, APP), "dir");
+    const contacts = { fetch: vi.fn<typeof fetch>(), promptDevice: vi.fn(), openBrowser: vi.fn() };
+    const auth = createCliAuth({ appName: APP, paths: { env: appEnv() }, keychain: false, ...contacts });
+
+    await expect(
+      auth.login({ issuer: "https://issuer.example.test", clientId: "test-client", scopes: ["test:read"], flow }),
+    ).rejects.toMatchObject({ name: "CliAuthError", code: "credential_directory_symlink" });
+    for (const contact of Object.values(contacts)) expect(contact).not.toHaveBeenCalled();
+    expect(readdirSync(target)).toEqual(["credentials"]);
+  });
+});
+
 describe("{ appName, fileName } subdirectories", () => {
   const store = () => createProjectConfig({ appName: APP, env: appEnv(), fileName: "profiles/team/dev.json" });
 
@@ -290,14 +312,16 @@ describe("update check with a linked state directory", () => {
   const now = Date.UTC(2026, 10, 1);
   const tty = { isTTY: true };
 
-  async function run() {
+  async function run(timeoutMs?: number) {
     asyncReads.length = 0;
     const fetch = vi.fn<UpdateCheckFetch>(async () => new Response(JSON.stringify({ latest: "1.3.0" })));
     const notice = await startUpdateCheck({
-      name: APP, currentVersion: "1.2.0", appName: APP, env: appEnv(), fetch, now: () => now,
+      name: APP, currentVersion: "1.2.0", appName: APP, env: appEnv(), fetch, now: () => now, timeoutMs,
       terminal: { stdin: tty, stdout: tty, stderr: tty },
     }).notice();
     await settleCacheWrites();
+    // With no time left, notice() answers before the check has looked at the directory.
+    if (timeoutMs === 0) await new Promise((resolve) => setTimeout(resolve, 100));
     return { notice, requests: fetch.mock.calls.length, reads: asyncReads.length };
   }
 
@@ -320,6 +344,16 @@ describe("update check with a linked state directory", () => {
     } else {
       expect(existsSync(target)).toBe(false);
     }
+  });
+
+  it("starts no request once the deadline has passed", async () => {
+    const target = join(root, "elsewhere");
+    const state = resolveAppPaths(APP, { env: appEnv() }).state;
+    mkdirSync(target);
+    mkdirSync(dirname(state), { recursive: true });
+    symlinkSync(target, state, "dir");
+
+    expect(await run(0)).toEqual({ notice: null, requests: 0, reads: 0 });
   });
 
   it("reads and writes the cache of a real directory", async () => {

@@ -1,6 +1,7 @@
 // CLI-67 Done check: runs with `node --test` and no installed dependencies.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
@@ -13,6 +14,30 @@ const forms = [
   ["async", (directory) => preparePrivateDirectory(directory, owner)],
 ];
 const mode = (directory) => statSync(directory).mode & 0o777;
+
+/** Runs `prepare(directory)`, calling `exchange` once, right after the check has seen the created directory. */
+async function prepareWithExchange(prepare, directory, exchange) {
+  const originals = { sync: fs.lstatSync, async: fs.promises.lstat };
+  let exchanged = false;
+  const checked = (entry, info) => {
+    if (!exchanged && entry === directory && info?.isDirectory()) {
+      exchanged = true;
+      exchange();
+    }
+    return info;
+  };
+  fs.lstatSync = (entry, ...rest) => checked(entry, originals.sync(entry, ...rest));
+  fs.promises.lstat = async (entry, ...rest) => checked(entry, await originals.async(entry, ...rest));
+  syncBuiltinESMExports();
+  try {
+    await prepare(directory);
+  } finally {
+    fs.lstatSync = originals.sync;
+    fs.promises.lstat = originals.async;
+    syncBuiltinESMExports();
+    assert.ok(exchanged);
+  }
+}
 
 let root;
 beforeEach(() => {
@@ -71,6 +96,27 @@ for (const [form, prepare] of forms) {
     }
     assert.equal(mode(directory), 0o700);
   });
+
+  for (const [kind, rejection] of [
+    ["a link", { code: "TEST_SYMLINK" }],
+    ["another directory", { message: /^The test directory '.*' was replaced while it was being created/ }],
+  ]) {
+    test(`${form}: ${kind} that replaces the checked directory is rejected and the other target keeps its mode`, posixOnly, async () => {
+      const directory = join(root, "app");
+      const other = join(root, "other");
+      mkdirSync(other);
+      chmodSync(other, 0o750);
+      const openHandles = readdirSync("/dev/fd").length;
+      const exchange = () => {
+        renameSync(directory, join(root, "created"));
+        if (kind === "a link") symlinkSync(other, directory, "dir");
+        else renameSync(other, directory);
+      };
+      await assert.rejects(prepareWithExchange(prepare, directory, exchange), rejection);
+      assert.equal(mode(directory), 0o750);
+      assert.equal(readdirSync("/dev/fd").length, openHandles);
+    });
+  }
 
   test(`${form}: a linked parent is followed`, async () => {
     mkdirSync(join(root, "real"));

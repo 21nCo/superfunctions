@@ -1,6 +1,16 @@
 // The no-follow check for per-user directories (CLI-31, CLI-67). Internal: not in the package's exports.
-import { chmodSync, lstatSync, mkdirSync, type Stats } from "node:fs";
-import { chmod, lstat, mkdir } from "node:fs/promises";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  type BigIntStats,
+} from "node:fs";
+import { chmod, lstat, mkdir, open, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
 /** What the owner of a directory reports: its own error for a symbolic link, and its name for the `ENOTDIR` message. */
@@ -9,17 +19,56 @@ export interface PrivateDirectoryOwner {
   symlinkError(): Error;
 }
 
-/** One filesystem call of the check. Its result, or its error, is handed back to `directorySteps`. */
-type Step = { call: "lstat" | "mkdir" | "mkdirParents" | "chmod"; path: string };
-type Steps<T> = Generator<Step, T, Stats | undefined>;
+/**
+ * One filesystem call of the check. Its result, or its error, is handed back to `directorySteps`. The `Handle` calls
+ * act on the directory the last `openHandle` opened.
+ */
+type Step = {
+  call: "lstat" | "mkdir" | "mkdirParents" | "chmod" | "openHandle" | "statHandle" | "chmodHandle" | "closeHandle";
+  path: string;
+};
+type Steps<T> = Generator<Step, T, BigIntStats | undefined>;
+
+const PRIVATE_MODE = 0o700;
+/** Opens a directory without following a link. The flags are missing on Windows, which does not use the handle. */
+const DIRECTORY_FLAGS = constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
 
 /** The entry at `path` itself, or undefined when there is none. */
-function* entryAt(path: string): Steps<Stats | undefined> {
+function* entryAt(path: string): Steps<BigIntStats | undefined> {
   try {
     return yield { call: "lstat", path };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
+  }
+}
+
+/**
+ * Sets the mode of the directory just created and checked, through a handle on it, so an entry that replaced it in the
+ * meantime keeps its mode: a link there is reported as a link, anything else as a plain error.
+ */
+function* makePrivate(directory: string, checked: BigIntStats, owner: PrivateDirectoryOwner): Steps<void> {
+  if (process.platform === "win32") {
+    yield { call: "chmod", path: directory };
+    return;
+  }
+  try {
+    yield { call: "openHandle", path: directory };
+  } catch (error) {
+    if ((yield* entryAt(directory))?.isSymbolicLink()) throw owner.symlinkError();
+    throw error;
+  }
+  try {
+    const opened = yield { call: "statHandle", path: directory };
+    if (opened?.dev !== checked.dev || opened.ino !== checked.ino) {
+      if ((yield* entryAt(directory))?.isSymbolicLink()) throw owner.symlinkError();
+      throw new Error(`The ${owner.label} '${directory}' was replaced while it was being created, so it was not used.`);
+    }
+    // Usually `mkdir` already gave this mode. Node's permission model refuses every change through a handle, so one is
+    // made only when it is needed.
+    if ((opened.mode & 0o7777n) !== BigInt(PRIVATE_MODE)) yield { call: "chmodHandle", path: directory };
+  } finally {
+    yield { call: "closeHandle", path: directory };
   }
 }
 
@@ -52,37 +101,60 @@ function* directorySteps(requested: string, owner: PrivateDirectoryOwner): Steps
       path: directory,
     });
   }
-  if (created) yield { call: "chmod", path: directory };
+  if (created) yield* makePrivate(directory, info, owner);
 }
 
-function performSync({ call, path }: Step): Stats | undefined {
-  if (call === "lstat") return lstatSync(path);
-  if (call === "chmod") chmodSync(path, 0o700);
-  else mkdirSync(path, { recursive: call === "mkdirParents", mode: 0o700 });
-  return undefined;
+/** Performs the steps of one check synchronously. */
+function syncPerformer(): (step: Step) => BigIntStats | undefined {
+  let handle = -1;
+  return ({ call, path }) => {
+    switch (call) {
+      case "lstat": return lstatSync(path, { bigint: true });
+      case "statHandle": return fstatSync(handle, { bigint: true });
+      case "openHandle": handle = openSync(path, DIRECTORY_FLAGS); break;
+      case "chmodHandle": fchmodSync(handle, PRIVATE_MODE); break;
+      case "closeHandle": closeSync(handle); break;
+      case "chmod": chmodSync(path, PRIVATE_MODE); break;
+      default: mkdirSync(path, { recursive: call === "mkdirParents", mode: PRIVATE_MODE });
+    }
+    return undefined;
+  };
 }
 
-async function perform({ call, path }: Step): Promise<Stats | undefined> {
-  if (call === "lstat") return lstat(path);
-  if (call === "chmod") await chmod(path, 0o700);
-  else await mkdir(path, { recursive: call === "mkdirParents", mode: 0o700 });
-  return undefined;
+/** Performs the steps of one check without blocking the event loop. */
+function asyncPerformer(): (step: Step) => Promise<BigIntStats | undefined> {
+  let handle: FileHandle | undefined;
+  return async ({ call, path }) => {
+    switch (call) {
+      case "lstat": return lstat(path, { bigint: true });
+      case "statHandle": return handle?.stat({ bigint: true });
+      case "openHandle": handle = await open(path, DIRECTORY_FLAGS); break;
+      case "chmodHandle": await handle?.chmod(PRIVATE_MODE); break;
+      case "closeHandle": await handle?.close(); break;
+      case "chmod": await chmod(path, PRIVATE_MODE); break;
+      default: await mkdir(path, { recursive: call === "mkdirParents", mode: PRIVATE_MODE });
+    }
+    return undefined;
+  };
 }
 
 /**
  * Creates `requested` (and missing parents) with mode `0o700`, then checks the final entry with `lstat`, which never
  * follows a link: a symbolic link there, dangling or not, is rejected with the owner's error and nothing is created
  * through it. A non-directory is rejected with `ENOTDIR`. A real directory that already exists is used as it is; its
- * permissions are the caller's to manage. Only a directory this call created is set to `0o700`. A cooperating process
- * creating the same directory at the same time is tolerated.
+ * permissions are the caller's to manage. Only when this call created the directory is it set to `0o700`, through a
+ * handle on the entry `lstat` checked; an entry that takes its place after that check keeps its mode and the call
+ * fails. Missing parents are requested with `0o700`, less what the umask removes. A cooperating process creating the
+ * same directory at the same time is tolerated.
  */
 export function preparePrivateDirectorySync(requested: string, owner: PrivateDirectoryOwner): void {
   const steps = directorySteps(requested, owner);
+  const perform = syncPerformer();
   let step = steps.next();
   while (!step.done) {
-    let result: Stats | undefined;
+    let result: BigIntStats | undefined;
     try {
-      result = performSync(step.value);
+      result = perform(step.value);
     } catch (error) {
       step = steps.throw(error);
       continue;
@@ -94,9 +166,10 @@ export function preparePrivateDirectorySync(requested: string, owner: PrivateDir
 /** `preparePrivateDirectorySync` without blocking the event loop, for callers that run beside the command's work. */
 export async function preparePrivateDirectory(requested: string, owner: PrivateDirectoryOwner): Promise<void> {
   const steps = directorySteps(requested, owner);
+  const perform = asyncPerformer();
   let step = steps.next();
   while (!step.done) {
-    let result: Stats | undefined;
+    let result: BigIntStats | undefined;
     try {
       result = await perform(step.value);
     } catch (error) {

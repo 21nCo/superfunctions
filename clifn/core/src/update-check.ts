@@ -79,7 +79,9 @@ export interface UpdateCheck {
    * So the notice is given at most once per `intervalMs`: a claim counts as the delivery, and a run that claims it and
    * never shows it (the action crashes, the process exits, `notice()` is never called) uses up that interval's notice.
    * Two processes whose claim reads both come before either one's claim is written (the window from one run's claim
-   * read to its rename) may both claim it: the last-rename-wins boundary of concurrent instances.
+   * read to its rename) may both claim it: the last-rename-wins boundary of concurrent instances. When the state
+   * directory is a symbolic link, no claim is recorded, so the limit holds within this process only and another
+   * process can give the same notice again.
    */
   notice(): Promise<string | null>;
   /**
@@ -233,9 +235,9 @@ interface RequestPlan {
 }
 
 /** One registry request, bounded by the remaining timeout even when `fetch` ignores its signal. */
-async function requestLatest(plan: RequestPlan): Promise<CacheEntry> {
+async function requestLatest(plan: RequestPlan, remainingMs = plan.remainingMs()): Promise<CacheEntry> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(0, plan.remainingMs()));
+  const timer = setTimeout(() => controller.abort(), Math.max(0, remainingMs));
   const aborted = abortRejection(controller.signal);
   aborted.catch(() => undefined);
   try {
@@ -290,7 +292,11 @@ async function runCheck(plan: CheckPlan): Promise<CheckResult> {
   const file = join(plan.stateDir, UPDATE_CHECK_FILE);
   // Checked once, before any read. A cache write reads the file first, so none is queued for a linked directory either.
   if (await isLinkedDirectory(plan.stateDir)) {
-    return { ...resultFor(plan, await requestLatest(plan), []), skipsCache: true };
+    // No cache could keep an answer that comes after the deadline, so no request starts once it has passed.
+    // One clock reading decides this and bounds the request.
+    const remainingMs = plan.remainingMs();
+    if (!(remainingMs > 0)) return { notice: null, entry: null, seen: [], skipsCache: true };
+    return { ...resultFor(plan, await requestLatest(plan, remainingMs), []), skipsCache: true };
   }
   const cached = await readCache(file);
   const now = plan.now();
@@ -380,6 +386,8 @@ function planCheck(options: UpdateCheckOptions): CheckPlan | null {
  * non-empty value, and when `currentVersion` is outside the version grammar. A cached result younger than
  * `intervalMs` is used without a request, and a notice is given at most once per `intervalMs` (claimed when the check
  * settles; two processes whose claim reads both come before either claim is written may both give it; see `notice()`).
+ * A state directory that is a symbolic link is neither read nor written: a later run asks the registry again,
+ * and the notice can repeat between processes.
  * Otherwise it sends `GET <registry>/-/package/<name>/dist-tags` with `Accept: application/json` and stores `{ checkedAt, latest }`, or `{ checkedAt, error: true }` for a network error,
  * a status other than 200, a body that is not JSON or has no valid `latest`, or a timeout, in
  * `<state>/update-check.json`, written atomically. A notice is given only when `latest` is a release greater than

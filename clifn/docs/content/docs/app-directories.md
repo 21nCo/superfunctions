@@ -13,19 +13,19 @@ Use the same app name for your settings, credentials and update check. Pick one 
 
 Empty or relative overrides fall back to the home-based paths. Windows roots can be drive-absolute or UNC shares. Drive-relative, device and extended-length paths fall back to the defaults. If a fallback needs a home directory and it is unusable, resolution throws `CLIFN_INVALID_HOME_DIRECTORY`.
 
-`resolveAppPaths` only computes names. Call `ensureAppDir` before writing your own files. It creates missing directories and parents with mode `0700` on POSIX, accepts an existing directory without changing its mode, and reports `ENOTDIR` for a file at the target.
+`resolveAppPaths` only computes names. Call `ensureAppDir` before writing your own files. On POSIX, a directory it creates gets mode `0700`. Missing parents are requested with mode `0700` too, but the system's umask can take rights away from them. It accepts an existing directory without changing its mode and reports `ENOTDIR` for a file at the target.
 
 ## Linked directories
 
-CliFn does not write per-user files through a symbolic link at the app directory itself, whether or not the link's target exists. If a dotfiles manager links `~/.config/my-cli`, replace the link with a real directory. A link higher up, such as `~/.config`, still works.
+The callers in the table below do not write per-user files through a symbolic link at the app directory itself, whether or not the link's target exists. For `createProjectConfig`, this covers the config directory it derives from `{ appName }`, not a file location you name yourself with `path` or `cwd`. If a dotfiles manager links `~/.config/my-cli`, replace the link with a real directory. A link higher up, such as `~/.config`, still works.
 
 | Caller | Result for a linked directory |
 | --- | --- |
 | `ensureAppDir` | Rejects with code `CLIFN_APP_DIR_SYMLINK` |
 | `createProjectConfig({ appName })` | `write` and `set` throw `InvalidConfigError`, also for a linked subdirectory named in `fileName` |
 | `createCredentialStore` | Writes throw `CLIFN_CREDENTIAL_DIRECTORY_SYMLINK` |
-| `@clifn/core/auth` | Rejects with code `credential_directory_symlink` |
-| Update check | Skips its cache and lets the command continue |
+| `@clifn/core/auth` | Rejects with code `credential_directory_symlink`; `login` does so before it contacts the issuer |
+| Update check | Skips its cache and lets the command continue. The notice can repeat from one run to the next |
 
 ## Save a setting
 

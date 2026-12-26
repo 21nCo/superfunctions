@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { preparePrivateDirectorySync } from "../private-directory.js";
+import { finalDirectoryPath, preparePrivateDirectorySync } from "../private-directory.js";
 import { CliAuthError } from "./oauth.js";
 
 const lockWaitMs = 60_000;
@@ -15,6 +15,20 @@ export function storeError(): CliAuthError {
 
 function directorySymlinkError(): CliAuthError {
   return new CliAuthError("credential_directory_symlink", "The CLI credential directory is a symbolic link, so it was not used.");
+}
+
+/**
+ * Rejects a credential file whose directory is already a link, without creating anything, so a login fails before it
+ * involves the issuer or the user. `withSessionLock` still makes the full check.
+ */
+export function rejectLinkedCredentialDirectory(path: string): void {
+  let linked = false;
+  try {
+    linked = lstatSync(finalDirectoryPath(dirname(path))).isSymbolicLink();
+  } catch {
+    // A missing or unreadable directory is reported by the calls that use it.
+  }
+  if (linked) throw directorySymlinkError();
 }
 
 export function hasCode(error: unknown, code: string): boolean {
