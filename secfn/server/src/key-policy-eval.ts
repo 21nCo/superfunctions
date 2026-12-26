@@ -34,6 +34,18 @@ export interface KeyPolicyEvaluatorConfig<TRequest> {
   /** The address of the request's connection, as the transport reports it, and its headers. */
   readonly connection: (request: TRequest) => ClientAddressRequest;
   readonly ipPolicies: Pick<KeyIpPolicyService, "check">;
+  /** Where to report each decision. Without it nothing is reported. */
+  readonly events?: KeyPolicyEvents<TRequest>;
+}
+
+export interface KeyPolicyEvents<TRequest> {
+  /** The service's own ID for the request, which LogFn requires. Not a header the client sent. */
+  readonly requestId: (request: TRequest) => string;
+  /**
+   * Gets one event for each decision. It is not awaited, and its failure is ignored, so it cannot change the decision.
+   * What it does before it returns still runs inside the evaluation.
+   */
+  readonly emit: (event: KeyPolicyEvent) => unknown;
 }
 
 /** What the request wants to do. Both are the service's own names for it, not values the client sends. */
@@ -84,6 +96,25 @@ export interface KeyPolicyDenial {
 
 export type KeyPolicyDecision = { readonly allowed: true; readonly keyId: string } | KeyPolicyDenial;
 
+/**
+ * A decision as LogFn's key-decision event, version 1. It holds no address, policy content, scope or error, and no
+ * secret unless one is used as an ID.
+ */
+export interface KeyPolicyEvent {
+  version: "1";
+  eventType: "logfn.key_decision";
+  /** The stage that denied, or `ip`, the last one, for a request that passed them all. */
+  stage: KeyPolicyStage;
+  decision: "allow" | "deny";
+  category: KeyPolicyDenialCategory | "allowed";
+  /** UTC time, such as `2026-01-01T00:00:00.000Z` */
+  timestamp: string;
+  /** Empty when `requestId` failed or returned something else than a string. LogFn refuses such an event. */
+  correlation: { requestId: string };
+  /** `keyId` is left out when the verification named no key. */
+  identity: { keyId?: string; apiId: string };
+}
+
 export interface KeyPolicyDenialView {
   readonly allowed: false;
   readonly code: "denied";
@@ -120,19 +151,26 @@ export function createKeyPolicyEvaluator<TRequest>(
   config: KeyPolicyEvaluatorConfig<TRequest>,
 ): (request: TRequest, action: KeyPolicyAction) => Promise<KeyPolicyDecision> {
   // Copied, so that a later change to the object cannot replace a source.
-  const { verify, hasScopes, clientAddress, connection, ipPolicies } = config;
+  const { verify, hasScopes, clientAddress, connection, ipPolicies, events } = config;
   const installation = readId("owner", config.installation);
   for (const [name, source] of Object.entries({ verify, hasScopes, clientAddress, connection })) {
     if (typeof source !== "function") throw new SecFnConfigError(`Key policy evaluator needs the function ${name}`);
   }
   if (typeof ipPolicies?.check !== "function") throw new SecFnConfigError("Key policy evaluator needs ipPolicies");
   const checkIp = ipPolicies.check.bind(ipPolicies);
+  const report = events && createReporter(events);
 
   return async (request, action) => {
     const { permission } = action;
     const apiId = readId("id", action.apiId);
     if (typeof permission !== "string") throw new SecFnValidationError("Key policy permission must be a string");
 
+    const decision = await decide(request, permission, apiId);
+    report?.(request, apiId, decision);
+    return decision;
+  };
+
+  async function decide(request: TRequest, permission: string, apiId: string): Promise<KeyPolicyDecision> {
     const verified = await attempt(async () => readVerification(await verify(request)));
     if (!verified) return deny("verification_unavailable");
     const { refused, keyId, scopes } = verified;
@@ -155,6 +193,38 @@ export function createKeyPolicyEvaluator<TRequest>(
     if (ip?.allowed !== false) return deny("policy_unavailable", keyId);
     if (ip.reason === "client-unknown") return deny("client_address_unknown", keyId);
     return deny("ip_denied", keyId, ip.scope);
+  }
+}
+
+/** Returns the function that hands a decision to `emit`. It never throws and leaves no rejection unhandled. */
+function createReporter<TRequest>(events: KeyPolicyEvents<TRequest>) {
+  const { requestId, emit } = events;
+  if (typeof requestId !== "function" || typeof emit !== "function") {
+    throw new SecFnConfigError("Key policy events need the functions requestId and emit");
+  }
+
+  return (request: TRequest, apiId: string, decision: KeyPolicyDecision): void => {
+    let id: unknown;
+    try {
+      id = requestId(request);
+    } catch {
+      // Reported without an ID, so that the loss shows up where LogFn refuses the event.
+    }
+    // For an async `requestId`, whose rejection would otherwise go unhandled.
+    if (typeof id !== "string") void attempt(() => id);
+    const { keyId } = decision;
+    const event: KeyPolicyEvent = {
+      version: "1",
+      eventType: "logfn.key_decision",
+      stage: decision.allowed ? "ip" : decision.stage,
+      decision: decision.allowed ? "allow" : "deny",
+      category: decision.allowed ? "allowed" : decision.category,
+      timestamp: new Date().toISOString(),
+      correlation: { requestId: typeof id === "string" ? id : "" },
+      identity: { ...(keyId !== undefined && { keyId }), apiId },
+    };
+    // Calls `emit` right away, and settles whatever it returns.
+    void attempt(() => emit(event));
   };
 }
 

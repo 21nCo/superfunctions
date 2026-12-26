@@ -217,7 +217,7 @@ const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
 
 const decision = await evaluate(request, { permission: "orders:read", apiId: "api_orders" });
 if (!decision.allowed) {
-  telemetry(decision); // stage, category, keyId and scope
+  telemetry(decision); // stage, category, keyId and scope; or see "Reporting decisions to LogFn"
   return respond(403, describeKeyPolicyDenial(decision)); // { allowed: false, code: "denied" }
 }
 ```
@@ -244,6 +244,37 @@ The first refusal ends the evaluation:
 - **A source that fails denies.** Its error is left out of the decision, so log it in the source. Only a mistake in `apiId`, or a `permission` that is not a string, rejects.
 - **A trusted proxy must set the header itself.** Each address in `trustedProxies` must belong to a proxy that writes the address it sees into the header the resolver reads (`x-forwarded-for` unless configured), by appending it. Only the first proxy, which clients connect to, may replace the header instead: a later one that does erases the client, and every request is denied as `client_address_unknown`. A proxy that passes the header on unchanged lets a client choose its own address, and so get past an IP policy. List every proxy between the client and the service: the nearest address in the header that is not listed counts as the client, so with one left out the policies are checked against that proxy. The one exception is the AuthFn gateway behind such a proxy, described next.
 - **Behind the AuthFn gateway**, a backend sees the gateway as its client. The gateway does not sign the client's address and passes on forwarding headers as the client sent them. Do not use IP policies in such a backend unless all of this holds: the ingress in front of the gateway sets the header `createClientAddressResolver` is configured to read, every request that reaches the gateway passes that ingress, and `trustedProxies` names the addresses the gateway connects from and those of every proxy in front of it. Without the last, the policies are checked against the address of the gateway or of one of those proxies. The gateway itself, which the client or a trusted proxy connects to, can use IP policies.
+
+### Reporting decisions to LogFn
+
+Set `events` to get one event for each decision, allowed or denied. It has the shape of LogFn's [key-decision event](../../logfn/typescript/README.md#key-decision-events), so `@secfn/server` needs no dependency on LogFn. Send it through a LogFn logger:
+
+```ts
+import { createKeyDecisionEvent, createLogger } from "@logfn/core";
+
+// sinks, requestIds (your own ID for each request) and countRefusedEvent are yours.
+const logger = createLogger({ name: "orders-api", level: "info", sinks });
+const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
+  ...sources, // the options above
+  events: {
+    requestId: (request) => requestIds.get(request) ?? "",
+    emit: (event) => {
+      try {
+        const checked = createKeyDecisionEvent(event); // throws on an ID that LogFn does not accept
+        logger[checked.decision === "deny" ? "warn" : "info"](checked.eventType, { keyDecision: checked });
+      } catch {
+        countRefusedEvent();
+      }
+    },
+  },
+});
+```
+
+- **One event for each evaluation**, for its final decision and not for every stage on the way. A denial has the `stage` and `category` of the table above. An allowed request has the stage `ip`, which is the last one, and the category `allowed`: its permission was granted as well. A call that rejects because of a wrong `apiId` or `permission` made no decision and gives no event.
+- **An event holds** the stage, `decision` (`allow` or `deny`), category, time, your request ID, the API ID, and the key ID when the verification named a key. It never holds the secret, the client address, a policy entry, the key's scopes or an error. It names the stage that refused, which describes a protected policy, so keep it in your own logs.
+- **LogFn requires a request ID.** Use your own, not a header the client sent. When `requestId` throws or returns no string, the event has an empty one, and LogFn refuses it.
+- **LogFn accepts fewer IDs than SecFn:** 1 to 255 letters, digits, `_`, `.` or `-`, and nothing that looks like a credential. An event with another key, API or request ID, such as the API ID `orders:v2`, is refused. SecFn ignores whatever `emit` throws, so count refused events there, as above.
+- **Reporting cannot change a decision.** `emit` is called once, after the decision is final, and not awaited. If it throws, rejects or never settles, the decision is the same, and nothing is retried or queued. What `emit` does before it returns still runs inside the evaluation, so keep that short.
 
 ## Security defaults
 
