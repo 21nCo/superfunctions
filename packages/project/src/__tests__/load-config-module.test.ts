@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { loadConfigModule } from '../utils/load-config-module.js';
+import { loadConfigModule } from '../config/module.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
