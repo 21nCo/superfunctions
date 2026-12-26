@@ -80,31 +80,41 @@ describe.each([AUTH, RESOURCE])('AuthFn canonical gateway trusted backends on %s
     expect(dispatched.map(callerFields)).toEqual([fromFields, fromFields, toFields]);
   });
 
-  it('sends no caller when the host changes its placement record after the cell is resolved', async () => {
-    const live = placement(UNTRUSTED, 1);
+  it.each([
+    ['placement', UNTRUSTED, []],
+    ['cell', TRUSTED, CALLER]
+  ])('keeps the checked region and backend when the host changes its %s record', async (record, regionId, fields) => {
+    const live = placement(regionId, 1);
+    const cell = { regionId, audience: `cell:${regionId}`, target: regionId };
     const targets: string[] = [];
-    const { dispatched, send } = createCallerHarness(UNTRUSTED, TRUST_ONE, {
+    let resolved = false;
+    const { dispatched, send } = createCallerHarness(regionId, TRUST_ONE, {
       placementDirectory: {
         get: async () => live,
         putIfAbsent: async () => ({ inserted: false, existing: live }),
         compareAndSet: async () => ({ updated: false, existing: live })
       },
-      resolveCell: (regionId) => ({
-        regionId,
-        get audience() {
-          live.regionId = TRUSTED;
-          return `cell:${regionId}`;
-        },
-        get target() {
-          targets.push(regionId);
-          return regionId;
-        }
-      })
+      resolveCell: () => {
+        resolved = true;
+        return cell;
+      },
+      // The gateway reads the clock after it has checked the cell and before it dispatches.
+      now: () => {
+        if (resolved && record === 'placement') live.regionId = TRUSTED;
+        if (resolved && record === 'cell') cell.target = UNTRUSTED;
+        return new Date();
+      },
+      dispatch: async (target, request) => {
+        targets.push(target);
+        dispatched.push(request);
+        return new Response('ok');
+      }
     });
 
-    await send(path, FORGED);
+    expect((await send(path, FORGED)).status).toBe(200);
 
-    expect(targets).toEqual([UNTRUSTED]);
-    expect(dispatched.map(callerFields)).toEqual([[]]);
+    expect(resolved).toBe(true);
+    expect(targets).toEqual([regionId]);
+    expect(dispatched.map(callerFields)).toEqual([fields]);
   });
 });

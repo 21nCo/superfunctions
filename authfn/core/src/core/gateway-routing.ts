@@ -737,9 +737,13 @@ export function createAuthFnCanonicalGateway<TTarget>(
     fail: (error: unknown, dispatched?: boolean) => Promise<Response> | Response,
     ingress: Request
   ): Promise<Response> {
+    // The host may own and later change both records. The copies keep the region that was
+    // checked, the backend that gets the request and its caller headers together.
+    placement = clonePlacement(placement);
     let cell: AuthFnGatewayCell<TTarget> | null;
     try {
-      cell = await options.resolveCell(placement.regionId);
+      const resolved = await options.resolveCell(placement.regionId);
+      cell = resolved && { regionId: resolved.regionId, audience: resolved.audience, target: resolved.target };
     } catch {
       cell = null;
     }
@@ -751,8 +755,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       });
       return fail(new AuthFnRoutingCellUnavailableError());
     }
-    // Decided for each dispatch, since a stale-placement retry can reach a region that is not
-    // trusted, and together with the check above, before a host's placement record can change.
+    // Decided for each dispatch: a stale-placement retry can reach a region that is not trusted.
     const callerHeaders = trustedCallerRegionIds.has(placement.regionId) ? identity.callerHeaders : [];
     const issuedAt = Math.floor(now().getTime() / 1000);
     const requestId = resolveRequestId(request);
