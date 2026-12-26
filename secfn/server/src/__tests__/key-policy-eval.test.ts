@@ -1,8 +1,6 @@
 import { createClientAddressResolver, SecFnConfigError, SecFnValidationError, type ClientAddressRequest } from "@secfn/core";
 import { createMemoryAtomicKVStore } from "@superfunctions/db/adapters";
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import type { ApiKeyVerification } from "../../../../authfn/core/src/core/api-keys.js";
-import { hasScopes } from "../../../../authfn/core/src/core/scopes.js";
 import { AccessService } from "../access.js";
 import { KeyIpPolicyService } from "../key-ip-policy.js";
 import {
@@ -14,7 +12,13 @@ import {
   type KeyPolicyDenial,
   type KeyPolicyDenialCategory,
   type KeyPolicyEvaluatorConfig,
+  type KeyPolicyVerification,
 } from "../key-policy-eval.js";
+
+// AuthFn's own rule, so the two cannot drift apart. The path is a variable because this package's type check would
+// otherwise take in all of AuthFn, whose dependencies are not built for it.
+const authFnScopes: string = "../../../../authfn/core/src/core/scopes.js";
+const { hasScopes } = (await import(authFnScopes)) as Pick<KeyPolicyEvaluatorConfig<unknown>, "hasScopes">;
 
 const ADDRESS = "203.0.113.9";
 const PROTECTED = "198.51.100.77";
@@ -22,6 +26,9 @@ const INSTALLATION = "installation_main";
 const ACTION = { permission: "orders:read", apiId: "api_orders" };
 const KEY_POLICY = { owner: INSTALLATION, scope: "key", id: "key_ci" } as const;
 const API_POLICY = { owner: INSTALLATION, scope: "api", id: ACTION.apiId } as const;
+// Everything AuthFn returns for a key, of which SecFn reads only the ID.
+const unowned = { userId: null, externalIdentity: null };
+const otherTenant = { keyId: "key_b", userId: "user_b", externalIdentity: "tenant_b" };
 const key = { keyId: KEY_POLICY.id, userId: "user_a", externalIdentity: "tenant_a", expiresAt: null };
 
 interface TestRequest extends ClientAddressRequest {
@@ -29,7 +36,7 @@ interface TestRequest extends ClientAddressRequest {
 }
 
 let store: ReturnType<typeof createMemoryAtomicKVStore>;
-let keys: Record<string, ApiKeyVerification>;
+let keys: Record<string, KeyPolicyVerification>;
 let policies: KeyIpPolicyService;
 
 beforeEach(() => {
@@ -75,7 +82,7 @@ describe("verification", () => {
   ])("denies %s before any policy is read", async (_name, verification, expected) => {
     const read = vi.spyOn(store, "get");
     const covers = vi.fn(hasScopes);
-    const { decide } = instance({ verify: async () => verification as ApiKeyVerification, hasScopes: covers });
+    const { decide } = instance({ verify: async () => verification as KeyPolicyVerification, hasScopes: covers });
     expect(await decide()).toEqual(expected);
     expect(read).not.toHaveBeenCalled();
     expect(covers).not.toHaveBeenCalled();
@@ -86,7 +93,7 @@ describe("verification", () => {
   });
 
   it("evaluates an unowned key like any other", async () => {
-    keys["test-key"] = { code: "allowed", key: { ...key, userId: null, externalIdentity: null }, scopes: ["orders:read"] };
+    keys["test-key"] = { code: "allowed", key: { ...key, ...unowned }, scopes: ["orders:read"] };
     const { decide, ipPolicies } = instance();
     expect(await decide()).toEqual(ALLOWED);
     await ipPolicies.set(API_POLICY, { deny: [ADDRESS] });
@@ -138,7 +145,7 @@ describe("scopes", () => {
     ["mixed with another type", ["*", 7]],
     ["sparse", Object.assign(new Array(2), { 0: "*" })],
   ])("a list that is %s allows nothing", async (_name, scopes) => {
-    keys["test-key"] = { code: "allowed", key, scopes } as ApiKeyVerification;
+    keys["test-key"] = { code: "allowed", key, scopes } as KeyPolicyVerification;
     expect(await instance({ hasScopes: () => true }).decide()).toEqual(denied("permission_denied"));
   });
 
@@ -172,7 +179,7 @@ describe("IP policy", () => {
   });
 
   it("applies the API's policy to the keys of every tenant", async () => {
-    keys["test-other-key"] = { code: "allowed", key: { ...key, keyId: "key_b", userId: "user_b", externalIdentity: "tenant_b" }, scopes: ["*"] };
+    keys["test-other-key"] = { code: "allowed", key: { ...key, ...otherTenant }, scopes: ["*"] };
     await policies.set(API_POLICY, { deny: [ADDRESS] });
     expect(await instance().decide({ secret: "test-other-key" })).toEqual(denied("ip_denied", { keyId: "key_b", scope: "api" }));
   });
@@ -199,7 +206,6 @@ describe("inputs of a call", () => {
   it("takes only the request, the permission and the API", async () => {
     expectTypeOf<keyof KeyPolicyAction>().toEqualTypeOf<"permission" | "apiId">();
     expectTypeOf<Parameters<ReturnType<typeof instance>["evaluate"]>>().toEqualTypeOf<[TestRequest, KeyPolicyAction]>();
-    expectTypeOf<ApiKeyVerification>().toExtend<Awaited<ReturnType<KeyPolicyEvaluatorConfig<TestRequest>["verify"]>>>();
     keys["test-key"] = { code: "allowed", key, scopes: ["billing:read"] };
     // A caller without type checks gets nowhere with values of its own.
     const own = { keyId: "key_other", key: { keyId: "key_other" }, scopes: ["*"], owner: "other", client: { ok: true }, code: "allowed" };
