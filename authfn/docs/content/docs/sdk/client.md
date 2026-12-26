@@ -187,6 +187,20 @@ With [`createRestorableSession`](#restorable-session), ask for a fresh check so 
 fetchSession: ({ signal }) => client.getSession({ signal, fresh: true }),
 ```
 
+## Listing API keys
+
+`listApiKeys()` returns the signed-in user's keys. `limit` and `cursor` need an AuthFn server newer than `authfn` 0.13.1, which returns at most 100 keys per page. An older server ignores both and returns every key at once, and `nextCursor` is then absent. End a loop over pages when `nextCursor` is `null` or absent:
+
+```ts
+let cursor: string | undefined;
+do {
+  const page = await client.listApiKeys({ limit: 50, cursor });
+  if (!page.ok) break;
+  showKeys(page.data.keys);
+  cursor = page.data.nextCursor ?? undefined;
+} while (cursor);
+```
+
 ## Browser social handoff
 
 `createBrowserHandoff` runs the [handoff code exchange](../plugins/social-oauth#handoff-code-exchange) in a browser app. It keeps the verifier in a store you choose, binds the return to the handoff that started it, and makes the stored state single use.

@@ -29,7 +29,7 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@authfn/client": "0.6.2",
+    "@authfn/client": "0.6.3",
     "svelte": "^5.0.0"
   },
   "devDependencies": {
