@@ -5,6 +5,14 @@ import { diffSemanticLayouts } from '../src/semantic-diff.js';
 const row = (elementId: string, id: string, testId: string, name: string, x: number) => ({
   elementId, role: 'button', name, text: name, visible: true, disabled: false,
   selectorHints: { id, testId }, bounds: { x, y: 0, width: 100, height: 20 },
+  it('reserves matching bounds when the first row with a masked ID is removed', () => {
+    const baseline = [row('a', '[REDACTED]', '', 'Save', 0), row('b', '[REDACTED]', '', 'Save', 200)];
+    const findings = diffSemanticLayouts({
+      baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+      baselineLayout: { elements: baseline }, currentLayout: { elements: [baseline[1]!] },
+    });
+    expect(findings.map(finding => finding.findingId)).toEqual(['rf_missing_row_1']);
+  });
 });
 
 describe('semantic layout diff with masked identifiers', () => {

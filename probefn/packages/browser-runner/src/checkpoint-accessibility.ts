@@ -83,12 +83,39 @@ function captureFrame({ elements, injected }: CaptureContext, args: CaptureArgum
       (field, value) => isSensitive(field) ? mask(value) : value);
     const textareaValue = replaceGetter<HTMLTextAreaElement, string>(HTMLTextAreaElement.prototype, 'value',
       (field, value) => isSensitive(field) ? mask(value) : value);
-    const protectTextareaText = (node: Node, value: string | null) => {
+    const labelText = new WeakMap<HTMLLabelElement, string | null>();
+    const labelNodes = new WeakMap<Node, string>();
+    const normalize = (text: string) => text.trim().replace(/\s+/g, ' ');
+    const protectText = (node: Node, value: string | null) => {
       const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-      return value && element instanceof HTMLTextAreaElement && isSensitive(element) ? mask(value) : value;
+      if (!value || !(element instanceof Element)) return value;
+      if (element instanceof HTMLTextAreaElement && isSensitive(element)) return mask(value);
+      const label = element.closest('label');
+      if (!label) return value;
+      if (!labelText.has(label)) {
+        const control = label.control;
+        const text = originalTextContent.call(label) as string;
+        const original = control && isSensitive(control)
+          ? (control instanceof HTMLInputElement ? inputValue : textareaValue).call(control) as string
+          : '';
+        const replacement = original.trim() && normalize(text) === normalize(original) ? mask(original) : null;
+        labelText.set(label, replacement);
+        if (replacement === args.marker) {
+          const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+          // A label can split one value across several inline text nodes.
+          let first = true;
+          while (walker.nextNode()) {
+            const child = walker.currentNode;
+            if (!(originalTextContent.call(child) as string).trim()) continue;
+            labelNodes.set(child, first ? replacement : '');
+            first = false;
+          }
+        }
+      }
+      return node === label ? labelText.get(label) ?? value : labelNodes.get(node) ?? value;
     };
-    replaceGetter<Node, string | null>(Node.prototype, 'textContent', protectTextareaText);
-    replaceGetter<Node, string | null>(Node.prototype, 'nodeValue', protectTextareaText);
+    const originalTextContent = replaceGetter<Node, string | null>(Node.prototype, 'textContent', protectText);
+    replaceGetter<Node, string | null>(Node.prototype, 'nodeValue', protectText);
 
     const attribute = Object.getOwnPropertyDescriptor(Element.prototype, 'getAttribute');
     if (!attribute?.value) throw new Error('Checkpoint accessibility attribute accessor is unavailable');

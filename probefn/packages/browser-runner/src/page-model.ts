@@ -117,7 +117,7 @@ export async function snapshotLocatorElement(locator: Locator): Promise<PageMode
 }
 
 export async function captureLayoutMetadata(page: Page): Promise<Record<string, unknown>> {
-  const { elements, redactionCount } = await capturePageRows(page, false, true);
+  const { elements, redactionCount, formValues } = await capturePageRows(page, false, true);
   const viewport = page.viewportSize() ?? { width: 0, height: 0 };
   const documentMetrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
@@ -131,17 +131,17 @@ export async function captureLayoutMetadata(page: Page): Promise<Record<string, 
     viewport,
     document: documentMetrics,
     elements: assignElementIds(elements),
-  }, redactionCount);
+  }, redactionCount, formValues);
 }
 
 export async function captureStylesMetadata(page: Page): Promise<Record<string, unknown>> {
-  const { pageStyles, elements, redactionCount } = await capturePageRows(page, true, true);
-  return recordCheckpointMetadataRedactions({ ...pageStyles, elements }, redactionCount);
+  const { pageStyles, elements, redactionCount, formValues } = await capturePageRows(page, true, true);
+  return recordCheckpointMetadataRedactions({ ...pageStyles, elements }, redactionCount, formValues);
 }
 
 async function capturePageRows(page: Page, includeStyles: boolean, redactFormValues: boolean) {
   const marker = redactFormValues ? randomUUID() : '';
-  const { pageStyles, elements } = await page.evaluate(({ includeStyles, sensitiveSelector, marker }) => {
+  const { pageStyles, elements, formValues } = await page.evaluate(({ includeStyles, sensitiveSelector, marker }) => {
     type FormField = HTMLInputElement | HTMLTextAreaElement;
     const values = new Map<Element, string>();
     const omitted = new Set<Element>();
@@ -355,7 +355,7 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
           : false,
       };
     }).filter(element => element.visible || element.name || element.text || element.role !== 'generic');
-    return { pageStyles, elements };
+    return { pageStyles, elements, formValues: [...new Set(values.values())] };
   }, { includeStyles, sensitiveSelector: redactFormValues ? sensitiveCheckpointFormSelector : '', marker });
 
   let redactionCount = 0;
@@ -372,7 +372,7 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
       }
     }
   }
-  return { pageStyles, elements, redactionCount };
+  return { pageStyles, elements, redactionCount, formValues };
 }
 
 function assignElementIds(rawElements: RawPageElement[]): PageModelElement[] {

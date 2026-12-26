@@ -74,8 +74,6 @@ export function diffSemanticLayouts(input: SemanticDiffInput): RegressionFinding
     const label = describeRegressionElement(baselineElement);
     // An uncorroborated legacy value can be an opaque credential. Use only
     // structural evidence when comparison involves redacted layout data.
-    // An uncorroborated legacy value can be an opaque credential. Use only
-    // structural evidence when comparison involves redacted layout data.
     const usePublicMetadata = !protectFindings || (currentElement !== undefined &&
       !isProtected(identity) && !isProtected(baselineElement.elementId) &&
       semanticIdentity(currentElement) === identity && describeRegressionElement(currentElement) === label &&
@@ -189,25 +187,32 @@ function pairMaskedSelectors(
       }
     }
   }
-  // Rows that still share one protected identity pair in document order, as
-  // long as no public selector shows that they are different controls.
+  // Reserve stationary rows before falling back to document order for rows
+  // that still share one protected identity.
   const unmatchedCurrent = new Map<string, LayoutElement[]>();
   for (const row of current) {
     if (matched.has(row)) continue;
     const identity = semanticIdentity(row);
     unmatchedCurrent.set(identity, [...(unmatchedCurrent.get(identity) ?? []), row]);
   }
-  for (const row of baseline) {
-    if (pairs.has(row) || currentByIdentity.has(semanticIdentity(row))) continue;
-    const candidates = unmatchedCurrent.get(semanticIdentity(row));
-    const index = candidates?.findIndex(candidate => !hasConflictingPublicSelector(row, candidate)) ?? -1;
-    if (candidates && index >= 0) {
-      pairs.set(row, candidates[index]!);
-      matched.add(candidates[index]!);
-      candidates.splice(index, 1);
+  for (const exactBounds of [true, false]) {
+    for (const row of baseline) {
+      if (pairs.has(row) || currentByIdentity.has(semanticIdentity(row))) continue;
+      const candidates = unmatchedCurrent.get(semanticIdentity(row));
+      if (!candidates) continue;
+      const index = candidates.findIndex(candidate =>
+        (!exactBounds || sameBounds(row.bounds, candidate.bounds)) && !hasConflictingPublicSelector(row, candidate));
+      if (index >= 0) {
+        pairs.set(row, candidates[index]!);
+        candidates.splice(index, 1);
+      }
     }
   }
   return pairs;
+}
+
+function sameBounds(left: LayoutElement['bounds'], right: LayoutElement['bounds']): boolean {
+  return left.x === right.x && left.y === right.y && left.width === right.width && left.height === right.height;
 }
 
 function hasConflictingPublicSelector(baseline: LayoutElement, current: LayoutElement): boolean {

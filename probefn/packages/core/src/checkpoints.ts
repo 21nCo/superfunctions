@@ -27,11 +27,13 @@ export class CapturedCheckpointAccessibility {
   ) {}
 }
 
-const metadataRedactionCounts = new WeakMap<object, number>();
+const metadataRedactions = new WeakMap<object, { count: number; formValues: readonly string[] }>();
 
-/** Carry capture-time substitutions without changing the snapshot's JSON shape. */
-export function recordCheckpointMetadataRedactions<T extends object>(snapshot: T, count: number): T {
-  metadataRedactionCounts.set(snapshot, count);
+/** Carry capture-time substitutions and samples without serializing the form values. */
+export function recordCheckpointMetadataRedactions<T extends object>(
+  snapshot: T, count: number, formValues: readonly string[] = [],
+): T {
+  metadataRedactions.set(snapshot, { count, formValues });
   return snapshot;
 }
 
@@ -131,17 +133,21 @@ export async function createCheckpoint(
     const styles = options.includeStyles ? await source.stylesSnapshot?.() : undefined;
     if (styles !== undefined) captures.push({ kind: 'styles', path: checkpointPaths.stylesPath, snapshot: styles });
     const redactValue = createCheckpointValueRedactor(formValues, textCredentials);
-    const redactPropertyName = (key: string) => redactValue(key, false);
     const snapshots = [
       { kind: 'dom' as const, path: checkpointPaths.domPath, ...dom },
       ...captures.map(({ kind, path, snapshot }) => {
-        const captureRedactionCount = kind === 'ax' ? boundAccessibility?.redactionCount
-          : snapshot && typeof snapshot === 'object' ? metadataRedactionCounts.get(snapshot) : undefined;
-        if (kind !== 'ax' && sensitiveFields.present && captureRedactionCount === undefined) {
+        const metadata = kind !== 'ax' && snapshot && typeof snapshot === 'object'
+          ? metadataRedactions.get(snapshot) : undefined;
+        if (kind !== 'ax' && sensitiveFields.present && !metadata) {
           throw new Error(`Checkpoint source must bind ${kind} redaction to the captured sensitive controls`);
         }
+        const captureRedactionCount = kind === 'ax' ? boundAccessibility?.redactionCount : metadata?.count;
+        // Layout and styles can each observe a newer field value than DOM and AX did.
+        const localRedact = metadata?.formValues.some(value => !formValues.has(value))
+          ? createCheckpointValueRedactor(new Set([...formValues, ...metadata.formValues]), textCredentials)
+          : redactValue;
         const redacted = serializeCheckpointSnapshot(
-          snapshot, createSnapshotRedactor(redactValue, kind), redactKeys, redactPropertyName,
+          snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false),
         );
         return { kind, path, ...redacted, redactionCount: redacted.redactionCount + (captureRedactionCount ?? 0) };
       }),

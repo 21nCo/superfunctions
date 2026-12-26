@@ -362,4 +362,56 @@ describe('browser checkpoint source', () => {
     expect(manifest.redactionCount).toBe(substitutions);
   });
 
+  it.each(['default', 'ai'] as const)('masks associated label text and fresh metadata values in %s mode', async ariaMode => {
+    const layoutValue = 'test-layout-only-code';
+    const stylesValue = 'test-styles-only-code';
+    const artifactStore = new ArtifactStore({ repoRoot: projectRoot, artifactRoot: `.evidence-late-${ariaMode}` });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <label for="labelled-otp">6<span>7</span></label><input id="labelled-otp" name="otp" value="67">
+        <label for="ordinary">67</label><input id="ordinary" value="public-field">
+        <input id="runtime-otp" name="otp"><button>Public notice</button>
+      `);
+      const source = createPageCheckpointSource(page, {
+        ariaMode, includeStyles: true, screenshot: async () => Buffer.from('png'),
+      });
+      const updateCode = (code: string) => page.locator('#runtime-otp').evaluate((field: HTMLInputElement, value) => {
+        field.value = value;
+        field.setAttribute('aria-label', `Current code ${value} valid`);
+        field.dataset.testid = `field-${value}`;
+      }, code);
+      const result = await createCheckpoint({
+        repoRoot: projectRoot, artifactStore, sessionId: 'sess_healthy', runId: 'run_healthy',
+        name: 'late-values', browser: 'chromium', includeStyles: true,
+        delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
+        source: {
+          ...source,
+          layoutSnapshot: async () => { await updateCode(layoutValue); return source.layoutSnapshot(); },
+          stylesSnapshot: async () => { await updateCode(stylesValue); return source.stylesSnapshot!(); },
+        },
+      });
+
+      const manifest = await readCheckpointJson<CheckpointManifest>(projectRoot, result.manifestPath);
+      const snapshot = async (kind: 'ax' | 'layout' | 'styles') => {
+        const artifact = manifest.artifacts.find(entry => entry.kind === kind)!;
+        const contents = await readFile(path.resolve(projectRoot, artifact.path), 'utf8');
+        expect(artifact.redactionCount).toBe(contents.split('[REDACTED]').length - 1);
+        return contents;
+      };
+      const { snapshot: aria } = JSON.parse(await snapshot('ax'));
+      expect(aria).toMatch(/textbox "67"(?: \[ref=[^\]]+\])?: public-field/);
+      expect(aria).toMatch(/textbox "\[REDACTED\]"(?: \[ref=[^\]]+\])?: "\[REDACTED\]"/);
+      for (const [kind, value] of [['layout', layoutValue], ['styles', stylesValue]] as const) {
+        const contents = await snapshot(kind);
+        expect(contents).toContain('Current code [REDACTED] valid');
+        expect(contents).toContain('field-[REDACTED]');
+        expect(contents).not.toContain(value);
+        expect(contents).not.toContain(value.replaceAll('-', '_'));
+      }
+    } finally {
+      await browser.close();
+    }
+  });
 });
