@@ -164,13 +164,19 @@ user, or it replaced an entry that nobody owns (see below) through
 If a password sign-up fails later, it undoes only its own write. Every claim stores a
 unique `claimId` (and the AuthFn `namespace`) next to the record, so
 `compareAndSet` changes the entry only while it still holds that claim. An
-inserted entry is marked `"released": true` without a `userId` for 5 seconds. The
-same region can sign the identifier up again at once; a sign-up in another region
-fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE` until the mark has expired (on an
-older version: `AUTHFN_REGION_MISMATCH`). An entry that had no `userId` (written
-before user ids were stored) gets its old value back.
+inserted entry is swapped for one that has already expired (a `ttlSeconds` that is
+negative, then one just above zero for stores that ignore the first), so every
+region can claim the identifier again at once. An entry that had no `userId`
+(written before user ids were stored) gets its old value back.
 
-A social sign-up that fails removes the entry only when it names its own user.
+A store that ignores `ttlSeconds`, such as the DynamoDB store with
+`ttlAttributeName: false`, keeps the entry, marked `"released": true` and without a
+`userId`. The same region can then sign the identifier up again at once; a sign-up
+in another region fails with `AUTHFN_REGION_LOOKUP_UNAVAILABLE` for 60 seconds (on
+an older version: with `AUTHFN_REGION_MISMATCH` until the entry is replaced).
+
+A social sign-up that fails removes the entry in the same way, and only when it
+names its own user.
 
 A store may report `inserted: false` without `existing`, or fail while it
 writes. The plugin then reads the entry once more. If that does not show the
@@ -187,7 +193,7 @@ database.
 Such a store cannot change an entry safely, so a sign-up never deletes or
 overwrites one there:
 
-- The entry of a failed password sign-up stays. Other regions answer
+- The entry of a failed password or social sign-up stays. Other regions answer
   `AUTHFN_REGION_MISMATCH` and redirect to its region, where a sign-up fails with
   `AUTHFN_REGION_LOOKUP_UNAVAILABLE` until you delete the entry.
 - A sign-up over an entry without a `userId` fails the same way until you add the

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestServer } from './test-server.js';
 import { cookieHeaderFromSetCookies, createGoogleFetcher } from './social-test-fixtures.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
+import { createMemoryAtomicKVStore } from '../../../../packages/db/src/adapters/memory/stores.js';
 import { authFnEmailOtpPlugin } from '@authfn/email-otp';
 import {
   authFnMultiRegionEnvironment,
@@ -1196,8 +1197,8 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
       compareAndSet: async (input: { key: string; expected: string | null; value: string; ttlSeconds?: number }) => {
         const existing = values.get(input.key);
         if ((existing ?? null) !== input.expected) return { updated: false, existing };
-        // A value with a lifetime expires at once, which keeps the tests free of waits.
-        if (input.ttlSeconds === undefined || keepExpiring) values.set(input.key, input.value);
+        // A value whose lifetime is over, or as good as over, is gone at once.
+        if (input.ttlSeconds === undefined || input.ttlSeconds >= 1 || keepExpiring) values.set(input.key, input.value);
         else values.delete(input.key);
         return { updated: true };
       },
@@ -1430,8 +1431,56 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
       }
     })).rejects.toThrow('profile write failed');
 
-    expect(committed).toBeDefined();
-    expect(values.get(key)).toBe(committed);
+    // The failing one may have replaced its twin's claim, never the owner.
+    const { claimId: _claimId, ...entry } = JSON.parse(committed ?? '{}');
+    expect(entry).toMatchObject({ userId: 'user_owner', regionId: 'us' });
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject(entry);
+  });
+
+  it.each([
+    { released: 'before its second read', atRead: 2, completes: true },
+    { released: 'after its second read', atRead: 3, completes: false }
+  ])('never completes over the claim of a twin that was released $released', async ({ atRead, completes }) => {
+    const { values, store } = createSharedDirectory();
+    const { config } = createRegion('us', store);
+    // The twin has claimed the entry and can still undo it.
+    values.set(key, JSON.stringify({
+      ...JSON.parse(ownerlessEntry), userId: 'user_owner', namespace: 'authfn', claimId: 'claim_test_twin'
+    }));
+    let reads = 0;
+    const release = () => {
+      reads += 1;
+      if (reads === atRead) values.delete(key);
+    };
+    const register = () => registerOwner(config, {
+      ...store,
+      get: async (id) => {
+        release();
+        return store.get(id);
+      },
+      compareAndSet: async (input) => {
+        release();
+        return store.compareAndSet(input);
+      }
+    });
+
+    if (!completes) {
+      await expect(register()).rejects.toMatchObject({ code: 'AUTHFN_REGION_LOOKUP_UNAVAILABLE', retryable: true });
+      await expect(config.database.count({ model: 'region_profiles', namespace: 'authfn' })).resolves.toBe(0);
+    }
+    await expect(register()).resolves.toMatchObject({ userId: 'user_owner', regionId: 'us' });
+    expect(JSON.parse(values.get(key) ?? '{}')).toMatchObject({ userId: 'user_owner', regionId: 'us' });
+  });
+
+  it('restores the claim of a twin that it replaced when its own profile write fails', async () => {
+    const { values, store } = createSharedDirectory();
+    const twin = JSON.stringify({
+      ...JSON.parse(ownerlessEntry), userId: 'user_owner', namespace: 'authfn', claimId: 'claim_test_twin'
+    });
+    values.set(key, twin);
+
+    await expect(registerOwner(createRegion('us', store, 1).config, store)).rejects.toThrow('profile write failed');
+    expect(values.get(key)).toBe(twin);
   });
 
   it.each([
@@ -1584,6 +1633,68 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
   });
 
   it.each([
+    { store: 'with a swap', conditional: true },
+    { store: 'without a swap', conditional: false }
+  ])('keeps an entry that another region claims between the ownership read and the removal, in a store $store', async ({ conditional }) => {
+    const { values, store } = createSharedDirectory();
+    const us = createRegion('us', store);
+    expect((await us.signUp()).status).toBe(200);
+    const own = values.get(key);
+    const replacement = JSON.stringify({ ...JSON.parse(ownerlessEntry), userId: 'user_elsewhere', regionId: 'eu' });
+    let reads = 0;
+
+    await unregisterRegionLookupForIdentifier(us.config, {
+      regions,
+      lookupStore: {
+        ...store,
+        compareAndSet: conditional ? store.compareAndSet : undefined,
+        get: async (id) => {
+          const seen = await store.get(id);
+          if (id === key && (reads += 1) === 1) values.set(key, replacement);
+          return seen;
+        }
+      }
+    }, email);
+    // A store that cannot swap is left alone, so it still holds the first entry.
+    expect(values.get(key)).toBe(conditional ? replacement : own);
+  });
+
+  it('still unregisters with a config that has no database', async () => {
+    const { values, store } = createSharedDirectory();
+    values.set(key, ownerlessEntry);
+    const config: Pick<AuthFnRuntimeConfig, 'stores' | 'namespace'> = { namespace: 'authfn' };
+    await unregisterRegionLookupForIdentifier(config, { regions, lookupStore: store }, email);
+    expect(values.size).toBe(0);
+  });
+
+  it('keeps a replacement safe from an older region that saw the key after a release', async () => {
+    const { values, store } = createSharedDirectory();
+    expect((await createRegion('us', store, 1).signUp()).status).toBe(500);
+
+    // What a region on the version before claims does: read, then insert into an
+    // empty key, or write plainly over an entry of its own region without a user.
+    const seen = await store.get(key);
+    const oldValue = JSON.stringify({ ...JSON.parse(ownerlessEntry), userId: 'user_old_version' });
+    const stalledWrite = async () => {
+      if (seen === null) return store.setIfAbsent({ key, value: oldValue });
+      return store.set({ key, value: oldValue });
+    };
+
+    expect((await createRegion('eu', store).signUp()).status).toBe(200);
+    const replacement = values.get(key);
+    await stalledWrite();
+    expect(JSON.parse(replacement ?? '{}')).toMatchObject({ regionId: 'eu' });
+    expect(values.get(key)).toBe(replacement);
+  });
+
+  it('releases an entry at once in a store that ignores a lifetime that is not positive', async () => {
+    const store = createMemoryAtomicKVStore();
+    expect((await createRegion('us', store, 1).signUp()).status).toBe(500);
+    await vi.waitFor(async () => expect(await store.get(key)).toBeNull());
+    expect((await createRegion('eu', store).signUp()).status).toBe(200);
+  });
+
+  it.each([
     { entry: 'of another namespace', extra: { namespace: 'other', claimId: 'claim_test' }, authority: regions[0].authority },
     { entry: 'written without a claim', extra: {}, authority: regions[0].authority },
     { entry: 'of another authority', extra: { namespace: 'authfn', claimId: 'claim_test' }, authority: 'https://other.example.com' }
@@ -1679,7 +1790,7 @@ describe('direct sign-up directory claims (AUTH-98)', () => {
       expect((await region.signUp()).status).toBe(503);
       expect(values.get(key)).toBe(marker);
       await expect(region.rowCounts()).resolves.toEqual([0, 0, 0]);
-      vi.setSystemTime(new Date('2026-01-01T00:00:05.000Z'));
+      vi.setSystemTime(new Date('2026-01-01T00:01:00.000Z'));
     }
     expect((await region.signUp()).status).toBe(200);
     const user = await findUserByPrimaryEmail(region.config, email);
