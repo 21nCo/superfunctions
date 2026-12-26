@@ -40,8 +40,7 @@ const sent = (values: Record<string, unknown>) => {
 };
 
 describe('an edit made before the scripts have loaded', () => {
-  // An app that binds a Textarea is not told of the edit, so the Textarea is only in the test without bindings.
-  it.each(['text', 'checked', 'radio', 'select'] as const)('stays in the %s control and reaches the app once', async (control) => {
+  it.each(['text', 'area', 'checked', 'radio', 'select'] as const)('stays in the %s control and reaches the app once', async (control) => {
     const [value, edit, shown] = EDITS[control];
     const report = await load({}, edit);
     expect(shown()).toBe(value);
@@ -54,8 +53,7 @@ describe('an edit made before the scripts have loaded', () => {
     const report = await load({ bound: false }, () => Object.values(EDITS).forEach(([, edit]) => edit()));
     const values = Object.fromEntries(Object.entries(EDITS).map(([control, [value]]) => [control, value]));
     expect(Object.fromEntries(Object.entries(EDITS).map(([control, [, , shown]]) => [control, shown()]))).toEqual(values);
-    // An Input without a value does not report.
-    expect(report.mock.calls).toEqual(Object.entries(values).filter(([control]) => control !== 'text'));
+    expect(report.mock.calls).toEqual(Object.entries(values));
     expect(formData()).toEqual(sent(values));
   });
 
@@ -103,14 +101,14 @@ describe('an edit made before the scripts have loaded', () => {
   });
 });
 
-// UIF-238: an Input the app gives no value leaves the text to the browser, and the app is not told.
+// The app is told once, and the text stays the field's own.
 describe('an early edit in an Input without a value', () => {
   it.each([
     ['text', 'start', 'typed'], ['number', '5', '15'], ['date', '2026-12-24', '2026-12-31'],
   ])('goes back to the defaultValue of a %s Input on a reset', async (type, text, typed) => {
     const report = await load({ bound: false, input: { type }, text }, () => { byId('text').value = typed; });
     expect([byId('text').value, formData().text]).toEqual([typed, typed]);
-    expect(report).not.toHaveBeenCalled();
+    expect(report.mock.calls).toEqual([['text', typed]]);
     byId<HTMLFormElement>('form').reset();
     await settle();
     expect([byId('text').value, formData().text]).toEqual([text, text]);
