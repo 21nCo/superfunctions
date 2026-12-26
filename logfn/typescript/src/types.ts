@@ -2,6 +2,8 @@
  * Core type definitions for LogFn
  */
 
+import type { HttpSinkDropReason } from "./sinks/http.js";
+
 // ============================================================================
 // Log Levels
 // ============================================================================
@@ -169,6 +171,29 @@ export interface ChildLoggerOptions {
 
   /** Correlation ids to merge over the parent's; undefined clears an inherited one */
   correlation?: { [Field in keyof LogCorrelation]?: LogCorrelation[Field] | undefined };
+}
+
+/** Why a sink lost an event: a reason of sinkHttp, or `sink_failed` when the sink call threw or rejected */
+export type SinkDropReason = HttpSinkDropReason | "sink_failed";
+
+/** What one sink of a logger lost */
+export interface LoggerSinkStats {
+  /** Function name of the sink, as in the onError context */
+  sink: string;
+  /** Async calls that have not settled; it keeps rising when a sink never settles */
+  pending: number;
+  /** flush() calls of the sink that threw or rejected */
+  failedFlushes: number;
+  /** Events lost, by reason; every reason is always present */
+  dropped: Record<SinkDropReason, number>;
+}
+
+/** Loss counters of a logger, its parent and its children together */
+export interface LoggerStats {
+  /** Events lost before any sink: a pipeline stage or the logger failed. Sampled events are not counted. */
+  dropped: number;
+  /** One entry per sink, in the order of the `sinks` option */
+  sinks: LoggerSinkStats[];
 }
 
 // ============================================================================
