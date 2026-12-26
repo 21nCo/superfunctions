@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 
 import { type FinalEntry, readFileNoFollow, writeFileNoFollow } from "./no-follow-write.js";
-import { preparePrivateDirectory } from "./private-directory.js";
+import { preparePrivateDirectorySync } from "./private-directory.js";
 import {
   APP_FORM_KEYS,
   appConfigTarget,
@@ -142,7 +142,7 @@ function prepareAppDirectories(path: string, appDirectory: string): void {
   let directory = appDirectory;
   for (const segment of ["", ...(below === "" ? [] : below.split(sep))]) {
     directory = join(directory, segment);
-    preparePrivateDirectory(directory, {
+    preparePrivateDirectorySync(directory, {
       label: "config directory",
       symlinkError: () => new InvalidConfigError(path, "refusing to write into a directory that is a symbolic link"),
     });
@@ -181,6 +181,8 @@ export function createProjectConfig<TConfig extends Record<string, unknown> = Re
       return parsed[key];
     },
     set<TKey extends string, TValue>(key: TKey, value: TValue): void {
+      // Checked before the read too: a lookup through a linked directory can fail with the target's own error.
+      if (target.appDirectory !== undefined) prepareAppDirectories(path, target.appDirectory);
       // Read through a descriptor that does not follow a final link either, so a link (even one swapped in after the
       // check) is never read or blocked on; a missing file reads as an empty config.
       const parsed = parseConfigText<Record<string, unknown>>(

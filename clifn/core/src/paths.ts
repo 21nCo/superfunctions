@@ -31,7 +31,7 @@ export function resolveAppPaths(appName: string, options: AppPathsOptions = {}):
  * other non-directory rejects with `ENOTDIR`.
  */
 export async function ensureAppDir(dir: string): Promise<string> {
-  preparePrivateDirectory(dir, {
+  await preparePrivateDirectory(dir, {
     label: "ensureAppDir",
     symlinkError: () =>
       Object.assign(new Error(`The app directory ${JSON.stringify(dir)} is a symbolic link, so it was not used.`), {

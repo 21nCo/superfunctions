@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { appDirResolver } from "./app-dirs.js";
 import { resolveTerminal, type TerminalStream } from "./terminal.js";
 import {
+  isLinkedDirectory,
   readCache,
   recordDeliveryQuietly,
   UPDATE_CHECK_FILE,
@@ -285,7 +286,9 @@ function resultFor(plan: CheckPlan, entry: CacheEntry, seen: Array<CacheEntry | 
 /** Settles as soon as the entry and the claim read are known; the refresh write continues in the background. */
 async function runCheck(plan: CheckPlan): Promise<CheckResult> {
   const file = join(plan.stateDir, UPDATE_CHECK_FILE);
-  const cached = await readCache(file);
+  // Checked once, before any read, so the claim read below still starts before the refresh write's own read.
+  const linked = await isLinkedDirectory(plan.stateDir);
+  const cached = linked ? null : await readCache(file);
   const now = plan.now();
   if (cached && isRecent(cached.checkedAt, now, plan.intervalMs)) {
     // The claim read is this read.
@@ -299,7 +302,7 @@ async function runCheck(plan: CheckPlan): Promise<CheckResult> {
   void writeCacheQuietly(plan.stateDir, entry, plan.now);
   // The claim read: a delivery another run recorded during the request. The result counts only when this read, too,
   // finishes before the timeout.
-  const shared = await readCache(file);
+  const shared = linked ? null : await readCache(file);
   return resultFor(plan, entry, [entry, shared]);
 }
 

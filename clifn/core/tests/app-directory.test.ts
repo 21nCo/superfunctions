@@ -24,18 +24,42 @@ import { ensureAppDir, resolveAppPaths } from "../src/paths.js";
 import { settleCacheWrites } from "../src/update-check-cache.js";
 import { startUpdateCheck, type UpdateCheckFetch } from "../src/update-check.js";
 
-/** When set, `mkdirSync` of this path fails with this code, as Windows reports EPERM for a drive root. */
-const mkdirFailure = vi.hoisted(() => ({ path: "", code: "" }));
+/** When set, `mkdir` of this path fails with this code, as Windows reports EPERM for a drive root. */
+const mkdirFailure = vi.hoisted(() => {
+  const failure = { path: "", code: "" };
+  return Object.assign(failure, {
+    check(path: unknown): void {
+      if (path === failure.path) throw Object.assign(new Error(`${failure.code}: test failure`), { code: failure.code });
+    },
+  });
+});
+/** The synchronous directory calls made, which would block a command running beside them. */
+const syncCalls = vi.hoisted((): unknown[] => []);
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  const mkdir = ((path: string, ...rest: unknown[]) => {
-    if (path === mkdirFailure.path) {
-      throw Object.assign(new Error(`${mkdirFailure.code}: test failure`), { code: mkdirFailure.code });
-    }
-    return (actual.mkdirSync as (...args: unknown[]) => unknown)(path, ...rest);
-  }) as typeof actual.mkdirSync;
-  return { ...actual, mkdirSync: mkdir, default: { ...actual, mkdirSync: mkdir } };
+  const recorded = <T,>(call: T): T =>
+    ((path: unknown, ...rest: unknown[]) => {
+      syncCalls.push(path);
+      if (call === actual.mkdirSync) mkdirFailure.check(path);
+      return (call as (...args: unknown[]) => unknown)(path, ...rest);
+    }) as T;
+  const mocked = {
+    ...actual,
+    mkdirSync: recorded(actual.mkdirSync),
+    lstatSync: recorded(actual.lstatSync),
+    chmodSync: recorded(actual.chmodSync),
+  };
+  return { ...mocked, default: mocked };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const mkdir = (async (path: unknown, ...rest: unknown[]) => {
+    mkdirFailure.check(path);
+    return (actual.mkdir as (...args: unknown[]) => Promise<unknown>)(path, ...rest);
+  }) as typeof actual.mkdir;
+  return { ...actual, mkdir, default: { ...actual, mkdir } };
 });
 
 const posix = process.platform !== "win32";
@@ -179,6 +203,23 @@ describe("{ appName, fileName } subdirectories", () => {
     expect(readdirSync(target)).toEqual([]);
   });
 
+  it.runIf(posix && process.getuid?.() !== 0).each([APP, join(APP, "profiles")])(
+    "rejects a link at %s whose target cannot be entered",
+    (linkedPath) => {
+      const target = join(root, "elsewhere");
+      mkdirSync(target);
+      mkdirSync(dirname(join(root, linkedPath)), { recursive: true });
+      symlinkSync(target, join(root, linkedPath), "dir");
+      chmodSync(target, 0o000);
+      try {
+        expect(() => store().write({ theme: "dark" })).toThrow(InvalidConfigError);
+        expect(() => store().set("theme", "dark")).toThrow(InvalidConfigError);
+      } finally {
+        chmodSync(target, 0o700);
+      }
+    },
+  );
+
   it("leaves a project-local file's linked directory accepted", () => {
     mkdirSync(join(root, "elsewhere"));
     symlinkSync(join(root, "elsewhere"), join(root, "project"), "dir");
@@ -189,6 +230,13 @@ describe("{ appName, fileName } subdirectories", () => {
 });
 
 describe("cooperating callers", () => {
+  it("ensureAppDir makes no synchronous filesystem call", async () => {
+    syncCalls.length = 0;
+    await ensureAppDir(join(root, "a", APP));
+    await ensureAppDir(join(root, "a", APP));
+    expect(syncCalls).toEqual([]);
+  });
+
   it("lets two concurrent ensureAppDir calls create the same directory", async () => {
     const directory = join(root, "a", APP);
     await expect(Promise.all([ensureAppDir(directory), ensureAppDir(directory)])).resolves.toEqual([directory, directory]);

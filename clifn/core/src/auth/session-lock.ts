@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSy
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { preparePrivateDirectory } from "../private-directory.js";
+import { preparePrivateDirectorySync } from "../private-directory.js";
 import { CliAuthError } from "./oauth.js";
 
 const lockWaitMs = 60_000;
@@ -92,7 +92,7 @@ export async function withSessionLock<T>(path: string, operation: () => Promise<
   const name = `owner-${randomUUID()}`;
   try {
     const host = hostname();
-    preparePrivateDirectory(dirname(path), { label: "session lock directory", symlinkError: directorySymlinkError });
+    preparePrivateDirectorySync(dirname(path), { label: "session lock directory", symlinkError: directorySymlinkError });
     const candidate = staging = mkdtempSync(`${path}-`);
     writeFileSync(join(candidate, name), JSON.stringify({ host, pid: process.pid }), { mode: 0o600 });
     await retryWhileLocked(path, () => {

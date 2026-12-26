@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import ini from "ini";
-import { preparePrivateDirectory } from "./private-directory.js";
+import { preparePrivateDirectorySync } from "./private-directory.js";
 import {
   APP_FORM_KEYS,
   appConfigFile,
@@ -111,7 +111,7 @@ function writeProfiles(path: string, profiles: Record<string, CredentialProfile>
 
 /** Exclusive read-modify-write lock. A crashed writer leaves a detectable lock, never lost updates. */
 function mutateProfiles(path: string, change: (profiles: Record<string, CredentialProfile>) => void): void {
-  preparePrivateDirectory(dirname(path), {
+  preparePrivateDirectorySync(dirname(path), {
     label: "credentials directory",
     symlinkError: () => credentialError("CLIFN_CREDENTIAL_DIRECTORY_SYMLINK"),
   });
