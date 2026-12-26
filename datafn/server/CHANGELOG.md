@@ -6,6 +6,7 @@
 
 - Server rules run for each read of a combined request. Every successful query
   response includes `rulesPerRead: true`, for single and combined requests.
+- A combined request may hold at most `limits.maxBatchSize` reads (default 500). Larger requests return `LIMIT_EXCEEDED`.
 - The server now validates partial KV saves. A direct partial KV save into stored
   text, a number, or a list returns `DFQL_INVALID` at `value`, including requests
   from programs that do not use the DataFn client. Update `@datafn/server` before

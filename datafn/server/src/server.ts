@@ -339,7 +339,7 @@ export interface DatafnServerConfig<TContext = any> {
     maxAggregations?: number;
     /** Maximum resource or relation ID length accepted by routes. Default: 255. */
     maxIdLength?: number;
-    /** Maximum number of items accepted by push and mutation batch endpoints. Default: 500. */
+    /** Maximum number of items accepted by query, mutation, and push batch endpoints. Default: 500. */
     maxBatchSize?: number;
     /** Maximum number of concurrent query executions allowed inside a batch request. Default: 20. */
     maxBatchQueryConcurrency?: number;
@@ -2034,6 +2034,20 @@ export async function createDatafnServer<TContext = any>(
 
         // Store parsed body in context so handler doesn't need to re-parse
           enrichedCtx.parsedBody = payload;
+        }
+
+        if (!rest && action === "query" && Array.isArray(payload) && payload.length > limits.maxBatchSize) {
+          return completeDatafnResponse({
+            action,
+            request: req,
+            context: enrichedCtx,
+            payload,
+            response: errorResponse({
+              code: "LIMIT_EXCEEDED",
+              message: `Batch size ${payload.length} exceeds limit ${limits.maxBatchSize}`,
+              details: { path: "$" },
+            }),
+          });
         }
 
         // REST bodies are application records; their resource is owned by the

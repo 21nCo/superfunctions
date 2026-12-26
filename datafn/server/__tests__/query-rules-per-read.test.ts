@@ -425,6 +425,24 @@ describe("server rules for combined reads", () => {
     expect(refused.body).not.toHaveProperty("rulesPerRead");
   });
 
+  it.each([undefined, 501])("limits combined reads on both transports (configured limit: %s)", async (maxBatchSize) => {
+    const { calls, config } = recordRules();
+    const { server, send } = await start({ ...config, limits: { maxBatchSize } });
+    const limit = maxBatchSize ?? 500;
+    const atLimit = Array.from({ length: limit }, () => taskRead);
+    const overLimit = [...atLimit, taskRead];
+    const error = { code: "LIMIT_EXCEEDED", message: `Batch size ${overLimit.length} exceeds limit ${limit}` };
+
+    await expect(send("query", overLimit)).resolves.toMatchObject({ status: 400, body: { ok: false, error } });
+    await expect(server.executor.query(overLimit)).rejects.toMatchObject({ status: 400, ...error });
+    expect(calls.map(({ rule }) => rule)).toEqual(["response", "response"]);
+
+    const response = await send("query", atLimit);
+    expect(response).toMatchObject({ status: 200, body: { ok: true, rulesPerRead: true } });
+    expect(response.body.result).toHaveLength(limit);
+    await expect(server.executor.query(atLimit)).resolves.toHaveLength(limit);
+  });
+
   it("uses the same rules for executor.query and for a plugin that handles both shapes", async () => {
     const beforeQuery = vi.fn((_ctx, query) => {
       const adjust = (read: typeof taskRead) => ({ ...read, filters: { title: "Test note" } });
