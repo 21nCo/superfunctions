@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { glob, globSync } from 'glob';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expandBraces } from '../files/patterns.js';
 import { walkFiles, type WalkFilesOptions } from '../files/walk.js';
 
 const fixtures = fileURLToPath(new URL('../../../cli/src/__tests__/golden/fixtures/', import.meta.url));
@@ -19,6 +20,12 @@ const legacySourceIgnore = [
 ];
 const libraryPatterns = ['*.config.{ts,js,mjs}', '{src,lib,server}/**/*.config.{ts,js,mjs}'];
 const libraryIgnore = ['node_modules/**', 'dist/**', 'build/**'];
+
+// A Git hook passes on its repository and index. Drop them so that the fixtures
+// use their own. Tests that need a Git variable stub it themselves.
+for (const name of Object.keys(process.env)) {
+  if (name.startsWith('GIT_')) delete process.env[name];
+}
 
 describe('walkFiles', () => {
   let root: string;
@@ -252,6 +259,20 @@ describe('walkFiles', () => {
     const expected = await legacy(cwd, patterns);
     expect(expected).toEqual([path.join(cwd, 'src/local.ts'), path.join(root, 'shared/outside.ts')]);
     expect(await walkSorted(cwd, { patterns })).toEqual(expected);
+  });
+
+  it('expands nested braces and keeps groups without alternatives literal', async () => {
+    await write('src/a.ts', 'src/b.js', 'src/c.js', 'src/{d}.ts', 'src/{d}.js', 'src/e.ts');
+    for (const pattern of ['src/{a,{b,c}}.{ts,js}', 'src/{d}.{ts,js}', 'src/{a.ts', 'src/}{e,a}.ts', 'src/{{a,e}.ts']) {
+      expect(await walkSorted(root, { patterns: [pattern] })).toEqual(await legacy(root, [pattern]));
+    }
+  });
+
+  it('reads a long unclosed brace group in linear time', () => {
+    const pattern = '{{,' + ','.repeat(200_000);
+    const started = performance.now();
+    expect([...expandBraces(pattern)]).toEqual([pattern]);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it('preserves symlink matching when a globstar follows a relative or absolute prefix', async () => {

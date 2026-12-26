@@ -676,6 +676,15 @@ In a Git worktree, automatic discovery of library initializations and configs sk
 that Git ignores. To generate migrations or schemas from an ignored initialization file, list its
 path explicitly in `libraries`.
 
+In a Git worktree, automatic discovery needs Git on your `PATH`. If Git is missing or cannot list the
+files, discovery stops with an error and does not scan the filesystem instead. Outside a worktree,
+Git is not needed.
+
+Custom `patterns` and `exclude` entries support `**`, `*`, `?` and comma-separated braces such as
+`{ts,js}`. Other glob forms, such as character classes (`[ab]`), extglobs (`!(b)`) and brace ranges
+(`{1..3}`), are matched as literal text. Write them out with braces instead, for example `{a,b}` or
+`{1,2,3}`.
+
 **Performance note:** Auto-discovery scans your codebase which can be slow in large projects. Explicit paths are always faster.
 
 ---

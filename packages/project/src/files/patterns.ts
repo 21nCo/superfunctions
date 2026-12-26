@@ -7,14 +7,34 @@ export interface PatternCursor {
   index: number;
 }
 
+/** Find the first innermost brace group with a comma, in one pass over the pattern. */
+function findAlternatives(pattern: string): { start: number; end: number } | undefined {
+  let start = -1;
+  let comma = false;
+  for (let index = 0; index < pattern.length; index++) {
+    const character = pattern[index];
+    if (character === '{') {
+      start = index;
+      comma = false;
+    } else if (character === ',') {
+      comma = true;
+    } else if (character === '}') {
+      if (start !== -1 && comma) return { start, end: index };
+      start = -1;
+    }
+  }
+  return undefined;
+}
+
 export function* expandBraces(pattern: string): Generator<string> {
-  const alternatives = /\{([^{}]*,[^{}]*)\}/.exec(pattern);
+  const alternatives = findAlternatives(pattern);
   if (!alternatives) {
     yield pattern;
     return;
   }
-  for (const value of alternatives[1].split(',')) {
-    yield* expandBraces(pattern.slice(0, alternatives.index) + value + pattern.slice(alternatives.index + alternatives[0].length));
+  const { start, end } = alternatives;
+  for (const value of pattern.slice(start + 1, end).split(',')) {
+    yield* expandBraces(pattern.slice(0, start) + value + pattern.slice(end + 1));
   }
 }
 
