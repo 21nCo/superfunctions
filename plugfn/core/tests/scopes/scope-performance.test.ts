@@ -32,6 +32,9 @@ const ACCEPTANCE_LIMIT_MS = onCI ? 250 : 50;
 /** Doubling the covered vector may cost at most this many times the half-size run: linear is 2x, quadratic 4x. */
 const SCALING_LIMIT = 3;
 
+/** Runs per timed measurement in the scaling check, so a 3 ms round is not decided by timer noise (#709). */
+const SCALING_REPEATS = 10;
+
 // The acceptance workloads hold exactly 10k requested items; the scaling check also times a 5k control.
 const n = 10_000;
 const half = n / 2;
@@ -49,17 +52,17 @@ function bestOfThree(run: () => void): number {
 }
 
 /**
- * Best of three interleaved timed runs of each function after a warm-up, so
- * a run and its control see the same machine load.
+ * Best per-run time from three interleaved batches after a warm-up, so a run
+ * and its control see the same machine load.
  */
-function bestOfThreeEach(...runs: (() => void)[]): number[] {
+function bestOfThreeEach(repeats: number, ...runs: (() => void)[]): number[] {
   for (const run of runs) run();
   const best = runs.map(() => Number.POSITIVE_INFINITY);
   for (let round = 0; round < 3; round++) {
     runs.forEach((run, i) => {
       const start = performance.now();
-      run();
-      best[i] = Math.min(best[i]!, performance.now() - start);
+      for (let repeat = 0; repeat < repeats; repeat++) run();
+      best[i] = Math.min(best[i]!, (performance.now() - start) / repeats);
     });
   }
   return best;
@@ -67,7 +70,7 @@ function bestOfThreeEach(...runs: (() => void)[]): number[] {
 
 /** Asserts that `adversarial` stays under {@link RATIO_LIMIT} times `control`, measured together. */
 function expectNearControl(control: () => void, adversarial: () => void): void {
-  const [controlMs, adversarialMs] = bestOfThreeEach(control, adversarial);
+  const [controlMs, adversarialMs] = bestOfThreeEach(1, control, adversarial);
   expect(adversarialMs, `adversarial ${adversarialMs!.toFixed(1)} ms vs control ${controlMs!.toFixed(1)} ms`).toBeLessThan(controlMs! * RATIO_LIMIT);
 }
 
@@ -117,7 +120,7 @@ describe(`acceptance: 10k items in under ${ACCEPTANCE_LIMIT_MS} ms`, () => {
   });
 
   it(`covers 10k items in under ${SCALING_LIMIT}x the time it covers 5k`, () => {
-    const [smallMs, largeMs] = bestOfThreeEach(
+    const [smallMs, largeMs] = bestOfThreeEach(SCALING_REPEATS,
       () => big.isSubset(small.request, small.env),
       () => big.isSubset(request, env),
     );
