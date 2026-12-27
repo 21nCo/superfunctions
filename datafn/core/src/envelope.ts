@@ -28,6 +28,18 @@ export function unwrapEnvelope<T>(env: DatafnEnvelope<T>): T {
  * DATA-87: the versioned sync envelope for a record the caller may read only
  * in part. It is opt-in: no DataFn server sends it yet, and the rows of
  * today's clone, pull and push responses keep their shape.
+ *
+ * What keeps an older change from erasing a newer value:
+ * - A sender builds the whole envelope from the row and the caller's permissions
+ *   as they are when it answers, never from a logged change. That state is never
+ *   older than an earlier answer's, and the cursor sent with it is never newer
+ *   than that state. A field that was cleared and set again is sent with its
+ *   value, not as removed.
+ * - A row that is gone, or that the caller may not read at all, at that time
+ *   gets no envelope: the answer reports it as deleted. A row the caller may
+ *   read then is never reported as deleted because of an older change.
+ * - A receiver never applies an answer the server read before one it already
+ *   applied; see `rev` and the package README.
  */
 export const DATAFN_PARTIAL_RECORD_VERSION = "1" as const;
 
@@ -45,9 +57,9 @@ interface DatafnSyncRecordBase {
   /**
    * The record's revision the values were read at, or null when it is unknown.
    * It dates the values, not what the caller may see: a grant and a later
-   * revocation can carry the same `rev`. The sync stream orders envelopes, so
-   * apply them in cursor order and never skip one because its `rev` is equal,
-   * lower or null.
+   * revocation can carry the same `rev`. Order comes from the sync stream: apply
+   * answers in the order the server read them, and the envelopes of one answer
+   * in cursor order. Never skip one because its `rev` is equal, lower or null.
    */
   rev: number | null;
   /**
@@ -71,11 +83,12 @@ export interface DatafnFullRecord extends DatafnSyncRecordBase {
 export interface DatafnPartialRecord extends DatafnSyncRecordBase {
   kind: "partial";
   /**
-   * Fields the caller could see before and that are gone for it now: the value
-   * became absent, as when a replace leaves out an optional field, or the
-   * caller may no longer read it. Clear them. The list does not say which of
-   * the two happened. A sender never leaves such a field out, which would keep
-   * the old value, and never sends it as `null`, which is a stored value.
+   * Fields the caller could see before and that are gone for it when the sender
+   * answers: the value is absent, as after a replace that left out an optional
+   * field, or the caller may no longer read it. Clear them, whatever `rev` says.
+   * The list does not say which of the two happened. A sender never leaves such
+   * a field out, which would keep the old value, and never sends it as `null`,
+   * which is a stored value.
    */
   removed: string[];
 }

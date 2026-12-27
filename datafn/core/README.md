@@ -561,7 +561,7 @@ if (!decoded.ok) throw decoded.error; // apply nothing
 | --- | --- |
 | `fields.name` has a value | Set the field |
 | `fields.nickname` is `null` | The stored value is `null` |
-| The field is in `removed` | The caller could see it before, and its value is now absent or the caller may no longer read it: clear it |
+| The field is in `removed` | The caller could see it before, and when the sender answers its value is absent or the caller may no longer read it: clear it |
 | The field is in neither | Unchanged: keep the local value |
 
 - A record of `kind: "full"` is the complete row and has no `removed`.
@@ -570,7 +570,10 @@ if (!decoded.ok) throw decoded.error; // apply nothing
 - Field values are JSON values. `undefined`, `NaN`, `Infinity`, `-0`, a `Date`, a getter, a `toJSON` method or a cycle, also inside an object or array, returns `DFQL_INVALID` instead of arriving as another value: convert it before you encode. Values nested deeper than 1,000 levels are refused too, and so is a record whose shared objects would repeat more than 1,000,000 values.
 - The keys `__proto__`, `constructor` and `prototype` are refused at any depth, as they are on writes.
 - `rev` is the revision the values were read at, or `null` when it is unknown. It does not order changes of what the caller may see: a grant and a later revocation leave the row unwritten, so both can carry the same `rev`.
-- The sync stream orders envelopes. Apply them in cursor order, store the new cursors together with the rows, and drop a response to a request that started from older cursors than the stored ones: that keeps a replayed grant from undoing a revocation. Never skip an envelope because its `rev` is equal, lower or `null`. A lower `rev` only means that its values may be older than the local ones; the fields in `removed` are cleared all the same.
+- A sender builds the whole envelope (`fields`, `removed` and `rev`) from the row and the caller's permissions as they are when it answers the request, never from a logged change. It never answers from an older state than an earlier answer did, and the cursor it returns is never newer than the state it read. So when a field was cleared and then set again, a catch-up that starts before the clear sends the new value and does not list the field in `removed`, also when a clone page already delivered that value.
+- A row that is gone, or that the caller may no longer read at all, when the sender answers gets no envelope: the answer reports it as deleted. A row the caller may read at that time is never reported as deleted because of an older change.
+- Apply answers in the order the server read them. Keep one clone or pull request in flight per resource. If another answer was applied to the resource, or a push to it was acknowledged, after a clone or pull request was sent, drop the answer to that request and ask again; this includes answers another tab applied to the same replica. A push acknowledgement is never dropped. The stored cursor alone does not show this, because a clone keeps its earliest cursor while it stores newer rows.
+- Within an answer, apply envelopes in cursor order. Store the new cursors together with the rows, and drop an answer to a request that started from older cursors than the stored ones. Never skip an envelope because its `rev` is equal, lower or `null`: the fields in `removed` are always cleared, so a revocation applies whatever the row's revision is.
 - A partial record does not certify a complete row. Do not store its `rev` as the row's `$rev`, and clear any `$rev` the row already has, also when the two are equal. Keep a revision you need for comparing apart from `$rev`.
 - Decoding fails closed. Another version returns `DATAFN_UNSUPPORTED_PROTOCOL_VERSION`; a missing version, an unknown property or a plain row returns `DFQL_INVALID`. Decode every envelope of a response before you apply the first one.
 
