@@ -409,11 +409,12 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
         return { result: undefined };
       }
       const since = now();
-      // Usage counts in the period in which it is committed. A release counts nothing.
-      const refill = action === 'commit' ? await readLimitRefill(scope.billingAccountId, scope.resource) : undefined;
-      if (action === 'commit' && reservation.expiresAt <= now().toISOString()) {
+      const timestamp = since.toISOString();
+      if (action === 'commit' && reservation.expiresAt <= timestamp) {
         throw reservationConflict('Usage reservation has expired');
       }
+      // Usage counts in the period in which it is committed. A release counts nothing.
+      const refill = action === 'commit' ? await readLimitRefill(scope.billingAccountId, scope.resource) : undefined;
       const committed = action === 'commit' ? amount ?? reservation.amount : 0;
       if (committed > reservation.amount) {
         throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'amount exceeds the reserved amount' });
@@ -427,8 +428,7 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
         where: [...scopeWhere(scope), eq('status', 'active'), { field: 'id', operator: 'ne', value: id }],
         namespace
       });
-      const timestamp = endAttempt(scope.resource, since);
-      if (!timestamp) {
+      if (!endAttempt(scope.resource, since)) {
         return undefined;
       }
       const ledger = committed > 0 ? {

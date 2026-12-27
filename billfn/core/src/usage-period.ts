@@ -1,12 +1,20 @@
 import { createBillFnError } from './errors.js';
 import type { BillFnCatalog, BillFnLimitRefill, BillFnPlanDefinition, BillFnUsageMeter } from './types.js';
 
-/** Refuses a refill rule that BillFn does not know or that belongs to no limit of the same plan. */
+const sameName = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
+
+/**
+ * Refuses a refill rule that BillFn does not know, that belongs to no limit of
+ * the same plan, or whose resource another limit spells in a different case. A
+ * database can compare names without case, so those could share one meter.
+ */
 export function assertLimitRefills(catalog: BillFnCatalog) {
+  const names = catalog.plans.flatMap(({ limits }) => Object.keys(limits));
   for (const plan of catalog.plans) {
     for (const [resource, rule] of Object.entries(plan.limitRefills ?? {})) {
       const problem = !Object.hasOwn(plan.limits, resource) ? 'names a resource without a limit'
-        : rule !== 'calendar_month' ? 'has an unknown rule' : undefined;
+        : rule !== 'calendar_month' ? 'has an unknown rule'
+        : names.some((name) => name !== resource && sameName(name, resource)) ? 'differs only in case from another limit' : undefined;
       if (problem) {
         throw createBillFnError({
           code: 'BILLFN_VALIDATION_ERROR',
@@ -18,24 +26,18 @@ export function assertLimitRefills(catalog: BillFnCatalog) {
 }
 
 /**
- * The refill rule of a meter's stored resource name. Every reader and writer of
- * a meter must pass that name, so that they agree on the rule. A database that
+ * The refill rule of a resource. Case does not matter, because a database that
  * compares names without case can hold another spelling than the catalog.
  */
 export function limitRefill(plan: BillFnPlanDefinition | undefined, resource: string): BillFnLimitRefill | undefined {
-  const rules = plan?.limitRefills;
-  if (!plan || !rules) {
-    return undefined;
-  }
-  const name = Object.hasOwn(plan.limits, resource) ? resource
-    : Object.keys(rules).find((key) => key.toLowerCase() === resource.toLowerCase());
-  return name !== undefined && Object.hasOwn(rules, name) ? rules[name] : undefined;
+  return Object.entries(plan?.limitRefills ?? {}).find(([name]) => sameName(name, resource))?.[1];
 }
 
-/** Whether any plan refills a meter's stored resource name. */
+/** Whether any plan refills a resource. */
 export const catalogRefills = (catalog: BillFnCatalog, resource: string) =>
   catalog.plans.some((plan) => limitRefill(plan, resource) !== undefined);
 
+// Local, because BillFn does not depend on DataFn, which has a similar helper.
 function calendarMonthStart(at: Date) {
   return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth())).toISOString();
 }
