@@ -1,5 +1,7 @@
+import { pairElementsByBounds } from './element-pairs.js';
 import {
   createFinding,
+  dedupeDesignFindings,
   describeElement,
   fullyContains,
   type DesignAuditBundle,
@@ -11,8 +13,8 @@ export function analyzeOverflowAndClipping(
 ): DesignFinding[] {
   const findings: DesignFinding[] = [];
   const viewportWidth = bundle.viewport.width;
-  const stylesByIdentity = new Map(
-    (bundle.styles?.elements ?? []).map((element) => [styleIdentity(element), element]),
+  const pairedStyles = pairElementsByBounds(
+    bundle.layout.elements, bundle.styles?.elements ?? [], layoutIdentity, styleIdentity,
   );
 
   for (const element of bundle.layout.elements.filter((candidate) => candidate.visible)) {
@@ -32,7 +34,7 @@ export function analyzeOverflowAndClipping(
       }));
     }
 
-    const matchingStyle = stylesByIdentity.get(layoutIdentity(element));
+    const matchingStyle = pairedStyles.get(element);
     if (
       matchingStyle &&
       (matchingStyle.scrollWidth > matchingStyle.clientWidth + 1 ||
@@ -93,7 +95,7 @@ export function analyzeOverflowAndClipping(
     }
   }
 
-  return dedupeFindings(findings);
+  return dedupeDesignFindings(findings);
 }
 
 function layoutIdentity(element: DesignAuditBundle['layout']['elements'][number]): string {
@@ -114,19 +116,6 @@ function styleIdentity(
     element.name,
     element.role,
   ].join('|');
-}
-
-function dedupeFindings(findings: DesignFinding[]): DesignFinding[] {
-  const seen = new Set<string>();
-  return findings.filter((finding) => {
-    const signature = `${finding.category}:${finding.summary}`;
-    if (seen.has(signature)) {
-      return false;
-    }
-
-    seen.add(signature);
-    return true;
-  });
 }
 
 function normalizeClippingLabel(
