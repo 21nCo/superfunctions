@@ -15,6 +15,6 @@ export type { ComposedTabsProps } from './Tabs.svelte';
 export type { ComposedTooltipProps } from './Tooltip.svelte';
 export type { ComposedTooltipTriggerProps } from './TooltipTrigger.svelte';
 export type { ComposedCheckboxProps } from './Checkbox.svelte';
-export type { ComposedRadioGroupProps } from './RadioGroup.svelte';
+export type { ComposedRadioGroupProps, ComposedRadioItemAdapter } from './RadioGroup.svelte';
 export type { ComposedFiles, ComposedFileUploadProps } from './FileUpload.svelte';
 export type { ComposedItem, ComposedRecipeProps, ComposedTab } from './items.js';

@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { serverContainer, useSsrHarness } from '../../svelte/tests/ssr-support';
 import { settle } from '../../svelte/tests/typing-support';
+import { Checkbox, FileUpload, RadioGroup } from '../src/composed/index.js';
 import ChoicesHarness from './fixtures/ChoicesHarness.svelte';
+import ChoicesStartHarness from './fixtures/ChoicesStartHarness.svelte';
 import TooltipTriggerHarness from './fixtures/TooltipTriggerHarness.svelte';
 
 const entry = path.join(path.dirname(fileURLToPath(import.meta.url)), 'composed-choices-ssr-entry.ts');
@@ -106,6 +108,89 @@ describe('composed Checkbox, RadioGroup and FileUpload', () => {
   });
 });
 
+describe('composed RadioGroup without a value', () => {
+  const { renderSsr, hydrateStrict } = useSsrHarness(entry, 'renderChoicesStart', ChoicesStartHarness);
+  const chosen = () => screen.getAllByRole('radio').filter((item) => item.getAttribute('aria-checked') === 'true').length;
+  const form = () => screen.getByTestId<HTMLFormElement>('form');
+
+  it.each([
+    ['bound to null', { start: null }],
+    ['bound to undefined', { start: undefined }],
+    ['unbound', { bound: false }],
+  ])('starts empty on the server and in the browser, then takes a choice (%s)', async (_name, start) => {
+    const onRegion = vi.fn();
+    const props = { ...start, required: true, onRegion };
+    const container = serverContainer(renderSsr(props));
+    expect([chosen(), sent('region'), form().checkValidity()]).toEqual([0, [], false]);
+    const { assertQuiet } = hydrateStrict(container, props);
+    await settle();
+    expect([chosen(), sent('region'), form().checkValidity(), app()]).toEqual([0, [], false, [null]]);
+    expect(onRegion).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByText('Europe'));
+    await settle();
+    expect([chosen(), sent('region'), form().checkValidity()]).toEqual([1, ['eu'], true]);
+    expect(onRegion.mock.calls).toEqual([['eu']]);
+    assertQuiet();
+  });
+
+  it.each([null, undefined])('is empty again when the app sets %s', async (start) => {
+    render(ChoicesStartHarness, { start });
+    await settle();
+    await fireEvent.click(screen.getByText('Europe'));
+    await settle();
+    expect([chosen(), app()]).toEqual([1, ['eu']]);
+    await fireEvent.click(screen.getByTestId('clear'));
+    await settle();
+    expect([chosen(), sent('region'), app()]).toEqual([0, [], [null]]);
+  });
+
+  it('starts on the first enabled choice and tells the app when it may not be empty', async () => {
+    const props = { start: null, nullable: false };
+    const container = serverContainer(renderSsr(props));
+    expect(sent('region')).toEqual(['eu']);
+    const { assertQuiet } = hydrateStrict(container, props);
+    await settle();
+    expect([radio('Europe').getAttribute('aria-checked'), sent('region'), app()]).toEqual(['true', ['eu'], ['eu']]);
+    assertQuiet();
+  });
+});
+
+describe('what the app gives a composed choice', () => {
+  it('reaches the item adapter whole, and its keys and form values are used', async () => {
+    const onValueChange = vi.fn();
+    const items = [
+      { value: 'same', label: 'Europe', id: 1, code: 'EU-1' },
+      { value: 'same', label: 'United States', id: 2, code: 'US-2' },
+      { value: 'same', label: 'Moon', id: 3, code: 'MO-3', disabled: true },
+    ];
+    type Item = (typeof items)[number];
+    const itemAdapter = { getKey: (item: Item) => item.id, getTextValue: (item: Item) => item.label, serialize: (item: Item) => item.code };
+    render(RadioGroup, { items, itemAdapter, name: 'region', 'aria-label': 'Region', defaultValue: '1', onValueChange } as never);
+    await settle();
+    const inputs = () => [...document.querySelectorAll<HTMLInputElement>('input[type=radio]')].map(({ value, checked, disabled }) => [value, checked, disabled]);
+    expect(inputs()).toEqual([['EU-1', true, false], ['US-2', false, false], ['MO-3', false, true]]);
+    await fireEvent.click(screen.getByText('United States'));
+    await settle();
+    expect(inputs()).toEqual([['EU-1', false, false], ['US-2', true, false], ['MO-3', false, true]]);
+    expect(radio('United States').getAttribute('aria-checked')).toBe('true');
+    expect(onValueChange.mock.calls).toEqual([['2']]);
+  });
+
+  it.each([['checkbox', Checkbox], ['button', FileUpload]] as const)('names and explains the %s itself', async (role, component) => {
+    const { rerender } = render(component as typeof Checkbox, { label: 'Own text', 'aria-labelledby': 'page-name', 'aria-describedby': 'page-help' });
+    await settle();
+    const control = screen.getByRole(role);
+    const references = () => [control.getAttribute('aria-labelledby'), control.getAttribute('aria-describedby')];
+    expect(references()).toEqual(['page-name', 'page-help']);
+    expect(document.querySelectorAll('[aria-labelledby="page-name"], [aria-describedby="page-help"]')).toHaveLength(1);
+    await rerender({ 'aria-labelledby': undefined, 'aria-describedby': undefined });
+    await settle();
+    expect(screen.getByRole(role, { name: 'Own text' })).toBe(control);
+    expect(references()[1]).toBeNull();
+  });
+});
+
 describe('composed choices from the server', () => {
   const { renderSsr, hydrateStrict } = useSsrHarness(entry, 'renderChoices', ChoicesHarness);
 
@@ -171,6 +256,33 @@ describe('composed Tooltip around the app\'s own control', () => {
     await rerender({ open: true });
     await waitFor(() => expect(measured).toHaveBeenCalled());
     await registered(link);
+  });
+
+  it('follows the control the app replaces, removes and brings back while it is open', async () => {
+    const { rerender } = render(TooltipTriggerHarness, { open: true });
+    await settle();
+    await registered(screen.getByRole('link'));
+    const measured = vi.spyOn(Element.prototype, 'getBoundingClientRect');
+    const placedAgainst = (element: Element) => waitFor(() => expect(measured.mock.contexts).toContain(element));
+    try {
+      const first = screen.getByRole('link');
+      await rerender({ swapped: true });
+      const second = screen.getByRole('link');
+      expect(second).not.toBe(first);
+      await placedAgainst(second);
+      await registered(second);
+
+      await rerender({ removed: true });
+      await settle();
+      measured.mockClear();
+      await rerender({ removed: false });
+      const third = screen.getByRole('link');
+      await placedAgainst(third);
+      expect(measured.mock.contexts).not.toContain(second);
+      expect(open()).toBe('open');
+    } finally {
+      measured.mockRestore();
+    }
   });
 
   it('works on a link from the server once loaded', async () => {

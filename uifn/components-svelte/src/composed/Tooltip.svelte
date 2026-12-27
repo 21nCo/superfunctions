@@ -55,7 +55,7 @@
   {#if trigger}
     <Tooltip.Trigger aria-label={ariaLabel}>
       {#snippet render(payload: ComponentProps<typeof TooltipTrigger>['payload'])}
-        <TooltipTrigger {payload} {root} open={open ?? false} {trigger} />
+        <TooltipTrigger {payload} {root} {trigger} />
       {/snippet}
     </Tooltip.Trigger>
   {:else}

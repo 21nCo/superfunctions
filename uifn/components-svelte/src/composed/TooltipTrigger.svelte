@@ -14,15 +14,15 @@
 
   type Payload = Parameters<NonNullable<ComponentProps<typeof TooltipTrigger>['render']>>[0];
 
-  let { payload, root, open, trigger }: {
+  let { payload, root, trigger }: {
     /** What Tooltip.Trigger gives to a custom renderer. */
     payload: Payload;
     root: HTMLElement | SVGElement | null | undefined;
-    open: boolean;
     trigger: Snippet<[ComposedTooltipTriggerProps]>;
   } = $props();
 
   const marker = $props.id();
+  const bridge = $derived(payload.bridge);
 
   // The link or button keeps its own id, class, role and type: only what the tooltip needs is added.
   const triggerProps = $derived({
@@ -34,10 +34,25 @@
     }])),
   } as ComposedTooltipTriggerProps);
 
-  // The popup is placed against this element. Looked up again on opening, because the app can have replaced it.
+  // The popup is placed against this element. The app can replace or remove it at any time, also while the popup is open.
   $effect(() => {
-    void open;
-    payload.bridge.registerElement('trigger', undefined, root?.querySelector<HTMLElement>(`[data-uifn-tooltip-trigger="${marker}"]`) ?? null);
+    if (!root) return;
+    const container = root;
+    const owner = bridge;
+    let control: HTMLElement | null = null;
+    const register = () => {
+      const next = container.querySelector<HTMLElement>(`[data-uifn-tooltip-trigger="${marker}"]`);
+      if (next === control) return;
+      control = next;
+      owner.registerElement('trigger', undefined, control);
+    };
+    register();
+    const observer = new MutationObserver(register);
+    observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-uifn-tooltip-trigger'] });
+    return () => {
+      observer.disconnect();
+      if (control && owner.getElement('trigger') === control) owner.registerElement('trigger', undefined, null);
+    };
   });
 </script>
 

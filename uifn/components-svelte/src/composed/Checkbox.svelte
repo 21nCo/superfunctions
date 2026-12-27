@@ -11,6 +11,10 @@
     label?: string;
     /** Accessible name for a checkbox without text. */
     'aria-label'?: string;
+    /** Ids of the app's own text that names the checkbox, in place of its label text. */
+    'aria-labelledby'?: string;
+    /** Ids of the app's own text that explains the checkbox. */
+    'aria-describedby'?: string;
     disabled?: boolean;
     readOnly?: boolean;
     required?: boolean;
@@ -33,6 +37,8 @@
     checked = $bindable(),
     label,
     'aria-label': ariaLabel,
+    'aria-labelledby': ariaLabelledby,
+    'aria-describedby': ariaDescribedby,
     size,
     variant,
     density,
@@ -56,7 +62,12 @@
 <Checkbox.Root {...rest} {...recipe} class={className} {checked} onCheckedChange={handleCheckedChange}>
   <!-- First in the label, so that a click on the text reaches it, also before the scripts load. -->
   <Checkbox.HiddenInput {...recipe} />
-  <Checkbox.Control {...recipe} aria-label={ariaLabel} aria-labelledby={hasText && !ariaLabel ? labelId : undefined}>
+  <Checkbox.Control
+    {...recipe}
+    aria-label={ariaLabel}
+    aria-labelledby={ariaLabelledby || (hasText && !ariaLabel ? labelId : undefined)}
+    aria-describedby={ariaDescribedby}
+  >
     <Checkbox.Indicator {...recipe} />
   </Checkbox.Control>
   {#if hasText}

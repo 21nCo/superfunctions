@@ -13,6 +13,10 @@
     label?: string;
     /** Accessible name for a button without text, such as an icon button. */
     'aria-label'?: string;
+    /** Ids of the app's own text that names the button, in place of its content. */
+    'aria-labelledby'?: string;
+    /** Ids of the app's own text that explains the button. */
+    'aria-describedby'?: string;
     /** The file types to offer, as in a native file input: `image/*,.pdf`. */
     accept?: string;
     multiple?: boolean;
@@ -40,6 +44,8 @@
     files = $bindable(),
     label,
     'aria-label': ariaLabel,
+    'aria-labelledby': ariaLabelledby,
+    'aria-describedby': ariaDescribedby,
     form,
     size,
     variant,
@@ -61,7 +67,13 @@
 <FileUpload.Root {...rest} {...recipe} class={className} {files} onFilesChange={handleFilesChange}>
   <FileUpload.Input {...recipe} {form} />
   <!-- The root is a grid, which would stretch the button. -->
-  <FileUpload.Trigger {...recipe} style={{ justifySelf: 'start' }} aria-label={ariaLabel}>
+  <FileUpload.Trigger
+    {...recipe}
+    style={{ justifySelf: 'start' }}
+    aria-label={ariaLabel}
+    aria-labelledby={ariaLabelledby}
+    aria-describedby={ariaDescribedby}
+  >
     {#if children}{@render children()}{:else}{label}{/if}
   </FileUpload.Trigger>
 </FileUpload.Root>

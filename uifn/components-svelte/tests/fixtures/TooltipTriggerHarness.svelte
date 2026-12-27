@@ -2,12 +2,14 @@
   import { Button } from '../../src/generated/button/index.js';
   import { Tooltip } from '../../src/composed/index.js';
 
-  let { open = $bindable(false), onclick, component = false, swapped = false }: { open?: boolean; onclick?: () => void; component?: boolean; swapped?: boolean } = $props();
+  let { open = $bindable(false), onclick, component = false, swapped = false, removed = false }: { open?: boolean; onclick?: () => void; component?: boolean; swapped?: boolean; removed?: boolean } = $props();
 </script>
 
 <Tooltip content="Opens the guide" openDelay={0} bind:open>
   {#snippet trigger(props)}
-    {#if component}
+    {#if removed}
+      <span>No guide</span>
+    {:else if component}
       <Button.Root type="button" {onclick} {...props}>Guide</Button.Root>
     {:else if swapped}
       <a href="#swapped" {onclick} {...props}>Guide</a>
