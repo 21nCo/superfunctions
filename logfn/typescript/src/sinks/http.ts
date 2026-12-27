@@ -3,8 +3,9 @@
  */
 
 import type { LogEvent, PipelineStage, Sink } from "../types.js";
-import { ignoreRejection, redactSecFn, setOwn, toError, type RedactionOptions } from "../pipeline/redact.js";
+import { ignoreRejection, isSensitiveKey, redactSecFn, setOwn, toError, type RedactionOptions } from "../pipeline/redact.js";
 import { sanitizeEvent, validateAndSerialize } from "../validation.js";
+import { IndexedDbQueue, type StoredEvent } from "./indexeddb-queue.js";
 
 /** Request passed to the fetch implementation */
 export interface HttpSinkRequest {
@@ -15,6 +16,8 @@ export interface HttpSinkRequest {
   keepalive?: boolean;
   /** Always "manual": a redirect is a failed delivery, never followed */
   redirect: "manual";
+  /** Set with offlineBuffer "indexeddb": stored events never travel with a browser session's cookies */
+  credentials?: "omit";
 }
 
 /** Response fields used by the sink */
@@ -76,8 +79,30 @@ export interface HttpSinkOptions {
     backoffMs?: number;
   };
 
-  /** Offline buffer strategy; only in-memory buffering is supported */
-  offlineBuffer?: "memory";
+  /**
+   * Where undelivered events wait (default: "memory"). "indexeddb" stores
+   * them in the browser before sending, so they survive a page load, and
+   * throws when IndexedDB is not available. Delivery is then at least once,
+   * requests carry no cookies, and the promise returned by the sink call
+   * rejects when its events could not be stored.
+   */
+  offlineBuffer?: "memory" | "indexeddb";
+
+  /**
+   * Names the stored queue; it is stored as is, so never use a secret.
+   * Required with "indexeddb" when the sink has auth, headers or a url with a
+   * query or fragment. Use one per account, so that no event is sent with
+   * another account's credentials.
+   */
+  offlineKey?: string;
+
+  /**
+   * With "indexeddb": the statuses by which this collector says that it will
+   * never accept the event it was sent, whatever is changed around it. Such an
+   * event is dropped. Without this (default: none) a refused event stays
+   * stored, as a proxy can answer the same for reasons that pass.
+   */
+  permanentRejections?: Array<400 | 413 | 422>;
 
   /** Maximum queued events; the oldest are dropped beyond it (default: 5000) */
   maxQueue?: number;
@@ -101,13 +126,17 @@ export interface HttpSinkOptions {
 
 /** Delivery counters */
 export interface HttpSinkStats {
-  /** Events waiting in the queue */
+  /** Events waiting in the queue, stored ones included */
   queued: number;
   /** Events in the request being sent */
   inFlight: number;
   /** Events accepted by the collector */
   sent: number;
-  /** Events dropped (queue overflow, failed delivery, closed sink, redaction failure) */
+  /**
+   * Events dropped (queue overflow, failed delivery, closed sink, redaction
+   * failure). Events that could not be stored are not included: the promise of
+   * their sink call rejected.
+   */
   dropped: number;
   /** The same events by reason; every reason is always present */
   droppedByReason: Record<HttpSinkDropReason, number>;
@@ -117,15 +146,35 @@ export interface HttpSinkStats {
 
 /** Sink returned by sinkHttp */
 export interface HttpSink extends Sink {
-  /** Send or drop every event accepted before the call; never rejects */
+  /**
+   * Send or drop every event accepted before the call; never rejects. With
+   * offlineBuffer "indexeddb" it rejects when events could not be stored, sent
+   * or removed after sending; stored events stay stored.
+   */
   flush(): Promise<void>;
-  /** Stop accepting events, then send or drop everything accepted; never rejects */
+  /**
+   * Stop accepting events, then flush everything accepted. Rejects only when
+   * flush() does; the stored queue then stays open and close() can be retried.
+   */
   close(): Promise<void>;
   /** Snapshot of the delivery counters */
   stats(): HttpSinkStats;
 }
 
-type AttemptResult = { kind: "sent" } | { kind: "retry" | "fail"; error: Error };
+/**
+ * `refusal`: the status, when it can be about the events sent. `diagnostic`:
+ * only events that the sink's own callbacks logged were affected.
+ */
+type DeliveryFailure = { error: Error; refusal?: number; diagnostic?: boolean };
+/** Which stored events failed: those with these `ids`, and all from the id `unread` on, which could not be read */
+type StoredFailure = DeliveryFailure & { ids: number[]; unread: number };
+/**
+ * A flush() that runs. It covers the events accepted up to `position` (counted
+ * by `toStore`): those stored before the call, and those in `written`, the ids
+ * written during it. `failures` are the failed deliveries during the call.
+ */
+type StoredFlush = { position: number; written: Set<number>; failures: StoredFailure[] };
+type AttemptResult = { kind: "sent" } | ({ kind: "retry" | "fail" } & DeliveryFailure);
 
 function positiveInteger(value: number | undefined, fallback: number, name: string): number {
   const resolved = value ?? fallback;
@@ -166,6 +215,45 @@ function validateUrl(url: string): void {
   }
 }
 
+// Tells collectors apart that differ in the query only (`?project=a`). The
+// query is hashed, as it can hold a secret under any name, and as it is sent:
+// a collector may read `a+b` and `a%20b` as different values.
+function queryFingerprint(query: string): string {
+  // Two FNV-1a hashes with different offsets
+  const hash = (offset: number) =>
+    encoder.encode(query).reduce((sum, byte) => Math.imul(sum ^ byte, 0x01000193) >>> 0, offset).toString(16);
+  return `${hash(0x811c9dc5)}-${hash(0x9747b28c)}`;
+}
+
+// Opened on first use, so constructing a sink performs no I/O.
+function openStoredQueue(options: HttpSinkOptions, maxQueue: number): IndexedDbQueue {
+  if (typeof indexedDB === "undefined") {
+    throw new Error('sinkHttp: offlineBuffer "indexeddb" requires IndexedDB support');
+  }
+  const { auth, headers, offlineKey } = options;
+  const { origin, pathname, search, searchParams, hash, href } = new URL(options.url);
+  const mayHoldSecret = auth?.token || auth?.secretHeader || Object.keys(headers ?? {}).length > 0 || search || hash;
+  if (mayHoldSecret && !offlineKey) {
+    throw new Error(
+      'sinkHttp: offlineBuffer "indexeddb" with auth, headers or a url query requires a non-secret offlineKey'
+    );
+  }
+  // Such a value may be a secret, which must not reach the queue name, or may
+  // select the destination, which must. Neither can be assumed.
+  for (const name of searchParams.keys()) {
+    if (isSensitiveKey(name, options.redact?.keys)) {
+      throw new Error(
+        `sinkHttp: offlineBuffer "indexeddb" cannot tell whether url parameter ${JSON.stringify(name)} is a secret; ` +
+          "send it in auth or headers, or add it in options.fetch and name the destination in offlineKey"
+      );
+    }
+  }
+  // Not `search`, which is empty for a url that ends in "?".
+  const query = href.split("#")[0].slice((origin + pathname).length);
+  const destination = origin + pathname + (query ? `?${queryFingerprint(query)}` : "");
+  return new IndexedDbQueue(JSON.stringify([destination, offlineKey || null]), maxQueue);
+}
+
 type Timer = ReturnType<typeof setTimeout>;
 
 function unref(timer: Timer): void {
@@ -180,6 +268,17 @@ const encoder = new TextEncoder();
 
 // Browsers reject keepalive requests whose body is over 64 KiB.
 const KEEPALIVE_MAX_BYTES = 60_000;
+
+// Pause after a failed delivery of stored events, which are kept and retried.
+const STORED_RETRY_MS = 30_000;
+
+// Events refused in a row, with none accepted between, before a delivery stops.
+const MAX_REFUSALS = 10;
+
+// These can describe the events sent, or the request as such: a proxy answers
+// the same to headers it finds too large. Other failures (credentials,
+// routing, an outage) are never about single events.
+const REFUSAL_STATUSES = [400, 413, 422];
 
 function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
@@ -215,6 +314,18 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   const flushIntervalMs = nonNegative(options.flushIntervalMs, 1000, "flushIntervalMs");
   // A zero timeout would fail every attempt and drop every batch.
   const timeoutMs = positive(options.timeoutMs, 3000, "timeoutMs");
+  const declared: number[] = options.permanentRejections ?? [];
+  const invalidRejections = "sinkHttp: permanentRejections may only list 400, 413 and 422";
+  if (!Array.isArray(declared)) throw new Error(invalidRejections);
+  // Copy by index so validation and delivery use the same statuses even if the caller supplies a custom iterator.
+  const permanentRejections: number[] = [];
+  const rejectionCount = declared.length;
+  for (let index = 0; index < rejectionCount; index += 1) {
+    const status = declared[index];
+    if (!REFUSAL_STATUSES.includes(status)) throw new Error(invalidRejections);
+    permanentRejections.push(status);
+  }
+  const stored = options.offlineBuffer === "indexeddb" ? openStoredQueue(options, maxQueue) : null;
   const redact: PipelineStage = redactSecFn(options.redact);
   // What is sent is exactly what was redacted: JSON-safe values first, so
   // serialization cannot add text (toJSON, bigint), then size-bounded.
@@ -376,6 +487,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
           body,
           signal: controller?.signal,
           redirect: "manual",
+          // Cookies may belong to another account by the time events are sent.
+          ...(stored ? { credentials: "omit" as const } : {}),
           ...(keepalive ? { keepalive } : {}),
         }))();
     } finally {
@@ -396,7 +509,11 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
       const error = new Error(
         `HTTP ${response.status}${response.statusText ? `: ${response.statusText}` : ""}`
       );
-      return { kind: isRetryableStatus(response.status) ? "retry" : "fail", error };
+      return {
+        kind: isRetryableStatus(response.status) ? "retry" : "fail",
+        error,
+        ...(REFUSAL_STATUSES.includes(response.status) ? { refusal: response.status } : {}),
+      };
     } catch (error) {
       return { kind: "retry", error: toError(error) };
     } finally {
@@ -407,20 +524,20 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     }
   }
 
-  async function deliver(events: LogEvent[]): Promise<void> {
+  async function deliver(events: LogEvent[]): Promise<DeliveryFailure | null> {
     const body = JSON.stringify({ events });
-    let lastError = new Error("not sent");
+    let failure: DeliveryFailure = { error: new Error("not sent") };
     for (let index = 0; index < attempts; index++) {
       if (index > 0) {
         // Exponential backoff with jitter
         await delay(backoffMs * Math.pow(2, index - 1) + Math.random() * 100);
       }
       const result = await attempt(body);
-      if (result.kind === "sent") return;
-      lastError = result.error;
+      if (result.kind === "sent") return null;
+      failure = result;
       if (result.kind === "fail") break;
     }
-    throw lastError;
+    return failure;
   }
 
   function clearFlushTimer(): void {
@@ -441,12 +558,266 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     unref(flushTimer);
   }
 
+  // Durable mode (offlineBuffer "indexeddb"). Accepted events wait in `unsaved`
+  // for the next write and are sent only once stored; `queue` stays empty.
+  const unsaved: LogEvent[] = [];
+  // About the next write: events that no longer fit in it, whether these are
+  // more than diagnostics (see `feedback`), and whether it was asked for by more.
+  let unsavedOverflow = 0;
+  let unsavedOverflowIndependent = false;
+  let unsavedIndependent = false;
+  let writing = 0;
+  let lastWrite: Promise<void> = Promise.resolve();
+  let nextWrite: Promise<void> | null = null;
+  // As of this sink's last transaction; other tabs may share the queue.
+  let storedSize = 0;
+  // Diagnostics stored since the last delivery started. They wait for the
+  // interval timer: sending them at once could make fetch log the next one.
+  let storedDiagnostics = 0;
+  let storedInFlight = 0;
+  let storedClosed = false;
+  const flushes = new Set<StoredFlush>();
+  let toStore = 0;
+  // Counts the groups of stored events that were settled and the drains and
+  // flushes that ended; `progressWaiters` are called at the next one.
+  let progress = 0;
+  const progressWaiters: Array<() => void> = [];
+  // The stored events that are affected when the store fails now
+  let delivering: Pick<StoredFailure, "ids" | "unread" | "diagnostic"> = { ids: [], unread: 0 };
+  // Whether onError knows that flush() cannot read the store. It is not called
+  // for that again until a flush() can: it may itself call flush().
+  let unreadableReported = false;
+  let writeFailures = 0;
+  let writeError: Error | null = null;
+  // After too many refusals: the id behind which the next delivery goes on.
+  let resumeAfter = 0;
+  let retryTimer: Timer | null = null;
+
+  function clearRetryTimer(): void {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+
+  function progressed(): void {
+    progress += 1;
+    for (const resume of progressWaiters.splice(0)) resume();
+  }
+
+  function sendableStored(): number {
+    return closed || retryTimer ? 0 : storedSize;
+  }
+
+  // One write at a time; events accepted meanwhile share the next one. The
+  // result rejects when the events could not be stored. They are lost then, as
+  // sending them unstored would lose them silently in an outage, and are left
+  // out of the drop counters: the logger counts the rejected call.
+  function save(queueStore: IndexedDbQueue): Promise<void> {
+    if (nextWrite) return nextWrite;
+    const write = lastWrite.then(async () => {
+      nextWrite = null;
+      const events = unsaved.splice(0);
+      const overflow = unsavedOverflow;
+      const overflowIndependent = unsavedOverflowIndependent;
+      // A write of diagnostics alone calls no callback, which would log again.
+      const fromFeedback = !unsavedIndependent;
+      unsavedOverflow = 0;
+      unsavedOverflowIndependent = false;
+      unsavedIndependent = false;
+      writing = events.length;
+      const before = toStore - events.length;
+      try {
+        const { evicted, evictedDiagnostics, size, ids } = await queueStore.add(events, feedback);
+        storedSize = size;
+        for (const running of flushes) {
+          for (const id of ids.slice(0, Math.max(0, running.position - before))) running.written.add(id);
+        }
+        storedDiagnostics += events.filter((event) => feedback.has(event)).length;
+        // Nor is the loss of diagnostics alone reported, whoever displaced them.
+        const lostIndependent = overflowIndependent || evicted > evictedDiagnostics;
+        drop(overflow + evicted, "queue_full", fromFeedback || !lostIndependent);
+      } catch (error) {
+        writeFailures += 1;
+        writeError = toError(error);
+        report(error, fromFeedback);
+        throw writeError;
+      } finally {
+        writing = 0;
+        wake();
+      }
+    });
+    // Reported above, so a caller may ignore the result.
+    ignoreRejection(write);
+    nextWrite = write;
+    lastWrite = write.catch(() => {});
+    return write;
+  }
+
+  async function deliverRows(rows: StoredEvent[]): Promise<StoredFailure | null> {
+    storedInFlight = rows.length;
+    try {
+      const failure = await deliver(rows.map((row) => row.event));
+      return failure && { ...failure, ...delivering };
+    } finally {
+      storedInFlight = 0;
+    }
+  }
+
+  // Sends the events stored when it starts, including those of earlier page
+  // loads, and removes what the collector accepted; with `only`, just those it
+  // accepts by id, up to the id `limit`. A refused batch is halved until the
+  // refused events are alone; those stay stored, unless the status is a
+  // declared permanent rejection, and the events behind them are sent. Returns
+  // why events stay stored. Rows are read again for every group, so that none
+  // is sent that another tab has removed meanwhile.
+  async function sendStored(
+    queueStore: IndexedDbQueue,
+    limit: number,
+    only?: (id: number) => boolean
+  ): Promise<StoredFailure | null> {
+    delivering = { ids: [], unread: 0 };
+    if (limit === Infinity) {
+      await lastWrite;
+      storedDiagnostics = 0;
+    }
+    const newest = await queueStore.tail();
+    storedSize = newest.size;
+    const lastId = Math.min(newest.lastId, limit);
+    let refused: StoredFailure | null = null;
+    let refusals = 0;
+
+    async function sendRange(after: number, upTo: number): Promise<StoredFailure | null> {
+      // Ends of the halves still to be sent, the nearest last
+      const ends: number[] = [];
+      while (after < upTo) {
+        const end = ends[ends.length - 1] ?? upTo;
+        delivering = { ids: [], unread: after + 1 };
+        const rows = await queueStore.batch(batchSize, after, end, only);
+        if (rows.length === 0) {
+          after = end;
+          ends.pop();
+          continue;
+        }
+        const last = rows[rows.length - 1].id;
+        const diagnostic = rows.every((row) => row.diagnostic);
+        delivering = { ids: rows.map((row) => row.id), unread: Infinity, diagnostic };
+        const failure = await deliverRows(rows);
+        if (failure?.refusal && rows.length > 1) {
+          if (last < end) ends.push(last);
+          ends.push(rows[Math.ceil(rows.length / 2) - 1].id);
+          continue;
+        }
+        if (failure && !failure.refusal) return failure;
+        after = last;
+        if (!failure) {
+          refusals = 0;
+          counters.sent += rows.length;
+          storedSize = await queueStore.acknowledge(rows);
+        } else if (permanentRejections.includes(failure.refusal!)) {
+          storedSize = await queueStore.acknowledge(rows);
+          counters.failedBatches += 1;
+          drop(1, "delivery_failed", failure.diagnostic);
+          report(failure.error, failure.diagnostic);
+        } else {
+          refused = {
+            ...failure,
+            diagnostic: failure.diagnostic && (refused?.diagnostic ?? true),
+            ids: [...(refused?.ids ?? []), ...failure.ids],
+          };
+          refusals += 1;
+          if (refusals >= MAX_REFUSALS) {
+            resumeAfter = after;
+            return refused;
+          }
+        }
+        progressed();
+      }
+      return null;
+    }
+
+    const resumed = resumeAfter;
+    const stopped = await sendRange(resumed, lastId);
+    if (stopped) return stopped;
+    // Events above the limit are still to be gone on with.
+    resumeAfter = resumed > limit ? resumed : 0;
+    return (await sendRange(0, Math.min(resumed, lastId))) ?? refused;
+  }
+
+  // On a failure the events stay stored and are retried after a pause.
+  async function drainStored(queueStore: IndexedDbQueue, limit: number, only?: (id: number) => boolean): Promise<void> {
+    let failure: StoredFailure | null;
+    try {
+      failure = await sendStored(queueStore, limit, only);
+      if (failure) counters.failedBatches += 1;
+    } catch (error) {
+      failure = { error: toError(error), ...delivering };
+    }
+    if (!failure) return;
+    report(failure.error, failure.diagnostic);
+    // Noted after onError ran: a flush() called there sees this failure and
+    // does not start another delivery.
+    for (const running of flushes) running.failures.push(failure);
+    if (!closed && !retryTimer) {
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void drain();
+      }, Math.max(flushIntervalMs, STORED_RETRY_MS));
+      unref(retryTimer);
+    }
+  }
+
+  // Waits until every event accepted or stored before the call has left the
+  // store or its delivery failed; a delivery that fails meanwhile counts.
+  // Returns what failed. Later events can be sent meanwhile, but neither hold
+  // this up nor change its result. What another tab stores before the newest id
+  // is read counts as stored before the call.
+  async function flushStored(queueStore: IndexedDbQueue): Promise<Error | null> {
+    const running: StoredFlush = { position: toStore, written: new Set(), failures: [] };
+    const fromOnError = reportingError;
+    flushes.add(running);
+    try {
+      const writeFailuresBefore = writeFailures;
+      // Asked for before anything else is written; a failure is handled below.
+      const storedBefore = queueStore.tail();
+      ignoreRejection(storedBefore);
+      await lastWrite;
+      const unwritten = writeFailures === writeFailuresBefore ? null : writeError;
+      const backlog = (await storedBefore).lastId;
+      const covers = (id: number) => id <= backlog || running.written.has(id);
+      const target = [...running.written].reduce((last, id) => Math.max(last, id), backlog);
+      for (;;) {
+        const failure = running.failures.find(({ ids, unread }) => unread <= target || ids.some(covers));
+        if (failure) return failure.error;
+        const seen = progress;
+        const left = await queueStore.batch(1, 0, target, covers);
+        unreadableReported = false;
+        if (left.length === 0) return unwritten;
+        if (progress !== seen) continue;
+        if (draining) {
+          await new Promise<void>((resolve) => progressWaiters.push(resolve));
+        } else {
+          clearRetryTimer();
+          await drain(target, covers);
+        }
+      }
+    } catch (error) {
+      const known = fromOnError || unreadableReported;
+      if (!known) unreadableReported = true;
+      report(error, known);
+      return toError(error);
+    } finally {
+      flushes.delete(running);
+      progressed();
+    }
+  }
+
   // Sends the events queued when it starts, one batch at a time. Later events
   // are picked up by the next drain so a flush cannot be held open forever.
   // The guard is set before any caller code runs: fetch, onDrop and onError
   // run synchronously inside the drain and may log to this sink or call
   // flush()/close(), which then join this drain instead of starting another.
-  function drain(): Promise<void> {
+  // `storedLimit` is the id of the last stored event to send, and `only` tells
+  // which ones up to it.
+  function drain(storedLimit = Infinity, only?: (id: number) => boolean): Promise<void> {
     if (draining) return draining;
     clearFlushTimer();
     let settle!: () => void;
@@ -456,6 +827,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     draining = current;
     void (async () => {
       try {
+        if (stored && !storedClosed && !retryTimer) await drainStored(stored, storedLimit, only);
         let budget = queue.length;
         while (budget > 0 && queue.length > 0) {
           const events = queue.splice(0, Math.min(batchSize, budget));
@@ -464,7 +836,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
           removed += events.length;
           inFlight.add(batch);
           try {
-            await deliver(events);
+            const failure = await deliver(events);
+            if (failure) throw failure.error;
             counters.sent += events.length;
           } catch (error) {
             const fromFeedback = onlyFeedback(events);
@@ -478,17 +851,34 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
       } finally {
         draining = null;
         settle();
-        if (queue.length >= batchSize && !queue.every((event) => fetchLogged.has(event))) {
-          void drain();
-        } else if (queue.length > 0 && !closed) {
-          scheduleFlush();
-        }
+        wake();
+        progressed();
       }
     })();
     return current;
   }
 
-  const sink = function httpSink(batch: LogEvent[]): void {
+  // Sends a full batch at once and leaves a partial one to the interval timer.
+  function wake(): void {
+    if (
+      (queue.length >= batchSize && !queue.every((event) => fetchLogged.has(event))) ||
+      sendableStored() - storedDiagnostics >= batchSize
+    ) {
+      void drain();
+    } else if ((queue.length > 0 || sendableStored() > 0) && !closed) {
+      scheduleFlush();
+    }
+  }
+
+  function trimQueue(): void {
+    if (queue.length > maxQueue) {
+      const overflow = queue.splice(0, queue.length - maxQueue);
+      removed += overflow.length;
+      drop(overflow.length, "queue_full", onlyFeedback(overflow));
+    }
+  }
+
+  const sink = function httpSink(batch: LogEvent[]): Promise<void> | void {
     try {
       if (!Array.isArray(batch) || batch.length === 0) return;
       if (closed) {
@@ -498,7 +888,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
       // Only the newest maxQueue events of a batch could stay queued, so the
       // older ones are dropped without being prepared (copied).
       const excess = batch.length - maxQueue;
-      if (excess > 0) drop(excess, "queue_full");
+      if (excess > 0 && !stored) drop(excess, "queue_full");
+      let write: Promise<void> | undefined;
       for (const event of excess > 0 ? batch.slice(excess) : batch) {
         let redacted: LogEvent | null;
         try {
@@ -515,17 +906,34 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
         if (closed) {
           drop(1, "closed");
         } else if (redacted) {
-          if (reportingError || reportingDrop || callingFetch) feedback.add(redacted);
+          const diagnostic = reportingError || reportingDrop || callingFetch;
+          if (diagnostic) feedback.add(redacted);
+          if (stored) {
+            unsaved.push(redacted);
+            toStore += 1;
+            if (!diagnostic) unsavedIndependent = true;
+            // Asked for at once (it starts after this call), so that a flush()
+            // or close() called while the next event is prepared waits for it.
+            write = save(stored);
+            continue;
+          }
           if (callingFetch) fetchLogged.add(redacted);
           queue.push(redacted);
           accepted += 1;
         }
       }
-      if (queue.length > maxQueue) {
-        const overflow = queue.splice(0, queue.length - maxQueue);
-        removed += overflow.length;
-        drop(overflow.length, "queue_full", onlyFeedback(overflow));
+      if (stored) {
+        // Counted once the write succeeds; else the calls reject instead.
+        if (excess > 0 && write) {
+          unsavedOverflow += excess;
+          if (!(reportingError || reportingDrop || callingFetch)) unsavedOverflowIndependent = true;
+        } else drop(excess, "queue_full");
+        const overflow = unsaved.splice(0, Math.max(0, unsaved.length - maxQueue));
+        unsavedOverflow += overflow.length;
+        if (overflow.some((event) => !feedback.has(event))) unsavedOverflowIndependent = true;
+        return write;
       }
+      trimQueue();
       if (queue.length >= batchSize) {
         void drain();
       } else if (queue.length > 0) {
@@ -547,25 +955,58 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   // as many drains as that takes (a drain only sends what was queued when it
   // started). Events logged while this waits are not part of it; drain()
   // leaves them with an interval timer (or a new drain for a full batch).
-  sink.flush = async (): Promise<void> => {
+  async function flush(): Promise<void> {
     const release = hold();
     const target = accepted;
     try {
-      clearFlushTimer();
+      // A durable flush may find nothing to send and leave later events to the timer.
+      if (!stored) clearFlushTimer();
+      const failure = stored && !storedClosed ? await flushStored(stored) : null;
       while (unsettled(target)) await drain();
+      if (failure) throw failure;
     } finally {
       release();
     }
+  }
+
+  // onError was already told of a failure, so a caller may ignore the result.
+  sink.flush = (): Promise<void> => {
+    const flushed = flush();
+    ignoreRejection(flushed);
+    return flushed;
   };
 
-  sink.close = async (): Promise<void> => {
+  let closing: Promise<void> | null = null;
+
+  async function closeStored(queueStore: IndexedDbQueue): Promise<void> {
+    await flush();
+    // Also for another flush() that still reads the store
+    while (draining || flushes.size > 0) await new Promise<void>((resolve) => progressWaiters.push(resolve));
+    clearRetryTimer();
+    storedClosed = true;
+    await queueStore.close();
+  }
+
+  sink.close = (): Promise<void> => {
     closed = true;
-    await sink.flush();
+    if (!stored) return flush();
+    clearFlushTimer();
+    if (!closing) {
+      closing = closeStored(stored).catch((error: unknown) => {
+        closing = null;
+        throw error;
+      });
+      ignoreRejection(closing);
+    }
+    return closing;
   };
+
+  // Events stored by an earlier page load are sent after the interval.
+  if (stored) scheduleFlush();
 
   sink.stats = (): HttpSinkStats => ({
-    queued: queue.length,
-    inFlight: [...inFlight].reduce((total, batch) => total + batch.count, 0),
+    queued: queue.length + unsaved.length + writing + Math.max(0, storedSize - storedInFlight),
+    inFlight: [...inFlight].reduce((total, batch) => total + batch.count, storedInFlight),
     sent: counters.sent,
     dropped: counters.dropped,
     droppedByReason: { ...droppedByReason },
