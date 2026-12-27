@@ -76,8 +76,26 @@ may already have been sent.
 ### Provider fallback
 
 After `sendfn` 0.0.8, or built from source, `emailProviders` takes an ordered list instead of
-`emailProvider`. This client sends through Cloudflare Email, and through Resend when Cloudflare Email
-could not send:
+`emailProvider`. These clients send through Cloudflare Email, and through Resend when Cloudflare Email
+could not send.
+
+In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
+
+```ts
+import { cloudflareEmailAdapter, createSendFn, resendAdapter, type CloudflareSendEmailBinding } from "sendfn/edge";
+
+export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding; RESEND_API_KEY: string }) {
+  return createSendFn({
+    emailProviders: [
+      cloudflareEmailAdapter({ binding: env.EMAIL }),
+      resendAdapter({ apiKey: env.RESEND_API_KEY }),
+    ],
+    email: { fromEmail: "noreply@yourdomain.com" },
+  });
+}
+```
+
+With the database-backed client, which needs Node.js APIs and a `database`:
 
 ```ts
 import { createSendFn, resendAdapter } from "sendfn"; // or "sendfn/edge", without `database`
@@ -428,9 +446,13 @@ export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding }) {
 `sendfn/edge` needs no database and stores nothing. With the database-backed client, import the same
 adapter from `sendfn/adapters/cloudflare-email`.
 
-Attachments and scheduling are not supported, and Cloudflare Email has no idempotency keys. A request
-with attachments fails with `ATTACHMENTS_UNSUPPORTED` before anything is sent. `tags` and `metadata`
-are not passed to Cloudflare.
+Attachments and scheduling are not supported, and Cloudflare Email has no idempotency keys. `tags` and
+`metadata` are not passed to Cloudflare.
+
+A request with attachments fails before anything is sent: the adapter's response has the error code
+`ATTACHMENTS_UNSUPPORTED`. The client above, with a single `emailProvider` on `sendfn/edge`, throws a
+plain `Error` with only the message. The database-backed client, or a list in `emailProviders`, throws
+`EmailProviderError` with that `code`.
 
 ## Email: connected mailbox
 

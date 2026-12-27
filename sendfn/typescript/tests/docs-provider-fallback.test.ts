@@ -40,12 +40,20 @@ describe('email provider docs', () => {
   });
 
   it('shows the fallback setup with Cloudflare Email before Resend', () => {
-    expect(codeBlocks(fallbackSection).join()).toMatch(
-      /emailProviders: \[\s*cloudflareEmailAdapter\([^\n]*\),\s*resendAdapter\([^\n]*\),\s*\]/,
-    );
+    for (const code of codeBlocks(fallbackSection)) {
+      expect(code).toMatch(
+        /emailProviders: \[\s*cloudflareEmailAdapter\([^\n]*\),\s*resendAdapter\([^\n]*\),\s*\]/,
+      );
+    }
     for (const name of ['createSendFn', 'resendAdapter', 'cloudflareEmailAdapter'] as const) {
       expect(edge[name]).toBeTypeOf('function');
     }
+  });
+
+  it('shows a Worker setup that loads only the edge entry and needs no database', () => {
+    const [worker] = codeBlocks(fallbackSection);
+    expect([...worker!.matchAll(/ from "([^"]+)"/g)].map(([, from]) => from)).toEqual(['sendfn/edge']);
+    expect(worker).not.toContain('database');
   });
 
   it.each([['docs page', fallbackSection], ['README', readmeFallback]])(
@@ -57,12 +65,11 @@ describe('email provider docs', () => {
     },
   );
 
-  it('shows the same fallback config in the README and on the docs page', () => {
-    const [docsConfig, ...others] = codeBlocks(fallbackSection);
-    expect(others).toEqual([]);
-    expect(docsConfig).toBeTruthy();
+  it('shows the same fallback configs in the README and on the docs page', () => {
+    const docsConfigs = codeBlocks(fallbackSection);
+    expect(docsConfigs).toHaveLength(2);
     // The docs pages write double quotes, the README single ones.
-    expect(codeBlocks(readmeFallback).map((code) => code.replaceAll("'", '"'))).toEqual([docsConfig]);
+    expect(codeBlocks(readmeFallback).map((code) => code.replaceAll("'", '"'))).toEqual(docsConfigs);
   });
 
   it.each([

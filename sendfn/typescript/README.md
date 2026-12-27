@@ -189,7 +189,25 @@ interface SendfnConfig {
 
 ### Email provider failover
 
-After 0.0.8, or built from source, `emailProviders` takes an ordered list instead of `emailProvider`. SendFn sends through the first provider that works. `sendfn` and `sendfn/edge` use the same list rules:
+After 0.0.8, or built from source, `emailProviders` takes an ordered list instead of `emailProvider`. SendFn sends through the first provider that works. `sendfn` and `sendfn/edge` use the same list rules.
+
+In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
+
+```typescript
+import { cloudflareEmailAdapter, createSendFn, resendAdapter, type CloudflareSendEmailBinding } from 'sendfn/edge';
+
+export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding; RESEND_API_KEY: string }) {
+  return createSendFn({
+    emailProviders: [
+      cloudflareEmailAdapter({ binding: env.EMAIL }),
+      resendAdapter({ apiKey: env.RESEND_API_KEY }),
+    ],
+    email: { fromEmail: 'noreply@yourdomain.com' },
+  });
+}
+```
+
+With the database-backed client, which needs Node.js APIs and a `database`:
 
 ```typescript
 import { createSendFn, resendAdapter } from 'sendfn'; // or 'sendfn/edge', without `database`

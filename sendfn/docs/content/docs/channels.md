@@ -38,8 +38,26 @@ may already have been sent.
 ### Provider fallback
 
 After `sendfn` 0.0.8, or built from source, `emailProviders` takes an ordered list instead of
-`emailProvider`. This client sends through Cloudflare Email, and through Resend when Cloudflare Email
-could not send:
+`emailProvider`. These clients send through Cloudflare Email, and through Resend when Cloudflare Email
+could not send.
+
+In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
+
+```ts
+import { cloudflareEmailAdapter, createSendFn, resendAdapter, type CloudflareSendEmailBinding } from "sendfn/edge";
+
+export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding; RESEND_API_KEY: string }) {
+  return createSendFn({
+    emailProviders: [
+      cloudflareEmailAdapter({ binding: env.EMAIL }),
+      resendAdapter({ apiKey: env.RESEND_API_KEY }),
+    ],
+    email: { fromEmail: "noreply@yourdomain.com" },
+  });
+}
+```
+
+With the database-backed client, which needs Node.js APIs and a `database`:
 
 ```ts
 import { createSendFn, resendAdapter } from "sendfn"; // or "sendfn/edge", without `database`

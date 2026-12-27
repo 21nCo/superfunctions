@@ -75,9 +75,13 @@ export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding }) {
 `sendfn/edge` needs no database and stores nothing. With the database-backed client, import the same
 adapter from `sendfn/adapters/cloudflare-email`.
 
-Attachments and scheduling are not supported, and Cloudflare Email has no idempotency keys. A request
-with attachments fails with `ATTACHMENTS_UNSUPPORTED` before anything is sent. `tags` and `metadata`
-are not passed to Cloudflare.
+Attachments and scheduling are not supported, and Cloudflare Email has no idempotency keys. `tags` and
+`metadata` are not passed to Cloudflare.
+
+A request with attachments fails before anything is sent: the adapter's response has the error code
+`ATTACHMENTS_UNSUPPORTED`. The client above, with a single `emailProvider` on `sendfn/edge`, throws a
+plain `Error` with only the message. The database-backed client, or a list in `emailProviders`, throws
+`EmailProviderError` with that `code`.
 
 ## Email: connected mailbox
 
