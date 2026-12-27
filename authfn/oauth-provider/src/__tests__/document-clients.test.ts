@@ -72,6 +72,13 @@ async function authorizeStatus(provider: Provider, clientId: string, redirectUri
   return response.status;
 }
 
+/** A token request to another instance (see `Provider.instance`). */
+const postToken = (handle: Handle, form: Record<string, string>) => handle('/auth/oauth/token', {
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(form)
+});
+
 async function expectError(response: Response, error: string): Promise<void> {
   expect(response.status).toBe(400);
   const body = await response.json() as Record<string, unknown>;
@@ -172,11 +179,37 @@ describe('grant types of a metadata document (AUTH-201)', () => {
     ['a client secret', { grant_types: CLAUDE.grant_types, client_secret: 'test-client-secret' }],
     ['another token endpoint auth method', { grant_types: CLAUDE.grant_types, token_endpoint_auth_method: 'private_key_jwt' }],
     ['a secret auth method', { grant_types: CLAUDE.grant_types, token_endpoint_auth_method: 'client_secret_post' }],
+    ['only another supported auth method', { token_endpoint_auth_method: undefined, token_endpoint_auth_methods_supported: ['private_key_jwt'] }],
+    ['none only as its single auth method', { token_endpoint_auth_methods_supported: ['private_key_jwt'] }],
+    ['supported auth methods that are not a list', { token_endpoint_auth_methods_supported: 'none' }],
     ['another response type', { grant_types: CLAUDE.grant_types, response_types: ['code', 'token'] }]
   ])('still refuses a document with %s', async (_, overrides) => {
     const provider = await setup(LOCALHOST_ON, hostDocument(overrides));
     expect(await authorizeStatus(provider, HOST_URL, 'https://mcp.example.com/cb')).toBe(400);
     expect(await storedDocuments(provider)).toEqual([]);
+  });
+
+  it('redeems a device code only for a client that is configured at that moment', async () => {
+    const configured = { ...client(HOST_URL, 'https://mcp.example.com/cb'), clientSecret: 'test-client-secret' };
+    const registration = documentRegistration({}, hostDocument({ grant_types: VSCODE.grant_types }));
+    const provider = await setupProvider({ registration, clients: [configured], device: {} });
+    const authorization = `Basic ${btoa(`${encodeURIComponent(HOST_URL)}:test-client-secret`)}`;
+    const started = await provider.handle('/auth/oauth/device_authorization', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', authorization },
+      body: new URLSearchParams({ resource: MEMOTRON })
+    });
+    const device = await started.json() as { device_code: string; user_code: string };
+    const decided = await provider.handle('/auth/oauth/device', {
+      method: 'POST',
+      headers: { cookie: provider.cookie, 'content-type': 'application/json', 'x-authfn-csrf': provider.session.csrfToken },
+      body: JSON.stringify({ user_code: device.user_code, decision: 'approve' })
+    });
+    expect(decided.status).toBe(200);
+    const form = { grant_type: OAUTH_DEVICE_CODE_GRANT_TYPE, device_code: device.device_code };
+    await expectError(await postToken(provider.instance(registration, []), { ...form, client_id: HOST_URL }), 'unauthorized_client');
+    // The refusal does not spend the code.
+    expect((await provider.token(form, { authorization })).status).toBe(200);
   });
 
   it('dynamic registration still refuses a grant this server does not offer', async () => {
@@ -314,6 +347,36 @@ describe('http://localhost in a metadata document (AUTH-201)', () => {
     provider.advance(5 * 60 + 1);
     expect(await authorizeStatus(provider, clientId, loopback, handle)).toBe(400);
     expect(await storedDocuments(provider)).toEqual([]);
+  });
+
+  it.each([
+    ['its document is gone', null, LOCALHOST_ON],
+    ['the switch is off', undefined, {}]
+  ])('a spent code presented again revokes its grant also when %s', async (_, gone, policy) => {
+    const provider = await setup(LOCALHOST_ON);
+    const clientId = CLAUDE_CODE.client_id;
+    const redirectUri = 'http://localhost:54321/callback';
+    const form = codeForm(clientId, await authorizeCode(provider, clientId, redirectUri), redirectUri);
+    const unspent = codeForm(clientId, await authorizeCode(provider, clientId, redirectUri), redirectUri);
+    const tokens = await (await provider.token(form)).json() as { access_token: string };
+    const active = async () => (await provider.introspect(tokens.access_token)).body.active;
+
+    provider.advance(5 * 60 + 1);
+    const registration = documentRegistration(policy);
+    const handle = provider.instance(gone === null ? { ...registration, fetch: documentFetch({}).impl } : registration);
+    // Only the holder of everything the code is bound to revokes.
+    for (const wrong of [
+      { ...form, redirect_uri: 'http://localhost:54322/callback' },
+      { ...form, code_verifier: `${RFC7636_VERIFIER.slice(0, -1)}A` },
+      { ...form, client_id: CODEX.client_id },
+      { ...form, client_secret: 'test-client-secret' },
+      unspent
+    ]) {
+      await expectError(await postToken(handle, wrong), 'invalid_client');
+      expect(await active()).toBe(true);
+    }
+    await expectError(await postToken(handle, form), 'invalid_client');
+    expect(await active()).toBe(false);
   });
 
   it('checks the switch for a localhost code also when its client is configured by the time of the exchange', async () => {

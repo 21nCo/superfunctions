@@ -1,5 +1,6 @@
 import { OAuthError, requireParam } from '../http.js';
 import { verifyS256 } from '../pkce.js';
+import { isMetadataDocumentClientId } from '../registration/document.js';
 import { allowsStoredRedirectUri, redirectPolicyOf } from '../registration/metadata.js';
 import { LOCALHOST_ORIGIN, type OAuthProviderRuntime } from '../runtime.js';
 import {
@@ -15,6 +16,30 @@ import type { OAuthProviderClient } from '../types.js';
 
 function invalidGrant(description: string): OAuthError {
   return new OAuthError('invalid_grant', description);
+}
+
+/**
+ * Revokes the grant of a spent code (RFC 6749 4.1.2) presented for a metadata
+ * document client that does not resolve now, with the redirect_uri and
+ * code_verifier the code is bound to. It never issues anything. A request
+ * with client credentials is not one of such a public client.
+ */
+export async function revokeSpentCodeOfUnresolvedClient(
+  runtime: OAuthProviderRuntime,
+  request: Request,
+  params: Map<string, string>
+): Promise<void> {
+  const [clientId, code, verifier] = ['client_id', 'code', 'code_verifier'].map((name) => params.get(name));
+  if (params.get('grant_type') !== 'authorization_code' || !clientId || !code || !verifier ||
+    !isMetadataDocumentClientId(clientId) || runtime.findClient(clientId) ||
+    request.headers.has('authorization') || params.has('client_secret')) {
+    return;
+  }
+  const record = await findCode(runtime.store, code);
+  if (record?.consumedAt && record.clientId === clientId && params.get('redirect_uri') === record.redirectUri &&
+    verifyS256(verifier, record.codeChallenge)) {
+    await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'code_replay', runtime.now());
+  }
 }
 
 /**

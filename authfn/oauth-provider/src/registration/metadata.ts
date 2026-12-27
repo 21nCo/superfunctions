@@ -214,7 +214,8 @@ function describeRegistrableForms(policy: OAuthDynamicRedirectPolicy | undefined
  * secret. `grant_types` must include `authorization_code`; a registration
  * request may add only what this server supports, while a document, which
  * describes the client to every authorization server, may list other grants:
- * they are ignored and give the client nothing. `response_types` may only
+ * they are ignored and give the client nothing. A document that lists
+ * `token_endpoint_auth_methods_supported` must include `none`. `response_types` may only
  * name what this server supports. Other metadata is ignored. `policy` is the
  * redirect policy of that `source`. Throws `invalid_redirect_uri` or
  * `invalid_client_metadata`.
@@ -230,6 +231,10 @@ export function readPublicClientMetadata(
   const method = body.token_endpoint_auth_method;
   if ((method !== undefined && method !== 'none') || 'client_secret' in body || 'client_secret_expires_at' in body) {
     throw invalidMetadata('Only public clients (token_endpoint_auth_method none, no client secret) can register');
+  }
+  const methods = body.token_endpoint_auth_methods_supported;
+  if (source === 'document' && methods !== undefined && !(isStringArray(methods) && methods.includes('none'))) {
+    throw invalidMetadata('token_endpoint_auth_methods_supported must include none');
   }
 
   const redirectUris = body.redirect_uris;
