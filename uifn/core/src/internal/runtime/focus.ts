@@ -46,15 +46,17 @@ function resolveTarget(
   return null;
 }
 
-export function getUIFnNativeDisabledIds(event: UIFnPartEvent | undefined): ReadonlySet<string | undefined> {
+export function getUIFnNativeDisabledItems(event: UIFnPartEvent | undefined) {
   const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;
   const root = currentTarget?.getRootNode?.() ?? currentTarget?.ownerDocument;
-  return new Set(Array.from(root?.querySelectorAll?.(':disabled[id]') ?? [], (element) => element.id));
+  const disabled = Array.from(root?.querySelectorAll?.(':disabled[id]') ?? []);
+  return (id: string, key: string) => disabled.some((item) => item.id === id && item.getAttribute?.('data-value') === key);
 }
 
 /**
- * Moves native focus to the item part with this id and key. An app can give two items the same id; the key each item
- * part carries in `data-value` tells them apart. An app can replace that attribute too; the id alone then finds the item.
+ * Moves native focus to the item part with this id and key. Ids drop every character but Latin letters and digits, so
+ * items can share one; the key each item part carries in `data-value` tells them apart. An app can replace that
+ * attribute; the id alone then finds the item.
  */
 export function focusUIFnItem(
   event: UIFnPartEvent | undefined,

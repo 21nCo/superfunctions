@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { UIFnPartEvent } from '../parts';
 import {
   createCheckboxGroupController,
-  createComboboxController,
   createListboxController,
   createRadioGroupController,
   createSegmentGroupController,
@@ -27,15 +26,21 @@ const GROUPS = {
 type GroupName = keyof typeof GROUPS;
 
 /** A group whose items record focus. Keys go to the item that has focus, as in a browser. */
-function setup(name: GroupName, inputs: Parameters<typeof createListboxController>[0] = {}) {
+function setup(name: GroupName, inputs: Parameters<typeof createListboxController>[0] = {}, nativeDisabled: readonly string[] = []) {
   const { create, part } = GROUPS[name];
   const props = { items: FRUITS, defaultValue: name === 'CheckboxGroup' ? ['apple'] : 'apple', ...inputs };
   const controller = (create as typeof createListboxController)(props, { scopeId: 'arrows' });
   const item = (key: string) => (controller.parts as unknown as Record<string, typeof controller.parts.item>)[part]!.getProps(key);
   const focused: string[] = ['apple'];
   const keys = (props.items as typeof FRUITS).map(({ id }) => id);
-  const elements = () => keys.map((key) => ({ id: item(key).id, getAttribute: () => key, focus: () => { focused.push(key); } }));
-  const currentTarget = { getRootNode: () => ({ querySelectorAll: (selector: string) => selector === '[data-value]' ? elements() : [] }) };
+  const currentTarget = {
+    getRootNode: () => ({
+      querySelectorAll(selector: string) {
+        const matches = selector === ':disabled[id]' ? keys.filter((key) => nativeDisabled.includes(key)) : keys;
+        return matches.map((key) => ({ id: item(key).id, getAttribute: () => key, focus: () => { focused.push(key); } }));
+      },
+    }),
+  };
   return {
     controller,
     item,
@@ -65,6 +70,17 @@ describe.each(Object.keys(GROUPS) as GroupName[])('%s arrow keys', (name) => {
     press('Home');
     expect(focused).toEqual(['apple', 'date', 'apple']);
     expect(controller.state.value).toEqual(value);
+    controller.destroy();
+  });
+
+  it('skip natively disabled items for arrows, Home and End', () => {
+    const { controller, focused, item, press } = setup(name, {}, ['apple', 'date']);
+    press('ArrowDown');
+    press('End');
+    press('Home');
+    expect(focused).toEqual(['apple', 'banana']);
+    expect(controller.state.highlightedItem).toBe('banana');
+    expect(item('banana').tabIndex).toBe(0);
     controller.destroy();
   });
 
@@ -108,6 +124,14 @@ describe.each(Object.keys(GROUPS) as GroupName[])('%s arrow keys', (name) => {
 });
 
 describe('the keys across a list', () => {
+  it.each(['ltr', 'rtl'] as const)('reach the next item with Up and Down in a horizontal %s Listbox', (direction) => {
+    const { controller, focused, press } = setup('Listbox', { orientation: 'horizontal', direction });
+    expect(press('ArrowDown')).toHaveBeenCalledOnce();
+    expect(press('ArrowUp')).toHaveBeenCalledOnce();
+    expect(focused).toEqual(['apple', 'banana', 'apple']);
+    controller.destroy();
+  });
+
   it.each(['Listbox', 'CheckboxGroup', 'ToggleGroup'] as const)('do nothing in a %s', (name) => {
     const { controller, focused, press } = setup(name);
     expect(press('ArrowRight')).not.toHaveBeenCalled();
@@ -160,6 +184,20 @@ describe.each(['RadioGroup', 'SegmentGroup'] as const)('%s arrow keys and the ch
     expect(focused).toEqual(['apple', 'banana']);
     expect(controller.state.value).toBe('apple');
     expect(onValueChange.mock.calls).toEqual([['banana']]);
+    controller.destroy();
+  });
+
+  it('reports a return to the committed choice while the previous request is pending', () => {
+    const onValueChange = vi.fn();
+    const { controller, press } = setup(name, { value: 'apple', onValueChange });
+    press('ArrowDown');
+    press('ArrowUp');
+    expect(onValueChange.mock.calls).toEqual([['banana'], ['apple']]);
+    controller.actions.syncValue('banana');
+    expect(controller.state.requestedValue).toBe('apple');
+    controller.actions.syncValue('apple');
+    expect(controller.state.value).toBe('apple');
+    expect(controller.state.requestedValue).toBeUndefined();
     controller.destroy();
   });
 });
@@ -230,16 +268,13 @@ it.each(['Listbox', 'ToggleGroup', 'CheckboxGroup'] as const)('the arrow keys ch
   controller.destroy();
 });
 
-it.each(['ArrowDown', 'b'])('%s focuses the item with the reached key when another element has its id', (key) => {
-  const { controller, item } = setup('Listbox');
-  const focused: string[] = [];
-  const elements = ['date', 'banana'].map((value) => ({
-    id: item('banana').id, getAttribute: () => value, focus: () => { focused.push(value); },
-  }));
-  item('apple').on?.keydown?.({
-    type: 'keydown', key, preventDefault: vi.fn(), currentTarget: { getRootNode: () => ({ querySelectorAll: () => elements }) },
-  });
-  expect(focused).toEqual(['banana']);
+it.each(['ArrowDown', 'b'])('%s focuses the reached item when a disabled item shares its id', (key) => {
+  const { controller, focused, item, press } = setup('Listbox', {
+    items: [FRUITS[0], { id: 'BANANA', textValue: 'Other', disabled: true }, FRUITS[1]],
+  }, ['BANANA']);
+  expect(item('BANANA').id).toBe(item('banana').id);
+  press(key);
+  expect(focused).toEqual(['apple', 'banana']);
   controller.destroy();
 });
 
@@ -254,87 +289,5 @@ describe('typing in a Listbox', () => {
     press('b');
     expect(focused).toEqual(['apple']);
     if (effect === 'disables') controller.destroy();
-  });
-});
-
-describe('item ids', () => {
-  const idsOf = (keys: readonly string[]) => {
-    const controller = createListboxController({ items: keys }, { scopeId: 'ids' });
-    const ids = keys.map((key) => controller.parts.item.getProps(key).id!);
-    controller.destroy();
-    return ids;
-  };
-  const plain = (key: string) => idsOf([key])[0]!;
-
-  it.each([
-    ['Cyrillic keys', ['груша', 'слива']],
-    ['Chinese and Japanese keys', ['苹果', 'りんご', 'item']],
-    ['keys that differ in case', ['key', 'KEY', 'Key']],
-    ['keys that differ in punctuation', ['a b', 'a-b', 'a/b', 'a_b']],
-  ])('are unique for %s', (_name, keys) => {
-    expect(new Set(idsOf(keys)).size).toBe(keys.length);
-  });
-
-  it('stay as they were for keys that no other key looks like', () => {
-    const keys = ['apple', 'New York', 'груша', 'KEY'];
-    expect(idsOf(keys)).toEqual(keys.map(plain));
-    expect(plain('New York')).toMatch(/-item-new-york$/);
-    expect(plain('груша')).toMatch(/-item-item$/);
-    // The key that is its own id token keeps it when a look-alike joins the list.
-    expect(idsOf(['key', 'KEY'])[0]).toBe(plain('key'));
-  });
-
-  it('follow the items, and the active option of a Select and a Combobox names its own', () => {
-    const items = ['груша', 'слива'];
-    const select = createSelectController({ items: ['груша'], defaultOpen: true }, { scopeId: 'select' });
-    const combobox = createComboboxController({ items, defaultOpen: true }, { scopeId: 'combobox' });
-    select.actions.setItems(items);
-    for (const [controller, part] of [[select, select.parts.trigger], [combobox, combobox.parts.input]] as const) {
-      controller.actions.highlightItem('слива');
-      const active = part.getProps().aria?.activedescendant;
-      expect(active).toBe(controller.parts.item.getProps('слива').id);
-      expect(active).not.toBe(controller.parts.item.getProps('груша').id);
-      controller.destroy();
-    }
-  });
-});
-
-describe('Control, Alt and punctuation reported as AltGr', () => {
-  const items = [{ id: 'home', textValue: 'Home' }, { id: 'slash', textValue: '/etc' }];
-  const held = { ctrlKey: true, altKey: true, altGraph: true };
-
-  // [the Alt key whose own keydown came first, whether the character is then typed text]
-  it.each([
-    ['Alt', false],
-    ['AltGraph', true],
-    [null, true],
-  ] as const)('after a keydown of %s, "/" is text: %s', (modifier, text) => {
-    const select = createSelectController({ items, defaultValue: 'home' }, { scopeId: 'altgr' });
-    const press = (key: string) => {
-      const preventDefault = vi.fn();
-      select.parts.trigger.getProps().on?.keydown?.({ type: 'keydown', key, preventDefault, ...held });
-      return preventDefault;
-    };
-    if (modifier) press(modifier);
-    expect(press('/')).toHaveBeenCalledTimes(text ? 1 : 0);
-    expect(select.state.highlightedItem).toBe(text ? 'slash' : 'home');
-    // The next press of AltGr is text again.
-    press('AltGraph');
-    press('/');
-    expect(select.state.highlightedItem).toBe('slash');
-    select.destroy();
-  });
-
-  it.each(['blur', 'unmodified keydown'] as const)('forgets a plain Alt press after %s', (boundary) => {
-    const select = createSelectController({ items, defaultValue: 'home' }, { scopeId: 'altgr' });
-    const { on } = select.parts.trigger.getProps();
-    on?.keydown?.({ type: 'keydown', key: 'Alt', ...held });
-    if (boundary === 'blur') on?.blur?.({ type: 'blur' });
-    else on?.keydown?.({ type: 'keydown', key: 'Shift' });
-    const preventDefault = vi.fn();
-    on?.keydown?.({ type: 'keydown', key: '/', preventDefault, ...held });
-    expect(preventDefault).toHaveBeenCalledOnce();
-    expect(select.state.highlightedItem).toBe('slash');
-    select.destroy();
   });
 });

@@ -76,7 +76,7 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await page.keyboard.press('c');
     await expect(list.getByRole('option', { name: 'Cantaloupe' })).toBeFocused();
 
-    // Focus reaches the right one of two items whose keys have no Latin letters.
+    // Focus reaches the right one of two items that share an element id.
     await page.keyboard.press('Home');
     await list.getByRole('option', { name: 'Apple' }).focus();
     await page.keyboard.press('r');

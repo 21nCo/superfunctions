@@ -179,7 +179,7 @@ describe('Listbox typeahead when focus and highlight differ', () => {
     other.controller.destroy();
   });
 
-  it('focuses the match at once, also when it is highlighted already or its key looks like another in an id', () => {
+  it('focuses the match at once, also when it is highlighted already or shares its id with another item', () => {
     const { controller, highlighted } = setup('Listbox', { items: [
       { id: 'apple', textValue: 'Apple' }, { id: 'груша', textValue: 'Pear' }, { id: 'слива', textValue: 'Red plum' },
     ] });
@@ -187,7 +187,7 @@ describe('Listbox typeahead when focus and highlight differ', () => {
     const elements = ['apple', 'груша', 'слива'].map((key) => ({
       id: controller.parts.item.getProps(key).id, getAttribute: () => key, focus: () => focused.push(key),
     }));
-    expect(elements[1]!.id).not.toBe(elements[2]!.id);
+    expect(elements[1]!.id).toBe(elements[2]!.id);
     const currentTarget = { getRootNode: () => ({ querySelectorAll: () => elements }) };
     const highlights: unknown[] = [];
     controller.subscribe((state) => highlights.push(state.highlightedItem), { emitInitial: false });

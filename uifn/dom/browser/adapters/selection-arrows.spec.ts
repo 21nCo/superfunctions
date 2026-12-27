@@ -56,3 +56,23 @@ for (const framework of ADAPTER_FRAMEWORKS) {
     await unmountAdapterScenario(page);
   });
 }
+
+test('Solid controlled RadioGroup keeps focus when the app accepts an earlier arrow first', async ({ page }) => {
+  await mountAdapterScenario(page, 'solid', 'selection-arrows');
+  const radio = (name: string) => page.getByRole('region', { name: 'Controlled size' }).getByRole('radio', { name });
+  await radio('Small').focus();
+  await page.evaluate(() => {
+    // Dispatch both arrows in the same task so neither deferred value has been applied yet.
+    for (let press = 0; press < 2; press++) {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'ArrowDown', bubbles: true, cancelable: true,
+      }));
+    }
+  });
+  await expect(radio('Huge')).toHaveAttribute('aria-checked', 'true');
+  await expect(radio('Huge')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(radio('Small')).toHaveAttribute('aria-checked', 'true');
+  await expect(radio('Small')).toBeFocused();
+  await unmountAdapterScenario(page);
+});
