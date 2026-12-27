@@ -6,5 +6,5 @@ With `@searchfn/adapter-elasticsearch` 0.1.3:
 
 - **Scores and order can change** in a search with `namespaceFilter` or `regionFilter`. A document scores the boost of a field for each query word the field has, and once more for a fuzzy match of the word and for a prefix match of the whole query. How rare a word is, how often it occurs and how long the text is no longer count. Documents with equal scores are ordered by ID.
 - A `prefix` search with a filter matches the words in any order, and `prefix` and `fuzzy` are no longer limited to 50 similar words.
-- In a long `fuzzy` search with a filter, the words after the first 128 divided by the number of fields count together as one word.
+- In a long `fuzzy` search with a filter, the words after the first 128 divided by the number of fields count together as one word. OpenSearch can refuse a fuzzy search when its words times its fields come to about 1,000 or more, because of its limit on the parts of a query (1,024 by default).
 - A search without a filter is the same as before. No re-indexing. We recommend this update for shared indexes.
