@@ -207,7 +207,7 @@ export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding; RESEN
 }
 ```
 
-With the database-backed client, which needs Node.js APIs and a `database`:
+The database-backed client needs Node.js APIs and a `database`. In a Worker with a compatibility date before 2026-08-04, turn on the [`nodejs_compat`](https://developers.cloudflare.com/workers/runtime-apis/nodejs/) compatibility flag for it; later dates include it:
 
 ```typescript
 import { createSendFn, resendAdapter } from 'sendfn'; // or 'sendfn/edge', without `database`
@@ -235,7 +235,7 @@ With the database client (`sendfn`):
 
 - Each provider first gets its own retries (`options.retryAttempts`).
 - The transaction stores the provider that sent, or the last one tried, and its metadata keeps the attempts as `emailAttempts`. Each move to the next provider is recorded as an `email` event of type `failover`.
-- An idempotency key returns the stored result. A send that was interrupted is taken up again only when every listed provider supports keys, only the first one can have sent it, and it is less than 23 hours old, because providers forget keys (Resend after 24 hours). Otherwise it ends as failed with `SENDFN_AMBIGUOUS_PENDING`; with `failoverOnUncertain: true`, a send that another provider may have made or that is older is taken up again as well.
+- An idempotency key returns the stored result. A send that was interrupted is taken up again only when every listed provider supports keys, only the first one can have sent it, and it is less than 23 hours old, because providers forget keys (Resend after 24 hours). Otherwise it ends as failed with `SENDFN_AMBIGUOUS_PENDING` and no provider is called, so any `attempts` are the ones stored for the interrupted send; with `failoverOnUncertain: true`, a send that another provider may have made or that is older is taken up again as well.
 
 `sendfn/edge` stores nothing: it tries each provider once and refuses an idempotency key when the list has more than one provider.
 

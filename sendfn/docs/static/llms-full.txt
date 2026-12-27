@@ -128,7 +128,10 @@ await createMailClient(env).email({
 });
 ```
 
-With the database-backed client, which needs Node.js APIs and a `database`:
+The database-backed client needs Node.js APIs and a `database`. In a Worker with a
+compatibility date before 2026-08-04, turn on the
+[`nodejs_compat`](https://developers.cloudflare.com/workers/runtime-apis/nodejs/) compatibility flag for
+it; later dates include it:
 
 ```ts
 import { createSendFn, resendAdapter } from "sendfn"; // or "sendfn/edge", without `database`
@@ -161,6 +164,9 @@ recipient needs Workers Paid.
   tried. When the providers fail to send, the call throws `EmailProviderError` with the same `attempts`.
   A message that fails a check before the first provider is tried, such as one with an invalid address,
   throws an error without `attempts`.
+- With the database-backed client, a retry with the `idempotencyKey` of an interrupted send can end as
+  failed with `SENDFN_AMBIGUOUS_PENDING`, and no provider is called. Any `attempts` are then the ones
+  stored for the interrupted send. See [idempotency](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/idempotency.md).
 - `sendfn/edge` refuses an `idempotencyKey` when the list has more than one provider.
 
 ## SMS (development only)

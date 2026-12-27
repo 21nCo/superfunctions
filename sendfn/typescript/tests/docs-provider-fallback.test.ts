@@ -83,6 +83,14 @@ describe('email provider docs', () => {
     },
   );
 
+  it.each([['docs page', fallbackSection], ['README', readmeFallback]])(
+    'names on the %s the Worker flag of the database-backed client and the attempts of an interrupted send',
+    (_name, text) => {
+      expect(text).toContain('`nodejs_compat`');
+      expect(text.replace(/\s+/g, ' ')).toMatch(/`SENDFN_AMBIGUOUS_PENDING`,? and no provider is called/);
+    },
+  );
+
   it('names the Cloudflare plan that sending to any recipient needs', () => {
     expect(cloudflareSection).toContain('Workers Free sends only to');
     expect(cloudflareSection).toContain('[Workers Paid]');
