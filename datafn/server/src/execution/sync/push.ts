@@ -41,6 +41,7 @@ import {
   extractRelationRecordDeltasFromDB,
 } from "../mutation/relations.js";
 import { executeSchemaAwareMerge } from "../mutation/merge-decision.js";
+import { isConflictError } from "../conflict-error.js";
 import {
   isKvMergeUnsupportedError,
   isKvResource,
@@ -48,7 +49,11 @@ import {
   snapshotKvChange,
   updateKvRecordMerging,
 } from "../mutation/kv-merge.js";
-import { stripReadonlyCapabilityFields } from "../mutation/execute.js";
+import {
+  injectCapabilityFieldsOnInsert,
+  injectCapabilityFieldsOnUpdate,
+  stripReadonlyCapabilityFields,
+} from "../mutation/execute.js";
 import {
   executeShare,
   executeUnshare,
@@ -131,13 +136,6 @@ function applyDateCoercion(
   return coerceDateFieldsToEpoch({ ...data }, resourceDef.fields);
 }
 
-function hasSimpleCapability(
-  resolvedCapabilities: unknown[],
-  capability: "timestamps" | "audit" | "trash" | "archivable",
-): boolean {
-  return resolvedCapabilities.some((entry) => entry === capability);
-}
-
 function resolveCapabilitiesForResource(
   schema: DatafnSchema,
   resourceName: string,
@@ -145,66 +143,6 @@ function resolveCapabilitiesForResource(
   const resource = schema.resources.find((r) => r.name === resourceName);
   if (!resource) return [];
   return resolveCapabilities(schema.capabilities as any, resource.capabilities as any);
-}
-
-function injectCapabilityFieldsOnInsert(
-  record: Record<string, unknown>,
-  resolvedCapabilities: unknown[],
-  actorId?: string,
-): Record<string, unknown> {
-  const next = { ...record };
-  const now = Date.now();
-
-  if (hasSimpleCapability(resolvedCapabilities, "timestamps")) {
-    next.createdAt = now;
-    next.updatedAt = now;
-  }
-  if (hasSimpleCapability(resolvedCapabilities, "audit")) {
-    next.createdBy = actorId ?? null;
-    next.updatedBy = actorId ?? null;
-  }
-
-  return next;
-}
-
-function injectCapabilityFieldsOnUpdate(
-  record: Record<string, unknown>,
-  resolvedCapabilities: unknown[],
-  actorId?: string,
-): Record<string, unknown> {
-  const next = { ...record };
-
-  if (hasSimpleCapability(resolvedCapabilities, "timestamps")) {
-    next.updatedAt = Date.now();
-  }
-  if (hasSimpleCapability(resolvedCapabilities, "audit")) {
-    next.updatedBy = actorId ?? null;
-  }
-
-  return next;
-}
-
-function isConflictError(error: unknown, seen = new WeakSet<object>()): boolean {
-  const value = error as { cause?: unknown; code?: unknown; message?: unknown };
-  if (value && typeof value === "object") {
-    if (seen.has(value)) return false;
-    seen.add(value);
-  }
-  const code = String(value?.code || "");
-  const message = String(value?.message || "").toLowerCase();
-  if (
-    code === "23505" ||
-    code === "UNIQUE_VIOLATION" ||
-    code === "ER_DUP_ENTRY" ||
-    code === "SQLITE_CONSTRAINT_UNIQUE" ||
-    message.includes("unique") ||
-    message.includes("duplicate") ||
-    message.includes("already exists") ||
-    message.includes("conflict")
-  ) {
-    return true;
-  }
-  return value?.cause ? isConflictError(value.cause, seen) : false;
 }
 
 function isNumberLikeString(value: string): boolean {

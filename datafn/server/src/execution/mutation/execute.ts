@@ -31,6 +31,7 @@ import {
   extractRelationRecordDeltasFromDB,
 } from "./relations.js";
 import { executeSchemaAwareMerge } from "./merge-decision.js";
+import { isConflictError } from "../conflict-error.js";
 import {
   isKvMergeContentionError,
   isKvMergeUnsupportedError,
@@ -236,7 +237,7 @@ export function stripReadonlyCapabilityFields(
   return stripped;
 }
 
-function injectCapabilityFieldsOnInsert(
+export function injectCapabilityFieldsOnInsert(
   record: Record<string, unknown>,
   resolvedCapabilities: unknown[],
   actorId?: string,
@@ -256,7 +257,7 @@ function injectCapabilityFieldsOnInsert(
   return next;
 }
 
-function injectCapabilityFieldsOnUpdate(
+export function injectCapabilityFieldsOnUpdate(
   record: Record<string, unknown>,
   resolvedCapabilities: unknown[],
   actorId?: string,
@@ -394,14 +395,7 @@ async function executeMutationCore(
         } catch (error: any) {
           // EXE-010: Log original error for observability
           logger?.error("Mutation insert failed", { error: String(error), operation: "insert", resource: mutation.resource });
-          // EXE-005: Check error.code before message matching
-          const code = error?.code;
-          const msg = (error?.message || "").toLowerCase();
-          if (
-            code === "23505" || code === "UNIQUE_VIOLATION" || code === "ER_DUP_ENTRY" ||
-            code === "SQLITE_CONSTRAINT_UNIQUE" ||
-            msg.includes("unique") || msg.includes("duplicate") || msg.includes("already exists") || msg.includes("conflict")
-          ) {
+          if (isConflictError(error)) {
             opResult = { ok: false, code: "CONFLICT", message: "Record already exists", path: "id" };
           } else {
             opResult = { ok: false, code: "INTERNAL", message: "Internal error", path: "$" };
