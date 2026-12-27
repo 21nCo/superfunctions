@@ -32,6 +32,8 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_ADMIN_AMBIGUOUS_USER` | 409 | no | An admin lookup matched multiple users. |
 | `AUTHFN_ADMIN_CONFIG_INVALID` | 400 | no | Admin configuration (e.g. `authorize`) is missing or malformed. |
 | `AUTHFN_ADMIN_UNAUTHORIZED` | 401 | no | Admin authorize callback rejected the request. |
+| `AUTHFN_API_KEY_DISABLED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) is disabled, or its owner is. |
+| `AUTHFN_API_KEY_EXPIRED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) has expired. |
 | `AUTHFN_API_KEY_REVOKED` | 401 | no | The API key was revoked. |
 | `AUTHFN_CONFLICT` | 409 | no | Generic conflict (e.g. sign-up email already exists). `details` may carry `field` / `reason`. |
 | `AUTHFN_CONFIG_INVALID` | 400 | no | Server-side configuration is invalid (raised at construction). |
@@ -55,6 +57,7 @@ interface AuthFnErrorEnvelope {
 | `AUTHFN_PLACEMENT_CONTEXT_INVALID` | 401 | no | A signed placement-bound auth context failed signature, audience, issuer, or expiry verification. |
 | `AUTHFN_PLUGIN_ABORTED` | 500 | no | A plugin's `before*` hook threw / aborted. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | The request was rate-limited (by an external limiter or by an authfn-internal counter). |
+| `AUTHFN_USAGE_EXCEEDED` | 429 | no | The host's admission step refused the API key at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) because its allowed usage is used up. |
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or OAuth `redirect_uri`) is not in `allowlistedReturnTo` / `allowlistedRedirectUris`. |
 | `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. |
 | `AUTHFN_REGION_MISMATCH` | 409 | no | This request must continue against a different region authority. The response `details.redirectTo` says where. |

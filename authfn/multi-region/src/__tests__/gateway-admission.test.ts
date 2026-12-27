@@ -265,15 +265,14 @@ describe('AuthFn gateway key admission', () => {
     it('forwards nothing when the verification does not answer, also when it does later', async () => {
       const { secret } = await issue();
       vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-      let answer: (() => void) | undefined;
-      const findOne = vi.fn(async (params: never) => {
-        await new Promise<void>((resolve) => { answer ??= resolve; if (findOne.mock.calls.length > 1) resolve(); });
-        return config.database.findOne(params);
-      });
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => { answer = resolve; });
+      const findOne = vi.fn((params: never) => answered.then(() => config.database.findOne(params)));
       const response = createGateway({ database: Object.assign(Object.create(config.database), { findOne }) })('/v1/notes/1', bearer(secret));
+      await vi.waitFor(() => expect(findOne).toHaveBeenCalled());
       await vi.advanceTimersByTimeAsync(AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS);
       expect(await refused(await response, 500, [secret])).toEqual(UNVERIFIED);
-      answer!();
+      answer();
       await vi.waitFor(() => expect(verifications()).toHaveLength(1));
       expect(received).toEqual([]);
     });
