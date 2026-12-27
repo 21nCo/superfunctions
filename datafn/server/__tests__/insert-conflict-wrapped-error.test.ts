@@ -187,6 +187,12 @@ describe("a merge that loses the race to create without transactions", () => {
     expect(await rows("kv")).toMatchObject([{ id: kv.id, value: expected }]);
   });
 
+  it("still updates the record through the mutation route when the error names the duplicate", async () => {
+    const { app, rows } = await lose(first);
+    expect(await app.send("mutation", app.mutation({ ...note, record: { title: "second" } }))).toMatchObject(saved);
+    expect(await rows("note")).toMatchObject([{ id, title: "second", body: "taken" }]);
+  });
+
   it.each([
     ["a partial KV save", kv, { value: { mine: 2 } }, stored],
     ["kv.set", kv, { value: "text" }, stored],

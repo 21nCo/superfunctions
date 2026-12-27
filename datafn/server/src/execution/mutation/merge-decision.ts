@@ -93,14 +93,8 @@ export async function executeSchemaAwareMerge(params: {
   update: () => Promise<void>;
   create: (record: Record<string, unknown>) => Promise<void>;
   findOne?: () => Promise<unknown | null>;
-  /**
-   * What to do when another writer creates the record first: update that record
-   * (the default), or answer CONFLICT and leave it as it is. A duplicate named
-   * only on `cause` always answers CONFLICT, so it never overwrites the winner.
-   */
-  retryLostCreate?: boolean;
 }): Promise<MergeExecutionResult> {
-  const { schema, resource, id, delta, update, create, findOne, retryLostCreate = true } = params;
+  const { schema, resource, id, delta, update, create, findOne } = params;
 
   if (!isRecord(delta)) {
     return {
@@ -138,7 +132,10 @@ export async function executeSchemaAwareMerge(params: {
     if (!isConflictError(createError)) {
       return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error: createError };
     }
-    if (!retryLostCreate || !namesDuplicateItself(createError)) {
+    // Another writer created the record first. Only an error that names the
+    // duplicate itself is retried as an update; one named only on `cause`
+    // answers CONFLICT, so it never overwrites the winner.
+    if (!namesDuplicateItself(createError)) {
       return { ok: false, code: "CONFLICT", message: "Record already exists", path: "id", error: createError };
     }
   }
