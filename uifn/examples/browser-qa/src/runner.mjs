@@ -1640,6 +1640,9 @@ async function newFrameworkBrowserPage(options) {
 /** Reloads the catalog home page and the app shell pages with a dark appearance saved; see assertNoFlash. */
 async function runNoFlash({ command, filters }) {
   if (filters.framework && filters.framework !== "svelte") throw new Error("--no-flash-only requires --framework svelte");
+  if (filters.shardIndex !== undefined || filters.shardCount !== undefined || filters.listShards) {
+    throw new Error("--no-flash-only does not support shard flags");
+  }
   const pages = [{ path: "/", family: "component", slug: "home", title: "Component gallery" }, ...shellRoutes];
   const routes = pages.filter((route) => !filters.route || route.path === filters.route);
   if (!routes.length) throw new Error(`--no-flash-only requires --route ${pages.map((route) => route.path).join(", ")}`);
@@ -1656,31 +1659,39 @@ async function runNoFlash({ command, filters }) {
 
   const serverMode = requestedServerMode();
   const failures = [];
-  async function checkRoute(browser, baseUrl, route) {
+  async function checkRoute(browser, baseUrl, route, preference = "profile") {
     progress({ phase: "route:start", framework: "svelte", route: route.path });
     let evidence;
     try {
       const page = await browser.newPage({ viewport: viewports.desktop, colorScheme: "light", reducedMotion: "reduce" });
-      evidence = await assertNoFlash(page, `${baseUrl}${route.path}`, { name: `${serverMode}-${route.slug}`, stored, canvasColor });
+      const entry = preference === "legacy" ? ["uifn-catalog-theme", "dark"] : stored;
+      evidence = await assertNoFlash(page, `${baseUrl}${route.path}`, {
+        name: `${serverMode}-${route.slug}${preference === "legacy" ? "-legacy" : ""}`, stored: entry, canvasColor,
+      });
     } catch (error) {
       evidence = { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
     if (!evidence.ok) fail(failures, "UIFN_BROWSER_THEME_FLASH", "A reload with a saved dark appearance did not stay dark.", route, "svelte", evidence, "visual");
     const status = evidence.ok ? "passed" : "failed";
     progress({ phase: "route:end", framework: "svelte", route: route.path, status });
-    return { id: `svelte:${route.path}`, family: route.family, slug: route.slug, framework: "svelte", route: route.path, status, evidence: sanitizeEvidence(evidence) };
+    return { id: `svelte:${route.path}${preference === "legacy" ? ":legacy" : ""}`, family: route.family, slug: route.slug, framework: "svelte", route: route.path, status, evidence: sanitizeEvidence({ ...evidence, preference }) };
   }
 
   let checks;
   const server = await ensureWorkbenchServer("svelte");
   try {
-    // A server that was already running is reused, and it may be the other kind.
+    // An existing preview may serve an older build even if its entry URL has the expected form.
+    if (serverMode === "preview" && server.reused) {
+      throw new Error(`--no-flash-only requires a fresh preview build. Stop the server at ${server.baseUrl} and run again.`);
+    }
     const served = await servedMode(server.baseUrl);
     if (served !== serverMode) throw new Error(`--no-flash-only asked for the ${serverMode} server, but ${server.baseUrl} is a ${served} server. Stop it and run again.`);
     const browser = await chromium.launch({ headless: true });
     try {
       // Each page has its own context, storage and throttled connection, so they can load side by side.
-      checks = await Promise.all(routes.map((route) => checkRoute(browser, server.baseUrl, route)));
+      const runs = routes.map((route) => checkRoute(browser, server.baseUrl, route));
+      if (routes.includes(pages[0])) runs.push(checkRoute(browser, server.baseUrl, pages[0], "legacy"));
+      checks = await Promise.all(runs);
     } finally {
       await browser.close();
     }

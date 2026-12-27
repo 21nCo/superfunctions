@@ -1,15 +1,40 @@
-import { appearanceBootScript, definePolicy, getTheme, themeToVars } from '@uifn/theme';
+import { APPEARANCE_AXES, appearanceBootScript, definePolicy, getTheme, themeToVars } from '@uifn/theme';
 import { WORKBENCH_APPEARANCE_REGISTRY } from './workbench-appearance.js';
 
 /**
- * The inline script that applies the saved workbench appearance to `<html>` before anything paints. It reads only the
- * saved appearance: a page opened with `?theme=` starts in the saved theme and turns to the asked one when the app runs.
+ * Applies the saved appearance before paint. A page opened with a theme query still applies it when the app starts.
  */
 export function workbenchBootScript(): string {
-  return appearanceBootScript({
+  const boot = appearanceBootScript({
     ...WORKBENCH_APPEARANCE_REGISTRY,
     policy: definePolicy({}, WORKBENCH_APPEARANCE_REGISTRY),
   });
+  const appearanceFields = APPEARANCE_AXES.filter((axis) => !axis.startsWith('scheme.'));
+  const schemeFields = APPEARANCE_AXES.filter((axis) => axis.startsWith('scheme.')).map((axis) => axis.slice(7));
+  // The store can read known choices from newer envelopes without writing them back. Give that same readable subset
+  // to the v1 boot script. The script still validates profile selection and allow-lists every applied choice.
+  return `(()=>{try{
+    const storage=window.localStorage, record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
+    const known=(value,keys)=>keys.some(key=>Object.hasOwn(value,key));
+    const localStorage={getItem(key){
+      const stored=storage.getItem(key);
+      try{
+        const data=JSON.parse(stored);
+        if(typeof data?.schemaVersion!=="number"||data.schemaVersion<=1||!Array.isArray(data.profiles))return stored;
+        const profiles=data.profiles.filter(row=>{
+          const appearance=row?.appearance;
+          return record(appearance)&&(Object.keys(appearance).length===0||known(appearance,${JSON.stringify(appearanceFields)})||
+            record(appearance.scheme)&&(Object.keys(appearance.scheme).length===0||known(appearance.scheme,${JSON.stringify(schemeFields)})));
+        });
+        return JSON.stringify({...data,schemaVersion:1,profiles});
+      }catch{return stored}
+    }};
+    ${boot}
+    const root=document.documentElement;
+    if(root.hasAttribute("data-uifn-theme")||new URLSearchParams(window.location.search).get("theme"))return;
+    const legacy=storage.getItem("uifn-catalog-theme");
+    if(legacy==="dark"||legacy==="high-contrast-dark")root.setAttribute("data-uifn-theme","uifn-"+legacy);
+  }catch{}})();`;
 }
 
 /**

@@ -124,13 +124,16 @@ function isActiveAppearanceCorrupt(profiles: AppearanceProfileStore, stored: str
   const active = profiles.active;
   if (!active || typeof stored !== 'string') return false;
 
+  let rows: unknown[] | undefined;
   return profiles.repairs.some(({ path, reason }) => {
     if (reason !== 'invalid-field') return false;
     const index = /^profiles\[(\d+)\]\.appearance$/.exec(path)?.[1];
     if (index === undefined) return false;
-    const envelope = JSON.parse(stored) as { profiles?: unknown } | null;
-    if (!Array.isArray(envelope?.profiles)) return false;
-    const row = envelope.profiles[Number(index)] as { id?: unknown; appearance?: unknown } | null | undefined;
+    if (!rows) {
+      const envelope = JSON.parse(stored) as { profiles?: unknown } | null;
+      rows = Array.isArray(envelope?.profiles) ? envelope.profiles : [];
+    }
+    const row = rows[Number(index)] as { id?: unknown; appearance?: unknown } | null | undefined;
     if (row?.id !== active.id) return false;
     const { appearance } = row;
     return appearance === null || typeof appearance !== 'object' || Array.isArray(appearance);

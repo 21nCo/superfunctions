@@ -28,7 +28,7 @@ export function requestedServerMode() {
 
 /** The kind of server that answers, told by the entry its page loads: the source file or the built one. */
 export async function servedMode(baseUrl) {
-  const html = await (await fetch(baseUrl)).text();
+  const html = await (await fetch(baseUrl, { signal: AbortSignal.timeout(5_000) })).text();
   if (/src="[^"]*\/src\/main\.ts/.test(html)) return "dev";
   return /src="[^"]*\/assets\/index-[^"]*\.js"/.test(html) ? "preview" : "unknown";
 }

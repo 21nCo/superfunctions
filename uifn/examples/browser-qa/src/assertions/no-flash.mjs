@@ -34,6 +34,20 @@ async function captureFrame(client) {
   return Buffer.from((await client.send("Page.captureScreenshot", { format: "png" })).data, "base64");
 }
 
+async function sampleUntil(client, canvas, ready) {
+  let complete = false;
+  const completion = ready.finally(() => { complete = true; });
+  completion.catch(() => undefined);
+  let frames = 0;
+  let brightest = 0;
+  while (!complete) {
+    brightest = Math.max(brightest, measureFrame(await captureFrame(client), canvas).bright);
+    frames += 1;
+  }
+  await completion;
+  return { frames, brightest };
+}
+
 function saveFrame(name, moment, buffer) {
   mkdirSync(evidenceDirectory, { recursive: true });
   const file = path.join(evidenceDirectory, `${name}-${moment}.png`);
@@ -70,29 +84,22 @@ export async function assertNoFlash(page, url, { name, stored, canvasColor }) {
 
   try {
     await page.reload({ waitUntil: "commit", timeout: 60_000 });
-    await Promise.race([
+    const moduleHeld = Promise.race([
       requested,
       page.waitForTimeout(60_000).then(() => { throw new Error("The page never asked for its main module."); }),
     ]);
-    // The built page has a stylesheet link, which must not repaint the page light either.
-    await page.waitForFunction(() => document.readyState !== "loading"
-      && [...document.querySelectorAll('link[rel="stylesheet"]')].every((link) => link.sheet), undefined, { timeout: 60_000 });
+    // Watch from navigation commit, including while stylesheets load, so they cannot hide a light flash.
+    const early = await sampleUntil(client, canvas, moduleHeld.then(() =>
+      page.waitForFunction(() => document.readyState !== "loading"
+        && [...document.querySelectorAll('link[rel="stylesheet"]')].every((link) => link.sheet), undefined, { timeout: 60_000 })
+    ));
     const heldTheme = await page.evaluate(() => document.documentElement.getAttribute("data-uifn-theme"));
     const appStarted = await page.locator(loadedSelector).count() > 0;
     const heldFrame = await captureFrame(client);
     const held = { theme: heldTheme, appStarted, ...measureFrame(heldFrame, canvas), screenshot: saveFrame(name, "held", heldFrame) };
 
     releaseModule();
-    let loaded = false;
-    const loading = page.locator(loadedSelector).first().waitFor({ timeout: 240_000 }).finally(() => { loaded = true; });
-    loading.catch(() => undefined);
-    let frames = 0;
-    let brightest = 0;
-    while (!loaded) {
-      brightest = Math.max(brightest, measureFrame(await captureFrame(client), canvas).bright);
-      frames += 1;
-    }
-    await loading;
+    const loading = await sampleUntil(client, canvas, page.locator(loadedSelector).first().waitFor({ timeout: 240_000 }));
     const finalFrame = await captureFrame(client);
     const final = {
       theme: await page.evaluate(() => document.documentElement.getAttribute("data-uifn-theme")),
@@ -101,10 +108,12 @@ export async function assertNoFlash(page, url, { name, stored, canvasColor }) {
     };
     return {
       ok: held.theme === "uifn-dark" && !held.appStarted && held.onCanvas === 1
-        && brightest < 0.5 && final.theme === "dark" && final.bright < 0.5,
+        && early.frames > 0 && early.brightest < 0.5 && loading.brightest < 0.5
+        && final.theme === "dark" && final.bright < 0.5,
       canvas,
+      early,
       held,
-      loading: { frames, brightest },
+      loading,
       loaded: final,
     };
   } finally {

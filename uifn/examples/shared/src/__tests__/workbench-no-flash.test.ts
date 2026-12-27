@@ -82,11 +82,11 @@ describe('Svelte workbench head', () => {
       ...WORKBENCH_APPEARANCE_REGISTRY,
       policy: definePolicy({}, WORKBENCH_APPEARANCE_REGISTRY),
     });
-    const firstScript = head.search(/<script\b/);
-    expect(head.slice(firstScript)).toMatch(/^<script>/);
-    expect(head.slice(firstScript + '<script>'.length).startsWith(`${expected}</script>`)).toBe(true);
+    const firstScript = head.search(/<script\b/i);
+    expect(head.slice(firstScript).startsWith(`<script>${workbenchBootScript()}</script>`)).toBe(true);
+    expect(workbenchBootScript()).toContain(expected);
 
-    const firstModule = head.search(/<script[^>]*type="module"/);
+    const firstModule = head.search(/<script[^>]*type="module"/i);
     const firstPaint = head.indexOf(`<style>${workbenchFirstPaintCss()}</style>`);
     expect(firstModule).toBeGreaterThan(firstScript);
     expect(firstPaint).toBeGreaterThan(firstScript);
@@ -111,6 +111,36 @@ describe('boot script on a stored workbench appearance', () => {
     createWorkbenchAppearanceStore().save({ scheme: { mode: 'dark' } });
     runBootScript();
     expect(attributes.get('data-uifn-theme')).toBe('uifn-dark');
+  });
+
+  it.each(['dark', 'high-contrast-dark'])('applies a legacy %s preference until a readable profile takes over', (legacy) => {
+    stored.set(LEGACY_KEY, legacy);
+    runBootScript();
+    expect(attributes.get('data-uifn-theme')).toBe(`uifn-${legacy}`);
+
+    createWorkbenchAppearanceStore().save({ scheme: { mode: 'light' } });
+    attributes.clear();
+    runBootScript();
+    expect(attributes.get('data-uifn-theme')).toBe('uifn-light');
+  });
+
+  it('applies a readable newer profile without changing its stored version or unknown fields', () => {
+    const key = APPEARANCE_PROFILE_STORAGE_KEY;
+    const newer = JSON.stringify({
+      schemaVersion: 2,
+      activeId: 'current',
+      profiles: [
+        null,
+        { id: 'opaque', name: 'Current', appearance: { futureChoice: true } },
+        { id: 'current', name: 'Current', appearance: { scheme: { mode: 'dark' }, futureChoice: true } },
+      ],
+    });
+    stored.set(key, newer);
+    stored.set(LEGACY_KEY, 'light');
+    runBootScript();
+    expect(attributes.get('data-uifn-theme')).toBe('uifn-dark');
+    expect(resolveCatalogTheme('')).toBe('dark');
+    expect(stored.get(key)).toBe(newer);
   });
 
   it.each([undefined, '{not json', '[]', '{"schemaVersion":1}'])('leaves the page alone when the store holds %s', (value) => {
