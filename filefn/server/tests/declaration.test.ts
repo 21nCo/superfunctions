@@ -5,6 +5,7 @@ import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { describe, expect, it, vi } from 'vitest';
 import { createFileFn, filefn, type FileFnServerConfig } from '../src/index.js';
+import { uploadText } from './local-storage-harness.js';
 
 describe('FileFn declaration', () => {
   it('describes seven tables without environment, networking or an adapter', () => {
@@ -73,18 +74,13 @@ describe('FileFn declaration', () => {
         }
 
         const owner = { principalId: 'test-owner', tenantId: 'test-tenant' };
-        const body = Buffer.from('hello from FileFn');
-        const { uploadSessionId } = await server.createUploadSession({
-          policy: 'text', fileName: 'note.txt', mimeType: 'text/plain', size: body.length,
-        }, owner);
-        const part = await server.services.uploads.uploadPartBytes(uploadSessionId, 1, body, body.length, owner);
-        await server.completeUploadPart({ uploadSessionId, partNumber: 1, etag: part.etag, size: part.size }, owner);
-        const { fileId } = await server.completeUploadSession({ uploadSessionId }, owner);
+        const text = 'hello from FileFn';
+        const { fileId } = await uploadText(server, owner, 'note.txt', text, 'text');
 
         expect((await server.listFiles({}, owner)).files.map((file) => file.fileId)).toEqual([fileId]);
         expect(observeRelatedPageWork).toHaveBeenCalledTimes(relatedPaging ? 1 : 0);
         const { stream } = await server.services.files.getDownloadStream(fileId, undefined, owner);
-        expect(await new Response(stream).text()).toBe(body.toString());
+        expect(await new Response(stream).text()).toBe(text);
         await server.deleteFile({ fileId }, owner);
         await expect(server.getFile({ fileId }, owner)).rejects.toMatchObject({ code: 'FILEFN_NOT_FOUND' });
       } finally {
