@@ -5,10 +5,20 @@
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
-- Breaking. The database schema is now version 9. Before deploying, add the
+- Breaking. The database schema is now version 10. Before deploying, add the
   `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
   their indexes, and update your ORM mappings, even if you use only the legacy
   quota provider. Existing rows need no backfill.
+- A plan limit can refill on the first of each calendar month (UTC): list it in
+  the plan's `limitRefills`, for example `{ api_requests: 'calendar_month' }`.
+  Other limits keep their running total. Upgrade every process that runs
+  BillFn on the database, including scheduled jobs, before a catalog uses
+  `limitRefills`: an older version keeps using the total of an earlier month.
+  `quotaProvider.checkQuota()` and `quotaProvider.recordUsage()` refuse a
+  resource that any plan refills, because the signed adjustments belong to no
+  month. Reserve and commit where the limit must
+  hold; `billfn.recordUsage()` only counts. Do not give a refill
+  rule to a resource that FileFn charges: FileFn uses both calls.
 - `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
   an action runs, so concurrent callers cannot both take the last room. A hold
   expires after 15 minutes unless you set `ttlSeconds`.

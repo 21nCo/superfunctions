@@ -69,6 +69,9 @@ export interface BillingAccountResolver {
   } | null>;
 }
 
+/** When a usage limit refills: `calendar_month` is the first of each month, 00:00 UTC. */
+export type BillFnLimitRefill = 'calendar_month';
+
 export interface BillFnPlanDefinition {
   productKey: string;
   planKey: string;
@@ -78,6 +81,8 @@ export interface BillFnPlanDefinition {
   description?: string;
   features: Record<string, boolean>;
   limits: Record<string, number>;
+  /** Limits that refill, by resource. A limit that is not listed never refills. */
+  limitRefills?: Record<string, BillFnLimitRefill>;
   metadata?: Record<string, unknown>;
   prices: BillFnPriceDefinition[];
 }
@@ -244,6 +249,8 @@ export interface BillFnUsageMeter {
   resource: string;
   current: number;
   reserved?: number | null;
+  /** Start of the period `current` belongs to. Unset while the limit never refilled. */
+  periodStart?: string | null;
   updatedAt: string;
 }
 
