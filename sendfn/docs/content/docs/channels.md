@@ -9,6 +9,8 @@ later. Every call returns the stored transaction record.
 
 ## Email
 
+With the database-backed client:
+
 ```ts
 await client.email({
   userId: "user-123",
@@ -19,6 +21,10 @@ await client.email({
   idempotencyKey: "receipt-order-42",
 });
 ```
+
+In a Cloudflare Worker, the `sendfn/edge` client stores nothing. It has no templates, `bulkEmail` or
+suppression check, and it refuses an `idempotencyKey` unless its only provider supports keys. See
+[Provider fallback](#provider-fallback) for a send from a Worker.
 
 `to`, `cc` and `bcc` take one address or an array. You can also pass `from`, `replyTo`,
 `attachments` (`{ filename, content, contentType? }`), `headers`, `tags` and `metadata`. To send
@@ -34,6 +40,88 @@ the check; see [idempotency](/docs/idempotency) for retries of a transaction tha
 pending. `client.bulkEmail` sends each
 message on its own, several at a time, so one suppressed message rejects the batch while others
 may already have been sent.
+
+### Provider fallback
+
+After `sendfn` 0.0.8, or built from source, `emailProviders` takes an ordered list instead of
+`emailProvider`. These clients send through Cloudflare Email, and through Resend when Cloudflare Email
+could not send.
+
+`sendfn` 0.0.8 does not accept `emailProviders`: in JavaScript, each email then fails with an error that
+no provider is configured. Until a release has the list, use one provider, as in
+[Cloudflare Email](/docs/providers#email-cloudflare-email), or build `sendfn` from the
+[source repository](https://github.com/21nCo/superfunctions).
+
+In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
+
+```ts
+import { cloudflareEmailAdapter, createSendFn, resendAdapter, type CloudflareSendEmailBinding } from "sendfn/edge";
+
+export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding; RESEND_API_KEY: string }) {
+  return createSendFn({
+    emailProviders: [
+      cloudflareEmailAdapter({ binding: env.EMAIL }),
+      resendAdapter({ apiKey: env.RESEND_API_KEY }),
+    ],
+    email: { fromEmail: "noreply@yourdomain.com" },
+  });
+}
+```
+
+Send with it from your Worker's handler, without an `idempotencyKey`:
+
+```ts
+await createMailClient(env).email({
+  userId: "user-123",
+  to: "user@example.com",
+  subject: "Your receipt",
+  html: "<p>Thanks for your order.</p>",
+  text: "Thanks for your order.",
+});
+```
+
+The database-backed client needs Node.js APIs and a `database`. In a Worker with a
+compatibility date before 2026-08-04, turn on the
+[`nodejs_compat`](https://developers.cloudflare.com/workers/runtime-apis/nodejs/) compatibility flag for
+it; later dates include it:
+
+```ts
+import { createSendFn, resendAdapter } from "sendfn"; // or "sendfn/edge", without `database`
+import { cloudflareEmailAdapter } from "sendfn/adapters/cloudflare-email";
+
+const client = createSendFn({
+  database,
+  emailProviders: [
+    cloudflareEmailAdapter({ binding: env.EMAIL }),
+    resendAdapter({ apiKey: env.RESEND_API_KEY }),
+  ],
+  email: { fromEmail: "noreply@yourdomain.com" },
+});
+```
+
+`env.EMAIL` is the Worker's `send_email` binding (see
+[Cloudflare Email](/docs/providers#email-cloudflare-email)). Verify the sender's domain with both
+providers. On Workers Free, also verify each recipient's address in Cloudflare; sending to any other
+recipient needs Workers Paid.
+
+- The next provider is tried only when the failure shows that the message was not sent, such as a rate
+  limit. A refused message, such as one with an invalid recipient, ends the send. So does a recipient
+  that your Cloudflare plan does not allow (`E_RECIPIENT_PLAN_RESTRICTED`): Resend is not tried.
+- After a timeout or another failure where the message may already have been sent, the send fails and
+  the next provider is not tried. Set `failoverOnUncertain: true` to try it anyway; the recipient can
+  then get the message twice.
+- Mail with attachments does not fall back to the next provider, because Cloudflare Email refuses
+  attachments; send it with a separate client that uses only Resend.
+- The result's `provider` names the provider that sent the message, and `attempts` lists every provider
+  tried. When the providers fail to send, the call throws `EmailProviderError` with the same `attempts`.
+  A message that fails a check before the first provider is tried, such as one with an invalid address,
+  throws an error without `attempts`.
+- With the database-backed client, a retry with the `idempotencyKey` of an interrupted send can end as
+  failed with `SENDFN_AMBIGUOUS_PENDING`, and no provider is called. The call then either throws
+  `EmailProviderError` with that `code` or returns a failed transaction with it in
+  `metadata.failureCode`, so check both. Any `attempts` are the ones stored for the interrupted send.
+  See [idempotency](/docs/idempotency).
+- `sendfn/edge` refuses an `idempotencyKey` when the list has more than one provider.
 
 ## SMS (development only)
 
