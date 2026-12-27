@@ -1,9 +1,5 @@
 # Changelog
 
-## 0.0.46
-
-- Update the Registry pin for the Svelte text field fixes.
-
 ## 0.0.45
 
 - Update the exact `@uifn/registry` pin for the contained rollback of failed project writes.

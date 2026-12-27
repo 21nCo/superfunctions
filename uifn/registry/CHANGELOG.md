@@ -1,11 +1,8 @@
 # Changelog
 
-## 0.0.45
-
-- Refresh the catalog and Svelte templates for the text field fixes.
-
 ## 0.0.44
 
+- Refresh the catalog and Svelte templates for the text field fixes.
 - When a project write fails part-way, rollback now touches only paths it can still verify inside the project. It skips a target, or a parent directory, that has become a symlink, and restores files by renaming the original back into place instead of writing through the target.
 - The result reports `rolledBack: false` and lists the paths in `notRestored` when any path could not be restored. The other paths are still restored and the staging directory is removed. Before, the result always claimed a full rollback.
 - The original of an updated or deleted file that rollback cannot put back is kept. It moves into a new `.uifn-kept-*` folder in the project, under its own relative path, and the error message names the folder. When it cannot be moved there, the staging directory stays and is listed in `notRestored`.

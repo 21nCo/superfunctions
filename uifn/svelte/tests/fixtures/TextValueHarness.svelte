@@ -11,6 +11,8 @@
     field?: Record<string, unknown>;
     /** The app draws the element itself and can swap it. */
     drawn?: boolean;
+    /** The draw snippet leaves the textarea's reset default to the action. */
+    defaultByAction?: boolean;
     /** What the app stores in its reset handler; `click` renders there, as the page does on a real click. */
     onReset?: { text: string | null | undefined; click: boolean };
     cancelReset?: boolean | (() => boolean);
@@ -21,7 +23,7 @@
     listenWith?: string;
   }
 
-  let { Control, element, mode, text: initial, field = {}, drawn = false, onReset, cancelReset = false, take, report, listenWith }: Props = $props();
+  let { Control, element, mode, text: initial, field = {}, drawn = false, defaultByAction = false, onReset, cancelReset = false, take, report, listenWith }: Props = $props();
   // svelte-ignore state_referenced_locally
   let text = $state(initial);
   let invalid = $state(false);
@@ -51,7 +53,14 @@
 
 {#snippet draw({ props, action, actionParams }: any)}
   {#key node}
-    {#if element === 'input'}<input {...props} use:action={actionParams} />{:else}<textarea {...props} use:action={actionParams}></textarea>{/if}
+    {#if element === 'input'}
+      <input {...props} use:action={actionParams} />
+    {:else if defaultByAction}
+      {@const { defaultValue, ...elementProps } = props}
+      <textarea {...elementProps} use:action={actionParams}></textarea>
+    {:else}
+      <textarea {...props} use:action={actionParams}></textarea>
+    {/if}
   {/key}
 {/snippet}
 

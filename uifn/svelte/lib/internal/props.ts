@@ -253,11 +253,16 @@ export function createSveltePartAction(
       if (textarea && textarea.defaultValue !== nextDefault) {
         // A reset made the textarea pristine again. Let it follow the new default when it owns the old text.
         const followsResetDefault = typedText?.wasReset && typedText.isOwn(nextValue);
-        // An edit already made the textarea stop following its default, even if the strings match again.
-        if (nextValue !== null && !followsResetDefault && !typedText?.isEdited(textarea) && textarea.value === textarea.defaultValue) {
-          textarea.value = textarea.defaultValue;
+        if (nextValue === null || followsResetDefault) {
+          textarea.defaultValue = nextDefault;
+        } else {
+          const { value, selectionStart, selectionEnd, selectionDirection } = textarea;
+          textarea.defaultValue = nextDefault;
+          if (textarea.value !== value) {
+            textarea.value = value;
+            textarea.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+          }
         }
-        textarea.defaultValue = nextDefault;
       }
       if (holdsText(node, attributes.type)) {
         const field = node as HTMLInputElement;

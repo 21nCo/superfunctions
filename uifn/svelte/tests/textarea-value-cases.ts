@@ -15,6 +15,7 @@ interface Setup {
   cancelReset?: boolean | (() => boolean);
   take?: (text: string) => Text;
   listenWith?: string;
+  defaultByAction?: boolean;
 }
 interface App { set(text: Text): void; update(): void; swap(): void; setField(field: Setup['field']): void }
 
@@ -124,13 +125,21 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
       },
     );
 
-    it.runIf(element === 'textarea').each(['bind', 'value'] as const)(
-      'changes the reset default without rewriting a live edit that matches the old default (%s)',
-      async (mode) => {
-        const { setField } = await show({ mode, field: { defaultValue: 'start' } });
-        const watched = watchWrites(field());
-        await watched.type('draft');
-        await watched.type('start', 2);
+    it.runIf(element === 'textarea').each(cross(['bind', 'value'] as const, drawn ? [false, true] : [false]))(
+      'changes the reset default without rewriting a live edit that matches the old default (%s, swapped: %s)',
+      async (mode, swapped) => {
+        const { setField, swap } = await show({ mode, defaultByAction: swapped, field: { defaultValue: 'start' } });
+        const initial = watchWrites(field());
+        await initial.type('draft');
+        await initial.type('start', 2);
+        expect(initial.writes).toEqual([]);
+        if (swapped) {
+          const original = field();
+          await swap();
+          expect(field()).not.toBe(original);
+          field().setSelectionRange(2, 2);
+        }
+        const watched = swapped ? watchWrites(field()) : initial;
         expect([shown(), appText()]).toEqual(['start', 'start']);
 
         await setField({ defaultValue: 'updated' });
@@ -141,6 +150,21 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
         expect([shown(), appText()]).toEqual(['updated', 'start']);
       },
     );
+
+    it.runIf(element === 'textarea')('restores the app value once when a pristine textarea follows its new default', async () => {
+      const { setField } = await show({ mode: 'fixed', text: 'start', defaultByAction: true, field: { defaultValue: 'start' } });
+      await reset();
+      field().focus();
+      field().setSelectionRange(2, 2);
+      const watched = watchWrites(field());
+
+      await setField({ defaultValue: 'updated' });
+      expect([shown(), appText(), field().selectionStart]).toEqual(['start', 'start', 2]);
+      expect(watched.writes).toEqual(['start']);
+
+      await reset();
+      expect([shown(), appText()]).toEqual(['updated', 'start']);
+    });
 
     it.runIf(element === 'textarea').each(['bind', 'value'] as const)(
       'follows a new default without writing the live value after resetting its own text (%s)',
