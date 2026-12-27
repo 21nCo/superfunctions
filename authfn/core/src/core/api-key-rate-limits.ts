@@ -6,6 +6,21 @@ export interface ApiKeyRateLimit {
   windowSeconds: number;
 }
 
+/** Where a key stands with its limit in force. */
+export interface ApiKeyRateLimitStatus extends ApiKeyRateLimit {
+  /** What is left of `limit` in the running window. */
+  remaining: number;
+  /** When the running window ends, as an ISO 8601 time; null when none runs, so that the next request starts one. */
+  resetAt: string | null;
+}
+
+/** What a `rate_limited` refusal can say about the key's limit. A value that could not be worked out is left out. */
+export interface ApiKeyRateLimitRefusal {
+  /** Whole seconds, at least 1, until the key can be used again. Left out when waiting does not help. */
+  retryAfterSeconds?: number;
+  rateLimit?: ApiKeyRateLimitStatus;
+}
+
 type MaybeRateLimit = ApiKeyRateLimit | null | undefined;
 
 export interface ApiKeyRateLimitConfig {
@@ -76,6 +91,26 @@ export function readStoredApiKeyRateLimit(
   { rateLimit: limit, rateLimitWindowSeconds: windowSeconds }: { rateLimit?: number | null; rateLimitWindowSeconds?: number | null }
 ): ApiKeyRateLimit | null {
   return isCount(limit) && isCount(windowSeconds) ? { limit, windowSeconds } : null;
+}
+
+/** Copies the well-formed fields of a refusal and nothing else, because an admission step can be the host's own. */
+export function readApiKeyRateLimitRefusal(answer: ApiKeyRateLimitRefusal): ApiKeyRateLimitRefusal {
+  try {
+    const { retryAfterSeconds, rateLimit } = answer;
+    const status = rateLimit && readApiKeyRateLimitStatus(rateLimit);
+    return { ...(isCount(retryAfterSeconds) ? { retryAfterSeconds } : {}), ...(status ? { rateLimit: status } : {}) };
+  } catch {
+    // It stays a refusal, without the details.
+    return {};
+  }
+}
+
+function readApiKeyRateLimitStatus({ limit, windowSeconds, remaining, resetAt }: ApiKeyRateLimitStatus): ApiKeyRateLimitStatus | null {
+  const end = typeof resetAt === 'string' ? new Date(resetAt) : null;
+  const isValid = isCount(limit) && isCount(windowSeconds)
+    && Number.isInteger(remaining) && remaining >= 0 && remaining <= limit
+    && (resetAt === null || (end !== null && Number.isFinite(end.getTime())));
+  return isValid ? { limit, windowSeconds, remaining, resetAt: end && end.toISOString() } : null;
 }
 
 function isCount(value: unknown): value is number {

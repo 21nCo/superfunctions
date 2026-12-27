@@ -10,9 +10,12 @@ import { apiKeyOwnerCacheOf, type KnownApiKey } from './api-key-owner-cache.js';
 import {
   assertValidApiKeyRateLimit,
   assertValidApiKeyRateLimitConfig,
+  readApiKeyRateLimitRefusal,
   readStoredApiKeyRateLimit,
   resolveApiKeyRateLimit,
-  type ApiKeyRateLimit
+  type ApiKeyRateLimit,
+  type ApiKeyRateLimitRefusal,
+  type ApiKeyRateLimitStatus
 } from './api-key-rate-limits.js';
 import { isNotFoundError, updateRowOutcome } from './conditional-update.js';
 import {
@@ -54,7 +57,9 @@ export { readApiKeyRole, type ApiKeyRole, type RootApiKeyScope } from './root-ke
 export {
   resolveApiKeyRateLimit,
   type ApiKeyRateLimit,
-  type ApiKeyRateLimitConfig
+  type ApiKeyRateLimitConfig,
+  type ApiKeyRateLimitRefusal,
+  type ApiKeyRateLimitStatus
 } from './api-key-rate-limits.js';
 
 export interface CreateApiKeyInput {
@@ -179,7 +184,14 @@ export type ApiKeyVerification =
     }
   | { code: 'disabled' | 'expired' | 'revoked'; key: VerifiedApiKey }
   /** The key may act, but `apiKeyAdmission` refused this request. */
-  | { code: ApiKeyAdmissionRefusal; key: VerifiedApiKey }
+  | { code: 'usage_exceeded'; key: VerifiedApiKey }
+  | {
+      code: 'rate_limited';
+      key: VerifiedApiKey;
+      /** As in `ApiKeyRateLimitRefusal`. */
+      retryAfterSeconds?: number;
+      rateLimit?: ApiKeyRateLimitStatus;
+    }
   | { code: 'invalid' };
 
 const API_KEY_ADMISSION_REFUSALS = ['rate_limited', 'usage_exceeded'] as const;
@@ -190,17 +202,26 @@ export type ApiKeyAdmissionRefusal = typeof API_KEY_ADMISSION_REFUSALS[number];
  * Decides whether one request may use a key that `verifyApiKey` found allowed,
  * as a rate limit or a quota does. It never gets the key's secret or hash.
  */
-export type ApiKeyAdmission = (check: {
-  key: VerifiedApiKey;
-  /** The root key that asks, and its scope. */
-  root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>;
-}) => ApiKeyAdmissionResult | Promise<ApiKeyAdmissionResult>;
+export interface ApiKeyAdmission {
+  (check: {
+    key: VerifiedApiKey;
+    /** The root key that asks, and its scope. */
+    root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>;
+  }): ApiKeyAdmissionResult | Promise<ApiKeyAdmissionResult>;
+  /**
+   * Reads where a key stands with its rate limit, without counting anything,
+   * for `getApiKeyRateLimitStatus`. The step that `createApiKeyRateLimitAdmission`
+   * makes has it; copy it to a step of your own that calls that one.
+   */
+  readStatus?: (key: Pick<VerifiedApiKey, 'keyId' | 'userId' | 'externalIdentity'>) => Promise<ApiKeyRateLimitStatus>;
+}
 
-export interface ApiKeyAdmissionResult {
+/** The details count only for `rate_limited`. */
+export interface ApiKeyAdmissionResult extends ApiKeyRateLimitRefusal {
   code: 'admitted' | ApiKeyAdmissionRefusal;
 }
 
-/** Longest a pending answer of `apiKeyAdmission` is awaited; past it the check fails, and a late answer is ignored. */
+/** Longest a pending answer of `apiKeyAdmission` or its `readStatus` is awaited; past it the call fails, and a late answer is ignored. */
 export const AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS = 3_000;
 
 /** Who reads or sets a key's rate limit: an owner, an operator, or what `authenticateRootApiKey` returned for the caller. */
@@ -572,6 +593,31 @@ export async function getApiKeyRateLimit(
 }
 
 /**
+ * Where one customer key stands with its rate limit, from the counts that
+ * `config.apiKeyAdmission` keeps. It counts nothing and starts no window. Null
+ * without `apiKeyRateLimit`. Refusals are those of `getApiKeyRateLimit`; a count
+ * that cannot be read fails, and is never reported as unused.
+ */
+export async function getApiKeyRateLimitStatus(
+  config: ApiKeyRateLimitReadConfig & Pick<AuthFnRuntimeConfig, 'apiKeyAdmission'>,
+  access: ApiKeyRateLimitAccess,
+  keyId: string
+): Promise<ApiKeyRateLimitStatus | null> {
+  const { id, userId, externalIdentity } = await findRateLimitedApiKey(config, access, keyId);
+  if (!config.apiKeyRateLimit) return null;
+  const { apiKeyAdmission } = config;
+  if (typeof apiKeyAdmission?.readStatus !== 'function') {
+    throw new AuthFnConfigError('The status of an API key rate limit needs an apiKeyAdmission with readStatus', {
+      option: 'apiKeyAdmission'
+    });
+  }
+  return askInTime(
+    () => apiKeyAdmission.readStatus!({ keyId: id, userId: userId ?? null, externalIdentity: externalIdentity ?? null }),
+    'The API key rate limit status could not be read'
+  );
+}
+
+/**
  * Sets the rate limit of one customer key, or with null removes it. One outside
  * the bounds is refused, never adjusted. The owner and an operator change the
  * same setting, and the last write wins. Emits `authfn.api_key.rate_limit_updated`.
@@ -613,7 +659,7 @@ export async function setApiKeyRateLimit(
  */
 export async function getEffectiveApiKeyRateLimit(
   config: ApiKeyRateLimitReadConfig,
-  { key }: Pick<Parameters<ApiKeyAdmission>[0], 'key'>
+  { key }: { key: Pick<VerifiedApiKey, 'keyId'> & Partial<VerifiedApiKey> }
 ): Promise<ApiKeyRateLimit | null> {
   if (!config.apiKeyRateLimit) return null;
   return (await getApiKeyRateLimit(config, { operator: true }, key.keyId)).effective;
@@ -1032,20 +1078,29 @@ async function refuseApiKey(
         : { type: rootScope.type }
     }
   };
-  const answer = await keepRowOutOfErrors(async () => {
+  const answer = await askInTime(async () => {
+    const result = await admission(check);
+    const { code } = result;
+    if (code === 'rate_limited') return { code, details: readApiKeyRateLimitRefusal(result) };
+    if (code === 'admitted' || isAdmissionRefusal(code)) return { code };
+    throw new TypeError('Unknown admission result');
+  }, 'The API key could not be admitted');
+  return readRefusedStatus() ?? (answer.code === 'admitted' ? null : { ...answer, code: answer.code, record });
+}
+
+/** Runs a function of the host's admission step. One that throws or takes too long fails the call, with nothing of its error but the class and code. */
+function askInTime<T>(ask: () => Promise<T>, message: string): Promise<T> {
+  return keepRowOutOfErrors(async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'ETIMEDOUT' })), AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
     });
     try {
-      const { code } = await Promise.race([admission(check), timedOut]);
-      if (code === 'admitted' || isAdmissionRefusal(code)) return code;
-      throw new TypeError('Unknown admission result');
+      return await Promise.race([ask(), timedOut]);
     } finally {
       clearTimeout(timer);
     }
-  }, 'The API key could not be admitted');
-  return readRefusedStatus() ?? (answer === 'admitted' ? null : { code: answer, record });
+  }, message);
 }
 
 function isAdmissionRefusal(code: string): code is ApiKeyAdmissionRefusal {
@@ -1104,7 +1159,8 @@ function describeVerification(config: Pick<AuthFnRuntimeConfig, 'scopes'>, check
   const { code, record } = checked;
   const key = describeVerifiedKey(record);
   // A refused key has no scopes here, so nobody can take them for a grant.
-  return code === 'allowed' ? { code, key, scopes: readStoredScopeGrant(config.scopes, record.scopes) } : { code, key };
+  if (code === 'allowed') return { code, key, scopes: readStoredScopeGrant(config.scopes, record.scopes) };
+  return code === 'rate_limited' ? { code, key, ...checked.details } : { code, key };
 }
 
 type ApiKeyCheck =
@@ -1115,6 +1171,8 @@ type ApiKeyCheck =
 interface RefusedApiKeyCheck {
   code: 'disabled' | 'expired' | 'revoked' | ApiKeyAdmissionRefusal;
   record: AuthFnApiKeyRecord;
+  /** For `rate_limited`. */
+  details?: ApiKeyRateLimitRefusal;
 }
 
 /** The key's check for an authentication: null for a refused key, and a revoked one throws. */

@@ -1,75 +1,18 @@
-import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryAtomicKVStore } from '@superfunctions/db/adapters/memory';
-import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL, type SqlAtomicKVStore } from '../../../../packages/db/src/adapters/sql-kv/index.js';
+import type { SqlAtomicKVStore } from '../../../../packages/db/src/adapters/sql-kv/index.js';
 import { createApiKeyRateLimitAdmission, type ApiKeyRateLimitAdmissionOptions } from '../core/api-key-limit-admission.js';
 import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS,
-  authenticateRootApiKey,
-  createApiKey,
   findApiKeyById,
-  issueRootApiKey,
   rotateApiKey,
-  setApiKeyRateLimit,
-  verifyApiKey,
-  type ApiKeyAdmission,
-  type ApiKeyRateLimitConfig
+  type ApiKeyAdmission
 } from '../core/api-keys.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
-import { createDatabase, NOW, postApiKeyVerification, setup } from './api-key-helpers.js';
+import { NOW, postApiKeyVerification, setup } from './api-key-helpers.js';
+import { LIMITS, now, OPERATOR, sqlStore, start } from './api-key-limit-helpers.js';
 
-const OPERATOR = { operator: true } as const;
-const LIMITS: ApiKeyRateLimitConfig = { maxLimit: 100, minWindowSeconds: 1, default: { limit: 2, windowSeconds: 60 } };
 const SERVICE_ERROR = { code: 'AUTHFN_INTERNAL_ERROR', status: 500, message: 'The API key could not be admitted' };
-const now = () => NOW;
-
-const open: Database.Database[] = [];
-afterEach(() => {
-  vi.useRealTimers();
-  open.splice(0).forEach((sqlite) => sqlite.close());
-});
-
-/** The store a host shares between its servers, on SQLite. */
-function sqlStore(): SqlAtomicKVStore {
-  const sqlite = new Database(':memory:');
-  open.push(sqlite);
-  sqlite.exec(SQL_ATOMIC_KV_DDL.sqlite);
-  return createSqlAtomicKVStore({
-    dialect: 'sqlite',
-    query: async (sql, params) => {
-      const statement = sqlite.prepare<unknown[], { value?: string | null; updated?: '0' | '1' }>(sql);
-      const bindings = Object.fromEntries(params.map((value, index) => [index + 1, value]));
-      if (statement.reader) return statement.all(bindings);
-      statement.run(bindings);
-      return [];
-    }
-  });
-}
-
-/** Customer keys, an installation root key that covers them all, and servers that share one store. */
-async function start(cache = false, options: Partial<ApiKeyRateLimitAdmissionOptions> = {}, limits = LIMITS) {
-  const context = await setup({ database: createDatabase('sqlite') });
-  const atomicStore = options.atomicStore ?? sqlStore();
-  const base: AuthFnRuntimeConfig = { ...context.config, apiKeyVerificationCache: cache, apiKeyRateLimit: limits };
-  const server = (changes: Partial<AuthFnRuntimeConfig> = {}): AuthFnRuntimeConfig => {
-    const config = { ...base, ...changes };
-    return { ...config, apiKeyAdmission: createApiKeyRateLimitAdmission(config, { ...options, atomicStore }) };
-  };
-  const config = server();
-  const issue = (userId: string | null = context.ada.id, externalIdentity?: string) =>
-    createApiKey(config, { userId, externalIdentity, name: 'test-key', scopes: ['docs:read'] }, { now });
-  const { secret: rootSecret } = await issueRootApiKey(config, OPERATOR, { name: 'test-root', rootScope: { type: 'installation' } }, { now });
-  const root = (await authenticateRootApiKey(config, rootSecret, { now }))!;
-  const verify = async (secret: string, through = config) => (await verifyApiKey(through, root, secret, { now })).code;
-  const codes = async (secret: string, count: number) => {
-    const seen: string[] = [];
-    for (let index = 0; index < count; index += 1) seen.push(await verify(secret));
-    return seen;
-  };
-  const limit = (keyId: string, value: number, windowSeconds = 60) =>
-    setApiKeyRateLimit(config, OPERATOR, keyId, { limit: value, windowSeconds });
-  return { ...context, atomicStore, server, config, issue, root, rootSecret, verify, codes, limit };
-}
 
 describe.each([false, true])('per-key admission with the verification cache %s', (cache) => {
   let context: Awaited<ReturnType<typeof start>>;
@@ -165,7 +108,7 @@ describe('buckets', () => {
       expect(await ask(admission, ...owner)).toEqual({ code: 'admitted' });
       expect(await ask(admission, ...owner, { ...root, keyId: 'key_test-other-root' })).toEqual({ code: 'admitted' });
     }
-    for (const owner of owners) expect(await ask(admission, ...owner)).toEqual({ code: 'rate_limited' });
+    for (const owner of owners) expect(await ask(admission, ...owner)).toMatchObject({ code: 'rate_limited' });
 
     // The same database row read by an installation of another name on the same store.
     const row = await findApiKeyById(config, keyId);

@@ -4,10 +4,11 @@ import type { AtomicKVStoreAdapter } from '@superfunctions/db';
 import { createRateLimiter } from '@superfunctions/middleware/rate-limit';
 import type { AuthFnRuntimeConfig } from '../types.js';
 import { AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS, getEffectiveApiKeyRateLimit, type ApiKeyAdmission } from './api-keys.js';
-import { assertValidApiKeyRateLimitConfig } from './api-key-rate-limits.js';
+import { assertValidApiKeyRateLimitConfig, type ApiKeyRateLimit, type ApiKeyRateLimitStatus } from './api-key-rate-limits.js';
 import { AuthFnConfigError } from './errors.js';
 
 type ApiKeyAdmissionCheck = Parameters<ApiKeyAdmission>[0];
+type CountedKey = Pick<ApiKeyAdmissionCheck['key'], 'keyId' | 'userId' | 'externalIdentity'>;
 
 export interface ApiKeyRateLimitAdmissionOptions {
   /**
@@ -27,13 +28,14 @@ export interface ApiKeyRateLimitAdmissionOptions {
  * An `apiKeyAdmission` step that holds every key to its limit in force
  * (`getEffectiveApiKeyRateLimit`), read again for each request. Each key has
  * its own count. A failure to read the limit or to count throws, so the check
- * fails and is never allowed. `config` needs the server's `database`,
+ * fails and is never allowed. Its `readStatus` reads the same count without
+ * changing it, for `getApiKeyRateLimitStatus`. `config` needs the server's `database`,
  * `namespace` and `apiKeyRateLimit`.
  */
 export function createApiKeyRateLimitAdmission(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace' | 'observability' | 'apiKeyRateLimit'>,
   { atomicStore, cost }: ApiKeyRateLimitAdmissionOptions
-): ApiKeyAdmission {
+): ApiKeyAdmission & Required<Pick<ApiKeyAdmission, 'readStatus'>> {
   if (!config.apiKeyRateLimit) {
     throw new AuthFnConfigError('Admission by API key rate limit needs apiKeyRateLimit', { option: 'apiKeyRateLimit' });
   }
@@ -65,24 +67,31 @@ export function createApiKeyRateLimitAdmission(
   // Windows start at a key's first request, not at fixed times: those count
   // refused requests too, which would hold back a raised limit, and start a new
   // count for every changed window.
+  const limiterOver = (counts: AtomicKVStoreAdapter) => createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 0,
+    keyPrefix: 'authfn-api-key:',
+    maxCost: 1_000_000,
+    strict: true,
+    atomicStore: counts
+  });
   const createLimiter = () => ({
-    limiter: createRateLimiter({
-      windowMs: 60_000,
-      maxRequests: 0,
-      keyPrefix: 'authfn-api-key:',
-      maxCost: 1_000_000,
-      strict: true,
-      atomicStore: store
-    }),
+    limiter: limiterOver(store),
     /** When each unfinished check began, about the oldest first. */
     pending: new Set<{ since: number }>()
   });
   let current = createLimiter();
 
-  return async (check) => {
-    const since = Date.now();
-    const rateLimit = await getEffectiveApiKeyRateLimit(config, check);
+  /** A key's count and the limit in force, for the check and the status alike. */
+  const bucketOf = async (key: CountedKey) => {
+    const rateLimit = await getEffectiveApiKeyRateLimit(config, { key });
     if (!rateLimit) throw new AuthFnConfigError('apiKeyRateLimit was removed', { option: 'apiKeyRateLimit' });
+    return { key: key.keyId, namespace: bucketNamespace(config, key), ...rateLimit };
+  };
+
+  const admit = async (check: ApiKeyAdmissionCheck) => {
+    const since = Date.now();
+    const bucket = await bucketOf(check.key);
     // The limiter takes a missing cost as 1; a function that returns none is a mistake.
     const units = cost === undefined ? 1 : await cost(check) ?? Number.NaN;
     // The limiter checks one key's requests in turn, so a store call that never
@@ -94,20 +103,50 @@ export function createApiKeyRateLimitAdmission(
     const started = { since };
     pending.add(started);
     try {
-      const { allowed } = await startOfCheck.run(since, () => limiter.check({
-        key: check.key.keyId, namespace: bucketNamespace(config, check.key), cost: units, ...rateLimit
-      }));
-      return { code: allowed ? 'admitted' : 'rate_limited' };
+      const { allowed, ...left } = await startOfCheck.run(since, () => limiter.check({ ...bucket, cost: units }));
+      if (allowed) return { code: 'admitted' as const };
+      const rateLimit = describeStatus(bucket, left);
+      // No wait makes room for a request that costs more than the whole limit.
+      if (units > bucket.limit) return { code: 'rate_limited' as const, rateLimit };
+      const seconds = Math.ceil((Date.parse(left.resetAt) - Date.now()) / 1_000);
+      return { code: 'rate_limited' as const, retryAfterSeconds: Math.min(Math.max(seconds, 1), bucket.windowSeconds), rateLimit };
     } finally {
       pending.delete(started);
     }
   };
+
+  // Every write ends here, so reading a status cannot change a count.
+  const readOnlyStore: AtomicKVStoreAdapter = {
+    get: (key) => atomicStore.get(key),
+    set: async () => undefined,
+    delete: async () => undefined,
+    setIfAbsent: async () => ({ inserted: true }),
+    compareAndSet: async () => ({ updated: true }),
+    incr: async () => ({ value: 1 })
+  };
+  return Object.assign(admit, {
+    readStatus: async (key: CountedKey) => {
+      const bucket = await bucketOf(key);
+      // Asks what a request of cost 1 would get, then gives back the 1 that was
+      // not stored. A limiter of its own, so that no check waits for a read.
+      const { allowed, remaining, resetAt } = await limiterOver(readOnlyStore).check(bucket);
+      return describeStatus(bucket, { remaining: allowed ? remaining + 1 : remaining, resetAt });
+    }
+  });
+}
+
+/** A full budget means that no window runs: one starts with the first request it counts. */
+function describeStatus(
+  { limit, windowSeconds }: ApiKeyRateLimit,
+  { remaining, resetAt }: { remaining: number; resetAt: string }
+): ApiKeyRateLimitStatus {
+  return { limit, windowSeconds, remaining, resetAt: remaining === limit ? null : resetAt };
 }
 
 /** Hashed as one list: an owner or identity can be any text, and no two lists give the same input. */
 function bucketNamespace(
   config: Pick<AuthFnRuntimeConfig, 'namespace'>,
-  { userId, externalIdentity }: ApiKeyAdmissionCheck['key']
+  { userId, externalIdentity }: CountedKey
 ): string {
   return createHash('sha256').update(JSON.stringify([config.namespace ?? 'authfn', userId, externalIdentity])).digest('hex');
 }
