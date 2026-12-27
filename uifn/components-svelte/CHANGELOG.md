@@ -2,6 +2,7 @@
 
 ## 0.0.44
 
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
 - Update exact UIfn pins for the React context menu viewport update.
 
 ## 0.0.43

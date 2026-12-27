@@ -2,6 +2,7 @@
 
 ## 0.0.45
 
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
 - Keep long ContextMenu lists built with `render` or `asChild` reachable in a short viewport, with their nested flyouts visible and clickable. Menus that fit keep their own layout.
 
 ## 0.0.44

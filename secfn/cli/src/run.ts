@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import { execFile } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { renameSync, rmSync } from "node:fs";
+import { lstat, open, realpath, rm, writeFile } from "node:fs/promises";
 import { Agent, request as httpRequest, validateHeaderValue, type IncomingMessage } from "node:http";
-import { resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { debuglog, promisify } from "node:util";
 import {
@@ -156,12 +158,155 @@ async function stagedDiffBase(): Promise<string> {
 async function runEnvPull(parsed: ParsedArgs): Promise<void> {
   const runtime = runtimeFromArgs(parsed);
   const setName = required(parsed.values.set, "--set");
+  const windows = process.platform === "win32";
+  const output = parsed.values.output && !windows ? fromWorkingDirectory(String(parsed.values.output)) : undefined;
   const dotenv = await runtime.toDotEnv(setName);
-  if (parsed.values.output) {
-    // Pulled secrets must not be readable by other local users.
+  if (output) {
+    await writeSecretFile(output, dotenv);
+  } else if (parsed.values.output) {
+    // Windows ignores the mode: a new file gets the access rules of its folder
+    // and an existing one keeps its own. A failed save can damage the old file.
     await writeFile(String(parsed.values.output), dotenv, { mode: 0o600 });
   } else {
     console.log(dotenv);
+  }
+}
+
+/**
+ * Fixes a relative path to the current working directory, which a host program
+ * can change while the pull runs. Unlike `resolve` it does not normalise the
+ * path: that could name another file when a parent folder is a symlink.
+ */
+function fromWorkingDirectory(path: string): string {
+  return isAbsolute(path) ? path : `${process.cwd()}/${path}`;
+}
+
+/**
+ * For Linux and macOS only. Writes `contents` so that other local users cannot
+ * read them: into a new owner-only file beside `output`, which then replaces it
+ * in one step. Writing into an existing file would keep its mode, and changing
+ * the mode afterwards would leave the contents readable for a moment. Refuses a
+ * drive that does not keep the mode. Known limit: a drive can report the mode
+ * but not enforce it, such as a macOS drive that is set to ignore owners or a
+ * Linux CIFS mount with `noperm`. This check cannot see that, and other users
+ * may read the file there. `output` must be absolute.
+ */
+async function writeSecretFile(output: string, contents: string): Promise<void> {
+  await assertReplaceable(output);
+
+  // The real folder, so that a parent symlink that changes during the write
+  // cannot send the clean-up or the replacement to another folder.
+  const directory = await realpath(dirname(output));
+  const path = `${directory}/${basename(output)}`;
+  const name = `.secfn-${randomUUID()}.tmp`;
+  const temporary = `${directory}/${name}`;
+  const interruption = watchForInterruption(temporary);
+  let created = false;
+  try {
+    const handle = await open(temporary, "wx", 0o600);
+    created = true;
+    interruption.fileCreated();
+    try {
+      interruption.throwIfInterrupted();
+      // The umask can remove owner access from the mode passed to open.
+      await handle.chmod(0o600);
+      // Some drives accept the mode and ignore it.
+      if ((await handle.stat()).mode & 0o077) {
+        throw new Error(`Refusing to write secrets in ${directory}: files there do not keep the owner-only mode 0600`);
+      }
+      await assertNoInheritedAcl(directory, name);
+      interruption.throwIfInterrupted();
+      await handle.writeFile(contents);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    // The destination may have changed since the first check. Known limit: Node
+    // has no rename that depends on what it replaces, so a symlink or special
+    // file that another program of the same user puts here after this check is
+    // replaced. The secrets still go only into the new owner-only file.
+    await assertReplaceable(path);
+    // Nothing asynchronous from here on: a signal handler runs either before
+    // this check, which then stops the pull, or after the replacement.
+    interruption.throwIfInterrupted();
+    renameSync(temporary, path);
+  } catch (error) {
+    // When open failed, an entry with this name belongs to someone else. A
+    // failed clean-up must not hide why the write failed.
+    if (created) await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  } finally {
+    interruption.stop();
+  }
+}
+
+/**
+ * Handles a signal such as Ctrl-C, which would end the process without running
+ * pending `catch` blocks. Once the pull has created `path`, a signal removes it
+ * and ends the process. Before that, the signal waits for `stop`, because the
+ * pending open can still create the file.
+ */
+function watchForInterruption(path: string) {
+  const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+  let created = false;
+  let interruptedBy: NodeJS.Signals | undefined;
+  let waiting: NodeJS.Signals | undefined;
+  const unlisten = () => signals.forEach((signal) => process.off(signal, onSignal));
+  const onSignal = (signal: NodeJS.Signals) => {
+    // A second signal ends the process at once, even if the open never returns.
+    unlisten();
+    interruptedBy = signal;
+    // Listening replaced the default action, so end the process as the signal
+    // would have, unless the program using this package handles it itself. That
+    // program may stop listening before `stop`, so decide now.
+    const unhandled = process.listenerCount(signal) === 0;
+    if (!created) {
+      if (unhandled) waiting = signal;
+      return;
+    }
+    try {
+      rmSync(path, { force: true });
+    } catch {
+      // A failed clean-up must not keep the process alive.
+    }
+    if (unhandled) process.kill(process.pid, signal);
+  };
+  signals.forEach((signal) => process.on(signal, onSignal));
+  return {
+    fileCreated: () => { created = true; },
+    /** The pull goes on after a signal that the host program handles. */
+    throwIfInterrupted: () => {
+      if (interruptedBy) throw new Error(`Writing secrets was interrupted by ${interruptedBy}`);
+    },
+    stop: () => {
+      unlisten();
+      if (waiting) process.kill(process.pid, waiting);
+    },
+  };
+}
+
+async function assertReplaceable(path: string): Promise<void> {
+  const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (path.endsWith("/") || (existing && !existing.isFile())) {
+    throw new Error(`Refusing to write secrets to ${path}: it is not a regular file`);
+  }
+}
+
+/**
+ * On macOS a new file can inherit access rules from its folder that let other
+ * users read it whatever its mode. Removing them would leave a moment in which
+ * another user could open the file, so refuse before any secret is written.
+ */
+async function assertNoInheritedAcl(directory: string, name: string): Promise<void> {
+  if (process.platform !== "darwin") return;
+  // `ls -le` prints the file on one line, then one line per access rule. It
+  // gets an empty environment because the CLI's own holds the API key.
+  const { stdout } = await execFileAsync("/bin/ls", ["-le", name], { cwd: directory, env: {} });
+  if (stdout.trimEnd().includes("\n")) {
+    throw new Error(`Refusing to write secrets in ${directory}: new files there inherit access rules (see ls -lde)`);
   }
 }
 
