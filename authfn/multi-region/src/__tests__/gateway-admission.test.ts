@@ -166,6 +166,13 @@ describe('AuthFn gateway key admission', () => {
     }
   });
 
+  it('calls a key expired, not disabled, when both are true', async () => {
+    const { secret, keyId } = await issue({ expiresAt: new Date(NOW.getTime() + 1_000) });
+    await setApiKeyEnabled(config, OPERATOR, keyId, false);
+    vi.setSystemTime(NOW.getTime() + 1_000);
+    expect(await refused(await createGateway()('/v1/notes/1', bearer(secret)), 401)).toMatchObject({ code: 'AUTHFN_API_KEY_EXPIRED' });
+  });
+
   it('takes the key from the configured headers only, and from one of them', async () => {
     const { secret } = await issue();
     const send = createGateway({}, { headers: ['X-Api-Key', 'authorization'] });
@@ -303,6 +310,9 @@ describe('AuthFn gateway key admission', () => {
     };
     expect(await answer({ code: 'rate_limited' })).toMatchObject([null, { code: 'AUTHFN_RATE_LIMITED', details: {} }]);
     expect((await createGateway({}, undefined, () => { throw new AuthFnRateLimitedError(undefined, { retryAfterSeconds: 0 }); })('/v1/notes/1')).headers.get('retry-after')).toBe('0');
+    const provider = Object.assign(new Error('slow down'), { code: 'PROVIDER_RATE_LIMITED', details: { retryAfterSeconds: 7 } });
+    const limitedByProvider = await createGateway({}, undefined, () => { throw provider; })('/v1/notes/1');
+    expect([limitedByProvider.status, limitedByProvider.headers.get('retry-after')]).toEqual([429, '7']);
     expect(await answer({ code: 'usage_exceeded' })).toEqual([null, {
       code: 'AUTHFN_USAGE_EXCEEDED', message: 'The usage allowed for this API key is used up', retryable: false
     }]);
@@ -351,10 +361,10 @@ describe('AuthFn gateway key admission', () => {
       const pass = (ms: number) => { elapsed += ms; vi.setSystemTime(NOW.getTime() + elapsed); };
       const store = createMemoryAtomicKVStore() as RateLimitStore;
       const write = vi.spyOn(store, 'compareAndSet');
-      const get = async (key: string) => { pass(2_000); return store.get(key); };
+      const get = vi.fn(async (key: string) => { pass(4_000); return store.get(key); });
       let first = true;
       const findOne = async (params: never) => {
-        if (first) pass(4_000);
+        if (first) pass(1_000);
         first = false;
         return config.database.findOne(params);
       };
@@ -362,7 +372,7 @@ describe('AuthFn gateway key admission', () => {
         ...limited({ get, compareAndSet: store.compareAndSet } as RateLimitStore) });
       const response = await send('/v1/notes/1', bearer(secret)).finally(() => clock.mockRestore());
       expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
-      expect(write).not.toHaveBeenCalled();
+      expect([get.mock.calls.length, write.mock.calls.length]).toEqual([1, 0]);
     });
 
     it.each<[string, (block: (ms: number) => void) => Partial<AuthFnRuntimeConfig>]>([
@@ -379,6 +389,18 @@ describe('AuthFn gateway key admission', () => {
       const send = createGateway(changes((ms) => { elapsed = ms; }));
       const response = await send('/v1/notes/1', bearer(secret)).finally(() => clock.mockRestore());
       expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
+    });
+
+    it('does not start the limiter when its time no longer fits', async () => {
+      const { secret } = await issue();
+      let elapsed = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+      const admission = vi.fn<ApiKeyAdmission>(() => ({ code: 'admitted' }));
+      const findOne = (params: never) => { elapsed = 2_000; return config.database.findOne(params); };
+      const send = createGateway({ database: Object.assign(Object.create(config.database), { findOne }), apiKeyAdmission: admission });
+      const response = await send('/v1/notes/1', bearer(secret)).finally(() => clock.mockRestore());
+      expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
+      expect(admission).not.toHaveBeenCalled();
     });
 
     it('hides the error of a config that cannot be read', async () => {
@@ -405,6 +427,22 @@ describe('AuthFn gateway key admission', () => {
     const tenant = { type: 'tenant', userId: ada, externalIdentity: 'org_one' };
     const options = Object.defineProperty({}, 'rootScope', { enumerable: true, get: vi.fn(() => tenant).mockReturnValueOnce(undefined as never) });
     expect(() => createAuthFnGatewayKeyAdmission(config, options)).toThrow(AuthFnConfigError);
+    const vanishing = { get rootScope() { delete (this as { rootScope?: unknown }).rootScope; return undefined; } };
+    expect(() => createAuthFnGatewayKeyAdmission(config, vanishing)).toThrow(AuthFnConfigError);
+  });
+
+  it('keeps its own headers when a wrapper adds one to drop', async () => {
+    const { secret } = await issue();
+    const verify = createAuthFnGatewayKeyAdmission(config);
+    const send = createGateway({}, undefined, async (input) => {
+      const result = await verify(input);
+      (result.dropHeaders as string[]).push('x-other');
+      return result;
+    });
+    for (let round = 0; round < 2; round += 1) {
+      expect((await send('/v1/notes/1', { ...bearer(secret), 'x-other': 'one' })).status).toBe(200);
+    }
+    expect(received.map(({ headers }) => headers['x-other'])).toEqual([undefined, undefined]);
   });
 
   it.each(['authorization', ['authorization:'], [' authorization'], [undefined], new Array(1), null])('refuses a request when the headers to drop are %j', async (dropHeaders) => {
