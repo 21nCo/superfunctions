@@ -283,7 +283,7 @@ The client gets the usual error envelope, without the ID, the owner or any other
 | Revoked | 401 `AUTHFN_API_KEY_REVOKED` |
 | Refused by the step with `rate_limited` | 429 `AUTHFN_RATE_LIMITED`. When known, `Retry-After` and `details.retryAfterSeconds` say how long to wait, and `details.rateLimit` has the key's limit |
 | Refused by a step of your own with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
-| Could not be verified: the database, the limiter or your step failed or gave an unknown answer, or there was no answer within 5 seconds | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
+| Could not be verified: the database, the limiter or your step failed or gave an unknown answer, or there was no answer within 5 seconds. Your step has 3 of them, so it is not started when the lookup of the key took 2 seconds or more | 500 `AUTHFN_INTERNAL_ERROR`, which can be retried. With the verification cache on, a failure to store only the key's time of last use [does not refuse the request](../plugins/api-keys#verification-cache) |
 
 None of these requests reaches a backend, and their bodies are not read. Each completed verification emits `authfn.api_key.verified` through `observability` of the config, with `gateway` as its `rootKeyId`; your step gets `gateway` as `root.keyId`.
 

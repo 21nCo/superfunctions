@@ -1,4 +1,5 @@
 import {
+  AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS,
   askInTime,
   assertRootApiKeyScope,
   verifyApiKey,
@@ -77,15 +78,16 @@ export function createAuthFnGatewayKeyAdmission(
     if (key === null) throw new AuthFnUnauthenticatedError();
     const start = performance.now();
     // Code that blocks the process also holds up the timer of `askInTime`.
-    const assertInTime = () => {
-      if (performance.now() - start >= AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
+    const assertInTime = (needed = 0) => {
+      if (performance.now() - start + needed >= AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
     };
-    const { apiKeyAdmission } = config;
+    // Read by name: a spread would lose a namespace that the config inherits.
+    const { database, namespace, scopes, observability, apiKeyVerificationCache, apiKeyAdmission } = config;
     const timed = {
-      ...config,
-      // A request that was already refused for its time must not use up the key's limit.
+      database, namespace, scopes, observability, apiKeyVerificationCache,
+      // The step starts only while all of its own time still fits, so a refused request cannot use up the key's limit later.
       apiKeyAdmission: apiKeyAdmission && ((check: Parameters<typeof apiKeyAdmission>[0]) => {
-        assertInTime();
+        assertInTime(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
         return apiKeyAdmission(check);
       })
     };

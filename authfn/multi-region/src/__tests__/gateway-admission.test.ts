@@ -191,8 +191,10 @@ describe('AuthFn gateway key admission', () => {
   it('verifies in the namespace of a config that inherits it', async () => {
     const { secret } = await issue();
     const inherited = Object.assign(Object.create({ namespace: 'test-other' }), config);
-    const send = createGateway({}, undefined, createAuthFnGatewayKeyAdmission(inherited));
-    expect(await refused(await send('/v1/notes/1', bearer(secret)), 401)).toEqual(UNAUTHENTICATED);
+    const findOne = vi.spyOn(config.database, 'findOne');
+    await createGateway({}, undefined, createAuthFnGatewayKeyAdmission(inherited))('/v1/notes/1', bearer(secret));
+    // The memory adapter does not separate namespaces, so this looks at what it is asked for.
+    expect(new Set(findOne.mock.calls.map(([{ namespace }]) => namespace))).toEqual(new Set(['test-other']));
   });
 
   it.each([false, true])('evaluates each protected request once and no other request (cache %s)', async (apiKeyVerificationCache) => {
