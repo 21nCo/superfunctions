@@ -78,10 +78,12 @@ adapter from `sendfn/adapters/cloudflare-email`.
 Attachments and scheduling are not supported, and Cloudflare Email has no idempotency keys. `tags` and
 `metadata` are not passed to Cloudflare.
 
-A request with attachments fails before anything is sent: the adapter's response has the error code
-`ATTACHMENTS_UNSUPPORTED`. The client above, with a single `emailProvider` on `sendfn/edge`, throws a
-plain `Error` with only the message. The database-backed client, or a list in `emailProviders`, throws
-`EmailProviderError` with that `code`.
+A request with attachments fails before anything is sent. When it reaches the adapter, the adapter's
+response has the error code `ATTACHMENTS_UNSUPPORTED`. The client above, with a single `emailProvider`
+on `sendfn/edge`, then throws a plain `Error` with only the message. The database-backed client, or a
+list in `emailProviders`, throws `EmailProviderError` with that `code`. A check in the client can refuse
+the request earlier with a different error: for example, the database-backed client reports attachments
+over its size limit as `SENDFN_PROVIDER_LIMIT`.
 
 ## Email: connected mailbox
 

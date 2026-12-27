@@ -25,6 +25,9 @@ function section(markdown: string, heading: string): string {
 const codeBlocks = (markdown: string) =>
   [...markdown.matchAll(/^```(?:ts|typescript)\n([\s\S]*?)^```$/gm)].map(([, code]) => code!);
 
+const configBlocks = (markdown: string) =>
+  codeBlocks(markdown).filter((code) => code.includes('emailProviders'));
+
 const providers = read('../../docs/content/docs/providers.md');
 const cloudflareSection = section(providers, '## Email: Cloudflare Email');
 const mailboxSection = section(providers, '## Email: connected mailbox');
@@ -40,7 +43,7 @@ describe('email provider docs', () => {
   });
 
   it('shows the fallback setup with Cloudflare Email before Resend', () => {
-    for (const code of codeBlocks(fallbackSection)) {
+    for (const code of configBlocks(fallbackSection)) {
       expect(code).toMatch(
         /emailProviders: \[\s*cloudflareEmailAdapter\([^\n]*\),\s*resendAdapter\([^\n]*\),\s*\]/,
       );
@@ -51,9 +54,16 @@ describe('email provider docs', () => {
   });
 
   it('shows a Worker setup that loads only the edge entry and needs no database', () => {
-    const [worker] = codeBlocks(fallbackSection);
+    const [worker] = configBlocks(fallbackSection);
     expect([...worker!.matchAll(/ from "([^"]+)"/g)].map(([, from]) => from)).toEqual(['sendfn/edge']);
     expect(worker).not.toContain('database');
+  });
+
+  it('sends from the Worker without an idempotency key, which the edge client refuses for a list', () => {
+    const sends = codeBlocks(fallbackSection).filter((code) => code.includes('.email({'));
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toContain('createMailClient(env).email({');
+    expect(sends[0]).not.toContain('idempotencyKey');
   });
 
   it.each([['docs page', fallbackSection], ['README', readmeFallback]])(
@@ -66,10 +76,10 @@ describe('email provider docs', () => {
   );
 
   it('shows the same fallback configs in the README and on the docs page', () => {
-    const docsConfigs = codeBlocks(fallbackSection);
+    const docsConfigs = configBlocks(fallbackSection);
     expect(docsConfigs).toHaveLength(2);
     // The docs pages write double quotes, the README single ones.
-    expect(codeBlocks(readmeFallback).map((code) => code.replaceAll("'", '"'))).toEqual(docsConfigs);
+    expect(configBlocks(readmeFallback).map((code) => code.replaceAll("'", '"'))).toEqual(docsConfigs);
   });
 
   it.each([

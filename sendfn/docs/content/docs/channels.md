@@ -9,6 +9,8 @@ later. Every call returns the stored transaction record.
 
 ## Email
 
+With the database-backed client:
+
 ```ts
 await client.email({
   userId: "user-123",
@@ -19,6 +21,10 @@ await client.email({
   idempotencyKey: "receipt-order-42",
 });
 ```
+
+In a Cloudflare Worker, the `sendfn/edge` client stores nothing. It has no templates, `bulkEmail` or
+suppression check, and it refuses an `idempotencyKey` unless its only provider supports keys. See
+[Provider fallback](#provider-fallback) for a send from a Worker.
 
 `to`, `cc` and `bcc` take one address or an array. You can also pass `from`, `replyTo`,
 `attachments` (`{ filename, content, contentType? }`), `headers`, `tags` and `metadata`. To send
@@ -57,6 +63,18 @@ export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding; RESEN
 }
 ```
 
+Send with it from your Worker's handler, without an `idempotencyKey`:
+
+```ts
+await createMailClient(env).email({
+  userId: "user-123",
+  to: "user@example.com",
+  subject: "Your receipt",
+  html: "<p>Thanks for your order.</p>",
+  text: "Thanks for your order.",
+});
+```
+
 With the database-backed client, which needs Node.js APIs and a `database`:
 
 ```ts
@@ -85,7 +103,9 @@ providers.
 - Mail with attachments does not fall back to the next provider, because Cloudflare Email refuses
   attachments; send it with a separate client that uses only Resend.
 - The result's `provider` names the provider that sent the message, and `attempts` lists every provider
-  tried. A failed send throws `EmailProviderError` with the same `attempts`.
+  tried. When the providers fail to send, the call throws `EmailProviderError` with the same `attempts`.
+  A message that fails a check before the first provider is tried, such as one with an invalid address,
+  throws an error without `attempts`.
 - `sendfn/edge` refuses an `idempotencyKey` when the list has more than one provider.
 
 ## SMS (development only)
