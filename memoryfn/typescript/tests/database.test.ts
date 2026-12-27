@@ -92,11 +92,15 @@ describe('storage.database', () => {
     });
   });
 
-  it('opens a Drizzle database behind a lazy proxy at the first query, not in the constructor', async () => {
+  it.each<[string, (open: () => any) => ProxyHandler<any>]>([
+    ['get', open => ({ get: (_, key) => Reflect.get(open(), key) })],
+    ['get and has', open => ({ get: (_, key) => Reflect.get(open(), key), has: (_, key) => Reflect.has(open(), key) })],
+  ])('opens a Drizzle database behind a lazy proxy that forwards %s at the first query, not before', async (_forwarded, handler) => {
     const open = vi.fn(() => drizzle(client));
     let opened: ReturnType<typeof open> | undefined;
-    const lazy = new Proxy({} as any, { get: (_, key) => Reflect.get(opened ??= open(), key) });
-    const storage = new PostgresAdapter(lazy);
+    const lazy = () => new PostgresAdapter(new Proxy({} as any, handler(() => opened ??= open())));
+    const storage = lazy();
+    await lazy().close();
     expect(open).not.toHaveBeenCalled();
     await storage.insertMemories([{ tenantId: 'a', containerTags: [], content: 'lazy' }]);
     expect(open).toHaveBeenCalledTimes(1);
@@ -107,14 +111,23 @@ describe('storage.database', () => {
     for (const database of [{}, null, undefined]) expect(() => new PostgresAdapter(database as any)).not.toThrow();
   });
 
-  it('refuses a database it cannot run on', () => {
+  it('refuses a database it cannot run on', async () => {
     const sqlite = { ...setup.database, rawSql: { ...setup.database.rawSql!, dialect: 'sqlite' as const } };
     const refused = (found: string) => new RegExp(`MEMORY_DATABASE_UNSUPPORTED: database must .*found ${found}`);
     const create = (database: unknown) => () => memoryfn({ storage: { kind: 'pg', database: database as MemoryDatabase } });
     for (const database of [memoryAdapter(), drizzle(client), { select() {}, transaction() {}, dialect: 'sqlite' }, {}, null]) expect(create(database)).toThrow(refused('no rawSql'));
     expect(create(sqlite)).toThrow(refused('sqlite'));
-    expect(() => new PostgresAdapter(memoryAdapter())).toThrow(refused('no rawSql'));
-    expect(() => new PostgresAdapter(sqlite)).toThrow(refused('sqlite'));
+    // PostgresAdapter itself refuses at the first query, before it sends anything.
+    for (const [database, found] of [[memoryAdapter(), 'no rawSql'], [sqlite, 'sqlite']] as Array<[MemoryDatabase, string]>) {
+      const transaction = vi.spyOn(database, 'transaction');
+      const query = database.rawSql && vi.spyOn(database.rawSql, 'query');
+      const storage = new PostgresAdapter(database);
+      const scope = { tenantId: 'a', containerTags: [] };
+      await expect(storage.insertMemories([{ ...scope, content: 'refused' }])).rejects.toThrow(refused(found));
+      await expect(storage.getMemory({ ...scope, id: '00000000-0000-4000-8000-000000000001' })).rejects.toThrow(refused(found));
+      expect(transaction).not.toHaveBeenCalled();
+      if (query) expect(query).not.toHaveBeenCalled();
+    }
   });
 
   it('refuses a database beside another storage setting', () => {

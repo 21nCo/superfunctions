@@ -41,14 +41,18 @@ function isUniqueConflict(error: any): boolean {
  */
 export class PostgresAdapter implements StorageAdapter {
   readonly embeddingDimensions = 1536;
-  private db: PostgresJsDatabase<any>;
+  private resolved?: PostgresJsDatabase<any>;
   /** Fixed at construction: only the exact built-in class with its built-in search declares; a subclass opts in through the getter. */
   private declared = Object.getPrototypeOf(this) === PostgresAdapter.prototype && this.searchVectors === builtInPostgresSearch;
 
-  constructor(database: PostgresJsDatabase<any> | MemoryDatabase, private readonly dispose?: () => Promise<void>) {
-    // `in` reads no property, so an app's lazy proxy stays closed. Whatever is not clearly a `@superfunctions/db` database is stored as given.
-    const isMemoryDatabase = typeof database === 'object' && database !== null && 'transaction' in database && !('select' in database);
-    this.db = isMemoryDatabase ? databaseHandle(database) : database as PostgresJsDatabase<any>;
+  /** Leaves `database` untouched, so one that cannot run on Postgres is refused at the first query; `memoryfn()` refuses it at once. */
+  constructor(private readonly database: PostgresJsDatabase<any> | MemoryDatabase, private readonly dispose?: () => Promise<void>) {}
+
+  /** Decided once, at the first use. Whatever is not clearly a `@superfunctions/db` database is used as given. */
+  private get db(): PostgresJsDatabase<any> {
+    const { database } = this;
+    return this.resolved ??= typeof database === 'object' && database !== null && 'transaction' in database && !('select' in database)
+      ? databaseHandle(database) : database as PostgresJsDatabase<any>;
   }
 
   /**

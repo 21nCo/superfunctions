@@ -8,8 +8,9 @@ import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
  * adapter. The caller owns its connection. MemoryFn runs its own SQL on it, so
  * the row namespaces of `@superfunctions/db` do not apply: tenants are
  * separated by `tenant_id` only. Set no plugin or driver option that renames
- * keys inside JSON results (Kysely's `CamelCasePlugin` does so by default): it
- * would rename the keys of a memory's metadata as well. On the postgres.js
+ * keys inside JSON results or parses text that looks like JSON (Kysely's
+ * `CamelCasePlugin` and `ParseJSONResultsPlugin`): it changes the memories that
+ * are read, although the stored rows are right. On the postgres.js
  * driver, a statement that fails inside an inner transaction rolls the outer
  * one back too, even when its error is caught: the driver insists on it.
  *
