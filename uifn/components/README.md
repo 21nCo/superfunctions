@@ -14,4 +14,4 @@ Import `@uifn/components/styles.css` once to install the framework-neutral CSS l
 
 Set `data-uifn-shape` to `square`, `soft`, or `round` on a themed ancestor to apply the control, panel, and tab radii. Use the same themed scope for portaled overlays. Nested panels inside card, dialog, and fieldset content use the parent radius minus its padding, floored at zero.
 
-Status: `ga-candidate`.
+Status: `beta`.

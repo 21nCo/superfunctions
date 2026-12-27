@@ -6,7 +6,7 @@ This package never ships visual CSS, tokens, themes, or component styling. Use
 it to build a design system; use `@uifn/components-solid` plus
 `@uifn/components/styles.css` for the maintained styled compounds.
 
-Status: `ga-candidate`. Requires Solid `>=1.9.0 <2`.
+Status: `beta`. Requires Solid `>=1.9.0 <2`.
 
 ## Install and use
 

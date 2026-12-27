@@ -2,6 +2,8 @@
 
 <!-- region:intro -->
 `uifn` is the clean-room UI primitive and component system for Superfunctions. Its stable architecture is one private behavior runtime, one public controller contract, one owned DOM layer, thin framework-native adapters, framework-isolated styled packages, and a deterministic package/source delivery pipeline.
+
+**Status:** beta. The packages are 0.0.x, so any release before 1.0 can change the API.
 <!-- endregion:intro -->
 
 ## Stable package graph
