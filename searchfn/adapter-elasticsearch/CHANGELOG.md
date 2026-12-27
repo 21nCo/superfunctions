@@ -8,4 +8,5 @@
 - In a long `fuzzy` search with a filter, the words after the first 128 divided by the number of fields count together as one word.
 - In an index of your own with a synonym of several words, a search with a filter finds the synonym when it is the whole query, not when it is part of a longer one.
 - With a filter, a search over a field pattern such as `*` sends every word to every field the pattern covers, and a dynamically mapped string field counts twice (the field and its `.keyword`). Elasticsearch can refuse such a search on an index with many fields; its limit on the parts of a query depends on its memory. Naming the fields to search lowers the number.
-- A search without a filter is the same as before. No re-indexing. We recommend this update for shared indexes.
+- List every field you search in `searchFields` when the index is created: the engine chooses the type of any other field from the first value it receives, and that type decides how the field is matched and scored. If the engine has already chosen a type for such a field, create the index again with the field listed and index the documents again.
+- A search without a filter is the same as before. The update itself needs no re-indexing. We recommend this update for shared indexes.
