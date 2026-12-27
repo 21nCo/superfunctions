@@ -15,6 +15,7 @@ export interface SqlAtomicKVStoreOptions {
 
 export interface SqlAtomicKVStore extends AtomicKVStoreAdapter {
   compareAndSet: NonNullable<AtomicKVStoreAdapter['compareAndSet']>;
+  incrIfAtMost: NonNullable<AtomicKVStoreAdapter['incrIfAtMost']>;
 }
 
 export class SqlAtomicKVIncrementError extends AdapterError {
@@ -109,6 +110,22 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
       WHERE (${current}) ${safeRange} AND ${next} ${safeRange}
     RETURNING value`;
 
+  // The conflict clause locks the row and reads its latest version, so the test
+  // and the charge are one step. A refused charge writes the row back unchanged
+  // and returns its total. An unusable count matches nothing and returns no row.
+  const usable = `(${current}) BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}`;
+  const fits = `(${current}) <= CAST(${param(4)} AS BIGINT) - ${amount}`;
+  const incrementIfAtMost = `INSERT INTO sf_kv (key, value, expires_at)
+    VALUES (${param(1)}, CAST(${amount} AS TEXT), ${ttl})
+    ON CONFLICT (key) DO UPDATE SET
+      cas_applied = CASE WHEN ${fits} THEN 1 ELSE 0 END,
+      value = CASE WHEN ${fits} THEN CAST(${next} AS TEXT) ELSE sf_kv.value END,
+      expires_at = CASE WHEN ${fits} THEN excluded.expires_at ELSE sf_kv.expires_at END
+      WHERE ${usable}
+    RETURNING CAST(cas_applied AS TEXT) AS updated, value`;
+  const readCounter = `SELECT CASE WHEN ${usable} THEN sf_kv.value ELSE NULL END AS value
+    FROM sf_kv WHERE key = ${param(1)} AND ${alive}`;
+
   return {
     async get(key) {
       const [row] = await query(`SELECT value FROM sf_kv WHERE key = ${param(1)} AND ${alive}`, [key]);
@@ -146,6 +163,23 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
         throw new SqlAtomicKVIncrementError('Stored value and resulting counter must be safe integers');
       }
       return { value: Number(row.value) };
+    },
+    async incrIfAtMost({ key, by, max, ttlSeconds }) {
+      if (!Number.isSafeInteger(by) || by < 1) {
+        throw new SqlAtomicKVIncrementError('Increment amount must be a positive safe integer');
+      }
+      if (!Number.isSafeInteger(max) || max < 0) {
+        throw new SqlAtomicKVIncrementError('Counter maximum must be a non-negative safe integer');
+      }
+      const expiry = ttlMilliseconds(ttlSeconds);
+      // An amount above the maximum never fits, so it must not create a row.
+      const [row] = by > max
+        ? [(await query(readCounter, [key]))[0] ?? { value: '0' }]
+        : await query(incrementIfAtMost, [key, by, expiry, max]);
+      if (row?.value == null) {
+        throw new SqlAtomicKVIncrementError('Stored value must be a non-negative safe integer');
+      }
+      return { applied: row.updated === '1', value: Number(row.value) };
     },
   };
 }
