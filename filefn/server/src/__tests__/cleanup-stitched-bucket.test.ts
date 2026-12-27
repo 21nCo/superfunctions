@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
-import { createRoutedStorageAdapter } from '@superfunctions/storage';
+import { createRoutedStorageAdapter, type StorageAdapter } from '@superfunctions/storage';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { beforeEach, onTestFinished, describe, expect, it, vi } from 'vitest';
 import { DOCS_POLICY, listObjects } from '../../tests/local-storage-harness.js';
@@ -26,9 +26,9 @@ async function setup() {
     adapters: Object.fromEntries(targets.map((target) => [target, createLocalStorageAdapter({ rootDir: join(root, target) })])),
   });
   const warn = vi.fn();
-  const start = (storageTarget?: string) => createFileFn({
+  const start = (storageTarget?: string, adapter: StorageAdapter = storage) => createFileFn({
     database,
-    storage,
+    storage: adapter,
     policies: storageTarget ? [{ ...DOCS_POLICY, storageTarget }] : [],
     observability: { logger: { warn } },
   });
@@ -136,7 +136,7 @@ describe('cleanup of proxy stitches across buckets', () => {
     await expect(complete()).rejects.toThrow();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(key);
-    expect(previousStitchKeys(key, (await readSession())!.completionClaim!)).toEqual(keys);
+    expect(previousStitchKeys(key, (await readSession())!.completionClaim!)).toEqual(expect.arrayContaining(keys));
     move(currentBucket);
 
     failedStats.mockRestore();
@@ -164,7 +164,7 @@ describe('cleanup of proxy stitches across buckets', () => {
           unusedKeys: keys,
           unusedKeyTargets: { [keys[0]]: firstBucket, [keys[1]]: retryBucket },
         });
-        expect(previousStitchKeys(key, session.completionClaim!)).toEqual([...keys, session.completionPublication!.storageKey]);
+        expect(previousStitchKeys(key, session.completionClaim!)).toEqual(expect.arrayContaining([...keys, session.completionPublication!.storageKey]));
         blocked = false;
         deleted.mockClear();
         await app.cleanupExpiredSessions();
@@ -209,6 +209,47 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(deleted).not.toHaveBeenCalledWith({ key: legacyKey, target: firstBucket });
   });
 
+  it.each([false, true])('keeps saved stitch buckets through a previous server retake (published: %s)', async (published) => {
+    const { app, storage, key, move, complete, put, expire, readSession, updateSession, objects } = fixture;
+    const stitchedKeys: string[] = [];
+    failStitchStats(fixture, (key) => { stitchedKeys.push(key); });
+    const deleted = vi.spyOn(storage, 'deleteObject').mockRejectedValue(new Error('test delete failure'));
+    await expect(complete()).rejects.toThrow();
+    move(retryBucket);
+    await put(retryBucket, `${key}.part1`);
+    await expect(complete()).rejects.toThrow();
+    expect(stitchedKeys).toHaveLength(2);
+
+    // The old writer copies history and the prior retake nonce, and drops any following tokens.
+    const [, priorNonce, kind, history = ''] = (await readSession())!.completionClaim!.split(' ');
+    const carried = [...(history ? history.split(',') : []), ...(kind === 'retake' && priorNonce ? [priorNonce] : [])];
+    const oldNonce = 'test-old-retry';
+    const claim = `${new Date(0).toISOString()} ${oldNonce} retake ${carried.join(',')}`;
+    const oldStitch = stitchKey(key, oldNonce);
+    await updateSession(published ? {
+      status: 'completed',
+      completionClaim: claim,
+      completionPublication: {
+        versionId: (await readSession())!.completionVersionId!,
+        storageKey: oldStitch,
+        checksumSha256Base64: null,
+        baseVersionId: null,
+        unusedKeys: previousStitchKeys(key, claim).filter((key) => key !== oldStitch),
+      },
+    } : { completionClaim: claim });
+    move(currentBucket);
+    for (const key of [...stitchedKeys, oldStitch]) await put(currentBucket, key);
+    await expire();
+    deleted.mockRestore();
+
+    expect(await app.cleanupExpiredSessions()).toMatchObject({ deletedSessions: published ? 0 : 1 });
+    expect(await objects(firstBucket)).not.toContain(stitchedKeys[0]);
+    expect(await objects(retryBucket)).not.toContain(stitchedKeys[1]);
+    expect(await objects(currentBucket)).toEqual(expect.arrayContaining(stitchedKeys));
+    if (published) expect(await objects(currentBucket)).toContain(oldStitch);
+    else expect(await objects(currentBucket)).not.toContain(oldStitch);
+  });
+
   it('records and cleans a stitch in the router default when the policy is absent at completion', async () => {
     const { storage, start, uploadSessionId, key, expire, objects } = fixture;
     failStitchStats(fixture, () => undefined);
@@ -223,6 +264,36 @@ describe('cleanup of proxy stitches across buckets', () => {
     await withoutPolicy.cleanupExpiredSessions();
     expect(await objects(firstBucket)).not.toContain(key);
     expect(deleted).toHaveBeenCalledWith({ key, target: firstBucket });
+  });
+
+  it('keeps using an unnamed adapter default after a policy is registered again', async () => {
+    const { storage, start, uploadSessionId, key, put, expire, objects } = fixture;
+    const route = (target?: string) => {
+      if (target !== undefined && target !== currentBucket) throw new Error('unknown test storage target');
+      return target ?? firstBucket;
+    };
+    const adapter: StorageAdapter = {
+      name: 'test-implicit-default',
+      capabilities: storage.capabilities,
+      statObject: (input) => storage.statObject({ ...input, target: route(input.target) }),
+      deleteObject: (input) => storage.deleteObject({ ...input, target: route(input.target) }),
+      openUploadStream: (input) => storage.openUploadStream!({ ...input, target: route(input.target) }),
+      openDownloadStream: (input) => storage.openDownloadStream!({ ...input, target: route(input.target) }),
+    };
+    failStitchStats(fixture, () => undefined);
+    const deleted = vi.spyOn(storage, 'deleteObject').mockRejectedValueOnce(new Error('test delete failure'));
+    await expect(start(undefined, adapter).completeUploadSession({ uploadSessionId }, owner))
+      .rejects.toMatchObject({ code: 'FILEFN_STORAGE_STAT_UNAVAILABLE' });
+    expect(await objects(firstBucket)).toContain(key);
+    await put(currentBucket, key);
+    await expire();
+
+    deleted.mockClear();
+    expect(await start(currentBucket, adapter).cleanupExpiredSessions()).toMatchObject({ deletedSessions: 1 });
+    expect(await objects(firstBucket)).not.toContain(key);
+    expect(await objects(currentBucket)).toContain(key);
+    expect(deleted).toHaveBeenCalledWith({ key, target: firstBucket });
+    expect(deleted).not.toHaveBeenCalledWith({ key, target: currentBucket });
   });
 
   it('deletes a recorded stitch even when its policy is gone after a restart', async () => {
