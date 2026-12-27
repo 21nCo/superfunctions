@@ -13,8 +13,9 @@ export interface UnreachableResourceValue { unreachable: string }
 
 export interface PlannedResource {
   kind: ResourceKind;
-  /** Ownership of the selected target. Absent for browser metadata and in older receipts. */
+  /** Declared ownership of the selected target. Absent for browser metadata and in older receipts. */
   scope?: ResourceScope | "external";
+  /** Declared retention policy for a project or machine target. */
   retention?: ResourceRetention;
   target?: { name: string; location: "local" | "remote"; selectedBy: "profile" | "defaultTarget"; field: string };
   provider?: { node: string; kind: "process" | "service"; port: string };
@@ -44,6 +45,8 @@ export interface ResourcePlan {
   ownerToken: string;
   containerHostGateway?: { host: string; field: string };
   resources: Record<string, PlannedResource>;
+  /** Explains the lifecycle behavior when the plan includes shared ownership declarations. */
+  ownershipNotice?: string;
 }
 
 export interface ResourcePlanInput {
@@ -688,7 +691,13 @@ export function planResources(input: ResourcePlanInput): ResourcePlan {
     if (spec.kind !== "service") namespaces.set(name, namespace);
   }
   rejectNamespaceCollisions(resources, namespaces, listeners);
-  return { profile: input.plan.profile, owner, ownerToken, ...(gateway ? { containerHostGateway: gateway } : {}), resources };
+  const hasSharedOwnership = Object.values(resources).some(({ scope }) => scope === "project" || scope === "machine");
+  return {
+    profile: input.plan.profile, owner, ownerToken, ...(gateway ? { containerHostGateway: gateway } : {}), resources,
+    ...(hasSharedOwnership ? {
+      ownershipNotice: "Project and machine ownership and keep retention describe the requested policy. Local providers still start and stop with their runtime.",
+    } : {}),
+  };
 }
 
 /** The opaque digest of a lifecycle owner a resource plan records. */
@@ -699,16 +708,18 @@ export function resourceOwner(ownerId: string): string {
 /**
  * A credential-free digest of the selected targets, namespaces and values a
  * lifecycle was started with. Secret presence and ownership already implied
- * by the target (runtime or external) do not affect the digest.
+ * by the target (runtime or external) do not affect the digest. The ownership
+ * notice is diagnostic text and is excluded as well.
  */
 export function resourcePlanFingerprint(plan: ResourcePlan | undefined): string | undefined {
   if (!plan) return undefined;
+  const { ownershipNotice: _ownershipNotice, ...topology } = plan;
   const resources = Object.entries(plan.resources).map(([name, { scope, ...resource }]) => [name, {
     ...resource,
     ...(scope === "project" || scope === "machine" ? { scope } : {}),
     secrets: resource.secrets.map(({ present: _present, ...secret }) => secret),
   }]);
-  return createHash("sha256").update(JSON.stringify({ ...plan, resources })).digest("hex");
+  return createHash("sha256").update(JSON.stringify({ ...topology, resources })).digest("hex");
 }
 
 /** Host-side generated values of a plan, for the endpoint resolver. */

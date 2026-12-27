@@ -215,12 +215,16 @@ export type ResourceTargetSpec =
       path?: string;
       secrets?: Record<string, string>;
       /**
-       * Defaults to runtime. Project spans worktrees and runtimes of one
-       * repository and project ID. Machine spans projects of one OS user
-       * that use the same machine key.
+       * Declared ownership scope, defaulting to runtime. Project describes
+       * worktrees and runtimes of one repository and project ID. Machine
+       * describes projects of one OS user that use the same machine key.
+       * Local providers still start and stop with their runtime.
        */
       scope?: ResourceScope;
-      /** Project and machine only, defaulting to keep until explicitly reclaimed. */
+      /**
+       * Project and machine only. Defaults to the declared policy `keep`
+       * (keep until explicitly reclaimed). Teardown still stops the provider.
+       */
       retention?: ResourceRetention;
     }
   | { url: string; secrets?: Record<string, string> };

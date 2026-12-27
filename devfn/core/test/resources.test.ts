@@ -639,6 +639,15 @@ describe("planned resource ownership", () => {
     expect(plan(value).resources.db).toMatchObject({ scope: "project", retention: "keep" });
   });
 
+  it.each(["project", "machine"])("explains the lifecycle of a declared %s target without changing its fingerprint", (scope) => {
+    const value = config((v) => { v.resources.db.targets.local.scope = scope; });
+    const shared = plan(value);
+    const { ownershipNotice, ...withoutNotice } = shared;
+    expect(ownershipNotice).toContain("Local providers still start and stop with their runtime.");
+    expect(resourcePlanFingerprint(shared)).toBe(resourcePlanFingerprint(withoutNotice));
+    expect(plan(value, "remote-database")).not.toHaveProperty("ownershipNotice");
+  });
+
   it("rejects conflicting ownership before creating state or starting a provider", async () => {
     const raw = topology();
     const manifest = raw as unknown as DevFnConfig;
