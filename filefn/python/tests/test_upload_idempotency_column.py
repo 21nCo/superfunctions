@@ -189,6 +189,13 @@ async def test_expired_completed_legacy_key_is_cleared_and_publication_is_kept(u
     new_hash = current["idempotencyPayloadHash"]
     versions = db.tables["fileVersions"].copy()
 
+    for case, row in zip(CASES[1:], legacy, strict=True):
+        request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+        ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+        replay = await service.create_session(request, ctx)
+        assert replay["uploadSessionId"] == row["uploadSessionId"]
+        assert replay["versionId"] == row["completionVersionId"]
+
     for _ in range(2):
         assert await service.garbage_collect_expired_sessions() == {
             "deletedSessions": 0, "preservedCompletedSessions": len(CASES)
@@ -302,6 +309,23 @@ async def test_large_metadata_integers_use_the_typescript_fingerprint(uploads):
     )
     assert row["metadata"] == metadata
     assert await service.create_session(request, _ctx()) == created
+
+
+@pytest.mark.asyncio
+async def test_explicit_null_file_id_uses_the_typescript_fingerprint(uploads):
+    db, service = uploads
+    ctx = _ctx()
+    omitted = _request("test-generated-file-id")
+    explicit = omitted.model_copy(update={"fileId": None})
+    created = await service.create_session(explicit, ctx)
+    row, = db.tables["uploadSessions"]
+    assert row["idempotencyPayloadHash"] == _sha256(
+        '{"p":"user-avatar","fn":"a.png","s":3,"mt":"image/png","fid":null,"pr":"user_123","tn":"org_123"}'
+    )
+    assert await service.create_session(explicit, ctx) == created
+    with pytest.raises(errors.FileFnError) as conflict:
+        await service.create_session(omitted, ctx)
+    assert conflict.value.code == "FILEFN_IDEMPOTENCY_CONFLICT"
 
 
 @pytest.mark.asyncio

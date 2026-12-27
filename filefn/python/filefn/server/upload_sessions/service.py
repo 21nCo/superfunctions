@@ -345,8 +345,14 @@ class UploadSessionService:
             encoded = json.dumps(payload, sort_keys=True)
         else:
             # Match TypeScript's fingerprint: field order, omission of undefined fields, rounded integers.
+            explicit_file_id = "fileId" in input.model_fields_set
             encoded = _js_json(
-                {field: value for field, value in payload.items() if value is not None}, js_integers=True
+                {
+                    field: value
+                    for field, value in payload.items()
+                    if value is not None or (field == "fid" and explicit_file_id)
+                },
+                js_integers=True,
             )
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -374,7 +380,9 @@ class UploadSessionService:
                 if not legacy:
                     raise errors.idempotency_conflict()
                 continue
-            if legacy and self._is_expired(row["expiresAt"]):
+            # A completed legacy key remains replayable until the sweep clears it,
+            # as on the TypeScript server. A late retry must not create a second upload.
+            if legacy and row.get("status") != "completed" and self._is_expired(row["expiresAt"]):
                 continue
             if row.get("admission") == "pending":
                 if legacy and key == request_key:
