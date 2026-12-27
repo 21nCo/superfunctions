@@ -6,6 +6,7 @@ import { AUTHFN_MAX_BODY_BYTES, assertAuthRequestBodyLimit } from '../http/body-
 /** AuthFn's public routes outside the base path; the gateway serves them before any declaration. */
 const AUTHFN_GLOBAL_PATHS = ['/environment', '/discovery', '/regions/lookup'];
 const LITERAL_SEGMENT = /^(?!\.{1,2}$)[a-z0-9._~-]+$/;
+const NON_ASCII_BYTES = /(?:%[89a-f][0-9a-f])+/gi;
 /** Fetch refuses to send the excluded three. */
 const METHOD = /^(?!(?:CONNECT|TRACE|TRACK)$)[A-Z][A-Z-]*$/;
 const HOP_BY_HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -199,12 +200,17 @@ function invalid(problem: string): AuthFnConfigError {
 }
 
 /**
- * The names routes are compared by: percent-decoded, in lower case and without `;parameters` or
- * one trailing slash, so a spelling a lenient backend takes for the route is the route.
- * `ambiguous` marks a path backends split or resolve differently; `names` is null when it has
- * control characters or too many layers of encoding to read. `fewest` is the least number of
- * segments a backend can see in it: 0 when a `..`, a parameter, `?` or `#` can take names out of
- * it. With `fold`, non-ASCII letters are replaced too.
+ * The names routes are compared by. Two guarantees rest on this:
+ * 1. A declared backend is reached only through a declared route, and only after `admit`.
+ * 2. Outside AuthFn's own paths, a path is matched as a declared route or refused if one of these
+ *    readings makes it one: percent-decoding (four layers; more is refused), dot segments, repeated
+ *    slashes, a trailing slash, parameters after `;`, an encoded `/`, `\`, `?` or `#`, and case
+ *    folding, Unicode included (`fold`). It protects a host that also serves the path publicly.
+ *    The list is closed: no other reading is covered.
+ *
+ * `ambiguous` marks a path backends split or resolve differently. `names` is null, which always
+ * refuses, for control characters, bytes that are not UTF-8 and too many layers. `fewest` is the
+ * least number of segments a backend can see: 0 when a `..`, a parameter, `?` or `#` can drop some.
  */
 function readPath(pathname: string, fold: boolean): { names: string[] | null; ambiguous: boolean; fewest: number } {
   const names: string[] = [];
@@ -214,7 +220,7 @@ function readPath(pathname: string, fold: boolean): { names: string[] | null; am
   for (const segment of pathname.replace(/\/$/, '').split('/').slice(1)) {
     const once = decodeAscii(segment);
     const decoded = decodeAscii(decodeAscii(decodeAscii(once)));
-    if (decodeAscii(decoded) !== decoded || /[\x00-\x1f\x7f]/.test(decoded)) return { names: null, ambiguous: true, fewest };
+    if (decodeAscii(decoded) !== decoded || /[\x00-\x1f\x7f]/.test(decoded) || !isUtf8(decoded)) return { names: null, ambiguous: true, fewest };
     const text = fold ? foldUnicode(decoded) : decoded;
     const parts = text.split(/[/\\]/).map((part) => part.split(/[;?#]/)[0]!.toLowerCase());
     // A backend that parses the decoded path again ends it at `?` or `#`.
@@ -233,15 +239,19 @@ function decodeAscii(text: string): string {
   return text.replace(/%([0-7][0-9a-f])/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 }
 
-/** Non-ASCII text as a backend that folds case or normalizes reads it: the Kelvin sign is `k`. */
+/** Whether the bytes `decodeAscii` left are valid UTF-8. An overlong `/` such as `%C0%AF` is not. */
+function isUtf8(text: string): boolean {
+  try {
+    text.replace(NON_ASCII_BYTES, (bytes) => decodeURIComponent(bytes));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Valid non-ASCII text as a backend that folds case or normalizes reads it: the Kelvin sign is `k`. */
 function foldUnicode(text: string): string {
-  return text.replace(/(?:%[89a-f][0-9a-f])+/gi, (bytes) => {
-    try {
-      return decodeURIComponent(bytes).normalize('NFKC').toUpperCase().toLowerCase();
-    } catch {
-      return bytes;
-    }
-  });
+  return text.replace(NON_ASCII_BYTES, (bytes) => decodeURIComponent(bytes).normalize('NFKC').toUpperCase().toLowerCase());
 }
 
 function matches({ open, fixed }: CompiledRoute, names: readonly string[]): boolean {

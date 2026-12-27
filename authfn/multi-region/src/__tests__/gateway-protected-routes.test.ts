@@ -149,7 +149,7 @@ describe('AuthFn gateway protected routes', () => {
     '/v1/notes/%252e%252e/billing/1', '/v1/notes/..;/billing/1', '/v1//notes/1', '//v1/notes/1',
     '/v1/notes//1', '/v1%2fnotes/1', '/v1/%256eotes/1', '/public/..%2fv1/notes/1', '/v1/notes/a%00',
     '/v1/x//..%2f..%2fnotes/1', '/v1;%2Fx/notes/1', '/v1/notes%3Fx', '/v1/notes%23x', '/v1/billing/1%3F/x',
-    '/v1/note%C5%BF/1', '/v1/%25E2%2584%25AAx%2f..%2fnotes/1', '/v1%EF%BC%8Fnotes/1', '/v1;a%EF%BC%8Fb/notes/1', '/v1/billing/1;a=b%2Fc', '/v1/notes;%5Cx/1', '/v1/%252525256eotes/1'
+    '/v1/note%C5%BF/1', '/v1/%25E2%2584%25AAx%2f..%2fnotes/1', '/v1%EF%BC%8Fnotes/1', '/v1;a%EF%BC%8Fb/notes/1', '/v1%C0%AFnotes/1', '/files/%FF', '/files/%25C1%2581', '/v1/billing/1;a=b%2Fc', '/v1/notes;%5Cx/1', '/v1/%252525256eotes/1'
   ])('refuses %s, which backends read in different ways', async (path) => {
     await expectRefusal(await send(createGateway({}), path), 400, 'AUTHFN_VALIDATION_ERROR');
   });

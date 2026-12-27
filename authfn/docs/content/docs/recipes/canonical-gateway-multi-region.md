@@ -203,8 +203,22 @@ const gateway = createAuthFnCanonicalGateway({
 - A path segment is literal text, `*` for any one segment, or a final `**` for any number of segments, none included. The most specific path wins, whatever the order: from the left, literal text comes before `*`, which comes before `**`.
 - `methods` lists upper-case methods; leave it out for all of them. The most specific path owns the request, so a method it does not declare is refused with `AUTHFN_METHOD_NOT_ALLOWED` (405) and falls through to no other route. `HEAD` and `OPTIONS` are methods like any other.
 - Paths are compared percent-decoded, without regard to letter case, one trailing slash or `;parameters`. The backend receives the path as the request's URL has it. Dot segments are resolved before matching, as in every URL.
-- When `protectedRoutes` is set, a path that backends read in different ways (an empty segment, an encoded `/`, `\` or dot segment, double encoding, an encoded `?` or `#`, an encoded slash in a `;parameter`, or a non-ASCII character that turns into ASCII text when case is folded, such as the Kelvin sign) is refused with `AUTHFN_VALIDATION_ERROR` (400) if it could be read as a declared route. The check leans towards refusing, so it can also refuse a public path: with `/catalog/*/index` declared, the public path `/catalog/summer/collection%2Findex` gets 400. An ID that contains an encoded slash, `?` or `#` cannot be used in a protected route. A path with an encoded control character, or with more than four layers of encoding, is always refused.
+- A path that can be read as a declared route in some other way is refused, as the next part says. An ID that contains an encoded slash, `?` or `#` cannot be used in a protected route.
 - AuthFn's own routes come first: everything under `basePath`, and `GET /environment`, `GET /discovery`, `GET /.well-known/*` and `POST /regions/lookup`. A declaration that names one is refused. Any path that no declaration owns is served as without this option, `resourceRoutes` included.
+
+**What the gateway guarantees.**
+
+1. A declared backend is reached only through a route declared for it, and only after `admit` has admitted the request. This holds for every request.
+2. A path is matched as a declared route, or refused with `AUTHFN_VALIDATION_ERROR` (400), if any of these readings turns it into one:
+   - percent-decoding, up to four layers;
+   - dot segments, repeated slashes and a trailing slash;
+   - path parameters after `;`;
+   - an encoded `/`, `\`, `?` or `#`;
+   - case folding, Unicode included: a Kelvin sign reads as `k`, a full-width slash as `/`.
+
+The second guarantee protects a host that also serves a declared path from its own public routes, a cell or `resourceRoutes`. Do not build such a host: serve a declared path only from its backend. The list is closed, so a server that reads paths in any other way is not covered. Neither are AuthFn's own routes, which are decided first: `/auth/..%2Fv1/notes` goes to the cell.
+
+With `protectedRoutes` set, a path with an encoded control character, more than four layers of encoding, or percent-encoded bytes that are not valid UTF-8 is always refused. The check leans towards refusing, so it can also refuse a public path: with `/catalog/*/index` declared, the public path `/catalog/summer/collection%2Findex` gets 400.
 
 **What the backend receives.** The request goes to the configured `baseUrl`, an `http` or `https` origin without a path; nothing in a request can change that. The gateway:
 
