@@ -24,7 +24,7 @@ const checkCost = (limiter: RateLimiter) => limiter.check({ key: 'user', cost: 2
 const checkMany = (limiter: RateLimiter) => limiter.checkMany({ keys: ['user'] });
 
 /** The check fails like a store that throws: the typed error in strict mode, the bare one otherwise. */
-async function expectStoreFailure(config: Partial<RateLimitConfig>, message: string, run = check) {
+async function expectStoreFailure(config: Partial<RateLimitConfig>, message: string, run: (limiter: RateLimiter) => Promise<unknown> = check) {
   const strict = await run(create({ ...config, strict: true })).catch((error: unknown) => error);
   expect(strict).toBeInstanceOf(RateLimitStoreError);
   expect(strict).toMatchObject({ code: 'RATE_LIMIT_STORE_FAILED', cause: { message } });
