@@ -11,16 +11,20 @@ export type AuthFnSignInClient = Pick<AuthFnClient,
 type Step =
   | { kind: 'password' | 'email' | 'signed-in' }
   | { kind: 'email-code'; email: string }
-  | { kind: 'two-factor'; challengeId: string };
+  | { kind: 'two-factor'; challengeId: string; restartAt: 'password' | 'email' };
 
 export type AuthFnSignInError =
   | 'invalid-email'
   | 'missing-password'
   | 'missing-code'
   | 'invalid-credentials'
+  | 'email-not-verified'
+  | 'rate-limited'
   | 'invalid-email-code'
   | 'expired-email-code'
+  | 'replayed-email-code'
   | 'invalid-two-factor-code'
+  | 'two-factor-restart-required'
   | 'request-failed'
   | 'redirect-failed';
 
@@ -78,10 +82,17 @@ export function createAuthFnSignInModel(
     result: AuthFnErrorEnvelope | AuthFnSuccessEnvelope<{ session: AuthFnSession | null } | { verified: true }>
   ): Promise<AuthFnSignInError | null> {
     if (!result.ok) {
-      const challengeId = result.error.details?.challengeId;
-      if (step.kind !== 'two-factor' && result.error.code === 'AUTHFN_2FA_REQUIRED' &&
+      const { code, details } = result.error;
+      const challengeId = details?.challengeId;
+      // The server includes the challenge ID when the challenge itself is invalid or expired.
+      if (step.kind === 'two-factor' && (code === 'AUTHFN_NOT_FOUND' ||
+        (code === 'AUTHFN_2FA_INVALID_CODE' && challengeId === step.challengeId))) {
+        step = { kind: step.restartAt };
+        return 'two-factor-restart-required';
+      }
+      if ((step.kind === 'password' || step.kind === 'email-code') && code === 'AUTHFN_2FA_REQUIRED' &&
         typeof challengeId === 'string' && challengeId.trim()) {
-        step = { kind: 'two-factor', challengeId };
+        step = { kind: 'two-factor', challengeId, restartAt: step.kind === 'password' ? 'password' : 'email' };
         return null;
       }
       return signInError(result.error);
@@ -157,8 +168,11 @@ export function createAuthFnSignInModel(
 function signInError({ code }: AuthFnErrorEnvelope['error']): AuthFnSignInError {
   switch (code) {
     case 'AUTHFN_INVALID_CREDENTIALS': return 'invalid-credentials';
+    case 'AUTHFN_EMAIL_NOT_VERIFIED': return 'email-not-verified';
+    case 'AUTHFN_RATE_LIMITED': return 'rate-limited';
     case 'AUTHFN_OTP_INVALID': return 'invalid-email-code';
     case 'AUTHFN_OTP_EXPIRED': return 'expired-email-code';
+    case 'AUTHFN_OTP_REPLAYED': return 'replayed-email-code';
     case 'AUTHFN_2FA_INVALID_CODE': return 'invalid-two-factor-code';
     default: return 'request-failed';
   }

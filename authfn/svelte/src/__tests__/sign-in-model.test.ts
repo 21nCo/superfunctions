@@ -92,7 +92,7 @@ describe('@authfn/svelte sign-in store', () => {
     const completedSession = { ...session, methods: [method, 'two-factor'] };
     replies.push(
       failure('AUTHFN_2FA_REQUIRED', 401, { challengeId, primaryMethod: method }),
-      failure('AUTHFN_2FA_INVALID_CODE', 400),
+      failure('AUTHFN_2FA_INVALID_CODE', 400, { userId: session.actorId }),
       success({ twoFactorSatisfied: true, session: completedSession })
     );
 
@@ -111,6 +111,54 @@ describe('@authfn/svelte sign-in store', () => {
     ]);
     expect(get(store)).toEqual({ step: 'signed-in', pending: false, error: null });
     expect(onRedirect).toHaveBeenCalledExactlyOnceWith(completedSession);
+  });
+
+  it.each([
+    { method: 'password', primaryStep: 'password', errorCode: 'AUTHFN_2FA_INVALID_CODE', status: 400 },
+    { method: 'email-otp', primaryStep: 'email', errorCode: 'AUTHFN_NOT_FOUND', status: 404 }
+  ])('restarts $method when the second-factor challenge can no longer be completed', async ({
+    method, primaryStep, errorCode, status
+  }) => {
+    const harness = createHarness();
+    const { store, replies, requests, onRedirect } = harness;
+    if (method === 'email-otp') await openEmailCode(harness);
+    replies.push(failure('AUTHFN_2FA_REQUIRED', 401, { challengeId }));
+    if (method === 'password') await store.submitPassword(credentials);
+    else await store.submitEmailCode(code);
+    replies.push(failure(errorCode, status, { challengeId }));
+
+    await store.submitTwoFactorCode(code);
+    expect(get(store)).toEqual({ step: primaryStep, pending: false, error: 'two-factor-restart-required' });
+    await store.submitTwoFactorCode(code);
+    expect(requests().filter(({ path }) => path === '/auth/2fa/challenge')).toHaveLength(1);
+    expect(onRedirect).not.toHaveBeenCalled();
+
+    if (method === 'password') {
+      replies.push(success({ session }));
+      await store.submitPassword(credentials);
+    } else {
+      replies.push(success({ sent: true }));
+      await store.requestEmailCode(email);
+      expect(get(store)).toEqual({ step: 'email-code', pending: false, error: null });
+      replies.push(success({ session }));
+      await store.submitEmailCode(code);
+    }
+    expect(onRedirect).toHaveBeenCalledExactlyOnceWith(session);
+  });
+
+  it.each([
+    { errorCode: 'AUTHFN_EMAIL_NOT_VERIFIED', status: 403, error: 'email-not-verified', step: 'password' },
+    { errorCode: 'AUTHFN_RATE_LIMITED', status: 429, error: 'rate-limited', step: 'password' },
+    { errorCode: 'AUTHFN_OTP_REPLAYED', status: 409, error: 'replayed-email-code', step: 'email-code' }
+  ])('reports $errorCode as $error', async ({ errorCode, status, error, step }) => {
+    const harness = createHarness();
+    const { store, replies } = harness;
+    if (step === 'email-code') await openEmailCode(harness);
+    replies.push(failure(errorCode, status));
+
+    if (step === 'email-code') await store.submitEmailCode(code);
+    else await store.submitPassword(credentials);
+    expect(get(store)).toEqual({ step, pending: false, error });
   });
 
   it('blocks overlapping submissions and method changes through the redirect', async () => {
