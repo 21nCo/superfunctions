@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { FULL_RUN_JOB } from "./assert-release-ci.mjs";
 
 // A tiny, disposable Git fixture exercises the actual planner and its diff discovery.
 test("CI changes cannot silently disable Python coverage", () => {
@@ -882,19 +883,22 @@ test("only a full selection of a pull request or a queue entry is split; every o
       ["merge_group", "uifn/core/package.json", "affected", false],
       ["push", "uifn/core/package.json", "full", false],
       ["push", "package-lock.json", "affected", false],
+      // A small push that selects only the packages it changes.
+      ["push", "uifn/core/package.json", "affected", false],
       ["schedule", "uifn/core/package.json", "full", false],
       ["workflow_dispatch", "uifn/core/package.json", "full", false],
     ]) {
       const outputs = plan(file, { GITHUB_EVENT_NAME: event, CI_PLAN_MODE: mode });
       const parts = JSON.parse(outputs.js_parts);
-      const why = `${event}: ${file}`;
+      const why = `${event}: ${file} (${mode})`;
+      assert.equal(outputs.full_js, String(mode === "full" || file === "package-lock.json"), why);
       if (split) {
         assert.deepEqual(parts.map((part) => part.name), ["checks", "tests 1", "tests 2", "tests 3"].map((name) => `JavaScript packages (${name})`), why);
         assert.deepEqual(parts.map((part) => [part.checks, part.tests]), [[true, false], [false, true], [false, true], [false, true]], why);
         assert.equal(new Set(parts.map((part) => part.prefix)).size, 4, why);
         assert.ok(parts.every((part) => part.prefix), why);
       } else {
-        assert.deepEqual(parts, [{ id: "all", name: "JavaScript packages", prefix: "", checks: true, tests: true, test_filters: outputs.js_test_filters }], why);
+        assert.deepEqual(parts, [{ id: "all", name: FULL_RUN_JOB, prefix: "", checks: true, tests: true, test_filters: outputs.js_test_filters }], why);
       }
     }
     // Nothing selected: no part, and the job is skipped.
