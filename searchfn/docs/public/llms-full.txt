@@ -929,7 +929,7 @@ Description: A full-text search engine and adapter system for TypeScript applica
 
 SearchFn is a full-text search engine for TypeScript applications. It ships its own search runtime — with BM25 scoring, inverted indexes, fuzzy matching, stemming, and a configurable text pipeline — that runs in-memory or in the browser via IndexedDB. The same adapter contract also connects to Postgres, Meilisearch, or Elasticsearch/OpenSearch, so you can choose the right runtime for your use case without changing application code.
 
-**Status:** pre-1.0. `@searchfn/client` and `@searchfn/core` are 0.3.1 on npm, and a minor release can include breaking changes (see the [Changelog](/docs/reference/changelog)). The WebAssembly engine (`@searchfn/core-wasm`) is experimental. The SQLite adapter and `@searchfn/admin` are not released yet. The Python package `searchfn` 0.1.0 is on PyPI. The Swift products are not published as a versioned Swift package: you pin a commit of the repository.
+**Status:** beta, pre-1.0. `@searchfn/client` and `@searchfn/core` are 0.3.1 on npm, and a minor release can include breaking changes (see the [Changelog](/docs/reference/changelog)). The WebAssembly engine (`@searchfn/core-wasm`) is experimental. The SQLite adapter and `@searchfn/admin` are not released yet. The Python package `searchfn` 0.1.0 is on PyPI. The Swift products are not published as a versioned Swift package: you pin a commit of the repository.
 
 ## System Architecture
 
