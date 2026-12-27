@@ -1,0 +1,81 @@
+# Test branch only (SFNS-602), never merged. The outputs, the last step and the result step are copied from ci.yml.
+# The commit message picks the case: green, fail-once, silent, no-runner, one, one-silent, none (first line of the message).
+name: SFNS-602 proof
+on:
+  push:
+    branches: [sfns-602-live-proof]
+permissions:
+  contents: read
+jobs:
+  plan:
+    name: Proof plan
+    runs-on: ubuntu-latest
+    outputs:
+      case: ${{ steps.plan.outputs.case }}
+      run_js: ${{ steps.plan.outputs.run_js }}
+      mcpfn_only: "false"
+      js_parts: ${{ steps.plan.outputs.js_parts }}
+    steps:
+      - id: plan
+        env:
+          CASE: ${{ github.event.head_commit.message }}
+        run: |
+          CASE="${CASE%%$'\n'*}"
+          case "$CASE" in green|fail-once|silent|no-runner|one|one-silent|none) ;; *) echo "unknown case"; exit 1 ;; esac
+          four='[{"id":"checks"},{"id":"tests-1"},{"id":"tests-2"},{"id":"tests-3"}]'
+          case "$CASE" in one*) parts='[{"id":"all"}]' ;; none) parts='[]' ;; *) parts="$four" ;; esac
+          echo "case=$CASE" >> "$GITHUB_OUTPUT"
+          if [ "$CASE" = none ]; then run_js=false; else run_js=true; fi
+          echo "run_js=$run_js" >> "$GITHUB_OUTPUT"
+          echo "js_parts=$parts" >> "$GITHUB_OUTPUT"
+
+  javascript:
+    name: Proof part ${{ matrix.part.id }}
+    needs: plan
+    if: needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true'
+    runs-on: ${{ needs.plan.outputs.case == 'no-runner' && matrix.part.id == 'tests-2' && github.run_attempt == '1' && 'sfns-602-no-such-runner' || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJson(needs.plan.outputs.js_parts) }}
+    outputs:
+      all: ${{ steps.part-finished.outputs.all }}
+      checks: ${{ steps.part-finished.outputs.checks }}
+      tests-1: ${{ steps.part-finished.outputs.tests-1 }}
+      tests-2: ${{ steps.part-finished.outputs.tests-2 }}
+      tests-3: ${{ steps.part-finished.outputs.tests-3 }}
+    steps:
+      - name: Fail once
+        if: needs.plan.outputs.case == 'fail-once' && matrix.part.id == 'tests-2' && github.run_attempt == '1'
+        run: exit 1
+
+      - name: Report that this part ran to its end
+        id: part-finished
+        if: ${{ !(endsWith(needs.plan.outputs.case, 'silent') && (matrix.part.id == 'tests-2' || matrix.part.id == 'all')) }}
+        run: echo "${{ matrix.part.id }}=${{ matrix.part.id }}" >> "$GITHUB_OUTPUT"
+
+  javascript-result:
+    name: Proof JavaScript
+    needs: [plan, javascript]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Show what GitHub hands over
+        env:
+          NEEDS: ${{ toJson(needs) }}
+        run: echo "$NEEDS"
+
+      - name: Require the planned JavaScript checks to pass
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SELECTED: ${{ needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
+          # GitHub can report a matrix as success although it cancelled a machine that never got a runner. So a success
+          # counts only when the parts that ran to their end are exactly the parts Plan listed, and the list is not empty.
+          CHECKS_RESULT: ${{ needs.javascript.result == 'success' && !(startsWith(needs.plan.outputs.js_parts, '[{') && format('{0}{1}{2}{3}{4}', needs.javascript.outputs.all, needs.javascript.outputs.checks, needs.javascript.outputs.tests-1, needs.javascript.outputs.tests-2, needs.javascript.outputs.tests-3) == join(fromJson(needs.plan.outputs.js_parts).*.id, '')) && 'a part did not run to its end' || needs.javascript.result }}
+        run: |
+          echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, JavaScript checks: ${CHECKS_RESULT}"
+          case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in
+            success/true/success|success/false/skipped) ;;
+            *) exit 1 ;;
+          esac
