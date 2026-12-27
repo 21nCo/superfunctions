@@ -254,12 +254,11 @@ function checkReleaseStatus(releaseText: string, manifests: Map<string, PackageM
   }
   const status = /latest versions published on npm were (.*?)\.\s(?:(.*?) (?:is|are) already published)?/.exec(releaseText);
   const readList = (label: string, text = ""): Map<string, string> => {
-    const versions = new Map<string, string>();
-    for (const [name, version] of readPackageVersions(text)) {
-      if (versions.has(name)) errors.push(`release notes name ${name} twice in the ${label} versions`);
-      versions.set(name, version);
+    const names = [...text.matchAll(/`(@apifn\/[^`\s]+)`/g)].map(([, name]) => name!);
+    for (const name of new Set(names.filter((name, index) => names.indexOf(name) !== index))) {
+      errors.push(`release notes name ${name} twice in the ${label} versions`);
     }
-    return versions;
+    return new Map(readPackageVersions(text));
   };
   const latest = readList("latest published", status?.[1]);
   const alreadyPublished = readList("already published", status?.[2]);
@@ -512,9 +511,11 @@ function git(...args: string[]): { status: number | null; stdout: string; stderr
 
 /** True in a full checkout. False in an exported tree, a shallow clone or a copy that has a single commit. */
 function hasGitHistory(): boolean {
-  return existsSync(path.join(REPO_ROOT, ".git"))
-    && git("rev-parse", "--is-shallow-repository").stdout.trim() === "false"
-    && git("rev-parse", "--verify", "--quiet", "HEAD^").status === 0;
+  if (!existsSync(path.join(REPO_ROOT, ".git"))) return false;
+  const shallow = git("rev-parse", "--is-shallow-repository");
+  // A checkout that Git cannot read must fail, not look like a copy without history.
+  if (shallow.status !== 0) throw new Error(`Git cannot read this checkout: ${shallow.stderr}`);
+  return shallow.stdout.trim() === "false" && git("rev-parse", "--verify", "--quiet", "HEAD^").status === 0;
 }
 
 describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-07 / N-08)", () => {
@@ -535,7 +536,7 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
   });
 
   it("stored workflow copy is identical to the files at the pinned commit in Git", (ctx) => {
-    const pinned = git("rev-parse", ...[...STORED_WORKFLOW_FILES.keys()].map((rel) => `${STORED_COMMIT}:${rel}`));
+    const pinned = git("rev-parse", ...[...STORED_WORKFLOW_FILES.keys()].map((rel) => `${STORED_COMMIT}^{commit}:${rel}`));
     if (pinned.status !== 0 && !hasGitHistory()) ctx.skip(`this copy of the repository has no history with ${STORED_COMMIT}`);
     expect(pinned.status, pinned.stderr).toBe(0);
     // Equal blob IDs mean equal bytes.
@@ -752,7 +753,7 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       name: "rejects a package named twice in the published versions",
       mutate: (rootDir) => {
         const rel = "apifn/README.md";
-        const status = "`@apifn/sdk` **0.0.0-test**, and `@apifn/sdk` **0.0.1-test**.";
+        const status = "`@apifn/sdk`, and `@apifn/sdk` **0.0.0-test**.";
         writeFixtureFile(rootDir, rel, withPublishedVersions(readUtf8(rootDir, rel), status));
       },
       expected: /name @apifn\/sdk twice in the latest published versions/,
