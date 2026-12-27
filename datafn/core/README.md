@@ -561,10 +561,11 @@ if (!decoded.ok) throw decoded.error; // apply nothing
 | --- | --- |
 | `fields.name` has a value | Set the field |
 | `fields.nickname` is `null` | The stored value is `null` |
-| The field is in `removed` | The caller could see it before and no longer may: clear it |
+| The field is in `removed` | The caller could see it before, and its value is now absent or the caller may no longer read it: clear it |
 | The field is in neither | Unchanged: keep the local value |
 
 - A record of `kind: "full"` is the complete row and has no `removed`.
+- `removed` does not say why a field is gone. When a replace leaves out an optional field the caller could see, the sender lists it in `removed`: omitting it would keep the old value, and `null` would be a stored value.
 - `id`, `resource` and `rev` are envelope properties. `id` and `$rev` are refused as field names, so a resource that declares its own `$rev` field cannot use this version.
 - Field values are JSON values. `undefined`, `NaN`, `Infinity`, `-0`, a `Date`, a getter, a `toJSON` method or a cycle, also inside an object or array, returns `DFQL_INVALID` instead of arriving as another value: convert it before you encode. Values nested deeper than 1,000 levels are refused too, and so is a record whose shared objects would repeat more than 1,000,000 values.
 - The keys `__proto__`, `constructor` and `prototype` are refused at any depth, as they are on writes.

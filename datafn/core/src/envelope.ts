@@ -70,7 +70,13 @@ export interface DatafnFullRecord extends DatafnSyncRecordBase {
  */
 export interface DatafnPartialRecord extends DatafnSyncRecordBase {
   kind: "partial";
-  /** Fields the caller could see before and no longer may: clear them. */
+  /**
+   * Fields the caller could see before and that are gone for it now: the value
+   * became absent, as when a replace leaves out an optional field, or the
+   * caller may no longer read it. Clear them. The list does not say which of
+   * the two happened. A sender never leaves such a field out, which would keep
+   * the old value, and never sends it as `null`, which is a stored value.
+   */
   removed: string[];
 }
 
