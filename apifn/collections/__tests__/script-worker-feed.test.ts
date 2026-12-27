@@ -155,3 +155,18 @@ it.each([
 
   await expect(call).rejects.toBe(failure);
 });
+
+it("refuses queued input after a synchronous preparation failure", async () => {
+  const failure = new RangeError("test input failure");
+  const postMessage = vi.spyOn(Worker.prototype, "postMessage");
+  let queuedSend: Promise<unknown> | undefined;
+
+  const call = run((send) => {
+    queuedSend = Promise.resolve().then(() => send("queued input")).catch((error: unknown) => error);
+    throw failure;
+  }, 60_000);
+
+  await expect(call).rejects.toBe(failure);
+  expect(await queuedSend).toEqual(new Error("Script worker stopped"));
+  expect(postMessage).not.toHaveBeenCalled();
+});

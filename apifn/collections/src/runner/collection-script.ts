@@ -87,6 +87,8 @@ export async function runScriptWorker(
           await stream(send, turn);
         } catch (error) {
           if (settled) return;
+          // Close the feed before any queued sends can run ahead of worker cleanup.
+          settled = true;
           if (performance.now() >= deadline) reachDeadline();
           else reject(error);
         }
