@@ -413,22 +413,27 @@ function toMilliseconds(dateTime) {
 /**
  * Spells artifact hash paths the one way the package accepts: uifn also allows "./", "/./" and backslashes. An entry
  * that repeats an earlier one is dropped, because the package wants each path once.
+ *
+ * A path whose file is read must keep naming the same file. Where a backslash is part of a file name it therefore
+ * stays, and the package refuses the path; a final "/." stays a final slash, which no regular file has.
  */
-function toArtifactHashes(entries) {
-  const spelled = entries.map((entry) => (
-    isObject(entry) && typeof entry.path === 'string' ? { ...entry, path: path.posix.normalize(entry.path.replaceAll('\\', '/')) } : entry
-  ));
+function toArtifactHashes(entries, readsFiles) {
+  const spell = (name) => {
+    const slashed = readsFiles && path.sep !== '\\' ? name : name.replaceAll('\\', '/');
+    return path.posix.normalize(slashed.replace(/\/\.$/, '/./'));
+  };
+  const spelled = entries.map((entry) => (isObject(entry) && typeof entry.path === 'string' ? { ...entry, path: spell(entry.path) } : entry));
   const isSame = (left, right) => isObject(left) && isObject(right) && left.path === right.path && left.sha256 === right.sha256;
   return spelled.filter((entry, index) => spelled.findIndex((other) => other === entry || isSame(other, entry)) === index);
 }
 
-/** The generic @superfunctions/evidence record (format v1) inside a uifn record. */
-function toEvidenceRecord(evidence) {
+/** The generic @superfunctions/evidence record (format v1) inside a uifn record; readsFiles says its artifacts are re-hashed. */
+function toEvidenceRecord(evidence, readsFiles) {
   let { source, environment, timing } = evidence;
   if (isObject(source)) {
     source = { ...source };
     delete source.definitionSha256;
-    if (Array.isArray(source.artifactHashes)) source.artifactHashes = toArtifactHashes(source.artifactHashes);
+    if (Array.isArray(source.artifactHashes)) source.artifactHashes = toArtifactHashes(source.artifactHashes, readsFiles);
   }
   if (isObject(environment)) {
     // Phase 19 records name their verifier here and list no tools, so only the members below are projected.
@@ -538,6 +543,7 @@ function toUifnFailures(shared, evidence, options) {
  *
  * options.now and options.policy replace the clock and defect-policy.json. options.expectedCommit also requires the
  * record to come from that commit, and options.artifactRoot (an absolute directory) re-hashes its artifacts there.
+ * With artifactRoot, a hash path with a backslash is malformed unless the host separates directories with it.
  */
 export function validateEvidence(evidence, options = {}) {
   const missingFields = requiredEvidenceFields.filter((field) => !Object.hasOwn(evidence ?? {}, field));
@@ -557,7 +563,7 @@ export function validateEvidence(evidence, options = {}) {
     now,
     expiryPolicy: windowHours > 0 ? { [evidence.evidenceClass]: windowHours } : {},
   };
-  const record = toEvidenceRecord(evidence);
+  const record = toEvidenceRecord(evidence, options.artifactRoot !== undefined);
   const shared = (options.artifactRoot === undefined
     ? validateEvidenceRecord(record, sharedOptions)
     : verifyEvidenceSync(record, { ...sharedOptions, artifactRoot: options.artifactRoot })).failures;

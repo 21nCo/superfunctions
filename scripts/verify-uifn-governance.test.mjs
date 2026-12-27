@@ -471,6 +471,23 @@ test('artifactRoot re-hashes every artifact', (t) => {
   }
 });
 
+test('artifactRoot never hashes another file than the one a path names', (t) => {
+  const artifactRoot = mkdtempSync(path.join(tmpdir(), 'uifn-evidence-paths-'));
+  t.after(() => rmSync(artifactRoot, { recursive: true, force: true }));
+  mkdirSync(path.join(artifactRoot, 'reports'));
+  writeFileSync(path.join(artifactRoot, 'reports/result.json'), 'result');
+  const codesFor = (name) => codesOf(completeEvidence((record) => {
+    record.source.artifactHashes = [{ path: name, sha256: createHash('sha256').update('result').digest('hex') }];
+  }), { artifactRoot });
+
+  for (const same of ['reports/result.json', './reports/./result.json', 'reports//result.json']) assert.deepEqual(codesFor(same), [], same);
+  // Outside Windows a backslash is part of the file name, and no such file exists here.
+  assert.deepEqual(codesFor('reports\\result.json'), path.sep === '\\' ? [] : ['UIFN_EVIDENCE_MALFORMED']);
+  for (const directory of ['reports/result.json/', 'reports/result.json/.', 'reports/result.json/./.']) {
+    assert.deepEqual(codesFor(directory), ['UIFN_EVIDENCE_ARTIFACT_MISMATCH'], directory);
+  }
+});
+
 test('removing the dismissable-layer owner fails ownership coverage', () => {
   const decisions = readJson(`${contracts}/program-decisions.json`);
   const ownership = readJson(`${contracts}/ownership.json`);
