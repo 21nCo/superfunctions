@@ -213,6 +213,20 @@ describe('changePassword answers that repeat a password', () => {
     });
   });
 
+  it('omits a handoff field from a password validation error', async () => {
+    const client = answering(refusal({ code: 'AUTHFN_VALIDATION_ERROR', details: { field: 'verifier' } }, 400));
+
+    expect(errorOf(await client.changePassword({ ...input, newPassword: 'verifier' })).details)
+      .toEqual({ status: 400 });
+  });
+
+  it('omits a password field from a handoff validation error', async () => {
+    const client = answering(refusal({ code: 'AUTHFN_VALIDATION_ERROR', details: { field: 'newPassword' } }, 400));
+
+    expect(errorOf(await client.exchangeSocialHandoff({ code: 'newPassword', verifier: 'test-verifier' })).details)
+      .toEqual({ status: 400 });
+  });
+
   it.each([
     ['a count equal to the password', '12345678', { exposureCount: 12345678 }],
     ['a count that is not a whole number', OLD_PASSWORD, { exposureCount: 1.5, minLength: OLD_PASSWORD }]
@@ -239,6 +253,26 @@ describe('changePassword answers that repeat a password', () => {
     const error = errorOf(await client.changePassword(credentials));
     expect(error.code).toBe('AUTHFN_REGION_MISMATCH');
     expect(error.details).toEqual(details);
+  });
+
+  it('checks decoded regional URL parameters against both passwords', async () => {
+    const currentPassword = 'test old pass';
+    const newPassword = 'test new pass';
+    const authority = `https://eu.example.test/auth?${new URLSearchParams({ [currentPassword]: 'next' })}`;
+    const redirectTo = `https://eu.example.test/auth?${new URLSearchParams({ next: newPassword })}`;
+    const client = answering(refusal({
+      code: 'AUTHFN_REGION_MISMATCH', details: { regionId: 'eu', authority, redirectTo }
+    }, 409));
+
+    expect(errorOf(await client.changePassword({ currentPassword, newPassword })).details)
+      .toEqual({ status: 409, regionId: 'eu' });
+  });
+
+  it('keeps a relative redirect whose query contains no password', async () => {
+    const redirectTo = '/continue?next=account+settings';
+    const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
+
+    expect(errorOf(await client.changePassword(input)).details).toEqual({ status: 307, redirectTo });
   });
 
   it('says when the new password may already be active', async () => {

@@ -128,8 +128,10 @@ export function createAuthFnClientWithReuse(
         path: '/password/change',
         body: { currentPassword: input.currentPassword, newPassword: input.newPassword },
         csrf: true,
-        sensitiveBody: true,
-        confirmedBy: 'passwordUpdated'
+        sensitiveBody: {
+          validationFields: ['currentPassword', 'newPassword', 'password'],
+          confirmedBy: 'passwordUpdated'
+        }
       }),
     startSocialSignIn: (input) =>
       http.requestJson({
@@ -148,7 +150,7 @@ export function createAuthFnClientWithReuse(
         method: 'POST',
         path: '/social/handoff/exchange',
         body: input,
-        sensitiveBody: true
+        sensitiveBody: { validationFields: ['code', 'verifier', 'userId'] }
       }),
     startNativeHandoff: () =>
       http.requestJson({

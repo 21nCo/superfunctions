@@ -15,16 +15,16 @@ interface RequestOptions {
    * `redactSensitive`: no response text, error message, stack or cause
    * reaches `onRequestMetric` or the returned error envelope.
    */
-  sensitiveBody?: boolean;
-  /**
-   * With `sensitiveBody`: the flag the server sets to `true` in its answer
-   * when it did what was asked. The success is then rebuilt with this flag
-   * alone, not compared with the body, whose text the flag's name may share
-   * (a password that contains "password").
-   */
-  confirmedBy?: string;
+  sensitiveBody?: SensitiveBody;
   /** Aborts the request; an aborted request settles as a transport error. */
   signal?: AbortSignal;
+}
+
+interface SensitiveBody {
+  /** Fixed field names this operation reports in validation errors. */
+  validationFields: readonly string[];
+  /** A success is rebuilt from this flag when the server sets it to true. */
+  confirmedBy?: string;
 }
 
 const TRANSPORT_FAILURE_MESSAGE = 'AuthFn request failed before a response was received';
@@ -39,18 +39,12 @@ const PLACEHOLDER_ORIGIN = 'https://authfn.invalid';
 /** Up to 2048 characters, none of them whitespace or control characters (`new URL` drops some). */
 const URL_TEXT_PATTERN = /^[^\s\u0000-\u001f\u007f-\u009f]{1,2048}$/;
 const ISO_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
-/** The request fields the social handoff exchange and the password change report in a validation error. */
-const SENSITIVE_VALIDATION_FIELDS: ReadonlySet<string> = new Set([
-  'code', 'verifier', 'userId',
-  'currentPassword', 'newPassword', 'password'
-]);
-const isValidationField = (value: string): boolean => SENSITIVE_VALIDATION_FIELDS.has(value);
-/** What a kept detail must be: text that passes a check, a boolean or a whole number. */
-type DetailRule = TextCheck | 'boolean' | 'count';
+/** What a kept detail must be: checked text, a fixed field name, a boolean or a whole number. */
+type DetailRule = TextCheck | 'validationField' | 'boolean' | 'count';
 /**
  * The error details current hosts act on, per code, each kept only when it
  * has its shape and shares no text with the body. Fixed validation field
- * names may share text with the body.
+ * names defined by the request's operation may share text with the body.
  */
 const KEPT_ERROR_DETAILS: Readonly<Record<string, Readonly<Record<string, DetailRule>>>> = {
   AUTHFN_REGION_MISMATCH: {
@@ -62,7 +56,7 @@ const KEPT_ERROR_DETAILS: Readonly<Record<string, Readonly<Record<string, Detail
   AUTHFN_RATE_LIMITED: { resetAt: isIsoTimestamp },
   AUTHFN_REDIRECT_REQUIRES_NAVIGATION: { redirectTo: isNavigationTarget },
   AUTHFN_VALIDATION_ERROR: {
-    field: isValidationField,
+    field: 'validationField',
     minLength: 'count',
     maxBytes: 'count',
     exposureCount: 'count'
@@ -165,7 +159,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           body: serializeBody(),
           // A followed 307/308 would resend a sensitive body to the Location
           // target, so such a request stops at the redirect instead.
-          ...(request.sensitiveBody === true ? { redirect: 'manual' as const } : {}),
+          ...(request.sensitiveBody ? { redirect: 'manual' as const } : {}),
           ...(request.signal ? { signal: request.signal } : {})
         }), request.signal, releaseBody);
       } catch (error) {
@@ -335,13 +329,13 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
       secrets,
       transportFailed,
       absoluteUrl(`${baseUrl}${request.path}`),
-      request.confirmedBy
+      request.sensitiveBody
     ) as T | AuthFnErrorEnvelope;
   };
 
   return {
     requestJson: <T>(request: RequestOptions): Promise<T | AuthFnErrorEnvelope> => {
-      if (request.sensitiveBody === true) {
+      if (request.sensitiveBody) {
         return sendSensitive<T>(request);
       }
       const sent = transport.send<T>(
@@ -401,7 +395,7 @@ const redactSensitive = {
     secrets: readonly string[],
     transportFailed = false,
     requestUrl?: string,
-    confirmedBy?: string
+    sensitiveBody?: SensitiveBody
   ): unknown {
     const candidate = (typeof result === 'object' && result !== null ? result : {}) as {
       ok?: unknown;
@@ -410,6 +404,7 @@ const redactSensitive = {
       error?: { code?: unknown; retryable?: unknown; details?: unknown };
     };
     const requestId = safeText(candidate.requestId, REQUEST_ID_PATTERN, secrets) ?? 'authfn-redacted';
+    const confirmedBy = sensitiveBody?.confirmedBy;
     if (candidate.ok === true && confirmedBy !== undefined) {
       if (candidate.data?.[confirmedBy] === true) {
         return { ok: true, data: { [confirmedBy]: true }, requestId };
@@ -434,7 +429,7 @@ const redactSensitive = {
         retryable: typeof error.retryable === 'boolean' ? error.retryable : status === undefined || status >= 500,
         details: {
           ...(status === undefined ? {} : { status }),
-          ...keptDetails(code, error.details, secrets, requestUrl)
+          ...keptDetails(code, error.details, secrets, requestUrl, sensitiveBody?.validationFields ?? [])
         }
       },
       requestId
@@ -451,7 +446,8 @@ function keptDetails(
   code: string,
   details: unknown,
   secrets: readonly string[],
-  requestUrl: string | undefined
+  requestUrl: string | undefined,
+  validationFields: readonly string[]
 ): Record<string, unknown> {
   const fields = Object.hasOwn(KEPT_ERROR_DETAILS, code) ? KEPT_ERROR_DETAILS[code]! : {};
   const kept: Record<string, unknown> = {};
@@ -462,11 +458,17 @@ function keptDetails(
     const value = details && typeof details === 'object' && Object.hasOwn(details, field)
       ? (details as Record<string, unknown>)[field]
       : undefined;
+    if (check === 'validationField') {
+      if (typeof value === 'string' && validationFields.includes(value)) {
+        kept[field] = value;
+      }
+      continue;
+    }
     const keep = check === 'boolean'
       ? typeof value === 'boolean'
       : check === 'count'
         ? Number.isSafeInteger(value) && safeText(String(value), COUNT_PATTERN, secrets) !== undefined
-        : safeText(value, check, rule === isValidationField ? [] : secrets) !== undefined
+        : safeText(value, check, secrets) !== undefined
           && !((rule === isAbsoluteHttpUrl || rule === isNavigationTarget) && parsedUrlSharesText(value as string, secrets));
     if (keep) {
       kept[field] = value;
@@ -542,9 +544,9 @@ function absoluteUrl(url: string): string | undefined {
 
 /**
  * Whether the URL as `new URL` rebuilds it shares text with `secrets`: its
- * href, and its hostname (lowercased and IDNA-mapped, so upper case, fullwidth
- * letters or an ignored soft hyphen can spell a secret) against the
- * lowercased secrets. A value that does not parse counts as sharing.
+ * href, its decoded query keys and values, and its hostname (lowercased and
+ * IDNA-mapped) against the lowercased secrets. A value that does not parse
+ * counts as sharing.
  */
 function parsedUrlSharesText(value: string, secrets: readonly string[]): boolean {
   let url: URL;
@@ -560,6 +562,14 @@ function parsedUrlSharesText(value: string, secrets: readonly string[]): boolean
     } catch {
       return true;
     }
+  }
+  // Search parameters also decode form-encoded spaces, which href leaves as '+'.
+  let querySharesText = false;
+  url.searchParams.forEach((parameter, key) => {
+    querySharesText ||= secrets.some((secret) => sharesText(key, secret) || sharesText(parameter, secret));
+  });
+  if (querySharesText) {
+    return true;
   }
   // Text the placeholder base adds is not the response's, so it is not compared.
   if (relative && url.origin === PLACEHOLDER_ORIGIN) {
