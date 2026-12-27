@@ -2,14 +2,39 @@
 
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Phase 19 generators and signers import this file only for the defect rules, so a package that is not built yet
+/**
+ * Builds the workspace package when it has no build yet: npm ci does not build it, and this file and its test also run
+ * without the npm scripts that do. The build is renamed into place whole, so processes that start together never load
+ * half of one.
+ */
+function buildMissingEvidencePackage() {
+  const dist = path.dirname(fileURLToPath(import.meta.resolve('@superfunctions/evidence')));
+  if (existsSync(path.join(dist, 'index.js'))) return;
+  const output = `${dist}-${process.pid}`;
+  try {
+    // The build's own output goes to stderr, because stdout carries the verifier's JSON report.
+    const build = spawnSync('npm', ['run', 'build', '--', '--outDir', path.basename(output)], {
+      cwd: path.dirname(dist),
+      stdio: ['ignore', 2, 2],
+      shell: process.platform === 'win32',
+    });
+    if (build.status === 0) renameSync(output, dist);
+  } catch {
+    // Another process put its build in place first; without any build, the import below reports the missing package.
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+}
+
+// Phase 19 generators and signers import this file only for the defect rules, so a package that cannot be built
 // fails when evidence is validated, not when this file loads.
 let validateEvidenceRecord;
 try {
+  buildMissingEvidencePackage();
   ({ validateEvidenceRecord } = await import('@superfunctions/evidence'));
 } catch (error) {
   if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
@@ -376,18 +401,36 @@ function isObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Cuts a date-time to the milliseconds a Date keeps, so the package compares it at the clock's precision. */
+function toMilliseconds(dateTime) {
+  return typeof dateTime === 'string' ? dateTime.replace(/(\.\d{3})\d+/, '$1') : dateTime;
+}
+
+/** Drops an artifact hash that repeats an earlier one exactly: uifn allows that, the package wants each path once. */
+function withoutRepeats(artifactHashes) {
+  const isSame = (left, right) => isObject(left) && isObject(right) && left.path === right.path && left.sha256 === right.sha256;
+  return artifactHashes.filter((entry, index) => artifactHashes.findIndex((other) => other === entry || isSame(other, entry)) === index);
+}
+
 /** The generic @superfunctions/evidence record (format v1) inside a uifn record. */
 function toEvidenceRecord(evidence) {
-  let { source, environment } = evidence;
+  let { source, environment, timing } = evidence;
   if (isObject(source)) {
     source = { ...source };
     delete source.definitionSha256;
+    if (Array.isArray(source.artifactHashes)) source.artifactHashes = withoutRepeats(source.artifactHashes);
   }
   if (isObject(environment)) {
     // Phase 19 records name their verifier here and list no tools, so only the members below are projected.
     const { os, arch, runtime, tools = {}, framework, browser, assistiveTechnology } = environment;
     const attributes = Object.fromEntries(Object.entries({ framework, browser, assistiveTechnology }).filter(([, value]) => value !== undefined));
     environment = { os, arch, runtime, tools, attributes };
+  }
+  if (isObject(timing)) {
+    timing = { ...timing };
+    for (const key of ['startedAt', 'completedAt']) {
+      if (Object.hasOwn(timing, key)) timing[key] = toMilliseconds(timing[key]);
+    }
   }
   return {
     schemaVersion: evidence.schemaVersion,
@@ -397,8 +440,8 @@ function toEvidenceRecord(evidence) {
     status: evidence.status,
     source,
     environment,
-    timing: evidence.timing,
-    expiresAt: evidence.expiresAt,
+    timing,
+    expiresAt: toMilliseconds(evidence.expiresAt),
   };
 }
 
@@ -430,7 +473,7 @@ function hasMalformedProfile(evidence) {
   return !Array.isArray(requirementIds) || !requirementIds.every((id) => requirementPattern.test(id))
     || !Array.isArray(vectorIds) || !vectorIds.every((id) => vectorPattern.test(id))
     || !commitPattern.test(source?.commit ?? '') || !sha256Pattern.test(source?.lockfileSha256 ?? '') || !sha256Pattern.test(source?.definitionSha256 ?? '')
-    || !Array.isArray(source?.artifactHashes) || source.artifactHashes.some((entry) => String(entry?.path).includes('..'))
+    || !Array.isArray(source?.artifactHashes) || source.artifactHashes.some((entry) => path.isAbsolute(String(entry?.path)) || String(entry?.path).includes('..'))
     || !Array.isArray(artifacts) || artifacts.length === 0 || artifacts.some((entry) => typeof entry !== 'string' || path.isAbsolute(entry) || entry.includes('..'))
     || countFields.some((field) => !Number.isInteger(counts[field]) || counts[field] < 0)
     || counts.total !== counts.passed + counts.failed + counts.blocked + counts.skipped + counts.notApplicable;

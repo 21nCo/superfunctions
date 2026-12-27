@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 
 import {
   applyOwnershipFixture,
@@ -245,6 +247,36 @@ test('every evidence fixture and class case returns the codes recorded before th
     recorded[`unknown class ${evidenceClass}`] = ['UIFN_EVIDENCE_MALFORMED'];
     record(`unknown class ${evidenceClass}`, evidenceOfClass(evidenceClass));
   }
+  const recordWithWindows = (name, evidence, windows, codes) => {
+    recorded[name] = codes;
+    record(name, evidence, { policy: { ...contractPolicy, evidenceExpiryHours: { ...contractPolicy.evidenceExpiryHours, ...windows } } });
+  };
+  const combined = 'manual-assistive-technology-and-independent-review';
+  for (const [evidenceClass, key] of [
+    ['browser-compatibility', 'browserCompatibility'],
+    [combined, 'manualAssistiveTechnology'],
+    [combined, 'independentAccessibilityReview'],
+  ]) {
+    for (const value of [undefined, null, '336', { toString: null }]) {
+      recordWithWindows(`${evidenceClass} ${key} window ${JSON.stringify(value)}`, evidenceOfClass(evidenceClass), { [key]: value }, ['UIFN_EVIDENCE_MALFORMED']);
+    }
+  }
+  recordWithWindows('window outside the Date range', evidenceOfClass('browser-compatibility'), { browserCompatibility: -3_000_000_000 }, ['UIFN_EVIDENCE_STALE']);
+  for (const key of ['manualAssistiveTechnology', 'independentAccessibilityReview']) {
+    recordWithWindows(`combined class inside a 24 hour ${key}`, evidenceOfClass(combined, 23), { [key]: 24 }, []);
+    recordWithWindows(`combined class past a 24 hour ${key}`, evidenceOfClass(combined, 25), { [key]: 24 }, ['UIFN_EVIDENCE_STALE']);
+  }
+  for (const [evidenceClass, windows] of [['browserCompatibility', {}], ['browser-compatibility', { browserCompatibility: undefined }]]) {
+    const malformed = { ...evidenceOfClass(evidenceClass), schemaVersion: 99, signatures: [] };
+    recordWithWindows(`${evidenceClass} next to other malformed fields`, malformed, windows, ['UIFN_EVIDENCE_MALFORMED', 'UIFN_EVIDENCE_UNSIGNED']);
+  }
+  for (const [evidenceClass, windows] of [['not-a-class', {}], ['browser-compatibility', { browserCompatibility: undefined }]]) {
+    recordWithWindows(`${evidenceClass} completed in the future without a window`, evidenceCompletedAfterNow(evidenceClass, 301), windows, ['UIFN_EVIDENCE_MALFORMED']);
+  }
+  recordWithWindows('completed in the future next to a malformed field', { ...evidenceCompletedAfterNow('governance', 301), schemaVersion: 99 }, {}, ['UIFN_EVIDENCE_MALFORMED']);
+  for (const hours of [-1, evidenceClassHours.governance + 1]) {
+    recordWithWindows(`completed in the future and stale after ${hours} hours`, evidenceCompletedAfterNow('governance', 301, hours), {}, ['UIFN_EVIDENCE_MALFORMED', 'UIFN_EVIDENCE_STALE']);
+  }
   assert.deepEqual(actual, recorded);
 });
 
@@ -255,6 +287,47 @@ function completeEvidence(change = () => {}) {
 }
 
 const codesOf = (evidence, options) => validateEvidence(evidence, { now: evidenceNow, ...options }).map((entry) => entry.code);
+
+// The documented commands run without the npm scripts that build the package first.
+test('a checkout without a built evidence package builds it, also for processes that start together', async (t) => {
+  const checkout = realpathSync(mkdtempSync(path.join(tmpdir(), 'uifn-evidence-checkout-')));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const packageDirectory = path.join(checkout, 'packages/evidence');
+  mkdirSync(path.join(checkout, 'scripts'));
+  mkdirSync(path.join(checkout, 'node_modules/@superfunctions'), { recursive: true });
+  for (const file of ['package.json', 'tsconfig.json', 'src']) {
+    cpSync(path.resolve('packages/evidence', file), path.join(packageDirectory, file), { recursive: true });
+  }
+  symlinkSync(packageDirectory, path.join(checkout, 'node_modules/@superfunctions/evidence'), 'junction');
+  for (const installed of ['.bin', 'typescript', '@types']) {
+    symlinkSync(path.resolve('node_modules', installed), path.join(checkout, 'node_modules', installed), 'junction');
+  }
+  const script = path.join(checkout, 'scripts/verify-uifn-governance.mjs');
+  cpSync('scripts/verify-uifn-governance.mjs', script);
+
+  const run = promisify(execFile);
+  const reports = await Promise.all([1, 2].map(() => run(process.execPath, [script])));
+  for (const { stdout } of reports) assert.equal(JSON.parse(stdout).ok, true, stdout);
+  assert.deepEqual(readdirSync(packageDirectory).sort(), ['dist', 'package.json', 'src', 'tsconfig.json']);
+});
+
+test('an artifact hash listed twice stays valid', () => {
+  const evidence = completeEvidence((record) => { record.source.artifactHashes.push({ ...record.source.artifactHashes[0] }); });
+  assert.deepEqual(codesOf(evidence), []);
+});
+
+test('expiry is compared in whole milliseconds', () => {
+  const evidence = completeEvidence((record) => { record.expiresAt = '2026-07-17T13:00:00.0001Z'; });
+  assert.deepEqual(validateEvidence(evidence, { now: '2026-07-17T13:00:00.0009Z' }), [
+    { code: 'UIFN_EVIDENCE_STALE', expiresAt: evidence.expiresAt },
+  ]);
+});
+
+test('an artifact hash path that is absolute on Windows is malformed there', (t) => {
+  t.mock.method(path, 'isAbsolute', path.win32.isAbsolute);
+  const evidence = completeEvidence((record) => { record.source.artifactHashes[0].path = 'C:/reports/result.json'; });
+  assert.deepEqual(codesOf(evidence), ['UIFN_EVIDENCE_MALFORMED']);
+});
 
 test('the environment a Phase 19 record writes stays valid', () => {
   const evidence = completeEvidence((record) => {
@@ -291,7 +364,7 @@ test('the shared package fails members uifn did not check, with uifn codes', () 
     (record) => { record.requirementIds = []; },
     (record) => { record.timing.startedAt = '2026-07-17T13:00:02Z'; },
     (record) => { record.expiresAt = '2026-10-15'; },
-    (record) => { record.source.artifactHashes.push(record.source.artifactHashes[0]); },
+    (record) => { record.source.artifactHashes.push({ ...record.source.artifactHashes[0], sha256: 'f'.repeat(64) }); },
   ]) {
     assert.deepEqual(codesOf(completeEvidence(change)), ['UIFN_EVIDENCE_MALFORMED'], String(change));
   }
