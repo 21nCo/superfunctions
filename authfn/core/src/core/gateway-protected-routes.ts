@@ -119,14 +119,15 @@ export function createProtectedRouteHandler(
   }
 
   return (request, pathname) => {
-    const { names, ambiguous, fewest } = readPath(pathname);
     // Backends disagree on what an ambiguous path means, so any declaration it could mean refuses it.
-    if (ambiguous) {
-      return !names || routes.some((route) => couldMean(route, names, fewest))
-        ? refuse(request, new AuthFnValidationError('Request path is ambiguous'))
-        : null;
+    const [owner, foldedOwner] = [false, true].map((fold) => {
+      const { names, ambiguous, fewest } = readPath(pathname, fold);
+      if (!ambiguous) return routes.find((route) => matches(route, names!)) ?? null;
+      return !names || routes.some((route) => couldMean(route, names, fewest)) ? 'refused' : null;
+    });
+    if (owner === 'refused' || owner !== foldedOwner) {
+      return refuse(request, new AuthFnValidationError('Request path is ambiguous'));
     }
-    const owner = routes.find((route) => matches(route, names!));
     if (!owner) return null;
     const declared = routes.filter(({ key }) => key === owner.key);
     const matched = declared.find(({ route: { methods } }) => !methods || methods.includes(request.method));
@@ -202,10 +203,10 @@ function invalid(problem: string): AuthFnConfigError {
  * one trailing slash, so a spelling a lenient backend takes for the route is the route.
  * `ambiguous` marks a path backends split or resolve differently; `names` is null when it has
  * control characters or too many layers of encoding to read. `fewest` is the least number of
- * segments a backend can see in it: 0 when a `..` or a
- * parameter can take names out of it.
+ * segments a backend can see in it: 0 when a `..`, a
+ * parameter, `?` or `#` can take names out of it. With `fold`, non-ASCII letters are replaced too.
  */
-function readPath(pathname: string): { names: string[] | null; ambiguous: boolean; fewest: number } {
+function readPath(pathname: string, fold: boolean): { names: string[] | null; ambiguous: boolean; fewest: number } {
   const names: string[] = [];
   let ambiguous = false;
   let fewest = 0;
@@ -214,11 +215,14 @@ function readPath(pathname: string): { names: string[] | null; ambiguous: boolea
     const once = decodeAscii(segment);
     const decoded = decodeAscii(decodeAscii(decodeAscii(once)));
     if (decodeAscii(decoded) !== decoded || /[\x00-\x1f\x7f]/.test(decoded)) return { names: null, ambiguous: true, fewest };
-    const parts = decoded.split(/[/\\]/).map((part) => part.split(';')[0]!.toLowerCase());
-    if (decoded !== once || parts.length > 1 || /^\.{0,2}$/.test(parts[0]!)) ambiguous = true;
+    const text = fold ? foldUnicode(decoded) : decoded;
+    const parts = text.split(/[/\\]/).map((part) => part.split(/[;?#]/)[0]!.toLowerCase());
+    // A backend that parses the decoded path again ends it at `?` or `#`.
+    const cut = /[?#]/.test(text);
+    if (cut || decoded !== once || parts.length > 1 || /^\.{0,2}$/.test(parts[0]!)) ambiguous = true;
     if (parts.some((part) => !/^\.{0,2}$/.test(part))) fewest += 1;
     // What follows a `;` can be a parameter up to the end of the segment as it came.
-    if (parts.includes('..') || /;.*[/\\]/.test(decoded)) droppable = true;
+    if (cut || parts.includes('..') || /;.*[/\\]/.test(text)) droppable = true;
     names.push(...parts);
   }
   return { names, ambiguous, fewest: droppable ? 0 : fewest };
@@ -227,6 +231,17 @@ function readPath(pathname: string): { names: string[] | null; ambiguous: boolea
 /** Declared segments are ASCII, so an encoded byte outside it can stay as it is. */
 function decodeAscii(text: string): string {
   return text.replace(/%([0-7][0-9a-f])/gi, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+}
+
+/** Non-ASCII text as a backend that folds case or normalizes reads it: the Kelvin sign is `k`. */
+function foldUnicode(text: string): string {
+  return text.replace(/(?:%[89a-f][0-9a-f])+/gi, (bytes) => {
+    try {
+      return decodeURIComponent(bytes).normalize('NFKC').toUpperCase().toLowerCase();
+    } catch {
+      return bytes;
+    }
+  });
 }
 
 function matches({ open, fixed }: CompiledRoute, names: readonly string[]): boolean {
