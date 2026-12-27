@@ -243,6 +243,22 @@ describe('changePassword answers that repeat a password', () => {
       .toBe('AUTHFN_INVALID_CREDENTIALS');
   });
 
+  it('redacts a reflected password that equals a handoff error code', async () => {
+    const code = 'AUTHFN_OAUTH_STATE_REPLAYED';
+    const client = answering(refusal({ code }, 409));
+
+    expect(errorOf(await client.changePassword({ ...input, newPassword: code })).code).toBe('AUTHFN_INTERNAL_ERROR');
+    expect(errorOf(await client.changePassword(input)).code).toBe(code);
+  });
+
+  it('redacts a reflected handoff secret that equals a password error code', async () => {
+    const code = 'AUTHFN_INVALID_CREDENTIALS';
+    const client = answering(refusal({ code }, 401));
+
+    expect(await client.exchangeSocialHandoff({ code, verifier: 'test-verifier' }))
+      .toHaveProperty('error.code', 'AUTHFN_INTERNAL_ERROR');
+  });
+
   it.each([
     ['newPassword', { ...input, currentPassword: 'newPassword' }, { status: 409 }],
     ['AUTHFN_SESSION_EXPIRED', { ...input, newPassword: 'AUTHFN_SESSION_EXPIRED' }, { status: 409 }],
@@ -268,8 +284,21 @@ describe('changePassword answers that repeat a password', () => {
       .toHaveProperty('error.details', { status: 409, regionId: 'eu' });
   });
 
-  it('keeps a relative redirect whose query contains no password', async () => {
-    const redirectTo = '/continue?next=account+settings';
+  it.each([
+    ['a fragment key', '/continue#test+old+pass=next', 'test new pass'],
+    ['a fragment value', '/continue#next=test+new+pass', 'test new pass'],
+    ['a nested query value', `/continue?${new URLSearchParams({ next: '/account?p=test+new+pass' })}`, 'test new pass'],
+    ['a nested fragment value', `/continue#${new URLSearchParams({ next: '/account?p=test%2Bnew+pass' })}`, 'test+new pass']
+  ])('redacts a redirect carrying a password in %s', async (_label, redirectTo, newPassword) => {
+    const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
+
+    const error = errorOf(await client.changePassword({ currentPassword: 'test old pass', newPassword }));
+    expect(error.code).toBe('AUTHFN_REDIRECT_REQUIRES_NAVIGATION');
+    expect(error.details).toEqual({ status: 307 });
+  });
+
+  it('keeps a relative redirect whose query and fragment contain no password', async () => {
+    const redirectTo = '/continue?next=account+settings#section=sign+in';
     const client = answering(() => new Response(null, { status: 307, headers: { location: redirectTo } }));
 
     expect(errorOf(await client.changePassword(input)).details).toEqual({ status: 307, redirectTo });

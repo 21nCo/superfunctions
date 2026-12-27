@@ -19,30 +19,31 @@ export function safeText(value: unknown, check: TextCheck, secrets: readonly str
 
 export const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 
-/** Fixed error codes used by the client, social handoff, and password change. */
-const PUBLIC_ERROR_CODES: ReadonlySet<string> = new Set([
+/** Fixed error codes shared by sensitive requests and their transport. */
+const SHARED_ERROR_CODES: readonly string[] = [
   'AUTHFN_NETWORK_ERROR',
   'AUTHFN_INTERNAL_ERROR',
   'AUTHFN_REDIRECT_REQUIRES_NAVIGATION',
+  'AUTHFN_REGION_MISMATCH',
+  'AUTHFN_RATE_LIMITED',
+  'AUTHFN_VALIDATION_ERROR'
+];
+
+export const SOCIAL_HANDOFF_ERROR_CODES: readonly string[] = [
   'AUTHFN_OAUTH_CALLBACK_FAILED',
   'AUTHFN_ACCOUNT_ALREADY_EXISTS',
   'AUTHFN_OAUTH_STATE_INVALID',
   'AUTHFN_OAUTH_STATE_REPLAYED',
-  'AUTHFN_OAUTH_CALLBACK_INVALID',
-  'AUTHFN_REGION_MISMATCH',
-  'AUTHFN_RATE_LIMITED',
-  'AUTHFN_VALIDATION_ERROR',
-  'AUTHFN_INVALID_CREDENTIALS',
-  'AUTHFN_UNAUTHENTICATED',
-  'AUTHFN_SESSION_EXPIRED',
-  'AUTHFN_SESSION_REVOKED',
-  'AUTHFN_CSRF_INVALID',
-  'AUTHFN_NOT_IMPLEMENTED'
-]);
+  'AUTHFN_OAUTH_CALLBACK_INVALID'
+];
 
-/** Check an error code, preserving known protocol codes even if they share text with a secret. */
-export function safeErrorCode(value: unknown, secrets: readonly string[]): string | undefined {
-  return typeof value === 'string' && PUBLIC_ERROR_CODES.has(value)
+/** Preserve this operation's fixed codes even when they overlap a secret. */
+export function safeErrorCode(
+  value: unknown,
+  secrets: readonly string[],
+  operationCodes: readonly string[] = []
+): string | undefined {
+  return typeof value === 'string' && (SHARED_ERROR_CODES.includes(value) || operationCodes.includes(value))
     ? value
     : safeText(value, ERROR_CODE_PATTERN, secrets);
 }
@@ -50,9 +51,16 @@ export function safeErrorCode(value: unknown, secrets: readonly string[]): strin
 /**
  * Whether `value` contains `secret`, or any run of `SECRET_WINDOW` of its
  * characters, as written or percent-decoded up to `DECODE_PASSES` times.
+ * URL parameters can also encode spaces as '+' at any of those layers.
  */
-export function sharesText(value: string, secret: string): boolean {
-  const forms = decodedForms(value);
+export function sharesText(value: string, secret: string, formEncoded = false): boolean {
+  const percentForms = decodedForms(value);
+  const forms = formEncoded ? percentForms.flatMap((form) => {
+    if (!form.includes('+')) return [form];
+    const withSpaces = form.replaceAll('+', ' ');
+    // Form decoding replaces '+' before decoding %2B into a literal plus.
+    return [form, withSpaces, decodePercentEscapes(withSpaces)];
+  }) : percentForms;
   if (secret.length <= SECRET_WINDOW) {
     return secret.length > 0 && forms.some((form) => form.includes(secret));
   }
@@ -67,15 +75,18 @@ export function sharesText(value: string, secret: string): boolean {
 
 const DECODE_PASSES = 3;
 
+/** Leaves malformed escapes alone and replaces invalid UTF-8 with U+FFFD. */
+function decodePercentEscapes(value: string): string {
+  return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, (escapes) => new TextDecoder().decode(
+    Uint8Array.from(escapes.slice(1).split('%'), (hex) => Number.parseInt(hex, 16))
+  ));
+}
+
 /** `value` and its percent-decoded forms, until decoding changes nothing. */
 function decodedForms(value: string): string[] {
   const forms = [value];
   for (let pass = 0; pass < DECODE_PASSES; pass += 1) {
-    // Never throws: a `%` without two hex digits stays as it is, and bytes
-    // that are not UTF-8 become U+FFFD.
-    const decoded = forms[pass]!.replace(/(?:%[0-9A-Fa-f]{2})+/g, (escapes) => new TextDecoder().decode(
-      Uint8Array.from(escapes.slice(1).split('%'), (hex) => Number.parseInt(hex, 16))
-    ));
+    const decoded = decodePercentEscapes(forms[pass]!);
     if (decoded === forms[pass]) {
       break;
     }

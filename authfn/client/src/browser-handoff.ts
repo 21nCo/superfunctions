@@ -1,7 +1,7 @@
 import { createAuthFnClient } from './client.js';
 import { createIndexedDbRunner } from './indexed-db.js';
 import { isRegionId } from './region-id.js';
-import { ERROR_CODE_PATTERN, repeatsSecret, safeErrorCode, safeText } from './secret-text.js';
+import { ERROR_CODE_PATTERN, repeatsSecret, safeErrorCode, safeText, SOCIAL_HANDOFF_ERROR_CODES } from './secret-text.js';
 import type {
   AuthFnClientOptions,
   AuthFnErrorEnvelope,
@@ -688,8 +688,9 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       }
       const requestId = safeText((envelope as { requestId?: unknown }).requestId, REQUEST_ID_PATTERN, secrets);
       if (envelope.ok !== true) {
-        const errorCode = safeErrorCode((envelope as AuthFnErrorEnvelope).error?.code, secrets)
-          ?? INTERNAL_ERROR_CODE;
+        const errorCode = safeErrorCode(
+          (envelope as AuthFnErrorEnvelope).error?.code, secrets, SOCIAL_HANDOFF_ERROR_CODES
+        ) ?? INTERNAL_ERROR_CODE;
         const reason: AuthFnBrowserHandoffFailureReason = errorCode === REPLAYED_CODE
           ? 'already-used'
           : errorCode === NETWORK_ERROR_CODE

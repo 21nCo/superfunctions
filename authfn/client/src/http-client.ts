@@ -21,6 +21,8 @@ interface RequestOptions {
 }
 
 interface SensitiveBody {
+  /** Fixed error codes specific to this operation. */
+  errorCodes: readonly string[];
   /** Fixed field names this operation reports in validation errors. */
   validationFields: readonly string[];
   /** A success is rebuilt from this flag when the server sets it to true. */
@@ -420,7 +422,7 @@ const redactSensitive = {
     const error = candidate.ok !== true && typeof candidate.error === 'object' && candidate.error !== null
       ? candidate.error
       : {};
-    const code = safeErrorCode(error.code, secrets) ?? 'AUTHFN_INTERNAL_ERROR';
+    const code = safeErrorCode(error.code, secrets, sensitiveBody?.errorCodes) ?? 'AUTHFN_INTERNAL_ERROR';
     return {
       ok: false,
       error: {
@@ -544,9 +546,9 @@ function absoluteUrl(url: string): string | undefined {
 
 /**
  * Whether the URL as `new URL` rebuilds it shares text with `secrets`: its
- * href, its decoded query keys and values, and its hostname (lowercased and
- * IDNA-mapped) against the lowercased secrets. A value that does not parse
- * counts as sharing.
+ * href, its form-decoded query and fragment parameters, and its hostname
+ * (lowercased and IDNA-mapped) against the lowercased secrets. A value that
+ * does not parse counts as sharing.
  */
 function parsedUrlSharesText(value: string, secrets: readonly string[]): boolean {
   let url: URL;
@@ -563,12 +565,14 @@ function parsedUrlSharesText(value: string, secrets: readonly string[]): boolean
       return true;
     }
   }
-  // Search parameters also decode form-encoded spaces, which href leaves as '+'.
-  let querySharesText = false;
-  url.searchParams.forEach((parameter, key) => {
-    querySharesText ||= secrets.some((secret) => sharesText(key, secret) || sharesText(parameter, secret));
+  const parametersShareText = [url.searchParams, new URLSearchParams(url.hash.slice(1))].some((parameters) => {
+    let found = false;
+    parameters.forEach((parameter, key) => {
+      found ||= secrets.some((secret) => sharesText(key, secret, true) || sharesText(parameter, secret, true));
+    });
+    return found;
   });
-  if (querySharesText) {
+  if (parametersShareText) {
     return true;
   }
   // Text the placeholder base adds is not the response's, so it is not compared.

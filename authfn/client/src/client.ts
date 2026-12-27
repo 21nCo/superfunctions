@@ -1,4 +1,5 @@
 import { createAuthFnHttpClient } from './http-client.js';
+import { SOCIAL_HANDOFF_ERROR_CODES } from './secret-text.js';
 import { createSessionReuse, createSessionSource, type SessionReuse } from './session-reuse.js';
 import { createAuthFnSessionTransportAuth } from './transport-auth-internal.js';
 import type {
@@ -129,6 +130,14 @@ export function createAuthFnClientWithReuse(
         body: { currentPassword: input.currentPassword, newPassword: input.newPassword },
         csrf: true,
         sensitiveBody: {
+          errorCodes: [
+            'AUTHFN_INVALID_CREDENTIALS',
+            'AUTHFN_UNAUTHENTICATED',
+            'AUTHFN_SESSION_EXPIRED',
+            'AUTHFN_SESSION_REVOKED',
+            'AUTHFN_CSRF_INVALID',
+            'AUTHFN_NOT_IMPLEMENTED'
+          ],
           validationFields: ['currentPassword', 'newPassword', 'password'],
           confirmedBy: 'passwordUpdated'
         }
@@ -150,7 +159,7 @@ export function createAuthFnClientWithReuse(
         method: 'POST',
         path: '/social/handoff/exchange',
         body: input,
-        sensitiveBody: { validationFields: ['code', 'verifier', 'userId'] }
+        sensitiveBody: { errorCodes: SOCIAL_HANDOFF_ERROR_CODES, validationFields: ['code', 'verifier', 'userId'] }
       }),
     startNativeHandoff: () =>
       http.requestJson({
