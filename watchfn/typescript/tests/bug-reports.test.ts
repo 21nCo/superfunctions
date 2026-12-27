@@ -15,7 +15,7 @@ import { createMemoryStorage, createWatch, type StorageAdapter } from "../src/in
 import { createSqliteStorage } from "../src/sqlite";
 import type { BugReport } from "../src/core/bug-report";
 import { issueBody } from "../src/integrations/botfn/provider";
-import { AUTH, bug, cleanup, gate, linkedIssue, post, ref, runCleanups, serveWatch, setupDelivery, setupWithoutDelivery, track, type Setup } from "./bug-report-helpers";
+import { AUTH, bug, cleanup, gate, githubClient, linkedIssue, post, ref, runCleanups, serveWatch, setupDelivery, setupWithoutDelivery, track, type Setup } from "./bug-report-helpers";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -182,29 +182,44 @@ describe("with delivery", () => {
     if (dialect === "mysql") for (const column of ["id", "namespace", "state"]) expect(sql).toMatch(new RegExp(`\\b${column}["\`]? VARCHAR`));
   });
 
-  it.each([65_535, 65_536])("preserves a %i-byte report through intake and linking under MySQL TEXT limits", async (size) => {
+  it.each([
+    { size: 65_535, charset: "utf8mb4" },
+    { size: 65_536, charset: "utf8mb4" },
+    { size: 40 * 1024, charset: "utf16" },
+    { size: 65_536, charset: "utf32" },
+    { size: 65_536, charset: "ascii" },
+  ])("preserves a $size-byte report and its verified link under MySQL $charset TEXT limits", async ({ size, charset }) => {
     const native = new Database(":memory:");
     const db = new Kysely<any>({ dialect: new SqliteDialect({ database: native }) });
     cleanup(() => db.destroy());
-    // Execute the generated MySQL DDL on SQLite, adding the byte limit SQLite does not enforce.
+    // Count the bytes after MySQL converts to the column character set.
+    native.function("mysql_text_bytes", (value: string | null) => {
+      if (value === null) return null;
+      if (charset === "utf16") return Buffer.byteLength(value, "utf16le");
+      if (charset === "utf32") return [...value].length * 4;
+      if (charset === "ascii" && /[^\u0000-\u007f]/u.test(value)) return 65_536;
+      return Buffer.byteLength(value);
+    });
     const statements = await deliveryMigration("mysql");
-    native.exec(statements.join("\n").replace(/^([ \t]+)(`?\w+`?) TEXT([^,\n]*)/gm, "$1$2 TEXT$3 CHECK (length(CAST($2 AS BLOB)) <= 65535)"));
+    native.exec(statements.join("\n").replace(/^([ \t]+)(`?\w+`?) TEXT([^,\n]*)/gm, "$1$2 TEXT$3 CHECK (mysql_text_bytes($2) <= 65535)"));
     const database = kyselyAdapter({ db, dialect: "sqlite", schema: { [BUG_REPORTS_TABLE]: BUG_REPORTS_TABLE, [BUG_ISSUES_TABLE]: BUG_ISSUES_TABLE } });
-    const setup = await setupDelivery({ database });
     const integration = { target: "github", project: "acme/bugs", ...linkedIssue };
-    const report = { integration: { target: "github" }, ...bug(), context: { text: "" } };
+    const app = charset === "ascii" ? "web🎉" : ref.app;
+    const reportId = charset === "ascii" ? "report-é" : ref.reportId;
+    const setup = await setupDelivery({ database, routes: [{ app, target: "github", project: "acme/bugs", client: githubClient() }] });
+    const report = { integration: { target: "github" }, ...bug(reportId, app), context: { text: "" } };
     const remaining = size - Buffer.byteLength(JSON.stringify(report));
+    // For UTF-8, keep the four-byte character across the old TEXT split after linking.
     const linkGrowth = Buffer.byteLength(JSON.stringify(integration)) - Buffer.byteLength(JSON.stringify(report.integration));
-    // In the linked envelope a four-byte character crosses the first TEXT column's byte boundary.
-    const suffixBytes = linkGrowth + size - 65_535;
-    const prefixBytes = remaining - suffixBytes;
+    const suffixBytes = charset === "utf8mb4" ? linkGrowth + size - 65_535 : 4;
+    const prefixBytes = charset === "utf16" || charset === "utf32" ? 0 : remaining - suffixBytes;
     const prefix = "é".repeat(Math.floor(prefixBytes / 2)) + "x".repeat(prefixBytes % 2);
-    report.context.text = prefix + "🎉" + "x".repeat(suffixBytes - 4);
+    report.context.text = prefix + "🎉" + "x".repeat(remaining - prefixBytes - 4);
     expect(Buffer.byteLength(JSON.stringify(report))).toBe(size);
     expect((await setup.ingest(report)).status).toBe(202);
     expect(await setup.envelopes()).toEqual([report]);
     expect(await setup.bugReports.processBugIssues()).toEqual({ processed: 1 });
-    expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked", ...linkedIssue });
+    expect(await setup.bugReports.getBugIssueStatus({ app, reportId })).toMatchObject({ app, reportId, state: "linked", ...linkedIssue });
     expect(await setup.envelopes()).toEqual([{ ...report, integration }]);
   });
 

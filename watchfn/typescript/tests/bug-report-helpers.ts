@@ -6,6 +6,7 @@ import { vi } from "vitest";
 import { createBugReports, BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, type BugReportDelivery, type BugReports } from "../src/bug-reports";
 import { createWatchRouter } from "../src/http";
 import { createMemoryStorage, createWatch, type StorageAdapter, type Watch } from "../src/index";
+import { decodeEnvelope, decodeIdentity, type StoredEnvelope } from "../src/integrations/botfn/payload";
 
 const cleanups: Array<() => unknown> = [];
 /** Runs in reverse order after each test. */
@@ -83,9 +84,12 @@ export async function setupDelivery(options: Partial<BugReportDelivery> = {}) {
 /** Reads the delivery tables directly. */
 export function stored(database: Adapter) {
   return {
-    envelopes: async () => (await database.findMany<{ payload: string; payloadOverflow?: string | null }>({ model: BUG_REPORTS_TABLE, where: [] }))
-      .map((row) => JSON.parse(row.payload + (row.payloadOverflow ?? ""))),
-    issues: () => database.findMany<any>({ model: BUG_ISSUES_TABLE, where: [] }),
+    envelopes: async () => (await database.findMany<StoredEnvelope>({ model: BUG_REPORTS_TABLE, where: [] })).map(decodeEnvelope),
+    issues: async () => (await database.findMany<any>({ model: BUG_ISSUES_TABLE, where: [] })).map((row) => ({
+      ...row,
+      app: decodeIdentity(row.app),
+      reportId: decodeIdentity(row.reportId),
+    })),
   };
 }
 

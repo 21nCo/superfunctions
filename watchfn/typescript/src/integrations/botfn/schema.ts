@@ -1,8 +1,9 @@
 import type { FieldSchema, TableSchema } from "@superfunctions/db";
+import { payloadFields } from "./payload.js";
 
 /** Delivery state, one row per report. */
 export const BUG_ISSUES_TABLE = "watchfn_bug_issues";
-/** Report envelopes as JSON text, written in the same transaction as their issue row. */
+/** Encoded report envelopes, written in the same transaction as their issue row. */
 export const BUG_REPORTS_TABLE = "watchfn_bug_reports";
 
 /** Epoch milliseconds. `number` would become a 32-bit column on Postgres and MySQL, which cannot hold them. */
@@ -18,8 +19,7 @@ export function getSchema(): { version: number; schemas: TableSchema[] } {
         modelName: BUG_REPORTS_TABLE,
         fields: {
           id: { type: "string", required: true, unique: true, maxLength: 80 },
-          payload: { type: "string", required: true },
-          payloadOverflow: { type: "string" },
+          ...payloadFields,
           receivedAt: time,
         },
       },
