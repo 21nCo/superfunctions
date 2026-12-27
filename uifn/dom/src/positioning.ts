@@ -173,8 +173,7 @@ function applyPosition(
   }
   floating.dataset.side = result.placement.split('-')[0];
   floating.dataset.align = result.placement.split('-')[1] ?? 'center';
-  floating.toggleAttribute('data-reference-hidden', result.middleware.referenceHidden);
-  floating.toggleAttribute('data-escaped', result.middleware.escaped);
+  applyPlacementFlags(floating, result.middleware);
   floating.dataset.uifnPositioned = 'true';
   if (arrowElement && result.middleware.arrow) {
     arrowElement.style.left = result.middleware.arrow.x === undefined
@@ -186,6 +185,13 @@ function applyPosition(
   }
 }
 
+function applyPlacementFlags(floating: HTMLElement, middleware?: UIFnPositionMiddlewareData): void {
+  if (middleware?.referenceHidden) floating.setAttribute('data-reference-hidden', '');
+  else floating.removeAttribute('data-reference-hidden');
+  if (middleware?.escaped) floating.setAttribute('data-escaped', '');
+  else floating.removeAttribute('data-escaped');
+}
+
 export function createUIFnPositioner(
   scope: UIFnDomScope,
   initialOptions: UIFnPositionerOptions,
@@ -195,6 +201,7 @@ export function createUIFnPositioner(
   let running = false;
   let destroyed = false;
   let result: Readonly<UIFnPositionResult> | null = null;
+  let positionedElement: HTMLElement | null = null;
   let cleanupAutoUpdate: () => void = () => undefined;
   let generation = 0;
   const subscribers = new Set<(result: Readonly<UIFnPositionResult>) => void>();
@@ -299,7 +306,11 @@ export function createUIFnPositioner(
       });
     }
     result = publicResult(raw, reference, sizeData);
-    if (options.applyStyles !== false) applyPosition(floating, arrowElement, result);
+    if (options.applyStyles !== false) {
+      if (positionedElement && positionedElement !== floating) applyPlacementFlags(positionedElement);
+      positionedElement = floating;
+      applyPosition(floating, arrowElement, result);
+    }
     options.onUpdate?.(result);
     subscribers.forEach((subscriber) => subscriber(result!));
     scope.environment.trace({
@@ -316,11 +327,22 @@ export function createUIFnPositioner(
     return result;
   };
 
+  const refresh = () => {
+    const pending = update();
+    const currentGeneration = generation;
+    void pending.catch((error) => {
+      // Closing or superseding a background refresh can invalidate its result.
+      if (currentGeneration === generation) scope.environment.error(error);
+    });
+  };
+
   const stop = () => {
-    if (!running) return;
+    generation += 1;
     running = false;
     cleanupAutoUpdate();
     cleanupAutoUpdate = () => undefined;
+    if (positionedElement) applyPlacementFlags(positionedElement);
+    positionedElement = null;
   };
 
   return {
@@ -338,17 +360,14 @@ export function createUIFnPositioner(
       if (running) return;
       const reference = resolve(options.reference);
       const floating = resolve(options.floating);
-      if (!reference || !floating) {
-        void update().catch((error) => scope.environment.error(error));
-      } else if (options.autoUpdate === false) {
-        void update().catch((error) => scope.environment.error(error));
-      }
-      else {
+      if (!reference || !floating || options.autoUpdate === false) {
+        refresh();
+      } else {
         running = true;
         const dependencyCleanup = autoUpdate(
           reference as ReferenceElement,
           floating,
-          () => void update().catch((error) => scope.environment.error(error)),
+          refresh,
           { animationFrame: options.animationFrame ?? false },
         );
         const release = scope.track('observer', dependencyCleanup, 'position-auto-update');
@@ -372,7 +391,6 @@ export function createUIFnPositioner(
       if (destroyed) return;
       stop();
       destroyed = true;
-      generation += 1;
       subscribers.clear();
       releaseResource();
     },

@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import manifest from '../../../evidence/generated/phase-14/phase-14-public-vectors.json';
 import { checkStylingHooks } from '../../../parity/src/styling-hooks.mjs';
@@ -14,7 +14,7 @@ const settle = async (action: () => unknown): Promise<void> => {
 };
 
 describe('React styling hooks', () => {
-  it.each(['asChild', 'render'] as const)('keeps Dialog.Trigger hooks on Button.Root through %s', (composition) => {
+  it.each(['asChild', 'render'] as const)('keeps closed and open Dialog.Trigger hooks on Button.Root through %s', async (composition) => {
     render(
       <Dialog.Root>
         {composition === 'asChild' ? (
@@ -22,11 +22,19 @@ describe('React styling hooks', () => {
         ) : (
           <Dialog.Trigger render={<Button.Root />}>Open dialog</Dialog.Trigger>
         )}
+        <Dialog.Content><Dialog.Title>Styling hooks dialog</Dialog.Title></Dialog.Content>
       </Dialog.Root>,
     );
     const button = screen.getByRole('button', { name: 'Open dialog' });
     expect(button.getAttribute('data-scope')).toBe('dialog');
     expect(button.getAttribute('data-part')).toBe('trigger');
+    expect(button).toHaveAttribute('data-state', 'closed');
+
+    await settle(() => fireEvent.click(button));
+
+    expect(button).toHaveAttribute('data-scope', 'dialog');
+    expect(button).toHaveAttribute('data-part', 'trigger');
+    expect(button).toHaveAttribute('data-state', 'open');
   });
 
   it.each(manifest.vectors.map((vector) => [vector.primitiveId, vector] as const))('%s: every rendered part has the catalog\'s data attributes', async (_id, vector) => {
