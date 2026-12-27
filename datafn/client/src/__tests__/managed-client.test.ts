@@ -113,12 +113,16 @@ describe("managed DataFn client lifecycle", () => {
     expect(resource.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it("fences a completion if a listener requests another generation during publication", async () => {
+  it.each(["synchronously", "in a microtask"])("fences a completion when a listener switches %s", async (timing) => {
     const manager = createManagedDatafnClient({ create: (context: string) => adapter(context) });
     const switched = gate();
+    function switchClient() {
+      void manager.transition("test-second").then(switched.open);
+    }
     manager.subscribe(() => {
       if (manager.getCurrent()?.client === "test-first") {
-        void manager.transition("test-second").then(switched.open);
+        if (timing === "synchronously") switchClient();
+        else queueMicrotask(switchClient);
       }
     });
     await expect(manager.transition("test-first")).resolves.toBeUndefined();
@@ -127,6 +131,49 @@ describe("managed DataFn client lifecycle", () => {
     await manager.transition(null);
     expect(manager.getCurrent()).toBeUndefined();
     await manager.dispose();
+  });
+
+  it("notifies subscribers of withdrawal when an abort handler disposes the manager", async () => {
+    const resource = adapter("test-first");
+    const create = vi.fn((_context: string) => resource);
+    const manager = createManagedDatafnClient({ create });
+    const first = await manager.transition(resource.client);
+    if (!first) throw new Error("Expected an active test client");
+
+    let disposal: Promise<void> | undefined;
+    first.signal.addEventListener("abort", () => { disposal = manager.dispose(); }, { once: true });
+    const observations: unknown[] = [];
+    manager.subscribe(() => observations.push([manager.getCurrent(), first.signal.aborted]));
+
+    const transition = manager.transition("test-second");
+    expect(disposal).toBeDefined();
+    expect(observations).toEqual([[undefined, true]]);
+    await expect(transition).resolves.toBeUndefined();
+    await disposal;
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(resource.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("never publishes an adapter whose client getter disposes the manager", async () => {
+    const revoke = vi.fn();
+    const resource = {
+      ...adapter("test-client"),
+      get client() {
+        revoke();
+        return "test-client";
+      },
+    };
+    const manager = createManagedDatafnClient({ create: (_context: string) => resource });
+    revoke.mockImplementation(() => { void manager.dispose(); });
+    const observe = vi.fn();
+    manager.subscribe(observe);
+
+    await expect(manager.transition("test-client")).resolves.toBeUndefined();
+    await manager.dispose();
+    expect(manager.getCurrent()).toBeUndefined();
+    expect(observe).not.toHaveBeenCalled();
+    expect(resource.prepareToRetire).toHaveBeenCalledTimes(1);
+    expect(resource.dispose).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -215,8 +262,11 @@ it("keeps an offline write under its original account across a failed drain and 
 
   // The trusted host can now confirm that the pending work is durably stored.
   preserve = true;
-  await expect(manager.transition(bob)).resolves.toBeDefined();
+  const aliceLocal = { ...alice, mode: "local-only" } as const;
+  await expect(manager.transition(aliceLocal)).resolves.toBeDefined();
   expect(disposals.mock.calls).toEqual([[alice.account, alice.mode]]);
+  await expect(manager.transition(bob)).resolves.toBeDefined();
+  expect(disposals.mock.calls).toEqual([[alice.account, alice.mode], [aliceLocal.account, aliceLocal.mode]]);
   const bobStorage = openStore(bob.account);
   await expect(bobStorage.getRecord("tasks", "task:1")).resolves.toBeNull();
   await expect(bobStorage.changelogList({ includeDeferred: true })).resolves.toEqual([]);
@@ -230,5 +280,7 @@ it("keeps an offline write under its original account across a failed drain and 
   expect(manager.getCurrent()).toBeUndefined();
   await expect(IndexedDbStorageAdapter.probeNamespace(databasePrefix, "test-unauthorized")).resolves.toBe("absent");
   await manager.dispose();
-  expect(disposals.mock.calls).toEqual([[alice.account, alice.mode], [bob.account, bob.mode]]);
+  expect(disposals.mock.calls).toEqual([
+    [alice.account, alice.mode], [aliceLocal.account, aliceLocal.mode], [bob.account, bob.mode],
+  ]);
 });

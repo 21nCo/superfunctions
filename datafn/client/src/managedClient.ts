@@ -39,9 +39,12 @@ export interface ManagedDatafnClient<Context, Client> {
   subscribe(listener: () => void): () => void;
   /**
    * Fence the current generation immediately and serialize retirement and creation.
-   * The latest request wins. A superseded request returns undefined if its
-   * lifecycle work succeeds, and never publishes a stale client. Pass null to
-   * retire the current client without creating another.
+   * If a successful request is superseded before its promise settles, it
+   * fulfills with undefined. Check the generation signal before using a
+   * fulfilled result because a later request may have revoked it.
+   * Pass null to retire the current client without creating another.
+   * Failed retirement preparation can be retried. If adapter teardown fails,
+   * later transitions cannot start another client on this manager.
    */
   transition(context: Context | null): Promise<ManagedDatafnClientGeneration<Client> | undefined>;
   /**
@@ -51,6 +54,11 @@ export interface ManagedDatafnClient<Context, Client> {
   dispose(): Promise<void>;
 }
 
+/**
+ * Manage one client generation at a time for a host-selected identity and mode.
+ * The host authorizes the context, selects the storage namespace, and provides
+ * an adapter that drains or durably preserves its writes during retirement.
+ */
 export function createManagedDatafnClient<Context, Client>(
   options: ManagedDatafnClientOptions<Context, Client>,
 ): ManagedDatafnClient<Context, Client> {
@@ -120,31 +128,38 @@ export function createManagedDatafnClient<Context, Client>(
 
         const adapter = await options.create(context, request.signal);
         owned = { adapter };
-        if (request.signal.aborted) {
-          await retire();
-          return undefined;
+        if (!request.signal.aborted) {
+          const client = adapter.client;
+          // Reading the client can invoke host code and supersede this request.
+          if (!request.signal.aborted) {
+            const generation = Object.freeze({ client, signal: request.signal });
+            current = generation;
+            notify();
+            return generation;
+          }
         }
 
-        const generation = Object.freeze({ client: adapter.client, signal: request.signal });
-        current = generation;
-        notify();
-        return request.signal.aborted ? undefined : generation;
+        await retire();
+        return undefined;
       });
       fence(previous);
-      return result;
+      return result.then((generation) => request.signal.aborted ? undefined : generation);
     },
     dispose() {
       if (disposal) return disposal;
       disposeRequested = true;
       const previous = requested;
       requested = undefined;
-      disposal = enqueue(retire).catch((error: unknown) => {
+      disposal = enqueue(() => {
+        // An abort handler can request disposal before the outer fence notifies.
+        listeners.clear();
+        return retire();
+      }).catch((error: unknown) => {
         // Allow retrying preparation. Once teardown starts its outcome is final.
         if (!owned?.teardown) disposal = undefined;
         throw error;
       });
       fence(previous);
-      listeners.clear();
       return disposal;
     },
   };
