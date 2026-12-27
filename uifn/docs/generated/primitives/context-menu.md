@@ -143,6 +143,7 @@ CSS variables:
 - `--uifn-component-radius-md` (shared)
 - `--uifn-component-radius-sm` (shared)
 - `--uifn-component-shadow` (shared)
+- `--uifn-context-menu-viewport-block-insets` (component)
 - `--uifn-context-menu-viewport-scale` (component)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)

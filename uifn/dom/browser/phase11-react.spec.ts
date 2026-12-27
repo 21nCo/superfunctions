@@ -154,6 +154,26 @@ test('a slotted React ContextMenu with an authored margin reveals its last row i
   await expect.poll(() => menu.evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(350);
 });
 
+test('a padded content-box ContextMenu fits the viewport and reveals the highlighted row', async ({ page }) => {
+  const menu = await openLongContextMenu(page, 'asChild', {
+    boxSizing: 'content-box', paddingBlock: '16px', borderBlockWidth: '1px',
+  });
+  await expect(menu).toHaveCSS('box-sizing', 'content-box');
+  await expect(menu).toHaveCSS('padding-block', '16px');
+  await expect(menu).toHaveCSS('border-block-width', '1px');
+  const pageScroll = await page.evaluate(() => window.scrollY);
+  await page.keyboard.press('End');
+  const last = menu.getByRole('menuitem', { name: 'action-12', exact: true });
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  const { top, bottom } = await menu.evaluate((element) => element.getBoundingClientRect().toJSON());
+  expect(top).toBeGreaterThanOrEqual(0);
+  expect(bottom).toBeLessThanOrEqual(350);
+  await page.keyboard.press('Home');
+  await expect(menu.getByRole('menuitem', { name: 'action-1', exact: true })).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+});
+
 for (const composition of ['render', 'asChild'] as const) {
   test(`a long React ContextMenu with scaled ${composition} content reveals the row a key highlights`, async ({ page }) => {
     const menu = await openLongContextMenu(page, composition, { transform: 'scaleY(0.75)' });

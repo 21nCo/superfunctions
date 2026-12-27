@@ -2,6 +2,7 @@
 
 ## 0.1.0-experimental.8
 
+- Update exact UIfn dependency pins for the ContextMenu viewport release.
 - Update the @uifn/components-svelte pin for the composed Checkbox, RadioGroup and FileUpload.
 
 ## 0.1.0-experimental.7

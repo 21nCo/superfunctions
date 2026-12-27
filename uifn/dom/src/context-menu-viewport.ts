@@ -25,6 +25,7 @@ const STRETCH_STYLES = [
 ] as const;
 /** How much larger a transform draws the menu than its layout height, for the stylesheet's cap. */
 const SCALE_VARIABLE = '--uifn-context-menu-viewport-scale';
+const BLOCK_INSETS_VARIABLE = '--uifn-context-menu-viewport-block-insets';
 const VIEWPORT_PADDING = 8;
 
 /**
@@ -153,6 +154,14 @@ export function createUIFnContextMenuViewport(
    * height can win. Rows that shrink to fit need the cap as much as rows that scroll.
    */
   const cap = (availableHeight: number) => {
+    if (!active && content.offsetHeight * scale <= availableHeight) return false;
+    const style = scope.window.getComputedStyle(content);
+    // The available height budgets for the border box, even when max-block-size caps the content box.
+    const blockInsets = style.boxSizing === 'content-box'
+      ? [style.paddingBlockStart, style.paddingBlockEnd, style.borderBlockStartWidth, style.borderBlockEndWidth]
+        .reduce((total, value) => total + (Number.parseFloat(value) || 0), 0)
+      : 0;
+    content.style.setProperty(BLOCK_INSETS_VARIABLE, `${blockInsets}px`);
     // Content that fills its cap is naturally no lower. Measuring it would interrupt a running scroll.
     if (active && canScroll() && content.offsetHeight * scale >= availableHeight - scale) return true;
     content.removeAttribute(VIEWPORT_ATTRIBUTE);
@@ -304,6 +313,7 @@ export function createUIFnContextMenuViewport(
     content.removeAttribute(VIEWPORT_ATTRIBUTE);
     scale = 1;
     content.style.removeProperty(SCALE_VARIABLE);
+    content.style.removeProperty(BLOCK_INSETS_VARIABLE);
     flyouts.forEach((flyout) => flyout.restore());
     flyouts.clear();
   };

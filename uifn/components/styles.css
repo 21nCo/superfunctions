@@ -582,7 +582,10 @@
     /* A list element's default margins would push the capped menu past the viewport. */
     margin: 0;
     /* The cap is a layout size: the scale is how much larger a transform draws the menu. */
-    max-block-size: calc(var(--uifn-position-available-height, 100dvh) / var(--uifn-context-menu-viewport-scale, 1));
+    max-block-size: calc(
+      var(--uifn-position-available-height, 100dvh) / var(--uifn-context-menu-viewport-scale, 1)
+      - var(--uifn-context-menu-viewport-block-insets, 0px)
+    );
     overflow-y: auto;
   }
 

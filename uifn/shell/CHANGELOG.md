@@ -2,6 +2,7 @@
 
 ## 0.1.0-experimental.14
 
+- Update exact UIfn dependency pins for the ContextMenu viewport release.
 - Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
 
 ## 0.1.0-experimental.13
