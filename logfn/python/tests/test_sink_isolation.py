@@ -339,6 +339,23 @@ def test_a_second_key_inside_ctx_with_the_text_of_a_sensitive_name_is_redacted_t
         assert {value for value in written.values() if value != "kept"} == {"[redacted]"}
 
 
+@pytest.mark.parametrize("place", ["root", "deeper", "field"])
+def test_a_name_that_only_reads_as_sensitive_once_written_is_redacted_for_its_second_key_too(place: str) -> None:
+    keys = ("session a@example.test", "session b@example.test", "/cb?token=test-a", "/cb?token=test-b")
+    entries = {**dict.fromkeys(keys, "test-value"), "note": "kept", "note#2": "kept"}
+    stage = redact(replacement="***")
+
+    def fields(event: Any) -> Any:
+        return {**event, **entries}
+
+    pipeline = [fields, stage] if place == "field" else [stage]
+    for event in log_through(*pipeline, ctx={"user": entries} if place == "deeper" else entries):
+        written = {"root": event["ctx"], "deeper": event["ctx"].get("user"), "field": event}[place]
+        assert "test-value" not in str(event)
+        assert (written["note"], written["note#2"], written["session ***#2"]) == ("kept", "kept", "***")
+        assert stage(event) == event
+
+
 @pytest.mark.parametrize("pipeline", [[], [redact()]], ids=["plain", "redacted"])
 def test_an_event_whose_ctx_cannot_be_copied_is_printed_and_sent_with_the_others(
     pipeline: list[PipelineStage], capsys: pytest.CaptureFixture[str]

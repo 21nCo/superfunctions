@@ -581,6 +581,7 @@ def _redact_node(value: Any, redactor: _Redactor, path: str, ancestors: set[int]
                     redactor.is_sensitive(key)
                     or redactor.is_sensitive(output_key)
                     or _is_sensitive_without_numbers(key, redactor)
+                    or _is_sensitive_without_numbers(output_key, redactor)
                 ):
                     result[output_key] = redactor.replacement
                 else:
@@ -619,7 +620,9 @@ def _redact_with(event: LogEvent, redactor: _Redactor) -> LogEvent:
                 redacted, key if allowed else _redact_text(key, redactor), used, SCHEMA_FIELDS
             )
             sensitive = not allowed and (redactor.is_sensitive(key) or redactor.is_sensitive(name))
-            sensitive = sensitive or (not allowed and _is_sensitive_without_numbers(key, redactor))
+            sensitive = sensitive or (
+                not allowed and any(_is_sensitive_without_numbers(text, redactor) for text in (key, name))
+            )
             redacted[name] = redactor.replacement if sensitive else _redact_node(value, redactor, key, set(), 0)
     return cast(LogEvent, redacted)
 
