@@ -172,6 +172,19 @@ it.each(['Listbox', 'ToggleGroup', 'CheckboxGroup'] as const)('the arrow keys ch
   controller.destroy();
 });
 
+it.each(['ArrowDown', 'b'])('%s focuses the item with the reached key when another element has its id', (key) => {
+  const { controller, item } = setup('Listbox');
+  const focused: string[] = [];
+  const elements = ['date', 'banana'].map((value) => ({
+    id: item('banana').id, getAttribute: () => value, focus: () => { focused.push(value); },
+  }));
+  item('apple').on?.keydown?.({
+    type: 'keydown', key, preventDefault: vi.fn(), currentTarget: { getRootNode: () => ({ querySelectorAll: () => elements }) },
+  });
+  expect(focused).toEqual(['banana']);
+  controller.destroy();
+});
+
 describe('typing in a Listbox', () => {
   it.each(['disables', 'destroys'])('keeps focus when a subscriber %s the list', (effect) => {
     const { controller, focused, press } = setup('Listbox');
