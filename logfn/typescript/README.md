@@ -3,18 +3,24 @@
 Structured logging for browser and server with redaction, enrichment, sampling
 and bounded transports. No runtime dependencies.
 
-This is the reusable LogFn event pipeline on `dev`, ported from
-`21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
-(`logfn/typescript`). The separate `@logfn/admin` workspace package binds emit
-and flush operations to a configured logger and scope under the WatchFn module.
-The HTTP framework middleware (`http/express`, `http/fastify`, `http/hono`,
-`http/watch`) is tracked in SFNS-154.
+**Status:** beta. The package is 0.x, so a minor release can change the API.
+
+```bash
+npm install @logfn/core
+```
+
+Use the scoped name: the unscoped `logfn` package on npm belongs to someone else.
+
+Coming from 0.1? The
+[changelog](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/CHANGELOG.md)
+lists what to change. The HTTP framework middleware of 0.1 (`http/express`,
+`http/fastify`, `http/hono`, `http/watch`) is not part of this version.
 
 ## Entry points
 
 | Import | Contents |
 | --- | --- |
-| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below (compatible with the `next` package) |
+| `@logfn/core` | Logger, pipeline stages, console and HTTP sinks, plus both helper sets below |
 | `@logfn/core/browser` | Everything runtime-neutral plus `captureBrowserErrors` and `attachFlushHooks`; no server code |
 | `@logfn/core/server` | Everything runtime-neutral plus `registerProcessHandlers` |
 | `@logfn/core/conformance/key-decision-events.json` | Key-decision event fixtures for producers and consumers |
@@ -34,7 +40,7 @@ import { createLogger, enrichContext, redactSecFn, sample, sinkHttp } from "@log
 const local = createLogger({ name: "my-app" });
 
 // Remote delivery is always explicit.
-const http = sinkHttp({ url: "https://collector.example.com/ingest", auth: { token } });
+const http = sinkHttp({ url: "https://collector.example.com/ingest", auth: { token: process.env.LOG_TOKEN } });
 const logger = createLogger({
   name: "my-service",
   level: "info",
