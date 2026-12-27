@@ -139,6 +139,29 @@ describe("attached sinks", () => {
     expect(written.map((event) => event.msg)).toEqual(["switched to the fallback"]);
   });
 
+  it("flushes an attached fallback that buffers an event after a synchronous flush failure", async () => {
+    const { events, sink } = capture();
+    const flush = vi.fn();
+    const failing = Object.assign(() => undefined, {
+      flush() {
+        throw new Error("storage unavailable");
+      },
+    });
+    const logger = new Logger({
+      name: "app",
+      sinks: [failing],
+      onError: () => {
+        logger.addSink(Object.assign(sink, { flush }));
+        logger.info("switched to the fallback");
+      },
+    });
+
+    await logger.flush();
+
+    expect(events.map((event) => event.msg)).toEqual(["switched to the fallback"]);
+    expect(flush).toHaveBeenCalledOnce();
+  });
+
   it("reports synchronous attached sink failures without interrupting other sinks", async () => {
     const { events, sink } = capture();
     const onError = vi.fn();
@@ -170,6 +193,28 @@ describe("attached sinks", () => {
     if (alsoAttached) logger.addSink(sink);
     logger.info("accepted");
     expect(events.map((event) => event.msg)).toEqual(["accepted"]);
+  });
+
+  it("delivers to an appended fallback without replaying retained sinks after a removal", () => {
+    const retained = capture();
+    const fallback = capture();
+    const sinks = [quiet, retained.sink];
+    const logger = new Logger({
+      name: "app",
+      sinks,
+      onError: () => {
+        sinks.shift();
+        sinks.push(fallback.sink);
+      },
+    });
+    logger.addSink(() => {
+      throw new Error("storage unavailable");
+    });
+
+    logger.info("accepted");
+
+    expect(retained.events.map((event) => event.msg)).toEqual(["accepted"]);
+    expect(fallback.events.map((event) => event.msg)).toEqual(["accepted"]);
   });
 
   it("reports a configured entry that is not a sink and still delivers to the others", () => {
@@ -254,11 +299,12 @@ describe("attached sinks", () => {
     let next = 0;
     // Gives one of its sinks per iteration, in turn.
     class Rotation extends Array<Sink> {
-      override *[Symbol.iterator](): ArrayIterator<Sink> {
+      override *[Symbol.iterator](): Generator<Sink, undefined, unknown> {
         const sink = this[next];
         turn++;
         next = (next + 1) % this.length;
         yield sink;
+        return undefined;
       }
     }
     const sinks = Rotation.of(first.sink, second.sink);
@@ -287,10 +333,11 @@ describe("attached sinks", () => {
     const disabled = capture();
     const fallback = capture();
     class FilteredSinks extends Array<Sink> {
-      override *[Symbol.iterator](): ArrayIterator<Sink> {
+      override *[Symbol.iterator](): Generator<Sink, undefined, unknown> {
         for (const sink of super.values()) {
           if (sink !== disabled.sink) yield sink;
         }
+        return undefined;
       }
     }
     const sinks = FilteredSinks.of(enabled.sink);

@@ -112,16 +112,19 @@ logger.info("import started")
 detach()
 ```
 
-- `add_sink(sink)` attaches a sink to the logger's whole family: its parents and
-  its existing and later children. It returns a function that detaches the sink,
-  which may be called more than once.
+- `add_sink(sink)` attaches a sink to every logger that shares the same root,
+  including siblings and children created later. It returns a detach function
+  that may be called more than once.
 - A sink that is attached twice (the same object, or the same method of one
   object), or also listed in `sinks`, receives each event once. It keeps
   receiving events until every attachment is detached, and after that only if it
   is in `sinks`.
-- Detaching affects later events only: `flush()` still waits for calls made
-  before it. A detached sink is no longer flushed, so flush a sink that buffers
-  before you detach it.
+- Detaching affects later events only. A flush already in progress can still
+  flush the sink. A later `flush()` waits for pending calls, and flushes the
+  sink only if it is still configured or attached. Flush a buffering sink
+  before detaching it.
+  If a sink's flush fails and `on_error` attaches a buffering fallback, call
+  `flush()` again to flush events sent to the fallback.
 
 ## Redaction
 

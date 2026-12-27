@@ -9,6 +9,7 @@ import inspect
 import os
 import sys
 import threading
+import weakref
 from collections.abc import Callable, Coroutine, Iterator
 from datetime import datetime, timezone
 from itertools import islice
@@ -156,12 +157,14 @@ class _AttachedSinks:
         self.attachments: dict[object, Sink] = {}
 
     def attach(self, sink: Sink) -> Callable[[], None]:
-        # The detach holds the key only, so keeping it does not keep the sink.
         key = object()
         self.attachments[key] = sink
+        family = weakref.ref(self)
 
         def detach() -> None:
-            self.attachments.pop(key, None)
+            attached = family()
+            if attached is not None:
+                attached.attachments.pop(key, None)
 
         return detach
 
@@ -228,8 +231,9 @@ class Logger:
         configured in ``sinks``, receives each event once, until every
         attachment is detached. The returned detach may be called more than once
         and affects later events only: ``flush()`` still waits for calls already
-        made. A detached sink is no longer flushed, so flush a buffering sink
-        before detaching it."""
+        made. A flush already in progress can still flush the sink. Later
+        flushes include it only if it is still configured or attached.
+        Flush a buffering sink before detaching it."""
         if not callable(sink):
             raise TypeError("A sink must be callable")
         return self._family_sinks().attach(sink)
@@ -258,6 +262,7 @@ class Logger:
         if not attached:
             yield from configured
             return
+        uses_list_iterator = type(configured).__iter__ is list.__iter__
         listed: list[Sink] = []
         for sink in configured:
             if _has_sink(attached, sink):
@@ -267,9 +272,10 @@ class Logger:
             yield sink
         end = len(configured)
         yield from (sink for sink in attached if not _has_sink(listed, sink))
-        # Appended because an attached sink failed.
-        if len(configured) > end:
-            yield from (sink for sink in islice(configured, end, None) if not _has_sink(attached, sink))
+        # Only the built-in list iterator can resume by position. A custom
+        # iterator selects any sinks added after its pass on the next event.
+        if uses_list_iterator and len(configured) > end:
+            yield from (sink for sink in islice(list.__iter__(configured), end, None) if not _has_sink(attached, sink))
 
     def _report(self, error: BaseException, context: dict[str, str]) -> None:
         # An on_error that logs through a failing sink fails again, at once or

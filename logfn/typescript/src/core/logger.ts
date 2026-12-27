@@ -157,8 +157,9 @@ export class Logger {
    * and later children. A sink attached more than once, or also configured in
    * `sinks`, receives each event once, until every attachment is detached.
    * The returned detach may be called more than once and affects later events
-   * only: flush() still waits for calls already made. A detached sink is no
-   * longer flushed, so flush a buffering sink before detaching it.
+   * only: flush() still waits for calls already made. A flush already in
+   * progress can still flush the sink. Later flushes include it only if it
+   * is still configured or attached. Flush a buffering sink before detaching it.
    */
   addSink(sink: Sink): () => void {
     if (typeof sink !== "function") throw new TypeError("A sink must be a function");
@@ -190,14 +191,24 @@ export class Logger {
       }
       yield sink;
     }
-    const beforeAttached = configured.length;
+    const configuredOccurrences = iterator === Array.prototype.values ? new Map<Sink, number>() : undefined;
+    if (configuredOccurrences) {
+      for (let index = 0; index < configured.length; index++) {
+        const sink = configured[index];
+        configuredOccurrences.set(sink, (configuredOccurrences.get(sink) ?? 0) + 1);
+      }
+    }
     for (const sink of attached) if (!delivered.has(sink)) yield sink;
 
-    if (iterator !== Array.prototype.values) return;
-    // The default iterator reads live by index. Resume at the first new slot.
-    for (let index = beforeAttached; index < configured.length; index++) {
+    if (!configuredOccurrences) return;
+    // An attachment failure can replace entries as well as append them.
+    // Skip prior occurrences and deliver any newly configured ones.
+    for (let index = 0; index < configured.length; index++) {
       const sink = configured[index];
-      if (!attached.has(sink)) yield sink;
+      if (attached.has(sink)) continue;
+      const remaining = configuredOccurrences.get(sink) ?? 0;
+      if (remaining > 0) configuredOccurrences.set(sink, remaining - 1);
+      else yield sink;
     }
   }
 
@@ -453,8 +464,9 @@ export class Logger {
     const attached = new Set(this.attached.values());
     await this.drain();
     for (const sink of this.attached.values()) attached.add(sink);
+    const invoked = new Set<Sink>();
     const flushSink = async (sink: Sink): Promise<void> => {
-      attached.delete(sink);
+      invoked.add(sink);
       try {
         // Read once inside the try: a throwing flush getter is this sink's
         // failure, reported like any other, and siblings still flush.
@@ -468,7 +480,11 @@ export class Logger {
     };
     // The configured sinks first, as often as they are listed; what is left is attached only.
     const pending = this.options.sinks.map(flushSink);
-    await Promise.all([...pending, ...[...attached].map(flushSink)]);
+    // A synchronous flush failure can attach a fallback and send it an event.
+    for (const sink of this.attached.values()) attached.add(sink);
+    const attachmentFlushes: Promise<void>[] = [];
+    for (const sink of attached) if (!invoked.has(sink)) attachmentFlushes.push(flushSink(sink));
+    await Promise.all([...pending, ...attachmentFlushes]);
     await this.drain();
   }
 

@@ -3,6 +3,7 @@ import copy
 import gc
 import pickle
 import weakref
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from types import MethodType, SimpleNamespace
 from typing import Any, cast
@@ -10,7 +11,7 @@ from typing import Any, cast
 import pytest
 
 from logfn import Logger, redact
-from logfn.types import LogEvent
+from logfn.types import LogEvent, Sink
 
 
 def quiet(batch: list[LogEvent]) -> None:
@@ -164,6 +165,32 @@ def test_sink_attached_by_a_synchronous_failure_gets_later_events_only() -> None
     assert [event["msg"] for event in events] == ["second"]
 
 
+def test_custom_sink_iterator_sees_an_appended_fallback_starting_with_the_next_event() -> None:
+    configured_events: list[LogEvent] = []
+    fallback_events: list[LogEvent] = []
+    turns = 0
+
+    class ReverseSinks(list[Sink]):
+        def __iter__(self) -> Iterator[Sink]:
+            nonlocal turns
+            turns += 1
+            return reversed(self)
+
+    def fail(batch: list[LogEvent]) -> None:
+        raise RuntimeError("storage unavailable")
+
+    logger = Logger("app", [configured_events.extend], on_error=lambda *_: logger.sinks.append(fallback_events.extend))
+    logger.sinks = ReverseSinks(logger.sinks)
+    detach = logger.add_sink(fail)
+    logger.info("first")
+    detach()
+    logger.info("second")
+
+    assert [event["msg"] for event in configured_events] == ["first", "second"]
+    assert [event["msg"] for event in fallback_events] == ["second"]
+    assert turns == 2
+
+
 def test_repeated_bound_method_attachment_delivers_once_and_is_reference_counted() -> None:
     class Store:
         def __init__(self) -> None:
@@ -264,6 +291,21 @@ def test_a_kept_detach_function_does_not_keep_the_sink() -> None:
     del sink
     gc.collect()
     assert released() is None
+    detach()
+
+
+def test_a_completed_detach_does_not_keep_other_sinks_alive() -> None:
+    def other(batch: list[LogEvent]) -> None:
+        return None
+
+    logger = Logger("app", [quiet])
+    detach = logger.add_sink(quiet)
+    logger.add_sink(other)
+    detach()
+    sink_ref = weakref.ref(other)
+    del logger, other
+    gc.collect()
+    assert sink_ref() is None
     detach()
 
 
