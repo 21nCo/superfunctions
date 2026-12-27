@@ -303,6 +303,18 @@ def test_a_name_with_a_number_is_kept_when_it_is_allowlisted_or_not_sensitive() 
         assert event["auth#3"] == "[redacted]"
 
 
+def test_a_name_with_two_numbers_is_redacted_like_the_name_without_them() -> None:
+    secret = {"auth": "test-one", "auth#2": "test-two", "auth#2#2": "test-three", "pin#1#2": "test-four"}
+    kept = {"auth#4#2": "kept", "note#2#2": "kept", "auth#x#2": "kept", "#2#2": "kept"}
+
+    def stage(event: Any) -> Any:
+        return {**event, **secret, **kept}
+
+    for event in log_through(stage, redact(keys=["pin#1"], allowlist=["auth#4#2"])):
+        assert {name: event[name] for name in secret} == dict.fromkeys(secret, "[redacted]")
+        assert {name: event[name] for name in kept} == kept
+
+
 def test_a_late_value_whose_class_cannot_be_hashed_is_delivered() -> None:
     class Unhashable(type):
         __hash__ = None  # type: ignore[assignment]
