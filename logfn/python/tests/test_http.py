@@ -497,6 +497,8 @@ def test_route_parameters_are_not_logged(
         ("/files/a/a/a", {"rest": "a/a"}, "[redacted]"),  # It can stand in two places.
         ("/c/d/a/b-c/d", {"one": "a/b", "two": "c/d"}, "[redacted]"),
         ("/c/d/a/b-c/d", {"two": "c/d", "one": "a/b"}, "[redacted]"),
+        ("/b/x/y-b/[red", {"one": "x/y", "two": "b/[red"}, "/b/[redacted]"),
+        ("/files/[redacted]/piece/end-x/y/piece/end", {"one": "x/y", "two": "[redacted]/piece/end"}, "/files/[redacted]/piece/end"),
         ("/links/a%20b", {"id": "a b"}, "[redacted]"),
         ("/links/a%2Fb", {"id": "a/b"}, "[redacted]"),
         ("/ab/links/%61b", {"id": "ab"}, "[redacted]"),
@@ -515,11 +517,12 @@ def test_every_parameter_value_leaves_the_path(path: str, params: dict[str, Any]
 
 def test_random_paths_show_no_part_of_a_parameter_value() -> None:
     draw = random.Random(1)
+    words = ["a", "b", "ab", "b-a", "[", "]", "[redacted]"]
     for _ in range(20_000):
         path = kept = ""  # The kept path has "#" where a value stands.
         params: dict[str, str] = {}
         for index in range(draw.randint(1, 5)):
-            text = "/".join(draw.choice(["a", "b", "ab", "b-a"]) for _ in range(draw.randint(1, 3)))
+            text = "/".join(draw.choice(words) for _ in range(draw.randint(1, 3)))
             separator = draw.choice("//-")  # With "-" two values can share a segment.
             is_value = draw.random() < 0.5
             path += separator + text

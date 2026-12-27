@@ -51,16 +51,18 @@ def _shown_path(path: str, params: dict[str, str]) -> str:
     values = [value for value in params.values() if value]
     if values and (unquote(path) != path or any(value not in path for value in values)):
         return REDACTED
-    if any("/" in value and path.find(value, path.find(value) + 1) >= 0 for value in values):
-        return REDACTED
+    parts = path.split("/")
+    hidden = {index for index, part in enumerate(parts) for value in values if value in part}
+    joined: set[int] = set()  # The further segments of a value over several: one marker stands for all of them.
     for value in values:
         if "/" in value:
             start = path.find(value)
-            if start < 0 or path.find(value, start + 1) >= 0:
+            if path.find(value, start + 1) >= 0:
                 return REDACTED
-            _, slash, rest = path[start + len(value) :].partition("/")
-            path = path[: path.rfind("/", 0, start) + 1] + REDACTED + slash + rest
-    return "/".join(REDACTED if any(value in part for value in values) else part for part in path.split("/"))
+            first = path.count("/", 0, start)
+            hidden.add(first)
+            joined.update(range(first + 1, first + 1 + value.count("/")))
+    return "/".join(REDACTED if index in hidden else part for index, part in enumerate(parts) if index not in joined)
 
 
 def get_request_logger() -> Logger | None:
