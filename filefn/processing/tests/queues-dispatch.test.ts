@@ -252,6 +252,32 @@ describe('processing container dispatch', () => {
     }
   });
 
+  it.each([false, true])('dispatch-accepts-outcome-after-deadline handles expiry during decoding: %s', async (expires) => {
+    const timeoutMs = 15;
+    let elapsed = 0;
+    const bytes = encoder.encode(JSON.stringify(duplicate));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    try {
+      const { dispatch } = setup(async () => {
+        elapsed = timeoutMs - 1;
+        return boundedText(async (_limit, _signal, decoder) => {
+          const text = decoder.decode(bytes);
+          if (expires) elapsed = timeoutMs;
+          return text;
+        });
+      }, { timeoutMs });
+      const result = dispatch(job);
+      await vi.advanceTimersByTimeAsync(1); // Run the pre-fetch yield, leaving the deadline timer pending.
+      expect(await result).toMatchObject(expires
+        ? { status: 'retryable', reason: 'timeout' }
+        : { status: 'success', outcome: duplicate.outcome });
+    } finally {
+      now.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['before authorization', 'during authorization'])(
     'dispatch-starts-fetch-after-caller-abort never sends a request when aborted %s',
     async (when) => {

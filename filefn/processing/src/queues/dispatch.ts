@@ -226,7 +226,7 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
     const timer = setTimeout(() => stop('timeout'), timeoutMs);
     try {
       const result = await Promise.race([interrupted, run().catch(() => retry('network-error'))]);
-      return signal.aborted ? retry(signal.reason) : result;
+      return signal.aborted || performance.now() >= deadline ? retry(signal.reason ?? 'timeout') : result;
     } finally {
       clearTimeout(timer);
       caller?.removeEventListener('abort', abort);
