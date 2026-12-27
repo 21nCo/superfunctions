@@ -208,6 +208,23 @@ describe("managed DataFn client lifecycle", () => {
     expect(resource.dispose).toHaveBeenCalledTimes(1);
   });
 
+  it("aborts a failed creation and allows a later transition", async () => {
+    const error = new Error("test creation failure");
+    const create = vi.fn(async (context: string, _signal: AbortSignal) => adapter(context));
+    create.mockRejectedValueOnce(error);
+    const manager = createManagedDatafnClient({ create });
+
+    await expect(manager.transition("test-failed")).rejects.toBe(error);
+    expect(create.mock.calls[0]?.[1].aborted).toBe(true);
+    expect(manager.getCurrent()).toBeUndefined();
+
+    const generation = await manager.transition("test-recovered");
+    expect(generation?.client).toBe("test-recovered");
+    expect(generation?.signal.aborted).toBe(false);
+    expect(manager.getCurrent()).toBe(generation);
+    await manager.dispose();
+  });
+
   it.each([false, true])("retires a throwing client getter (preparation fails: %s)", async (preparationFails) => {
     const getterError = new Error("test client getter failure");
     const preparationError = new Error("test durability failure");

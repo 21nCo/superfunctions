@@ -137,7 +137,13 @@ export function createManagedDatafnClient<Context, Client>(
         await retire();
         if (request.signal.aborted || context === null) return undefined;
 
-        const adapter = await options.create(context, request.signal);
+        let adapter: ManagedDatafnClientAdapter<Client>;
+        try {
+          adapter = await options.create(context, request.signal);
+        } catch (error) {
+          request.abort();
+          throw error;
+        }
         owned = { adapter };
         if (!request.signal.aborted) {
           let client: Client;
