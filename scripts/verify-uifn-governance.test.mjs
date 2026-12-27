@@ -510,6 +510,21 @@ test('artifactRoot re-hashes every artifact', (t) => {
   }
 });
 
+test('artifactRoot rejects nonstrings before serialization', () => {
+  const evidence = completeEvidence();
+  const invalidRoots = {
+    bigint: 10n,
+    'boxed string': Object(tmpdir()),
+    'object with toJSON': { toJSON() { throw new Error('invalid artifactRoot was serialized'); } },
+  };
+
+  for (const [name, artifactRoot] of Object.entries(invalidRoots)) {
+    assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-options-invalid' },
+    ], name);
+  }
+});
+
 test('artifactRoot never hashes another file than the one a path names', (t) => {
   const artifactRoot = mkdtempSync(path.join(tmpdir(), 'uifn-evidence-paths-'));
   t.after(() => rmSync(artifactRoot, { recursive: true, force: true }));

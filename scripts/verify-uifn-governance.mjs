@@ -484,6 +484,10 @@ const verifyEvidenceSource = `
 `;
 
 function verifyEvidenceSync(record, options) {
+  // The child expects a primitive string, and JSON can change or reject other values.
+  if (typeof options.artifactRoot !== 'string') {
+    return { failures: [{ code: 'EVIDENCE_OPTIONS_INVALID', detail: { invalid: ['artifactRoot'] } }] };
+  }
   const nodeEntry = pathToFileURL(resolvePackage('@superfunctions/evidence/node')).href;
   const child = spawnSync(process.execPath, ['--input-type=module', '--eval', verifyEvidenceSource, nodeEntry], {
     input: JSON.stringify({ record, options }),
