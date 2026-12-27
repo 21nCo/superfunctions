@@ -7,7 +7,7 @@ import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
 import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
 import type { ReadLimitRefill, ReadUsageLimit, StoredUsageMeter } from './usage.js';
-import { assertLegacyUsageWrite, assertLimitRefills, catalogRefills, countInPeriod, limitRefill } from './usage-period.js';
+import { assertLegacyQuotaResource, assertLimitRefills, catalogRefills, countInPeriod, limitRefill } from './usage-period.js';
 import {
   applyGrants,
   insertGrant,
@@ -614,6 +614,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       requestedBytes: number;
       resource?: string;
     }) => {
+      assertLegacyQuotaResource(deps.catalog, input.resource ?? 'storage');
       assertNonNegativeFiniteAmount(input.requestedBytes, 'requestedBytes');
       const subject = {
         principalId: input.principalId,
@@ -622,23 +623,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const resource = input.resource ?? 'storage';
       // Status and limit come from one entitlements read, so a grant ending between reads cannot mix them.
       const billingAccount = await findBillingAccountForSubject(deps, requireSubject(subject));
-      const readMeter = async () => billingAccount && usageStorage.get({ billingAccountId: billingAccount.id, resource });
-      // A count and a limit of different plans must not meet: when the resource can
-      // refill, the meter has to be the same before and after the entitlements read.
-      const refills = catalogRefills(deps.catalog, resource);
-      let meter = refills ? await readMeter() : null;
-      let entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
-      for (let attempt = 1; refills; attempt += 1) {
-        const before = meter;
-        meter = await readMeter();
-        if (meter?.usageRevision === before?.usageRevision && meter?.current === before?.current) {
-          break;
-        }
-        if (attempt === 50) {
-          throw createBillFnError({ code: 'BILLFN_CONFLICT', message: `Unable to check usage for ${resource} after multiple retries` });
-        }
-        entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
-      }
+      const entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
       if (!billingAccount || !entitlements || entitlements.status === 'inactive') {
         return {
           allowed: false,
@@ -647,10 +632,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           reason: 'subscription_inactive'
         };
       }
-      if (!refills) {
-        meter = await readMeter();
+      const meter = await usageStorage.get({ billingAccountId: billingAccount.id, resource });
+      if (meter) {
+        assertLegacyQuotaResource(deps.catalog, meter.resource);
       }
-      const current = shownUsage(entitlements, meter);
+      const current = meter?.current ?? 0;
       const limit = entitlements.limits[resource] ?? 0;
       if (!usageFits(current, meter?.reserved ?? 0, input.requestedBytes, limit)) {
         return {
@@ -672,7 +658,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       bytes: number;
       resource?: string;
     }) => {
-      assertLegacyUsageWrite(deps.catalog, input.resource ?? 'storage');
+      assertLegacyQuotaResource(deps.catalog, input.resource ?? 'storage');
       const subject = {
         principalId: input.principalId,
         tenantId: input.tenantId
@@ -6881,7 +6867,7 @@ async function updateUsageMeter(
     }
     if (existing) {
       // The database can treat names as equal that differ here, such as in trailing spaces.
-      assertLegacyUsageWrite(deps.catalog, existing.resource);
+      assertLegacyQuotaResource(deps.catalog, existing.resource);
     }
 
     if (!existing) {

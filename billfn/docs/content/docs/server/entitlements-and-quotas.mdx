@@ -71,7 +71,7 @@ await billfn.services.grants.create({
 
 ## Quota Provider
 
-`quotaProvider.checkQuota` checks the current limit, including active reservations. For an action that requires a guaranteed slot, reserve quota before doing the work.
+`quotaProvider.checkQuota` checks the current limit, including active reservations. For an action that requires a guaranteed slot, reserve quota before doing the work. It refuses [limits that refill](#limits-that-refill).
 
 Use reservations on meters where every quota-gated writer follows this flow. Direct usage records and legacy signed adjustments can consume available quota without a hold.
 
@@ -117,13 +117,20 @@ const plan = {
 
 Here `api_requests` allows 1,000 per month and `storage` never refills. `createBillFn` throws `BILLFN_VALIDATION_ERROR` for an unknown rule, for a resource that is not in the same plan's `limits`, or for one that another limit spells in a different case.
 
-- Usage counts in the month in which it is committed or recorded. `getUsage`, `GET /usage` and `quotaProvider` show the count of the present month.
+Do not give a refill rule to a resource that FileFn charges, which is `storage` by default. FileFn checks and records its usage through `quotaProvider`, which does not support limits that refill yet: every upload would fail, and so would the credit for a deleted file.
+
+- Usage counts in the month in which it is committed or recorded. `getUsage`, `GET /usage` and `quotaProvider.getUsage` show the count of the present month.
 - A hold that is open when the month ends keeps its room in the new month until it is committed, released or expired. A commit then counts in the new month.
 - A changed limit or plan applies to the count of the present month. A raise gives room at once. After a cut below the count, new reservations are refused until the next month.
 - The refill rule applies as soon as the catalog has it. A paid account's limit is stored with its entitlements: after you change a limit in the catalog, call `recomputeEntitlements` for the accounts that should get it at once.
 - When a limit starts to refill, its old total no longer counts. When it stops refilling, the count continues from where it is. If it starts again in a month in which it already refilled, that count is kept.
 - A repeated idempotency key still counts once in a later month.
-- `quotaProvider.recordUsage` throws `BILLFN_VALIDATION_ERROR` for a resource that any plan in the catalog refills, and writes nothing. Its signed adjustments belong to no month. Use `billfn.recordUsage`, or reserve and commit. `quotaProvider.checkQuota` and `quotaProvider.getUsage` still work and show the present month.
+- The legacy calls `quotaProvider.checkQuota` and `quotaProvider.recordUsage` refuse a resource that any plan in the catalog refills, also for an account whose own plan does not refill it. They read and write nothing. The signed adjustments belong to no month, and a check without the record would let usage through uncounted. Use reserve and commit, or `billfn.recordUsage`. `quotaProvider.getUsage` still works and shows the present month. The error has `status` 400 and `code` `BILLFN_VALIDATION_ERROR`, with this message:
+
+  ```text
+  quotaProvider.checkQuota and quotaProvider.recordUsage do not support api_requests, because a plan refills it; use billfn.reserveUsage and commitUsage, or billfn.recordUsage
+  ```
+
 - A server whose clock is a few seconds behind counts in the month the meter already has.
 
 Upgrade every process that runs BillFn on the database, including scheduled jobs, before the catalog uses `limitRefills`. An older version adds to the total of an earlier month and checks quotas against it. Stop usage writes for these resources while processes run different catalogs. See the [upgrade order](/docs/reference/schema#schema-9-to-10-limits-that-refill).

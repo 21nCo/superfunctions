@@ -73,7 +73,7 @@ Upgrade in this order:
 
 1. Add the column.
 2. Upgrade every process that runs BillFn on this database, including scheduled jobs.
-3. Move every writer of those resources from `quotaProvider.recordUsage` to `billfn.recordUsage`, or to reserve and commit.
+3. For the resources that will refill, replace both `quotaProvider.checkQuota` and `quotaProvider.recordUsage` with reserve and commit, or with `billfn.recordUsage`. Both refuse these resources. A resource that FileFn charges cannot be moved yet, so do not give it a refill rule.
 4. Add `limitRefills` to the catalog.
 
 Processes that run different catalogs do not agree on when a limit refills, so usage recorded meanwhile can be dropped by the first refill. Stop usage writes for the resources that refill until every process has the new catalog, both when you add a rule and when you remove one. After the writes have stopped and before the switch, run `billfn.services.events.dispatch()` once: it completes interrupted reservations, which a reader on the old catalog could otherwise complete, and refill, in a new month.

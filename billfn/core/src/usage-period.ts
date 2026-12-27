@@ -63,15 +63,19 @@ export function countInPeriod(
 export const samePeriod = (left: Date, right: Date) => calendarMonthStart(left) === calendarMonthStart(right);
 
 /**
- * Refuses `quotaProvider.recordUsage` for a resource that any plan refills. Its
- * signed writes know no period, so they would add to the total of an earlier
- * month. The plan of the account does not matter, because it can change.
+ * Refuses a resource that any plan refills to `quotaProvider.checkQuota` and
+ * `quotaProvider.recordUsage`. The signed writes know no period, so they would
+ * add to the total of an earlier month. The check is refused with them: a caller
+ * such as FileFn stores a file between the two, and would store it uncounted.
+ * The plan of the account does not matter, because it can change. Trailing
+ * spaces do not either, because some databases ignore them.
  */
-export function assertLegacyUsageWrite(catalog: BillFnCatalog, resource: string) {
-  if (catalogRefills(catalog, resource)) {
+export function assertLegacyQuotaResource(catalog: BillFnCatalog, resource: string) {
+  if (catalog.plans.some(({ limitRefills }) =>
+    Object.keys(limitRefills ?? {}).some((name) => sameName(name.trimEnd(), resource.trimEnd())))) {
     throw createBillFnError({
       code: 'BILLFN_VALIDATION_ERROR',
-      message: `quotaProvider.recordUsage cannot write ${resource}, because a plan refills it; use billfn.recordUsage, or reserveUsage and commitUsage`
+      message: `quotaProvider.checkQuota and quotaProvider.recordUsage do not support ${resource}, because a plan refills it; use billfn.reserveUsage and commitUsage, or billfn.recordUsage`
     });
   }
 }

@@ -34,10 +34,15 @@ async function setup({ db = memoryAdapter() as Adapter, planKey = 'ten', start =
         const usage = await billfn.getUsage(subject, 'api_requests');
         const listed = await billfn.getUsage(subject);
         const quota = await billfn.quotaProvider.getUsage(subject.principalId, undefined, 'api_requests');
-        const check = await billfn.quotaProvider.checkQuota({ ...subject, resource: 'api_requests', requestedBytes: 0 });
+        const check = billfn.quotaProvider.checkQuota({ ...subject, resource: 'api_requests', requestedBytes: 0 });
+        if (catalog.plans.some(({ limitRefills }) => limitRefills)) {
+          await expect(check).rejects.toMatchObject({ code: 'BILLFN_VALIDATION_ERROR' });
+        } else {
+          await expect(check).resolves.toMatchObject({ current: quota.current });
+        }
         if (!usage.ok || !listed.ok) throw new Error('expected success');
         const item = listed.data.usage.find(({ resource }) => resource === 'api_requests');
-        expect([item?.current, quota.current, check.current]).toEqual(Array(3).fill(usage.data.usage[0]?.current ?? 0));
+        expect([item?.current, quota.current]).toEqual(Array(2).fill(usage.data.usage[0]?.current ?? 0));
         return quota.current;
       }
     };
@@ -559,44 +564,6 @@ describe('a change between the read and the write of one attempt', () => {
 
 });
 
-it('does not check a refilled count against the limit of an earlier plan', async () => {
-  const base = memoryAdapter() as Adapter;
-  const env = await setup({ db: base, planKey: 'running', start: DECEMBER });
-  await env.record(8);
-  let armed = true;
-  const { billfn } = env.server({ adapter: hookCalls(base, {
-    async afterFindMany(model) {
-      if (!armed || model !== 'entitlementGrants') return;
-      armed = false;
-      await switchPlan(base, 'two');
-      await env.record(1);
-    }
-  }) });
-  await expect(billfn.quotaProvider.checkQuota({ ...subject, resource: 'api_requests', requestedBytes: 5 }))
-    .resolves.toMatchObject({ allowed: false });
-  expect(armed).toBe(false);
-});
-
-it('does not check an old count against the limit of a newer plan', async () => {
-  const base = memoryAdapter() as Adapter;
-  const env = await setup({ db: base, planKey: 'two' });
-  await env.record(1);
-  env.to(DECEMBER);
-  let armed = true;
-  const { billfn } = env.server({ adapter: hookCalls(base, {
-    async beforeFindMany(model) {
-      if (!armed || model !== 'entitlementGrants') return;
-      armed = false;
-      await env.record(8);
-      await switchPlan(base, 'running');
-    }
-  }) });
-  // Four units fit neither the limit of two nor the two units left of ten.
-  await expect(billfn.quotaProvider.checkQuota({ ...subject, resource: 'api_requests', requestedBytes: 4 }))
-    .resolves.toMatchObject({ allowed: false, current: 8, limit: 10 });
-  expect(armed).toBe(false);
-});
-
 it('lists every resource in the same month', async () => {
   const base = memoryAdapter() as Adapter;
   const catalog: BillFnCatalog = { plans: [{ ...plan('ten', 10), limitRefills: { api_requests: 'calendar_month', storage: 'calendar_month' } }] };
@@ -644,7 +611,7 @@ it('keeps the count for a removed rule when a cleanup runs before the switch', a
   await expect(switched.shown()).resolves.toBe(6);
 });
 
-describe('the legacy writer', () => {
+describe('the legacy quota calls', () => {
   it.each(['ten', 'running'])('refuses a resource that any plan refills, for an account on plan %s', async (planKey) => {
     const env = await setup({ planKey });
     await env.record(6);
@@ -656,6 +623,58 @@ describe('the legacy writer', () => {
     }
     expect([await env.meter(), await env.ledger()]).toEqual(before);
     await expect(env.shown()).resolves.toBe(6);
+  });
+
+  // The plan or the month can change right after the check, so it must not answer at all.
+  it.each(['api_requests', 'API_REQUESTS', 'api_requests '])('refuse %j without a query, and complete no pending write', async (resource) => {
+    const base = memoryAdapter() as Adapter;
+    const env = await setup({ db: base });
+    await env.record(6);
+    await expect(env.server({ adapter: stopsAfterAdmit(base) }).reserve('test-stopped', 3, 30 * 86_400)).rejects.toThrow('test process stopped');
+    env.to(DECEMBER);
+    const before = await env.meter();
+    let queries = 0;
+    const { quotaProvider } = env.server({ adapter: new Proxy(base, {
+      get(target, key) {
+        const value = Reflect.get(target, key);
+        return typeof value !== 'function' ? value : (...args: unknown[]) => {
+          queries += 1;
+          return value.apply(target, args);
+        };
+      }
+    }) }).billfn;
+    for (const call of [
+      () => quotaProvider.checkQuota({ ...subject, resource, requestedBytes: 5 }),
+      () => quotaProvider.recordUsage({ ...subject, resource, bytes: 5 })
+    ]) {
+      await expect(call()).rejects.toMatchObject({ code: 'BILLFN_VALIDATION_ERROR', status: 400, message: expect.stringContaining(resource) });
+    }
+    expect(queries).toBe(0);
+    await expect(env.meter()).resolves.toEqual(before);
+    expect(before?.pendingUsageAt).toBeTruthy();
+  });
+
+  // FileFn checks the quota, stores the file, and records its size afterwards.
+  it.each([
+    ['stop at the limit when storage never refills', false, 2, 20],
+    ['store nothing when storage refills', true, 0, 0]
+  ])('%s', async (_name, refills, files, current) => {
+    const env = await setup();
+    const { quotaProvider } = env.server({ catalog: { plans: [{
+      ...plan('ten', 10), limits: { storage: 20 }, limitRefills: refills ? { storage: 'calendar_month' } : undefined
+    }] } }).billfn;
+    const stored: number[] = [];
+    const upload = async (size: number) => {
+      if (!(await quotaProvider.checkQuota({ ...subject, requestedBytes: size })).allowed) throw new Error('quota exceeded');
+      stored.push(size);
+      await quotaProvider.recordUsage({ ...subject, bytes: size });
+    };
+    const outcomes = await [10, 10, 10, 10].reduce(async (done, size) =>
+      [...await done, await upload(size).then(() => 'stored', (error: Error) => error.message)], Promise.resolve<string[]>([]));
+    expect(stored).toHaveLength(files);
+    expect(outcomes.filter((outcome) => outcome === 'stored')).toHaveLength(files);
+    expect(outcomes.at(-1)).toMatch(refills ? /do not support storage/ : /quota exceeded/);
+    await expect(quotaProvider.getUsage(subject.principalId)).resolves.toEqual({ current, limit: 20 });
   });
 
   it('creates no billing account for a refused write', async () => {
@@ -702,12 +721,6 @@ describe('the legacy writer', () => {
       .rejects.toMatchObject({ code: 'BILLFN_VALIDATION_ERROR' });
     await expect(env.meter()).resolves.toMatchObject({ current: 6, periodStart: NOVEMBER });
     await expect(env.ledger()).resolves.toHaveLength(1);
-  });
-
-  it('refuses every spelling of a resource that refills', async () => {
-    const env = await setup();
-    await expect(env.billfn.quotaProvider.recordUsage({ ...subject, resource: 'API_REQUESTS', bytes: 0 }))
-      .rejects.toMatchObject({ code: 'BILLFN_VALIDATION_ERROR' });
   });
 });
 
