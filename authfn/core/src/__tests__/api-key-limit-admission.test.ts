@@ -132,10 +132,28 @@ describe('buckets', () => {
     expect(await verify(secret)).toBe('allowed');
   });
 
+  it.each([1, 2])('keeps the count of a window that is made longer, at cost %i, after the shorter one ended', async (cost) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+    // This store lets entries expire by the same clock.
+    const store = Object.assign(createMemoryAtomicKVStore(), { incrIfAtMost: undefined as never }) as SqlAtomicKVStore;
+    if (cost > 1) store.incrIfAtMost = async () => { throw new Error('Not used with these windows'); };
+    const { issue, codes, limit, verify } = await start(false, { atomicStore: store, cost: () => cost });
+    const { keyId, secret } = await issue();
+    await limit(keyId, 2 * cost, 60);
+    expect(await codes(secret, 2)).toEqual(['allowed', 'allowed']);
+    await limit(keyId, 2 * cost, 3_600);
+    for (const seconds of [61, 3_599]) {
+      vi.setSystemTime(NOW.getTime() + seconds * 1_000);
+      expect(await verify(secret)).toBe('rate_limited');
+    }
+    vi.setSystemTime(NOW.getTime() + 3_600_000);
+    expect(await verify(secret)).toBe('allowed');
+  });
+
   it('keeps owners, tenants and installations with the same key ID apart, and no root key', async () => {
     const { config, atomicStore, issue, server } = await start();
     const { keyId } = await issue();
-    const root = { keyId: 'key_test-root', rootScope: { type: 'installation' } } as const;
+    const root: Parameters<ApiKeyAdmission>[0]['root'] = { keyId: 'key_test-root', rootScope: { type: 'installation' } };
     const ask = (admission: ApiKeyAdmission, userId: string | null, externalIdentity: string | null, asking = root) =>
       admission({ key: { keyId, userId, externalIdentity, expiresAt: null }, root: asking });
     const owners: Array<[string | null, string | null]> = [
@@ -227,7 +245,7 @@ describe('failures', () => {
     await expect(verify(secret, changed)).rejects.toMatchObject(SERVICE_ERROR);
   });
 
-  it('gives up on a store that never answers, and does not hold up the key afterwards', async () => {
+  it('gives up on a store that never answers', async () => {
     const store = sqlStore();
     const { issue, verify } = await start(false, { atomicStore: store });
     const { secret } = await issue();
@@ -235,9 +253,23 @@ describe('failures', () => {
     const read = vi.spyOn(store, 'get').mockImplementationOnce(() => new Promise(() => undefined));
     const stuck = verify(secret).catch((error: unknown) => error);
     await vi.waitFor(() => expect(read).toHaveBeenCalled(), { interval: 1 });
-    await vi.advanceTimersByTimeAsync(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS + 100);
+    await vi.advanceTimersByTimeAsync(AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
     expect(await stuck).toMatchObject(SERVICE_ERROR);
+  });
+
+  it('does not hold up a key behind a request that never ends, without a timer of that request', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: NOW });
+    const store = sqlStore();
+    const { issue, verify } = await start(false, { atomicStore: store });
+    const { secret } = await issue();
+    const read = vi.spyOn(store, 'get').mockImplementationOnce(() => new Promise(() => undefined));
+    void verify(secret).catch(() => undefined);
+    await vi.waitFor(() => expect(read).toHaveBeenCalled(), { interval: 1 });
+    // Only the clock moves: no timer fires.
+    vi.setSystemTime(Date.now() + AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS);
     expect(await verify(secret)).toBe('allowed');
+    expect(await verify(secret)).toBe('allowed');
+    expect(await verify(secret)).toBe('rate_limited');
   });
 
   it.each([

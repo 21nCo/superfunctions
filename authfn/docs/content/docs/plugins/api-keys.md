@@ -319,15 +319,15 @@ const auth = authApp.createServer({
 });
 ```
 
-Create the store's table first, with `SQL_ATOMIC_KV_DDL` from the same module. Create the step once, with the server's `database` and `apiKeyRateLimit`, and its `namespace` if you set one.
+`createSqlAtomicKVStore` is in `@superfunctions/db` 0.4.0 and later. AuthFn's install command names 0.3.4, which does not have it; to keep that version for your database adapter, install the newer one beside it under another name, such as `npm install sf-atomic-store@npm:@superfunctions/db@^0.4.0`, and import the store from there. Create its table first, with `SQL_ATOMIC_KV_DDL` from the same module. Create the step once, with the server's `database` and `apiKeyRateLimit`, and its `namespace` if you set one.
 
 - **Several servers need one shared `atomicStore`.** The counts are in the store, so servers that share it cannot pass a limit together. With a store in the memory of each server, every server admits the full limit.
 - **You pass the store, not a limiter.** The step makes its own limiter from `@superfunctions/middleware`, always in strict mode, so a missing or failing store can never admit a request.
 - **Each key has its own count**, whichever root key asks and whichever of your APIs it is for. Keys of different owners, external identities or AuthFn namespaces never share one. Installations that share a store need different namespaces.
 - **A new key starts a new count**, also one from [rotation](#rotating-a-key). An owner who creates keys gets a full limit with each, so limit the number of keys, or count per owner in a step of your own, if that matters.
-- **A changed limit applies to the next request.** The step reads the limit for each request it is asked about, and the count goes on: a lowered limit can refuse at once, and a raised one admits again at once. Refused requests are not counted.
-- **A window starts with a key's first request** and ends `windowSeconds` later; the next request starts a new one.
-- **It fails closed.** When the limit cannot be read or the store fails, or an answer takes longer than 3 seconds, the check fails with `AUTHFN_INTERNAL_ERROR`. The same happens now and then when several servers get a burst of requests for one key at the same moment and one of them cannot store its count in 16 attempts. Retry such an answer. The step is not created, with `AUTHFN_CONFIG_INVALID`, without `apiKeyRateLimit` or without an `atomicStore` that has `compareAndSet`.
+- **A changed limit applies to the next request.** The step reads the limit for each request it is asked about, and the count goes on, also in a window that you make longer: a lowered limit can refuse at once, and a raised one admits again at once. Refused requests are not counted.
+- **A window starts with a key's first request** and ends `windowSeconds` later; the next request starts a new one. The store keeps one small entry per key, without an expiry.
+- **It fails closed.** When the limit cannot be read or the store fails, or an answer takes longer than 3 seconds, the check fails with `AUTHFN_INTERNAL_ERROR`. The same happens now and then when several servers get a burst of requests for one key at the same moment and one of them cannot store its count in 16 attempts. Retry such an answer. A check that failed because it took too long can still have been counted. The step is not created, with `AUTHFN_CONFIG_INVALID`, without `apiKeyRateLimit` or without an `atomicStore` that has `compareAndSet`.
 - **What it costs.** Each request reads the key once more, calls `ownerDefault` for an owned key without its own setting, and makes at least two calls to the store. The [verification cache](#verification-cache) does not change that.
 
 A request takes 1 from the limit. To charge some keys more, choose the cost on your server:
@@ -339,7 +339,7 @@ createApiKeyRateLimitAdmission({ database, apiKeyRateLimit }, {
 });
 ```
 
-`cost` gets what the admission step gets, and nothing the client sent. It returns a whole number from 1 to 1,000,000; anything else fails the check. A cost above 1 needs a store with `incrIfAtMost`, such as `createSqlAtomicKVStore`. One above the limit itself is always refused.
+`cost` gets what the admission step gets, and nothing the client sent. It returns a whole number from 1 to 1,000,000; anything else fails the check. A cost above 1 needs a store with `incrIfAtMost`: `createSqlAtomicKVStore` has it from `@superfunctions/db` 0.5.0 on, and with an older one every such check fails. One above the limit itself is always refused.
 
 To combine it with a check of your own, call both. The first refusal wins, and what the first step counted stays counted:
 
