@@ -39,17 +39,40 @@ function reachableEntries() {
   return [...seen];
 }
 
-const parse = (version) => version.split("-")[0].split(".").map(Number);
+/** Reads a version as SemVer orders it: build metadata is ignored, a prerelease suffix is kept. */
+function parse(version) {
+  const [precedence] = version.split("+");
+  const [core] = precedence.split("-");
+  return { numbers: core.split(".").map(Number), prerelease: precedence !== core };
+}
+
+const majorOf = (version) => parse(version).numbers[0];
+
+/** Whether `version` is in the floor's major line and not below it. Every floor is a stable release. */
+function isPatched(version, floor) {
+  const { numbers, prerelease } = parse(version);
+  const [major, minor, patch] = numbers;
+  const [floorMajor, floorMinor, floorPatch] = parse(floor).numbers;
+  if (major !== floorMajor) return false;
+  if (minor !== floorMinor) return minor > floorMinor;
+  if (patch !== floorPatch) return patch > floorPatch;
+  return !prerelease;
+}
 
 function assertPatched(path, floor) {
   const { version } = packages[path];
-  const [major, minor, patch] = parse(version);
-  const [floorMajor, floorMinor, floorPatch] = parse(floor);
-  assert.ok(
-    major === floorMajor && (minor > floorMinor || (minor === floorMinor && patch >= floorPatch)),
-    `${path} is ${version}; expected ${floorMajor}.x at or above ${floor}`,
-  );
+  assert.ok(isPatched(version, floor), `${path} is ${version}; expected ${majorOf(floor)}.x at or above ${floor}`);
 }
+
+test("versions compare with a floor by SemVer precedence", () => {
+  const floor = "5.9.4";
+  for (const version of ["5.9.4", "5.9.4+build.1", "5.9.4+build-1", "5.9.5-rc.1", "5.9.10", "5.10.0"]) {
+    assert.equal(isPatched(version, floor), true, `${version} is at or above ${floor}`);
+  }
+  for (const version of ["5.9.4-rc.1", "5.9.4-rc.1+build.1", "5.9.4-0", "5.9.3", "5.9.3+build.1", "5.8.9", "4.9.9", "6.0.0"]) {
+    assert.equal(isPatched(version, floor), false, `${version} is not a patched 5.x`);
+  }
+});
 
 const entries = reachableEntries();
 
@@ -62,10 +85,10 @@ for (const [name, floor] of Object.entries(direct)) {
 }
 
 for (const [name, floor] of reachable) {
-  test(`every ${name} ${parse(floor)[0]}.x the docs can load is at or above ${floor}`, () => {
+  test(`every ${name} ${majorOf(floor)}.x the docs can load is at or above ${floor}`, () => {
     const copies = entries.filter((path) =>
-      path.endsWith(`node_modules/${name}`) && parse(packages[path].version)[0] === parse(floor)[0]);
-    assert.ok(copies.length > 0, `no ${name} ${parse(floor)[0]}.x is reachable; update this list`);
+      path.endsWith(`node_modules/${name}`) && majorOf(packages[path].version) === majorOf(floor));
+    assert.ok(copies.length > 0, `no ${name} ${majorOf(floor)}.x is reachable; update this list`);
     for (const path of copies) assertPatched(path, floor);
   });
 }
