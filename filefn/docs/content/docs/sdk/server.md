@@ -38,8 +38,9 @@ interface FileFn extends FileProvider {
 
 ## `FileFnConfig`
 
-For `createServer()`, use the runtime options below and pass `namespace` to `filefn()`. To enable related paging,
-set `relatedPaging: true` on that declaration and pass `fileApp.getSchema()` to the adapter. See [DB adapters](../adapters/db).
+Pass `database` to `createServer()` and `namespace` to `filefn()`. The `db` alias is available only in `createFileFn()`.
+To enable related paging, set `relatedPaging: true` on the declaration and pass `fileApp.getSchema()` to the adapter.
+See [DB adapters](../adapters/db).
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -295,6 +296,7 @@ See [Core Concepts › Events](../core-concepts/events).
 import {
   composeAuthorizers,
   createDefaultAuthorizer,
+  filefn,
   type AuthorizerStrategy,
 } from "@filefn/server";
 

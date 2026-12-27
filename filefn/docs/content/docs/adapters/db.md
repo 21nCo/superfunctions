@@ -25,20 +25,38 @@ import { filefn } from "@filefn/server";
 export const fileApp = filefn({ namespace: "filefn" });
 ```
 
-`fileApp.getSchema()` returns the schema version and seven table descriptors. Point the CLI at that module
-without importing your server setup. For example, in `superfunctions.config.mjs`:
+`fileApp.getSchema()` returns the schema version and seven table descriptors. For `generate-schema`, point the
+CLI at that module without importing your server setup. For example, in `superfunctions.schema.config.mjs`:
 
 ```js
 export default { libraries: ["./filefn-app.ts"] };
 ```
 
 ```bash
-npx superfunctions generate-schema --config superfunctions.config.mjs --library filefn --adapter drizzle --dialect postgres
+npx superfunctions generate-schema --config superfunctions.schema.config.mjs --library filefn --adapter drizzle --dialect postgres
 ```
 
-For Drizzle, generate the dialect-specific table definitions with your host schema tooling (the repository’s `@superfunctions/cli` provides `generate-schema`) and import the generated `schema` registry. Construct `drizzle(client, { schema })`, then pass that instance to `drizzleAdapter`. The registry is required at runtime even after SQL migrations have created the tables.
+The generated Drizzle module exports each table individually. Import the module as a namespace to pass all seven tables to Drizzle:
+
+```ts
+import * as schema from "./superfunctions/filefn-schema.js";
+
+const db = drizzle(client, { schema });
+```
+
+Pass that instance to `drizzleAdapter`. The registry is required at runtime even after SQL migrations have created the tables.
 
 Schema generation writes table definitions. Review them in your host's migration tooling and apply the migration before serving FileFn requests. The Drizzle adapter reports `schema.migrations: false`; it does not implement automatic DDL. Use the same declaration for generation and startup so the namespace agrees.
+
+If you use only the declaration, give the generated table definitions to your host migration tool to generate the
+SQL. To keep using the Superfunctions migration command, put the target database adapter and a `libraries` entry
+for your legacy `createFileFn({ namespace: "filefn", database, storage })` module in a separate config. Use the same
+namespace as the declaration. The migration command reads the legacy call from source, so that module can stay
+out of your runtime imports.
+
+```bash
+npx superfunctions generate-migration filefn --config superfunctions.migration.config.mjs
+```
 
 To opt into [related paging](../core-concepts/visibility#listing), put `relatedPaging: true` in `filefn()` and
 supply `adapterSchema: fileApp.getSchema()` to a supported adapter (memory or Drizzle on PostgreSQL). Use

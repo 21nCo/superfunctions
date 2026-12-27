@@ -1,11 +1,14 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { wrapWithSchema } from '@superfunctions/db';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { describe, expect, it, vi } from 'vitest';
 import { createFileFn, filefn, type FileFnServerConfig } from '../src/index.js';
 import { uploadText } from './local-storage-harness.js';
+
+vi.mock('@superfunctions/db', { spy: true });
 
 describe('FileFn declaration', () => {
   it('describes seven tables without environment, networking or an adapter', () => {
@@ -58,9 +61,11 @@ describe('FileFn declaration', () => {
           policies: [{ name: 'text', contentTypes: ['text/plain'], visibility: 'private' }],
         };
         const { database: db, ...legacy } = options;
+        vi.mocked(wrapWithSchema).mockClear();
         const server = setup === 'declaration'
           ? app.createServer(options)
           : createFileFn({ ...legacy, namespace, db, ...(setup === 'legacy same adapter' && { database }) });
+        expect(wrapWithSchema).toHaveBeenCalledWith(database, schema);
         expect(server.getSchema()).toEqual(schema);
         if (relatedPaging) {
           const files = schema.schemas.find(({ modelName }) => modelName === 'files');
