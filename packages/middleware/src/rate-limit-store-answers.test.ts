@@ -99,8 +99,11 @@ describe('a database adapter as persistence', () => {
       expect(calls.upsert).not.toHaveBeenCalled();
     });
 
-  it.each([true, false, 1n, Number.NaN, '', 'soon', {}, [], [1], new Date(Number.NaN),
-    { [Symbol.toStringTag]: 'Date', valueOf: () => 1 }])('fails the check for the expiry %s, and keeps the row', async (expiresAt) => {
+  it.each<[string, unknown]>([
+    ['true', true], ['false', false], ['a bigint', 1n], ['NaN', Number.NaN], ['no text', ''], ['other text', 'soon'],
+    ['an object', {}], ['an empty list', []], ['a list', [1]], ['no real date', new Date(Number.NaN)],
+    ['an object labelled Date', { [Symbol.toStringTag]: 'Date', valueOf: () => 1 }],
+  ])('fails the check for the expiry %s, and keeps the row', async (_name, expiresAt) => {
     const { calls, config } = adapter({ value: STATE, expiresAt });
     await expectStoreFailure(config, ANSWER_INVALID);
     expect([calls.delete.mock.calls.length, calls.upsert.mock.calls.length]).toEqual([0, 0]);
@@ -112,8 +115,11 @@ describe('a database adapter as persistence', () => {
     expect([calls.delete.mock.calls.length, calls.upsert.mock.calls.length]).toEqual([0, 0]);
   });
 
-  it.each([undefined, null, '1970-01-01T00:01:00.000Z', new Date(60_000), 60_000, 0,
-    runInNewContext('new Date(60000)'), Object.assign(new Date(60_000), { [Symbol.toStringTag]: 'Tagged' })])('counts on from a row with the expiry %j', async (expiresAt) => {
+  it.each<[string, unknown]>([
+    ['undefined', undefined], ['null', null], ['text', '1970-01-01T00:01:00.000Z'], ['a Date', new Date(60_000)],
+    ['milliseconds', 60_000], ['0', 0], ['a Date of another realm', runInNewContext('new Date(60000)')],
+    ['a labelled Date', Object.assign(new Date(60_000), { [Symbol.toStringTag]: 'Tagged' })],
+  ])('counts on from a row with the expiry %s', async (_name, expiresAt) => {
     const { config } = adapter({ value: '{"count":3,"windowStart":0}', expiresAt });
     expect(await check(create({ ...config, strict: true }))).toMatchObject({ allowed: true, remaining: 6 });
   });
