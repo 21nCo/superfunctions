@@ -1,4 +1,4 @@
-import { getRegionalChallengeCompletion } from './regional-client.js';
+import { bindRegionalChallengeCompletion } from './regional-client.js';
 import type {
   AuthFnClient,
   AuthFnErrorEnvelope,
@@ -114,7 +114,7 @@ export function createAuthFnSignInModel(
           kind: 'two-factor',
           challengeId,
           restartAt: step.kind === 'password' ? 'password' : 'email',
-          complete: getRegionalChallengeCompletion(result) ?? ((input) => client.completeTwoFactorChallenge(input))
+          complete: bindRegionalChallengeCompletion(result, (input) => client.completeTwoFactorChallenge(input))
         };
         return null;
       }

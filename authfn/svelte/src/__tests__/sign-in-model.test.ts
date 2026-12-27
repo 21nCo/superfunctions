@@ -152,9 +152,14 @@ describe('@authfn/svelte sign-in store', () => {
     expect(onRedirect).toHaveBeenCalledExactlyOnceWith(session);
   });
 
-  it.each(['password', 'email-otp'] as const)(
-    'completes the %s challenge in the issuing region after the active region changes',
-    async (method) => {
+  it.each([
+    { method: 'password', clientType: 'regional client' },
+    { method: 'email-otp', clientType: 'regional client' },
+    { method: 'password', clientType: 'app adapter' },
+    { method: 'email-otp', clientType: 'app adapter' }
+  ])(
+    'completes the $method challenge in the issuing region through the $clientType',
+    async ({ method, clientType }) => {
       const { fetch, replies } = createTransport();
       const client = createAuthFnRegionalClient({
         defaultRegionId: 'default',
@@ -162,9 +167,21 @@ describe('@authfn/svelte sign-in store', () => {
         storage: { get: async () => null, set: async () => {}, delete: async () => {} },
         clientOptions: { fetch }
       });
+      let appSession: AuthFnSession | undefined;
+      const completeTwoFactorChallenge = vi.fn<typeof client.completeTwoFactorChallenge>(async (input) => {
+        await Promise.resolve(); // An adapter may run async work and pass a fresh input object.
+        const result = await client.completeTwoFactorChallenge({ ...input });
+        if (result.ok) appSession = result.data.session;
+        return result;
+      });
+      const adapted = clientType === 'app adapter';
       let regionAtRedirect: string | undefined;
-      const onRedirect = vi.fn(() => { regionAtRedirect = client.getCurrentRegionId(); });
-      const store = createAuthFnSignInStore(client, { onRedirect });
+      let appSessionAtRedirect: AuthFnSession | undefined;
+      const onRedirect = vi.fn(() => {
+        regionAtRedirect = client.getCurrentRegionId();
+        appSessionAtRedirect = appSession;
+      });
+      const store = createAuthFnSignInStore(adapted ? { ...client, completeTwoFactorChallenge } : client, { onRedirect });
       const initialRegion = () => success({ regionId: 'default', authority: 'default.example.test' });
       if (method === 'email-otp') {
         replies.push(initialRegion());
@@ -192,6 +209,10 @@ describe('@authfn/svelte sign-in store', () => {
       expect(get(store)).toEqual({ step: 'signed-in', pending: false, error: null });
       expect(onRedirect).toHaveBeenCalledExactlyOnceWith(session);
       expect(regionAtRedirect).toBe('issuing');
+      if (adapted) {
+        expect(completeTwoFactorChallenge.mock.calls).toEqual([[{ challengeId, code }], [{ challengeId, code }]]);
+        expect(appSessionAtRedirect).toEqual(session);
+      }
     }
   );
 

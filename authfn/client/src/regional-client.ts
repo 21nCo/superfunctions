@@ -16,11 +16,13 @@ import type {
 const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_STORAGE_KEY = 'authfn:user-region-map';
 
-// Keep the route with the response that issued the challenge, without retaining abandoned challenges.
-const challengeCompletions = new WeakMap<AuthFnErrorEnvelope, AuthFnClient['completeTwoFactorChallenge']>();
+type CompleteChallenge = AuthFnClient['completeTwoFactorChallenge'];
 
-export function getRegionalChallengeCompletion(response: AuthFnErrorEnvelope) {
-  return challengeCompletions.get(response);
+// Keep the route with the response that issued the challenge, without retaining abandoned challenges.
+const challengeRoutes = new WeakMap<AuthFnErrorEnvelope, (complete: CompleteChallenge) => CompleteChallenge>();
+
+export function bindRegionalChallengeCompletion(response: AuthFnErrorEnvelope, complete: CompleteChallenge) {
+  return challengeRoutes.get(response)?.(complete) ?? complete;
 }
 
 export function createAuthFnRegionalClient(
@@ -29,6 +31,7 @@ export function createAuthFnRegionalClient(
   const storage = options.storage ?? createLocalStorageRegionStorage();
   const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   const clients = new Map<string, AuthFnClient & AuthFnSocialHandoffClient>();
+  const activeChallenges = new Set<{ challengeId: string; regionId: string }>();
   // One state for all regions, so that a change made in one drops an answer from another.
   const reuse = createSessionReuse(options.clientOptions?.sessionReuse);
   let currentRegionId = options.defaultRegionId;
@@ -214,15 +217,17 @@ export function createAuthFnRegionalClient(
     operation: (client: AuthFnClient) => Promise<T>
   ): Promise<T> => {
     const request = async (regionId: string): Promise<T> => {
-      const client = clientFor(regionId);
-      const response = await operation(client);
+      const response = await operation(clientFor(regionId));
       if (!response.ok && response.error.code === 'AUTHFN_2FA_REQUIRED') {
-        challengeCompletions.set(response, async (input) => {
-          const completed = await client.completeTwoFactorChallenge(input);
-          if (completed.ok && completed.data?.session?.type === 'session' && completed.data.session.id) {
-            currentRegionId = regionId;
+        challengeRoutes.set(response, (complete) => async (input) => {
+          // Scope the route to this attempt so an async adapter can delegate with a fresh input object.
+          const route = { challengeId: input.challengeId, regionId };
+          activeChallenges.add(route);
+          try {
+            return await complete(input);
+          } finally {
+            activeChallenges.delete(route);
           }
-          return completed;
         });
       }
       return response;
@@ -310,7 +315,14 @@ export function createAuthFnRegionalClient(
     revokeApiKey: (input) => clientFor(currentRegionId).revokeApiKey(input),
     enableTwoFactor: () => clientFor(currentRegionId).enableTwoFactor(),
     confirmTwoFactor: (input) => clientFor(currentRegionId).confirmTwoFactor(input),
-    completeTwoFactorChallenge: (input) => clientFor(currentRegionId).completeTwoFactorChallenge(input),
+    completeTwoFactorChallenge: async (input) => {
+      const route = [...activeChallenges].find(({ challengeId }) => challengeId === input.challengeId);
+      const completed = await clientFor(route?.regionId ?? currentRegionId).completeTwoFactorChallenge(input);
+      if (route && completed.ok && completed.data?.session?.type === 'session' && completed.data.session.id) {
+        currentRegionId = route.regionId;
+      }
+      return completed;
+    },
     disableTwoFactor: (input) => clientFor(currentRegionId).disableTwoFactor(input),
     lookupRegion: (input) => lookupCurrentRegion(input.identifier),
     getEnvironment: () => clientFor(currentRegionId).getEnvironment(),
