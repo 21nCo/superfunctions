@@ -186,9 +186,10 @@ function fromWorkingDirectory(path: string): string {
  * read them: into a new owner-only file beside `output`, which then replaces it
  * in one step. Writing into an existing file would keep its mode, and changing
  * the mode afterwards would leave the contents readable for a moment. Refuses a
- * drive that does not keep the mode. Known limit: a macOS drive that is set to
- * ignore owners still reports the mode, so this check cannot see it and other
- * users may read the file there. `output` must be absolute.
+ * drive that does not keep the mode. Known limit: a drive can report the mode
+ * but not enforce it, such as a macOS drive that is set to ignore owners or a
+ * Linux CIFS mount with `noperm`. This check cannot see that, and other users
+ * may read the file there. `output` must be absolute.
  */
 async function writeSecretFile(output: string, contents: string): Promise<void> {
   await assertReplaceable(output);
