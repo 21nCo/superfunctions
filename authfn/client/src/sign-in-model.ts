@@ -1,0 +1,165 @@
+import type {
+  AuthFnClient,
+  AuthFnErrorEnvelope,
+  AuthFnSession,
+  AuthFnSuccessEnvelope
+} from './types.js';
+
+export type AuthFnSignInClient = Pick<AuthFnClient,
+  'signInWithPassword' | 'sendOtp' | 'verifyOtp' | 'completeTwoFactorChallenge'>;
+
+type Step =
+  | { kind: 'password' | 'email' | 'signed-in' }
+  | { kind: 'email-code'; email: string }
+  | { kind: 'two-factor'; challengeId: string };
+
+export type AuthFnSignInError =
+  | 'invalid-email'
+  | 'missing-password'
+  | 'missing-code'
+  | 'invalid-credentials'
+  | 'invalid-email-code'
+  | 'expired-email-code'
+  | 'invalid-two-factor-code'
+  | 'request-failed'
+  | 'redirect-failed';
+
+export interface AuthFnSignInState {
+  readonly step: Step['kind'];
+  readonly pending: boolean;
+  readonly error: AuthFnSignInError | null;
+}
+
+export interface AuthFnSignInOptions {
+  /** Called once a sign-in has issued a cookie session, after any second factor. */
+  onRedirect(session: AuthFnSession): void | Promise<void>;
+}
+
+export interface AuthFnSignInModel {
+  getState(): AuthFnSignInState;
+  /** Subscribes to future changes. Read the current snapshot with getState(). */
+  subscribe(listener: (state: AuthFnSignInState) => void): () => void;
+  /** Starts over with the chosen method. Ignored while pending or after success. */
+  selectMethod(method: 'password' | 'email-otp'): void;
+  submitPassword(input: { email: string; password: string }): Promise<void>;
+  requestEmailCode(email: string): Promise<void>;
+  resendEmailCode(): Promise<void>;
+  submitEmailCode(code: string): Promise<void>;
+  submitTwoFactorCode(code: string): Promise<void>;
+}
+
+/** UI-neutral cookie sign-in. Credentials and challenge IDs stay out of snapshots. */
+export function createAuthFnSignInModel(
+  client: AuthFnSignInClient,
+  options: AuthFnSignInOptions
+): AuthFnSignInModel {
+  const listeners = new Set<(state: AuthFnSignInState) => void>();
+  let step: Step = { kind: 'password' };
+  let state: AuthFnSignInState = Object.freeze({ step: step.kind, pending: false, error: null });
+
+  function publish(pending: boolean, error: AuthFnSignInError | null): void {
+    state = Object.freeze({ step: step.kind, pending, error });
+    for (const listener of [...listeners]) listener(state);
+  }
+
+  async function run(action: () => Promise<AuthFnSignInError | null>): Promise<void> {
+    let error: AuthFnSignInError | null = 'request-failed';
+    try {
+      publish(true, null);
+      error = await action();
+    } catch {
+      // Custom clients can throw. The snapshot only exposes model-defined errors.
+    } finally {
+      publish(false, error);
+    }
+  }
+
+  async function finish(
+    result: AuthFnErrorEnvelope | AuthFnSuccessEnvelope<{ session: AuthFnSession | null } | { verified: true }>
+  ): Promise<AuthFnSignInError | null> {
+    if (!result.ok) {
+      const challengeId = result.error.details?.challengeId;
+      if (step.kind !== 'two-factor' && result.error.code === 'AUTHFN_2FA_REQUIRED' &&
+        typeof challengeId === 'string' && challengeId.trim()) {
+        step = { kind: 'two-factor', challengeId };
+        return null;
+      }
+      return signInError(result.error);
+    }
+
+    const data = result.data;
+    const session = data && 'session' in data ? data.session : null;
+    if (session?.type !== 'session' || !session.id) return 'request-failed';
+
+    step = { kind: 'signed-in' };
+    try {
+      await options.onRedirect(session);
+      return null;
+    } catch {
+      return 'redirect-failed';
+    }
+  }
+
+  async function sendCode(email: string): Promise<AuthFnSignInError | null> {
+    const result = await client.sendOtp({ email, purpose: 'sign-in' });
+    if (!result.ok) return signInError(result.error);
+    if (result.data?.sent !== true) return 'request-failed';
+    step = { kind: 'email-code', email };
+    return null;
+  }
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    selectMethod(method) {
+      if (state.pending || step.kind === 'signed-in') return;
+      step = { kind: method === 'password' ? 'password' : 'email' };
+      publish(false, null);
+    },
+    async submitPassword({ email, password }) {
+      if (state.pending || step.kind !== 'password') return;
+      const address = email.trim();
+      if (!address.includes('@')) return publish(false, 'invalid-email');
+      if (!password) return publish(false, 'missing-password');
+      await run(async () => finish(await client.signInWithPassword({ email: address, password })));
+    },
+    async requestEmailCode(email) {
+      if (state.pending || step.kind !== 'email') return;
+      const address = email.trim();
+      if (!address.includes('@')) return publish(false, 'invalid-email');
+      await run(() => sendCode(address));
+    },
+    async resendEmailCode() {
+      if (state.pending || step.kind !== 'email-code') return;
+      const { email } = step;
+      await run(() => sendCode(email));
+    },
+    async submitEmailCode(code) {
+      if (state.pending || step.kind !== 'email-code') return;
+      const { email } = step;
+      const value = code.trim();
+      if (!value) return publish(false, 'missing-code');
+      await run(async () => finish(await client.verifyOtp({ email, code: value, purpose: 'sign-in' })));
+    },
+    async submitTwoFactorCode(code) {
+      if (state.pending || step.kind !== 'two-factor') return;
+      const { challengeId } = step;
+      const value = code.trim();
+      if (!value) return publish(false, 'missing-code');
+      await run(async () => finish(await client.completeTwoFactorChallenge({ challengeId, code: value })));
+    }
+  };
+}
+
+function signInError({ code }: AuthFnErrorEnvelope['error']): AuthFnSignInError {
+  switch (code) {
+    case 'AUTHFN_INVALID_CREDENTIALS': return 'invalid-credentials';
+    case 'AUTHFN_OTP_INVALID': return 'invalid-email-code';
+    case 'AUTHFN_OTP_EXPIRED': return 'expired-email-code';
+    case 'AUTHFN_2FA_INVALID_CODE': return 'invalid-two-factor-code';
+    default: return 'request-failed';
+  }
+}
