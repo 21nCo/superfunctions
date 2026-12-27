@@ -22,6 +22,8 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_OTP_INVALID` | 401 | yes | OTP code didn't match. |
 | `AUTHFN_OTP_EXPIRED` | 401 | yes | OTP has aged past TTL. |
 | `AUTHFN_OTP_REPLAYED` | 401 | no | OTP was already consumed. |
+| `AUTHFN_API_KEY_DISABLED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) is disabled, or its owner is. |
+| `AUTHFN_API_KEY_EXPIRED` | 401 | no | The API key presented at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) has expired. |
 | `AUTHFN_API_KEY_REVOKED` | 401 | no | API key has been revoked. |
 | `AUTHFN_REAUTHENTICATION_REQUIRED` | 403 | no | A sensitive action (such as creating an API key with `recentAuthenticationSeconds` set) needs a session signed in more recently; sign in again, then retry. `details.recentAuthenticationSeconds`. |
 | `AUTHFN_SESSION_EXPIRED` | 401 | no | Session past its `expiresAt`. |
@@ -33,6 +35,7 @@ The table below covers every code the kernel emits across all plugins.
 | `AUTHFN_OAUTH_PROVIDER_UNSUPPORTED` | 400 | no | The configured plugin doesn't recognize the provider id. |
 | `AUTHFN_REDIRECT_URI_DISALLOWED` | 400 | no | `returnTo` (or `state.returnTo`) wasn't on the allowlist. |
 | `AUTHFN_RATE_LIMITED` | 429 | yes | A limit refused the request, such as the HTTP rate limiter or the two-factor enrollment lock (`details.reason: 'enrollment-locked'`). `details.resetAt`, when present, is when to try again; some refusals (for example a compromised-password provider that is rate limiting) carry none. |
+| `AUTHFN_USAGE_EXCEEDED` | 429 | no | The host's admission step refused the API key at a gateway [protected route](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) because its allowed usage is used up. |
 | `AUTHFN_REGION_MISMATCH` | 409 | yes | Request landed on the wrong region. `details.redirectTo`. |
 | `AUTHFN_REGION_LOOKUP_UNAVAILABLE` | 503 | yes | The region lookup store did not show who owns the identifier after a password sign-up's claim. AuthFn tries to roll the sign-up back, and `authfn.password.signup.rollback_failed` reports what it could not undo. Retry the sign-up. |
 | `AUTHFN_REGION_NOT_FOUND` | 404 | no | Identifier isn't registered to any region (anti-enumeration friendly: usually 200 with a fake answer is preferred — see plugin config). |
