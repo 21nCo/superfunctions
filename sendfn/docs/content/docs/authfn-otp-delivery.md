@@ -9,7 +9,9 @@ by one email client, with Cloudflare Email first and Resend second.
 Use a `sendfn` version that supports `emailProviders` (after 0.0.8), or build from source. Set up the
 [Cloudflare Email binding](/docs/providers#email-cloudflare-email), store the Resend API key as a
 Worker secret, and verify the same sender domain with both providers. On Workers Free, Cloudflare
-Email can send only to verified destination addresses. See [when Resend is tried](/docs/channels#provider-fallback).
+Email can send only to verified destination addresses. Both setups below require Workers Paid to
+reach unverified recipients. SendFn stops on a Cloudflare recipient plan restriction without trying Resend.
+See [when Resend is tried](/docs/channels#provider-fallback).
 Enable `nodejs_compat` for both Worker setups below. AuthFn uses Node.js APIs even when delivery
 uses `sendfn/edge`. See [AuthFn's Worker setup](https://authfn.com/docs/recipes/self-hosting-sqlite-d1#3b-cloudflare-workers-with-d1).
 
