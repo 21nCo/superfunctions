@@ -150,6 +150,15 @@ await assert.rejects(import("@watchfn/core/bug-reports"), { code: "ERR_MODULE_NO
 console.log(JSON.stringify({ consumer: "without-db", ok: true }));
 `;
 
+// Type-checked without @superfunctions/db and with library checks on: the HTTP routes' types must not need it.
+const httpTypedConsumer = `
+import { createMemoryStorage, createWatch } from "@watchfn/core";
+import { createWatchRouter, type WatchRouterOptions } from "@watchfn/core/http";
+
+const options: WatchRouterOptions = { authorize: () => true };
+export const router = createWatchRouter(createWatch({ storage: createMemoryStorage() }), options);
+`;
+
 const typedConsumer = `
 import { createMemoryStorage, createWatch, type EventQueryResult, type IngestReceipt, type StorageAdapter, type Watch } from "@watchfn/core";
 import { createSqliteStorage } from "@watchfn/core/sqlite";
@@ -233,15 +242,15 @@ try {
   console.log(run("node", ["main.cjs"], consumer).trim());
 
   writeFileSync(path.join(consumer, "src/typed.ts"), typedConsumer);
-  writeFileSync(
-    path.join(consumer, "tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", lib: ["ES2022", "DOM"], types: ["node"], strict: true, noEmit: true, skipLibCheck: true },
-      include: ["src"],
-    })
-  );
-  run(process.execPath, [path.join(repoRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json"], consumer);
+  const compilerOptions = { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", lib: ["ES2022", "DOM"], types: ["node"], strict: true, noEmit: true, skipLibCheck: true };
+  const tsc = path.join(repoRoot, "node_modules/typescript/bin/tsc");
+  writeFileSync(path.join(consumer, "tsconfig.json"), JSON.stringify({ compilerOptions, include: ["src"] }));
+  run(process.execPath, [tsc, "-p", "tsconfig.json"], consumer);
   rmSync(path.join(consumer, "node_modules/@superfunctions/db"), { recursive: true, force: true });
+  mkdirSync(path.join(consumer, "http-only"));
+  writeFileSync(path.join(consumer, "http-only/typed.ts"), httpTypedConsumer);
+  writeFileSync(path.join(consumer, "tsconfig.http.json"), JSON.stringify({ compilerOptions: { ...compilerOptions, skipLibCheck: false }, include: ["http-only"] }));
+  run(process.execPath, [tsc, "-p", "tsconfig.http.json"], consumer);
   writeFileSync(path.join(consumer, "without-db.mjs"), withoutDbConsumer);
   console.log(run("node", ["without-db.mjs"], consumer).trim());
   console.log(`PACKED_CONSUMER_OK ${path.basename(tarballs[0])} in ${consumer}`);

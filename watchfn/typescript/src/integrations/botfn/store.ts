@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { wrapWithSchema, type Adapter, type WhereClause } from "@superfunctions/db";
 import { canonicalJson, type BugReport } from "../../core/bug-report.js";
 import { createBotFnIssue, verifyBotFnIssue } from "./provider.js";
-import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, getSchema } from "./schema.js";
+import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, getRuntimeSchema } from "./schema.js";
 import {
   BugIssueConflictError,
   BugIssueValidationError,
@@ -64,7 +64,7 @@ export class BotFnBugIssues {
       throw new TypeError("Invalid BotFn issue timeout/lease");
     }
     for (const route of config.routes) this.addRoute(route);
-    this.database = wrapWithSchema(database, getSchema());
+    this.database = wrapWithSchema(database, getRuntimeSchema());
   }
 
   private addRoute(route: BotFnIssueRoute): void {
@@ -92,8 +92,9 @@ export class BotFnBugIssues {
     return [{ field: "namespace", operator: "eq", value: this.namespace }, ...byId(id)];
   }
 
-  private read(id: string, database: Reader = this.database): Promise<IssueRow | null> {
-    return database.findOne<IssueRow>({ model: BUG_ISSUES_TABLE, where: this.where(id) });
+  private async read(id: string, database: Reader = this.database): Promise<IssueRow | null> {
+    const row = await database.findOne<IssueRow>({ model: BUG_ISSUES_TABLE, where: this.where(id) });
+    return row && { ...row, leaseExpiresAt: Number(row.leaseExpiresAt) };
   }
 
   private async envelope(row: IssueRow, database: Reader = this.database): Promise<BugReport | undefined> {

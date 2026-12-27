@@ -32,7 +32,7 @@ async function migrate(db: Kysely<any>, tables = [BUG_REPORTS_TABLE, BUG_ISSUES_
   for (const { modelName, fields } of getSchema().schemas.filter((table) => tables.includes(table.modelName))) {
     let table = db.schema.createTable(modelName);
     for (const [name, field] of Object.entries(fields)) {
-      table = table.addColumn(name, field.type === "number" ? "integer" : "text", (column) =>
+      table = table.addColumn(name, ["number", "date"].includes(field.type) ? "integer" : "text", (column) =>
         name === "id" ? column.primaryKey() : field.required ? column.notNull() : column,
       );
     }

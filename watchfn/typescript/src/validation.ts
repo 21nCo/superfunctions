@@ -178,10 +178,11 @@ export function validateAttributes(value: unknown, path: string, issues: string[
   return result;
 }
 
-/** Serialized JSON bytes still allowed for the payload being copied. */
+/** Serialized JSON bytes still allowed for the payload being copied, and how deep it may nest. */
 interface DataBudget {
   remaining: number;
   exceeded: boolean;
+  maxDepth: number;
 }
 
 const encoder = new TextEncoder();
@@ -266,8 +267,8 @@ function copyJson(value: unknown, path: string, depth: number, issues: string[],
     }
     return charge(budget, JSON.stringify(value).length) ? value : undefined;
   }
-  if (depth >= LIMITS.maxDataDepth) {
-    issues.push(`${path}: nested deeper than ${LIMITS.maxDataDepth} levels`);
+  if (depth >= budget.maxDepth) {
+    issues.push(`${path}: nested deeper than ${budget.maxDepth} levels`);
     return undefined;
   }
   if (Array.isArray(value)) return copyArray(value, path, depth, issues, budget);
@@ -288,10 +289,10 @@ export interface DataCopy {
  * Copies a strict JSON payload within `maxBytes` of serialized JSON. Internal:
  * exported so tests can check that the bytes charged match the copy.
  */
-export function copyData(value: unknown, path: string, maxBytes: number = LIMITS.maxDataBytes): DataCopy {
+export function copyData(value: unknown, path: string, maxBytes: number = LIMITS.maxDataBytes, maxDepth: number = LIMITS.maxDataDepth): DataCopy {
   // Own issue list: earlier problems elsewhere in the event must not skip this check.
   const own: string[] = [];
-  const budget: DataBudget = { remaining: maxBytes, exceeded: false };
+  const budget: DataBudget = { remaining: maxBytes, exceeded: false, maxDepth };
   const copy = copyJson(value, path, 0, own, budget);
   const chargedBytes = maxBytes - budget.remaining;
   if (budget.exceeded) return { copy: undefined, issues: [`${path}: larger than ${maxBytes} bytes as JSON`], chargedBytes };

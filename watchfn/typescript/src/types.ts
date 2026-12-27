@@ -113,7 +113,8 @@ export interface StorageQuery {
 
 /**
  * Storage adapter contract. `write` is atomic for the whole batch and resolves
- * only once the adapter has persisted every event; it rejects otherwise.
+ * only once the adapter has persisted every event; it rejects otherwise, also when
+ * an event with the same `id` is already stored.
  * `query` returns at most `query.limit` matching events in timestamp order,
  * breaking ties by write order; `desc` is the exact reverse of `asc`.
  */

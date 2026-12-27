@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import Database from "better-sqlite3";
+import { drizzle } from "drizzle-orm/better-sqlite3";
+import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BrowserClient } from "../../agents/browser/src/index";
+import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createBugReports, getSchema } from "../src/bug-reports";
 import { createWatchRouter } from "../src/http";
-import { createMemoryStorage, createWatch } from "../src/index";
+import { createMemoryStorage, createWatch, type StorageAdapter } from "../src/index";
+import { createSqliteStorage } from "../src/sqlite";
 import type { BugReport } from "../src/core/bug-report";
 import { issueBody } from "../src/integrations/botfn/provider";
-import { AUTH, bug, linkedIssue, post, ref, runCleanups, serveWatch, setupDelivery, setupWithoutDelivery, track, type Setup } from "./bug-report-helpers";
+import { AUTH, bug, cleanup, gate, linkedIssue, post, ref, runCleanups, serveWatch, setupDelivery, setupWithoutDelivery, track, type Setup } from "./bug-report-helpers";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -36,7 +44,154 @@ describe("without delivery", () => {
   });
 });
 
+describe("routers that share a store without delivery", () => {
+  /** Two views of one store. Their first lookups both finish before either request writes, and then one writes after the other. */
+  function racing(views: [StorageAdapter, StorageAdapter]): StorageAdapter[] {
+    let waiting = 2;
+    let open!: () => void;
+    const both = new Promise<void>((resolve) => (open = resolve));
+    let writes: Promise<unknown> = Promise.resolve();
+    return views.map((storage) => {
+      let first = true;
+      return {
+        kind: storage.kind,
+        durable: storage.durable,
+        open: async () => storage.open?.(),
+        close: async () => storage.close?.(),
+        write: (events) => {
+          const run = writes.then(() => storage.write(events));
+          writes = run.catch(() => undefined);
+          return run;
+        },
+        query: async (query) => {
+          const found = await storage.query(query);
+          if (first) {
+            first = false;
+            if (--waiting === 0) open();
+            await both;
+          }
+          return found;
+        },
+      };
+    });
+  }
+  const memory = async (): Promise<[StorageAdapter, StorageAdapter]> => {
+    const storage = createMemoryStorage();
+    return [storage, storage];
+  };
+  /** Two connections to one file, as two server processes have. */
+  const sqlite = async (): Promise<[StorageAdapter, StorageAdapter]> => {
+    const directory = await mkdtemp(join(tmpdir(), "watchfn-reports-"));
+    cleanup(() => rm(directory, { recursive: true, force: true }));
+    const connect = () => {
+      const native = new Database(join(directory, "events.sqlite"));
+      cleanup(() => native.close());
+      return createSqliteStorage({ adapter: drizzleAdapter({ db: drizzle(native), dialect: "sqlite" }) });
+    };
+    return [connect(), connect()];
+  };
+
+  it.each([
+    ["memory", memory],
+    ["SQLite", sqlite],
+  ])("store an identical report once and refuse different content on %s", async (_name, create) => {
+    for (const [second, statuses] of [
+      [bug(), [202, 202]],
+      [{ ...bug(), context: { rival: true } }, [202, 409]],
+    ] as const) {
+      const [left, right] = racing(await create());
+      const setups = [await setupWithoutDelivery(left), await setupWithoutDelivery(right)];
+      const responses = await Promise.all([setups[0].ingest([track, bug()]), setups[1].ingest([track, second])]);
+      expect(responses.map((response) => response.status).sort()).toEqual(statuses);
+      const events = await setups[0].events();
+      expect(events.filter((event) => event.type === "bug_report")).toHaveLength(1);
+      // A refused request leaves none of its other events either.
+      expect(events.filter((event) => event.type === track.type)).toHaveLength(statuses.filter((status) => status === 202).length);
+    }
+  });
+
+  it("answers 503 when the write fails for another reason", async () => {
+    const storage = createMemoryStorage();
+    const setup = await setupWithoutDelivery(storage);
+    vi.spyOn(storage, "write").mockRejectedValueOnce(new Error("disk full"));
+    expect((await setup.ingest(bug())).status).toBe(503);
+    expect((await setup.ingest(bug())).status).toBe(202);
+    expect(await setup.events()).toHaveLength(1);
+  });
+});
+
 describe("with delivery", () => {
+  it("accepts JSON nested deeper than a runtime event may be", async () => {
+    const setup = await setupDelivery();
+    let value: unknown = "deep";
+    for (let depth = 0; depth < 900; depth += 1) value = [value];
+    const deep = { ...bug(), context: { value } };
+    expect((await setup.ingest(deep)).status).toBe(202);
+    expect((await setup.ingest(deep)).status).toBe(202);
+    expect(JSON.stringify(await setup.envelopes())).toBe(JSON.stringify([deep]));
+    await setup.bugReports.processBugIssues();
+    expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked" });
+  });
+
+  it.each(["postgres", "mysql"])("publishes a schema whose %s migration can hold and index every value", async (dialect) => {
+    // The repository's own migration generator. Loaded by path, because it is no dependency of this package.
+    const load = (file: string) => import(new URL(`../../../packages/cli/src/utils/${file}`, import.meta.url).href);
+    const { generateMigrationStatements } = await load("generators.ts");
+    const { createMigrationPlan, diffTables } = await load("schema-diff.ts");
+    const { schemas } = getSchema();
+    const sql = generateMigrationStatements(createMigrationPlan("watchfn", 0, 1, diffTables(schemas, [], "watchfn")), schemas, dialect).join("\n");
+    for (const column of ["receivedAt", "leaseExpiresAt", "createdAt", "updatedAt"]) expect(sql).toMatch(new RegExp(`\\b${column}["\`]? BIGINT`));
+    if (dialect === "mysql") for (const column of ["id", "namespace", "state"]) expect(sql).toMatch(new RegExp(`\\b${column}["\`]? VARCHAR`));
+  });
+
+  it("works with a driver that returns 64-bit integers as text", async () => {
+    const database = memoryAdapter();
+    const times = ["leaseExpiresAt", "createdAt", "updatedAt", "receivedAt"];
+    const asText = (row: any) => row && Object.fromEntries(Object.entries(row).map(([key, value]) => [key, times.includes(key) ? String(value) : value]));
+    const reads = (adapter: any) => ({
+      create: async (params: any) => asText(await adapter.create(params)),
+      findOne: async (params: any) => asText(await adapter.findOne(params)),
+      findMany: async (params: any) => (await adapter.findMany(params)).map(asText),
+    });
+    const driver = {
+      ...database,
+      capabilities: database.capabilities,
+      ...reads(database),
+      transaction: (callback: any) => database.transaction((tx) => callback({ ...tx, ...reads(tx) })),
+    } as typeof database;
+    const setup = await setupDelivery({ database: driver });
+    expect((await setup.ingest(bug())).status).toBe(202);
+    await setup.bugReports.processBugIssues();
+    expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked", ...linkedIssue });
+  });
+
+  it("keeps a report another request stored while a refused request was open", async () => {
+    const database = memoryAdapter();
+    const other = await setupDelivery({ database });
+    await other.ingest(bug());
+    const { opened, release } = gate();
+    const started = vi.fn();
+    // Only this request's view is held open. A spy on the shared adapter would bypass its queue.
+    const held = {
+      ...database,
+      transaction: (callback: any) =>
+        database.transaction(async (tx) => {
+          started();
+          await opened;
+          return callback(tx);
+        }),
+    } as typeof database;
+    const setup = await setupDelivery({ database: held });
+    const refused = setup.ingest([bug("refused"), { ...bug(), context: {} }]);
+    await vi.waitFor(() => expect(started).toHaveBeenCalled());
+    const accepted = other.ingest(bug("accepted"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    expect([(await refused).status, (await accepted).status]).toEqual([409, 202]);
+    expect((await other.envelopes()).map((envelope) => envelope.id).sort()).toEqual(["accepted", "report-1"]);
+    expect(await other.issues()).toHaveLength(2);
+  });
+
   it("creates one issue per report and serves its verified link to the browser client", async () => {
     const setup = await setupDelivery();
     const client = await browser(setup);

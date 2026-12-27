@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Adapter } from "@superfunctions/db";
+import type { BugReportIngestResult, BugReports } from "./bug-report-types.js";
 import { bugReportSchema, bugReportTimeMs, canonicalJson, type BugReport } from "./core/bug-report.js";
 import { errorInfo } from "./errors.js";
+import { identifiedIngest } from "./identified-ingest.js";
 import { githubIssuePathMatches } from "./integrations/botfn/provider.js";
 import { BotFnBugIssues } from "./integrations/botfn/store.js";
 import {
@@ -11,9 +13,10 @@ import {
   type BugIssueStatus,
   type BugReportReference,
 } from "./integrations/botfn/types.js";
-import type { JsonValue, Watch, WatchErrorInfo } from "./types.js";
+import type { JsonValue, Watch } from "./types.js";
 import { LIMITS, copyData, isPlainObject, isTimestampMs, normalizeEvent, ownField } from "./validation.js";
 
+export type { BugReportIngestResult, BugReports } from "./bug-report-types.js";
 export { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, getSchema } from "./integrations/botfn/schema.js";
 export {
   BugIssueValidationError,
@@ -36,30 +39,10 @@ export interface BugReportsOptions {
   delivery?: BugReportDelivery;
 }
 
-export type BugReportIngestResult =
-  | { ok: true; accepted: number }
-  /** `status` is set when the error's code alone does not decide the HTTP status. */
-  | { ok: false; status?: number; error: { code: string; message: string } | WatchErrorInfo };
-
-/** Bug report handling for `createWatchRouter`, and the delivery methods the host calls. */
-export interface BugReports {
-  /** Creates issues for one page of pending reports (1 to 100, default 20). Schedule it on the server. */
-  processBugIssues(limit?: number): Promise<{ processed: number }>;
-  /** Links a report whose delivery outcome is unknown to an existing issue, after checking that issue. */
-  reconcileBugIssue(ref: BugReportReference, issueId: string): Promise<boolean>;
-  getBugIssueStatus(ref: BugReportReference): Promise<BugIssueStatus | null>;
-  /** Refuses new delivery work and waits for the work in progress. Call it before closing the database. */
-  stop(): Promise<void>;
-  /** Used by `createWatchRouter`: whether an ingest body contains a bug report. */
-  includesReport(body: unknown): boolean;
-  /** Used by `createWatchRouter`: checks the whole body, then stores it. */
-  ingest(watch: Watch, body: unknown): Promise<BugReportIngestResult>;
-  /** Used by `createWatchRouter`: answers an issue status request. */
-  issueStatus(body: unknown): Promise<{ status: number; body: unknown }>;
-}
-
 type Item = { report: BugReport } | { event: unknown };
 
+/** With delivery a report is not a runtime event, so only the depth that is safe to read recursively limits it. */
+const MAX_DELIVERY_DEPTH = 1000;
 /** Identifies a report among runtime events; a hash, because app names may be longer than an attribute. */
 const KEY_ATTRIBUTE = "bugReportKey";
 const isReport = (value: unknown): value is Record<string, unknown> => isPlainObject(value) && ownField(value, "type") === "bug_report";
@@ -68,7 +51,7 @@ const conflict = () => refuse(409, "bug_report_conflict", "a bug report with thi
 const unavailable = () => ({ ok: false as const, error: errorInfo("storage_failed", "bug report storage failed") });
 
 /** Checks every member before anything is written. */
-function readItems(body: unknown): { ok: true; items: Item[] } | Extract<BugReportIngestResult, { ok: false }> {
+function readItems(body: unknown, maxDepth: number): { ok: true; items: Item[] } | Extract<BugReportIngestResult, { ok: false }> {
   const batch = Array.isArray(body);
   const members: unknown[] = batch ? body : [body];
   if (members.length > LIMITS.maxBatchSize) {
@@ -84,8 +67,7 @@ function readItems(body: unknown): { ok: true; items: Item[] } | Extract<BugRepo
       items.push({ event: member });
       continue;
     }
-    // The runtime's payload rules (size and depth) apply to a report with or without delivery.
-    const { copy, chargedBytes, issues: problems } = copyData(member, path);
+    const { copy, chargedBytes, issues: problems } = copyData(member, path, LIMITS.maxDataBytes, maxDepth);
     if (chargedBytes > LIMITS.maxDataBytes) return refuse(413, "bug_report_too_large", `a bug report may have at most ${LIMITS.maxDataBytes} bytes; nothing was written`);
     issues.push(...problems);
     if (copy === undefined) continue;
@@ -96,40 +78,58 @@ function readItems(body: unknown): { ok: true; items: Item[] } | Extract<BugRepo
   return issues.length > 0 ? { ok: false, error: errorInfo("invalid_event", "the request is invalid; nothing was written", issues) } : { ok: true, items };
 }
 
-/** Stores a checked request through the runtime, in one write, leaving out reports it already has. */
+/** The content storage holds for a report key, if any. */
+async function storedContent(watch: Watch, key: string): Promise<string | undefined> {
+  const { events } = await watch.query({ type: "bug_report", attributes: { [KEY_ATTRIBUTE]: key }, limit: 1 });
+  return events.length > 0 ? canonicalJson(events[0].data) : undefined;
+}
+
+/**
+ * Stores a checked request through the runtime, in one write, leaving out reports it
+ * already has. The report's key is also its event ID, so when another request stores the
+ * same report first, from this router, another one or another process, storage refuses
+ * the whole write and the request is checked again.
+ */
 async function storeInRuntime(watch: Watch, items: Item[]): Promise<BugReportIngestResult> {
-  const known = new Map<string, string>();
-  const events: unknown[] = [];
-  for (const item of items) {
-    if (!("report" in item)) {
-      events.push(item.event);
-      continue;
+  const ingest = identifiedIngest(watch);
+  if (!ingest) return unavailable();
+  for (let attempt = 1; ; attempt += 1) {
+    const known = new Map<string, string>();
+    const added: string[] = [];
+    const events: unknown[] = [];
+    const ids: Array<string | undefined> = [];
+    for (const item of items) {
+      if (!("report" in item)) {
+        events.push(item.event);
+        ids.push(undefined);
+        continue;
+      }
+      const { report } = item;
+      const key = createHash("sha256").update(JSON.stringify([report.app.name, report.id])).digest("hex");
+      const content = canonicalJson(report);
+      const existing = known.get(key) ?? (await storedContent(watch, key));
+      if (existing !== undefined && existing !== content) return conflict();
+      known.set(key, content);
+      if (existing !== undefined) continue;
+      const timestampMs = bugReportTimeMs(report.timestamp);
+      events.push({
+        type: "bug_report",
+        // The runtime keeps 1970 to 9999. A report from a wrong clock is stored under its arrival time instead.
+        ...(isTimestampMs(timestampMs) ? { timestamp: timestampMs } : {}),
+        attributes: { [KEY_ATTRIBUTE]: key },
+        data: report as JsonValue,
+      });
+      ids.push(`bug_${key}`);
+      added.push(key);
     }
-    const { report } = item;
-    const key = createHash("sha256").update(JSON.stringify([report.app.name, report.id])).digest("hex");
-    const content = canonicalJson(report);
-    let existing = known.get(key);
-    if (existing === undefined) {
-      const { events: stored } = await watch.query({ type: "bug_report", attributes: { [KEY_ATTRIBUTE]: key }, limit: 1 });
-      if (stored.length > 0) existing = canonicalJson(stored[0].data);
-    }
-    if (existing !== undefined && existing !== content) return conflict();
-    known.set(key, content);
-    if (existing !== undefined) continue;
-    const timestampMs = bugReportTimeMs(report.timestamp);
-    events.push({
-      type: "bug_report",
-      // The runtime keeps 1970 to 9999. A report from a wrong clock is stored under its arrival time instead.
-      ...(isTimestampMs(timestampMs) ? { timestamp: timestampMs } : {}),
-      attributes: { [KEY_ATTRIBUTE]: key },
-      data: report as JsonValue,
-    });
+    if (events.length === 0) return { ok: true, accepted: items.length };
+    const receipt = await ingest(events, ids);
+    if (receipt.ok) return { ok: true, accepted: items.length };
+    // Every lost race leaves at least one report fewer to add, so this ends.
+    if (receipt.error.code !== "storage_failed" || attempt > items.length) return receipt;
+    const stored = await Promise.all(added.map((key) => storedContent(watch, key)));
+    if (stored.every((content) => content === undefined)) return receipt;
   }
-  if (events.length > 0) {
-    const receipt = await watch.ingestBatch(events);
-    if (!receipt.ok) return receipt;
-  }
-  return { ok: true, accepted: items.length };
 }
 
 function readReference(body: unknown): BugReportReference | undefined {
@@ -170,8 +170,6 @@ export function createBugReports(options: BugReportsOptions = {}): BugReports {
   const store = delivery ? new BotFnBugIssues(delivery.database, delivery) : undefined;
   const active = new Set<Promise<unknown>>();
   let stopped = false;
-  /** Reports stored through the runtime are checked and written one request at a time, so a resend cannot overtake its original. */
-  let queue: Promise<unknown> = Promise.resolve();
 
   function required(): BotFnBugIssues {
     if (!store) throw new Error("bug report delivery is not configured");
@@ -219,12 +217,10 @@ export function createBugReports(options: BugReportsOptions = {}): BugReports {
     includesReport: (body) => (Array.isArray(body) ? body.some(isReport) : isReport(body)),
     async ingest(watch, body) {
       if (watch.state !== "started") return { ok: false, error: errorInfo("not_started", "the runtime is not started") };
-      const read = readItems(body);
+      const read = readItems(body, store ? MAX_DELIVERY_DEPTH : LIMITS.maxDataDepth);
       if (!read.ok) return read;
       if (store) return storeWithDelivery(watch, read.items);
-      const run = queue.then(() => storeInRuntime(watch, read.items)).catch(unavailable);
-      queue = run;
-      return run;
+      return storeInRuntime(watch, read.items).catch(unavailable);
     },
     async issueStatus(body) {
       const error = (status: number, code: string, message: string) => ({ status, body: { error: { code, message } } });
