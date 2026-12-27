@@ -581,7 +581,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     );
     return configured ? null : undefined;
   }
-  /** The limit to use, or null without one. Refuses a resource that no plan lists, as a reservation does. */
+  /** The limit to use, or null without one. Refuses a resource that neither the entitlements nor any plan lists, as a reservation does. */
   function requireConfiguredLimit(limit: number | null | undefined) {
     if (limit === undefined) {
       throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'resource must resolve to a configured usage scope' });
