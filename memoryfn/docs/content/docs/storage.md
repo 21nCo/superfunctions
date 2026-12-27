@@ -5,7 +5,28 @@ description: PostgreSQL setup, connection ownership, transaction requirements, a
 
 `kind: "memory"` provides a process-local adapter. Durable PostgreSQL needs the SQL in `memoryfn/typescript/migrations`: apply `0001-initial.sql`, then `0002-memory-lifecycle.sql`, then `0003-document-sources.sql`, using a migration role in the intended application schema. The first migration creates pgvector-backed tables with `vector(1536)`; the second adds revisions, tombstones, and an active-row index; the third adds nullable source-key, content-hash and chunk-index columns with a live-source index for source-keyed document chunks. No migration provisions a database, grants, or Hyperdrive. Exact vector search works without an approximate index.
 
+## Pass a database
+
+Pass a `@superfunctions/db` database on Postgres, from its Drizzle or Kysely adapter, as `storage.database`. The app owns the connection. Install `@superfunctions/db` next to the driver.
+
+```ts
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import { memoryfn } from "@memoryfn/core";
+
+const client = postgres(connectionString, { prepare: false, max: 5 });
+const database = drizzleAdapter({ db: drizzle(client), dialect: "postgres" });
+const memory = memoryfn({ storage: { kind: "pg", database } });
+// Supply a supported embedder for vector retrieval.
+// memory.close() does not close this caller-owned client.
+```
+
+`storage.database` needs `kind: "pg"` and cannot be combined with `storage.url`, `storage.adapter` or `storage.connection`. MemoryFn separates tenants by `tenant_id`; the row namespaces of `@superfunctions/db` do not apply.
+
 ## Inject a caller-owned PostgreSQL adapter
+
+**Deprecated, still supported:** a Drizzle database given to `new PostgresAdapter(...)`. It works as before; use `storage.database` in new code.
 
 ```ts
 import postgres from "postgres";
@@ -24,7 +45,9 @@ await memory.close();
 await client.end();
 ```
 
-Use an injected adapter when the host controls request or Worker lifetimes, pooling, and Hyperdrive options. `kind: "pg"` with a URL creates an owned client; `memory.close()` closes it. Passing a `connection` option to the factory's PostgreSQL branch is rejected: inject a `PostgresAdapter` instead.
+Use a database or an injected adapter when the host controls request or Worker lifetimes, pooling, and Hyperdrive options. Passing a `connection` option to the factory's PostgreSQL branch is rejected: pass `storage.database` instead.
+
+**Deprecated, still supported:** `storage.url`. `kind: "pg"` with a URL creates an owned client with the first storage call; `memory.close()` closes it. Calls that arrive together share that client. A missing URL is refused by `memoryfn()` at once, and a URL that cannot be read fails the first storage call. The `postgres` driver is loaded only then: importing `@memoryfn/core` or `@memoryfn/core/storage/pg` does not load it.
 
 PostgreSQL storage fixes embedding dimensions at 1536. The factory requests that dimension and rejects a conflicting embedder configuration, including with an injected `PostgresAdapter`.
 

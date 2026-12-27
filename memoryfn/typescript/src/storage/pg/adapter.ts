@@ -8,7 +8,7 @@ import { databaseHandle, isDatabaseHandle, maxBoundRows, type MemoryDatabase } f
 import { memories, memoryRelationships } from './schema';
 import { and, eq, sql, isNull, or, arrayContains, inArray, is, type SQL } from 'drizzle-orm';
 import { PgTransaction } from 'drizzle-orm/pg-core';
-import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
+import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 
 /**
  * Characters of row JSON per json parameter of a source replacement. The row
@@ -45,6 +45,13 @@ export class PostgresAdapter implements StorageAdapter {
   /** Fixed at construction: only the exact built-in class with its built-in search declares; a subclass opts in through the getter. */
   private declared = Object.getPrototypeOf(this) === PostgresAdapter.prototype && this.searchVectors === builtInPostgresSearch;
 
+  /**
+   * On a Drizzle database that the caller owns.
+   * @deprecated Pass a `@superfunctions/db` database, here or as `storage.database` of `memoryfn()`. A Drizzle database keeps working.
+   */
+  constructor(database: PostgresJsDatabase<any>, dispose?: () => Promise<void>);
+  /** On a `@superfunctions/db` database on Postgres. The caller owns its connection. */
+  constructor(database: PostgresJsDatabase<any> | MemoryDatabase, dispose?: () => Promise<void>);
   /** Leaves `database` untouched, so one that cannot run on Postgres is refused at the first query; `memoryfn()` refuses it at once. */
   constructor(private readonly database: PostgresJsDatabase<any> | MemoryDatabase, private readonly dispose?: () => Promise<void>) {}
 
