@@ -316,6 +316,24 @@ describe('http://localhost in a metadata document (AUTH-201)', () => {
     expect(await storedDocuments(provider)).toEqual([]);
   });
 
+  it('checks the switch for a localhost code also when its client is configured by the time of the exchange', async () => {
+    const provider = await setup(LOCALHOST_ON);
+    const clientId = CLAUDE_CODE.client_id;
+    const redirectUri = 'http://localhost:54321/callback';
+    const loopback = 'http://127.0.0.1:54321/callback';
+    const code = await authorizeCode(provider, clientId, redirectUri);
+    const other = await authorizeCode(provider, clientId, loopback);
+    const exchangeAt = (registration: OAuthClientRegistrationConfig, form: Record<string, string>) =>
+      provider.instance(registration, [client(clientId, 'http://127.0.0.1/callback')])('/auth/oauth/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(form)
+      });
+    await expectError(await exchangeAt(documentRegistration({}), codeForm(clientId, code, redirectUri)), 'invalid_grant');
+    expect((await exchangeAt(documentRegistration({}), codeForm(clientId, other, loopback))).status).toBe(200);
+    expect((await exchangeAt(documentRegistration(LOCALHOST_ON), codeForm(clientId, code, redirectUri))).status).toBe(200);
+  });
+
   it('reads the switch on every request of a running server', async () => {
     const documentRedirectPolicy = { allowLocalhostLoopback: true };
     const provider = await setup({ documentRedirectPolicy });

@@ -1,7 +1,7 @@
 import { OAuthError, requireParam } from '../http.js';
 import { verifyS256 } from '../pkce.js';
 import { allowsStoredRedirectUri, redirectPolicyOf } from '../registration/metadata.js';
-import type { OAuthProviderRuntime } from '../runtime.js';
+import { LOCALHOST_ORIGIN, type OAuthProviderRuntime } from '../runtime.js';
 import {
   claimCode,
   findCode,
@@ -56,8 +56,10 @@ export async function exchangeAuthorizationCode(
   // redirect policy allows it, also for a code issued before the change.
   // Checked after replay revocation, which a spent code still triggers.
   // A configured client wins over a self-registered one of the same ID (see
-  // `withClientRegistration`), so the ID alone does not make it one.
-  if (!runtime.findClient(client.clientId) &&
+  // `withClientRegistration`), so the ID alone does not make it one. But no
+  // configured client can list an `http://localhost` URI: a code for one was
+  // issued to a self-registered client, whose policy still decides.
+  if ((!runtime.findClient(client.clientId) || LOCALHOST_ORIGIN.test(record.redirectUri)) &&
     !allowsStoredRedirectUri(record.redirectUri, redirectPolicyOf(runtime.config.registration, client.clientId))) {
     throw invalidGrant('redirect_uri is no longer allowed for this client');
   }
