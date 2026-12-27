@@ -227,12 +227,13 @@ const books = await adapter.findMany({
 - SQLite's `LIKE` reads stored text only up to a NUL character, so a match after
   one is not found.
 - `icontains` often matches several rows. On the SQL adapters, `update` and `delete`
-  change every matching row, as they do for every operator; memory changes only the
-  first. To change one row, filter on a field that identifies it, such as its ID.
-- On MySQL, `update` reads the row back with the same filter, as it does for every
-  operator. If it changes the searched field so that the filter no longer matches,
-  the write succeeds but the call can throw `NotFoundError` or return another
-  matching row. Filter on a field the update does not change.
+  with a flat list change every matching row, as they do for every operator; memory
+  changes only the first. To change one row, filter on a field that identifies it,
+  such as its ID.
+- On MySQL, `update` with a flat list reads the row back with the same filter, as it
+  does for every operator. If it changes the searched field so that the filter no
+  longer matches, the write succeeds but the call can throw `NotFoundError` or return
+  another matching row. Filter on a field the update does not change.
 - A value that is not a string, or that has a NUL character or an unpaired
   surrogate, is rejected with `SchemaValidationError` before any query runs.
 - `upsert` and the transaction-only `deleteManyReturning` reject the operator
@@ -331,12 +332,22 @@ const tasks = await adapter.findMany({
   most 256 clauses. An empty group counts as one clause. Beyond either limit the
   adapter throws `WhereGroupLimitError` before any read or write. Flat lists
   have no limit.
+- Cloudflare D1 binds at most 100 values per statement. With Drizzle on D1, a
+  statement that uses groups and binds more throws `SchemaValidationError` before
+  it runs. Every compared value counts, each item of an `in` list too, and so do
+  written values, the namespace, `limit` and `offset`. `findOne`, `update` and
+  `delete` bind one more value for their own limit.
 - `update` and `delete` refuse a tree without clauses that selects every row, as
-  they refuse an empty list.
+  they refuse an empty list. When a tree with groups matches several rows, they
+  change one of them. Drizzle finds that row by the table's primary key and throws
+  `OperationNotSupportedError` for a table without one, except for `delete` on
+  MySQL, which needs no key.
 - In SQL a comparison with a `NULL` field is neither true nor false, so `not`
-  around it leaves out that row. The memory adapter returns it. Name the `NULL`
-  case yourself when it matters. `icontains`, and `eq_exact` on SQLite, are false
-  for `NULL`, so `not` around them returns the row in SQL too.
+  around it leaves out that row. The memory adapter decides it as true or false:
+  `not` around `eq` returns the row, and `not` around `ne` leaves it out. Name the
+  `NULL` case yourself when it matters. `icontains` on PostgreSQL and SQLite, and
+  `eq_exact` on SQLite, are false for `NULL`, so `not` around them returns the row.
+  On MySQL, `not` around `icontains` leaves it out.
 - The row-level namespace wrapper joins the namespace to the whole tree with AND.
   A group that filters on the namespace column is rejected with a `TypeError`.
 

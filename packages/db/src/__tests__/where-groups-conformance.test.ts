@@ -1,12 +1,13 @@
 import { PGlite } from '@electric-sql/pglite';
 import Database from 'better-sqlite3';
 import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
+import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { int, mysqlTable, varchar } from 'drizzle-orm/mysql-core';
 import { drizzle as drizzleMysql } from 'drizzle-orm/mysql-proxy';
-import { integer as pgInteger, pgTable, text as pgText } from 'drizzle-orm/pg-core';
+import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, text as pgText } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   type Adapter,
   type OrderBy,
@@ -143,6 +144,26 @@ describe.each([['memory', openMemory] as (typeof drizzleFixtures)[number], ...dr
     expect(await findIds(db, [])).toEqual(['r2', 'r6']);
   });
 
+  it('changes one row in a single write when a group matches several', async () => {
+    const where = [or(eq('id', 'r1'), eq('id', 'r2'), eq('id', 'r3'))];
+    const updated = await db.update<{ id: string }>({ model, where, data: { c: 9 } });
+    expect(['r1', 'r2', 'r3']).toContain(updated.id);
+    expect(await findIds(db, [eq('c', 9)])).toEqual([updated.id]);
+    await db.delete({ model, where });
+    expect(await db.count({ model, where })).toBe(2);
+    expect(await db.count({ model, where: [] })).toBe(rows.length - 1);
+    expect(await db.updateMany({ model, where, data: { c: 8 } })).toBe(2);
+    expect(await db.deleteMany({ model, where })).toBe(2);
+  });
+
+  it('returns a row that its own update takes out of the filter, and reports a missing one', async () => {
+    const where = [eq('id', 'r1'), or(eq('a', 1), eq('a', 3))];
+    expect(await db.update({ model, where, data: { a: 4 }, select: ['id', 'a'] })).toEqual({ id: 'r1', a: 4 });
+    await expect(db.update({ model, where, data: { a: 5 } })).rejects.toMatchObject({ name: 'NotFoundError' });
+    await db.delete({ model, where });
+    expect(await findIds(db, [])).toEqual(all);
+  });
+
   it('refuses an unfiltered tree for a single update or delete', async () => {
     for (const where of [[and()], [and(and())], [not(or())]]) {
       await expect(db.update({ model, where, data: { a: 9 } })).rejects.toThrow('non-empty where');
@@ -196,10 +217,95 @@ describe.each(drizzleFixtures)('SQL-only behaviour on %s', (_name, open) => {
   });
 
   it('refuses groups in upsert, which cannot apply a filter', async () => {
-    await expect(fixture.adapter.upsert({ model, where: [or(eq('id', 'r1'))], create: { id: 'r1' }, update: { a: 9 } }))
-      .rejects.toMatchObject({ name: 'OperationNotSupportedError', message: expect.stringContaining('drizzle') });
+    // A group beyond the limits gets the same error, not a limit error.
+    for (const where of [[or(eq('id', 'r1'))], [nest(9)], [or(...Array.from({ length: 257 }, () => eq('id', 'r1')))]]) {
+      await expect(fixture.adapter.upsert({ model, where, create: { id: 'r1' }, update: { a: 9 } }))
+        .rejects.toMatchObject({ name: 'OperationNotSupportedError', message: expect.stringContaining('drizzle') });
+    }
     expect(await findIds(fixture.adapter, [eq('a', 9)])).toEqual([]);
   });
+});
+
+describe('single writes and the primary key', () => {
+  const pairs = 'CREATE TABLE pairs (x INTEGER, y INTEGER, v INTEGER, PRIMARY KEY (x, y)); CREATE TABLE loose (x INTEGER, v INTEGER)';
+
+  it.each<[string, () => Promise<Fixture>]>([
+    ['SQLite', async () => {
+      const sqlite = new Database(':memory:');
+      sqlite.exec(pairs);
+      const schema = {
+        pairs: sqliteTable('pairs', { x: integer('x'), y: integer('y'), v: integer('v') }, (t) => ({ pk: primaryKey({ columns: [t.x, t.y] }) })),
+        loose: sqliteTable('loose', { x: integer('x'), v: integer('v') }),
+      };
+      return { adapter: drizzleAdapter({ db: drizzleSqlite(sqlite, { schema }), dialect: 'sqlite' }), close: async () => sqlite.close() };
+    }],
+    ['PostgreSQL', async () => {
+      const client = new PGlite();
+      await client.exec(pairs);
+      const schema = {
+        pairs: pgTable('pairs', { x: pgInteger('x'), y: pgInteger('y'), v: pgInteger('v') }, (t) => ({ pk: pgPrimaryKey({ columns: [t.x, t.y] }) })),
+        loose: pgTable('loose', { x: pgInteger('x'), v: pgInteger('v') }),
+      };
+      return { adapter: drizzleAdapter({ db: drizzlePglite(client, { schema }), dialect: 'postgres' }), close: () => client.close() };
+    }],
+  ])('uses a whole composite key and refuses a table without a key on %s', async (_name, open) => {
+    const { adapter, close } = await open();
+    try {
+      await adapter.createMany({ model: 'pairs', data: [{ x: 1, y: 1, v: 0 }, { x: 1, y: 2, v: 0 }, { x: 2, y: 1, v: 0 }] });
+      const where = [or(eq('x', 1), eq('y', 1))];
+      await adapter.update({ model: 'pairs', where, data: { v: 1 } });
+      expect(await adapter.count({ model: 'pairs', where: [eq('v', 1)] })).toBe(1);
+      await adapter.delete({ model: 'pairs', where });
+      expect(await adapter.count({ model: 'pairs', where: [] })).toBe(2);
+
+      await adapter.createMany({ model: 'loose', data: [{ x: 1, v: 0 }, { x: 1, v: 0 }] });
+      const refused = { name: 'OperationNotSupportedError', message: expect.stringContaining('without a primary key') };
+      await expect(adapter.update({ model: 'loose', where: [or(eq('x', 1))], data: { v: 1 } })).rejects.toMatchObject(refused);
+      await expect(adapter.delete({ model: 'loose', where: [or(eq('x', 1))] })).rejects.toMatchObject(refused);
+      expect(await adapter.count({ model: 'loose', where: [eq('v', 0)] })).toBe(2);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+});
+
+it('refuses a grouped statement that binds more values than D1 allows, before it runs', async () => {
+  const items = sqliteTable(model, { id: text('id').primaryKey(), a: integer('a') });
+  const bound: unknown[][] = [];
+  const statement = { raw: async () => [], run: async () => ({ meta: { changes: 0 } }), all: async () => ({ results: [] }) };
+  const binding = { prepare: () => ({ bind: (...params: unknown[]) => { bound.push(params); return statement; } }) };
+  const db = drizzleAdapter({
+    db: drizzleD1(binding as unknown as Parameters<typeof drizzleD1>[0], { schema: { items } }), dialect: 'sqlite',
+  });
+  const values = (length: number) => Array.from({ length }, (_, index) => index);
+  const separate = (length: number) => [or(...values(length).map((value) => eq('a', value)))];
+  const listed = (length: number) => [or(clause('a', 'in', values(length)))];
+  // The last column is how many values the statement binds besides the filter.
+  const operations: Array<[name: string, run: (where: WhereNode[]) => Promise<unknown>, extra: number]> = [
+    ['findMany', (where) => db.findMany({ model, where }), 0],
+    ['findMany with a limit and offset', (where) => db.findMany({ model, where, limit: 5, offset: 5 }), 2],
+    ['findOne', (where) => db.findOne({ model, where }), 1],
+    ['count', (where) => db.count({ model, where }), 0],
+    ['updateMany', (where) => db.updateMany({ model, where, data: { a: 1 } }), 1],
+    ['deleteMany', (where) => db.deleteMany({ model, where }), 0],
+    ['update', (where) => db.update({ model, where, data: { a: 1 } }).catch((error) => {
+      if (error.name !== 'NotFoundError') throw error;
+    }), 2],
+    ['delete', (where) => db.delete({ model, where }), 1],
+  ];
+  for (const [name, run, extra] of operations) {
+    for (const filter of [separate, listed]) {
+      await expect(run(filter(101 - extra)), name).rejects.toMatchObject({
+        name: 'SchemaValidationError', message: expect.stringContaining('binds 101 values, but D1 allows at most 100'),
+      });
+      expect(bound, name).toEqual([]);
+      await run(filter(100 - extra));
+      expect(bound.splice(0).map(({ length }) => length), name).toEqual([100]);
+    }
+  }
+  // A flat list has no limit of its own.
+  await db.findMany({ model, where: [clause('a', 'in', values(101))] });
+  expect(bound).toHaveLength(1);
 });
 
 it('evaluates groups inside a Drizzle PostgreSQL transaction', async () => {
@@ -231,4 +337,60 @@ it('compiles groups to parenthesised SQL on MySQL', async () => {
   expect(await compiled([not(or(eq('a', 1), eq('b', 2)))])).toEqual(['not ((`items`.`a` = ? or `items`.`b` = ?))', [1, 2]]);
   expect(await compiled([not(eq('a', 1))])).toEqual(['not (`items`.`a` = ?)', [1]]);
   expect(await compiled([or(and(), or())])).toEqual(['(1 = 1 or 1 = 0)', []]);
+});
+
+describe('single writes with groups on MySQL', () => {
+  const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b'), c: int('c') });
+  let sqlite: InstanceType<typeof Database>;
+  let writes: string[];
+  let beforeWrite: () => void;
+  let countAffected: (changes: number) => number;
+  let adapter: Adapter;
+
+  // SQLite runs the statements that MySQL would get; no MySQL server takes part.
+  beforeEach(async () => {
+    sqlite = new Database(':memory:');
+    sqlite.exec(createTable);
+    writes = [];
+    beforeWrite = () => {};
+    countAffected = (changes) => changes;
+    const db = drizzleMysql(async (query, params, method) => {
+      if (method === 'all') return { rows: sqlite.prepare(query).raw().all(...params) };
+      writes.push(query);
+      if (query.startsWith('delete')) return { rows: [{ affectedRows: 0 }] };
+      beforeWrite();
+      return { rows: [{ affectedRows: countAffected(sqlite.prepare(query).run(...params).changes) }] };
+    }, { schema: { items }, mode: 'default' });
+    adapter = drizzleAdapter({ db, dialect: 'mysql' });
+    const insert = sqlite.prepare('INSERT INTO items (id, a, b, c) VALUES (@id, @a, @b, @c)');
+    for (const row of rows) insert.run(row);
+  });
+  afterEach(() => { sqlite.close(); });
+
+  const statusChange = { model, where: [eq('id', 'r1'), or(eq('a', 1), eq('a', 3))], data: { a: 4 } };
+
+  it('returns the changed row when it no longer matches, also after a key change', async () => {
+    expect(await adapter.update(statusChange)).toEqual({ id: 'r1', a: 4, b: 1, c: 0 });
+    expect(await adapter.update({ model, where: [or(eq('a', 4))], data: { id: 'r9' }, select: ['id'] })).toEqual({ id: 'r9' });
+  });
+
+  it('changes one row when a group matches several', async () => {
+    const updated = await adapter.update<{ id: string }>({ model, where: [or(eq('a', 1), eq('b', 1))], data: { c: 9 } });
+    expect(sqlite.prepare('SELECT id FROM items WHERE c = 9').all()).toEqual([{ id: updated.id }]);
+    await adapter.delete({ model, where: [or(eq('a', 1), eq('b', 1))] });
+    expect(writes.at(-1)).toBe('delete from `items` where (`items`.`a` = ? or `items`.`b` = ?) limit ?');
+  });
+
+  it('accepts an update without new values from a driver that counts changed rows only', async () => {
+    countAffected = () => 0;
+    expect(await adapter.update({ ...statusChange, data: { a: 1 } })).toMatchObject({ id: 'r1', a: 1 });
+  });
+
+  it('reports a row that is missing or that another writer changed first', async () => {
+    await expect(adapter.update({ ...statusChange, where: [or(eq('id', 'none'))] })).rejects.toMatchObject({ name: 'NotFoundError' });
+    expect(writes).toEqual([]);
+    beforeWrite = () => { sqlite.exec("UPDATE items SET a = 7 WHERE id = 'r1'"); };
+    await expect(adapter.update(statusChange)).rejects.toMatchObject({ name: 'NotFoundError' });
+    expect(sqlite.prepare("SELECT a FROM items WHERE id = 'r1'").get()).toEqual({ a: 7 });
+  });
 });

@@ -8,8 +8,9 @@
 
 import * as drizzleOrm from 'drizzle-orm';
 import { DrizzleD1Database } from 'drizzle-orm/d1';
-import { PgTable } from 'drizzle-orm/pg-core';
-import { SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { getTableConfig as getMysqlTableConfig } from 'drizzle-orm/mysql-core';
+import { getTableConfig as getPgTableConfig, PgTable } from 'drizzle-orm/pg-core';
+import { getTableConfig as getSqliteTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
   AdapterContext,
@@ -39,7 +40,7 @@ import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../ic
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
 import { assertNoWhereGroups, isUnfilteredWhere, isWhereGroup } from '../../adapter/where-groups.js';
-import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
+import { NotFoundError, OperationNotSupportedError, SchemaValidationError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
@@ -72,6 +73,9 @@ export interface DrizzleAdapterConfig {
   namespace?: AdapterFactoryOptions['config']['namespace'];
   debug?: boolean;
 }
+
+/** Cloudflare D1 refuses a statement that binds more values than this. */
+const D1_MAX_BOUND_VALUES = 100;
 
 function loadDrizzleOps(): typeof import('drizzle-orm') {
   return drizzleOrm;
@@ -252,10 +256,70 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       return tbl;
     };
 
+    /** Report a grouped statement that D1 would refuse, before it runs. A flat list keeps D1's own error. */
+    const checkBinds = <Q extends { toSQL(): { params: unknown[] } }>(query: Q, where: WhereNode[] | undefined): Q => {
+      if (platform === 'd1' && where?.some(isWhereGroup)) {
+        const { length } = query.toSQL().params;
+        if (length > D1_MAX_BOUND_VALUES) {
+          const problem = `A statement with where groups binds ${length} values, but D1 allows at most ${D1_MAX_BOUND_VALUES}`;
+          throw new SchemaValidationError(problem, [problem]);
+        }
+      }
+      return query;
+    };
+
+    /** The primary key columns by field name, which identify the one row a grouped update or delete changes. */
+    const primaryKeyColumns = (table: any, operation: string): Record<string, any> => {
+      const { primaryKeys } = drizzleOps.is(table, PgTable) ? getPgTableConfig(table)
+        : drizzleOps.is(table, SQLiteTable) ? getSqliteTableConfig(table) : getMysqlTableConfig(table);
+      const composite = new Set<string>(primaryKeys.flatMap(({ columns }) => columns.map(({ name }) => name)));
+      const columns = Object.entries(drizzleOps.getTableColumns(table) as Record<string, any>)
+        .filter(([, column]) => column.primary || composite.has(column.name));
+      if (columns.length === 0) {
+        throw new OperationNotSupportedError(`${operation} with where groups on a table without a primary key`, 'drizzle');
+      }
+      return Object.fromEntries(columns);
+    };
+
+    /** Narrow a condition to one matching row, inside the same PostgreSQL or SQLite statement. */
+    const oneMatchingRow = (table: any, condition: unknown, operation: string) => {
+      const { sql } = drizzleOps;
+      const key = primaryKeyColumns(table, operation);
+      const picked = db.select(key).from(table).where(condition).limit(1);
+      // The lock makes PostgreSQL check the condition again after a concurrent change.
+      if (dialect === 'postgres') picked.for('update');
+      return sql`(${sql.join(Object.values(key), sql`, `)}) = (${picked.getSQL()})`;
+    };
+
+    /** MySQL cannot return the changed row, and the change can make it stop matching, so follow it by its key. */
+    const updateOneMysqlRow = async ({ model, where, data, select }: UpdateParams): Promise<any> => {
+      const table = resolveTable(model);
+      const key = primaryKeyColumns(table, 'update');
+      const primary = db.$primary ?? db;
+      const condition = buildWhere(drizzleOps, table, where, platform);
+      const pick = async (filter: unknown) => (await primary.select(key).from(table).where(filter).limit(1).execute())[0];
+      const hasKey = (values: Record<string, unknown>) =>
+        drizzleOps.and(...Object.entries(key).map(([field, column]) => drizzleOps.eq(column, values[field])));
+
+      const picked = await pick(condition);
+      if (!picked) throw new NotFoundError(model, where);
+      const target = drizzleOps.and(hasKey(picked), condition);
+      const result = await primary.update(table).set(data).where(target).execute();
+      // Some drivers count only rows whose values changed, so zero can also mean that the row already had them.
+      if (normalizeInternalResultCount(result) === 0 && !await pick(target)) throw new NotFoundError(model, where);
+
+      const changedKey = Object.fromEntries(Object.keys(key).map((field) =>
+        [field, (data as Record<string, unknown>)[field] ?? picked[field]]));
+      const selection = select?.length ? Object.fromEntries(select.map((field) => [field, table[field]])) : undefined;
+      const [row] = await primary.select(selection).from(table).where(hasKey(changedKey)).limit(1).execute();
+      if (!row) throw new NotFoundError(model, where);
+      return row;
+    };
+
     const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
       const table = resolveTable(model, connection);
       const condition = buildWhere(drizzleOps, table, where, platform);
-      return connection.delete(table).where(condition);
+      return checkBinds(connection.delete(table).where(condition), where);
     };
 
     const pageDialect = config.relatedPageDialect ?? dialect;
@@ -356,7 +420,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const selection = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
         const q = db.select(selection as any).from(tbl);
         const cond = buildWhere(drizzleOps, tbl, where, platform);
-        const rows = await q.where(cond).limit(1).execute();
+        const rows = await checkBinds(q.where(cond).limit(1), where).execute();
         return rows?.[0] ?? null;
       },
 
@@ -370,7 +434,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (order && order.length > 0) q = q.orderBy(...order) as any;
         if (typeof limit === 'number') q = q.limit(limit) as any;
         if (typeof offset === 'number') q = q.offset(offset) as any;
-        const rows = await q.execute();
+        const rows = await checkBinds(q, where).execute();
         return rows as T[];
       },
 
@@ -379,7 +443,10 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (isUnfilteredWhere(where)) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
-        const cond = buildWhere(drizzleOps, tbl, where, platform);
+        const grouped = where.some(isWhereGroup);
+        if (grouped && dialect === 'mysql') return updateOneMysqlRow({ model, where, data, select });
+        const matching = buildWhere(drizzleOps, tbl, where, platform);
+        const cond = grouped ? oneMatchingRow(tbl, matching, 'update') : matching;
         const q = db.update(tbl).set(data as any).where(cond);
         if (dialect === 'mysql') {
           await q.execute();
@@ -388,7 +455,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           return row;
         } else {
           const returning = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
-          const res = await (returning ? q.returning(returning as any) : q.returning()).execute();
+          const res = await checkBinds(returning ? q.returning(returning as any) : q.returning(), where).execute();
           const row = Array.isArray(res) ? res[0] : (res as any);
           if (!row) throw new NotFoundError(model, where);
           return row as T;
@@ -399,7 +466,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const cond = buildWhere(drizzleOps, tbl, where, platform);
         const q = db.update(tbl).set(data as any).where(cond);
-        const result = await q.execute();
+        const result = await checkBinds(q, where).execute();
         // drizzle returns driver-dependent result; for better-sqlite3 it's { changes: N, lastInsertRowid: X }
         return normalizeInternalResultCount(result);
       },
@@ -410,7 +477,13 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
         }
         const cond = buildWhere(drizzleOps, tbl, where, platform);
-        await db.delete(tbl).where(cond).execute();
+        if (!where.some(isWhereGroup)) {
+          await db.delete(tbl).where(cond).execute();
+        } else if (dialect === 'mysql') {
+          await db.delete(tbl).where(cond).limit(1).execute();
+        } else {
+          await checkBinds(db.delete(tbl).where(oneMatchingRow(tbl, cond, 'delete')), where).execute();
+        }
       },
 
       async deleteMany(params: DeleteManyParams): Promise<number> {
@@ -497,11 +570,11 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const tbl = resolveTable(model);
         const { sql } = drizzleOps;
         const cond = buildWhere(drizzleOps, tbl, where, platform);
-        const rows = await db
+        const query = db
           .select({ value: sql<number>`count(*)`.as('value') })
           .from(tbl)
-          .where(cond)
-          .execute();
+          .where(cond);
+        const rows = await checkBinds(query, where).execute();
         const v = rows?.[0]?.value;
         return typeof v === 'number' ? v : Number(v ?? 0);
       },
@@ -648,5 +721,14 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
   const internalCrud = createDrizzleInternalCrud(config.db, config.dialect, drizzleOps.sql);
-  return Object.assign(adapter, { internal: internalCrud, rawSql });
+  const { upsert } = adapter;
+  return Object.assign(adapter, {
+    internal: internalCrud,
+    rawSql,
+    async upsert<T = any>(params: UpsertParams): Promise<T> {
+      // Before the factory checks the limits, so that every group gets the same error.
+      assertNoWhereGroups(params.where, 'drizzle');
+      return upsert<T>(params);
+    },
+  });
 }
