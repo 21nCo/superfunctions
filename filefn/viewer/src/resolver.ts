@@ -30,22 +30,39 @@ export interface RenderDescriptor {
   warnings?: string[];
 }
 
+interface RenderRequest {
+  fileId: string;
+  intent: RenderIntent;
+  versionId?: string;
+  preferLocal?: boolean;
+}
+
 export interface FileFnClientLike {
-  resolveRenderable(input: {
-    fileId: string;
-    intent: RenderIntent;
-    versionId?: string;
-    preferLocal?: boolean;
-  }): Promise<RenderDescriptor>;
+  resolveRenderable(input: RenderRequest): Promise<RenderDescriptor>;
 }
 
 export interface ViewerResolver {
-  resolve(input: {
-    fileId: string;
-    intent: RenderIntent;
-    versionId?: string;
-    preferLocal?: boolean;
+  resolve(input: RenderRequest): Promise<RenderDescriptor>;
+}
+
+export interface ViewerDescriptorCache {
+  resolve(input: Pick<RenderRequest, 'fileId' | 'versionId'> & {
+    intent: 'preview' | 'download';
   }): Promise<RenderDescriptor>;
+  dispose(): void;
+}
+
+export interface ViewerResolverOptions {
+  /**
+   * Opts into a dedicated FileFn descriptor cache for this resolver. Pass the supplied policy
+   * to `createDownloadDescriptorCache` with a host-selected authenticated scope and a remote
+   * loader that verifies the response's scope for the request. The resolver owns disposal.
+   * Omit the factory in viewers without an authenticated scope.
+   */
+  createDescriptorCache?: (policy: {
+    validate(descriptor: unknown): RenderDescriptor;
+    shouldCache(descriptor: RenderDescriptor): boolean;
+  }) => ViewerDescriptorCache;
 }
 
 export interface ViewerSource {
@@ -75,27 +92,69 @@ function createBlobRevoke(url: string): (() => void) | undefined {
   };
 }
 
-export function createViewerResolver(client: FileFnClientLike): ViewerResolver {
+function validateRemoteDescriptor(value: unknown): RenderDescriptor {
+  // The host's loader decodes the render response. Enforce the viewer's remote-only boundary
+  // before the cache can deliver a local URL to multiple callers waiting on the same load.
+  const descriptor = value as RenderDescriptor;
+  const { state, source } = descriptor;
+  if (state === 'pending-local') {
+    throw new TypeError('A scoped viewer descriptor cannot refer to a queued file');
+  }
+  if (source.mode !== 'placeholder') {
+    if ((source.mode !== 'artifact' && source.mode !== 'original') ||
+        typeof source.url !== 'string' || !source.url.trim()) {
+      throw new TypeError('A scoped viewer descriptor requires a source URL');
+    }
+    const url = new URL(source.url, 'https://filefn.invalid');
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      throw new TypeError('A scoped viewer descriptor requires an HTTP(S) source');
+    }
+  }
+  return descriptor;
+}
+
+export function createViewerResolver(
+  client: FileFnClientLike,
+  options: ViewerResolverOptions = {},
+): ViewerResolver & { dispose(): void } {
+  const cache = options.createDescriptorCache?.({
+    validate: validateRemoteDescriptor,
+    shouldCache: (descriptor) => descriptor.state === 'ready' && descriptor.source.mode !== 'placeholder',
+  });
   return {
     async resolve(input) {
-      return client.resolveRenderable(input);
+      if (!cache) return client.resolveRenderable(input);
+      const { fileId, versionId, intent, preferLocal } = input;
+      if (preferLocal || (intent !== 'preview' && intent !== 'download')) {
+        return client.resolveRenderable(input);
+      }
+
+      const descriptor = await cache.resolve({ fileId, versionId, intent });
+      if (descriptor.fileId !== fileId || descriptor.intent !== intent ||
+          (versionId !== undefined && descriptor.versionId !== versionId)) {
+        throw new TypeError('Scoped viewer descriptor does not match the requested file, version or intent');
+      }
+      return descriptor;
+    },
+    dispose() {
+      cache?.dispose();
     },
   };
 }
 
-export async function resolveViewerSource(input: {
-  client: FileFnClientLike;
-  fileId: string;
-  intent: RenderIntent;
-  versionId?: string;
-  preferLocal?: boolean;
-}): Promise<ViewerSource> {
-  const descriptor = await input.client.resolveRenderable({
+export async function resolveViewerSource(input: RenderRequest & (
+  | { client: FileFnClientLike; resolver?: never }
+  | { resolver: ViewerResolver; client?: never }
+)): Promise<ViewerSource> {
+  const request = {
     fileId: input.fileId,
     intent: input.intent,
     versionId: input.versionId,
     preferLocal: input.preferLocal,
-  });
+  };
+  const descriptor = await (input.resolver
+    ? input.resolver.resolve(request)
+    : input.client.resolveRenderable(request));
 
   if (descriptor.source.mode === 'placeholder') {
     return {

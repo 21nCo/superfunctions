@@ -4,7 +4,9 @@ export type {
   RenderIntent,
   RenderPlaceholderKind,
   RenderState,
+  ViewerDescriptorCache,
   ViewerResolver,
+  ViewerResolverOptions,
   ViewerSource,
 } from './resolver.js';
 
