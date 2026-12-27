@@ -745,6 +745,22 @@ outcome and the current value from the same SQL statement.
 and result must be JavaScript safe integers. Invalid counters and overflow
 raise `SqlAtomicKVIncrementError` and leave the stored value and expiry intact.
 
+`incrIfAtMost` charges an amount only when it fits under a maximum, in one SQL
+statement, so concurrent workers cannot take a counter past it:
+
+```typescript
+const { applied, value } = await atomicStore.incrIfAtMost({
+  key: 'account-123', by: 25, max: 100, ttlSeconds: 60,
+});
+```
+
+`value` is the total afterwards. When the amount does not fit, `applied` is
+`false`, and the count and its expiry stay as they were. `by` must be a positive
+safe integer, `max` and the stored count non-negative ones; anything else raises
+`SqlAtomicKVIncrementError`. Of the stores in this package only the SQL store has
+this method. It is optional in `AtomicKVStoreAdapter`, so check that a store has
+it before you call it.
+
 ## JSON stored in text columns
 
 Function authors can declare `{ type: "json", jsonStorageType: "json-text" }`

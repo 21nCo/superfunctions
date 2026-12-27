@@ -15,7 +15,8 @@
         "$TURBO_ROOT$/packages/http/tsconfig.json",
         "$TURBO_ROOT$/packages/http/vitest.config.ts",
         "$TURBO_ROOT$/packages/storage-r2/src/**",
-        "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json"
+        "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json",
+        "$TURBO_ROOT$/filefn/python/tests/fixtures/upload_idempotency_rows.json"
       ]
     },
     "typecheck": {
@@ -29,7 +30,8 @@
         "$TURBO_ROOT$/packages/http/tsconfig.json",
         "$TURBO_ROOT$/packages/http/vitest.config.ts",
         "$TURBO_ROOT$/packages/storage-r2/src/**",
-        "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json"
+        "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json",
+        "$TURBO_ROOT$/filefn/python/tests/fixtures/upload_idempotency_rows.json"
       ]
     },
     "test": {
@@ -43,7 +45,8 @@
         "$TURBO_ROOT$/packages/http/tsconfig.json",
         "$TURBO_ROOT$/packages/http/vitest.config.ts",
         "$TURBO_ROOT$/packages/storage-r2/src/**",
-        "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json"
+        "$TURBO_ROOT$/filefn/python/tests/fixtures/download_headers_parity.json",
+        "$TURBO_ROOT$/filefn/python/tests/fixtures/upload_idempotency_rows.json"
       ]
     }
   }

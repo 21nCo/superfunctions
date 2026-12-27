@@ -37,11 +37,164 @@ test('evidence expiry cannot exceed its class policy window', () => {
   )));
 });
 
+const evidenceNow = '2026-07-17T13:00:00Z';
+const evidenceClassHours = {
+  governance: 2160,
+  'automated-unit-contract': 720,
+  'browser-compatibility': 336,
+  'security-dependency-license': 168,
+  'performance-leak': 336,
+  'manual-assistive-technology': 2160,
+  'independent-accessibility-review': 2160,
+  'manual-assistive-technology-and-independent-review': 2160,
+  'release-manifest': 168,
+};
+
+function evidenceOfClass(evidenceClass, hoursAfterCompletion = 1) {
+  const evidence = readJson(`${contracts}/fixtures/evidence/complete.json`);
+  evidence.evidenceClass = evidenceClass;
+  evidence.expiresAt = new Date(Date.parse(evidence.timing.completedAt) + hoursAfterCompletion * 60 * 60 * 1000).toISOString();
+  return evidence;
+}
+
+test('the expiry cases cover every evidence class the schema allows', () => {
+  const schema = readJson(`${contracts}/evidence.schema.json`);
+  assert.deepEqual(Object.keys(evidenceClassHours).sort(), [...schema.properties.evidenceClass.enum].sort());
+});
+
+for (const [evidenceClass, hours] of Object.entries(evidenceClassHours)) {
+  test(`${evidenceClass} evidence is held to its own ${hours} hour window`, () => {
+    assert.deepEqual(validateEvidence(evidenceOfClass(evidenceClass), { now: evidenceNow }), []);
+    assert.deepEqual(validateEvidence(evidenceOfClass(evidenceClass, hours - 1), { now: evidenceNow }), []);
+    const failures = validateEvidence(evidenceOfClass(evidenceClass, hours + 1), { now: evidenceNow });
+    assert.deepEqual(failures.map(({ code, reason }) => ({ code, reason })), [
+      { code: 'UIFN_EVIDENCE_STALE', reason: 'evidence-class-expiry-policy' },
+    ]);
+  });
+}
+
+test('an evidence class outside the schema is malformed', () => {
+  for (const evidenceClass of ['browserCompatibility', 'not-a-class', 'constructor', ['governance'], null]) {
+    assert.deepEqual(validateEvidence(evidenceOfClass(evidenceClass), { now: evidenceNow }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-class-unknown' },
+    ]);
+  }
+});
+
+test('a known evidence class without a finite policy window is malformed', () => {
+  const policy = readJson(`${contracts}/defect-policy.json`);
+  const expected = [{ code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-class-expiry-policy-missing' }];
+  for (const [evidenceClass, key] of [
+    ['browser-compatibility', 'browserCompatibility'],
+    ['manual-assistive-technology-and-independent-review', 'manualAssistiveTechnology'],
+    ['manual-assistive-technology-and-independent-review', 'independentAccessibilityReview'],
+  ]) {
+    for (const value of [undefined, null, '336']) {
+      const broken = structuredClone(policy);
+      if (value === undefined) delete broken.evidenceExpiryHours[key];
+      else broken.evidenceExpiryHours[key] = value;
+      assert.deepEqual(validateEvidence(evidenceOfClass(evidenceClass), { now: evidenceNow, policy: broken }), expected);
+    }
+  }
+});
+
+test('an object without a callable toString is rejected as a policy window', () => {
+  const policy = readJson(`${contracts}/defect-policy.json`);
+  policy.evidenceExpiryHours.browserCompatibility = { toString: null };
+  assert.deepEqual(validateEvidence(evidenceOfClass('browser-compatibility'), { now: evidenceNow, policy }), [
+    { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-class-expiry-policy-missing' },
+  ]);
+});
+
+test('an expiry limit outside the Date range still reports stale evidence', () => {
+  const policy = readJson(`${contracts}/defect-policy.json`);
+  policy.evidenceExpiryHours.browserCompatibility = -3_000_000_000;
+  const evidence = evidenceOfClass('browser-compatibility');
+  assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, policy }), [
+    { code: 'UIFN_EVIDENCE_STALE', expiresAt: evidence.expiresAt, reason: 'evidence-class-expiry-policy' },
+  ]);
+});
+
+test('class diagnostics survive another malformed field without duplicating the code', () => {
+  const policy = readJson(`${contracts}/defect-policy.json`);
+  delete policy.evidenceExpiryHours.browserCompatibility;
+  for (const [evidenceClass, reason] of [
+    ['browserCompatibility', 'evidence-class-unknown'],
+    ['browser-compatibility', 'evidence-class-expiry-policy-missing'],
+  ]) {
+    const evidence = evidenceOfClass(evidenceClass);
+    evidence.schemaVersion = 99;
+    evidence.signatures = [];
+    assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, policy }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason },
+      { code: 'UIFN_EVIDENCE_UNSIGNED' },
+    ]);
+  }
+});
+
+test('combined manual and independent review evidence uses the smaller window', () => {
+  for (const key of ['manualAssistiveTechnology', 'independentAccessibilityReview']) {
+    const policy = readJson(`${contracts}/defect-policy.json`);
+    policy.evidenceExpiryHours[key] = 24;
+    const validate = (hours) => validateEvidence(
+      evidenceOfClass('manual-assistive-technology-and-independent-review', hours),
+      { now: evidenceNow, policy },
+    );
+    assert.deepEqual(validate(23), []);
+    assert.deepEqual(validate(25).map((entry) => entry.code), ['UIFN_EVIDENCE_STALE']);
+  }
+});
+
+function evidenceCompletedAfterNow(evidenceClass, secondsAfterNow, hoursAfterCompletion = 1) {
+  const evidence = readJson(`${contracts}/fixtures/evidence/complete.json`);
+  const completedAt = Date.parse(evidenceNow) + secondsAfterNow * 1000;
+  evidence.evidenceClass = evidenceClass;
+  evidence.timing.completedAt = new Date(completedAt).toISOString();
+  evidence.expiresAt = new Date(completedAt + hoursAfterCompletion * 60 * 60 * 1000).toISOString();
+  return evidence;
+}
+
+test('a completion time may be at most five minutes in the future for every evidence class', () => {
+  for (const evidenceClass of Object.keys(evidenceClassHours)) {
+    assert.deepEqual(validateEvidence(evidenceCompletedAfterNow(evidenceClass, 300), { now: evidenceNow }), [], evidenceClass);
+    assert.deepEqual(validateEvidence(evidenceCompletedAfterNow(evidenceClass, 301), { now: evidenceNow }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-completed-in-future' },
+    ], evidenceClass);
+  }
+});
+
+test('a class reason is kept when the completion time is also in the future', () => {
+  const policy = readJson(`${contracts}/defect-policy.json`);
+  delete policy.evidenceExpiryHours.browserCompatibility;
+  for (const [evidenceClass, reason] of [
+    ['not-a-class', 'evidence-class-unknown'],
+    ['browser-compatibility', 'evidence-class-expiry-policy-missing'],
+  ]) {
+    assert.deepEqual(validateEvidence(evidenceCompletedAfterNow(evidenceClass, 301), { now: evidenceNow, policy }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason },
+    ]);
+  }
+});
+
+test('a future completion time is reported next to other malformed fields and a stale expiry', () => {
+  const malformed = evidenceCompletedAfterNow('governance', 301);
+  malformed.schemaVersion = 99;
+  assert.deepEqual(validateEvidence(malformed, { now: evidenceNow }), [
+    { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-completed-in-future' },
+  ]);
+  for (const hoursAfterCompletion of [-1, evidenceClassHours.governance + 1]) {
+    const stale = evidenceCompletedAfterNow('governance', 301, hoursAfterCompletion);
+    const failures = validateEvidence(stale, { now: evidenceNow });
+    assert.deepEqual(failures.map((entry) => entry.code), ['UIFN_EVIDENCE_MALFORMED', 'UIFN_EVIDENCE_STALE']);
+    assert.equal(failures[0].reason, 'evidence-completed-in-future');
+  }
+});
+
 test('every required negative evidence fixture is caught by its intended error code', () => {
   for (const fixtureName of ['missing.json', 'stale.json', 'blocked.json', 'malformed.json', 'unsigned.json', 'dirty.json', 'skipped.json', 'not-applicable.json']) {
     const fixture = materializeEvidenceFixture(fixtureName);
     const codes = validateEvidence(fixture.evidence, { now: '2026-07-17T13:00:00Z' }).map((entry) => entry.code);
-    for (const expected of fixture.expectedErrorCodes) assert.ok(codes.includes(expected), `${fixtureName} did not produce ${expected}; got ${codes.join(', ')}`);
+    assert.deepEqual(codes, fixture.expectedErrorCodes, fixtureName);
   }
 });
 
