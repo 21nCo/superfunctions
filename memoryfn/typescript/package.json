@@ -44,7 +44,7 @@
   "dependencies": {
     "@mcpfn/core": "0.4.1",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@superfunctions/db": "0.2.0",
+    "@superfunctions/db": "0.4.4",
     "drizzle-orm": "^0.45.1",
     "postgres": "^3.4.8",
     "zod": "^3.22.4",
@@ -52,15 +52,14 @@
     "openai": "^4.0.0"
   },
   "peerDependencies": {
-    "@superfunctions/auth": "0.2.1",
-    "@watchfn/core": "0.0.3 || 0.0.5",
-    "secfn": "*"
+    "@superfunctions/auth": "0.2.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.3.0",
     "@types/node": "^20.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.3.0",
-    "vitest": "^1.0.0"
+    "vitest": "^3.2.4"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -75,13 +74,5 @@
   },
   "publishConfig": {
     "access": "public"
-  },
-  "peerDependenciesMeta": {
-    "@watchfn/core": {
-      "optional": true
-    },
-    "secfn": {
-      "optional": true
-    }
   }
 }
