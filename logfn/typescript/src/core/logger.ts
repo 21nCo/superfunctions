@@ -177,17 +177,41 @@ export class Logger {
   private *eachSink(): Generator<Sink, void> {
     const configured = this.options.sinks;
     const attached = new Set(this.attached.values());
-    const listed = new Set<Sink>();
+    if (attached.size === 0) {
+      for (const sink of configured) yield sink;
+      return;
+    }
+
+    const delivered = new Map<Sink, number>();
     for (const sink of configured) {
-      if (attached.has(sink) && listed.has(sink)) continue;
-      listed.add(sink);
+      if (attached.has(sink) && delivered.has(sink)) continue;
+      delivered.set(sink, (delivered.get(sink) ?? 0) + 1);
       yield sink;
     }
-    if (attached.size === 0) return;
-    let next = configured.length;
-    for (const sink of attached) if (!listed.has(sink)) yield sink;
-    // Appended because an attached sink failed.
-    for (; next < configured.length; next++) if (!attached.has(configured[next])) yield configured[next];
+    const beforeAttached = configured.length;
+    for (const sink of attached) if (!delivered.has(sink)) yield sink;
+    if (configured.length <= beforeAttached) return;
+
+    // The default iterator reads live by index. Resume at the first new slot.
+    if (configured[Symbol.iterator] === Array.prototype.values) {
+      for (let index = beforeAttached; index < configured.length; index++) {
+        const sink = configured[index];
+        if (!attached.has(sink)) yield sink;
+      }
+      return;
+    }
+
+    // An attached sink can append a fallback via onError. Let the original
+    // list select those sinks too, skipping occurrences already delivered.
+    for (const sink of configured) {
+      if (attached.has(sink)) continue;
+      const previous = delivered.get(sink) ?? 0;
+      if (previous > 0) {
+        delivered.set(sink, previous - 1);
+      } else if (Array.prototype.includes.call(configured, sink, beforeAttached)) {
+        yield sink;
+      }
+    }
   }
 
   /**

@@ -270,6 +270,34 @@ describe("attached sinks", () => {
     expect(messages(attached.events)).toEqual(["three", "four"]);
   });
 
+  it("filters appended fallback sinks through the configured iterator", () => {
+    const enabled = capture();
+    const disabled = capture();
+    const fallback = capture();
+    class FilteredSinks extends Array<Sink> {
+      override *[Symbol.iterator](): ArrayIterator<Sink> {
+        for (const sink of super.values()) {
+          if (sink !== disabled.sink) yield sink;
+        }
+      }
+    }
+    const sinks = FilteredSinks.of(enabled.sink);
+    const logger = new Logger({
+      name: "app",
+      sinks,
+      onError: () => void sinks.push(disabled.sink, enabled.sink, fallback.sink),
+    });
+    logger.addSink(() => {
+      throw new Error("storage unavailable");
+    });
+
+    logger.info("accepted");
+
+    expect(disabled.events).toHaveLength(0);
+    expect(enabled.events.map((event) => event.msg)).toEqual(["accepted", "accepted"]);
+    expect(fallback.events.map((event) => event.msg)).toEqual(["accepted"]);
+  });
+
   it("flushes a sink configured twice twice when its attachment is detached meanwhile", async () => {
     const flush = vi.fn(async () => undefined);
     const buffered: Sink = Object.assign(() => undefined, { flush });
