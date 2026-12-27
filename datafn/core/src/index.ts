@@ -107,6 +107,22 @@ export { normalizeDfql, dfqlKey } from "./normalize.js";
 // Re-export envelope utilities
 export { unwrapEnvelope } from "./envelope.js";
 
+// DATA-87: versioned partial-record sync envelope
+export {
+  DATAFN_PARTIAL_RECORD_VERSION,
+  DATAFN_PARTIAL_RECORD_VERSIONS,
+  decodeRecordEnvelope,
+  encodeRecordEnvelope,
+  negotiatePartialRecordVersion,
+} from "./envelope.js";
+export type {
+  DatafnFullRecord,
+  DatafnPartialRecord,
+  DatafnPartialRecordVersion,
+  DatafnRecordEnvelope,
+  DatafnSyncRecord,
+} from "./envelope.js";
+
 export * from "./dfql.js";
 
 // DATA-41: per-record revisions
