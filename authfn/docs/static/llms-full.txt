@@ -9186,9 +9186,16 @@ const gateway = createAuthFnCanonicalGateway({
    - dot segments, repeated slashes and a trailing slash;
    - path parameters after `;`;
    - an encoded `/`, `\`, `?` or `#`;
-   - case folding, Unicode included: a Kelvin sign reads as `k`, a full-width slash as `/`.
+   - ASCII upper and lower case.
 
-The second guarantee protects a host that also serves a declared path from its own public routes, a cell or `resourceRoutes`. Do not build such a host: serve a declared path only from its backend. The list is closed, so a server that reads paths in any other way is not covered. Neither are AuthFn's own routes, which are decided first: `/auth/..%2Fv1/notes` goes to the cell.
+**A path declared as protected must not also be served from the host's own public routes**, a cell or `resourceRoutes`: serve it only from its backend. A host that breaks this rule can answer the spellings below publicly, without `admit`.
+
+The list is closed: a server that reads paths in any other way is not covered. The gateway also folds Unicode characters, so a Kelvin sign reads as `k`, but only as extra protection, not as a guarantee. With `/v1/notes/**` declared, two spellings are known to pass as public paths:
+
+- a full-width percent sign, which folding turns into a percent escape: `/v1/%EF%BC%856eotes/1`;
+- an invisible character that Unicode's comparison folding drops, such as a soft hyphen: `/v1/not%C2%ADes/1`.
+
+AuthFn's own routes are decided first and are not covered either: `/auth/..%2Fv1/notes` goes to the cell.
 
 With `protectedRoutes` set, a path with an encoded control character, more than four layers of encoding, or percent-encoded bytes that are not valid UTF-8 is always refused. The check leans towards refusing, so it can also refuse a public path: with `/catalog/*/index` declared, the public path `/catalog/summer/collection%2Findex` gets 400.
 
