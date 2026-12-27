@@ -147,6 +147,32 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
       },
     );
 
+    it.each(cross(['stored', ''], defaults))(
+      'shows a text the app stores again in its reset handler on the next update (%j, defaultValue %j)',
+      async (stored, defaultValue) => {
+        const { update } = await show({ mode: 'bind', text: 'first', field: { defaultValue }, onReset: { text: stored, click: true } });
+        await reset();
+        expect(shown()).toBe(stored);
+        // The app holds this text already, so storing it changes nothing.
+        await reset();
+        expect([shown(), appText()]).toEqual([element === 'input' ? stored : defaultValue ?? '', stored]);
+        await update();
+        expect(shown()).toBe(stored);
+      },
+    );
+
+    it.each(cross(cleared, defaults))(
+      'keeps text typed right after a reset in which the app stored %j (defaultValue %j)',
+      async (stored, defaultValue) => {
+        await show({ mode: 'fixed', text: 'fixed', field: { defaultValue }, onReset: { text: stored, click: true } });
+        form().reset();
+        await type('newer');
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        await settle();
+        expect(shown()).toBe('newer');
+      },
+    );
+
     it.each(cross(['bind', 'value'] as const, defaults))('shows the text the app still holds on the update after a reset (%s, defaultValue %j)', async (mode, defaultValue) => {
       const { update } = await show({ mode, text: 'stored', field: { defaultValue } });
       await type('typed');
@@ -200,6 +226,22 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
       },
     );
 
+    it.runIf(drawn).each(cross(['bind', 'value'] as const, cross(noValue, defaults)))(
+      'stays empty in an element the app swaps in after it cleared the text, until a reset (%s, [cleared with, defaultValue] %j)',
+      async (mode, [clearWith, defaultValue]) => {
+        const { swap, set } = await show({ mode, text: 'stored', field: { defaultValue } });
+        await set(clearWith);
+        for (let round = 0; round < 2; round += 1) {
+          await swap();
+          expect(shown()).toBe('');
+        }
+        await reset();
+        expect(shown()).toBe(defaultValue ?? '');
+        await swap();
+        expect(shown()).toBe(defaultValue ?? '');
+      },
+    );
+
     it.runIf(hydrated).each(cross(['none', 'bind', 'value'] as const, defaults))(
       'keeps text typed before the scripts loaded and tells the app once (%s without a value, defaultValue %j)',
       async (mode, defaultValue) => {
@@ -234,6 +276,17 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
         await watched.type(typed, caret);
         await update();
         expect([appText(), field().selectionStart]).toEqual([typed, caret]);
+      }
+      expect(watched.writes).toEqual([]);
+    });
+
+    it.each(cross(['bind', 'value'] as const, noValue))('writes nothing when a person empties the field and the app takes the value away (%s, %j)', async (mode, clearWith) => {
+      const { update } = await show({ mode, text: 'a', take: (text) => (text === '' ? clearWith : text) });
+      const watched = watchWrites(field());
+      for (const text of ['', 'b', '']) {
+        await watched.type(text);
+        await update();
+        expect([shown(), appText()]).toEqual([text, text || null]);
       }
       expect(watched.writes).toEqual([]);
     });

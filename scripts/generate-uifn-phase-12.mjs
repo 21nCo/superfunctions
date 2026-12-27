@@ -178,13 +178,13 @@ function rootComponent(primitive) {
   const nativeHandler = nativeInput ? `  const typedText = new SvelteTypedText();
   const handleInput = (event: Event) => {
     const field = event.currentTarget as ${nativeElement};
-    typedText.record(field.value, given);
+    typedText.record(field, given);
     ${valueNames[0]} = field.value as typeof ${valueNames[0]};
     const isTaken = given != null;
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
     if (isTaken && given == null) {
-      typedText.forget();
-      emptyTextField(field);
+      typedText.clear();
+      emptyTextField(field, typedText);
     }
   };
   $effect.pre(() => typedText.follow(given));` : '';

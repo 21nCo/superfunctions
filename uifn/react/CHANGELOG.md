@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.45
+
+- Update exact UIfn dependency pins for the Svelte text field fixes.
+
 ## 0.0.44
 
 - Update dependency pins for the controlled Toast list in @uifn/core.

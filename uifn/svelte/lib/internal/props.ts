@@ -42,12 +42,18 @@ function holdsText(node: HTMLElement, type: unknown = (node as HTMLInputElement)
   return node.localName === 'textarea' || (node.localName === 'input' && !VALUE_IS_ATTRIBUTE.test(String(type)));
 }
 
+/** The fields that report '' only when they show nothing; a partly typed date or a space in an email field reports it too. */
+const SHOWS_ITS_VALUE = /^(?:text|search|tel|password|textarea)$/;
+
 /**
- * Empties a text field, also one that reports '': it may show a partly typed date, and without a write an untouched field
- * would show its default.
+ * Empties a text field. One a person emptied is left alone. Another that reports '' is written, because it may show a
+ * partly typed date, and an untouched field would follow its default.
  */
-export function emptyTextField(node: HTMLElement): void {
-  if (holdsText(node)) (node as HTMLInputElement).value = '';
+export function emptyTextField(node: HTMLElement, typedText?: SvelteTypedText): void {
+  if (!holdsText(node)) return;
+  const field = node as HTMLInputElement;
+  if (field.value === '' && SHOWS_ITS_VALUE.test(field.type) && typedText?.isEdited(node)) return;
+  field.value = '';
 }
 
 function setAttribute(node: HTMLElement, name: string, value: unknown): void {
@@ -199,7 +205,6 @@ export function createSveltePartAction(
     let eventCleanups: Array<() => void> = [];
     let appliedValue = typedText?.applied;
     let isNew = true;
-    let clearedBy: Event | undefined;
     let repairedReset: Event | undefined;
     let repair: ReturnType<typeof setTimeout> | undefined;
 
@@ -210,9 +215,11 @@ export function createSveltePartAction(
       if (!reset || reset.eventPhase === Event.NONE || reset === repairedReset) return;
       repairedReset = reset;
       repair = setTimeout(() => {
+        // Text typed since then is newer than what the app did, and another reset has its own repair.
+        if (typedText?.resetEvent !== reset) return;
         if (appliedValue == null) {
-          if (clearedBy === reset) emptyTextField(node);
-        } else if (holdsText(node) && !typedText?.isOwn(appliedValue) && !holdsValue(node as HTMLInputElement, appliedValue)) {
+          if (typedText.isCleared) emptyTextField(node);
+        } else if (holdsText(node) && !typedText.isOwn(appliedValue) && !holdsValue(node as HTMLInputElement, appliedValue)) {
           (node as HTMLInputElement).value = String(appliedValue);
         }
       });
@@ -245,10 +252,9 @@ export function createSveltePartAction(
       const { value: nextValue = null } = attributes;
       if (holdsText(node, attributes.type)) {
         const field = node as HTMLInputElement;
-        if (nextValue === null && appliedValue != null) {
-          // The app took the value away: the text is no longer its own, so the field starts empty.
-          emptyTextField(node);
-          clearedBy = typedText?.resetEvent;
+        if (nextValue === null && (appliedValue != null || (isNew && typedText?.isCleared))) {
+          // The app took the value away, now or before it swapped in this element: the field starts empty.
+          emptyTextField(node, typedText);
         } else if (typedText && (nextValue === null ? isNew : typedText.isOwn(nextValue))) {
           // The field's own text is not its default, so it is no attribute. An element the app swapped in gets it here.
           if (typedText.text !== undefined && !holdsValue(field, nextValue ?? typedText.text)) field.value = typedText.text;

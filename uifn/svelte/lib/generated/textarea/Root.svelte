@@ -12,13 +12,13 @@
   const typedText = new SvelteTypedText();
   const handleInput = (event: Event) => {
     const field = event.currentTarget as HTMLTextAreaElement;
-    typedText.record(field.value, given);
+    typedText.record(field, given);
     value = field.value as typeof value;
     const isTaken = given != null;
     (oninput as ((event: Event) => void) | null | undefined)?.(event);
     if (isTaken && given == null) {
-      typedText.forget();
-      emptyTextField(field);
+      typedText.clear();
+      emptyTextField(field, typedText);
     }
   };
   $effect.pre(() => typedText.follow(given));

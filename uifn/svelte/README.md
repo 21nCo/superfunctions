@@ -115,7 +115,7 @@ Text the app gives an `Input.Root` or `Textarea.Root` is the app's. Text a perso
 - When the app takes a text away (`undefined`, `null` or `''`), the field is empty, also with a `defaultValue`.
 - A form reset puts the field's own text back to the `defaultValue`, or empties the field, and later updates leave it so. The app is not told: a variable that took the text still holds it.
 - A form reset does not change text that is the app's. A Textarea shows its `defaultValue` (or nothing) until its next update, which shows the app's text again; an Input keeps showing the app's text.
-- What the app does in the form's `onreset` wins: a text it stores there is shown, and a text it takes away leaves the field empty, even with a `defaultValue`.
+- What the app does in the form's `onreset` wins: a text it stores there is shown, and a text it takes away leaves the field empty, even with a `defaultValue`. Storing the text the app already holds changes nothing, so the rule above applies: a Textarea shows that text on its next update.
 
 So clear or restore a bound text in `onreset`:
 
