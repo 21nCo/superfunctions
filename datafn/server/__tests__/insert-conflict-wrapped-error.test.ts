@@ -76,6 +76,16 @@ function losesTheRace(db: Adapter, transactions: boolean): Adapter {
   };
 }
 
+/** Rethrows what a failed create throws, in a transaction too. */
+function wrapsCreateErrors(db: Adapter, wrap: (cause: unknown) => unknown): Adapter {
+  return {
+    ...db,
+    create: (params: Parameters<Adapter["create"]>[0]) => db.create(params).catch((error) => { throw wrap(error); }),
+    transaction: ((run: (tx: Adapter) => Promise<unknown>, options: never) =>
+      db.transaction((tx) => run(wrapsCreateErrors(tx as unknown as Adapter, wrap)), options)) as Adapter["transaction"],
+  } as Adapter;
+}
+
 /** No transactions, and another caller creates the record right before this one does. */
 function losesTheCreate(base: Adapter, winner: Record<string, unknown>, rethrow = (error: unknown) => error): Adapter {
   let lost = false;
@@ -169,7 +179,7 @@ describe("a merge that loses the race to create without transactions", () => {
   const first = { id, title: "first", body: "taken" };
   /** Drizzle 0.45: the duplicate is on `cause`, and the message holds the record's own words. */
   const onCauseOnly = (cause: unknown) => Object.assign(new Error(`Failed query: insert\nparams: ${WORDS}`), { cause });
-  /** D1 and libSQL: the error names the duplicate, and so does its cause. */
+  /** D1 and libSQL: the message names the duplicate, and so does its cause. */
   const onBoth = (cause: unknown) => Object.assign(new Error((cause as Error).message), { cause });
   const lose = async (winner: Record<string, unknown>, rethrow?: (error: unknown) => unknown) => {
     const base = memoryAdapter();
@@ -204,23 +214,45 @@ describe("a merge that loses the race to create without transactions", () => {
   });
 
   it.each([
-    ["kv.set", kv, { value: "text" }, stored],
-    ["a record merge", note, { title: "second" }, first],
-  ])("refuses a push of %s and keeps the winner's data when only the cause names it", async (_name, target, record, winner) => {
-    const { app, rows } = await lose(winner, onCauseOnly);
+    ["kv.set and keeps the winner's data when only the cause names it", kv, { value: "text" }, stored, onCauseOnly],
+    ["a record merge and keeps the winner's data when only the cause names it", note, { title: "second" }, first, onCauseOnly],
+    ["a record merge and keeps the winner's data when the message and the cause name it", note, { title: "second" }, first, onBoth],
+  ])("refuses a push of %s", async (_name, target, record, winner, rethrow) => {
+    const { app, rows } = await lose(winner, rethrow);
     const { body } = await app.push([{ ...target, record }]);
     expect(body.result).toMatchObject({ applied: [], errors: [{ code: "INTERNAL" }] });
     expect(await rows(target.resource)).toEqual([expect.objectContaining(winner)]);
   });
 
-  it.each([
-    ["alone", undefined],
-    ["and has a cause", onBoth],
-  ])("still updates the record on push when the error names the duplicate %s", async (_name, rethrow) => {
-    const { app, rows } = await lose(first, rethrow);
+  it("still updates the record on push when the error names the duplicate and has no cause", async () => {
+    const { app, rows } = await lose(first);
     const { body } = await app.push([{ ...note, record: { title: "second" } }]);
     expect(body.result).toMatchObject({ errors: [] });
     expect(await rows("note")).toMatchObject([{ id, title: "second", body: "taken" }]);
+  });
+});
+
+describe("a lost merge whose wrapper repeats the record's values", () => {
+  const record = { title: "a unique title" };
+  /** Like TypeORM's `QueryFailedError`, on a driver that keeps its transaction open after a failed statement. */
+  const queryFailed = () => Object.assign(new Error(`insert into note failed for ${JSON.stringify(record)}`), {
+    name: "QueryFailedError",
+    cause: Object.assign(new Error(`Duplicate entry '${id}' for key 'PRIMARY'`), { code: "ER_DUP_ENTRY" }),
+  });
+  const loseMerge = async (transactions: boolean) => {
+    const base = memoryAdapter();
+    await base.create({ model: "note", data: { id, title: "first", body: "taken" }, namespace: "datafn" });
+    const app = await serveCleanup(losesTheRace(wrapsCreateErrors(base, queryFailed), transactions), [], { schema });
+    const response = await app.send("mutation", app.mutation({ resource: "note", operation: "merge", id, record }));
+    return { response, rows: await base.findMany({ model: "note", where: [], namespace: "datafn" }) };
+  };
+
+  it.each([["in a transaction", true], ["without transactions", false]])("answers CONFLICT %s", async (_name, transactions) => {
+    expect((await loseMerge(transactions)).response).toMatchObject(conflict);
+  });
+
+  it("leaves the first row unchanged", async () => {
+    expect((await loseMerge(false)).rows).toEqual([expect.objectContaining({ id, title: "first", body: "taken" })]);
   });
 });
 

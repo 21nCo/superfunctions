@@ -55,13 +55,15 @@ export function isConflictError(error: unknown): boolean {
 
 /**
  * Whether the error itself names the duplicate, not only something it wraps.
- * Drizzle's `Failed query: ...` never does: its words are the SQL and the values.
+ * With a `cause` it is a wrapper, and only its own code counts: its message can
+ * hold the SQL and the record's own values, so a word there says nothing.
  */
 export function namesDuplicateItself(error: unknown): boolean {
-  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  const { code, message, cause } = (error ?? {}) as { code?: unknown; message?: unknown; cause?: unknown };
   if (DUPLICATE_CODES.has(String(code || ""))) return true;
+  if (cause !== undefined && cause !== null) return false;
   const text = String(message || "").toLowerCase();
-  return !text.startsWith("failed query:") && DUPLICATE_WORDS.some((word) => text.includes(word));
+  return DUPLICATE_WORDS.some((word) => text.includes(word));
 }
 
 /** PostgreSQL refuses every statement after a failed one until the transaction rolls back. */
