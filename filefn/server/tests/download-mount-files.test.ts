@@ -1,0 +1,150 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
+import { createRoutedStorageAdapter, type StorageAdapter } from '@superfunctions/storage';
+import { createLocalStorageAdapter } from '@superfunctions/storage-local';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createFileFn } from '../src/index.js';
+import { DOCS_POLICY, makeLocalFileFn, uploadText } from './local-storage-harness.js';
+
+const OWNER = { principalId: 'owner', tenantId: 'tenant-1' };
+const STRANGER = { principalId: 'stranger', tenantId: 'tenant-2' };
+
+describe('download mount over FileFn services', () => {
+  let rootDir: string | undefined;
+
+  afterEach(async () => {
+    if (rootDir) await rm(rootDir, { recursive: true, force: true });
+    rootDir = undefined;
+  });
+
+  type Changes = Partial<Omit<StorageAdapter, 'capabilities'>> & {
+    capabilities?: Partial<StorageAdapter['capabilities']>;
+  };
+
+  const namespace = 'download_mount_test';
+  const firstText = '<p>First version</p>';
+  const secondText = '<p>Second version with new content</p>';
+
+  /** An uploaded HTML file on local storage; `changes` alter its storage target once uploaded. */
+  async function uploadHtml(changes?: Changes) {
+    rootDir = await mkdtemp(join(tmpdir(), 'filefn-download-mount-'));
+    const policy = { ...DOCS_POLICY, contentTypes: ['text/html'], visibility: 'shared' as const };
+    const database = memoryAdapter();
+    const local = createLocalStorageAdapter({ rootDir });
+    const special: StorageAdapter = { ...local };
+    const fileFn = changes
+      ? createFileFn({
+          database,
+          // Routed, as a routed adapter has every method whatever the target can do.
+          storage: createRoutedStorageAdapter({
+            defaultTarget: 'plain',
+            adapters: { plain: local, special },
+          }),
+          namespace,
+          policies: [{ ...policy, storageTarget: 'special' }],
+          signedUrlTtlSeconds: 120,
+        })
+      : makeLocalFileFn(rootDir, namespace, [policy]);
+    const asHtml: typeof fileFn = {
+      ...fileFn,
+      createUploadSession: (input, ctx) => fileFn.createUploadSession({ ...input, mimeType: 'text/html' }, ctx),
+    };
+    const file = await uploadText(asHtml, OWNER, 'fixture.html', firstText);
+    // A proxied upload reads its parts back, so a sign-only target starts here.
+    Object.assign(special, changes, { capabilities: { ...local.capabilities, ...changes?.capabilities } });
+    return { files: fileFn.services.downloads, file, asHtml, database };
+  }
+
+  it.each([false, true])("keeps a signer URL that equals FileFn's proxy path (headers: %s)", async (withHeaders) => {
+    const url = '/proxy/files/f1/download';
+    const headers = withHeaders ? { 'x-storage-auth': 'test-header-credential' } : undefined;
+    const signDownloadUrl = vi.fn(async (_input: { key: string }) => ({ url, headers }));
+    const { files, file, asHtml } = await uploadHtml({ capabilities: { signedDownloadUrls: true }, signDownloadUrl });
+    const latest = await uploadText(asHtml, OWNER, 'fixture.html', secondText, 'docs', { fileId: file.fileId });
+    const peer = { principalId: 'peer', tenantId: OWNER.tenantId };
+
+    expect(latest.versionId).not.toBe(file.versionId);
+    expect(await files.getFile(file.fileId, peer)).toMatchObject({ currentVersionId: latest.versionId });
+
+    for (const [requested, expected, text] of [
+      [file.versionId, file.versionId, firstText],
+      [undefined, latest.versionId, secondText],
+    ] as const) {
+      const binding = { fileId: file.fileId, versionId: expected };
+      const stored = await asHtml.services.files.getFile(file.fileId, peer, expected);
+      expect(await files.getVersion(file.fileId, requested, peer)).toEqual({ ...binding, canStream: true });
+      expect(await files.getDownloadUrl(file.fileId, requested, peer)).toEqual({
+        source: 'signed', ...binding, url, headers,
+      });
+      expect(signDownloadUrl).toHaveBeenLastCalledWith(expect.objectContaining({
+        key: stored.storageKey,
+        expiresInSeconds: 120,
+        constraints: { responseContentType: 'application/octet-stream' },
+      }));
+
+      const result = await files.getDownloadStream(file.fileId, requested, peer);
+      expect(result).toMatchObject({
+        ...binding, contentType: 'text/html', size: Buffer.byteLength(text), fileName: 'fixture.html',
+      });
+      expect(await new Response(result.stream).text()).toBe(text);
+    }
+    expect(signDownloadUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('returns 404 for a removed version (explicit: %s)', async (explicit) => {
+    const signDownloadUrl = vi.fn(async () => ({ url: 'https://storage.example.test/download' }));
+    const { files, file, database } = await uploadHtml({ capabilities: { signedDownloadUrls: true }, signDownloadUrl });
+    // The files row can still point at a version removed mid-delete.
+    await database.delete({
+      model: 'fileVersions',
+      namespace,
+      where: [{ field: 'versionId', operator: 'eq', value: file.versionId }],
+    });
+
+    const versionId = explicit ? file.versionId : undefined;
+    await expect(files.getVersion(file.fileId, versionId, OWNER)).rejects.toMatchObject({ status: 404 });
+    await expect(files.getDownloadUrl(file.fileId, versionId, OWNER)).rejects.toMatchObject({ status: 404 });
+    await expect(files.getDownloadStream(file.fileId, versionId, OWNER)).rejects.toMatchObject({ status: 404 });
+    expect(signDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('denies callers in another tenant before accessing storage (explicit: %s)', async (explicit) => {
+    const signDownloadUrl = vi.fn(async () => ({ url: 'https://storage.example.test/download' }));
+    const openDownloadStream = vi.fn(async () => new ReadableStream());
+    const { files, file } = await uploadHtml({
+      capabilities: { signedDownloadUrls: true },
+      signDownloadUrl,
+      openDownloadStream,
+    });
+
+    const versionId = explicit ? file.versionId : undefined;
+    await expect(files.getVersion(file.fileId, versionId, STRANGER)).rejects.toMatchObject({ status: 403 });
+    await expect(files.getDownloadUrl(file.fileId, versionId, STRANGER)).rejects.toMatchObject({ status: 403 });
+    await expect(files.getDownloadStream(file.fileId, versionId, STRANGER)).rejects.toMatchObject({ status: 403 });
+    expect(signDownloadUrl).not.toHaveBeenCalled();
+    expect(openDownloadStream).not.toHaveBeenCalled();
+  });
+
+  it('returns a proxy result for local storage that cannot sign', async () => {
+    const { files, file } = await uploadHtml();
+    expect(await files.getVersion(file.fileId, file.versionId, OWNER)).toMatchObject({ canStream: true });
+    expect(await files.getDownloadUrl(file.fileId, file.versionId, OWNER)).toEqual({ source: 'proxy' });
+  });
+
+  it('judges streaming by the storage target that holds the file', async () => {
+    const signDownloadUrl = vi.fn(async () => ({ url: 'https://storage.example.test/download' }));
+    const { files, file } = await uploadHtml({
+      capabilities: { signedDownloadUrls: true, proxyStreamingDownload: false },
+      openDownloadStream: undefined,
+      signDownloadUrl,
+    });
+    expect(await files.getVersion(file.fileId, file.versionId, OWNER)).toEqual({
+      fileId: file.fileId, versionId: file.versionId, canStream: false,
+    });
+    expect(await files.getDownloadUrl(file.fileId, file.versionId, OWNER)).toMatchObject({
+      source: 'signed', fileId: file.fileId, versionId: file.versionId,
+    });
+  });
+});
