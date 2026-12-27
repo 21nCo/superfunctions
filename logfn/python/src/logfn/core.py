@@ -180,8 +180,26 @@ class _AttachedSinks:
         return True
 
 
-# So that two threads restore one family's attached sinks once.
+# Serializes restoration and call counting for families shared by threads.
 _restore_lock = threading.RLock()
+
+
+class _CallCounts(list[tuple[Sink, int]]):
+    def snapshot(self, sink: Sink, *, called: bool = False) -> tuple[int, int]:
+        with _restore_lock:
+            for slot, (other, calls) in enumerate(self):
+                if _same_sink(other, sink):
+                    if called:
+                        self[slot] = (other, calls + 1)
+                    return slot, calls
+            if called:
+                return -1, 0
+            self.append((sink, 0))
+            return len(self) - 1, 0
+
+
+# A flush keeps the family's counters live. They are never part of a pickle.
+_flush_counts: weakref.WeakValueDictionary[_AttachedSinks, _CallCounts] = weakref.WeakValueDictionary()
 
 
 class Logger:
@@ -342,6 +360,7 @@ class Logger:
         # so each sink bounds the size after it redacts.
         final = sanitize_event(current)
 
+        family = self._family_sinks()
         for sink in self._each_sink():
             try:
                 # A copy for each sink, so one that changes its event changes no other sink's.
@@ -349,6 +368,8 @@ class Logger:
                 prepare = self._logfn_prepare_sink_event
                 if prepare is not None:
                     entry = prepare(sink, entry)
+                if (counts := _flush_counts.get(family)) is not None:
+                    counts.snapshot(sink, called=True)
                 result = sink([entry])
                 if inspect.isawaitable(result):
                     self._schedule(result, sink)
@@ -493,11 +514,18 @@ class Logger:
         """Wait for async sink calls scheduled before the call, also on other
         threads' loops and through child loggers, then flush every sink. Sink
         failures are reported to on_error, never raised."""
-        attached = self._family_sinks().sinks()
+        family = self._family_sinks()
+        with _restore_lock:
+            counts = _flush_counts.setdefault(family, _CallCounts())
+        attached = family.sinks()
         await self._drain()
+        attached.extend(sink for sink in family.sinks() if not _has_sink(attached, sink))
+        flushed: dict[int, int] = {}
 
-        async def flush_one(sink: Sink) -> None:
+        async def flush_one(sink: Sink, snapshot: tuple[int, int] | None = None) -> None:
             async def call() -> None:
+                slot, calls = counts.snapshot(sink) if snapshot is None else snapshot
+                flushed[slot] = calls
                 # Looked up inside the call: a raising flush property is this
                 # sink's failure, reported like any other; siblings still flush.
                 flush = getattr(sink, "flush", None)
@@ -511,13 +539,18 @@ class Logger:
             if error is not None:
                 self._report(error, {"sink": _callable_name(sink)})
 
-        # The configured sinks as often as they are listed, then those attached
-        # only, also one detached while the pending calls settled.
-        sinks = list(self.sinks)
-        for sink in [*attached, *self._family_sinks().sinks()]:
-            if not _has_sink(sinks, sink):
-                sinks.append(sink)
-        await asyncio.gather(*map(flush_one, sinks))
+        configured = list(self.sinks)
+        await asyncio.gather(*map(flush_one, configured))
+        attached = [sink for sink in attached if not _has_sink(configured, sink)]
+        for _ in range(16):
+            await self._drain()
+            attached.extend(sink for sink in family.sinks() if not _has_sink(attached, sink))
+            snapshots = [(sink, counts.snapshot(sink)) for sink in attached]
+            attached = []
+            dirty = [flush_one(sink, (slot, calls)) for sink, (slot, calls) in snapshots if flushed.get(slot) != calls]
+            if not dirty:
+                return
+            await asyncio.gather(*dirty)
         await self._drain()
 
 

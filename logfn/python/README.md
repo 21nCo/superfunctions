@@ -123,8 +123,8 @@ detach()
   flush the sink. A later `flush()` waits for pending calls, and flushes the
   sink only if it is still configured or attached. Flush a buffering sink
   before detaching it.
-  If a sink's flush fails and `on_error` attaches a buffering fallback, call
-  `flush()` again to flush events sent to the fallback.
+- When logging continues during `flush()`, an attached sink can flush in up
+  to 16 rounds, each after pending calls settle.
 
 ## Redaction
 

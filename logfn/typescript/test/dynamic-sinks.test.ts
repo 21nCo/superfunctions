@@ -71,40 +71,89 @@ describe("attached sinks", () => {
     expect(flush).toHaveBeenCalledOnce();
   });
 
-  it("flushes a later fallback after an earlier fallback's flush failure logs to it", async () => {
+  it.each([
+    { order: "healthy first", asyncDelivery: false, useChild: false },
+    { order: "failing first", asyncDelivery: false, useChild: false },
+    { order: "healthy first", asyncDelivery: true, useChild: false },
+    { order: "healthy first", asyncDelivery: false, useChild: true },
+  ])("flushes fallback events ($order, async: $asyncDelivery, child: $useChild)", async ({
+    order, asyncDelivery, useChild,
+  }) => {
     const initialFailure = new Error("primary sink unavailable");
-    const fallbackFailure = new Error("first fallback unavailable");
+    const fallbackFailure = new Error("fallback unavailable");
     const { events: buffered, sink: buffer } = capture();
     const persisted: LogEvent[] = [];
-    const laterFallback = Object.assign(async (batch: LogEvent[]) => {
-      await Promise.resolve();
+    const deliver = asyncDelivery ? async (batch: LogEvent[]) => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
       buffer(batch);
-    }, {
-      flush: async () => {
+    } : buffer;
+    const healthy = Object.assign(deliver, {
+      async flush() {
         persisted.push(...buffered.splice(0));
       },
     });
+    const failing = Object.assign(() => undefined, {
+      flush: () => { throw fallbackFailure; },
+    });
+    const primary = Object.assign(() => undefined, {
+      flush: () => { throw initialFailure; },
+    });
+    let detachFailing!: () => void;
     const logger = new Logger({
       name: "app",
-      sinks: [quiet],
+      sinks: [primary],
       onError: (error) => {
         if (error === initialFailure) {
-          logger.addSink(Object.assign(() => undefined, {
-            flush: () => { throw fallbackFailure; },
-          }));
-          logger.addSink(laterFallback);
+          if (order === "healthy first") logger.addSink(healthy);
+          detachFailing = logger.addSink(failing);
+          if (order === "failing first") logger.addSink(healthy);
         } else if (error === fallbackFailure) {
-          logger.error("first fallback failed");
+          detachFailing();
+          (useChild ? child : logger).error("fallback failed");
         }
       },
     });
-    logger.addSink(Object.assign(() => undefined, {
-      flush: () => { throw initialFailure; },
-    }));
+    const child = logger.child({ name: "child" });
 
     await logger.flush();
 
-    expect(persisted.map((event) => event.msg)).toEqual(["first fallback failed"]);
+    expect(persisted.map((event) => [event.name, event.msg])).toEqual([
+      [useChild ? "child" : "app", "fallback failed"],
+    ]);
+    expect(buffered).toEqual([]);
+  });
+
+  it("flushes a configured and attached sink again when a later flush logs to it", async () => {
+    const { events: buffered, sink } = capture();
+    const written: LogEvent[] = [];
+    const flush = vi.fn(async () => {
+      written.push(...buffered.splice(0));
+    });
+    const healthy = Object.assign(sink, { flush });
+    const failing = Object.assign(() => undefined, {
+      flush: () => { throw new Error("flush failed"); },
+    });
+    const logger = new Logger({
+      name: "app",
+      sinks: [healthy, healthy, failing],
+      onError: () => logger.error("fallback event"),
+    });
+    logger.addSink(healthy);
+
+    await logger.flush();
+
+    expect(flush).toHaveBeenCalledTimes(3);
+    expect(written.map((event) => event.msg)).toEqual(["fallback event"]);
+  });
+
+  it("ends after 16 rounds when an attached sink logs on every flush", async () => {
+    const logger = new Logger({ name: "app", sinks: [quiet] });
+    const flush = vi.fn(async () => logger.info("still logging"));
+    logger.addSink(Object.assign(() => undefined, { flush }));
+
+    await logger.flush();
+
+    expect(flush).toHaveBeenCalledTimes(16);
   });
 
   it("flushes a sink configured while flush() waits for a failing one", async () => {
@@ -219,15 +268,17 @@ describe("attached sinks", () => {
         throw unavailable;
       };
       const failing = Object.assign(() => undefined, { flush });
+      let detachFailing: (() => void) | undefined;
       const logger = new Logger({
         name: "app",
         sinks: [source === "configured" ? failing : quiet],
         onError: () => {
+          detachFailing?.();
           logger.addSink(fallback);
           logger.info("switched to the fallback");
         },
       });
-      if (source !== "configured") logger.addSink(failing);
+      if (source !== "configured") detachFailing = logger.addSink(failing);
 
       await logger.flush();
 

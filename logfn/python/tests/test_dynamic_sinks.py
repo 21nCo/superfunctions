@@ -3,7 +3,7 @@ import copy
 import gc
 import pickle
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from types import MethodType, SimpleNamespace
 from typing import Any, cast
@@ -423,6 +423,129 @@ class Recorder:
 
     def __call__(self, batch: list[LogEvent]) -> None:
         self.messages.extend(event["msg"] for event in batch)
+
+
+@pytest.mark.parametrize(
+    ("healthy_first", "async_delivery", "use_child"),
+    [
+        (True, False, False),
+        (False, False, False),
+        (True, True, False),
+        (True, False, True),
+    ],
+    ids=["healthy-first", "failing-first", "async-delivery", "child"],
+)
+def test_flush_persists_fallback_events(healthy_first: bool, async_delivery: bool, use_child: bool) -> None:
+    primary_failure = RuntimeError("primary unavailable")
+    fallback_failure = RuntimeError("fallback unavailable")
+    buffered: list[LogEvent] = []
+    written: list[LogEvent] = []
+
+    class Primary:
+        __call__ = staticmethod(quiet)
+
+        def flush(self) -> None:
+            raise primary_failure
+
+    class Failing:
+        __call__ = staticmethod(quiet)
+
+        def flush(self) -> None:
+            raise fallback_failure
+
+    class Healthy:
+        def __call__(self, batch: list[LogEvent]) -> Coroutine[Any, Any, None] | None:
+            if async_delivery:
+                return self.deliver_later(batch)
+            buffered.extend(batch)
+            return None
+
+        async def deliver_later(self, batch: list[LogEvent]) -> None:
+            await asyncio.sleep(0.001)
+            buffered.extend(batch)
+
+        def flush(self) -> None:
+            written.extend(buffered)
+            buffered.clear()
+
+    healthy = Healthy()
+    detach_failing: Callable[[], None]
+
+    def on_error(error: BaseException, _: dict[str, str]) -> None:
+        nonlocal detach_failing
+        if error is primary_failure:
+            if healthy_first:
+                logger.add_sink(healthy)
+            detach_failing = logger.add_sink(Failing())
+            if not healthy_first:
+                logger.add_sink(healthy)
+        elif error is fallback_failure:
+            detach_failing()
+            (child if use_child else logger).error("fallback failed")
+
+    logger = Logger("app", [Primary()], on_error=on_error)
+    child = logger.child(name="child")
+    asyncio.run(logger.flush())
+
+    assert [(event["name"], event["msg"]) for event in written] == [
+        ("child" if use_child else "app", "fallback failed"),
+    ]
+    assert buffered == []
+
+
+@pytest.mark.parametrize("bound_method", [True, False], ids=["bound-method", "unhashable"])
+def test_reflushes_a_sink_that_is_configured_and_attached(bound_method: bool) -> None:
+    written: list[str] = []
+    flushes: list[int] = []
+
+    class Buffered(Recorder):
+        __hash__ = None
+
+        def flush(self) -> None:
+            flushes.append(len(self.messages))
+            written.extend(self.messages)
+            self.messages.clear()
+
+    class Failing:
+        __call__ = staticmethod(quiet)
+
+        def flush(self) -> None:
+            raise RuntimeError("flush failed")
+
+    sink = Buffered()
+    configured: Sink = sink
+    attached: Sink = sink
+    if bound_method:
+        def deliver(receiver: Buffered, batch: list[LogEvent]) -> None:
+            receiver(batch)
+
+        cast(Any, deliver).flush = sink.flush
+        configured = MethodType(deliver, sink)
+        attached = MethodType(deliver, sink)
+
+    logger = Logger("app", [configured, configured, Failing()], on_error=lambda *_: logger.error("fallback event"))
+    logger.add_sink(attached)
+    asyncio.run(logger.flush())
+
+    assert flushes == [0, 0, 1]
+    assert written == ["fallback event"]
+
+
+def test_flush_ends_after_16_rounds_if_an_attached_sink_keeps_logging() -> None:
+    flushes: list[int] = []
+
+    class Busy:
+        __call__ = staticmethod(quiet)
+
+        def flush(self) -> None:
+            flushes.append(1)
+            logger.info("still logging")
+
+    logger = Logger("app", [quiet])
+    logger.add_sink(Busy())
+    asyncio.run(logger.flush())
+
+    assert len(flushes) == 16
 
 
 @pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))

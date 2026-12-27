@@ -92,7 +92,7 @@ const countable = (sink: Sink): Sink => (typeof sink === "function" ? sink : inv
 /** Loss counters: a fixed set of numbers per sink, so they hold nothing about the events. */
 interface Losses {
   dropped: number;
-  sinks: WeakMap<Sink, { pending: number; failed: number; failedFlushes: number }>;
+  sinks: WeakMap<Sink, { calls: number; pending: number; failed: number; failedFlushes: number }>;
 }
 
 interface ResolvedOptions {
@@ -324,7 +324,9 @@ export class Logger {
     this.deliverToSinks((sink) => {
       const counts = this.countsOf(sink);
       try {
-        const result = sink([copyPlain(finalEvent)]);
+        const batch = [copyPlain(finalEvent)];
+        counts.calls += 1;
+        const result = sink(batch);
         if (result && typeof (result as Promise<void>).then === "function") {
           // Not awaited here; flush() waits for it.
           const settled = Promise.resolve(result).then(
@@ -418,7 +420,7 @@ export class Logger {
   private countsOf(sink: Sink) {
     const key = countable(sink);
     let counts = this.losses.sinks.get(key);
-    if (!counts) this.losses.sinks.set(key, (counts = { pending: 0, failed: 0, failedFlushes: 0 }));
+    if (!counts) this.losses.sinks.set(key, (counts = { calls: 0, pending: 0, failed: 0, failedFlushes: 0 }));
     return counts;
   }
 
@@ -465,9 +467,9 @@ export class Logger {
     const attached = new Set(this.attached.values());
     await this.drain();
     for (const sink of this.attached.values()) attached.add(sink);
-    const invoked = new Set<Sink>();
-    const flushSink = async (sink: Sink): Promise<void> => {
-      invoked.add(sink);
+    const lastFlushed = new Map<Sink, number>();
+    const flushSink = async (sink: Sink, calls: number): Promise<void> => {
+      lastFlushed.set(sink, calls);
       try {
         // Read once inside the try: a throwing flush getter is this sink's
         // failure, reported like any other, and siblings still flush.
@@ -479,24 +481,23 @@ export class Logger {
         this.report(error, { sink: callableName(sink) }, provenance);
       }
     };
-    // The configured sinks first, as often as they are listed; what is left is attached only.
-    const pending = this.options.sinks.map(flushSink);
-    const attachmentFlushes: Promise<void>[] = [];
-    for (const sink of attached) if (!invoked.has(sink)) attachmentFlushes.push(flushSink(sink));
-    await Promise.all([...pending, ...attachmentFlushes]);
-    await this.drain();
+    // Configured sinks flush as often as they are listed.
+    await Promise.all(this.options.sinks.map((sink) => flushSink(sink, this.countsOf(sink).calls)));
+    for (const sink of lastFlushed.keys()) attached.delete(sink);
 
-    // A flush failure can attach a fallback and send it a new event. Flush
-    // such sinks after their deliveries settle, with a cap on fallback chains.
+    // A flush can cause more deliveries. Let them settle and take every sink's
+    // count before starting the round, so deliveries during it can be flushed next.
     for (let round = 0; round < 16; round++) {
-      const fallbacks = [...new Set(this.attached.values())].filter((sink) => !invoked.has(sink));
-      if (fallbacks.length === 0) break;
-      for (const sink of fallbacks) {
-        await flushSink(sink);
-        // A failing fallback can send events to the next fallback.
-        await this.drain();
-      }
+      await this.drain();
+      for (const sink of this.attached.values()) attached.add(sink);
+      const dirty = [...attached]
+        .map((sink) => [sink, this.countsOf(sink).calls] as const)
+        .filter(([sink, calls]) => lastFlushed.get(sink) !== calls);
+      attached.clear();
+      if (dirty.length === 0) return;
+      await Promise.all(dirty.map(([sink, calls]) => flushSink(sink, calls)));
     }
+    await this.drain();
   }
 
   // Also waits for calls an onError starts meanwhile, for at most 16 rounds, so an onError that keeps logging cannot hold flush().

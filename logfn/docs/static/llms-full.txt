@@ -202,6 +202,8 @@ detach();
   flush the sink. A later `flush()` waits for pending calls, and flushes the
   sink only if it is still configured or attached. Flush a buffering sink
   before detaching it.
+- When logging continues during `flush()`, an attached sink can flush in up
+  to 16 rounds, each after pending calls settle.
 - `stats()` lists the attached sinks after the configured ones.
 
 In Python the method is `add_sink`.
