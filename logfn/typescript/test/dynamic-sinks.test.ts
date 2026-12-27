@@ -71,6 +71,42 @@ describe("attached sinks", () => {
     expect(flush).toHaveBeenCalledOnce();
   });
 
+  it("flushes a later fallback after an earlier fallback's flush failure logs to it", async () => {
+    const initialFailure = new Error("primary sink unavailable");
+    const fallbackFailure = new Error("first fallback unavailable");
+    const { events: buffered, sink: buffer } = capture();
+    const persisted: LogEvent[] = [];
+    const laterFallback = Object.assign(async (batch: LogEvent[]) => {
+      await Promise.resolve();
+      buffer(batch);
+    }, {
+      flush: async () => {
+        persisted.push(...buffered.splice(0));
+      },
+    });
+    const logger = new Logger({
+      name: "app",
+      sinks: [quiet],
+      onError: (error) => {
+        if (error === initialFailure) {
+          logger.addSink(Object.assign(() => undefined, {
+            flush: () => { throw fallbackFailure; },
+          }));
+          logger.addSink(laterFallback);
+        } else if (error === fallbackFailure) {
+          logger.error("first fallback failed");
+        }
+      },
+    });
+    logger.addSink(Object.assign(() => undefined, {
+      flush: () => { throw initialFailure; },
+    }));
+
+    await logger.flush();
+
+    expect(persisted.map((event) => event.msg)).toEqual(["first fallback failed"]);
+  });
+
   it("flushes a sink configured while flush() waits for a failing one", async () => {
     const { events, sink } = capture();
     const flush = vi.fn(async () => undefined);

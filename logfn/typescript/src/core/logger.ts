@@ -491,8 +491,11 @@ export class Logger {
     for (let round = 0; round < 16; round++) {
       const fallbacks = [...new Set(this.attached.values())].filter((sink) => !invoked.has(sink));
       if (fallbacks.length === 0) break;
-      await Promise.all(fallbacks.map(flushSink));
-      await this.drain();
+      for (const sink of fallbacks) {
+        await flushSink(sink);
+        // A failing fallback can send events to the next fallback.
+        await this.drain();
+      }
     }
   }
 
