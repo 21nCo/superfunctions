@@ -19,8 +19,9 @@ export interface RateLimitConfig {
   maxCost?: number;
   /**
    * Reject with a `RateLimitStoreError` whenever the count cannot be read or
-   * written. Without it, `check` rejects with the store's own error, and stored
-   * state that is not readable JSON counts as an empty window.
+   * written, or the store answers with the wrong type. Without it, `check`
+   * rejects with the plain error, and stored state that is not readable JSON
+   * counts as an empty window.
    */
   strict?: boolean;
   now?: () => number;
@@ -106,7 +107,7 @@ export class RateLimitCostUnsupportedError extends Error {
   }
 }
 
-/** Thrown in `strict` mode when the store fails, or its count cannot be used or updated. */
+/** Thrown in `strict` mode when the store fails or answers with the wrong type, or its count cannot be used or updated. */
 export class RateLimitStoreError extends Error {
   readonly code = 'RATE_LIMIT_STORE_FAILED';
 
@@ -181,20 +182,44 @@ function isAdapter(p: unknown): p is Adapter {
   return !!p && typeof p === 'object' && 'findOne' in p && 'create' in p;
 }
 
+/**
+ * Every store answer the limiter decides on passes here or, for a count,
+ * through `storeCount`. Called inside `fromStore`, so a wrong answer ends like
+ * an error the store threw. The message does not hold the answer.
+ */
+function storeAnswer<T>(answer: unknown, isValid: (answer: unknown) => boolean): T {
+  if (!isValid(answer)) throw new Error('RATE_LIMIT_STORE_ANSWER_INVALID');
+  return answer as T;
+}
+
+const storedText = (answer: unknown) =>
+  storeAnswer<string | null>(answer, (text) => text === null || typeof text === 'string');
+
+const storeFlag = (answer: unknown) => storeAnswer<boolean>(answer, (flag) => typeof flag === 'boolean');
+
+/** NaN for anything else, which `evaluateEpochKey` refuses with the counts that are out of range. */
+const storeCount = (answer: unknown) => Number.isSafeInteger(answer) ? answer as number : Number.NaN;
+
+/** A timestamp column may come back as a `Date`. */
+const storedExpiry = (answer: unknown) => storeAnswer<string | Date | null | undefined>(answer, (expiry) =>
+  expiry === null || expiry === undefined
+  || ((typeof expiry === 'string' || expiry instanceof Date) && Number.isFinite(new Date(expiry).getTime())));
+
 function ensureKV(p: Adapter | KVStoreAdapter, now: () => number): KVStoreAdapter {
   if (isAdapter(p)) {
     return {
       async get(key: string) {
-        const res = await p.findOne<{ value: string; expiresAt?: string }>({
+        const res = storeAnswer<{ value: string; expiresAt?: unknown } | null>(await p.findOne({
           model: 'rate_limits',
           where: [{ field: 'key', operator: 'eq', value: key }],
-        });
+        }), (row) => typeof row === 'object');
         if (!res) return null;
-        if (res.expiresAt && new Date(res.expiresAt).getTime() < now()) {
+        const expiresAt = storedExpiry(res.expiresAt);
+        if (expiresAt && new Date(expiresAt).getTime() < now()) {
           await p.delete({ model: 'rate_limits', where: [{ field: 'key', operator: 'eq', value: key }] });
           return null;
         }
-        return res.value;
+        return storeAnswer<string>(res.value, (value) => typeof value === 'string');
       },
       async set(input: KVSetInput) {
         const expiresAt = input.ttlSeconds
@@ -380,13 +405,16 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     if (cost > 1) {
       validateWeightedLimit(effectiveLimit);
       const max = Math.floor(effectiveLimit);
-      const charge = await fromStore(() => store.incrIfAtMost!({ key: window.key, by: cost, max, ttlSeconds }));
-      applied = charge.applied === true;
+      const charge = await fromStore(async () => {
+        const answer = await store.incrIfAtMost!({ key: window.key, by: cost, max, ttlSeconds });
+        return { applied: storeFlag(answer?.applied), value: storeCount(answer.value) };
+      });
+      applied = charge.applied;
       count = applied && (charge.value < cost || charge.value > max) ? NaN : charge.value;
     } else {
       count = commit
-        ? (await fromStore(() => store.incr({ key: window.key, ttlSeconds }))).value
-        : parseEpochCount(await fromStore(() => store.get(window.key)));
+        ? await fromStore(async () => storeCount((await store.incr({ key: window.key, ttlSeconds }))?.value))
+        : parseEpochCount(await fromStore(async () => storedText(await store.get(window.key))));
     }
     if (!Number.isSafeInteger(count) || count < (commit && cost === 1 ? 1 : 0)) {
       throw storeFailure(new Error('RATE_LIMIT_ATOMIC_COUNTER_INVALID'));
@@ -593,7 +621,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     cost = 1,
   ): Promise<RateLimitResult> {
     const evaluation = evaluateState(
-      await fromStore(() => kv.get(key)),
+      await fromStore(async () => storedText(await kv.get(key))),
       currentTime,
       effectiveWindowMs,
       effectiveLimit,
@@ -625,7 +653,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     const store = atomic as AtomicKVStoreAdapter & Required<Pick<AtomicKVStoreAdapter, 'compareAndSet'>>;
 
     for (let attempt = 0; attempt < 16; attempt += 1) {
-      const expected = await fromStore(() => store.get(key));
+      const expected = await fromStore(async () => storedText(await store.get(key)));
       const evaluation = evaluateState(
         expected,
         currentTime,
@@ -638,13 +666,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         return evaluation.result;
       }
       const { nextState, ttlMs } = evaluation;
-      const result = await fromStore(() => store.compareAndSet({
+      const updated = await fromStore(async () => storeFlag((await store.compareAndSet({
         key,
         expected,
         value: JSON.stringify(nextState),
         ttlSeconds: Math.ceil(ttlMs / 1000),
-      }));
-      if (result.updated) {
+      }))?.updated));
+      if (updated) {
         return evaluation.result;
       }
     }
