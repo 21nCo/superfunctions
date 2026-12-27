@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { Snippet } from 'svelte';
+  import type { HTMLAttributes } from 'svelte/elements';
   import type { ComposedRecipeProps } from './items.js';
 
   export interface ComposedCheckboxProps extends ComposedRecipeProps {
@@ -24,6 +25,9 @@
     form?: string;
     class?: string;
     onCheckedChange?: (checked: boolean | 'indeterminate') => void;
+    /** Called when the box gets or loses focus. */
+    onfocus?: HTMLAttributes<HTMLElement>['onfocus'];
+    onblur?: HTMLAttributes<HTMLElement>['onblur'];
     /** Richer label text, in place of `label`. */
     children?: Snippet;
     [key: string]: unknown;
@@ -44,6 +48,8 @@
     density,
     class: className,
     onCheckedChange,
+    onfocus,
+    onblur,
     children,
     ...rest
   }: ComposedCheckboxProps = $props();
@@ -67,6 +73,8 @@
     aria-label={ariaLabel}
     aria-labelledby={ariaLabelledby || (hasText && !ariaLabel ? labelId : undefined)}
     aria-describedby={ariaDescribedby}
+    {onfocus}
+    {onblur}
   >
     <Checkbox.Indicator {...recipe} />
   </Checkbox.Control>

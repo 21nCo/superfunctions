@@ -14,11 +14,13 @@
 
   type Payload = Parameters<NonNullable<ComponentProps<typeof TooltipTrigger>['render']>>[0];
 
-  let { payload, root, trigger }: {
+  let { payload, root, trigger, describedby }: {
     /** What Tooltip.Trigger gives to a custom renderer. */
     payload: Payload;
     root: HTMLElement | SVGElement | null | undefined;
     trigger: Snippet<[ComposedTooltipTriggerProps]>;
+    /** Ids of the app's own text, given before the tooltip's id. */
+    describedby: string | undefined;
   } = $props();
 
   const marker = $props.id();
@@ -28,6 +30,7 @@
   const triggerProps = $derived({
     'data-uifn-tooltip-trigger': marker,
     ...Object.fromEntries(Object.entries(payload.props).filter(([name]) => name.startsWith('aria-'))),
+    ...(describedby ? { 'aria-describedby': [describedby, payload.props['aria-describedby']].filter(Boolean).join(' ') } : {}),
     ...Object.fromEntries(Object.entries(payload.actionParams.on ?? {}).map(([name, handler]) => [`on${name}`, (event: Event) => {
       handler?.(event as never);
       payload.bridge.notifyDomCommit();

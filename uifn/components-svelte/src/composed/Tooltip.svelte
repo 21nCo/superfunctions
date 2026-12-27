@@ -10,6 +10,8 @@
     open?: boolean;
     /** Accessible name for a trigger without text, such as an icon button. */
     'aria-label'?: string;
+    /** Ids of the app's own text that explains the control. They stay beside the tooltip's own id while it is open. */
+    'aria-describedby'?: string;
     /** Draws an arrow pointing at the trigger. */
     arrow?: boolean;
     disabled?: boolean;
@@ -31,6 +33,7 @@
     content,
     open = $bindable(),
     'aria-label': ariaLabel,
+    'aria-describedby': ariaDescribedby,
     arrow = false,
     size,
     variant,
@@ -44,6 +47,9 @@
 
   const recipe = $derived({ size, variant, density });
   let root = $state<HTMLElement | SVGElement | null>();
+  let popup = $state<HTMLElement | SVGElement | null>();
+  // An own description replaces the part's reference to the tooltip, so that id goes in with it.
+  const description = $derived(ariaDescribedby && open && popup ? `${ariaDescribedby} ${popup.id}` : ariaDescribedby);
 
   function handleOpenChange(next: boolean): void {
     open = next;
@@ -55,16 +61,16 @@
   {#if trigger}
     <Tooltip.Trigger aria-label={ariaLabel}>
       {#snippet render(payload: ComponentProps<typeof TooltipTrigger>['payload'])}
-        <TooltipTrigger {payload} {root} {trigger} />
+        <TooltipTrigger {payload} {root} {trigger} describedby={ariaDescribedby} />
       {/snippet}
     </Tooltip.Trigger>
   {:else}
-    <Tooltip.Trigger {...recipe} type="button" aria-label={ariaLabel}>
+    <Tooltip.Trigger {...recipe} type="button" aria-label={ariaLabel} aria-describedby={description}>
       {@render children?.()}
     </Tooltip.Trigger>
   {/if}
   <Tooltip.Positioner {...recipe}>
-    <Tooltip.Content {...recipe} class={className}>
+    <Tooltip.Content {...recipe} class={className} bind:ref={popup}>
       {#if typeof content === 'function'}
         {@render content()}
       {:else}

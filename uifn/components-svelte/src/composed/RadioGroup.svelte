@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { Snippet } from 'svelte';
+  import type { HTMLAttributes } from 'svelte/elements';
   import type { ComposedItem, ComposedRecipeProps } from './items.js';
 
   /** Reads the app's own fields of a choice. `value` and `onValueChange` then use the key. */
@@ -32,6 +33,9 @@
     form?: string;
     class?: string;
     onValueChange?: (value: string | null) => void;
+    /** Called when the circle of a choice gets or loses focus. */
+    onfocus?: HTMLAttributes<HTMLElement>['onfocus'];
+    onblur?: HTMLAttributes<HTMLElement>['onblur'];
     /** Renders a choice's text in place of its icon and label. */
     item?: Snippet<[TItem]>;
     [key: string]: unknown;
@@ -54,6 +58,8 @@
     density,
     class: className,
     onValueChange,
+    onfocus,
+    onblur,
     item: itemSnippet,
     ...rest
   }: ComposedRadioGroupProps<TItem> = $props();
@@ -70,15 +76,15 @@
     }))
     : composedSelectionItems([{ group: undefined, items }]));
 
-  // A non-nullable group starts on its default or first enabled choice: rendered from the first pass (also on the
-  // server), and written to the binding once mounted.
+  // Without a value, the group starts on its enabled default choice, and a non-nullable one otherwise on its first
+  // enabled choice: rendered from the first pass (also on the server), and written to the binding once mounted.
+  // An explicit null keeps a nullable group empty.
   const startValue = $derived.by(() => {
-    if (nullable) return null;
+    if (nullable && value === null) return null;
     const enabled = radioItems.filter((entry) => !entry.disabled);
-    return (enabled.find((entry) => entry.value === defaultValue) ?? enabled[0])?.value ?? null;
+    return (enabled.find((entry) => entry.value === defaultValue) ?? (nullable ? undefined : enabled[0]))?.value ?? null;
   });
-  // Left undefined only for the root to apply `defaultValue`; otherwise no value means no choice.
-  const effectiveValue = $derived(value ?? (nullable && value === undefined && defaultValue != null ? undefined : startValue));
+  const effectiveValue = $derived(value ?? startValue);
   $effect.pre(() => {
     if (value == null && startValue != null) value = startValue;
   });
@@ -98,7 +104,7 @@
     <RadioGroup.Item {...recipe} value={key}>
       <!-- First in the label, so that a click on the text reaches it, also before the scripts load. -->
       <RadioGroup.HiddenInput {...recipe} value={key} />
-      <RadioGroup.ItemControl {...recipe} value={key} aria-labelledby={`${instanceId}-${index}`}>
+      <RadioGroup.ItemControl {...recipe} value={key} aria-labelledby={`${instanceId}-${index}`} {onfocus} {onblur}>
         <RadioGroup.ItemIndicator {...recipe} value={key} />
       </RadioGroup.ItemControl>
       {#if !itemSnippet}{@render entry.icon?.()}{/if}

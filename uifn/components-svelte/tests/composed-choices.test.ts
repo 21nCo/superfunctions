@@ -145,6 +145,23 @@ describe('composed RadioGroup without a value', () => {
     expect([chosen(), sent('region'), app()]).toEqual([0, [], [null]]);
   });
 
+  it.each([
+    ['unset, enabled default', { start: undefined, defaultValue: 'eu' }, 'eu'],
+    ['null, enabled default', { start: null, defaultValue: 'eu' }, null],
+    ['unset, disabled default', { start: undefined, defaultValue: 'moon' }, null],
+  ])('gives the form and the app the same start (%s)', async (_name, props, expected) => {
+    const inForm = expected ? [expected] : [];
+    const container = serverContainer(renderSsr(props));
+    expect([chosen(), sent('region')]).toEqual([inForm.length, inForm]);
+    const { assertQuiet } = hydrateStrict(container, props);
+    await settle();
+    expect([chosen(), sent('region'), app()]).toEqual([inForm.length, inForm, [expected]]);
+    await fireEvent.click(screen.getByText('United States'));
+    await settle();
+    expect([sent('region'), app()]).toEqual([['us'], ['us']]);
+    assertQuiet();
+  });
+
   it('starts on the first enabled choice and tells the app when it may not be empty', async () => {
     const props = { start: null, nullable: false };
     const container = serverContainer(renderSsr(props));
@@ -188,6 +205,33 @@ describe('what the app gives a composed choice', () => {
     await settle();
     expect(screen.getByRole(role, { name: 'Own text' })).toBe(control);
     expect(references()[1]).toBeNull();
+  });
+});
+
+describe('focus on a composed choice', () => {
+  it.each([
+    ['checkbox', Checkbox, { label: 'Own text' }],
+    ['button', FileUpload, { label: 'Own text' }],
+    ['radio', RadioGroup, { items: [{ value: 'own', label: 'Own text' }], 'aria-label': 'Region' }],
+  ] as const)('reaches the app from the %s', async (role, component, props) => {
+    const onfocus = vi.fn();
+    const onblur = vi.fn();
+    render(component as typeof Checkbox, { ...props, onfocus, onblur } as never);
+    await settle();
+    const control = screen.getByRole(role);
+    control.focus();
+    control.blur();
+    expect([onfocus, onblur].map(({ mock }) => mock.calls.map(([event]) => event.target))).toEqual([[control], [control]]);
+  });
+
+  it.each(['checkbox', 'button'] as const)('shows the tooltip around the %s', async (role) => {
+    render(TooltipTriggerHarness, { choice: role });
+    await settle();
+    const control = screen.getByRole(role, { name: 'Guide' });
+    control.focus();
+    await waitFor(() => expect(screen.getByRole('tooltip').id).toBe(control.getAttribute('aria-describedby')));
+    control.blur();
+    await waitFor(() => expect(screen.getByTestId('open').textContent).toBe('closed'));
   });
 });
 
@@ -238,6 +282,19 @@ describe('composed Tooltip around the app\'s own control', () => {
 
     await fireEvent.click(control);
     expect(onclick).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['its own button', { own: true }], ['the app\'s link', {}], ['the app\'s Button', { component: true }]])('keeps the help text of %s beside the tooltip', async (_name, props) => {
+    const { rerender } = render(TooltipTriggerHarness, { ...props, describedby: 'help more-help' });
+    await settle();
+    const described = () => screen.getByText('Guide', { selector: 'a, button' }).getAttribute('aria-describedby');
+    expect(described()).toBe('help more-help');
+    await rerender({ open: true });
+    await settle();
+    expect(described()).toBe(`help more-help ${screen.getByRole('tooltip').id}`);
+    await rerender({ open: false });
+    await settle();
+    expect(described()).toBe('help more-help');
   });
 
   it('keeps the link\'s own id, class and address', async () => {

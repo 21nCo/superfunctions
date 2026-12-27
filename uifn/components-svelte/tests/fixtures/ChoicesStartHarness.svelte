@@ -4,12 +4,13 @@
   interface Props {
     bound?: boolean;
     start?: string | null;
+    defaultValue?: string;
     nullable?: boolean;
     required?: boolean;
     onRegion?: (value: unknown) => void;
   }
 
-  let { bound = true, start, nullable, required, onRegion }: Props = $props();
+  let { bound = true, start, defaultValue, nullable, required, onRegion }: Props = $props();
 
   const regions = [
     { value: 'moon', label: 'Moon', disabled: true },
@@ -22,9 +23,9 @@
 
 <form data-testid="form">
   {#if bound}
-    <RadioGroup items={regions} label="Region" name="region" {nullable} {required} bind:value={region} onValueChange={onRegion} />
+    <RadioGroup items={regions} label="Region" name="region" {defaultValue} {nullable} {required} bind:value={region} onValueChange={onRegion} />
   {:else}
-    <RadioGroup items={regions} label="Region" name="region" {nullable} {required} onValueChange={onRegion} />
+    <RadioGroup items={regions} label="Region" name="region" {defaultValue} {nullable} {required} onValueChange={onRegion} />
   {/if}
 </form>
 <button type="button" data-testid="clear" onclick={() => { region = start; }}>Clear</button>

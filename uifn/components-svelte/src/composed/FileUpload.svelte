@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { ComponentProps, Snippet } from 'svelte';
+  import type { HTMLAttributes } from 'svelte/elements';
   import type { FileUploadRoot } from '@uifn/svelte/file-upload';
   import type { ComposedRecipeProps } from './items.js';
 
@@ -31,6 +32,9 @@
     onFilesChange?: (files: ComposedFiles) => void;
     /** Called when a choice is refused; the earlier files stay. */
     onReject?: (code: 'type' | 'size' | 'count') => void;
+    /** Called when the button gets or loses focus. */
+    onfocus?: HTMLAttributes<HTMLElement>['onfocus'];
+    onblur?: HTMLAttributes<HTMLElement>['onblur'];
     /** The button's content, in place of `label`. */
     children?: Snippet;
     [key: string]: unknown;
@@ -52,6 +56,8 @@
     density,
     class: className,
     onFilesChange,
+    onfocus,
+    onblur,
     children,
     ...rest
   }: ComposedFileUploadProps = $props();
@@ -73,6 +79,8 @@
     aria-label={ariaLabel}
     aria-labelledby={ariaLabelledby}
     aria-describedby={ariaDescribedby}
+    {onfocus}
+    {onblur}
   >
     {#if children}{@render children()}{:else}{label}{/if}
   </FileUpload.Trigger>

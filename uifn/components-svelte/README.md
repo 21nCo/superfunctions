@@ -47,7 +47,7 @@ Use the package root for the full catalog or a primitive subpath for the narrowe
 | `Menu` | `items` (with `icon` and `shortcut`), `trigger`, `onSelect(value, item)`, bindable `open`, `item` snippet |
 | `Dialog` | `title`, `description`, bindable `open`, `trigger` and `triggerLabel`, `closeLabel`, `footer` snippet, body as children |
 | `Tabs` | `tabs` (with `content` snippets), bindable `value`, `aria-label`, `tab` and `panel` snippets |
-| `Tooltip` | `content`, trigger as children or `trigger` snippet, bindable `open`, `aria-label`, `arrow` |
+| `Tooltip` | `content`, trigger as children or `trigger` snippet, bindable `open`, `aria-label`, `aria-describedby`, `arrow` |
 | `Checkbox` | `label` or children, bindable `checked`, `name`, `value` and `form`, `required`, `disabled` |
 | `RadioGroup` | `items`, bindable `value`, `label` or `aria-label`, `name` and `form`, `required`, `disabled`, `item` snippet |
 | `FileUpload` | `label` or children, bindable `files`, `accept`, `multiple`, `maxFiles`, `maxSize`, `onReject`, `name` and `form`, `required`, `disabled` |
@@ -73,6 +73,15 @@ Tooltip children become the content of a button that Tooltip makes. To put a too
 ```
 
 The props include `onpointerenter`, `onpointerleave`, `onfocus`, `onblur` and `onkeydown`. A handler of your own for one of these has to call the one in the props too.
+
+When the control already has a help text, give its id to the tooltip and not to the control. The props then name the help text always, and the tooltip as well while it is open:
+
+```svelte
+<Tooltip content="Saves your changes" aria-describedby="save-help">
+  {#snippet trigger(props)}<button type="button" {...props}>Save</button>{/snippet}
+</Tooltip>
+<p id="save-help">You can undo this for 30 days.</p>
+```
 
 Known gaps, shared with the compound parts:
 

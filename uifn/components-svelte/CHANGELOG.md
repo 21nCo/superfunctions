@@ -3,7 +3,7 @@
 ## 0.0.44
 
 - Add composed `Checkbox`, `RadioGroup` and `FileUpload`: one tag each, with bindable `checked`, `value` and `files`, and an accessible name from their text.
-- The composed `Tooltip` takes a `trigger` snippet, so that it sits around the app's own link or button without making a second button.
+- The composed `Tooltip` takes a `trigger` snippet, so that it sits around the app's own link or button without making a second button. Its `aria-describedby` keeps the control's own help text beside the tooltip.
 
 ## 0.0.43
 
