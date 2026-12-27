@@ -121,8 +121,7 @@ function routeProviders(origins: Record<string, string>) {
   });
 }
 
-it("refuses intake with an unusable GitHub App signing key and accepts a resend after correction", async () => {
-  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+async function githubSigningIntake() {
   const provider = await serve(async (request, response) => {
     if (request.url === "/app/installations/456/access_tokens") return reply(response, { token: "test-installation-token" });
     if (request.method === "GET" && request.url === "/repos/acme/bugs/issues") return reply(response, []);
@@ -131,10 +130,15 @@ it("refuses intake with an unusable GitHub App signing key and accepts a resend 
   routeProviders({ "https://api.github.com": provider });
   const { db, adapter } = await databaseFile();
   await migrate(db);
-  const setupWithKey = (key: string) => setupDelivery({
+  return (key: string) => setupDelivery({
     database: adapter,
     routes: [{ app: "web", target: "github", project: "acme/bugs", client: new GitHubClient({ appId: "123", installationId: "456", privateKey: key }) }],
   });
+}
+
+it("refuses intake with an unusable GitHub App signing key and accepts a resend after correction", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const setupWithKey = await githubSigningIntake();
   const invalid = await setupWithKey(privateKey.export({ type: "pkcs1", format: "pem" }).toString());
   expect((await invalid.ingest([track, bug()])).status).toBe(503);
   expect([await invalid.envelopes(), await invalid.issues(), await invalid.events()]).toEqual([[], [], []]);
@@ -144,6 +148,21 @@ it("refuses intake with an unusable GitHub App signing key and accepts a resend 
   expect(await invalid.bugReports.processBugIssues()).toEqual({ processed: 0 });
   expect(await corrected.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "pending", attempts: 0 });
   expect(await corrected.envelopes()).toEqual([bug()]);
+});
+
+it("requires global Web Crypto to accept a new GitHub report with a valid App key", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const setupWithKey = await githubSigningIntake();
+  const intake = await setupWithKey(clientKey(privateKey));
+  try {
+    vi.stubGlobal("crypto", undefined);
+    expect((await intake.ingest([track, bug()])).status).toBe(503);
+    expect([await intake.envelopes(), await intake.issues(), await intake.events()]).toEqual([[], [], []]);
+  } finally {
+    vi.stubGlobal("crypto", webcrypto);
+  }
+  expect((await intake.ingest([track, bug()])).status).toBe(202);
+  expect(await intake.envelopes()).toEqual([bug()]);
 });
 
 it("delivers through the real BotFn GitHub App and Linear clients and keeps the links across a reopen", async () => {

@@ -166,8 +166,14 @@ export class BotFnBugIssues {
       seen.set(id, fingerprint);
       return { columns: encodeEnvelope(event), ref, id, fingerprint, route };
     });
-    // Finish validating the entire batch before authenticating or opening a transaction.
-    for (const route of new Set(items.map((item) => item.route))) await this.checkRoute(route);
+    // Resolve stored conflicts before contacting a provider, and check only routes with new reports.
+    const newRoutes = new Set<BotFnIssueRoute>();
+    for (const { id, fingerprint, route } of items) {
+      const existing = await this.read(id);
+      if (!existing) newRoutes.add(route);
+      else if (existing.fingerprint !== fingerprint) throw conflict();
+    }
+    for (const route of newRoutes) await this.checkRoute(route);
     const write = () =>
       this.database.transaction(async (tx) => {
         const now = BigInt(Date.now());

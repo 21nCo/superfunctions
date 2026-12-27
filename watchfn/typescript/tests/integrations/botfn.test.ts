@@ -141,9 +141,30 @@ describe("bug issue outbox", () => {
   });
 
   it.each([
-    ["conflicting", { rival: true }, 409, ["b"]],
-    ["identical", undefined, 202, ["a", "b"]],
-  ])("settles a batch that races another writer's %s report", async (_kind, context, status, expected) => {
+    { name: "an identical resend", body: bug(), status: 202, checks: 0 },
+    { name: "a changed resend", body: { ...bug(), context: {} }, status: 409, checks: 0 },
+    { name: "an identical resend with a new report", body: [track, bug(), bug("new")], status: 503, checks: 1 },
+    { name: "a new report with a changed resend", body: [track, bug("new"), { ...bug(), context: {} }], status: 409, checks: 0 },
+  ])("handles $name when GitHub is unreachable", async ({ body, status, checks }) => {
+    const initial = await setupDelivery();
+    expect((await initial.ingest(bug())).status).toBe(202);
+    const request = vi.fn(async () => { throw new Error("GitHub unreachable"); });
+    const intake = await setupDelivery({
+      database: initial.database,
+      routes: [{ ...githubRoute(initial.client.request), client: { request } }],
+    });
+    expect((await intake.ingest(body)).status).toBe(status);
+    expect(request).toHaveBeenCalledTimes(checks);
+    expect(await intake.envelopes()).toEqual([bug()]);
+    expect(await ids(intake.issues(), "reportId")).toEqual(["report-1"]);
+    expect(await intake.events()).toEqual([]);
+  });
+
+  it.each([
+    ["a conflicting write", { rival: true }, 409, ["b"], true],
+    ["an identical write", undefined, 202, ["a", "b"], true],
+    ["a conflict committed before the transaction", { rival: true }, 409, ["b"], false],
+  ])("settles a race with %s from another writer", async (_kind, context, status, expected, losesWrite) => {
     const database = memoryAdapter();
     const setup = await setupDelivery({ database });
     const rival = await setupDelivery({ database });
@@ -152,13 +173,15 @@ describe("bug issue outbox", () => {
     vi.spyOn(database, "transaction").mockImplementation((async (callback: any) => {
       if (raced) return transaction(callback);
       raced = true;
-      // Another writer commits "b" after this batch was validated, and this transaction loses.
+      // Another writer commits "b" after this batch's preflight.
       await rival.ingest({ ...bug("b"), ...(context ? { context } : {}) });
-      throw new Error("unique constraint");
+      if (losesWrite) throw new Error("unique constraint");
+      return transaction(callback);
     }) as typeof database.transaction);
     expect((await setup.ingest([track, bug("a"), bug("b")])).status).toBe(status);
     expect(await ids(setup.envelopes())).toEqual(expected);
     expect(await ids(setup.issues(), "reportId")).toEqual(expected);
+    expect(await setup.events()).toHaveLength(status === 202 ? 1 : 0);
   });
 
   it("returns 409 when a different report wins during the retry", async () => {
