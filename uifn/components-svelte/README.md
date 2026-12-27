@@ -47,14 +47,45 @@ Use the package root for the full catalog or a primitive subpath for the narrowe
 | `Menu` | `items` (with `icon` and `shortcut`), `trigger`, `onSelect(value, item)`, bindable `open`, `item` snippet |
 | `Dialog` | `title`, `description`, bindable `open`, `trigger` and `triggerLabel`, `closeLabel`, `footer` snippet, body as children |
 | `Tabs` | `tabs` (with `content` snippets), bindable `value`, `aria-label`, `tab` and `panel` snippets |
-| `Tooltip` | `content`, trigger as children, bindable `open`, `aria-label`, `arrow` |
+| `Tooltip` | `content`, trigger as children or `trigger` snippet, bindable `open`, `aria-label`, `aria-describedby`, `arrow` |
+| `Checkbox` | `label` or children, bindable `checked`, `name`, `value` and `form`, `required`, `disabled` |
+| `RadioGroup` | `items`, bindable `value`, `label` or `aria-label`, `name` and `form`, `required`, `disabled`, `item` snippet |
+| `FileUpload` | `label` or children, bindable `files`, `accept`, `multiple`, `maxFiles`, `maxSize`, `onReject`, `name` and `form`, `required`, `disabled` |
 
 Items take `value`, `label`, `disabled`, `group` and an optional `icon` snippet. Items that share a `group` render together, in the order the group first appears; Select and Menu label each group, and Combobox, which has no group part, keeps the order without headings.
 
 Without app-set text, a Combobox input shows the chosen item's label, including a value the app sets.
+
+```svelte
+<Checkbox label="I accept the terms" name="terms" bind:checked={accepted} />
+<RadioGroup label="Region" items={regions} name="region" bind:value={region} />
+<FileUpload label="Choose files" accept=".pdf" multiple name="proof" bind:files />
+```
+
+`FileUpload` is the button only. Show the chosen files from `files`; each one's `native` is the browser's `File`.
+
+Tooltip children become the content of a button that Tooltip makes. To put a tooltip around your own link or button, use the `trigger` snippet and spread its props on the control. It works on elements and on components that pass attributes and events through, such as `Button.Root`:
+
+```svelte
+<Tooltip content="Opens the guide">
+  {#snippet trigger(props)}<a href="/guide" {...props}>Guide</a>{/snippet}
+</Tooltip>
+```
+
+The props include `onpointerenter`, `onpointerleave`, `onfocus`, `onblur` and `onkeydown`. A handler of your own for one of these has to call the one in the props too.
+
+When the control already has a help text, give its id to the tooltip and not to the control. The props then name the help text always, and the tooltip as well while it is open:
+
+```svelte
+<Tooltip content="Saves your changes" aria-describedby="save-help">
+  {#snippet trigger(props)}<button type="button" {...props}>Save</button>{/snippet}
+</Tooltip>
+<p id="save-help">You can undo this for 30 days.</p>
+```
 
 Known gaps, shared with the compound parts:
 
 - Select and Combobox can drop a bound `value` when `items` and `value` change in the same update.
 - A form reset does not update a bound Combobox `inputValue`.
 - `required` is not checked by native form validation, because the value is submitted through a hidden input; validate the bound value before submitting.
+- The native inputs of Checkbox, RadioGroup and FileUpload are not shown. When a `required` one is empty, the browser stops the form without a visible message; show your own.

@@ -1,6 +1,7 @@
 <script lang="ts" module>
-  import type { Snippet } from 'svelte';
+  import type { ComponentProps, Snippet } from 'svelte';
   import type { ComposedRecipeProps } from './items.js';
+  import type { ComposedTooltipTriggerProps } from './TooltipTrigger.svelte';
 
   export interface ComposedTooltipProps extends ComposedRecipeProps {
     /** The tooltip text, or a snippet for richer content. */
@@ -9,24 +10,30 @@
     open?: boolean;
     /** Accessible name for a trigger without text, such as an icon button. */
     'aria-label'?: string;
+    /** Ids of the app's own text that explains the control. They stay beside the tooltip's own id while it is open. */
+    'aria-describedby'?: string;
     /** Draws an arrow pointing at the trigger. */
     arrow?: boolean;
     disabled?: boolean;
     class?: string;
     onOpenChange?: (open: boolean) => void;
-    /** The trigger button's content. */
+    /** The content of the button the tooltip makes. */
     children?: Snippet;
+    /** The app's own link or button, in place of that button: spread the given props on it. */
+    trigger?: Snippet<[ComposedTooltipTriggerProps]>;
     [key: string]: unknown;
   }
 </script>
 
 <script lang="ts">
   import { Tooltip } from '../generated/tooltip/index.js';
+  import TooltipTrigger from './TooltipTrigger.svelte';
 
   let {
     content,
     open = $bindable(),
     'aria-label': ariaLabel,
+    'aria-describedby': ariaDescribedby,
     arrow = false,
     size,
     variant,
@@ -34,10 +41,12 @@
     class: className,
     onOpenChange,
     children,
+    trigger,
     ...rest
   }: ComposedTooltipProps = $props();
 
   const recipe = $derived({ size, variant, density });
+  let root = $state<HTMLElement | SVGElement | null>();
 
   function handleOpenChange(next: boolean): void {
     open = next;
@@ -45,9 +54,24 @@
   }
 </script>
 
-<Tooltip.Root {...rest} {...recipe} open={open ?? false} onOpenChange={handleOpenChange}>
-  <Tooltip.Trigger {...recipe} type="button" aria-label={ariaLabel}>
-    {@render children?.()}
+<Tooltip.Root {...rest} {...recipe} bind:ref={root} open={open ?? false} onOpenChange={handleOpenChange}>
+  <!-- This outer part makes no element: it gives the generated reference to the tooltip, also on the server. -->
+  <Tooltip.Trigger aria-label={ariaLabel}>
+    {#snippet render(payload: ComponentProps<typeof TooltipTrigger>['payload'])}
+      {#if trigger}
+        <TooltipTrigger {payload} {root} {trigger} describedby={ariaDescribedby} />
+      {:else}
+        <!-- An own description replaces the generated one, so both ids go in together. -->
+        <Tooltip.Trigger
+          {...recipe}
+          type="button"
+          aria-label={ariaLabel}
+          aria-describedby={[ariaDescribedby, payload.props['aria-describedby']].filter(Boolean).join(' ') || undefined}
+        >
+          {@render children?.()}
+        </Tooltip.Trigger>
+      {/if}
+    {/snippet}
   </Tooltip.Trigger>
   <Tooltip.Positioner {...recipe}>
     <Tooltip.Content {...recipe} class={className}>
