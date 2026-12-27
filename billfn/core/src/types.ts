@@ -150,6 +150,19 @@ export interface BillFnSubscription {
   updatedAt: string;
 }
 
+/** A server-side account subscription or purchase, without provider references or raw metadata. */
+export interface BillFnAccountSubscription extends Pick<BillFnSubscription,
+  'id' | 'planKey' | 'priceId' | 'provider' | 'status' | 'autoRenew' |
+  'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAt' | 'canceledAt' | 'createdAt'
+> {
+  /** The sold kind, when known. Older rows may need the corresponding catalog price. */
+  priceKind?: BillingPriceKind;
+  /** The current catalog price's interval, when the price is still configured. */
+  interval?: BillingInterval;
+  /** When BillFn first stored the purchase as paid, when known. */
+  purchasedAt?: string;
+}
+
 export interface BillFnCheckoutSession {
   checkoutSessionId: string;
   billingAccountId: string;
@@ -1200,7 +1213,9 @@ export interface BillFnRefundChargeRequest {
  * charge the request named, or the account's active subscription and its
  * latest charge), so an approval cannot apply to another charge.
  */
-export interface BillFnRefundAuthorizationInput {
+export interface BillFnRefundAuthorizationInput extends Partial<Pick<BillFnAccountSubscription,
+  'planKey' | 'priceId' | 'priceKind' | 'interval' | 'purchasedAt'
+>> {
   request: Request;
   /** The subject the router resolved for the request. */
   subject: BillableSubject;
@@ -1486,6 +1501,8 @@ export interface BillFnInstance {
   /** Operator services; none of them is exposed as a public route. */
   services: {
     subscriptions: {
+      /** Lists the subject's subscriptions and purchases in every state, most recently updated first. */
+      list(input: { subject: BillableSubject }): Promise<BillFnAccountSubscription[]>;
       /**
        * Binds an existing provider subscription to a billing account, syncs its
        * state from the provider and replays its unlinked webhook events. Idempotent

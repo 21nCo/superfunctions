@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `billfn.services.subscriptions.list({ subject })` lists all purchases on a
+  billing account with their price, state, and first recorded paid time when
+  known. The refund authorization hook receives the refunded purchase's price
+  and paid time, including on keyed retries.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.

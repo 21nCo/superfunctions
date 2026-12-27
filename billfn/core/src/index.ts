@@ -52,6 +52,7 @@ export function createBillFn(config: BillFnConfig): BillFnInstance {
     runReconciliationJob: service.runReconciliationJob,
     services: {
       subscriptions: {
+        list: service.listAccountSubscriptions,
         import: service.importSubscription
       },
       grants: {
