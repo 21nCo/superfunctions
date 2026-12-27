@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import type { Adapter, AtomicKVStoreAdapter } from '@superfunctions/db';
 import { createMemoryAtomicKVStore } from '@superfunctions/db/adapters';
@@ -69,16 +70,17 @@ describe('epoch counters', () => {
 
   it.each([undefined, null, {}, 1, { value: '1' }, { value: true }, { value: null }, { value: [1] }, { value: Symbol('test') }])(
     'fails the check when incr answers %j', async (answer) => {
-      await expectStoreFailure(epoch(answering('incr', answer).store), COUNTER_INVALID);
-      await expectStoreFailure(epoch(answering('incr', answer).store), COUNTER_INVALID, checkMany);
+      await expectStoreFailure(epoch(answering('incr', answer).store), ANSWER_INVALID);
+      await expectStoreFailure(epoch(answering('incr', answer).store), ANSWER_INVALID, checkMany);
     });
 
   it.each([
     [undefined, ANSWER_INVALID], [null, ANSWER_INVALID], [{ value: 2 }, ANSWER_INVALID],
     [{ applied: 'true', value: 2 }, ANSWER_INVALID], [{ applied: 'false', value: 2 }, ANSWER_INVALID],
     [{ applied: 1, value: 2 }, ANSWER_INVALID], [{ applied: 0, value: 2 }, ANSWER_INVALID],
-    [{ applied: true }, COUNTER_INVALID], [{ applied: true, value: '2' }, COUNTER_INVALID],
-    [{ applied: false, value: '10' }, COUNTER_INVALID], [{ applied: true, value: Symbol('test') }, COUNTER_INVALID],
+    [{ applied: true }, ANSWER_INVALID], [{ applied: true, value: '2' }, ANSWER_INVALID],
+    [{ applied: false, value: '10' }, ANSWER_INVALID], [{ applied: true, value: Symbol('test') }, ANSWER_INVALID],
+    [{ applied: true, value: 1 }, COUNTER_INVALID],
   ])('fails the check when incrIfAtMost answers %j', async (answer, message) => {
     await expectStoreFailure(epoch(answering('incrIfAtMost', answer).store), message, checkCost);
   });
@@ -97,26 +99,43 @@ describe('a database adapter as persistence', () => {
       expect(calls.upsert).not.toHaveBeenCalled();
     });
 
-  it.each([true, false, 0, 1, '', 'soon', {}, [], new Date(Number.NaN)])('fails the check for the expiry %j, and keeps the row', async (expiresAt) => {
+  it.each([true, false, 1n, Number.NaN, '', 'soon', {}, [], [1], new Date(Number.NaN)])('fails the check for the expiry %s, and keeps the row', async (expiresAt) => {
     const { calls, config } = adapter({ value: STATE, expiresAt });
     await expectStoreFailure(config, ANSWER_INVALID);
     expect([calls.delete.mock.calls.length, calls.upsert.mock.calls.length]).toEqual([0, 0]);
   });
 
-  it.each([undefined, null, '1970-01-01T00:01:00.000Z', new Date(60_000)])('counts on from a row with the expiry %j', async (expiresAt) => {
+  it.each([undefined, null, {}])('fails the check for an expired row with the value %j, and keeps the row', async (value) => {
+    const { calls, config } = adapter({ value, expiresAt: new Date(-1_000) });
+    await expectStoreFailure(config, ANSWER_INVALID);
+    expect([calls.delete.mock.calls.length, calls.upsert.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it.each([undefined, null, '1970-01-01T00:01:00.000Z', new Date(60_000), 60_000, runInNewContext('new Date(60000)')])('counts on from a row with the expiry %j', async (expiresAt) => {
     const { config } = adapter({ value: '{"count":3,"windowStart":0}', expiresAt });
     expect(await check(create({ ...config, strict: true }))).toMatchObject({ allowed: true, remaining: 6 });
   });
 
-  it.each(['1969-12-31T23:59:59.000Z', new Date(-1_000)])('starts a new window after the expiry %j', async (expiresAt) => {
+  it.each(['1969-12-31T23:59:59.000Z', new Date(-1_000), -1_000])('starts a new window after the expiry %j', async (expiresAt) => {
     const { calls, config } = adapter({ value: '{"count":10,"windowStart":0}', expiresAt });
     expect(await check(create({ ...config, strict: true }))).toMatchObject({ allowed: true, remaining: 9 });
     expect(calls.delete).toHaveBeenCalledTimes(1);
   });
 });
 
+it.each([undefined, 'throws'])('records a store call that fails with %s as failed', async (answer) => {
+  const record = vi.fn();
+  const { store, call } = answering('get', answer);
+  if (answer === 'throws') call.mockRejectedValue(new Error('test failure'));
+  await expect(check(create({ atomicStore: store, observability: { metrics: { record } } }))).rejects.toThrow();
+  expect(record).toHaveBeenCalledTimes(1);
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({ operation: 'get', ok: false }));
+});
+
 describe('the stores of @superfunctions/db in this repository', () => {
   // Loaded by address: the package itself resolves to a published release here.
+  // Without DynamoDB, whose SDK this package does not install: its adapter
+  // returns only literal booleans, which the compiler checks.
   const load = (name: string) => import(/* @vite-ignore */ new URL(`../../db/src/adapters/${name}.ts`, import.meta.url).href);
 
   /** Each store over a backend that accepts the first write and refuses the second. */
@@ -129,11 +148,6 @@ describe('the stores of @superfunctions/db in this repository', () => {
     ['redis', async () => {
       const sendCommand = vi.fn().mockResolvedValueOnce([1, null]).mockResolvedValueOnce([0, 'a']);
       return (await load('redis/index')).redisAtomicKVStore({ sendCommand });
-    }],
-    ['dynamodb', async () => {
-      const refused = Object.assign(new Error('refused'), { name: 'ConditionalCheckFailedException' });
-      const send = vi.fn().mockResolvedValueOnce({}).mockRejectedValueOnce(refused).mockResolvedValueOnce({ Item: { value: 'a' } });
-      return (await load('dynamodb/index')).dynamoDbAtomicKVStore({ tableName: 'test-table', documentClient: { send } });
     }],
     ['cloudflare-do', async () => {
       const { cloudflareDurableObjectAtomicKVStore, SuperfunctionsStoresDurableObject } = await load('cloudflare-do/index');

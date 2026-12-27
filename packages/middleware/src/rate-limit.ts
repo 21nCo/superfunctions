@@ -182,28 +182,43 @@ function isAdapter(p: unknown): p is Adapter {
   return !!p && typeof p === 'object' && 'findOne' in p && 'create' in p;
 }
 
-/**
- * Every store answer the limiter decides on passes here or, for a count,
- * through `storeCount`. Called inside `fromStore`, so a wrong answer ends like
- * an error the store threw. The message does not hold the answer.
- */
+type AnyKVStore = KVStoreAdapter & Partial<AtomicKVStoreAdapter> & WeightedIncrement;
+
+/** The message does not hold the answer. */
 function storeAnswer<T>(answer: unknown, isValid: (answer: unknown) => boolean): T {
   if (!isValid(answer)) throw new Error('RATE_LIMIT_STORE_ANSWER_INVALID');
   return answer as T;
 }
 
-const storedText = (answer: unknown) =>
-  storeAnswer<string | null>(answer, (text) => text === null || typeof text === 'string');
-
 const storeFlag = (answer: unknown) => storeAnswer<boolean>(answer, (flag) => typeof flag === 'boolean');
+const storeCount = (answer: unknown) => storeAnswer<number>(answer, (count) => typeof count === 'number');
 
-/** NaN for anything else, which `evaluateEpochKey` refuses with the counts that are out of range. */
-const storeCount = (answer: unknown) => Number.isSafeInteger(answer) ? answer as number : Number.NaN;
+/**
+ * Every answer the limiter decides on is checked here, so a wrong one is an
+ * error of the store call itself and goes the way of an error the store throws.
+ */
+function checkedStore(store: AnyKVStore) {
+  return {
+    get: async (key: string) => storeAnswer<string | null>(await store.get(key), (text) => text === null || typeof text === 'string'),
+    set: (input: KVSetInput) => store.set(input),
+    delete: (key: string) => store.delete(key),
+    compareAndSet: async (input: Parameters<NonNullable<AnyKVStore['compareAndSet']>>[0]) =>
+      ({ updated: storeFlag((await store.compareAndSet!(input))?.updated) }),
+    incr: async (input: Parameters<NonNullable<AnyKVStore['incr']>>[0]) =>
+      ({ value: storeCount((await store.incr!(input))?.value) }),
+    incrIfAtMost: async (input: Parameters<NonNullable<AnyKVStore['incrIfAtMost']>>[0]) => {
+      const answer = await store.incrIfAtMost!(input);
+      return { applied: storeFlag(answer?.applied), value: storeCount(answer.value) };
+    },
+  };
+}
 
-/** A timestamp column may come back as a `Date`. */
-const storedExpiry = (answer: unknown) => storeAnswer<string | Date | null | undefined>(answer, (expiry) =>
-  expiry === null || expiry === undefined
-  || ((typeof expiry === 'string' || expiry instanceof Date) && Number.isFinite(new Date(expiry).getTime())));
+/** Text, a `Date` or epoch milliseconds: what a date column gives, depending on the adapter's schema. */
+function isExpiry(value: unknown): boolean {
+  return value === null || value === undefined
+    || ((typeof value === 'string' || typeof value === 'number' || Object.prototype.toString.call(value) === '[object Date]')
+      && Number.isFinite(new Date(value as string | number | Date).getTime()));
+}
 
 function ensureKV(p: Adapter | KVStoreAdapter, now: () => number): KVStoreAdapter {
   if (isAdapter(p)) {
@@ -214,12 +229,13 @@ function ensureKV(p: Adapter | KVStoreAdapter, now: () => number): KVStoreAdapte
           where: [{ field: 'key', operator: 'eq', value: key }],
         }), (row) => typeof row === 'object');
         if (!res) return null;
-        const expiresAt = storedExpiry(res.expiresAt);
+        const value = storeAnswer<string>(res.value, (text) => typeof text === 'string');
+        const expiresAt = storeAnswer<string | number | Date | null | undefined>(res.expiresAt, isExpiry);
         if (expiresAt && new Date(expiresAt).getTime() < now()) {
           await p.delete({ model: 'rate_limits', where: [{ field: 'key', operator: 'eq', value: key }] });
           return null;
         }
-        return storeAnswer<string>(res.value, (value) => typeof value === 'string');
+        return value;
       },
       async set(input: KVSetInput) {
         const expiresAt = input.ttlSeconds
@@ -303,13 +319,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       : epochAligned ? 'atomic-epoch' : 'atomic-first-hit';
   const observability = normalizeObservability(observabilityInput)?.child({ component });
   const atomic = atomicStore
-    ? instrumentKVStore(atomicStore, {
+    ? instrumentKVStore(checkedStore(atomicStore), {
         observability,
         kind: 'cache',
         component: `${component}.atomic`,
       })
     : undefined;
-  const kv = instrumentKVStore(ensureKV(persistence, now), {
+  const kv = instrumentKVStore(checkedStore(ensureKV(persistence, now)), {
     observability,
     kind: 'cache',
     component: `${component}.cache`,
@@ -399,22 +415,19 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     const retainUntil = window.end + Math.max(window.duration, 1000);
     // Leave room for backends that round their current time down to whole seconds.
     const ttlSeconds = Math.ceil((retainUntil - currentTime) / 1000) + 1;
-    const store = atomic! as AtomicKVStoreAdapter & WeightedIncrement;
+    const store = atomic!;
     let applied: boolean | undefined;
     let count: number;
     if (cost > 1) {
       validateWeightedLimit(effectiveLimit);
       const max = Math.floor(effectiveLimit);
-      const charge = await fromStore(async () => {
-        const answer = await store.incrIfAtMost!({ key: window.key, by: cost, max, ttlSeconds });
-        return { applied: storeFlag(answer?.applied), value: storeCount(answer.value) };
-      });
+      const charge = await fromStore(() => store.incrIfAtMost({ key: window.key, by: cost, max, ttlSeconds }));
       applied = charge.applied;
       count = applied && (charge.value < cost || charge.value > max) ? NaN : charge.value;
     } else {
       count = commit
-        ? await fromStore(async () => storeCount((await store.incr({ key: window.key, ttlSeconds }))?.value))
-        : parseEpochCount(await fromStore(async () => storedText(await store.get(window.key))));
+        ? (await fromStore(() => store.incr({ key: window.key, ttlSeconds }))).value
+        : parseEpochCount(await fromStore(() => store.get(window.key)));
     }
     if (!Number.isSafeInteger(count) || count < (commit && cost === 1 ? 1 : 0)) {
       throw storeFailure(new Error('RATE_LIMIT_ATOMIC_COUNTER_INVALID'));
@@ -621,7 +634,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     cost = 1,
   ): Promise<RateLimitResult> {
     const evaluation = evaluateState(
-      await fromStore(async () => storedText(await kv.get(key))),
+      await fromStore(() => kv.get(key)),
       currentTime,
       effectiveWindowMs,
       effectiveLimit,
@@ -647,13 +660,10 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     commit: boolean,
     cost = 1,
   ): Promise<RateLimitResult> {
-    if (!atomic?.compareAndSet) {
-      throw new Error('RATE_LIMIT_ATOMIC_CAS_REQUIRED');
-    }
-    const store = atomic as AtomicKVStoreAdapter & Required<Pick<AtomicKVStoreAdapter, 'compareAndSet'>>;
+    const store = atomic!;
 
     for (let attempt = 0; attempt < 16; attempt += 1) {
-      const expected = await fromStore(async () => storedText(await store.get(key)));
+      const expected = await fromStore(() => store.get(key));
       const evaluation = evaluateState(
         expected,
         currentTime,
@@ -666,13 +676,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         return evaluation.result;
       }
       const { nextState, ttlMs } = evaluation;
-      const updated = await fromStore(async () => storeFlag((await store.compareAndSet({
+      const result = await fromStore(() => store.compareAndSet({
         key,
         expected,
         value: JSON.stringify(nextState),
         ttlSeconds: Math.ceil(ttlMs / 1000),
-      }))?.updated));
-      if (updated) {
+      }));
+      if (result.updated) {
         return evaluation.result;
       }
     }

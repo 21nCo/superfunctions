@@ -183,13 +183,13 @@ is a store failure and is never read as "allowed":
 | `compareAndSet` | `{ updated }`, a real `true` or `false`. `true` only when the value was written. |
 | `incr` | `{ value }`, the new count as a number. |
 | `incrIfAtMost` | `{ applied, value }`: a real `true` or `false`, and the count as a number. |
-| `findOne`, when `persistence` is a database adapter | The row, or `null` when there is none. In the row, `value` is text and `expiresAt` is absent, `null`, date text or a `Date`. |
+| `findOne`, when `persistence` is a database adapter | The row, or `null` when there is none. In the row, `value` is text and `expiresAt` is absent, `null`, date text, a `Date` or epoch milliseconds. |
 
 The check rejects as it does for an error the store throws, without a retry: with
 a `RateLimitStoreError` in strict mode, and with the plain error otherwise. That
 error, or the `cause` in strict mode, has the message
 `RATE_LIMIT_STORE_ANSWER_INVALID`, or `RATE_LIMIT_ATOMIC_COUNTER_INVALID` for a
-count. What `set` and `delete` return is ignored; they must throw when they fail.
+number that cannot be a count. What `set` and `delete` return is ignored; they must throw when they fail.
 
 The limiter cannot notice a store that gives a wrong answer of the right type,
 such as `true` for a value it did not write.
