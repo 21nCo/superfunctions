@@ -9,7 +9,7 @@ export interface LocalStorageConfig {
   rootDir: string;
 }
 
-/** Folds letter case and Unicode form at least as far as any supported file system ignores them. */
+/** Folds letter case and Unicode form to recognize ordinary spelling changes from realpath. */
 const foldName = (name: string) => name.normalize('NFC').toLowerCase().toUpperCase().normalize('NFC');
 
 const isMissing = (err: unknown) => {
@@ -24,7 +24,7 @@ const orMissing = <T>(answer: Promise<T>): Promise<T | null> =>
     throw err;
   });
 
-const inodeOf = async (path: string) => (await orMissing(lstat(path, { bigint: true })))?.ino ?? null;
+const statEntry = (path: string) => orMissing(lstat(path, { bigint: true }));
 
 /** Directory entries looked at at once. */
 const LISTING_BATCH = 64;
@@ -35,28 +35,24 @@ const LISTING_BATCH = 64;
  * name: letter case, Unicode form, some characters, a period at the end, or that
  * it is a short name. No rule here says which names are safe from that: the
  * directory is always read, and an entry that opens but is not listed is found by
- * its inode. A hard link shares that, so a name that folds alike goes first.
+ * its identity. Multiple directory entries can share an identity through hard links.
  */
 async function listedName(dir: string, name: string): Promise<string | null> {
-  const own = await inodeOf(join(dir, name));
+  const path = join(dir, name);
+  const own = await statEntry(path);
   if (own === null) return null;
-  const listed = await readdir(dir);
+  const listed = await orMissing(readdir(dir));
+  if (listed === null) return null;
   if (listed.includes(name)) return name;
-  const sameInode = async (entries: string[]) => {
-    const found: string[] = [];
-    for (let index = 0; index < entries.length; index += LISTING_BATCH) {
-      const batch = entries.slice(index, index + LISTING_BATCH);
-      const inodes = await Promise.all(batch.map((entry) => inodeOf(join(dir, entry))));
-      found.push(...batch.filter((_, at) => inodes[at] === own));
-    }
-    return found;
-  };
-  const alike = listed.filter((entry) => foldName(entry) === foldName(name));
-  let matches = await sameInode(alike);
-  if (matches.length === 0) matches = await sameInode(listed);
-  if (matches.length === 1) return matches[0];
-  // Deleted while the directory was read.
-  if ((await inodeOf(join(dir, name))) === null) return null;
+  const matches: string[] = [];
+  for (let index = 0; index < listed.length && matches.length < 2; index += LISTING_BATCH) {
+    const batch = listed.slice(index, index + LISTING_BATCH);
+    const entries = await Promise.all(batch.map((entry) => statEntry(join(dir, entry))));
+    matches.push(...batch.filter((_, at) => entries[at]?.ino === own.ino && entries[at]?.dev === own.dev));
+  }
+  const current = await statEntry(path);
+  if (current === null) return null;
+  if (matches.length === 1 && current.ino === own.ino && current.dev === own.dev) return matches[0];
   throw createStorageError('Cannot tell which directory entry the key names', 'STORAGE_KEY_AMBIGUOUS');
 }
 
@@ -152,9 +148,9 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
    * The one spelling of a key: without the separators normalize() drops and,
    * where the file system ignores part of a name, with the names on disk; the
    * part of the path that does not exist yet keeps its own. A symbolic link
-   * keeps its own name. Throws when the file system fails to answer.
+   * keeps its own name. The lookup reports whether it found the entire path.
    */
-  async function storedKey(key: string): Promise<string> {
+  async function storedKey(key: string): Promise<{ key: string; exists: boolean }> {
     const root = await getResolvedRoot();
     const names = normalize(key).split(sep).filter((name) => name !== '');
     if (process.platform === 'darwin' || process.platform === 'win32') {
@@ -164,22 +160,19 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
         const real = await orMissing(realpath(join(root, ...own)));
         if (real === null) continue;
         const onDisk = relative(root, real).split(sep);
-        if (foldName(onDisk.join('/')) === foldName(own.join('/'))) return [...onDisk, ...names.slice(length)].join('/');
+        if (foldName(onDisk.join('/')) === foldName(own.join('/'))) {
+          return { key: [...onDisk, ...names.slice(length)].join('/'), exists: length === names.length };
+        }
         // Through a symbolic link, or a spelling no fold covers: name by name.
         break;
       }
     }
     for (let index = 0; index < names.length; index += 1) {
       const listed = await listedName(join(root, ...names.slice(0, index)), names[index]);
-      if (listed === null) break;
+      if (listed === null) return { key: names.join('/'), exists: false };
       names[index] = listed;
     }
-    return names.join('/');
-  }
-
-  /** The error for a missing file; its `key` is the spelling the file would be kept under. */
-  async function notFoundUnder(key: string): Promise<Error> {
-    return Object.assign(createNotFoundError(), { key: await storedKey(key) });
+    return { key: names.join('/'), exists: true };
   }
 
   return {
@@ -190,25 +183,12 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
     async statObject(input: { key: string }): Promise<StorageObjectStat> {
       const filePath = resolvePath(input.key);
 
-      try {
-        await validateResolvedPath(filePath);
-        const stats = await stat(filePath);
-
-        if (!stats.isFile()) {
-          throw await notFoundUnder(input.key);
-        }
-
-        return {
-          key: await storedKey(input.key),
-          size: stats.size,
-          lastModifiedAt: stats.mtime.toISOString(),
-        };
-      } catch (err: unknown) {
-        if (isMissing(err)) {
-          throw await notFoundUnder(input.key);
-        }
-        throw err;
+      const stats = await orMissing(validateResolvedPath(filePath).then(() => stat(filePath)));
+      const { key, exists } = await storedKey(input.key);
+      if (!stats?.isFile() || !exists) {
+        throw Object.assign(createNotFoundError(), { key });
       }
+      return { key, size: stats.size, lastModifiedAt: stats.mtime.toISOString() };
     },
 
     async deleteObject(input: { key: string }): Promise<void> {

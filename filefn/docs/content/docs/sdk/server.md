@@ -163,7 +163,7 @@ actor/scope to FileFn's domain context rather than bypassing these checks.
 `fileFn.services.files.importObject(input)` (`@filefn/server` 0.6.0) registers an
 object that is already in storage, for example one copied from another bucket
 during a migration, as a new file and version. It does not copy, read or move
-the object; it checks it with one HEAD (`statObject`). It is a trusted
+the object. It checks for it with `statObject`. It is a trusted
 server-side API with no route and no caller context: the caller decides the owner.
 
 A key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32

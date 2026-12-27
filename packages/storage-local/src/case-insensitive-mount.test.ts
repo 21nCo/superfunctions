@@ -93,6 +93,13 @@ describe('a Linux mount that ignores letter case', () => {
     await expect(createLocalStorageAdapter({ rootDir }).statObject({ key: 'x1' })).rejects.toMatchObject({ code: 'STORAGE_KEY_AMBIGUOUS' });
   });
 
+  it('does not use letter case to choose between hard links', async () => {
+    mount.same = (name, entry) => name === 'ALIAS' && entry === 'other';
+    await writeFile(join(rootDir, 'other'), 'content');
+    await link(join(rootDir, 'other'), join(rootDir, 'alias'));
+    await expect(createLocalStorageAdapter({ rootDir }).statObject({ key: 'ALIAS' })).rejects.toMatchObject({ code: 'STORAGE_KEY_AMBIGUOUS' });
+  });
+
   // vfat and exFAT ignore periods at the end of a name, and open a file by its short name.
   it.each([['123', '123.'], ['123', '123..'], ['123.45', '123.45.'], ['a.txt', 'a.txt.'], ['123 456 789', '123456~1']])('reports %s for %s, also when letter case counts', async (onDisk, spelling) => {
     const plain = (name: string) => (name === '123456~1' ? '123 456 789' : name.replace(/\.+$/, ''));
@@ -111,17 +118,26 @@ describe('a Linux mount that ignores letter case', () => {
     }
   });
 
-  it('takes a file deleted while its directory is read for a missing one', async () => {
+  it.each(['linux', 'darwin'])('reports a file deleted during spelling lookup as missing (%s)', async (platform) => {
+    Object.defineProperty(process, 'platform', { value: platform });
     const adapter = createLocalStorageAdapter({ rootDir });
+    const key = 'external/A.txt';
+    const file = join(rootDir, 'external', 'a.txt');
+    let sawStat = false;
     let gone = false;
     mount.fail = (call, path) => {
-      if (call === 'readdir' && basename(path) === 'external') {
+      // Linux reads the directory after stat; Darwin asks realpath again.
+      const lookingUpSpelling = platform === 'linux'
+        ? call === 'readdir' && basename(path) === 'external'
+        : call === 'realpath' && path.endsWith(sep + key);
+      if (sawStat && lookingUpSpelling && !gone) {
         gone = true;
-        rmSync(join(rootDir, 'external', 'a.txt'), { force: true });
+        rmSync(file, { force: true });
       }
-      return gone && call === 'lstat' && basename(path) === 'a.txt' ? 'ENOENT' : undefined;
+      if (call === 'stat') sawStat = true;
+      return undefined;
     };
-    expect(await adapter.statObject({ key: 'external/a.txt' })).toMatchObject({ key: 'external/a.txt' });
+    await expect(adapter.statObject({ key })).rejects.toMatchObject({ code: 'STORAGE_NOT_FOUND', key });
     expect(gone).toBe(true);
   });
 

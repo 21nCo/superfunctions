@@ -42,7 +42,13 @@ async function answeredKey(storage: ObjectStat, target: string, key: string): Pr
 export async function respelledKey(storage: ObjectStat, target: string, key: string, answered?: string): Promise<string | undefined> {
   const kept = answered ?? (await answeredKey(storage, target, key));
   if (!kept || kept === key) return undefined;
-  return (await answeredKey(storage, target, kept)) === kept ? kept : undefined;
+  try {
+    return (await answeredKey(storage, target, kept)) === kept ? kept : undefined;
+  } catch (error) {
+    // The candidate came from storage and may be private to the adapter.
+    if ((error as { code?: unknown } | null)?.code === 'STORAGE_INVALID_KEY') return undefined;
+    throw error;
+  }
 }
 
 /**

@@ -8,7 +8,7 @@ import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFileFn } from '../src/index.js';
 import { deriveImportId } from '../src/ids.js';
-import { respelledKey, storageRef } from '../src/storage-references.js';
+import { storageRef } from '../src/storage-references.js';
 import { DOCS_POLICY } from './local-storage-harness.js';
 
 const NAMESPACE = 'filefn';
@@ -85,8 +85,13 @@ function literalStorage(keys: string[], keep = (key: string) => key) {
 const ignoresCase = () => stored(KEY.toUpperCase());
 
 describe('importObject with a key the adapter rewrites', () => {
-  it.each(['external//a.txt', 'external///a.txt'])('refuses a new import of %s and names the key to use', async (spelling) => {
-    const app = build();
+  it.each([
+    { spelling: 'external//a.txt', route: 'local' },
+    { spelling: 'external///a.txt', route: 'local' },
+    { spelling: 'external//a.txt', route: 'routed' },
+  ])('refuses a new import of $spelling on $route storage and names the key to use', async ({ spelling, route }) => {
+    const local = createLocalStorageAdapter({ rootDir });
+    const app = build(route === 'routed' ? createRoutedStorageAdapter({ adapters: { durable: local } }) : local);
     const { file } = await importKey(app, KEY);
     await expect(importKey(app, spelling)).rejects.toMatchObject({
       code: 'FILEFN_INVALID_REQUEST',
@@ -117,11 +122,6 @@ describe('importObject with a key the adapter rewrites', () => {
     expect(await importKey(app, 'external//a.txt')).toMatchObject({ created: false, file: { fileId } });
     expect(await read(app, fileId)).toBe(TEXT);
   });
-
-  it('refuses it through a routed adapter too', async () => {
-    const app = build(createRoutedStorageAdapter({ adapters: { durable: createLocalStorageAdapter({ rootDir }) } }));
-    await expect(importKey(app, 'external//a.txt')).rejects.toMatchObject({ details: { storageKey: KEY } });
-  });
 });
 
 describe('an adapter that takes keys literally', () => {
@@ -150,9 +150,32 @@ describe('an adapter that rewrites keys in its own way', () => {
     await expect(importKey(build(storage), ENCODED)).rejects.toMatchObject({ details: { storageKey: PLAIN } });
   });
 
-  it('does not take an answer with a prefix of the adapter for a spelling', async () => {
-    const { storage } = literalStorage(['root/a.txt'], (key) => `root/${key}`);
-    expect(await respelledKey(storage, 'durable', 'a.txt')).toBeUndefined();
-    expect(await importKey(build(storage), 'a.txt')).toMatchObject({ created: true });
+  it.each([false, true])('imports a logical key when its physical key is unusable (validation error: %s)', async (rejectPhysicalKey) => {
+    const { storage } = literalStorage(['root/a.txt'], (key) => {
+      if (rejectPhysicalKey && key === 'root/a.txt') {
+        throw Object.assign(new Error('Cannot use the physical key'), { code: 'STORAGE_INVALID_KEY' });
+      }
+      return `root/${key}`;
+    });
+    const statObject = vi.spyOn(storage, 'statObject');
+    const app = build(storage);
+    const { file, version, created } = await importKey(app, 'a.txt');
+    expect(created).toBe(true);
+    expect(version.storageKey).toBe('a.txt');
+    expect(statObject.mock.calls.map(([input]) => input.key)).toEqual(['a.txt', 'root/a.txt']);
+    expect(await read(app, file.fileId)).toBe(TEXT);
+  });
+
+  it.each([
+    { key: ENCODED, code: 'STORAGE_INVALID_KEY' },
+    { key: PLAIN, code: 'EIO' },
+  ])('propagates $code when statting $key', async ({ key, code }) => {
+    const failure = Object.assign(new Error('Cannot stat the key'), { code });
+    const { storage } = literalStorage([PLAIN], (input) => {
+      if (input === key) throw failure;
+      return decodeURIComponent(input);
+    });
+    await expect(importKey(build(storage), ENCODED)).rejects.toBe(failure);
+    expect(await database.findMany({ model: 'files', where: [], namespace: NAMESPACE })).toHaveLength(0);
   });
 });
