@@ -235,6 +235,29 @@ describe('focus on a composed choice', () => {
   });
 });
 
+describe('a tooltip around a FileUpload', () => {
+  it('opens from the button and is placed against it, not against the wider area around it', async () => {
+    render(TooltipTriggerHarness, { choice: 'button' });
+    await settle();
+    const control = screen.getByRole('button', { name: 'Guide' });
+    const area = document.querySelector('[data-uifn-component="file-upload"][data-uifn-part="root"]')!;
+    const measured = vi.spyOn(Element.prototype, 'getBoundingClientRect');
+    try {
+      await fireEvent.pointerEnter(area, { pointerType: 'mouse' });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.getByTestId('open').textContent).toBe('closed');
+      await fireEvent.pointerEnter(control, { pointerType: 'mouse' });
+      await waitFor(() => expect(screen.getByTestId('open').textContent).toBe('open'));
+      await waitFor(() => expect(measured.mock.contexts).toContain(control));
+      expect(measured.mock.contexts).not.toContain(area);
+      await fireEvent.pointerLeave(control);
+      await waitFor(() => expect(screen.getByTestId('open').textContent).toBe('closed'));
+    } finally {
+      measured.mockRestore();
+    }
+  });
+});
+
 describe('composed choices from the server', () => {
   const { renderSsr, hydrateStrict } = useSsrHarness(entry, 'renderChoices', ChoicesHarness);
 
@@ -295,6 +318,21 @@ describe('composed Tooltip around the app\'s own control', () => {
     await rerender({ open: false });
     await settle();
     expect(described()).toBe('help more-help');
+  });
+
+  it.each([
+    ['its own button', { own: true }],
+    ['the app\'s link', {}],
+  ].flatMap(([name, props]) => [undefined, '', 'help'].map((describedby) => [name, describedby, { ...(props as object), describedby }] as const)))('names an open tooltip on %s from the server on (help: %j)', async (_name, describedby, start) => {
+    const props = { ...start, open: true };
+    const container = serverContainer(renderSsr(props));
+    const expectBoth = () => expect(screen.getByText('Guide', { selector: 'a, button' }).getAttribute('aria-describedby'))
+      .toBe([describedby, screen.getByRole('tooltip').id].filter(Boolean).join(' '));
+    expectBoth();
+    const { assertQuiet } = hydrateStrict(container, props);
+    await settle();
+    expectBoth();
+    assertQuiet();
   });
 
   it('keeps the link\'s own id, class and address', async () => {

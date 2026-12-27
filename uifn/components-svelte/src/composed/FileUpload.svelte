@@ -35,6 +35,9 @@
     /** Called when the button gets or loses focus. */
     onfocus?: HTMLAttributes<HTMLElement>['onfocus'];
     onblur?: HTMLAttributes<HTMLElement>['onblur'];
+    /** Called when the pointer moves onto or off the button. */
+    onpointerenter?: HTMLAttributes<HTMLElement>['onpointerenter'];
+    onpointerleave?: HTMLAttributes<HTMLElement>['onpointerleave'];
     /** The button's content, in place of `label`. */
     children?: Snippet;
     [key: string]: unknown;
@@ -58,6 +61,9 @@
     onFilesChange,
     onfocus,
     onblur,
+    onpointerenter,
+    onpointerleave,
+    'data-uifn-tooltip-trigger': tooltipTrigger,
     children,
     ...rest
   }: ComposedFileUploadProps = $props();
@@ -72,7 +78,7 @@
 
 <FileUpload.Root {...rest} {...recipe} class={className} {files} onFilesChange={handleFilesChange}>
   <FileUpload.Input {...recipe} {form} />
-  <!-- The root is a grid, which would stretch the button. -->
+  <!-- The root is a grid, which would stretch the button. It is wider than the button, so a tooltip belongs to the button. -->
   <FileUpload.Trigger
     {...recipe}
     style={{ justifySelf: 'start' }}
@@ -81,6 +87,9 @@
     aria-describedby={ariaDescribedby}
     {onfocus}
     {onblur}
+    {onpointerenter}
+    {onpointerleave}
+    data-uifn-tooltip-trigger={tooltipTrigger}
   >
     {#if children}{@render children()}{:else}{label}{/if}
   </FileUpload.Trigger>

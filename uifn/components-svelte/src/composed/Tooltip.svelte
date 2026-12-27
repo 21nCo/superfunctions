@@ -47,9 +47,6 @@
 
   const recipe = $derived({ size, variant, density });
   let root = $state<HTMLElement | SVGElement | null>();
-  let popup = $state<HTMLElement | SVGElement | null>();
-  // An own description replaces the part's reference to the tooltip, so that id goes in with it.
-  const description = $derived(ariaDescribedby && open && popup ? `${ariaDescribedby} ${popup.id}` : ariaDescribedby);
 
   function handleOpenChange(next: boolean): void {
     open = next;
@@ -58,19 +55,26 @@
 </script>
 
 <Tooltip.Root {...rest} {...recipe} bind:ref={root} open={open ?? false} onOpenChange={handleOpenChange}>
-  {#if trigger}
-    <Tooltip.Trigger aria-label={ariaLabel}>
-      {#snippet render(payload: ComponentProps<typeof TooltipTrigger>['payload'])}
+  <!-- This outer part makes no element: it gives the generated reference to the tooltip, also on the server. -->
+  <Tooltip.Trigger aria-label={ariaLabel}>
+    {#snippet render(payload: ComponentProps<typeof TooltipTrigger>['payload'])}
+      {#if trigger}
         <TooltipTrigger {payload} {root} {trigger} describedby={ariaDescribedby} />
-      {/snippet}
-    </Tooltip.Trigger>
-  {:else}
-    <Tooltip.Trigger {...recipe} type="button" aria-label={ariaLabel} aria-describedby={description}>
-      {@render children?.()}
-    </Tooltip.Trigger>
-  {/if}
+      {:else}
+        <!-- An own description replaces the generated one, so both ids go in together. -->
+        <Tooltip.Trigger
+          {...recipe}
+          type="button"
+          aria-label={ariaLabel}
+          aria-describedby={[ariaDescribedby, payload.props['aria-describedby']].filter(Boolean).join(' ') || undefined}
+        >
+          {@render children?.()}
+        </Tooltip.Trigger>
+      {/if}
+    {/snippet}
+  </Tooltip.Trigger>
   <Tooltip.Positioner {...recipe}>
-    <Tooltip.Content {...recipe} class={className} bind:ref={popup}>
+    <Tooltip.Content {...recipe} class={className}>
       {#if typeof content === 'function'}
         {@render content()}
       {:else}
