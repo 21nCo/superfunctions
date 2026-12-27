@@ -135,13 +135,15 @@ export type StructuralResourceSelection = {
   readonly protocolVersion: DatafnRequestProtocolVersion;
 };
 
-const DISALLOWED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+/** Shared with the partial-record codec; not part of the package API. */
+export const DISALLOWED_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
 function asSelector(value: string): DatafnResourceSelector {
   return value as DatafnResourceSelector;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+/** Shared with the partial-record codec; not part of the package API. */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) return false;

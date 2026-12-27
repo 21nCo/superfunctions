@@ -79,6 +79,12 @@ export type {
   AuthFnSignedPlacementContext
 } from 'authfn/core/placement-context';
 
+export type {
+  AuthFnGatewayAdmission,
+  AuthFnGatewayProtectedRoute,
+  AuthFnGatewayProtectedRoutesOptions
+} from 'authfn/core/gateway-protected-routes';
+
 const DELETION_FENCE_OPERATION = Symbol('authfn.multiRegion.deletionFence');
 
 interface AuthFnOwnedDeletionFence {

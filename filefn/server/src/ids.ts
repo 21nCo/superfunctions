@@ -90,11 +90,36 @@ export function deriveImportId(prefix: 'file' | 'ver', ref: string): string {
  * versions (`<prefix>_<time36>_<random36>`) stay valid.
  */
 export function generateFileFnId(prefix: FileFnIdPrefix): string {
+  return `${prefix}_${randomIdSuffix()}`;
+}
+
+const LEGACY_GENERATION_PREFIX = 'gen_legacy_';
+
+export function generateFileGenerationId(legacy = false): string {
+  return `${legacy ? LEGACY_GENERATION_PREFIX : 'gen_'}${randomIdSuffix()}`;
+}
+
+/** An unstamped row can acquire a legacy mark without changing its identity. */
+export function matchesFileGeneration(expected: string | null, actual: string | null | undefined): boolean {
+  return expected === null
+    ? actual == null || actual.startsWith(LEGACY_GENERATION_PREFIX)
+    : expected === actual;
+}
+
+/** Hide the internal column without dropping any other fields from older responses. */
+export function withoutFileGeneration<T extends object>(row: T): T {
+  if (!('generationId' in row)) return row;
+  const result = { ...row };
+  delete (result as { generationId?: unknown }).generationId;
+  return result;
+}
+
+function randomIdSuffix(): string {
   const bytes = new Uint8Array(RANDOM_LENGTH);
   randomFillSync(bytes);
   let random = '';
   for (const byte of bytes) {
     random += ALPHABET[byte & 31];
   }
-  return `${prefix}_${random}`;
+  return random;
 }
