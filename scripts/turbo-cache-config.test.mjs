@@ -202,15 +202,20 @@ after(() => {
   }
 });
 
-function probeHash() {
-  const output = execFileSync(process.execPath, [turboBin, "run", "build", `--filter=${PROBE_PACKAGE}`, "--dry=json"], {
+// The tasks `turbo run <args>` would run in the copy, without running them.
+function dryRunTasks(args) {
+  const output = execFileSync(process.execPath, [turboBin, "run", ...args, "--dry=json"], {
     cwd: repositoryCopy(),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1", TURBO_NO_UPDATE_NOTIFIER: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const task = JSON.parse(output).tasks.find((candidate) => candidate.taskId === PROBE_TASK);
+  return JSON.parse(output).tasks;
+}
+
+function probeHash() {
+  const task = dryRunTasks(["build", `--filter=${PROBE_PACKAGE}`]).find((candidate) => candidate.taskId === PROBE_TASK);
   assert.ok(task?.hash, `turbo --dry=json reports no hash for ${PROBE_TASK}`);
   return task.hash;
 }
@@ -263,5 +268,24 @@ test("editing a root file a package may read changes every task's hash", () => {
     "botfn/vitest.config.ts",
   ]) {
     assert.notEqual(hashWithEdits([file]), baseline, `${file} must invalidate cached tasks`);
+  }
+});
+
+// SFNS-386: the tests of these packages read the package's own dist/ or import the package by its own name, which
+// resolves to dist/. A build (or a cache replay of one) that runs beside them deletes or rewrites the files they read.
+const TESTS_READ_OWN_DIST = [
+  "@apifn/core", "@apifn/sdk", "@clifn/core", "@clifn/create", "@datafn/cli", "@devfn/cli", "@logfn/core", "@mcpfn/auth",
+  "@mcpfn/client", "@mcpfn/core", "@plugfn/core", "@probefn/cli", "@searchfn/adapter-postgres",
+  "@searchfn/adapter-sqlite", "@superfunctions/docs-theme", "@superfunctions/evidence", "@uifn/design", "@watchfn/core",
+  "catchfn",
+];
+
+test("a package whose tests read its own dist/ is built before them, and no other task of it runs beside them", () => {
+  const tasks = dryRunTasks(["test"]); // Turbo refuses a graph with a cycle.
+  for (const name of TESTS_READ_OWN_DIST) {
+    const own = tasks.filter((task) => task.package === name);
+    assert.deepEqual(own.map((task) => task.task).sort(), ["build", "test"], `${name}'s tasks in the test graph`);
+    const { dependencies } = own.find((task) => task.task === "test");
+    assert.ok(dependencies.includes(`${name}#build`), `${name}#test must depend on ${name}#build`);
   }
 });

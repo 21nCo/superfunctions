@@ -1,6 +1,6 @@
 {
   "name": "@logfn/core",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Structured logging for browser and server with redaction, sampling and bounded transports",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -45,7 +45,8 @@
   "files": [
     "dist",
     "conformance",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsup",

@@ -30,17 +30,18 @@ export function makeLocalFileFn(rootDir: string, namespace: string, policies: Po
   });
 }
 
-/** Uploads `text` as one proxied part and completes the session. */
+/** Uploads `text` as one proxied part and completes the session; `init` adds fields to its init. */
 export async function uploadText(
   fileFn: ReturnType<typeof makeLocalFileFn>,
   ctx: { principalId: string; tenantId?: string },
   fileName: string,
   text: string,
   policy = 'docs',
+  init: { fileId?: string; idempotencyKey?: string } = {},
 ) {
   const body = Buffer.from(text);
-  const session = await fileFn.createUploadSession({ policy, fileName, size: body.length, mimeType: 'text/plain' }, ctx);
+  const session = await fileFn.createUploadSession({ policy, fileName, size: body.length, mimeType: 'text/plain', ...init }, ctx);
   const part = await fileFn.services.uploads.uploadPartBytes(session.uploadSessionId, 1, body, body.length, ctx);
   await fileFn.completeUploadPart({ uploadSessionId: session.uploadSessionId, partNumber: 1, etag: part.etag, size: part.size }, ctx);
-  return fileFn.completeUploadSession({ uploadSessionId: session.uploadSessionId }, ctx);
+  return { uploadSessionId: session.uploadSessionId, ...(await fileFn.completeUploadSession({ uploadSessionId: session.uploadSessionId }, ctx)) };
 }
