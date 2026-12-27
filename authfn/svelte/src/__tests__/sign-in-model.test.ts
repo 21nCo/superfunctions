@@ -1,4 +1,4 @@
-import { createAuthFnClient, type AuthFnSession, type AuthFnSignInOptions, type AuthFnSignInState } from '@authfn/client';
+import { createAuthFnClient, createAuthFnSignInModel, type AuthFnSession, type AuthFnSignInOptions, type AuthFnSignInState } from '@authfn/client';
 import { get } from 'svelte/store';
 import { describe, expect, it, vi } from 'vitest';
 import { createAuthFnSignInStore } from '../index.js';
@@ -35,6 +35,7 @@ function createHarness(redirect?: AuthFnSignInOptions['onRedirect']) {
   });
   const client = createAuthFnClient({ baseUrl: 'https://auth.example.test/auth', fetch });
   return {
+    client,
     store: createAuthFnSignInStore(client, { onRedirect }),
     onRedirect,
     replies,
@@ -197,6 +198,27 @@ describe('@authfn/svelte sign-in store', () => {
     await Promise.all([store.submitEmailCode(code), store.submitEmailCode(code)]);
     expect(requests().map(({ path }) => path)).toEqual(['/auth/otp/send', '/auth/otp/verify']);
     expect(onRedirect).toHaveBeenCalledExactlyOnceWith(session);
+  });
+
+  it('delivers each model snapshot in order when a subscriber submits the email code', async () => {
+    const { client, replies, requests, onRedirect } = createHarness();
+    const model = createAuthFnSignInModel(client, { onRedirect });
+    const snapshots: AuthFnSignInState[] = [];
+    let submission: Promise<void> | undefined;
+    model.selectMethod('email-otp');
+    model.subscribe(({ step, pending }) => {
+      if (step === 'email-code' && !pending) submission = model.submitEmailCode(code);
+    });
+    model.subscribe((snapshot) => snapshots.push(snapshot));
+    replies.push(success({ sent: true }), success({ session }));
+
+    await model.requestEmailCode(email);
+    await submission;
+
+    expect(snapshots.map(({ step, pending }) => [step, pending])).toEqual([
+      ['email', true], ['email-code', false], ['email-code', true], ['signed-in', false]
+    ]);
+    expect(requests().map(({ path }) => path)).toEqual(['/auth/otp/send', '/auth/otp/verify']);
   });
 
   it('starts over when switching methods and discards the pending second factor', async () => {

@@ -58,12 +58,24 @@ export function createAuthFnSignInModel(
   options: AuthFnSignInOptions
 ): AuthFnSignInModel {
   const listeners = new Set<(state: AuthFnSignInState) => void>();
+  const notificationQueue: Array<() => void> = [];
   let step: Step = { kind: 'password' };
   let state: AuthFnSignInState = Object.freeze({ step: step.kind, pending: false, error: null });
 
   function publish(pending: boolean, error: AuthFnSignInError | null): void {
-    state = Object.freeze({ step: step.kind, pending, error });
-    for (const listener of [...listeners]) listener(state);
+    const snapshot = Object.freeze({ step: step.kind, pending, error });
+    state = snapshot;
+    const subscribers = [...listeners];
+    notificationQueue.push(() => {
+      for (const listener of subscribers) listener(snapshot);
+    });
+    // A subscriber can publish again. Finish delivering this snapshot first.
+    if (notificationQueue.length > 1) return;
+    try {
+      for (const notify of notificationQueue) notify();
+    } finally {
+      notificationQueue.length = 0;
+    }
   }
 
   async function run(action: () => Promise<AuthFnSignInError | null>): Promise<void> {
