@@ -99,6 +99,26 @@ describe('processing container dispatch', () => {
     expect(await dispatch(job)).toMatchObject({ status: 'retryable', reason: 'invalid-response', httpStatus: status });
   });
 
+  it.each([
+    [200, 'FILEFN_CONTAINER_JOB_ERROR'],
+    [400, 'FILEFN_CONTAINER_REQUEST_INVALID'],
+    [413, 'FILEFN_CONTAINER_BODY_TOO_LARGE'],
+  ])('dispatch-accepts-contradictory-success-envelope retries HTTP %s with an outcome and %s', async (status, code) => {
+    const { dispatch } = setup(async () => Response.json({ ...duplicate, ...rejection(code) }, { status }));
+    expect(await dispatch(job)).toMatchObject({ status: 'retryable', reason: 'invalid-response', httpStatus: status });
+  });
+
+  it.each([1.5, -1, Number.MAX_SAFE_INTEGER + 1, '1.5', null])(
+    'dispatch-rejects-completed-outcome-with-finite-artifact-count handles a stored run total of %s',
+    async (artifactsCreated) => {
+      const outcome = { status: 'completed', artifactsCreated, skippedProcessors: [{ processor: 'test', instance: 1 }] };
+      const { dispatch } = setup(async () => Response.json({ outcome }));
+      expect(await dispatch(job)).toMatchObject(typeof artifactsCreated === 'number'
+        ? { status: 'success', outcome }
+        : { status: 'retryable', reason: 'invalid-response' });
+    },
+  );
+
   it('dispatch-rejects-valid-skipped-processor-names accepts long and control-containing names', async () => {
     const outcome = { status: 'completed', artifactsCreated: 1, skippedProcessors: [{ processor: 'x'.repeat(1024) + '\t', instance: 1 }] };
     const { dispatch } = setup(async () => Response.json({ outcome }));
@@ -246,6 +266,35 @@ describe('processing container dispatch', () => {
     expect(await dispatch(job, { signal: caller.signal })).toMatchObject({ status: 'retryable', reason });
     expect(readBoundedText).toHaveBeenCalledTimes(when === 'when the bounded reader aborts' ? 1 : 0);
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  describe.each(['streamed', 'bounded text'])('with a %s body', (binding) => {
+    it.each([
+      ['retry-after', 'invalid-response'],
+      ['retry-after', 'aborted'],
+      ['content-length', 'aborted'],
+    ])('dispatch-response-header-read-bypasses-cleanup releases the body on %s %s', async (header, reason) => {
+      const caller = new AbortController();
+      const cancel = vi.fn(never);
+      const body = new ReadableStream<Uint8Array>({ cancel });
+      const readBoundedText = vi.fn(never);
+      const headers = {
+        get(name: string) {
+          if (name !== header) return null;
+          if (reason === 'invalid-response') throw new Error('test header read failure');
+          caller.abort();
+          return null;
+        },
+      };
+      const { dispatch } = setup(async () => binding === 'streamed'
+        ? { status: 200, headers, body }
+        : { status: 200, headers, readBoundedText, cancel });
+
+      expect(await dispatch(job, { signal: caller.signal })).toMatchObject({ status: 'retryable', reason });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+      expect(readBoundedText).not.toHaveBeenCalled();
+    });
   });
 
   it('releases a pending read when the caller aborts mid-stream', async () => {

@@ -79,40 +79,33 @@ function discard(body: { cancel?(): Promise<void> }): void {
   }
 }
 
-async function readResponse(response: ContainerFetchResponse, limit: number, signal: AbortSignal): Promise<string> {
-  const reader = response.body?.getReader();
-  const cancel = () => discard(reader ?? response);
+async function readResponse(
+  response: ContainerFetchResponse, reader: ReadableStreamDefaultReader<Uint8Array> | undefined, limit: number, signal: AbortSignal,
+): Promise<string> {
+  signal.throwIfAborted();
   const decoder = new TextDecoder('utf-8', { fatal: true });
-  signal.addEventListener('abort', cancel, { once: true });
-  try {
-    if (Number(response.headers.get('content-length')) > limit) throw new Error('response too large');
-    if (!reader) {
-      const text = await response.readBoundedText?.(limit, signal, decoder);
-      if (typeof text !== 'string' || text.length > limit || new TextEncoder().encode(text).byteLength > limit) {
-        throw new Error('missing or oversized bounded response');
-      }
-      return text;
+  if (!reader) {
+    const text = await response.readBoundedText?.(limit, signal, decoder);
+    if (typeof text !== 'string' || text.length > limit || new TextEncoder().encode(text).byteLength > limit) {
+      throw new Error('missing or oversized bounded response');
     }
+    return text;
+  }
 
-    const bytes = new Uint8Array(limit);
-    let size = 0;
-    let empty = 0;
-    for (let chunks = 1; ; chunks++) {
-      signal.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) return decoder.decode(bytes.subarray(0, size));
-      if (!(value instanceof Uint8Array) || value.byteLength > limit - size) throw new Error('invalid response chunk');
-      empty = value.byteLength === 0 ? empty + 1 : 0;
-      if (empty === 1024) throw new Error('stream made no progress');
-      bytes.set(value, size);
-      size += value.byteLength;
-      // Yield to the deadline even when read() only schedules microtasks.
-      if (chunks % 256 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-  } finally {
-    signal.removeEventListener('abort', cancel);
-    if (!signal.aborted) cancel();
-    reader?.releaseLock();
+  const bytes = new Uint8Array(limit);
+  let size = 0;
+  let empty = 0;
+  for (let chunks = 1; ; chunks++) {
+    signal.throwIfAborted();
+    const { done, value } = await reader.read();
+    if (done) return decoder.decode(bytes.subarray(0, size));
+    if (!(value instanceof Uint8Array) || value.byteLength > limit - size) throw new Error('invalid response chunk');
+    empty = value.byteLength === 0 ? empty + 1 : 0;
+    if (empty === 1024) throw new Error('stream made no progress');
+    bytes.set(value, size);
+    size += value.byteLength;
+    // Yield to the deadline even when read() only schedules microtasks.
+    if (chunks % 256 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
   }
 }
 
@@ -129,7 +122,7 @@ function isOutcome(value: unknown): value is ContainerJobOutcome {
     case 'failed': return Array.isArray(value.errors) && value.errors.every((error) => typeof error === 'string');
     case 'completed': {
       const { artifactsCreated, skippedProcessors } = value;
-      return typeof artifactsCreated === 'number' && Number.isSafeInteger(artifactsCreated) && artifactsCreated >= 0 &&
+      return typeof artifactsCreated === 'number' && Number.isFinite(artifactsCreated) &&
         Array.isArray(skippedProcessors) && skippedProcessors.every((item) =>
           record(item) && typeof item.processor === 'string' &&
           typeof item.instance === 'number' && Number.isSafeInteger(item.instance) && item.instance >= 1);
@@ -182,13 +175,18 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
         discard(response.body ?? response);
         signal.throwIfAborted();
       }
-      const httpStatus = response.status;
+      const reader = response.body?.getReader();
+      const cancel = () => discard(reader ?? response);
+      signal.addEventListener('abort', cancel, { once: true });
+      let httpStatus: number | undefined;
       let delay = fallback;
       try {
+        httpStatus = response.status;
         delay = retryDelay(response.headers.get('retry-after'), fallback, cap);
-        const body: unknown = JSON.parse(await readResponse(response, limit, signal));
+        if (signal.aborted || Number(response.headers.get('content-length')) > limit) return retry('invalid-response', httpStatus, delay);
+        const body: unknown = JSON.parse(await readResponse(response, reader, limit, signal));
         if (httpStatus === 200) {
-          const outcome = record(body) && body.outcome;
+          const outcome = record(body) && !('error' in body) && body.outcome;
           if (!isOutcome(outcome)) return retry('invalid-response', httpStatus, delay);
           switch (outcome.status) {
             case 'completed':
@@ -198,17 +196,19 @@ export function createProcessingContainerDispatcher(options: ProcessingContainer
             case 'dropped': return { status: 'terminal', reason: 'job-dropped', identity, httpStatus, outcome };
           }
         }
-        const error = record(body) && body.error;
+        const error = record(body) && !('outcome' in body) && body.error;
         const rejection = httpStatus === 400 ? 'FILEFN_CONTAINER_REQUEST_INVALID' : httpStatus === 413 ? 'FILEFN_CONTAINER_BODY_TOO_LARGE' : undefined;
         if (!record(error) || typeof error.code !== 'string' || typeof error.message !== 'string' || (rejection && error.code !== rejection)) {
           return retry('invalid-response', httpStatus, delay);
         }
-        if (rejection) {
-          return { status: 'terminal', reason: httpStatus === 400 ? 'invalid-request' : 'payload-too-large', identity, httpStatus };
-        }
-        return retry('http-error', httpStatus, delay);
+        if (!rejection) return retry('http-error', httpStatus, delay);
+        return { status: 'terminal', reason: httpStatus === 400 ? 'invalid-request' : 'payload-too-large', identity, httpStatus };
       } catch {
         return retry('invalid-response', httpStatus, delay);
+      } finally {
+        signal.removeEventListener('abort', cancel);
+        if (!signal.aborted) cancel();
+        reader?.releaseLock();
       }
     }
 
