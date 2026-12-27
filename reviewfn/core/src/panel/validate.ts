@@ -524,21 +524,31 @@ function slotRunIssues(report: PanelReport, slots: Map<string, PanelSlot>, issue
 }
 
 /**
- * The gate receipts evidence may rest on: the only one with its ID, at the reviewed head. Copies that share an ID, here or
- * in the requirements report, must agree in every field; when they conflict, none of them is eligible.
+ * The receipts evidence may rest on. Copies that share an ID, in the panel or in its requirements report, must agree in
+ * every field; when they conflict, none of them is eligible in either report. Panel evidence also needs the only gate
+ * receipt with its ID, at the reviewed head.
  */
-function eligibleGateReceipts(report: PanelReport, issues: Issues): TestReceipt[] {
+function eligibleReceipts(report: PanelReport, issues: Issues): { gateReceipts: TestReceipt[]; requirementsTests: TestReceipt[] } {
+  const tests = report.requirementsReport?.tests ?? [];
   const contents = new Map<string, Set<string>>();
-  for (const receipt of [...report.gateReceipts, ...(report.requirementsReport?.tests ?? [])]) {
+  for (const receipt of [...report.gateReceipts, ...tests]) {
     const copies = contents.get(receipt.id) ?? new Set<string>();
     contents.set(receipt.id, copies.add(stableStringify(receipt)));
   }
-  const repeated = new Set(duplicates(report.gateReceipts, receipt => receipt.id).map(({ key }) => key));
-  return report.gateReceipts.filter((receipt, index) => {
-    const conflicting = contents.get(receipt.id)!.size > 1;
-    if (conflicting) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `/gateReceipts/${index}/id`, `Gate receipt ${receipt.id} has conflicting copies.`);
-    return !conflicting && !repeated.has(receipt.id) && receipt.commit === report.change.headCommit;
+  const conflicting = (receipt: TestReceipt) => contents.get(receipt.id)!.size > 1;
+  const gateIds = new Set(report.gateReceipts.map(receipt => receipt.id));
+  report.gateReceipts.forEach((receipt, index) => {
+    if (conflicting(receipt)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `/gateReceipts/${index}/id`, `Gate receipt ${receipt.id} has conflicting copies.`);
   });
+  // A conflict with a gate receipt is reported there.
+  tests.forEach((receipt, index) => {
+    if (conflicting(receipt) && !gateIds.has(receipt.id)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `/requirementsReport/tests/${index}/id`, `Test receipt ${receipt.id} has conflicting copies.`);
+  });
+  const repeated = new Set(duplicates(report.gateReceipts, receipt => receipt.id).map(({ key }) => key));
+  return {
+    gateReceipts: report.gateReceipts.filter(receipt => !conflicting(receipt) && !repeated.has(receipt.id) && receipt.commit === report.change.headCommit),
+    requirementsTests: tests.filter(receipt => !conflicting(receipt)),
+  };
 }
 
 interface EvidenceContext {
@@ -682,7 +692,8 @@ export async function validatePanelReport(value: unknown, policy: ReviewPolicy, 
   // Source references are verifiable only against the frozen context the report records.
   const contextDigest = report.contextManifestDigest ?? requirements?.contextManifestDigest;
   const context = options.context && contextDigest !== undefined && options.context.digest === contextDigest ? options.context : undefined;
-  const evidenceContext: EvidenceContext = { report, gateReceipts: eligibleGateReceipts(report, issues), options, referenceValid: sourceReferenceChecker(context, policy), detail: await verifyChangeDetail(report as unknown as ReviewReport, options.artifacts) };
+  const { gateReceipts, requirementsTests } = eligibleReceipts(report, issues);
+  const evidenceContext: EvidenceContext = { report, gateReceipts, options, referenceValid: sourceReferenceChecker(context, policy), detail: await verifyChangeDetail(report as unknown as ReviewReport, options.artifacts) };
 
   const bound = boundPanelPolicy(report, options.panelPolicy, issues);
   slotRunIssues(report, slots, issues, bound?.profiles);
@@ -694,7 +705,7 @@ export async function validatePanelReport(value: unknown, policy: ReviewPolicy, 
   if (requirements) {
     if (stableStringify(requirements.change) !== stableStringify(report.change)) add(issues, "REVIEWFN_REPORT_INVALID", "/requirementsReport/change", "The requirements report reviewed a different change than the panel.");
     if (stableStringify(requirements.changeDetail ?? null) !== stableStringify(report.changeDetail ?? null)) add(issues, "REVIEWFN_REPORT_INVALID", "/requirementsReport/changeDetail", "The requirements report records different change detail than the panel.");
-    const validation = await validateReport(requirements, policy, options.sourceControl, options.root, options.context, options.artifacts);
+    const validation = await validateReport({ ...requirements, tests: requirementsTests }, policy, options.sourceControl, options.root, options.context, options.artifacts);
     issues.push(...validation.errors.map(error => reportIssue(error, "/requirementsReport")));
   } else {
     // The same change-detail and incremental-range checks 0.1 applies, on the panel's own change detail.

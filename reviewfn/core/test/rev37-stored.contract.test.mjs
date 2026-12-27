@@ -6,10 +6,11 @@ import { test } from "node:test";
 
 import { sha256 } from "../src/canonical.ts";
 import { verifyLiveGateReceipt } from "../src/panel/gate-proof.ts";
-import { completedGateReceipt, memoryArtifactStore } from "./fixtures/rev37-gate-proof.mjs";
+import { completedGateReceipt, memoryArtifactStore, memoryGateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
 register("./fixtures/rev37-source-loader.mjs", import.meta.url);
 const { DEFAULT_POLICY } = await import("../src/defaults.ts");
+const { verifyAndDeriveGateReceipt } = await import("../src/panel/gate-receipt.ts");
 const { replayPanelGates } = await import("../src/panel/gate-replay.ts");
 const { runPanelGates } = await import("../src/panel/gate-runner.ts");
 const { classifyExitCodeGateResult } = await import("../src/panel/gates.ts");
@@ -211,6 +212,18 @@ test("stored receipts and replayed results cannot enter the live checker", async
   }
   // The separation holds in the other direction as well.
   assert.deepEqual(await replayPanelGates(expected, { ...run.stored, receipts: clone(live) }, store), failure("unbound-receipt"));
+});
+
+test("a receipt is bound with the context checked before its logs were read", async () => {
+  const { expected, receipt, store } = await memoryGateProofFixture();
+  const context = { ...expected, policyDigest: sha256("trusted stored-gate fixture policy"), receiptBindingKey, secrets: [expected.gate.id] };
+  const unchanged = await verifyAndDeriveGateReceipt({ ...context }, receipt, store);
+  assert.equal(unchanged.status, "verified");
+  const get = async id => {
+    Object.assign(context, { policyDigest: sha256("other fixture policy"), receiptBindingKey: generateKeySync("hmac", { length: 256 }), secrets: [] });
+    return store.get(id);
+  };
+  assert.deepEqual(await verifyAndDeriveGateReceipt(context, receipt, { get }), unchanged);
 });
 
 test("an invalid context or malformed results fail closed", async () => {

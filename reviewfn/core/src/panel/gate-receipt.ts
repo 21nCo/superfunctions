@@ -70,7 +70,8 @@ export async function verifyAndDeriveGateReceipt(
   liveReceipt: unknown,
   artifacts: Pick<ArtifactStore, "get">,
 ) {
-  const { gate, policyDigest, commit, receiptBindingKey } = expected;
+  // Read once: the receipt is bound with the values checked here, whatever happens to `expected` while logs are read.
+  const { gate, policyDigest, commit, receiptBindingKey, secrets } = expected;
   if (typeof commit !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
       typeof policyDigest !== "string" || !/^[a-f0-9]{64}$/.test(policyDigest) ||
       !(receiptBindingKey instanceof KeyObject) || receiptBindingKey.type !== "secret" || (receiptBindingKey.symmetricKeySize ?? 0) < 32 ||
@@ -80,7 +81,7 @@ export async function verifyAndDeriveGateReceipt(
   const verified = await verifyLiveGateReceipt(expected, liveReceipt, artifacts);
   if (verified.status === "failed") return verified;
 
-  const receipt = bindDisplayGateReceipt(expected, verified.proof.receipt);
+  const receipt = bindDisplayGateReceipt({ receiptBindingKey, policyDigest, secrets }, verified.proof.receipt);
   return { status: "verified", receipt } as const;
 }
 

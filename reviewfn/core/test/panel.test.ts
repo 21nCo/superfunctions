@@ -537,6 +537,44 @@ describe("panel claims are verified like 0.1 claims", () => {
     expect(await check([receipt({ id: "T2" })], [receipt()])).toEqual(unsupported);
   });
 
+  it("rejects conflicting receipt copies that only the requirements report holds", async () => {
+    const store = new MemoryStore();
+    const stdout = await store.put("test-stdout", "FAIL empty input");
+    const stderr = await store.put("test-stderr", "");
+    const receipt = (exitCode: number): TestReceipt => ({ id: "T1", command: ["npm", "test"], cwd: ".", commit: head, startedAt: "s", finishedAt: "f", runtimeMs: 1, exitCode, signal: null, timedOut: false, canceled: false, stdoutArtifact: stdout.id, stderrArtifact: stderr.id, stdoutDigest: stdout.digest, stderrDigest: stderr.digest, limitations: [] });
+    const check = async (gateReceipts: TestReceipt[], tests: TestReceipt[], cite: (report: ReviewReport) => void) => {
+      const value = mutate(panelReport(), report => {
+        report.gateReceipts = gateReceipts;
+        report.requirementsReport!.tests = tests;
+        report.requirementsReport!.evidence.push({ id: "T-E1", kind: "test", description: "the cited test", receiptId: "T1" });
+        cite(report.requirementsReport!);
+      });
+      return (await validatePanelReport(value, policy, { ...options, artifacts: store })).issues;
+    };
+    const implemented = (report: ReviewReport) => { report.assessments[0].evidenceIds = ["T-E1"]; };
+    const reproduced = (report: ReviewReport) => {
+      const { origins: _origins, disposition: _disposition, ruleIds: _ruleIds, confidence: _confidence, ...base } = finding("f-embedded", { severity: "low", basis: "reproduced", evidenceIds: ["T-E1"] });
+      report.findings.push(base as ReviewReport["findings"][number]);
+    };
+    const conflicts = [0, 1].map(index => `/requirementsReport/tests/${index}/id`);
+    const paths = (issues: Array<{ path: string }>) => issues.map(issue => issue.path).filter(path => path.endsWith("/id"));
+
+    // One receipt, or two copies that agree, supports either claim.
+    for (const tests of [[receipt(0)], [receipt(0), receipt(0)]]) for (const cite of [implemented, reproduced]) expect(await check([], tests, cite)).toEqual([]);
+    for (const tests of [[receipt(0), receipt(1)], [receipt(1), receipt(0)]]) {
+      const assessment = await check([], tests, implemented);
+      expect(paths(assessment)).toEqual(conflicts);
+      expect(assessment.map(issue => issue.message)).toContain("Assessment R1 claims implemented without reviewed-head implementation evidence.");
+      const reproduction = await check([], tests, reproduced);
+      expect(paths(reproduction)).toEqual(conflicts);
+      expect(reproduction.map(issue => issue.message)).toContain("Finding f-embedded claims reproduction without a completed test receipt and verified retained logs.");
+    }
+    // A copy that conflicts with a gate receipt supports nothing in the requirements report either.
+    const crossed = await check([receipt(1)], [receipt(0)], implemented);
+    expect(paths(crossed)).toEqual(["/gateReceipts/0/id"]);
+    expect(crossed.map(issue => issue.message)).toContain("Evidence T-E1 references no reviewed test receipt.");
+  });
+
   it("fails closed on code anchors without source control, and still checks their commit", async () => {
     const result = await validatePanelReport(panelReport(), policy, { context });
     expect(codes(result.issues)).toEqual(["REVIEWFN_PANEL_FINDING_INVALID", "REVIEWFN_REPORT_INVALID"]);
