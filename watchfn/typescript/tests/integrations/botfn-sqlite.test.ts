@@ -4,13 +4,13 @@ import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { Kysely, SqliteDialect, sql } from "kysely";
+import { Kysely, SqliteDialect, sql, type KyselyPlugin } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
 import { afterEach, expect, it, vi } from "vitest";
 import { GitHubClient } from "../../../../botfn/github-integration/src/api";
 import { LinearClient } from "../../../../botfn/linear-integration/src/api";
 import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, getSchema, type BotFnIssueRoute } from "../../src/bug-reports";
-import { bug, cleanup, readBody, runCleanups, serve, setupDelivery, track } from "../bug-report-helpers";
+import { bug, cleanup, linkedIssue, readBody, ref, runCleanups, serve, setupDelivery, track } from "../bug-report-helpers";
 
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -32,9 +32,11 @@ async function migrate(db: Kysely<any>, tables = [BUG_REPORTS_TABLE, BUG_ISSUES_
   for (const { modelName, fields } of getSchema().schemas.filter((table) => tables.includes(table.modelName))) {
     let table = db.schema.createTable(modelName);
     for (const [name, field] of Object.entries(fields)) {
-      table = table.addColumn(name, ["number", "date"].includes(field.type) ? "integer" : "text", (column) =>
-        name === "id" ? column.primaryKey() : field.required ? column.notNull() : column,
-      );
+      table = table.addColumn(name, ["number", "date", "bigint"].includes(field.type) ? "integer" : "text", (column) => {
+        if (name === "id") return column.primaryKey();
+        if (name === "namespace") return column.notNull().modifyEnd(sql`collate nocase`);
+        return field.required ? column.notNull() : column;
+      });
     }
     await table.execute();
   }
@@ -46,6 +48,47 @@ async function databaseFile() {
   const path = join(directory, "watch.sqlite");
   return { path, ...connect(path) };
 }
+
+it("accepts BIGINT strings from a Kysely adapter configured with the published schema", async () => {
+  const { db } = await databaseFile();
+  await migrate(db);
+  // Model PostgreSQL's int8 decoder at the driver boundary, including INSERT RETURNING.
+  const fields = ["receivedAt", "leaseExpiresAt", "createdAt", "updatedAt"];
+  const int8AsText: KyselyPlugin = {
+    transformQuery: ({ node }) => node,
+    async transformResult({ result }) {
+      for (const row of result.rows) {
+        for (const field of fields) {
+          if (typeof row[field] === "number") row[field] = String(row[field]);
+        }
+      }
+      return result;
+    },
+  };
+  const database = kyselyAdapter({
+    db: db.withPlugin(int8AsText),
+    dialect: "postgres",
+    schema: { [BUG_REPORTS_TABLE]: BUG_REPORTS_TABLE, [BUG_ISSUES_TABLE]: BUG_ISSUES_TABLE },
+    adapterSchema: getSchema(),
+  });
+  const setup = await setupDelivery({ database });
+  expect((await setup.ingest(bug())).status).toBe(202);
+  expect(await setup.bugReports.processBugIssues()).toEqual({ processed: 1 });
+  expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked", ...linkedIssue });
+});
+
+it("keeps delivery namespaces distinct when the database compares them without case", async () => {
+  const { db, adapter } = await databaseFile();
+  await migrate(db);
+  const upper = await setupDelivery({ database: adapter, namespace: "Checkout" });
+  const lower = await setupDelivery({ database: adapter, namespace: "checkout" });
+  expect((await lower.ingest(bug())).status).toBe(202);
+  expect(await upper.bugReports.processBugIssues()).toEqual({ processed: 0 });
+  expect(await lower.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "pending" });
+  expect(await lower.bugReports.processBugIssues()).toEqual({ processed: 1 });
+  expect(await lower.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked", ...linkedIssue });
+  expect(upper.client.request).not.toHaveBeenCalled();
+});
 
 function reply(response: ServerResponse, value: unknown, status = 200) {
   response.writeHead(status, { "content-type": "application/json" });

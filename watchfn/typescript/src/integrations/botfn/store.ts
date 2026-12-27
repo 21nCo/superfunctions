@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { wrapWithSchema, type Adapter, type WhereClause } from "@superfunctions/db";
-import { canonicalJson, type BugReport } from "../../core/bug-report.js";
+import type { Adapter, WhereClause } from "@superfunctions/db";
+import { canonicalJson, serializeReportJson, type BugReport } from "../../core/bug-report.js";
 import { createBotFnIssue, verifyBotFnIssue } from "./provider.js";
-import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, getRuntimeSchema } from "./schema.js";
+import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE } from "./schema.js";
 import {
   BugIssueConflictError,
   BugIssueValidationError,
@@ -15,20 +15,17 @@ import {
 
 interface IssueRow extends BugIssueStatus {
   id: string;
-  namespace: string;
   fingerprint: string;
   eventId: string;
   routeKey: string;
   revision: number;
   leaseToken: string | null;
   leaseExpiresAt: number;
-  createdAt: number;
-  updatedAt: number;
 }
 
 type Reader = Pick<Adapter, "findOne">;
 
-const RELEASED = { leaseToken: null, leaseExpiresAt: 0 };
+const RELEASED = { leaseToken: null, leaseExpiresAt: 0n };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const text = (value: unknown, max: number): value is string => typeof value === "string" && !!value.trim() && value.length <= max;
 const byId = (id: string): WhereClause[] => [{ field: "id", operator: "eq", value: id }];
@@ -37,6 +34,7 @@ const byId = (id: string): WhereClause[] => [{ field: "id", operator: "eq", valu
 export class BotFnBugIssues {
   private readonly database: Adapter;
   private readonly namespace: string;
+  private readonly namespaceKey: string;
   private readonly routes = new Map<string, BotFnIssueRoute>();
   private readonly timeoutMs: number;
   private readonly leaseMs: number;
@@ -51,6 +49,8 @@ export class BotFnBugIssues {
       throw new TypeError("Invalid BotFn issue configuration");
     }
     this.namespace = config.namespace;
+    // Fixed-width lowercase hex preserves distinct namespaces under case-insensitive SQL collations.
+    this.namespaceKey = hash(JSON.stringify(config.namespace));
     this.timeoutMs = config.timeoutMs ?? 10_000;
     this.leaseMs = config.leaseMs ?? 30_000;
     if (
@@ -64,7 +64,7 @@ export class BotFnBugIssues {
       throw new TypeError("Invalid BotFn issue timeout/lease");
     }
     for (const route of config.routes) this.addRoute(route);
-    this.database = wrapWithSchema(database, getRuntimeSchema());
+    this.database = database;
   }
 
   private addRoute(route: BotFnIssueRoute): void {
@@ -89,7 +89,7 @@ export class BotFnBugIssues {
   }
 
   private where(id: string): WhereClause[] {
-    return [{ field: "namespace", operator: "eq", value: this.namespace }, ...byId(id)];
+    return [{ field: "namespace", operator: "eq", value: this.namespaceKey }, ...byId(id)];
   }
 
   private async read(id: string, database: Reader = this.database): Promise<IssueRow | null> {
@@ -138,11 +138,11 @@ export class BotFnBugIssues {
       const fingerprint = hash(canonicalJson(event));
       if ((seen.get(id) ?? fingerprint) !== fingerprint) throw conflict();
       seen.set(id, fingerprint);
-      return { payload: JSON.stringify(event), ref, id, fingerprint, route };
+      return { payload: serializeReportJson(event), ref, id, fingerprint, route };
     });
     const write = () =>
       this.database.transaction(async (tx) => {
-        const now = Date.now();
+        const now = BigInt(Date.now());
         const written = new Set<string>();
         for (const { payload, ref, id, fingerprint, route } of items) {
           if (written.has(id)) continue;
@@ -156,7 +156,7 @@ export class BotFnBugIssues {
             model: BUG_ISSUES_TABLE,
             data: {
               id,
-              namespace: this.namespace,
+              namespace: this.namespaceKey,
               ...ref,
               fingerprint,
               eventId: `bug_${id}`,
@@ -206,7 +206,7 @@ export class BotFnBugIssues {
     const count = await database.updateMany({
       model: BUG_ISSUES_TABLE,
       where: [...this.where(row.id), { field: "revision", operator: "eq", value: row.revision }],
-      data: { ...data, revision: row.revision + 1, updatedAt: Date.now() },
+      data: { ...data, revision: row.revision + 1, updatedAt: BigInt(Date.now()) },
     });
     if (count > 1) throw new Error("Issue state update affected multiple records");
     return count === 1;
@@ -221,7 +221,7 @@ export class BotFnBugIssues {
     }
     if (row.state !== "pending") return null;
     const next = { state: "processing" as const, attempts: row.attempts + 1, leaseToken: randomUUID(), leaseExpiresAt: Date.now() + this.leaseMs };
-    return (await this.cas(row, next)) ? { ...row, ...next, revision: row.revision + 1 } : null;
+    return (await this.cas(row, { ...next, leaseExpiresAt: BigInt(next.leaseExpiresAt) })) ? { ...row, ...next, revision: row.revision + 1 } : null;
   }
 
   private async park(claim: IssueRow, failure: string): Promise<void> {
@@ -239,7 +239,7 @@ export class BotFnBugIssues {
       if (!(await this.cas(current, { state: "linked", ...result, failure: null, ...RELEASED }, tx))) return false;
       const event = await this.envelope(current, tx);
       if (!event) throw new Error("Bug report envelope is unavailable");
-      const payload = JSON.stringify({ ...event, integration: { target: current.target, project: current.project, ...result } });
+      const payload = serializeReportJson({ ...event, integration: { target: current.target, project: current.project, ...result } });
       const updated = await tx.updateMany({ model: BUG_REPORTS_TABLE, where: byId(current.eventId), data: { payload } });
       if (updated !== 1) throw new Error("Bug report envelope update failed");
       return true;
@@ -277,7 +277,7 @@ export class BotFnBugIssues {
     const rows = await this.database.findMany<IssueRow>({
       model: BUG_ISSUES_TABLE,
       where: [
-        { field: "namespace", operator: "eq", value: this.namespace },
+        { field: "namespace", operator: "eq", value: this.namespaceKey },
         { field: "state", operator: "in", value: ["pending", "processing"] },
         ...(this.cursor ? [{ field: "id", operator: "gt" as const, value: this.cursor }] : []),
       ],

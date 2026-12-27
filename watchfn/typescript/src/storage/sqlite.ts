@@ -205,6 +205,7 @@ export function createSqliteStorage(options: SqliteStorageOptions): SqliteStorag
   return {
     kind: "sqlite",
     durable: true,
+    rejectsDuplicateIds: true,
     async open() {
       if (open) return;
       // The probe and the schema run in the connection's queue, so they never interleave with

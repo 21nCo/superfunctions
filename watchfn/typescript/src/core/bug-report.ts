@@ -50,10 +50,38 @@ export type BugReport = z.infer<typeof bugReportSchema>;
 
 /** JSON text with sorted object keys, so equal content always gives equal text. */
 export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    const object = value as Record<string, unknown>;
-    return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`).join(",")}}`;
+  return serializeReportJson(value, true);
+}
+
+/** Serializes validated JSON without depending on the JavaScript call stack or changing the stored key order. */
+export function serializeReportJson(value: unknown, sortKeys = false): string {
+  const chunks: string[] = [];
+  const pending: Array<string | { value: unknown }> = [{ value }];
+  while (pending.length > 0) {
+    const next = pending.pop()!;
+    if (typeof next === "string") {
+      chunks.push(next);
+    } else if (Array.isArray(next.value)) {
+      chunks.push("[");
+      pending.push("]");
+      for (let index = next.value.length - 1; index >= 0; index -= 1) {
+        pending.push({ value: next.value[index] });
+        if (index > 0) pending.push(",");
+      }
+    } else if (next.value !== null && typeof next.value === "object") {
+      const object = next.value as Record<string, unknown>;
+      const keys = Object.keys(object);
+      if (sortKeys) keys.sort();
+      chunks.push("{");
+      pending.push("}");
+      for (let index = keys.length - 1; index >= 0; index -= 1) {
+        const key = keys[index];
+        pending.push({ value: object[key] }, `${JSON.stringify(key)}:`);
+        if (index > 0) pending.push(",");
+      }
+    } else {
+      chunks.push(JSON.stringify(next.value));
+    }
   }
-  return JSON.stringify(value);
+  return chunks.join("");
 }

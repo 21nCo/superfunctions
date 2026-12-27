@@ -42,6 +42,14 @@ describe("without delivery", () => {
     expect((await setup.ingest([track, bug("twin"), { ...bug("twin"), context: {} }])).status).toBe(409);
     expect((await setup.events()).map((event) => event.data)).toEqual([bug()]);
   });
+
+  it("refuses an envelope above the runtime's nesting limit before writing co-batched events", async () => {
+    const setup = await setupWithoutDelivery();
+    let value: unknown = "deep";
+    for (let depth = 0; depth < 40; depth += 1) value = [value];
+    expect((await setup.ingest([track, { ...bug(), context: { value } }])).status).toBe(400);
+    expect(await setup.events()).toEqual([]);
+  });
 });
 
 describe("routers that share a store without delivery", () => {
@@ -56,6 +64,7 @@ describe("routers that share a store without delivery", () => {
       return {
         kind: storage.kind,
         durable: storage.durable,
+        rejectsDuplicateIds: storage.rejectsDuplicateIds,
         open: async () => storage.open?.(),
         close: async () => storage.close?.(),
         write: (events) => {
@@ -110,6 +119,25 @@ describe("routers that share a store without delivery", () => {
     }
   });
 
+  it("refuses report writes through an upsert store that did not opt in, while ordinary events still work", async () => {
+    const rows = new Map<string, Parameters<StorageAdapter["write"]>[0][number]>();
+    const storage: StorageAdapter = {
+      kind: "custom",
+      durable: true,
+      write: async (events) => {
+        for (const event of events) rows.set(event.id, event);
+      },
+      query: async () => [...rows.values()].filter((event) => event.type === "bug_report"),
+    };
+    const [left, right] = racing([storage, storage]);
+    const setups = [await setupWithoutDelivery(left), await setupWithoutDelivery(right)];
+    const responses = await Promise.all([setups[0].ingest([track, bug()]), setups[1].ingest([track, { ...bug(), context: { rival: true } }])]);
+    expect(responses.map((response) => response.status)).toEqual([503, 503]);
+    expect(rows.size).toBe(0);
+    expect((await setups[0].ingest(track)).status).toBe(201);
+    expect([...rows.values()]).toMatchObject([track]);
+  });
+
   it("answers 503 when the write fails for another reason", async () => {
     const storage = createMemoryStorage();
     const setup = await setupWithoutDelivery(storage);
@@ -121,14 +149,18 @@ describe("routers that share a store without delivery", () => {
 });
 
 describe("with delivery", () => {
-  it("accepts JSON nested deeper than a runtime event may be", async () => {
+  it("stores, deduplicates and links an envelope nested 20000 levels deep", async () => {
     const setup = await setupDelivery();
-    let value: unknown = "deep";
-    for (let depth = 0; depth < 900; depth += 1) value = [value];
-    const deep = { ...bug(), context: { value } };
+    const depth = 20_000;
+    const deep = JSON.stringify({ ...bug(), context: { value: "deep" } }).replace('"deep"', "[".repeat(depth) + '"leaf"' + "]".repeat(depth));
     expect((await setup.ingest(deep)).status).toBe(202);
     expect((await setup.ingest(deep)).status).toBe(202);
-    expect(JSON.stringify(await setup.envelopes())).toBe(JSON.stringify([deep]));
+    expect((await setup.ingest(deep.replace('"leaf"', '"other"'))).status).toBe(409);
+    expect(await setup.issues()).toHaveLength(1);
+    const [envelope] = await setup.envelopes();
+    let leaf: unknown = envelope.context.value;
+    for (let index = 0; index < depth; index += 1) leaf = (leaf as unknown[])[0];
+    expect(leaf).toBe("leaf");
     await setup.bugReports.processBugIssues();
     expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked" });
   });
@@ -252,7 +284,6 @@ describe.each([
     ["an invalid other event", 400, [bug("good"), { name: "no type" }]],
     ["conflicting content", 409, [track, bug("good"), { ...bug(), context: { changed: true } }]],
     ["a report above 64 KiB", 413, [track, bug("good"), { ...bug("huge"), context: { text: "é".repeat(33_000) } }]],
-    ["a report nested too deeply", 400, JSON.stringify([track, { ...bug("deep"), context: { value: "deep" } }]).replace('"deep"}', `${"[".repeat(20_000)}${"]".repeat(20_000)}}`)],
     ["more than 100 events", 400, [...Array(100).fill(track), bug("good")]],
     ["a body above 1 MiB", 413, [track, { ...bug("huge"), context: { text: "x".repeat(1024 * 1024) } }]],
   ])("stores nothing of a request refused for %s", async (_reason, status, body) => {

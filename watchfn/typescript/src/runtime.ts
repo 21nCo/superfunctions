@@ -272,6 +272,9 @@ export function createWatch(config: WatchConfig): Watch {
 
   async function ingestIdentified(input: unknown, ids?: ReadonlyArray<string | undefined>): Promise<BatchIngestReceipt> {
     if (!accepting) return { ok: false, error: notStarted() };
+    if (ids?.some((id) => id !== undefined) && storage.rejectsDuplicateIds !== true) {
+      return { ok: false, error: errorInfo("storage_failed", "bug reports require storage that rejects duplicate IDs") };
+    }
     let items: unknown[];
     try {
       if (!Array.isArray(input) || input.length === 0 || input.length > LIMITS.maxBatchSize) {

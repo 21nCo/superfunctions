@@ -6,7 +6,8 @@ export const BUG_ISSUES_TABLE = "watchfn_bug_issues";
 export const BUG_REPORTS_TABLE = "watchfn_bug_reports";
 
 /** Epoch milliseconds. `number` would become a 32-bit column on Postgres and MySQL, which cannot hold them. */
-const time: FieldSchema = { type: "date", dateValueType: "epoch-ms", dateStorageType: "epoch-ms-bigint", required: true };
+// Keep this a numeric field so driver-returned BIGINT strings bypass the adapter's date codec.
+const time: FieldSchema = { type: "bigint", required: true };
 
 /** The two tables delivery needs. MySQL needs a `maxLength` on every key column. The host migrates them before it accepts reports. */
 export function getSchema(): { version: number; schemas: TableSchema[] } {
@@ -25,7 +26,7 @@ export function getSchema(): { version: number; schemas: TableSchema[] } {
         modelName: BUG_ISSUES_TABLE,
         fields: {
           id: { type: "string", required: true, unique: true, maxLength: 80 },
-          namespace: { type: "string", required: true, maxLength: 128 },
+          namespace: { type: "string", required: true, maxLength: 64 },
           app: { type: "string", required: true },
           reportId: { type: "string", required: true },
           fingerprint: { type: "string", required: true },
@@ -47,18 +48,5 @@ export function getSchema(): { version: number; schemas: TableSchema[] } {
         indexes: [{ name: "watchfn_bug_issues_queue", fields: ["namespace", "state", "id"] }],
       },
     ],
-  };
-}
-
-/**
- * The schema the store reads and writes with. It leaves times as the driver returns them,
- * because Postgres drivers return 64-bit integers as text, which the `date` codec refuses.
- */
-export function getRuntimeSchema(): { version: number; schemas: TableSchema[] } {
-  const { version, schemas } = getSchema();
-  const plain = (field: FieldSchema): FieldSchema => (field === time ? { type: "number", required: true } : field);
-  return {
-    version,
-    schemas: schemas.map((table) => ({ ...table, fields: Object.fromEntries(Object.entries(table.fields).map(([name, field]) => [name, plain(field)])) })),
   };
 }

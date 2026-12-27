@@ -41,8 +41,6 @@ export interface BugReportsOptions {
 
 type Item = { report: BugReport } | { event: unknown };
 
-/** With delivery a report is not a runtime event, so only the depth that is safe to read recursively limits it. */
-const MAX_DELIVERY_DEPTH = 1000;
 /** Identifies a report among runtime events; a hash, because app names may be longer than an attribute. */
 const KEY_ATTRIBUTE = "bugReportKey";
 const isReport = (value: unknown): value is Record<string, unknown> => isPlainObject(value) && ownField(value, "type") === "bug_report";
@@ -217,7 +215,7 @@ export function createBugReports(options: BugReportsOptions = {}): BugReports {
     includesReport: (body) => (Array.isArray(body) ? body.some(isReport) : isReport(body)),
     async ingest(watch, body) {
       if (watch.state !== "started") return { ok: false, error: errorInfo("not_started", "the runtime is not started") };
-      const read = readItems(body, store ? MAX_DELIVERY_DEPTH : LIMITS.maxDataDepth);
+      const read = readItems(body, store ? Infinity : LIMITS.maxDataDepth);
       if (!read.ok) return read;
       if (store) return storeWithDelivery(watch, read.items);
       return storeInRuntime(watch, read.items).catch(unavailable);

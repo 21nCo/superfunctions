@@ -113,8 +113,7 @@ export interface StorageQuery {
 
 /**
  * Storage adapter contract. `write` is atomic for the whole batch and resolves
- * only once the adapter has persisted every event; it rejects otherwise, also when
- * an event with the same `id` is already stored.
+ * only once the adapter has persisted every event; it rejects otherwise.
  * `query` returns at most `query.limit` matching events in timestamp order,
  * breaking ties by write order; `desc` is the exact reverse of `asc`.
  */
@@ -123,6 +122,8 @@ export interface StorageAdapter {
   readonly kind: string;
   /** Whether writes outlive the process. The memory adapter is not durable. */
   readonly durable: boolean;
+  /** Set only if writing an ID already in storage rejects the whole batch without replacing the stored event. */
+  readonly rejectsDuplicateIds?: true;
   /** Prepares the adapter. Called by `start()`; must be safe to call again after `close()`. */
   open?(): Promise<void>;
   /** Releases only what `open()` acquired. Never closes a connection the caller passed in. */

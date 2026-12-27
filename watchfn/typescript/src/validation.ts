@@ -206,12 +206,14 @@ function changed(path: string, issues: string[]): undefined {
   return undefined;
 }
 
+type JsonCopyStep = Generator<JsonCopyStep, JsonValue | undefined, JsonValue | undefined>;
+
 /**
  * Copies an array from one read of its length: brackets and commas are charged
  * for exactly the items copied, and a getter that grows, shrinks or empties the
  * array while it is read rejects it.
  */
-function copyArray(value: unknown[], path: string, depth: number, issues: string[], budget: DataBudget): JsonValue[] | undefined {
+function* copyArray(value: unknown[], path: string, depth: number, issues: string[], budget: DataBudget): JsonCopyStep {
   const length = value.length;
   if (!charge(budget, length > 0 ? length + 1 : 2)) return undefined; // brackets and commas
   const copy: JsonValue[] = [];
@@ -221,7 +223,7 @@ function copyArray(value: unknown[], path: string, depth: number, issues: string
       issues.push(`${path}[${index}]: sparse arrays are not JSON`);
       return undefined;
     }
-    const item = copyJson(value[index], `${path}[${index}]`, depth + 1, issues, budget);
+    const item = yield copyJson(value[index], `${path}[${index}]`, depth + 1, issues, budget);
     if (item === undefined) return undefined;
     copy.push(item);
   }
@@ -234,14 +236,14 @@ function copyArray(value: unknown[], path: string, depth: number, issues: string
  * fails the comma charge before any value is read. Removing a key before it
  * is read, or changing the key count while values are read, rejects the object.
  */
-function copyObject(value: Record<string, unknown>, path: string, depth: number, issues: string[], budget: DataBudget): JsonValue | undefined {
+function* copyObject(value: Record<string, unknown>, path: string, depth: number, issues: string[], budget: DataBudget): JsonCopyStep {
   const keys = Object.keys(value);
   if (!charge(budget, keys.length > 0 ? keys.length + 1 : 2)) return undefined; // braces and commas
   const copy: Record<string, JsonValue> = {};
   for (const key of keys) {
     if (!chargeString(budget, key) || !charge(budget, 1)) return undefined; // key and colon
     if (!Object.hasOwn(value, key)) return changed(path, issues);
-    const item = copyJson(value[key], `${path}.${fieldName(key)}`, depth + 1, issues, budget);
+    const item = yield copyJson(value[key], `${path}.${fieldName(key)}`, depth + 1, issues, budget);
     if (item === undefined) return undefined;
     // defineProperty keeps a "__proto__" key as data instead of changing the prototype.
     Object.defineProperty(copy, key, { value: item, enumerable: true, writable: true, configurable: true });
@@ -257,7 +259,7 @@ function copyObject(value: Record<string, unknown>, path: string, depth: number,
  * before its expansion is copied. Returns undefined after pushing an issue or
  * exhausting the budget.
  */
-function copyJson(value: unknown, path: string, depth: number, issues: string[], budget: DataBudget): JsonValue | undefined {
+function* copyJson(value: unknown, path: string, depth: number, issues: string[], budget: DataBudget): JsonCopyStep {
   if (value === null || typeof value === "boolean") return charge(budget, String(value).length) ? value : undefined;
   if (typeof value === "string") return chargeString(budget, value) ? value : undefined;
   if (typeof value === "number") {
@@ -271,8 +273,8 @@ function copyJson(value: unknown, path: string, depth: number, issues: string[],
     issues.push(`${path}: nested deeper than ${budget.maxDepth} levels`);
     return undefined;
   }
-  if (Array.isArray(value)) return copyArray(value, path, depth, issues, budget);
-  if (isPlainObject(value)) return copyObject(value, path, depth, issues, budget);
+  if (Array.isArray(value)) return yield* copyArray(value, path, depth, issues, budget);
+  if (isPlainObject(value)) return yield* copyObject(value, path, depth, issues, budget);
   issues.push(`${path}: must be JSON (null, boolean, finite number, string, array or plain object)`);
   return undefined;
 }
@@ -293,7 +295,18 @@ export function copyData(value: unknown, path: string, maxBytes: number = LIMITS
   // Own issue list: earlier problems elsewhere in the event must not skip this check.
   const own: string[] = [];
   const budget: DataBudget = { remaining: maxBytes, exceeded: false, maxDepth };
-  const copy = copyJson(value, path, 0, own, budget);
+  // Drive each child through an explicit stack, so the byte budget can also bound deeply nested reports.
+  const pending = [copyJson(value, path, 0, own, budget)];
+  let copy: JsonValue | undefined;
+  while (pending.length > 0) {
+    const step = pending[pending.length - 1].next(copy);
+    if (step.done) {
+      copy = step.value;
+      pending.pop();
+    } else {
+      pending.push(step.value);
+    }
+  }
   const chargedBytes = maxBytes - budget.remaining;
   if (budget.exceeded) return { copy: undefined, issues: [`${path}: larger than ${maxBytes} bytes as JSON`], chargedBytes };
   return { copy, issues: copy === undefined ? own : [], chargedBytes };
