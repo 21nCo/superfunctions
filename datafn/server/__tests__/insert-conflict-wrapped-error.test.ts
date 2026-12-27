@@ -4,6 +4,7 @@
  */
 import { PGlite } from "@electric-sql/pglite";
 import type { Adapter } from "@superfunctions/db";
+import { memoryAdapter } from "@superfunctions/db/adapters";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { drizzle } from "drizzle-orm/pglite";
 import { integer, pgTable, text } from "drizzle-orm/pg-core";
@@ -75,6 +76,28 @@ function losesTheRace(db: Adapter, transactions: boolean): Adapter {
   };
 }
 
+/** No transactions, and another caller creates the KV record right before this one does. */
+function losesTheKvRace(base: Adapter): Adapter {
+  let lost = false;
+  return {
+    ...base,
+    capabilities: {
+      ...base.capabilities,
+      operations: { ...base.capabilities.operations, strictUpdateNotFound: true },
+      transactions: { ...base.capabilities.transactions, supported: false },
+    },
+    findOne: base.findOne.bind(base),
+    update: base.update.bind(base),
+    create: async (params: Parameters<Adapter["create"]>[0]) => {
+      if (params.model === "kv" && !lost) {
+        lost = true;
+        await base.create({ ...params, data: { ...params.data, value: { winner: 1 } } });
+      }
+      return base.create(params);
+    },
+  } as Adapter;
+}
+
 describe("a duplicate id on Drizzle and PostgreSQL", () => {
   let client: PGlite;
   let db: Adapter;
@@ -86,13 +109,13 @@ describe("a duplicate id on Drizzle and PostgreSQL", () => {
 
   beforeAll(async () => {
     client = new PGlite();
-    await client.exec("CREATE TABLE note (id text primary key, __ns text, title text not null, body text, amount integer)");
+    await client.exec("CREATE TABLE note (id text primary key, __ns text, title text not null, body text, amount integer, CONSTRAINT duplicate_conflict_check CHECK (amount > 0), CONSTRAINT note_body_excl EXCLUDE USING btree (body WITH =))");
     db = drizzleAdapter({ db: drizzle(wrapQueryErrors(client), { schema: { note: notes } }), dialect: "postgres" });
   }, 60_000);
   afterAll(() => client.close());
   beforeEach(async () => {
     await client.exec("DELETE FROM note");
-    expect(await write(db, "insert", { title: "first" })).toMatchObject(saved);
+    expect(await write(db, "insert", { title: "first", body: "taken" })).toMatchObject(saved);
   });
 
   it("gets the driver's error on `cause` only", async () => {
@@ -107,24 +130,35 @@ describe("a duplicate id on Drizzle and PostgreSQL", () => {
     expect(await rows()).toMatchObject([{ id, title: "first" }]);
   });
 
-  it("answers a merge that loses the race to create with CONFLICT and keeps the first row", async () => {
-    expect(await write(losesTheRace(db, true), "merge", { title: "not found" })).toMatchObject(conflict);
-    expect(await rows()).toMatchObject([{ id, title: "first" }]);
-  });
-
-  it("updates the row when a merge loses the race outside a transaction", async () => {
-    expect(await write(losesTheRace(db, false), "merge", { title: "second" })).toMatchObject(saved);
-    expect(await rows()).toMatchObject([{ id, title: "second" }]);
+  it.each([
+    ["in a transaction", true],
+    ["without transactions", false],
+  ])("answers a merge that loses the race to create %s with CONFLICT and keeps the first row", async (_name, transactions) => {
+    expect(await write(losesTheRace(db, transactions), "merge", { title: "second" })).toMatchObject(conflict);
+    expect(await rows()).toMatchObject([{ id, title: "first", body: "taken" }]);
   });
 
   it.each([
     ["a missing required column", { body: WORDS }],
     ["a value the database quotes in its error", { title: WORDS, amount: WORDS }],
+    ["an exclusion constraint, whose message says \"conflicting key\"", { title: WORDS, body: "taken" }],
+    ["a check constraint named after a duplicate", { title: WORDS, amount: "-1" }],
   ])("answers INTERNAL for %s, whatever words the record holds", async (_name, record) => {
     expect(await write(db, "insert", record, "note:new")).toMatchObject(internal);
     expect(await write(db, "merge", record, "note:new")).toMatchObject(internal);
     expect(await rows()).toHaveLength(1);
   });
+});
+
+it.each([
+  ["merges a partial save into", { mine: 2 }, { winner: 1, mine: 2 }],
+  ["replaces, as kv.set does,", "text", "text"],
+])("%s a KV record that another caller creates first", async (_name, value, stored) => {
+  const base = memoryAdapter();
+  const app = await serveCleanup(losesTheKvRace(base), [], { schema });
+  const target = { resource: "kv", operation: "merge", id: "kv:prefs", record: { value } };
+  expect(await app.send("mutation", app.mutation(target))).toMatchObject(saved);
+  expect(await base.findMany({ model: "kv", where: [], namespace: "datafn" })).toMatchObject([{ id: "kv:prefs", value: stored }]);
 });
 
 describe("isConflictError", () => {
@@ -143,6 +177,33 @@ describe("isConflictError", () => {
     for (const nothing of [undefined, null, WORDS]) expect(isConflictError(nothing)).toBe(false);
   });
 
+  it.each([
+    ["23P01", 'conflicting key value violates exclusion constraint "note_body_excl"'],
+    ["23502", 'null value in column "duplicate_of" violates not-null constraint'],
+    ["23503", 'violates foreign key constraint "note_conflict_id_fkey"'],
+    ["P2003", "Foreign key constraint violated: `note_conflict_id_fkey`"],
+    ["ER_BAD_NULL_ERROR", "Column 'duplicate_of' cannot be null"],
+    ["SQLITE_CONSTRAINT_NOTNULL", "NOT NULL constraint failed: note.duplicate_of"],
+    ["SQLITE_CONSTRAINT", "SQLITE_CONSTRAINT: SQLite error: CHECK constraint failed: unique_title"],
+    [undefined, "D1_ERROR: NOT NULL constraint failed: note.duplicate_of: SQLITE_CONSTRAINT"],
+  ])("does not read words when code %s or the message names another failure", (code, message) => {
+    const failure = Object.assign(new Error(message), { code });
+    expect(isConflictError(failure)).toBe(false);
+    expect(isConflictError(wrap(failure))).toBe(false);
+  });
+
+  it.each([
+    ["SQLITE_CONSTRAINT_PRIMARYKEY", "UNIQUE constraint failed: note.id"],
+    ["SQLITE_CONSTRAINT", "SQLITE_CONSTRAINT: SQLite error: UNIQUE constraint failed: note.id"],
+    ["ERR_SQLITE_ERROR", "UNIQUE constraint failed: note.id"],
+    ["P2002", "Unique constraint failed on the fields: (`id`)"],
+    ["23000", "Duplicate entry 'note:taken' for key 'PRIMARY'"],
+    ["ADAPTER_CONSTRAINT_VIOLATION", "UNIQUE constraint failed: record already exists"],
+    [undefined, "D1_ERROR: UNIQUE constraint failed: note.id: SQLITE_CONSTRAINT"],
+  ])("reads words when code %s leaves the failure open", (code, message) => {
+    expect(isConflictError(wrap(Object.assign(new Error(message), { code })))).toBe(true);
+  });
+
   it("ends when a cause points back to itself", () => {
     const self: Error & { cause?: unknown } = new Error("connection lost");
     self.cause = self;
@@ -150,6 +211,8 @@ describe("isConflictError", () => {
     const inner = Object.assign(new Error("test failure"), { code: "23505", cause: undefined as unknown });
     inner.cause = wrap(inner);
     expect(isConflictError(inner.cause)).toBe(true);
+    const wrapper = wrap(undefined, WORDS);
+    expect(isConflictError(Object.assign(wrapper, { cause: wrap(wrapper, WORDS) }))).toBe(false);
   });
 
   it("keeps the idempotency store silent on a wrapped duplicate only", async () => {

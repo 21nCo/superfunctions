@@ -93,8 +93,13 @@ export async function executeSchemaAwareMerge(params: {
   update: () => Promise<void>;
   create: (record: Record<string, unknown>) => Promise<void>;
   findOne?: () => Promise<unknown | null>;
+  /**
+   * What to do when another writer creates the record first: update that record
+   * (the default), or answer CONFLICT and leave it as it is.
+   */
+  retryLostCreate?: boolean;
 }): Promise<MergeExecutionResult> {
-  const { schema, resource, id, delta, update, create, findOne } = params;
+  const { schema, resource, id, delta, update, create, findOne, retryLostCreate = true } = params;
 
   if (!isRecord(delta)) {
     return {
@@ -131,6 +136,9 @@ export async function executeSchemaAwareMerge(params: {
   } catch (createError) {
     if (!isConflictError(createError)) {
       return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error: createError };
+    }
+    if (!retryLostCreate) {
+      return { ok: false, code: "CONFLICT", message: "Record already exists", path: "id", error: createError };
     }
   }
 

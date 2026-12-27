@@ -428,6 +428,8 @@ async function executeMutationCore(
             resource: mutation.resource,
             id: mutation.id,
             delta: createData,
+            // A KV write merges into, or by contract replaces, what is stored.
+            retryLostCreate: isKvResource(mutation.resource),
             update: async () => {
               if (kvValueMerge) {
                 kvMergedData = await updateKvRecordMerging({

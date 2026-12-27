@@ -1,37 +1,53 @@
-/** The error and what caused it, outermost first. Stops when `cause` leads back to an error already seen. */
-function errorChain(error: unknown): Array<{ code: string; message: string }> {
-  const chain: Array<{ code: string; message: string }> = [];
+/**
+ * The error and what caused it, outermost first. `innermost` is missing when
+ * `cause` leads back to an error already seen: every error is a wrapper then.
+ */
+function readErrorChain(error: unknown): { codes: string[]; innermost?: { message: string } } {
+  const codes: string[] = [];
   const seen = new Set<object>();
+  let innermost: { message: string } | undefined;
   let current = error;
-  while (typeof current === "object" && current !== null && !seen.has(current)) {
+  while (typeof current === "object" && current !== null) {
+    if (seen.has(current)) return { codes };
     seen.add(current);
     const { code, message, cause } = current as { code?: unknown; message?: unknown; cause?: unknown };
-    chain.push({ code: String(code || ""), message: String(message || "").toLowerCase() });
+    codes.push(String(code || ""));
+    innermost = { message: String(message || "").toLowerCase() };
     current = cause;
   }
-  return chain;
+  return { codes, innermost };
 }
 
 const DUPLICATE_CODES = new Set(["23505", "UNIQUE_VIOLATION", "ER_DUP_ENTRY", "SQLITE_CONSTRAINT_UNIQUE"]);
 const DUPLICATE_WORDS = ["unique", "duplicate", "already exists", "conflict"];
-/** The database refused a value (SQLSTATE class 22 on PostgreSQL). Its message quotes that value. */
-const INVALID_VALUE_CODE = /^(?:22[0-9A-Z]{3}|ER_TRUNCATED_WRONG_VALUE\w*)$/;
+
+/**
+ * Codes that may stand for a duplicate, so the message decides: the general
+ * SQLSTATE for a broken constraint, Prisma's P2002, and MySQL's ER_DUP_* codes.
+ */
+const UNDECIDED_CODE = /^(?:23000|P2002|ER_DUP_\w+)$/;
+/** SQLSTATE and Prisma codes (five characters with a digit), MySQL codes, and SQLite's other constraints. */
+const DATABASE_CODE =
+  /^(?:(?=\D*\d)[0-9A-Z]{5}|ER_\w+|SQLITE_CONSTRAINT_(?:CHECK|COMMITHOOK|DATATYPE|FOREIGNKEY|FUNCTION|NOTNULL|TRIGGER|VTAB))$/;
+/** SQLite's message for another constraint. D1 and libSQL give no code that tells them apart. */
+const OTHER_CONSTRAINT = /\b(?:not null|foreign key|check) constraint failed\b/;
 
 /**
  * Whether a write failed because the record already exists. A duplicate code
- * counts at any level. Words count only on the innermost error: a wrapper's
- * message (Drizzle's `Failed query: ...`) holds the SQL and the record's own
- * values, so a word there says nothing about the failure.
+ * counts at any level, and a database code for another failure rules it out.
+ * Without either, words count, on the innermost error only: a wrapper's message
+ * (Drizzle's `Failed query: ...`) holds the SQL and the record's own values, so
+ * a word there says nothing about the failure.
  */
 export function isConflictError(error: unknown): boolean {
-  const chain = errorChain(error);
-  if (chain.some(({ code }) => DUPLICATE_CODES.has(code))) return true;
-  const innermost = chain[chain.length - 1];
-  if (!innermost || INVALID_VALUE_CODE.test(innermost.code)) return false;
+  const { codes, innermost } = readErrorChain(error);
+  if (codes.some((code) => DUPLICATE_CODES.has(code))) return true;
+  if (codes.some((code) => DATABASE_CODE.test(code) && !UNDECIDED_CODE.test(code))) return false;
+  if (!innermost || OTHER_CONSTRAINT.test(innermost.message)) return false;
   return DUPLICATE_WORDS.some((word) => innermost.message.includes(word));
 }
 
 /** PostgreSQL refuses every statement after a failed one until the transaction rolls back. */
 export function isAbortedTransactionError(error: unknown): boolean {
-  return errorChain(error).some(({ code }) => code === "25P02");
+  return readErrorChain(error).codes.includes("25P02");
 }
