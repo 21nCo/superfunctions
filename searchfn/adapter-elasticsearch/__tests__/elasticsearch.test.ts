@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } 
 import { ElasticsearchAdapter } from "../src/index";
 import { SearchAdapterError } from "@searchfn/adapter-contracts";
 import { redactSensitive as redactElasticSensitive } from "../src/internal/redaction";
+import { engineAnswers, runFilteredScoreSuite } from "./filtered-scores";
 
 const ES_URL = process.env.SEARCHFN_ES_URL ?? "http://localhost:9200";
 
@@ -420,6 +421,13 @@ describe("ElasticsearchAdapter query construction", () => {
     );
     expect(query).toEqual({ multi_match: { query: "tdo", fields: ["*"], fuzziness: "AUTO" } });
   });
+});
+
+runFilteredScoreSuite({
+  name: "ElasticsearchAdapter",
+  url: ES_URL,
+  available: await engineAnswers(ES_URL),
+  create: (indexPrefix) => new ElasticsearchAdapter({ node: ES_URL, indexPrefix, requestTimeoutMs: 10_000 }),
 });
 
 describe("ElasticsearchAdapter write versions", () => {

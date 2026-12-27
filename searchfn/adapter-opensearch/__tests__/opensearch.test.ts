@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { runConformanceSuite } from "@searchfn/adapter-contracts/testing";
+import { engineAnswers, runFilteredScoreSuite } from "../../adapter-elasticsearch/__tests__/filtered-scores";
 import { OpenSearchAdapter } from "../src/index";
 
 const OPENSEARCH_URL = process.env.SEARCHFN_OS_URL ?? "http://localhost:9201";
@@ -173,6 +174,17 @@ describe("OpenSearchAdapter integration conformance", () => {
     },
   });
 });
+
+const openSearchAnswers = await engineAnswers(OPENSEARCH_URL);
+for (const versionedWrites of [true, false]) {
+  runFilteredScoreSuite({
+    name: `OpenSearchAdapter with versionedWrites ${versionedWrites}`,
+    url: OPENSEARCH_URL,
+    available: openSearchAnswers,
+    create: (indexPrefix) =>
+      new OpenSearchAdapter({ node: OPENSEARCH_URL, indexPrefix, versionedWrites, requestTimeoutMs: 10_000 }),
+  });
+}
 
 // ---------------------------------------------------------------------------
 // OpenSearch adapter unit tests for prefix support (ADP-004 / TV-CAP-001)
