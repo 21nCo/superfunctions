@@ -287,6 +287,59 @@ describe('catalog theme', () => {
     expect(storedAppearance()).toEqual({ ...appearance, scheme: { ...appearance.scheme, mode: 'dark' } });
   });
 
+  it('changes only the mode and selection of a renamed Workbench with unknown fields', () => {
+    const key = APPEARANCE_PROFILE_STORAGE_KEY;
+    createWorkbenchAppearanceStore().save({ scheme: { mode: 'light' }, shape: 'round' });
+    const profiles = createProfileStore(createLocalStorageProfileStorage(), WORKBENCH_APPEARANCE_REGISTRY);
+    profiles.rename('uifn-workbench', 'My Workbench');
+    profiles.select(null);
+    const envelope = JSON.parse(stored.get(key)!);
+    const [workbench] = envelope.profiles;
+    workbench.extraRowField = ['keep this'];
+    workbench.appearance.extraAppearanceField = { keep: true };
+    workbench.appearance.scheme.extraSchemeField = 'keep this too';
+    envelope.extraEnvelopeField = { keep: 'yes' };
+    stored.set(key, JSON.stringify(envelope));
+
+    expect(saveCatalogMode('dark')).toBe('dark');
+
+    workbench.appearance.scheme.mode = 'dark';
+    expect(JSON.parse(stored.get(key)!)).toEqual({ ...envelope, activeId: workbench.id });
+  });
+
+  it.each(['one save', 'continual saves', 'newer schema'])(
+    'preserves a profile updated by another page during the toggle: %s', (scenario) => {
+      const key = APPEARANCE_PROFILE_STORAGE_KEY;
+      createWorkbenchAppearanceStore().save({ scheme: { mode: 'light' }, shape: 'round' });
+      const storage = createLocalStorageProfileStorage();
+      const set = vi.fn(storage.set);
+      let reads = 0;
+      let latest = JSON.parse(stored.get(key)!);
+      const toggle = createWorkbenchAppearanceStore({
+        ...storage,
+        set,
+        get(readKey) {
+          reads += 1;
+          if (reads === 2 || (reads > 2 && scenario === 'continual saves')) {
+            if (scenario === 'newer schema') latest.schemaVersion = 2;
+            latest.profiles[0].appearance.shape = 'sharp';
+            latest.extraEnvelopeField = reads;
+            stored.set(readKey, JSON.stringify(latest));
+          }
+          return storage.get(readKey);
+        },
+      });
+
+      expect(toggle.saveMode('dark').scheme?.mode).toBe('dark');
+
+      const shouldWrite = scenario === 'one save';
+      expect(set).toHaveBeenCalledTimes(shouldWrite ? 1 : 0);
+      expect(reads).toBeLessThanOrEqual(5);
+      if (shouldWrite) latest.profiles[0].appearance.scheme.mode = 'dark';
+      expect(JSON.parse(stored.get(key)!)).toEqual(latest);
+    },
+  );
+
   it.each([null, 'other'])('preserves the inactive Workbench choices when the selected profile is %s', (activeId) => {
     const settings = createWorkbenchAppearanceStore();
     settings.save({

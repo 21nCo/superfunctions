@@ -121,6 +121,11 @@ function isNewerVersion(stored: string | null | undefined): boolean {
   return typeof schemaVersion === 'number' && schemaVersion > 1;
 }
 
+function storedRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
 /** Whether the active profile's stored appearance is no object. The boot script skips it; the profile store shows defaults. */
 function isActiveAppearanceCorrupt(profiles: AppearanceProfileStore, stored: string | null | undefined): boolean {
   const active = profiles.active;
@@ -236,17 +241,44 @@ export function createWorkbenchAppearanceStore(
       }
     },
     saveMode(mode) {
-      const stored = storage.get(APPEARANCE_PROFILE_STORAGE_KEY);
-      const { draft, profiles } = openDraft(stored);
-      const workbench = profiles.list().find(({ id }) => id === WORKBENCH_PROFILE_ID);
-      const saved = workbench?.appearance ?? readSaved(profiles, stored);
-      const choices: SavedAppearance = { ...saved, scheme: { ...saved?.scheme, mode } };
-      if (stored !== undefined) {
-        try {
-          persistProfile(draft, profiles, choices);
-        } catch {
-          // The toggle still updates the current page when storage fails.
+      const key = APPEARANCE_PROFILE_STORAGE_KEY;
+      let choices: SavedAppearance = { scheme: { mode } };
+      try {
+        let stored = storage.get(key);
+        for (let attempt = 0; attempt < 3 && stored !== undefined; attempt += 1) {
+          const { profiles } = openDraft(stored);
+          const workbench = profiles.list().find(({ id }) => id === WORKBENCH_PROFILE_ID);
+          const saved = workbench?.appearance ?? readSaved(profiles, stored);
+          choices = { ...saved, scheme: { ...saved?.scheme, mode } };
+
+          // Use the original rows so editing one choice does not discard unrecognized fields or repair other rows.
+          const envelope = stored !== null && !profiles.repairs.some(({ reason }) => reason === 'invalid-json')
+            ? storedRecord(JSON.parse(stored)) : undefined;
+          const version = envelope?.schemaVersion;
+          if (typeof version === 'number' && version > 1) break;
+
+          const rows: unknown[] = Array.isArray(envelope?.profiles) ? envelope.profiles : [];
+          const row = rows.map(storedRecord).find((entry) => entry?.id === WORKBENCH_PROFILE_ID && (
+            !workbench || (typeof entry.name === 'string' && entry.name.trim() === workbench.name)
+          ));
+          if (row) {
+            const appearance = storedRecord(row.appearance);
+            row.appearance = { ...appearance, scheme: { ...storedRecord(appearance?.scheme), mode } };
+          } else {
+            rows.push(saveProfile(profiles, resolveAppearance(policy, choices, defaults).value));
+          }
+          const next = JSON.stringify({ ...envelope, schemaVersion: 1, activeId: WORKBENCH_PROFILE_ID, profiles: rows });
+
+          // Retry from the latest snapshot if another page saved while this change was being prepared.
+          const live = storage.get(key);
+          if (live === stored) {
+            storage.set(key, next);
+            break;
+          }
+          stored = live;
         }
+      } catch {
+        // The toggle still updates the current page when storage fails.
       }
       return choices;
     },
