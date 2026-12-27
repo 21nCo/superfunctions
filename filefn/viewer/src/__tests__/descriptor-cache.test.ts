@@ -112,6 +112,21 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
   });
 
+  it('uses the uncached client for fresh preview and download requests after sign-out', async () => {
+    const { cache, client, resolver } = setup();
+    await resolver.resolve(request);
+    cache.setScope(null);
+    const download = { ...request, intent: 'download' } as const;
+    client.resolveRenderable.mockResolvedValueOnce(render(download));
+
+    expect((await resolveViewerSource({ resolver, ...download })).url).toBe('/files/file_test/ver_first/download');
+    expect(await resolver.resolve(request)).toEqual(render(request));
+    expect(client.resolveRenderable).toHaveBeenCalledTimes(2);
+    expect(cache.resolve).toHaveBeenCalledOnce();
+    expect(cache.size).toBe(0);
+    resolver.dispose();
+  });
+
   it('keeps local-preferring requests and other render intents on the existing client path', async () => {
     const { cache, client, resolve, resolver } = setup();
     const local: RenderDescriptor = {
@@ -133,7 +148,15 @@ describe('scoped viewer descriptor resolution', () => {
     { state: 'pending-local', source: { mode: 'placeholder', placeholderKind: 'pdf-processing' } },
     { state: 'ready', source: { mode: 'original', url: ' BLOB:example-local ' } },
     { state: 'ready', source: { mode: 'original', url: 'data:image/png,example-local' } },
-  ])('refuses a scoped loader response with state $state and source $source.mode', async (fields) => {
+    ...[
+      'example.png',
+      '//example.test/file.png',
+      '/\\example.test/file.png',
+      'https:example.png',
+      ' https://example.test/file.png ',
+      '/files/exa\tmple.png',
+    ].map((url) => ({ state: 'ready', source: { mode: 'original', url } }) as const),
+  ])('refuses a scoped loader response with invalid fields (%j)', async (fields) => {
     const { cache, client, resolve, resolver } = setup();
     resolve.mockResolvedValueOnce({ descriptor: { ...render(request), ...fields } });
 
@@ -157,18 +180,19 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
   });
 
-  it('validates and stores the same snapshot of the source URL', async () => {
-    const { resolve, resolver } = setup();
-    const url = '/files/example.png';
-    const readUrl = vi.fn(() => url);
-    const source = { mode: 'original' as const, get url() { return readUrl(); } };
-    resolve.mockResolvedValueOnce({ descriptor: { ...render(request), source } });
+  it.each(['/files/example.png', 'https://example.test/file.png', 'http://example.test/file.png'])(
+    'validates and stores the same snapshot of the source URL %s', async (url) => {
+      const { resolve, resolver } = setup();
+      const readUrl = vi.fn(() => url);
+      const source = { mode: 'original' as const, get url() { return readUrl(); } };
+      resolve.mockResolvedValueOnce({ descriptor: { ...render(request), source } });
 
-    expect((await resolveViewerSource({ resolver, ...request })).url).toBe(url);
-    expect((await resolveViewerSource({ resolver, ...request })).url).toBe(url);
-    expect(readUrl).toHaveBeenCalledOnce();
-    resolver.dispose();
-  });
+      expect((await resolveViewerSource({ resolver, ...request })).url).toBe(url);
+      expect((await resolveViewerSource({ resolver, ...request })).url).toBe(url);
+      expect(readUrl).toHaveBeenCalledOnce();
+      resolver.dispose();
+    },
+  );
 
   it('propagates cache errors without falling back to the unscoped client', async () => {
     const { cache, client, resolver } = setup();
@@ -243,11 +267,25 @@ describe('scoped viewer descriptor resolution', () => {
     const fixture = setup();
     const { cache, resolver } = fixture;
     await resolver.resolve(request);
-    const pending = resolveViewerSource({ resolver, ...request });
 
+    // The hit fulfills immediately; the queued change runs before the source resumes.
     queueMicrotask(() => change(fixture));
+    const pending = resolveViewerSource({ resolver, ...request });
     await expect(pending).rejects.toMatchObject({ code });
     expect(cache.resolve).toHaveBeenCalledTimes(2);
+    resolver.dispose();
+  });
+
+  it('rejects a resolve-only wrapper at the source boundary', async () => {
+    const { cache, resolver } = setup();
+    await resolver.resolve(request);
+    const wrapper = { resolve: vi.fn(resolver.resolve) };
+
+    // @ts-expect-error A resolve-only wrapper does not preserve the source delivery check.
+    const pending = resolveViewerSource({ resolver: wrapper, ...request });
+    await expect(pending).rejects.toThrow('requires a resolver created by createViewerResolver');
+    expect(wrapper.resolve).not.toHaveBeenCalled();
+    expect(cache.resolve).toHaveBeenCalledOnce();
     resolver.dispose();
   });
 });

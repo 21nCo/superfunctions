@@ -8,6 +8,7 @@ export type {
   ViewerResolver,
   ViewerResolverOptions,
   ViewerSource,
+  ViewerSourceResolver,
 } from './resolver.js';
 
 export {

@@ -41,11 +41,20 @@ export interface FileFnClientLike {
   resolveRenderable(input: RenderRequest): Promise<RenderDescriptor>;
 }
 
-const captureScopedDelivery = Symbol('captureScopedDelivery');
-
 export interface ViewerResolver {
   resolve(input: RenderRequest): Promise<RenderDescriptor>;
-  [captureScopedDelivery]?(input: RenderRequest): (() => void) | undefined;
+}
+
+const startResolution = Symbol('startResolution');
+
+interface ViewerResolution {
+  descriptor: Promise<RenderDescriptor>;
+  checkDelivery?(descriptor: RenderDescriptor): void;
+}
+
+/** A resolver created by createViewerResolver, with its source delivery check intact. */
+export interface ViewerSourceResolver extends ViewerResolver {
+  [startResolution](input: RenderRequest): ViewerResolution;
 }
 
 type ScopedViewerRequest = Pick<RenderRequest, 'fileId' | 'versionId'> & {
@@ -68,7 +77,7 @@ export interface ViewerResolverOptions {
    * `resolve: wrapLoader(load)` so the cache checks file, pinned version and intent before
    * storing the result. The host selects the authenticated scope and verifies the response's
    * scope in `load`. Call the resolver's `dispose()` when the viewer is torn down.
-   * Omit the factory in viewers without an authenticated scope.
+   * Requests without an active scope use the client directly.
    */
   createDescriptorCache?: (policy: {
     validate(descriptor: unknown): RenderDescriptor;
@@ -106,6 +115,18 @@ function createBlobRevoke(url: string): (() => void) | undefined {
   };
 }
 
+function isRemoteDescriptorUrl(url: string): boolean {
+  if (url.trim() !== url || /[\u0000-\u0020\u007f]/.test(url)) return false;
+  if (url.startsWith('/')) return !url.startsWith('//') && !url.startsWith('/\\');
+  if (!/^https?:\/\//i.test(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 function validateRemoteDescriptor(value: unknown): RenderDescriptor {
   // The host's loader decodes the render response. Enforce the viewer's remote-only boundary
   // on the snapshot that the cache will copy for its callers.
@@ -116,12 +137,8 @@ function validateRemoteDescriptor(value: unknown): RenderDescriptor {
   }
   if (source.mode !== 'placeholder') {
     if ((source.mode !== 'artifact' && source.mode !== 'original') ||
-        typeof source.url !== 'string' || !source.url.trim()) {
-      throw new TypeError('A scoped viewer descriptor requires a source URL');
-    }
-    const url = new URL(source.url, 'https://filefn.invalid');
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      throw new TypeError('A scoped viewer descriptor requires an HTTP(S) source');
+        typeof source.url !== 'string' || !isRemoteDescriptorUrl(source.url)) {
+      throw new TypeError('A scoped viewer descriptor requires an HTTP(S) URL or root-relative path');
     }
   }
   return { ...descriptor, source };
@@ -141,7 +158,7 @@ function checkDescriptorRequest(descriptor: RenderDescriptor, request: ScopedVie
 export function createViewerResolver(
   client: FileFnClientLike,
   options: ViewerResolverOptions = {},
-): ViewerResolver & { dispose(): void } {
+): ViewerSourceResolver & { dispose(): void } {
   const cache = options.createDescriptorCache?.({
     validate: validateRemoteDescriptor,
     shouldCache: (descriptor) => descriptor.state === 'ready' && descriptor.source.mode !== 'placeholder',
@@ -159,39 +176,45 @@ export function createViewerResolver(
       });
     }
   }
-  function captureDeliveryCheck(activeCache: ViewerDescriptorCache): () => void {
+  function begin(input: RenderRequest): ViewerResolution {
+    const activeCache = cache;
+    if (!activeCache || !usesDescriptorCache(input)) {
+      return { descriptor: client.resolveRenderable(input) };
+    }
+
     assertActive();
     // The scope read can advance the generation, so sample it after polling.
     const scope = activeCache.getActiveScope();
+    assertActive();
+    if (!scope) return { descriptor: client.resolveRenderable(input) };
+
     const generation = activeCache.generation;
-    return () => {
-      assertActive();
-      const activeScope = activeCache.getActiveScope();
-      assertActive();
-      if (!scope || !activeScope || activeCache.generation !== generation) {
-        throw Object.assign(new Error('Scoped viewer descriptor invalidated by scope change'), {
-          code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE',
-        });
-      }
+    const { fileId, versionId, intent } = input;
+    const request = { fileId, versionId, intent };
+    return {
+      descriptor: activeCache.resolve(request),
+      checkDelivery(descriptor) {
+        checkDescriptorRequest(descriptor, request);
+        assertActive();
+        const activeScope = activeCache.getActiveScope();
+        assertActive();
+        if (!activeScope || activeCache.generation !== generation) {
+          throw Object.assign(new Error('Scoped viewer descriptor invalidated by scope change'), {
+            code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE',
+          });
+        }
+      },
     };
   }
   return {
     async resolve(input) {
-      if (!cache || !usesDescriptorCache(input)) {
-        return client.resolveRenderable(input);
-      }
-
-      const { fileId, versionId, intent } = input;
-      const request = { fileId, versionId, intent };
-      const checkDelivery = captureDeliveryCheck(cache);
-      const descriptor = await cache.resolve(request);
-      checkDescriptorRequest(descriptor, request);
-      checkDelivery();
+      const resolution = begin(input);
+      if (!resolution.checkDelivery) return resolution.descriptor;
+      const descriptor = await resolution.descriptor;
+      resolution.checkDelivery(descriptor);
       return descriptor;
     },
-    [captureScopedDelivery](input) {
-      if (cache && usesDescriptorCache(input)) return captureDeliveryCheck(cache);
-    },
+    [startResolution]: begin,
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -202,7 +225,7 @@ export function createViewerResolver(
 
 export async function resolveViewerSource(input: RenderRequest & (
   | { client: FileFnClientLike; resolver?: never }
-  | { resolver: ViewerResolver; client?: never }
+  | { resolver: ViewerSourceResolver; client?: never }
 )): Promise<ViewerSource> {
   const request = {
     fileId: input.fileId,
@@ -210,13 +233,15 @@ export async function resolveViewerSource(input: RenderRequest & (
     versionId: input.versionId,
     preferLocal: input.preferLocal,
   };
-  const checkDelivery = input.resolver?.[captureScopedDelivery]?.(request);
-  const descriptor = await (input.resolver
-    ? input.resolver.resolve(request)
-    : input.client.resolveRenderable(request));
+  const { resolver } = input;
+  if (!resolver) return toViewerSource(await input.client.resolveRenderable(request));
+  if (typeof resolver[startResolution] !== 'function') {
+    throw new TypeError('Source resolution requires a resolver created by createViewerResolver');
+  }
+  const resolution = resolver[startResolution](request);
+  const descriptor = await resolution.descriptor;
   const source = toViewerSource(descriptor);
-  // Source conversion awaits the resolver, so its own delivery also needs a scope check.
-  checkDelivery?.();
+  resolution.checkDelivery?.(descriptor);
   return source;
 }
 
