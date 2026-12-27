@@ -408,9 +408,9 @@ Both answer with `{ rateLimit: { limit, windowSeconds, remaining, resetAt } }` a
 - **Who may** is the same as for [reading the limit](#reading-and-changing-it), with the same refusals.
 - **`remaining` counts units.** A request with a [cost](#enforcing-it) above it is refused. It is 0, not less, after you lower a limit below what was used.
 - **It is a snapshot.** Requests made at the same moment can use up what it reports, so let the verification decide.
-- **Without `apiKeyRateLimit`** the answer is null: no key has a limit.
+- **Without `apiKeyRateLimit`** the routes answer with `{ rateLimit: null }` as `data`, and the function returns null: no key has a limit.
 - **It needs the step.** With `apiKeyRateLimit` but no `apiKeyAdmission` that has `readStatus`, it fails with `AUTHFN_CONFIG_INVALID`. The step that `createApiKeyRateLimitAdmission` makes has it; a step of your own that calls that one needs a copy, as shown [above](#enforcing-it).
-- **It never guesses.** When the stored limit or the count cannot be read, or that takes longer than 3 seconds, it fails with `AUTHFN_INTERNAL_ERROR`; only a failing `ownerDefault` [falls back](#rate-limit-per-key). The time starts after AuthFn has found the key and checked who asks.
+- **It never guesses.** When the stored limit or the count cannot be read, or that takes longer than 3 seconds, it fails with `AUTHFN_INTERNAL_ERROR`. A failing `ownerDefault` and an incomplete setting in the key's row count as not set, so the [next limit in the order](#rate-limit-per-key) applies. The time starts after AuthFn has found the key and checked who asks.
 
 ## Rotating a key
 
