@@ -303,10 +303,8 @@ describe('scoped viewer descriptor resolution', () => {
     };
     Object.defineProperty(response, 'authenticatedScope', { enumerable: false });
     const readMetadata = vi.fn(Reflect.get);
-    const extra = Symbol('unexpected wrapper field');
     const original = new Proxy(response, {
       get: readMetadata,
-      ownKeys: (target) => [...Reflect.ownKeys(target), extra],
     });
     const wrapped = policy.wrapLoader(() => original);
 
@@ -324,6 +322,20 @@ describe('scoped viewer descriptor resolution', () => {
     }
     resolver.dispose();
   });
+
+  it.each(['then', Symbol('unexpected wrapper field')])(
+    'rejects an unexpected own loader field (%s) before cache admission', async (key) => {
+      const { cache, resolve, resolver } = setup();
+      const response = Object.defineProperty({ descriptor: render(request) }, key, { value: undefined });
+      resolve.mockResolvedValueOnce(response);
+
+      await expect(resolver.resolve(request)).rejects.toThrow('unexpected own field');
+      expect(cache.size).toBe(0);
+      expect(await resolver.resolve(request)).toEqual(render(request));
+      expect(resolve).toHaveBeenCalledTimes(2);
+      resolver.dispose();
+    },
+  );
 
   it.each([
     { name: 'guest preview', input: request },

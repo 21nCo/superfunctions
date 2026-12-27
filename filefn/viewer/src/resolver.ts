@@ -164,25 +164,22 @@ export function createViewerResolver(
     shouldCache: (descriptor) => descriptor.state === 'ready' && descriptor.source.mode !== 'placeholder',
     wrapLoader: (load) => async (request) => {
       const response = await load(request);
-      // Match the key set the cache checks, including keys reported by a proxy.
-      const fields: PropertyDescriptorMap = Object.fromEntries(Reflect.ownKeys(response).map((key) => [
-        key, Object.getOwnPropertyDescriptor(response, key) ?? { value: undefined },
-      ]));
-      if (!Object.hasOwn(fields, 'descriptor')) {
+      const keys = Reflect.ownKeys(response);
+      if (keys.some((key) => key !== 'descriptor' && key !== 'authenticatedScope' &&
+          key !== 'expiresAt' && key !== 'ttlMs')) {
+        throw new TypeError('A scoped viewer loader returned an unexpected own field');
+      }
+      if (!keys.includes('descriptor')) {
         throw new TypeError('A scoped viewer loader must return its own descriptor field');
       }
       const descriptor = { ...response.descriptor };
       checkDescriptorRequest(descriptor, request);
-      // Keep all own keys for the cache's shape check and read metadata through the original response.
-      for (const key of ['authenticatedScope', 'expiresAt', 'ttlMs'] as const) {
-        if (!Object.hasOwn(fields, key)) continue;
-        const { enumerable, configurable } = fields[key];
-        fields[key] = { enumerable, configurable, get: () => Reflect.get(response, key) };
-      }
-      return Object.defineProperties({}, {
-        ...fields,
-        descriptor: { value: descriptor, enumerable: fields.descriptor.enumerable },
-      }) as typeof response;
+      // Read metadata on the original receiver and return only data fields.
+      const fields = Object.fromEntries(keys.map((key) => [key, {
+        value: key === 'descriptor' ? descriptor : Reflect.get(response, key),
+        enumerable: Object.getOwnPropertyDescriptor(response, key)?.enumerable ?? false,
+      }]));
+      return Object.defineProperties(Object.create(null), fields) as typeof response;
     },
   });
   let disposed = false;
