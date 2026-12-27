@@ -56,6 +56,7 @@ beforeEach(async () => {
   [servers, received, events] = [[], [], []];
   origins = { notes: await startBackend('notes'), billing: await startBackend('billing') };
   config = {
+    plugins: [],
     database: memoryAdapter({ debug: false }),
     observability: { events: { emit: async (event: (typeof events)[number]) => { events.push(event); } } } as never
   };
@@ -103,7 +104,7 @@ async function refused(response: Response, status: number, secrets: readonly str
   const text = await response.text();
   expect(response.status, text).toBe(status);
   expect(received).toEqual([]);
-  const seen = JSON.stringify([text, [...response.headers], events]);
+  const seen = JSON.stringify([text, Array.from(response.headers as never), events]);
   for (const secret of secrets) expect(seen).not.toContain(secret);
   return JSON.parse(text).error;
 }
@@ -137,10 +138,11 @@ describe('AuthFn gateway key admission', () => {
     const send = createGateway();
     const twice = new Headers(bearer(secret));
     twice.append('authorization', `Bearer ${secret}`);
-    for (const headers of [
+    const refusedUnread: HeadersInit[] = [
       {}, twice, { authorization: secret }, { authorization: 'Bearer ' }, { authorization: `Basic ${secret}` },
       { authorization: `Bearer ${secret} x` }, { authorization: `Bearer ${'a'.repeat(4097)}` }, { 'x-api-key': secret }
-    ]) {
+    ];
+    for (const headers of refusedUnread) {
       expect(await refused(await send(`/v1/notes/1?api_key=${secret}`, headers), 401, [secret])).toEqual(UNAUTHENTICATED);
     }
     expect([findOne.mock.calls, events]).toEqual([[], []]);
@@ -264,14 +266,16 @@ describe('AuthFn gateway key admission', () => {
 
     it('forwards nothing when the verification does not answer, also when it does later', async () => {
       const { secret } = await issue();
-      vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
       let answer!: () => void;
       const answered = new Promise<void>((resolve) => { answer = resolve; });
       const findOne = vi.fn((params: never) => answered.then(() => config.database.findOne(params)));
-      const response = createGateway({ database: Object.assign(Object.create(config.database), { findOne }) })('/v1/notes/1', bearer(secret));
-      await vi.waitFor(() => expect(findOne).toHaveBeenCalled());
-      await vi.advanceTimersByTimeAsync(AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS);
-      expect(await refused(await response, 500, [secret])).toEqual(UNVERIFIED);
+      const { setTimeout: later } = globalThis;
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) =>
+        later(run, ms === AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS ? 0 : ms)) as typeof setTimeout);
+      const send = createGateway({ database: Object.assign(Object.create(config.database), { findOne }) });
+      const response = await send('/v1/notes/1', bearer(secret)).finally(() => timer.mockRestore());
+      expect(findOne).toHaveBeenCalled();
+      expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
       answer();
       await vi.waitFor(() => expect(verifications()).toHaveLength(1));
       expect(received).toEqual([]);
