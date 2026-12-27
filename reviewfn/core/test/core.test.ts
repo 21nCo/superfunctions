@@ -627,7 +627,7 @@ it("replays stored gate results from the file artifact store until their logs ex
         runGate: request => completedGateReceipt(store.put.bind(store), request, 2),
       },
     });
-    const stored = JSON.parse(JSON.stringify({ receipts, evidence, findings }));
+    const stored = JSON.stringify({ receipts, evidence, findings });
     const expected = { ...context, maxOutputBytes: DEFAULT_POLICY.limits.maxOutputBytes };
     await expect(replayPanelGates(expected, stored, store)).resolves.toEqual({ status: "replayed", outcomes, missing: [] });
     await store.deleteExpired(new Date(Date.now() + 2 * 86_400_000));
