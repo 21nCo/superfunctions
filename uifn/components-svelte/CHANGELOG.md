@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
+
 ## 0.0.43
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
