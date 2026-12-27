@@ -17,7 +17,8 @@ interface UIFnFocusableItem extends UIFnFocusableTarget {
 }
 
 export interface UIFnItemFocus {
-  isFocused(): boolean;
+  ownsFocus(): boolean;
+  blurredToAnotherElement(event: UIFnPartEvent | undefined): boolean;
   restore(): void;
 }
 
@@ -77,12 +78,19 @@ export function focusUIFnItem(
     return;
   }
   if (!item || item !== root.activeElement) return;
+  let focusedItem = item;
+  const replaced = () => focusedItem.isConnected === false
+    && (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body);
   const focus = {
-    isFocused: () => root.activeElement === item,
+    ownsFocus: () => root.activeElement === focusedItem || replaced(),
+    blurredToAnotherElement: (event: UIFnPartEvent | undefined) => event?.currentTarget === focusedItem
+      && event.relatedTarget != null && event.relatedTarget !== ownerDocument?.body,
     restore() {
       // Use the original root after a replacement, leaving focus alone when an app handler moved it elsewhere.
-      if (item.isConnected !== false) return;
-      if (!ownerDocument?.activeElement || ownerDocument.activeElement === ownerDocument.body) findItem()?.focus?.();
+      if (!replaced()) return;
+      const replacement = findItem();
+      replacement?.focus?.();
+      if (replacement && root.activeElement === replacement) focusedItem = replacement;
     },
   };
   if (afterFocus(focus)) focus.restore();

@@ -629,7 +629,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const nextKeys = controlled ? normalizeSelectionValue(value, mode) : validKeys(normalizeSelectionValue(value, mode));
     const pending = pendingRadioFocus;
     pendingRadioFocus = undefined;
-    const restore = pending && pending.sequence === sequence && nextKeys.includes(pending.key) && pending.focus.isFocused();
+    const restore = pending && pending.sequence === sequence && nextKeys.includes(pending.key) && pending.focus.ownsFocus();
     patch({
       selectedKeys: nextKeys,
       requestedValue: undefined,
@@ -807,6 +807,19 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   // Checkbox and RadioGroup keep a native input in their label: a click on the label text, the box, Space and a form
   // reset all go through the controller, and each change is reported once.
   const labelledChoice = config.primitive === 'Checkbox' || config.primitive === 'RadioGroup';
+  const blurRadio = (event: UIFnPartEvent | undefined) => {
+    const pending = pendingRadioFocus;
+    if (!pending) return;
+    if (pending.focus.blurredToAnotherElement(event)) {
+      pendingRadioFocus = undefined;
+      return;
+    }
+    // Removing the radio can fire blur before the node disconnects. Check after the DOM update to distinguish that
+    // from an ordinary blur that leaves the original radio in the group.
+    queueMicrotask(() => {
+      if (pendingRadioFocus === pending && !pending.focus.ownsFocus()) pendingRadioFocus = undefined;
+    });
+  };
 
   const moveHighlight = (key: string, currentKey: string | null, isDisabled?: (key: string) => boolean) => {
     const { orientation, direction } = store.getState();
@@ -1344,7 +1357,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         disabled: state.disabled || (item?.disabled ?? false),
       },
       on: {
-        blur: config.typeahead ? clearAlt : undefined,
+        blur: config.itemRole === 'radio' ? blurRadio : config.typeahead ? clearAlt : undefined,
         click: (event) => {
           // Checkbox.Control is a button inside its label root. Cancelling the
           // label's native activation prevents the visually hidden form input

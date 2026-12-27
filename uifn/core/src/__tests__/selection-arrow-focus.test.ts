@@ -165,20 +165,28 @@ describe.each(['RadioGroup', 'SegmentGroup'] as const)('%s arrow keys and the ch
 });
 
 it.each([
-  { deferred: false, moveOutside: false },
-  { deferred: false, moveOutside: true },
-  { deferred: true, moveOutside: false },
-  { deferred: true, moveOutside: true },
-])('restores a replaced radio depending on focus ownership (%o)', async ({ deferred, moveOutside }) => {
+  { deferred: false, detachFirst: false, moveOutside: false, replaceOnRequest: false },
+  { deferred: false, detachFirst: false, moveOutside: true, replaceOnRequest: false },
+  { deferred: true, detachFirst: false, moveOutside: false, replaceOnRequest: true },
+  { deferred: true, detachFirst: true, moveOutside: false, replaceOnRequest: false },
+  { deferred: true, detachFirst: true, moveOutside: true, replaceOnRequest: false },
+])('restores a replaced radio depending on focus ownership (%o)', async ({ deferred, detachFirst, moveOutside, replaceOnRequest }) => {
   const body = {};
   const outside = {};
   const root = { activeElement: body, body, querySelectorAll: (selector: string) => selector === '[data-value]' ? [radio] : [] };
-  const accept = () => {
-    if (moveOutside) root.activeElement = outside;
-    controller.actions.syncValue('banana');
+  const detach = () => {
     radio.isConnected = false;
     radio = newRadio();
     if (!moveOutside) root.activeElement = body;
+  };
+  const accept = () => {
+    if (moveOutside) {
+      root.activeElement = outside;
+      item('banana').on?.blur?.({ type: 'blur', currentTarget: radio, relatedTarget: outside });
+    }
+    if (detachFirst) detach();
+    controller.actions.syncValue('banana');
+    if (!detachFirst) detach();
   };
   const onValueChange = () => { if (!deferred) accept(); };
   const { controller, item, press } = setup('RadioGroup', { value: 'apple', onValueChange });
@@ -189,6 +197,9 @@ it.each([
     focus() { root.activeElement = this; },
   });
   let radio = newRadio();
+  if (replaceOnRequest) {
+    controller.subscribe((state) => { if (state.requestedValue === 'banana') detach(); }, { emitInitial: false });
+  }
   press('ArrowDown', { currentTarget: { getRootNode: () => root, ownerDocument: root } });
   if (deferred) accept();
   await Promise.resolve();
