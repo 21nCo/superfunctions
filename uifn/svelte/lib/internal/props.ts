@@ -45,15 +45,19 @@ function holdsText(node: HTMLElement, type: unknown = (node as HTMLInputElement)
 /** The fields that report '' only when they show nothing; a partly typed date or a space in an email field reports it too. */
 const SHOWS_ITS_VALUE = /^(?:text|search|tel|password|textarea)$/;
 
-/**
- * Empties a text field. One a person emptied is left alone. Another that reports '' is written, because it may show a
- * partly typed date, and an untouched field would follow its default.
- */
-export function emptyTextField(node: HTMLElement, typedText?: SvelteTypedText): void {
+/** Empties a text field. One that is empty is left alone; a date field that reports '' may show a partly typed date. */
+export function emptyTextField(node: HTMLElement): void {
   if (!holdsText(node)) return;
   const field = node as HTMLInputElement;
-  if (field.value === '' && SHOWS_ITS_VALUE.test(field.type) && typedText?.isEdited(node)) return;
-  field.value = '';
+  if (field.value !== '' || !SHOWS_ITS_VALUE.test(field.type)) field.value = '';
+}
+
+/**
+ * Calls the app's input handler, in any spelling the props accept (`oninput`, `on:input`, `on`). The root listens itself,
+ * so the handler in its props would not be called.
+ */
+export function callInputHandler(event: Event, props: Record<string, unknown>): void {
+  toSvelteUserPartProps(props).on?.input?.(toUIFnPartEvent('input', event));
 }
 
 function setAttribute(node: HTMLElement, name: string, value: unknown): void {
@@ -216,16 +220,17 @@ export function createSveltePartAction(
       repairedReset = reset;
       repair = setTimeout(() => {
         // Text typed since then is newer than what the app did, and another reset has its own repair.
-        if (typedText?.resetEvent !== reset) return;
+        if (typedText?.lastReset !== reset) return;
         if (appliedValue == null) {
-          if (typedText.isCleared) emptyTextField(node);
+          // The reset itself emptied a field without a default.
+          if (typedText.isCleared && (node as HTMLInputElement).value !== '') emptyTextField(node);
         } else if (holdsText(node) && !typedText.isOwn(appliedValue) && !holdsValue(node as HTMLInputElement, appliedValue)) {
           (node as HTMLInputElement).value = String(appliedValue);
         }
       });
     };
     const noteReset = (event: Event) => {
-      if (typedText && event.target === (node as HTMLInputElement).form) typedText.resetEvent = event;
+      if (event.target === (node as HTMLInputElement).form) typedText?.reset(event);
     };
 
     const clearAppliedStyles = () => {
@@ -252,9 +257,13 @@ export function createSveltePartAction(
       const { value: nextValue = null } = attributes;
       if (holdsText(node, attributes.type)) {
         const field = node as HTMLInputElement;
-        if (nextValue === null && (appliedValue != null || (isNew && typedText?.isCleared))) {
-          // The app took the value away, now or before it swapped in this element: the field starts empty.
-          emptyTextField(node, typedText);
+        // An untouched field follows its default, which the renderer sets after this. Once the app took the text away it
+        // must not, so the write counts even when the field is empty.
+        const followsDefault = typedText?.isCleared && !typedText.isEdited(node) && field.value === field.defaultValue
+          && (field.value !== '' || nextDefault !== '');
+        if (nextValue === null && followsDefault) field.value = '';
+        else if (nextValue === null && appliedValue != null) {
+          emptyTextField(node);
         } else if (typedText && (nextValue === null ? isNew : typedText.isOwn(nextValue))) {
           // The field's own text is not its default, so it is no attribute. An element the app swapped in gets it here.
           if (typedText.text !== undefined && !holdsValue(field, nextValue ?? typedText.text)) field.value = typedText.text;

@@ -13,13 +13,15 @@
     drawn?: boolean;
     /** What the app stores in its reset handler; `click` renders there, as the page does on a real click. */
     onReset?: { text: string | null | undefined; click: boolean };
-    cancelReset?: boolean;
+    cancelReset?: boolean | (() => boolean);
     /** What the app makes of the text in its input handler. */
     take?: (text: string) => string | null | undefined;
     report?: (text: string) => void;
+    /** With `bind`: the spelling the app listens with, in place of `oninput`. It reports the bound text. */
+    listenWith?: string;
   }
 
-  let { Control, element, mode, text: initial, field = {}, drawn = false, onReset, cancelReset = false, take, report }: Props = $props();
+  let { Control, element, mode, text: initial, field = {}, drawn = false, onReset, cancelReset = false, take, report, listenWith }: Props = $props();
   // svelte-ignore state_referenced_locally
   let text = $state(initial);
   let invalid = $state(false);
@@ -27,6 +29,7 @@
   export const set = (next: string | null | undefined) => { text = next; };
   export const update = () => { invalid = !invalid; };
   export const swap = () => { node += 1; };
+  export const setField = (next: Record<string, unknown>) => { field = next; };
 
   const oninput = (event: Event) => {
     const { value } = event.currentTarget as HTMLInputElement;
@@ -34,8 +37,11 @@
     if (take) text = take(value);
     report?.(value);
   };
+  const listener = () => report?.(text ?? '');
+  // svelte-ignore state_referenced_locally
+  const listeners = listenWith ? { [listenWith]: listenWith === 'on' ? { input: listener } : listener } : { oninput };
   const onreset = (event: Event) => {
-    if (cancelReset) event.preventDefault();
+    if (typeof cancelReset === 'function' ? cancelReset() : cancelReset) event.preventDefault();
     if (!onReset) return;
     text = onReset.text;
     if (onReset.click) flushSync();
@@ -51,7 +57,7 @@
 
 <form {onreset} data-testid="form">
   {#if mode === 'bind'}
-    <Control {...field} aria-invalid={invalid} name="field" data-testid="field" bind:value={text} {oninput} render={drawn ? draw : undefined} />
+    <Control {...field} aria-invalid={invalid} name="field" data-testid="field" bind:value={text} {...listeners} render={drawn ? draw : undefined} />
   {:else if mode === 'spread'}
     <Control {...common} {oninput} render={drawn ? draw : undefined} />
   {:else if mode === 'none'}

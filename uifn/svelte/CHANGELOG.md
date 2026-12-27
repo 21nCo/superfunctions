@@ -6,6 +6,7 @@
 - Input and Textarea: text typed while the app gives no value stays when another prop changes, when the props come as one rebuilt object, and when the app swaps the element it draws. A value the app takes away empties the field, also when it started as `undefined`.
 - Input and Textarea: a form reset puts typed text back to the `defaultValue`, also when the app took the text with `bind:value` or `oninput` from an unset value. This lifts the known limit of 0.0.41. Text the app gave shows again on the next update; clear it in the form's `onreset`.
 - Input and Textarea: what the app stores or clears in the form's `onreset` is shown, on a real click as well as after `form.reset()`.
+- Input and Textarea call an input handler given as `on:input` or in an `on` object too. A Textarea did before; an Input dropped it.
 - Changed: an Input without a `value` now also tells the app once of text typed before the scripts loaded.
 - Dates and numbers typed in an Input with a `defaultValue` and no value are not rewritten while they are typed.
 

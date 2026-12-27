@@ -180,12 +180,10 @@ function rootComponent(primitive) {
     const field = event.currentTarget as ${nativeElement};
     typedText.record(field, given);
     ${valueNames[0]} = field.value as typeof ${valueNames[0]};
-    const isTaken = given != null;
-    (oninput as ((event: Event) => void) | null | undefined)?.(event);
-    if (isTaken && given == null) {
-      typedText.clear();
-      emptyTextField(field, typedText);
-    }
+    typedText.follow(given);
+    callInputHandler(event, { ...rest, oninput });
+    typedText.follow(given);
+    if (typedText.isCleared) emptyTextField(field);
   };
   $effect.pre(() => typedText.follow(given));` : '';
   const runtimeEntries = [
@@ -199,7 +197,7 @@ function rootComponent(primitive) {
   import type { ${input} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
-${earlyEdit.importLine}${nativeInput ? "  import { emptyTextField } from '../../internal/props.js';\n  import { SvelteTypedText } from '../../internal/typed-text.js';\n" : ''}  import { ${name}Definition } from './definition.js';
+${earlyEdit.importLine}${nativeInput ? "  import { callInputHandler, emptyTextField } from '../../internal/props.js';\n  import { SvelteTypedText } from '../../internal/typed-text.js';\n" : ''}  import { ${name}Definition } from './definition.js';
 
   type Props = SveltePrimitiveRootProps<${input}, '${element}'>${adapterOnlyBindings};
   let { ${destructured.join(', ')} }: Props = $props();

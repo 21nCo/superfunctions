@@ -12,10 +12,11 @@ interface Setup {
   text?: Text;
   field?: Record<string, unknown>;
   onReset?: { text: Text; click: boolean };
-  cancelReset?: boolean;
+  cancelReset?: boolean | (() => boolean);
   take?: (text: string) => Text;
+  listenWith?: string;
 }
-interface App { set(text: Text): void; update(): void; swap(): void }
+interface App { set(text: Text): void; update(): void; swap(): void; setField(field: Setup['field']): void }
 
 const noValue: Text[] = [undefined, null];
 const cleared: Text[] = [undefined, null, ''];
@@ -66,7 +67,7 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
         action(app);
         await settle();
       };
-      return { report, set: (text: Text) => act(() => app.set(text))(), update: act(() => app.update()), swap: act(() => app.swap()) };
+      return { report, set: (text: Text) => act(() => app.set(text))(), update: act(() => app.update()), swap: act(() => app.swap()), setField: (next: Setup['field']) => act(() => app.setField(next))() };
     };
 
     it.each(cross(['none', 'spread', 'value', 'bind'] as const, defaults))(
@@ -130,6 +131,72 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
       await update();
       await swap();
       expect([shown(), appText()]).toEqual(['typed', 'typed']);
+    });
+
+    it.each(defaults)('stays reset when the app cancels a later reset (defaultValue %j)', async (defaultValue) => {
+      let cancel = false;
+      const { update, swap, set } = await show({ mode: 'bind', field: { defaultValue }, cancelReset: () => cancel });
+      await type('typed');
+      await reset();
+      cancel = true;
+      for (const act of [update, swap]) {
+        await reset();
+        await act();
+        expect([shown(), appText()]).toEqual([defaultValue ?? '', 'typed']);
+      }
+      await set(undefined);
+      await reset();
+      await swap();
+      expect(shown()).toBe('');
+    });
+
+    it.each(cross([false, true], cross(['', 'typed'], defaults)))(
+      'shows a text the app first stores in its reset handler, also when it is the text typed before (click: %s, [text, defaultValue] %j)',
+      async (click, [text, defaultValue]) => {
+        const { update } = await show({ mode: 'fixed', field: { defaultValue }, onReset: { text, click } });
+        await type(text);
+        await reset();
+        expect([shown(), appText()]).toEqual([text, text]);
+        await update();
+        expect([shown(), appText()]).toEqual([text, text]);
+      },
+    );
+
+    it.each(cross([false, true], noValue))('writes nothing to a field the reset emptied when the app clears it in its reset handler (click: %s, %j)', async (click, clearWith) => {
+      const { update } = await show({ mode: 'bind', text: 'stored', onReset: { text: clearWith, click } });
+      const watched = watchWrites(field());
+      await watched.type('typed');
+      await reset();
+      await update();
+      expect([shown(), appText()]).toEqual(['', null]);
+      // Rendering before the reset itself empties the field once; a Textarea with no default needs no other write. An
+      // Input's default was the app's text, which the reset can put back.
+      if (element === 'textarea') expect(watched.writes).toEqual(click ? [''] : []);
+    });
+
+    it('stays empty after the app cleared it when it gets another defaultValue', async () => {
+      const { setField } = await show({ mode: 'bind', text: 'stored', onReset: { text: undefined, click: false } });
+      await reset();
+      for (const defaultValue of ['later', 'last']) {
+        await setField({ defaultValue });
+        expect(shown()).toBe('');
+      }
+      await reset();
+      expect(shown()).toBe('last');
+    });
+
+    it.each(cross(noValue, defaults))('writes nothing when the app takes the value away after a person emptied the field (%j, defaultValue %j)', async (clearWith, defaultValue) => {
+      const { set } = await show({ mode: 'bind', text: 'stored', field: { defaultValue } });
+      const watched = watchWrites(field());
+      await watched.type('');
+      await set(clearWith);
+      expect([shown(), watched.writes]).toEqual(['', []]);
+    });
+
+    it.each(['on:input', 'onInput', 'on'])('tells an app that listens with %s once per edit, after the binding has the text', async (name) => {
+      const { report } = await show({ mode: 'bind', listenWith: name });
+      for (const text of ['typed', 'typed again']) await type(text);
+      expect(report.mock.calls).toEqual([['typed'], ['typed again']]);
     });
 
     // `click`: the page renders between the listener and the reset itself.
