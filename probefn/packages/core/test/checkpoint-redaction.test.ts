@@ -177,6 +177,82 @@ describe('checkpoint redaction', () => {
     expect(await readCheckpointJson(root, paths.layoutPath)).toEqual({ elements: [{ text: 'Sent [REDACTED]' }, { text: 'true' }] });
   });
 
+  it.each<[string, string, string]>([
+    ['an ordinary attribute', '<i title="Bearer ', '">Public</i>'],
+    ['an attribute with an encoded prefix', '<i title="Bearer&#32;', '">Public</i>'],
+    ['an attribute whose name masks all of it', '<i data-key="Bearer ', '">Public</i>'],
+    ['an assignment in an attribute', '<i title="TOKEN=', '">Public</i>'],
+    ['a quoted assignment in a script attribute', `<i onclick="TOKEN='`, `';run()">Public</i>`],
+    ['a URL parameter before another one', '<a href="/next?token=', '&amp;view=public#top">Public</a>'],
+    ['a URL parameter after another sensitive one', '<a href="/next?session=1&amp;token=', '">Public</a>'],
+    ['a URL in a style attribute', '<i style="background:url(/image?token=', ')">Public</i>'],
+    ['a comment', '<!-- Bearer ', ' --><i>Public</i>'],
+    ['a tag inside a comment', '<!-- <a href="/next?token=', '">Next</a> --><i>Public</i>'],
+    ['a document type', '<!DOCTYPE html SYSTEM "/next?token=', '"><i>Public</i>'],
+    ['an embedded document', `<iframe srcdoc="<i title='Bearer `, `'>Public</i>"></iframe>`],
+    ['fallback markup', '<noscript><i title="Bearer&#32;', '">Public</i></noscript>'],
+    ['a control inside a text element', '<style><input title="Bearer&#32;', '"></style>'],
+    ['a cut-off control inside a text element', '<style><input title="Bearer&#32;', '</style>'],
+  ])('masks bare copies of a credential recognized in %s in every snapshot', async (_, before, after) => {
+    const value = 'test-markup-credential';
+    const elements = [{ name: value, text: `Copy ${value}` }, { text: 'Public' }];
+    await capture({
+      domSnapshot: async () => `${before}${value}${after}<p title="${value}">Copy ${value}</p><!-- ${value} --><p>Public</p>`,
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility(`- paragraph: Copy ${value}\n- paragraph: Public`, [], 0),
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ elements }, 0),
+      stylesSnapshot: async () => recordCheckpointMetadataRedactions({ elements }, 0),
+    }, { includeStyles: true });
+    const { domPath, axPath, layoutPath, stylesPath } = store.getCheckpointPaths('run_example', 'form');
+    const dom = await readCheckpointJson<string>(root, domPath);
+    expect(dom).not.toContain(value);
+    expect(dom.endsWith('<p title="[REDACTED]">Copy [REDACTED]</p><!-- [REDACTED] --><p>Public</p>')).toBe(true);
+    expect(await readCheckpointJson(root, axPath)).toEqual({ snapshot: '- paragraph: "Copy [REDACTED]"\n- paragraph: Public' });
+    for (const file of [layoutPath, stylesPath]) {
+      expect(await readCheckpointJson(root, file))
+        .toEqual({ elements: [{ name: '[REDACTED]', text: 'Copy [REDACTED]' }, { text: 'Public' }] });
+    }
+  });
+
+  it('masks a decoded copy of a percent-encoded URL credential', async () => {
+    const value = 'test/markup+credential';
+    await capture({
+      domSnapshot: async () => `<a href="/next?token=${encodeURIComponent(value)}&amp;view=public">Public</a><p>${value}</p>`,
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ elements: [{ text: value }] }, 0),
+    });
+    const { domPath, layoutPath } = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, domPath)).toBe('<a href="/next?token=[REDACTED]">Public</a><p>[REDACTED]</p>');
+    expect(await readCheckpointJson(root, layoutPath)).toEqual({ elements: [{ text: '[REDACTED]' }] });
+  });
+
+  it('keeps labels and counts that equal a short assigned value in markup', async () => {
+    const labels = ['home', '42', '7', 'Public'];
+    await capture({
+      domSnapshot: async () => '<a href="/?key=home&amp;session=42" data-state="tokens=7">Public</a>'
+        + labels.map(label => `<p>${label}</p>`).join(''),
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ elements: labels.map(text => ({ text })) }, 0),
+    });
+    const { domPath, layoutPath } = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, domPath)).toBe(
+      '<a href="/?key=[REDACTED]" data-state="tokens=[REDACTED]">Public</a><p>home</p><p>42</p><p>7</p><p>Public</p>',
+    );
+    expect(await readCheckpointJson(root, layoutPath)).toEqual({ elements: labels.map(text => ({ text })) });
+  });
+
+  it.each([
+    ['one attribute', '<a href="/?', '">Public</a>', (index: number) => `token=test${index}&amp;`],
+    ['many attributes', '', '<p>Public</p>', (index: number) => `<a href="/?token=test-${index}">x</a>`],
+    ['one comment', '<!-- ', ' --><p>Public</p>', (index: number) => `TOKEN=test-${index} `],
+  ])('records 1 MiB of assignments in %s in under 3 s of CPU time', async (_, before, after, unit) => {
+    const count = Math.ceil(1024 * 1024 / unit(1_000_000).length);
+    const html = before + Array.from({ length: count }, (__, index) => unit(1_000_000 + index)).join('') + after;
+    const start = process.cpuUsage();
+    await capture({
+      domSnapshot: async () => html,
+      accessibilitySnapshot: async () => '- paragraph: Public', layoutSnapshot: async () => ({ elements: [] }),
+    });
+    expectCpuTimeBelow(start, 3_000);
+  });
+
   it('masks percent-encoded copies of a sampled value in URLs', async () => {
     const value = 'test pass/w\u00f6rd&100%\u{1f511}';
     const path = `/reset/${encodeURIComponent(value)}/next`;

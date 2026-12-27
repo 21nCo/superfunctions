@@ -113,10 +113,13 @@ interface SnapshotCredentialCollector {
   ranges: SnapshotCredentialSpan[] | undefined;
 }
 
-export function snapshotAttributeRedactions(name: string, value: string): RedactionRange[] {
+/** Mask the whole value under a sensitive name. Otherwise mask its credentials, which a caller may have found already. */
+export function snapshotAttributeRedactions(
+  name: string, value: string, credentials?: RedactionRange[],
+): RedactionRange[] {
   const sensitive = SENSITIVE_ASSIGNMENT_KEY.test(name) || SENSITIVE_KEY_PATTERN.test(name);
   if (sensitive) return value && value !== REDACTED ? [{ start: 0, end: value.length }] : [];
-  return snapshotTextRedactions(value);
+  return credentials ?? snapshotTextRedactions(value);
 }
 
 function* assignmentRanges(

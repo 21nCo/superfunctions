@@ -37,6 +37,10 @@ type FormValueRanges = (value: string, allowShort: boolean) => RedactionRange[];
 const MAX_SHORT_COPY_LENGTH = 64;
 // Sensitive attribute names also hold flags and counts, so only longer values are treated as secrets.
 const DISTINCTIVE_ATTRIBUTE_LENGTH = 8;
+// Shorter assigned values in markup are mostly counts and flags.
+const ASSIGNED_COPY_LENGTH = 4;
+// An assignment match runs to the next whitespace. These end its value in a URL, script or tag.
+const ASSIGNED_VALUE_END = /[&#;,<>)}]/g;
 
 /** Find a short value that makes up the whole text, leaving the whitespace around it. */
 function shortCopyRanges(text: string, ranges: FormValueRanges): RedactionRange[] | undefined {
@@ -197,6 +201,8 @@ interface HtmlRedactionContext {
   inputRange?: RedactionRange;
   sensitiveFields: { present: boolean };
   textCredentials: CheckpointTextCredential[] | undefined;
+  // Payloads already recorded without fragments, by prefix.
+  knownCredentials: Map<string, Set<string>>;
   depth: number;
   formValueRanges?: FormValueRanges;
   // A srcdoc attribute contains author source rather than serialized DOM children.
@@ -216,7 +222,9 @@ export function redactCheckpointHtml(
 ): RedactedText {
   const unrenderedValues = new Set<string>();
   const pending = liveValues && new Map(liveValues);
-  const context: HtmlRedactionContext = { formValues, unrenderedValues, liveValues: pending, sensitiveFields, textCredentials, depth: 0 };
+  const context: HtmlRedactionContext = {
+    formValues, unrenderedValues, liveValues: pending, sensitiveFields, textCredentials, knownCredentials: new Map(), depth: 0,
+  };
   const ranges = scanHtml(html, context);
   if (pending?.size) throw new Error('Checkpoint HTML could not attribute a live control value');
   for (const value of unrenderedValues) formValues.add(value);
@@ -247,6 +255,52 @@ export function mergeRedactions(first: RedactionRange[], second: RedactionRange[
   }
   while (index < second.length) appendRedaction(merged, second[index++]!);
   return merged;
+}
+
+function rememberCredential(
+  { textCredentials, knownCredentials }: HtmlRedactionContext, prefix: string, payload: string,
+  fragments?: CheckpointTextCredential['fragments'],
+) {
+  if (!textCredentials) return;
+  if (!fragments) {
+    let payloads = knownCredentials.get(prefix);
+    if (payloads?.has(payload)) return;
+    if (!payloads) knownCredentials.set(prefix, payloads = new Set());
+    payloads.add(payload);
+  }
+  textCredentials.push({ prefix, payload, fragments: fragments ?? [] });
+}
+
+/**
+ * Find the credentials in one decoded attribute, comment or other markup span, and record
+ * them so that copies without their prefix are masked too. Joined text has its own scan.
+ */
+function scanMarkupCredentials(value: string, context: HtmlRedactionContext): RedactionRange[] {
+  if (!context.textCredentials) return snapshotTextRedactions(value);
+  const remember = ({ prefixStart, start }: SnapshotCredentialSpan, payload: string) => {
+    const prefix = value.slice(prefixStart, start).trimEnd();
+    if (prefix.includes('=')) {
+      // A short URL parameter is usually a page, tab or count that the page also shows as a label.
+      const parameter = /[?&#;]/.test(value.charAt(prefixStart - 1));
+      if (normalizeLabel(payload).length < (parameter ? DISTINCTIVE_ATTRIBUTE_LENGTH : ASSIGNED_COPY_LENGTH)) return false;
+    }
+    rememberCredential(context, prefix, payload);
+    return true;
+  };
+  const credentials: SnapshotCredentialSpan[] = [];
+  const ranges = snapshotTextRedactions(value, [], undefined, { ranges: credentials });
+  for (const credential of credentials) remember(credential, value.slice(credential.start, credential.end));
+  if (!credentials.some(({ prefixStart, start }) => value.slice(prefixStart, start).includes('='))) return ranges;
+  // Record each value on its own as well, without the parameters or markup that its match ran into.
+  const separate: SnapshotCredentialSpan[] = [];
+  snapshotTextRedactions(value.replace(ASSIGNED_VALUE_END, ' '), [], undefined, { ranges: separate });
+  for (const credential of separate) {
+    const payload = /^["'`]?([^"'`]*)/.exec(value.slice(credential.start, credential.end))![1]!;
+    if (!remember(credential, payload) || !payload.includes('%')) continue;
+    try { remember(credential, decodeURIComponent(payload)); }
+    catch { /* Not percent-encoded text, so the payload itself is the only form. */ }
+  }
+  return ranges;
 }
 
 function assertUnambiguousTextareaBody(body: string) {
@@ -291,7 +345,10 @@ function scanControlCandidates(body: string, context: HtmlRedactionContext): Red
 
 function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFragment): RedactionRange[] {
   if (context.depth > 16) {
-    if (context.tolerant) return html ? [{ start: 0, end: html.length }] : [];
+    if (context.tolerant) {
+      scanMarkupCredentials(html, context);
+      return html ? [{ start: 0, end: html.length }] : [];
+    }
     throw new Error('Checkpoint HTML exceeds the embedded document depth limit');
   }
   // Fragments and tolerant documents never reject capture on a parse error.
@@ -309,7 +366,6 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
   const labels: Label[] = [];
   const ids = new Map<string, Field | undefined>();
   const names: Array<RedactionRange & { field: Field | Label; value: string }> = [];
-  const unfragmentedCredentials = !fragment && context.textCredentials && new Map<string, Set<string>>();
   const assignment = /[ \t\n\f\r]*=[ \t\n\f\r]*(?:"([^"]*)"|'([^']*)'|([^ \t\n\f\r>]*))/dy;
   let offset = 0;
   let referenceIndex = 0;
@@ -374,7 +430,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
   function scanSpan(start: number, end: number, scan?: (value: string) => RedactionRange[]) {
     if (end <= start || (controlsOnly && !scan)) return;
     const span = decodeSpan(start, end);
-    addSpanEdits(edits, span, scan ? scan(span.value) : context.formValueRanges?.(span.value, false) ?? snapshotTextRedactions(span.value));
+    addSpanEdits(edits, span, scan ? scan(span.value) : context.formValueRanges?.(span.value, false) ?? scanMarkupCredentials(span.value, context));
   }
 
   function resolveLabel(label: Label): Field | undefined {
@@ -415,24 +471,6 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     if (/^(?:caption|col|colgroup|tbody|td|tfoot|th|thead|tr)$/.test(tag)) {
       closeWithin(latest('template', 'table'), 'td', 'th');
     }
-  }
-
-  function rememberCredential(
-    value: string, { prefixStart, start, end }: SnapshotCredentialSpan, fragments?: CheckpointTextCredential['fragments'],
-  ) {
-    if (!context.textCredentials || !unfragmentedCredentials) return;
-    const prefix = value.slice(prefixStart, start).trimEnd();
-    const payload = value.slice(start, end);
-    if (!fragments) {
-      let payloads = unfragmentedCredentials.get(prefix);
-      if (payloads?.has(payload)) return;
-      if (!payloads) {
-        payloads = new Set();
-        unfragmentedCredentials.set(prefix, payloads);
-      }
-      payloads.add(payload);
-    }
-    context.textCredentials.push({ prefix, payload, fragments: fragments ?? [] });
   }
 
   // The whole attribute is masked, so text that repeats it has no prefix to recognize.
@@ -493,7 +531,8 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           }
         }
       }
-      rememberCredential(joinedText, credential, fragments);
+      const { prefixStart, start, end } = credential;
+      rememberCredential(context, joinedText.slice(prefixStart, start).trimEnd(), joinedText.slice(start, end), fragments);
     }
     const addTextEdits = (span: JoinedTextSpan, spanRanges: readonly RedactionRange[]) => {
       const { value, sensitive } = span;
@@ -525,7 +564,9 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         while (joined[joinedIndex] && joined[joinedIndex]!.end <= credential.start) joinedIndex++;
         const covering = joined[joinedIndex];
         if (!covering || covering.start > credential.start || covering.end < credential.end) {
-          rememberCredential(value, credential);
+          rememberCredential(
+            context, value.slice(credential.prefixStart, credential.start).trimEnd(), value.slice(credential.start, credential.end),
+          );
         }
       }
       addTextEdits(span, spanMatches);
@@ -603,6 +644,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         const wholeValue = /[\r\u0000]/.test(html.slice(start, end)) ? undefined : attr.value;
         const { value } = decodeSpan(start, end, wholeValue);
         if (value && value !== REDACTED) field?.values.add(normalizeLabel(value));
+        scanMarkupCredentials(value, context);
         if (type === 'hidden') context.unrenderedValues.add(value);
         if (value && (fragment || !nonRenderedInputTypes.includes(type))) context.formValues.add(value);
         if (value && value !== REDACTED) appendRedaction(edits, { start, end });
@@ -617,7 +659,8 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           const propagate = context.formValueRanges;
           if (propagate) return (readableAttributes.has(attr.name) && shortCopyRanges(value, propagate)) || propagate(value, false);
           if (isSensitiveDataKey(attr.name, false)) rememberAttribute(value);
-          return snapshotAttributeRedactions(attr.name, value);
+          // A sensitive name masks the whole value, which can still contain a recognized credential.
+          return snapshotAttributeRedactions(attr.name, value, scanMarkupCredentials(value, context));
         });
       }
       offset = end;
@@ -850,6 +893,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       if (controlsOnly ? pending.location!.startOffset !== 0 : fragment && !field) return;
       truncatedFieldStart = pending.location!.startOffset + 1 + pending.tagName.length;
       if (field) context.sensitiveFields.present = true;
+      for (const { value } of pending.attrs) scanMarkupCredentials(value, context);
     },
   });
   tokenizer.write(html, true);
