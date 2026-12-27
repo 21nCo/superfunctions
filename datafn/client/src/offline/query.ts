@@ -7,6 +7,7 @@ import type {
   DatafnRelationSchema,
   DatafnSchema,
   DatafnTemporalConfig,
+  DatafnTimezoneChangeRecord,
 } from "@datafn/core";
 import {
   endpointList,
@@ -127,12 +128,15 @@ export async function executeLocalQuery(
   query: Record<string, unknown>,
   _schemaIndex?: SchemaIndex,
   temporal?: DatafnTemporalConfig,
+  getTimezoneChanges?: (forRemote: boolean) => Promise<readonly Partial<DatafnTimezoneChangeRecord>[]>,
 ): Promise<{ data?: any[]; groups?: any[]; nextCursor?: any; count?: number }> {
   // Only temporal clauses read the timezone registry; other queries skip the
   // extra store read.
   let temporalConfig: DatafnTemporalConfig | undefined;
   if (getTemporalClauses(query).length > 0) {
-    const timezoneChanges = await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
+    const timezoneChanges = getTimezoneChanges
+      ? await getTimezoneChanges(false)
+      : await storage.listRecords(TIMEZONE_CHANGE_RESOURCE_NAME);
     temporalConfig = createClientTemporalConfig(temporal, timezoneChanges);
     query = normalizeTemporalQuery(nameQueryTimezones(query, temporalConfig), temporalConfig);
   }

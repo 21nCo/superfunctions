@@ -62,6 +62,21 @@ export const RESOURCES: OAuthProviderResource[] = [
   { resource: POINTRON, scopes: ['pointron:read', 'pointron:write'], introspectionSecret: POINTRON_SECRET }
 ];
 
+/** A fetch that serves `documents` by URL (404 otherwise) and records each call. */
+export function documentFetch(documents: Record<string, unknown | (() => Response)>) {
+  const calls: string[] = [];
+  const impl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    const document = documents[url];
+    if (typeof document === 'function') {
+      return (document as () => Response)();
+    }
+    return document === undefined ? new Response('not found', { status: 404 }) : Response.json(document);
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
 export function challengeFor(verifier: string): string {
   return createHash('sha256').update(verifier).digest('base64url');
 }
@@ -262,14 +277,14 @@ export async function setupProvider(
   const consents: OAuthConsentInput[] = [];
   const logins: OAuthLoginRequiredInput[] = [];
   const verifications: OAuthDeviceVerificationInput[] = [];
-  const createInstance = (registration = options.registration) => app().createServer({
+  const createInstance = (registration = options.registration, clients = options.clients) => app().createServer({
     database: control.database,
     ...(options.credentialPlacement
       ? { environment: authFnMultiRegionEnvironment({ credentialPlacement: options.credentialPlacement }) }
       : {}),
     pluginRuntime: {
       oauthProvider: {
-        clients: [RFC6749_CLIENT, MCP_HOST, RHOMBUS, ...(options.clients ?? [])],
+        clients: [RFC6749_CLIENT, MCP_HOST, RHOMBUS, ...(clients ?? [])],
         resources: RESOURCES,
         registration,
         deviceAuthorization: options.device && {
@@ -429,10 +444,10 @@ export async function setupProvider(
     obtainTokens,
     /**
      * Another server instance on the same storage and clock, with its own
-     * in-memory state and optionally another registration config.
+     * in-memory state and optionally another registration config and clients.
      */
-    instance: (registration?: OAuthClientRegistrationConfig) => {
-      const other = createInstance(registration ?? options.registration);
+    instance: (registration?: OAuthClientRegistrationConfig, clients?: OAuthProviderClient[]) => {
+      const other = createInstance(registration ?? options.registration, clients);
       return (path: string, init?: RequestInit) => other.router.handle(new Request(`${ORIGIN}${path}`, init));
     },
     advance: (seconds: number) => {

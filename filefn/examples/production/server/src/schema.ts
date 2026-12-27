@@ -16,6 +16,7 @@ import {
 // FileFn tables — keys match the filefn model names exactly
 // (files, fileVersions, uploadSessions, uploadParts, filePermissions,
 //  fileShares, fileArtifacts)
+// Add the three nullable generation_id columns before running schema version 3.
 // ---------------------------------------------------------------------------
 
 export const files = pgTable(
@@ -23,6 +24,7 @@ export const files = pgTable(
   {
     fileId: text("file_id").primaryKey(),
     currentVersionId: text("current_version_id").notNull(),
+    generationId: text("generation_id"),
     ownerId: text("owner_id").notNull(),
     tenantId: text("tenant_id"),
     visibility: text("visibility").notNull(),
@@ -57,6 +59,7 @@ export const fileVersions = pgTable(
   {
     versionId: text("version_id").primaryKey(),
     fileId: text("file_id").notNull(),
+    generationId: text("generation_id"),
     storageKey: text("storage_key").notNull(),
     mimeType: text("mime_type").notNull(),
     size: integer("size").notNull(),
@@ -163,6 +166,7 @@ export const fileArtifacts = pgTable(
     artifactId: text("artifact_id").primaryKey(),
     fileId: text("file_id").notNull(),
     versionId: text("version_id").notNull(),
+    generationId: text("generation_id"),
     kind: text("kind").notNull(),
     storageKey: text("storage_key").notNull(),
     mimeType: text("mime_type").notNull(),

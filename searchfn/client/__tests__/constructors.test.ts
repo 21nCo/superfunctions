@@ -1,7 +1,55 @@
 import { describe, it, expect } from "vitest";
+import { MemoryAdapter } from "@searchfn/adapter-memory";
+import { createSearchClient } from "../src/client";
 import { createMemorySearchClient, createIndexedDbSearchClient } from "../src/constructors";
+import type { SearchClient } from "../src/types";
+
+/** Writes one record three times and removes it, with version numbers that do not rise. */
+async function writeWithVersions(client: SearchClient) {
+  const search = (query: string) => client.search({ resource: "tasks", query });
+  const seen: Record<string, Array<string | number>> = {};
+  for (const [title, version] of [["alpha", 1], ["beta", 1], ["gamma", 0]] as const) {
+    await client.index({ resource: "tasks", documents: [{ id: "t1", version, fields: { title, version: "seven" } }] });
+    seen[title] = await search(title);
+  }
+  seen.alphaAtTheEnd = await search("alpha");
+  seen.versionField = await search("seven");
+  const remove = { resource: "tasks", ids: ["t1"], versions: { t1: 0 } };
+  await client.remove(remove);
+  seen.afterRemove = await search("seven");
+  return seen;
+}
 
 describe("createMemorySearchClient", () => {
+  it("applies every write in the order of the calls, whatever version it names", async () => {
+    const client = createMemorySearchClient();
+    expect(await writeWithVersions(client)).toEqual({
+      alpha: ["t1"], beta: ["t1"], gamma: ["t1"], alphaAtTheEnd: [], versionField: ["t1"], afterRemove: [],
+    });
+    expect(client.adapterInfo().capabilities?.versionedWrites).toBe(false);
+  });
+
+  it("reads a document of a batch after the ones before it are stored", async () => {
+    const client = createMemorySearchClient();
+    const fields = { title: "alpha" };
+    await client.index({
+      resource: "tasks",
+      documents: [
+        { id: "first", fields },
+        { id: "second", get fields() { void client.remove({ resource: "tasks", ids: ["first"] }); return fields; } },
+      ],
+    });
+    expect(await client.search({ resource: "tasks", query: "alpha" })).toEqual(["second"]);
+  });
+
+  it("leaves versions to an adapter the app passes to createSearchClient", async () => {
+    const client = createSearchClient({ adapter: new MemoryAdapter() });
+    expect(client.adapterInfo().capabilities?.versionedWrites).toBe(true);
+    expect(await writeWithVersions(client)).toEqual({
+      alpha: ["t1"], beta: [], gamma: [], alphaAtTheEnd: ["t1"], versionField: ["t1"], afterRemove: ["t1"],
+    });
+  });
+
   it("returns a SearchClient backed by MemoryAdapter", () => {
     const client = createMemorySearchClient();
     const info = client.adapterInfo();

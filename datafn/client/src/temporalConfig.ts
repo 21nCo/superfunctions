@@ -37,18 +37,66 @@ export function createClientTemporalConfig(
 }
 
 /**
+ * The timezones the periods and groupings of a query, or of a batch, are read
+ * in, with the instants this device reads in its dates given as text. Undefined
+ * when a timezone is the user's and `changes` are not known yet.
+ */
+export function queryTimezoneKey(
+  query: unknown,
+  temporal: DatafnClientTemporalConfig = {},
+  changes?: readonly DatafnTimezoneChangeRecord[],
+): string | undefined {
+  try {
+    const queries = (Array.isArray(query) ? query : [query]).map((entry) => entry ?? {});
+    const clauses = queries.flatMap(getTemporalClauses);
+    if (!clauses.length) return "";
+    const groups = clauses.filter(({ groupBy }) => groupBy);
+    const isUserGroup = groups.some((clause) => periodTimezone(clause, temporal) === "user");
+    if (!changes && (isUserGroup || readsUserTimezone(queries, temporal))) return undefined;
+
+    const config = createClientTemporalConfig(temporal, changes);
+    return JSON.stringify([
+      nameQueryTimezones(queries, config).flatMap(getTemporalClauses).map(({ timezone }) => timezone),
+      groups.map((clause) => periodTimezone(clause, temporal)),
+      // Only dates the caller gave: the current time would change the key on each read.
+      clauses.map(({ period, range }) =>
+        [period?.at, range?.start, range?.end].map((date) => instantOfText(date).at)),
+      // Each group is cut in the timezone of its own time. The app's resolver is
+      // left out: it may need the record, which only the grouping itself has.
+      isUserGroup && [
+        changes!.map(({ effectiveFrom, timezone }) => [effectiveFrom, timezone]),
+        fallbackTimezoneKey(temporal),
+      ],
+    ]);
+  } catch {
+    // The read of the query reports the error.
+    return "failed";
+  }
+}
+
+/**
  * Names the timezone each period of a query, or of a batch, is read in: the
  * clause's own, else the configured one, else UTC, with "user" resolved at the
  * period's instant. A date given as text becomes the instant this device reads
- * in it. Works on a copy; ranges and groupings stay as they are.
+ * in it. A week, also of a grouping, gets the configured first day unless it
+ * has its own. Works on a copy; the rest of ranges and groupings stays as it is.
  */
 export function nameQueryTimezones<T>(query: T, config: DatafnTemporalConfig): T {
   if (Array.isArray(query)) {
     return query.map((entry) => nameQueryTimezones(entry, config)) as T;
   }
-  if (!unnamedPeriods(query).length) return query;
+  const lacksWeekStart = (clause: DatafnTemporalClause): boolean =>
+    config.weekStartsOn !== undefined &&
+    typeof clause?.field === "string" &&
+    clause.weekStartsOn === undefined &&
+    (clause.period?.scale === "week" || clause.groupBy?.scale === "week");
+  if (!getTemporalClauses(query ?? {}).some((clause) => isUnnamedPeriod(clause) || lacksWeekStart(clause))) {
+    return query;
+  }
 
   const { temporal, resource } = query as Record<string, unknown>;
+  const nameClause = (clause: DatafnTemporalClause): DatafnTemporalClause =>
+    nameTimezone(lacksWeekStart(clause) ? { ...clause, weekStartsOn: config.weekStartsOn } : clause);
   const nameTimezone = (clause: DatafnTemporalClause): DatafnTemporalClause => {
     if (!isUnnamedPeriod(clause)) return clause;
     const { at, scale } = clause.period;
@@ -67,8 +115,8 @@ export function nameQueryTimezones<T>(query: T, config: DatafnTemporalConfig): T
   return {
     ...query,
     temporal: Array.isArray(temporal)
-      ? temporal.map(nameTimezone)
-      : nameTimezone(temporal as DatafnTemporalClause),
+      ? temporal.map(nameClause)
+      : nameClause(temporal as DatafnTemporalClause),
   };
 }
 
@@ -76,6 +124,24 @@ export function nameQueryTimezones<T>(query: T, config: DatafnTemporalConfig): T
 export function readsUserTimezone(query: unknown, config: DatafnTemporalConfig): boolean {
   if (Array.isArray(query)) return query.some((entry) => readsUserTimezone(entry, config));
   return unnamedPeriods(query).some((clause) => periodTimezone(clause, config) === "user");
+}
+
+/** Whether a query with these dates waits for the timezone changes before it is sent to the server. */
+export function waitsForTimezoneChanges(query: unknown, temporal?: DatafnClientTemporalConfig): boolean {
+  try {
+    return !!temporal && readsUserTimezone(query, temporal);
+  } catch {
+    return false;
+  }
+}
+
+/** The timezone of dates before the first change. An error here is not yet one of the query: the changes may cover all dates. */
+function fallbackTimezoneKey(temporal: DatafnClientTemporalConfig): string | undefined {
+  try {
+    return resolveTemporalFallbackTimezone(temporal);
+  } catch {
+    return "failed";
+  }
 }
 
 function unnamedPeriods(query: unknown): DatafnTemporalClause[] {
