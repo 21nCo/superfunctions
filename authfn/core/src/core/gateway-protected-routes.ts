@@ -95,7 +95,7 @@ export function createProtectedRouteHandler(
     const response = jsonError(request, error);
     const { code, details } = Object(error) as { code?: unknown; details?: { retryAfterSeconds?: unknown } };
     const seconds = details?.retryAfterSeconds;
-    if (code === 'AUTHFN_RATE_LIMITED' && Number.isSafeInteger(seconds) && Number(seconds) > 0) {
+    if (code === 'AUTHFN_RATE_LIMITED' && Number.isSafeInteger(seconds) && Number(seconds) >= 0) {
       response.headers.set('retry-after', String(seconds));
     }
     return response;
@@ -122,7 +122,8 @@ export function createProtectedRouteHandler(
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
       const { dropHeaders = [] } = decision;
       // Anything else would send on a header the backend must not get.
-      if (!Array.isArray(dropHeaders) || !dropHeaders.every((name) => HEADER_NAME.test(name))) {
+      // The copy has no holes, which `every` would skip.
+      if (!Array.isArray(dropHeaders) || ![...dropHeaders].every((name) => typeof name === 'string' && HEADER_NAME.test(name))) {
         throw new TypeError('dropHeaders must be a list of header names');
       }
       headers = withoutHeaders(headers, dropHeaders.map(plainHeader));

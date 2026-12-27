@@ -76,11 +76,23 @@ export function createAuthFnGatewayKeyAdmission(
     // The same answer as for an unknown key.
     if (key === null) throw new AuthFnUnauthenticatedError();
     const start = performance.now();
+    // Code that blocks the process also holds up the timer of `askInTime`.
+    const assertInTime = () => {
+      if (performance.now() - start >= AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
+    };
+    const { apiKeyAdmission } = config;
+    const timed = {
+      ...config,
+      // A request that was already refused for its time must not use up the key's limit.
+      apiKeyAdmission: apiKeyAdmission && ((check: Parameters<typeof apiKeyAdmission>[0]) => {
+        assertInTime();
+        return apiKeyAdmission(check);
+      })
+    };
     const verification = await askInTime(
       async () => {
-        const answer = await verifyApiKey(config, verifier, key, { requestId: eventRequestId(request) });
-        // Code that blocked the process also held up the timer.
-        if (performance.now() - start >= AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
+        const answer = await verifyApiKey(timed, verifier, key, { requestId: eventRequestId(request) });
+        assertInTime();
         return answer;
       },
       'The API key could not be verified',

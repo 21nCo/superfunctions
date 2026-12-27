@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthFnConfigError, type AuthFnRuntimeConfig } from 'authfn';
+import { AuthFnConfigError, AuthFnRateLimitedError, type AuthFnRuntimeConfig } from 'authfn';
 import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
 import {
   createApiKey,
@@ -246,6 +246,7 @@ describe('AuthFn gateway key admission', () => {
       return [response.headers.get('retry-after'), await refused(response, 429)];
     };
     expect(await answer({ code: 'rate_limited' })).toMatchObject([null, { code: 'AUTHFN_RATE_LIMITED', details: {} }]);
+    expect((await createGateway({}, undefined, () => { throw new AuthFnRateLimitedError(undefined, { retryAfterSeconds: 0 }); })('/v1/notes/1')).headers.get('retry-after')).toBe('0');
     expect(await answer({ code: 'usage_exceeded' })).toEqual([null, {
       code: 'AUTHFN_USAGE_EXCEEDED', message: 'The usage allowed for this API key is used up', retryable: false
     }]);
@@ -264,7 +265,7 @@ describe('AuthFn gateway key admission', () => {
       expect(await refused(await createGateway(changes())('/v1/notes/1', bearer(secret)), 500, [secret, '10.0.0.7'])).toEqual(UNVERIFIED);
     });
 
-    it('forwards nothing when the verification does not answer, also when it does later', async () => {
+    it('forwards and counts nothing when the verification does not answer in time, also when it does later', async () => {
       const { secret } = await issue();
       let answer!: () => void;
       const answered = new Promise<void>((resolve) => { answer = resolve; });
@@ -272,13 +273,19 @@ describe('AuthFn gateway key admission', () => {
       const { setTimeout: later } = globalThis;
       const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) =>
         later(run, ms === AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS ? 0 : ms)) as typeof setTimeout);
-      const send = createGateway({ database: Object.assign(Object.create(config.database), { findOne }) });
+      const admission = vi.fn<ApiKeyAdmission>(() => ({ code: 'admitted' }));
+      const send = createGateway({ database: Object.assign(Object.create(config.database), { findOne }), apiKeyAdmission: admission });
       const response = await send('/v1/notes/1', bearer(secret)).finally(() => timer.mockRestore());
       expect(findOne).toHaveBeenCalled();
       expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
+      const late = performance.now() + AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => late);
       answer();
-      await vi.waitFor(() => expect(verifications()).toHaveLength(1));
-      expect(received).toEqual([]);
+      // The key's scope, the key and its owner: the step comes next.
+      await vi.waitFor(() => expect(findOne).toHaveBeenCalledTimes(3));
+      await new Promise((resolve) => { later(resolve, 20); });
+      clock.mockRestore();
+      expect([admission.mock.calls, verifications(), received]).toEqual([[], [], []]);
     });
 
     it('forwards nothing when the process was blocked past the time limit', async () => {
@@ -300,7 +307,7 @@ describe('AuthFn gateway key admission', () => {
     });
   });
 
-  it.each(['authorization', ['authorization:'], [' authorization'], [undefined], null])('refuses a request when the headers to drop are %j', async (dropHeaders) => {
+  it.each(['authorization', ['authorization:'], [' authorization'], [undefined], new Array(1), null])('refuses a request when the headers to drop are %j', async (dropHeaders) => {
     const send = createGateway({}, undefined, () => ({ admitted: true, dropHeaders: dropHeaders as never }));
     expect(await refused(await send('/v1/notes/1', bearer('test-api-token')), 500)).toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR' });
   });
