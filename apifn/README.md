@@ -30,11 +30,11 @@ The `@apifn/cli` release adds commands for listing MCP tools and serving them
 over localhost HTTP. Exact pins stay aligned across the workspace npm packages.
 Publish in this order.
 
-1. `@apifn/core` **0.4.0**.
+1. `@apifn/core` **0.4.1**.
 2. `@apifn/collections` and `@apifn/mock` **0.0.9**, `@apifn/react` and
    `@apifn/svelte` **0.0.7**, `@apifn/snippets` **0.0.10**, `@apifn/contracts`
    **0.1.5**, and `@apifn/admin` **0.1.7**. These packages pin `@apifn/core`
-   **0.4.0**. Admin also requires the published `@superfunctions/admin`
+   **0.4.1**. Admin also requires the published `@superfunctions/admin`
    **^0.1.4** peer.
 3. `@apifn/sdk` **0.1.5** after Contracts, and `@apifn/docsfn` **0.1.4**
    after both renderers.
@@ -48,7 +48,7 @@ latest versions published on npm were `@apifn/core` **0.3.0**,
 and `@apifn/cli` **0.1.4**. `@apifn/react` and `@apifn/svelte` **0.0.7** and
 `@apifn/docsfn` **0.1.4** are already published with the Core **0.3.0** pin.
 Bump those three versions, and the renderer pins in `@apifn/docsfn`, before
-publishing them with Core **0.4.0**.
+publishing them with Core **0.4.1**.
 
 The reusable GitHub Actions workflow revision in the examples below pins
 published `@apifn/cli` **`0.1.2`** (matching both its
