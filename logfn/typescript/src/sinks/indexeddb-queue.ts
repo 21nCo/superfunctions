@@ -40,19 +40,18 @@ export class IndexedDbQueue {
     private readonly limit: number
   ) {}
 
-  private open(): Promise<IDBDatabase> {
-    if (this.closed) return Promise.reject(new Error("LogFn IndexedDB queue is closed"));
+  // One request at a time: `opening` is kept until the request settles, also
+  // when the callers were given up on, so retries do not pile up requests.
+  private async open(): Promise<IDBDatabase> {
+    if (this.closed) throw new Error("LogFn IndexedDB queue is closed");
+    if (this.opening) return this.opening;
     const forget = () => {
       this.opening = null;
     };
-    this.opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(DATABASE, 1);
+    const request = indexedDB.open(DATABASE, 1);
+    this.opening = new Promise<IDBDatabase>((resolve, reject) => {
       request.onupgradeneeded = () => {
         request.result.createObjectStore(STORE, { keyPath: "id", autoIncrement: true }).createIndex(INDEX, "queue");
-      };
-      request.onerror = () => {
-        clearTimeout(timer);
-        reject(request.error ?? new Error("LogFn IndexedDB queue could not be opened"));
       };
       let givenUp = false;
       const giveUp = () => {
@@ -61,10 +60,15 @@ export class IndexedDbQueue {
       };
       const timer = setTimeout(giveUp, OPEN_TIMEOUT_MS);
       request.onblocked = giveUp;
+      request.onerror = () => {
+        clearTimeout(timer);
+        forget();
+        reject(request.error ?? new Error("LogFn IndexedDB queue could not be opened"));
+      };
       request.onsuccess = () => {
         clearTimeout(timer);
         const database = request.result;
-        if (givenUp) {
+        if (givenUp && this.closed) {
           database.close();
           return;
         }
@@ -74,11 +78,9 @@ export class IndexedDbQueue {
           forget();
         };
         database.onclose = forget;
-        resolve(database);
+        if (givenUp) this.opening = Promise.resolve(database);
+        else resolve(database);
       };
-    }).catch((error: unknown) => {
-      forget();
-      throw error;
     });
     return this.opening;
   }
@@ -104,8 +106,15 @@ export class IndexedDbQueue {
     });
   }
 
-  /** Stores all events or none, then removes the oldest beyond the limit; `ids` are those of the events, in order */
-  add(events: LogEvent[], diagnostics?: WeakSet<LogEvent>): Promise<{ evicted: number; size: number; ids: number[] }> {
+  /**
+   * Stores all events or none, then removes the oldest beyond the limit.
+   * `evictedDiagnostics` are the diagnostic ones among the `evicted`; `ids` are
+   * those of the events, in order.
+   */
+  add(
+    events: LogEvent[],
+    diagnostics?: WeakSet<LogEvent>
+  ): Promise<{ evicted: number; evictedDiagnostics: number; size: number; ids: number[] }> {
     return this.run("readwrite", (store, decide) => {
       const write = crypto.getRandomValues(new Uint32Array(4)).join("-");
       const ids: number[] = [];
@@ -117,11 +126,14 @@ export class IndexedDbQueue {
       const count = index.count(this.name);
       count.onsuccess = () => {
         const evicted = Math.max(0, count.result - this.limit);
-        decide({ evicted, size: count.result - evicted, ids });
+        const size = count.result - evicted;
+        decide({ evicted, evictedDiagnostics: 0, size, ids });
         if (evicted === 0) return;
-        const oldest = index.getAllKeys(this.name, evicted);
+        const oldest = index.getAll(this.name, evicted);
         oldest.onsuccess = () => {
-          for (const id of oldest.result) store.delete(id);
+          const rows = oldest.result as StoredEvent[];
+          for (const { id } of rows) store.delete(id);
+          decide({ evicted, evictedDiagnostics: rows.filter((row) => row.diagnostic).length, size, ids });
         };
       };
     });

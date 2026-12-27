@@ -314,10 +314,12 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   const flushIntervalMs = nonNegative(options.flushIntervalMs, 1000, "flushIntervalMs");
   // A zero timeout would fail every attempt and drop every batch.
   const timeoutMs = positive(options.timeoutMs, 3000, "timeoutMs");
-  const permanentRejections: number[] = options.permanentRejections ?? [];
-  if (!Array.isArray(permanentRejections) || !permanentRejections.every((status) => REFUSAL_STATUSES.includes(status))) {
+  const declared: number[] = options.permanentRejections ?? [];
+  if (!Array.isArray(declared) || !declared.every((status) => REFUSAL_STATUSES.includes(status))) {
     throw new Error("sinkHttp: permanentRejections may only list 400, 413 and 422");
   }
+  // A copy: a later change of the caller's array must not delete stored events.
+  const permanentRejections = [...declared];
   const stored = options.offlineBuffer === "indexeddb" ? openStoredQueue(options, maxQueue) : null;
   const redact: PipelineStage = redactSecFn(options.redact);
   // What is sent is exactly what was redacted: JSON-safe values first, so
@@ -554,9 +556,10 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   // Durable mode (offlineBuffer "indexeddb"). Accepted events wait in `unsaved`
   // for the next write and are sent only once stored; `queue` stays empty.
   const unsaved: LogEvent[] = [];
-  // About the next write: events that no longer fit in it, and whether it was
-  // asked for by more than diagnostics (see `feedback`).
+  // About the next write: events that no longer fit in it, whether these are
+  // more than diagnostics (see `feedback`), and whether it was asked for by more.
   let unsavedOverflow = 0;
+  let unsavedOverflowIndependent = false;
   let unsavedIndependent = false;
   let writing = 0;
   let lastWrite: Promise<void> = Promise.resolve();
@@ -575,7 +578,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   let progress = 0;
   const progressWaiters: Array<() => void> = [];
   // The stored events that are affected when the store fails now
-  let delivering: Pick<StoredFailure, "ids" | "unread"> = { ids: [], unread: 0 };
+  let delivering: Pick<StoredFailure, "ids" | "unread" | "diagnostic"> = { ids: [], unread: 0 };
   // Whether onError knows that flush() cannot read the store. It is not called
   // for that again until a flush() can: it may itself call flush().
   let unreadableReported = false;
@@ -609,20 +612,24 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
       nextWrite = null;
       const events = unsaved.splice(0);
       const overflow = unsavedOverflow;
+      const overflowIndependent = unsavedOverflowIndependent;
       // A write of diagnostics alone calls no callback, which would log again.
       const fromFeedback = !unsavedIndependent;
       unsavedOverflow = 0;
+      unsavedOverflowIndependent = false;
       unsavedIndependent = false;
       writing = events.length;
       const before = toStore - events.length;
       try {
-        const { evicted, size, ids } = await queueStore.add(events, feedback);
+        const { evicted, evictedDiagnostics, size, ids } = await queueStore.add(events, feedback);
         storedSize = size;
         for (const running of flushes) {
           for (const id of ids.slice(0, Math.max(0, running.position - before))) running.written.add(id);
         }
         storedDiagnostics += events.filter((event) => feedback.has(event)).length;
-        drop(overflow + evicted, "queue_full", fromFeedback);
+        // Nor is the loss of diagnostics alone reported, whoever displaced them.
+        const lostIndependent = overflowIndependent || evicted > evictedDiagnostics;
+        drop(overflow + evicted, "queue_full", fromFeedback || !lostIndependent);
       } catch (error) {
         writeFailures += 1;
         writeError = toError(error);
@@ -644,7 +651,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     storedInFlight = rows.length;
     try {
       const failure = await deliver(rows.map((row) => row.event));
-      return failure && { ...failure, diagnostic: rows.every((row) => row.diagnostic), ...delivering };
+      return failure && { ...failure, ...delivering };
     } finally {
       storedInFlight = 0;
     }
@@ -686,7 +693,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
           continue;
         }
         const last = rows[rows.length - 1].id;
-        delivering = { ids: rows.map((row) => row.id), unread: Infinity };
+        const diagnostic = rows.every((row) => row.diagnostic);
+        delivering = { ids: rows.map((row) => row.id), unread: Infinity, diagnostic };
         const failure = await deliverRows(rows);
         if (failure?.refusal && rows.length > 1) {
           if (last < end) ends.push(last);
@@ -911,9 +919,13 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
       }
       if (stored) {
         // Counted once the write succeeds; else the calls reject instead.
-        if (excess > 0 && write) unsavedOverflow += excess;
-        else drop(excess, "queue_full");
-        unsavedOverflow += unsaved.splice(0, unsaved.length - maxQueue).length;
+        if (excess > 0 && write) {
+          unsavedOverflow += excess;
+          if (!(reportingError || reportingDrop || callingFetch)) unsavedOverflowIndependent = true;
+        } else drop(excess, "queue_full");
+        const overflow = unsaved.splice(0, Math.max(0, unsaved.length - maxQueue));
+        unsavedOverflow += overflow.length;
+        if (overflow.some((event) => !feedback.has(event))) unsavedOverflowIndependent = true;
         return write;
       }
       trimQueue();

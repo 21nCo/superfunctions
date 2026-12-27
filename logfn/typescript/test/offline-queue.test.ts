@@ -1,6 +1,6 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createLogger, sinkHttp, type HttpSinkOptions, type HttpSinkRequest, type LogEvent } from "../src/index.js";
+import { createLogger, sinkHttp, type HttpSink, type HttpSinkOptions, type HttpSinkRequest, type LogEvent } from "../src/index.js";
 import { IndexedDbQueue, type StoredEvent } from "../src/sinks/indexeddb-queue.js";
 
 const URL = "https://logs.example.com/ingest";
@@ -17,18 +17,22 @@ const event = (msg: string, ctx?: Record<string, unknown>): LogEvent => ({
 const messages = (rows: StoredEvent[]) => rows.map((row) => row.event.msg);
 const sentIn = (request: HttpSinkRequest) => (JSON.parse(request.body) as { events: LogEvent[] }).events.map((e) => e.msg);
 
+// Set while a test is cleaned up: a collector then accepts what is left at once.
+let cleaningUp = false;
+
 /** A collector whose answer to each request is chosen from the messages in it */
 function collector(status: (sent: string[], call: number) => number | Promise<number> = () => 202) {
   const requests: string[][] = [];
   const fetch = vi.fn(async (_url: string, init: HttpSinkRequest) => {
     const sent = sentIn(init);
     requests.push(sent);
-    const code = await status(sent, requests.length);
+    const code = cleaningUp ? 202 : await status(sent, requests.length);
     return { ok: code < 300, status: code };
   });
   return { fetch, requests };
 }
 
+const sinks: HttpSink[] = [];
 function offlineSink(options: Partial<HttpSinkOptions> = {}) {
   const errors: string[] = [];
   const sink = sinkHttp({
@@ -39,6 +43,7 @@ function offlineSink(options: Partial<HttpSinkOptions> = {}) {
     onError: (error) => errors.push(error.message),
     ...options,
   });
+  sinks.push(sink);
   return { sink, errors };
 }
 
@@ -67,8 +72,12 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await Promise.all(queues.splice(0).map((queue) => queue.close()));
   vi.useRealTimers();
+  // Ends the retries of sinks whose collector failed, while the mocks still stand.
+  cleaningUp = true;
+  await Promise.allSettled(sinks.splice(0).map((sink) => sink.close()));
+  cleaningUp = false;
+  await Promise.all(queues.splice(0).map((queue) => queue.close()));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -138,24 +147,51 @@ describe("IndexedDbQueue", () => {
     await expect(queue.acknowledge([])).rejects.toThrow("closed");
   });
 
-  it.each<[string, (request: IDBOpenDBRequest) => void]>([
+  describe.each<[string, (request: IDBOpenDBRequest) => void]>([
     ["reports it is blocked", (request) => request.onblocked!({} as IDBVersionChangeEvent)],
     ["gets no answer in time", () => vi.advanceTimersByTime(10_000)],
-  ])("gives up an open that %s and closes a connection that arrives later", async (_name, block) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const request = {} as IDBOpenDBRequest;
-    vi.spyOn(indexedDB, "open").mockReturnValueOnce(request);
-    const queue = openQueue("blocked");
-    const write = queue.add([event("one")]);
-    block(request);
-    await expect(write).rejects.toThrow("blocked");
-    const close = vi.fn();
-    Object.assign(request, { result: { close } });
-    request.onsuccess!({} as Event);
-    expect(close).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
-    await queue.add([event("two")]);
-    expect(messages(await queue.batch(10))).toEqual(["two"]);
+  ])("an open that %s", (_name, block) => {
+    async function givenUp() {
+      await openQueue("other").add([event("creates the database")]);
+      const database = await new Promise<IDBDatabase>((resolve) => {
+        const real = indexedDB.open("logfn-http-queue", 1);
+        real.onsuccess = () => resolve(real.result);
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const request = { result: database } as unknown as IDBOpenDBRequest;
+      const open = vi.spyOn(indexedDB, "open").mockReturnValueOnce(request);
+      const queue = openQueue("blocked");
+      const write = queue.add([event("one")]);
+      block(request);
+      await expect(write).rejects.toThrow("blocked");
+      vi.useRealTimers();
+      return { queue, request, open, close: vi.spyOn(database, "close") };
+    }
+
+    it("is given up, but not asked for again, and used once it succeeds", async () => {
+      const { queue, request, open } = await givenUp();
+      for (let retry = 0; retry < 3; retry++) await expect(queue.tail()).rejects.toThrow("blocked");
+      expect(open).toHaveBeenCalledTimes(1);
+      request.onsuccess!({} as Event);
+      await queue.add([event("two")]);
+      expect(messages(await queue.batch(10))).toEqual(["two"]);
+      expect(open).toHaveBeenCalledTimes(1);
+    });
+
+    it("is asked for again once it has failed", async () => {
+      const { queue, request, open } = await givenUp();
+      request.onerror!({} as Event);
+      await queue.add([event("two")]);
+      expect(messages(await queue.batch(10))).toEqual(["two"]);
+      expect(open).toHaveBeenCalledTimes(2);
+    });
+
+    it("closes a connection that arrives after the queue was closed", async () => {
+      const { queue, request, close } = await givenUp();
+      await queue.close();
+      request.onsuccess!({} as Event);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
   });
 });
 
@@ -325,6 +361,16 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     expect(sink.stats()).toMatchObject({ queued: 0, sent: 3, dropped: 0 });
   });
 
+  it("keeps the permanent rejections it was created with", async () => {
+    const permanentRejections: Array<400 | 413 | 422> = [413];
+    const { sink } = offlineSink({ fetch: collector(() => 422).fetch, permanentRejections });
+    permanentRejections.push(422);
+    sink([event("kept")]);
+    await expect(sink.flush()).rejects.toThrow("HTTP 422");
+    expect(messages(await sinkQueue().batch(10))).toEqual(["kept"]);
+    expect(sink.stats().dropped).toBe(0);
+  });
+
   it("only accepts statuses about the events as permanent rejections", () => {
     expect(() => offlineSink({ permanentRejections: [503 as 400] })).toThrow("permanentRejections");
   });
@@ -482,15 +528,26 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
   it("close rejects when an event could not be stored during the call, and can be retried", async () => {
     await sinkQueue().add([event("older")]);
     vi.spyOn(IndexedDbQueue.prototype, "add").mockRejectedValueOnce(new Error("quota exceeded"));
-    const { fetch, requests } = collector((_sent, call) => (call === 1 ? 503 : 202));
+    const { fetch, requests } = collector();
     const { sink } = offlineSink({ fetch });
     sink([event("lost")]);
-    await expect(sink.close()).rejects.toThrow("HTTP 503");
-    expect(sink.stats()).toMatchObject({ queued: 1, dropped: 0 });
+    await expect(sink.close()).rejects.toThrow("quota exceeded");
+    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, dropped: 0 });
     sink([event("late")]);
     await sink.close();
-    expect(requests).toEqual([["older"], ["older"]]);
+    expect(requests).toEqual([["older"]]);
     expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, droppedByReason: { closed: 1, delivery_failed: 0 } });
+  });
+
+  it("close can be retried after a failed delivery", async () => {
+    const { fetch, requests } = collector((_sent, call) => (call === 1 ? 503 : 202));
+    const { sink } = offlineSink({ fetch });
+    sink([event("one")]);
+    await expect(sink.close()).rejects.toThrow("HTTP 503");
+    expect(sink.stats()).toMatchObject({ queued: 1, dropped: 0 });
+    await sink.close();
+    expect(requests).toEqual([["one"], ["one"]]);
+    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1 });
   });
 
   it("counts a failed delivery as a failed flush of the logger", async () => {
@@ -664,17 +721,16 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
   });
 
   it("waits before it retries by itself, however many events arrive", async () => {
-    const timeouts = vi.spyOn(globalThis, "setTimeout");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { fetch } = collector(() => 503);
-    const { sink } = offlineSink({ fetch, batch: 1, flushIntervalMs: 1 });
+    const { sink, errors } = offlineSink({ fetch, batch: 1, flushIntervalMs: 1 });
     sink([event("one")]);
-    await vi.waitFor(() => expect(timeouts.mock.calls.some(([, ms]) => ms === 30_000)).toBe(true));
+    await vi.waitFor(() => expect(errors).toEqual(["HTTP 503"]));
     for (const msg of ["two", "three"]) sink([event(msg)]);
     await vi.waitFor(() => expect(sink.stats().queued).toBe(3));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(25_000);
     expect(fetch).toHaveBeenCalledTimes(1);
-    const [retry] = timeouts.mock.calls.find(([, ms]) => ms === 30_000)!;
-    (retry as () => void)();
+    await vi.advanceTimersByTimeAsync(5_000);
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     await expect(sink.close()).rejects.toThrow("HTTP 503");
   });
@@ -712,6 +768,39 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(requests).toHaveLength(4);
     await sink.close();
+  });
+
+  it("calls onDrop for displaced events unless all of them were logged by callbacks", async () => {
+    const diagnostics = [event("diagnostic 1"), event("diagnostic 2"), event("diagnostic 3")];
+    await sinkQueue().add(diagnostics, new WeakSet(diagnostics));
+    const onDrop = vi.fn();
+    const { sink } = offlineSink({ fetch: collector().fetch, maxQueue: 3, onDrop });
+    await sink([event("one"), event("two")]);
+    expect(sink.stats().droppedByReason.queue_full).toBe(2);
+    expect(onDrop).not.toHaveBeenCalled();
+    await sink([event("three"), event("four")]);
+    expect(onDrop.mock.calls).toEqual([[2, "queue_full"]]);
+  });
+
+  it("calls no onDrop for diagnostics that did not fit in the next write", async () => {
+    const onDrop = vi.fn();
+    const onError = () => void sink([event("diagnostic 1"), event("diagnostic 2")]);
+    const { sink } = offlineSink({ fetch: collector().fetch, maxQueue: 2, redact: unreadable(), onError, onDrop });
+    await sink([event("unreadable"), event("one")]);
+    expect(sink.stats().droppedByReason).toMatchObject({ queue_full: 1, redaction_failed: 1 });
+    expect(onDrop.mock.calls).toEqual([[1, "redaction_failed"]]);
+    expect(messages(await sinkQueue().batch(10))).toEqual(["diagnostic 2", "one"]);
+  });
+
+  it("does not call onError when the removal of what a callback logged fails", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const diagnostic = event("diagnostic");
+    await sinkQueue().add([diagnostic], new WeakSet([diagnostic]));
+    vi.spyOn(IndexedDbQueue.prototype, "acknowledge").mockRejectedValueOnce(new Error("ack failed"));
+    const { sink, errors } = offlineSink({ fetch: collector().fetch });
+    await expect(sink.flush()).rejects.toThrow("ack failed");
+    expect(errors).toEqual([]);
+    expect(log).toHaveBeenCalledTimes(1);
   });
 
   it("calls no callback again for the loss of what a callback logged", async () => {
