@@ -70,6 +70,7 @@ export function ownedPostgresStorage(url: string): StorageAdapter {
   let end: (() => Promise<void>) | undefined;
   let opening: Promise<void> | undefined;
   let closed = false;
+  const openingCalls = new Set<Promise<unknown>>();
 
   // Built now, so what it declares is fixed now. It leaves its database untouched until the first query.
   const adapter = new PostgresAdapter(
@@ -98,12 +99,22 @@ export function ownedPostgresStorage(url: string): StorageAdapter {
     return database ? undefined : ready();
   });
 
+  const duringOpen = <Result>(operation: () => Promise<Result>): Promise<Result> => {
+    if (database) return operation();
+    const call = operation();
+    openingCalls.add(call);
+    const remove = () => openingCalls.delete(call);
+    void call.then(remove, remove);
+    return call;
+  };
+
+  const withDatabase = <Result>(operation: () => Promise<Result>): Promise<Result> =>
+    duringOpen(() => database ? operation() : ready().then(operation));
+
   const forward = <Input, Result>(method: (input: Input) => Promise<Result>, capture: (input: Input) => Input) => async (input: Input) => {
     checkOpen();
-    if (database) return method.call(adapter, input);
-    const given = capture(input);
-    await ready();
-    return method.call(adapter, given);
+    const given = database ? input : capture(input);
+    return withDatabase(() => method.call(adapter, given));
   };
 
   return {
@@ -111,14 +122,13 @@ export function ownedPostgresStorage(url: string): StorageAdapter {
     excludesSources: adapter.excludesSources,
     async close() {
       closed = true;
-      // A call that is still opening the connection reports its own failure.
-      await opening?.catch(() => {});
+      // Drizzle and postgres.js can defer dispatch after the connection is ready.
+      await Promise.allSettled(openingCalls);
       await adapter.close();
     },
     async transaction(operation) {
       checkOpen();
-      if (!database) await ready();
-      return adapter.transaction(operation);
+      return withDatabase(() => adapter.transaction(operation));
     },
     insertMemories: forward(adapter.insertMemories, inputs => inputs.map(captureInsert)),
     insertRelationships: forward(adapter.insertRelationships, inputs => inputs.map(captureRelationship)),
@@ -130,21 +140,20 @@ export function ownedPostgresStorage(url: string): StorageAdapter {
       // The adapter checks the revision and removes relationships after the row lock.
       const given = captureDelete(input);
       checkOpen();
-      if (!database) await ready();
-      return adapter.deleteMemory(given);
+      return withDatabase(() => adapter.deleteMemory(given));
     },
     getSourceState: forward(adapter.getSourceState, input => requireSourceScope(input).scope),
     async replaceSource(input) {
       checkOpen();
-      return adapter.replaceSource(input);
+      return duringOpen(() => adapter.replaceSource(input));
     },
     async replaceSourceIfChanged(input) {
       checkOpen();
-      return adapter.replaceSourceIfChanged(input);
+      return duringOpen(() => adapter.replaceSourceIfChanged(input));
     },
     async deleteSource(input) {
       checkOpen();
-      return adapter.deleteSource(input);
+      return duringOpen(() => adapter.deleteSource(input));
     },
   };
 }

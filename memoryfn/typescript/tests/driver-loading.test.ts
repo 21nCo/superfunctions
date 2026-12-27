@@ -36,7 +36,9 @@ function standIn(server: PGlite) {
   const connect = (on: Sql, depth = 0): Record<string, unknown> => ({
     options: { parsers: {}, serializers: {} },
     unsafe(query: string, params: unknown[] = []) {
-      const run = (rowMode: 'array' | 'object') => {
+      const run = async (rowMode: 'array' | 'object') => {
+        // postgres.js yields before handing a query to its connection pool.
+        await Promise.resolve();
         checkOpen();
         statements.push({ query, params });
         return on.query<any>(query, params, { rowMode, parsers }).then(result => result.rows);
@@ -137,9 +139,13 @@ describe('storage.url', () => {
   it('ends a connection that is still opening', async () => {
     const storage = urlStorage();
     const first = storage.getMemory({ ...scope, id: id(1) });
-    const [result] = await Promise.all([first, storage.close()]);
+    const second = storage.getSourceState(source);
+    const closing = storage.close();
+    const late = expect(storage.getMemory({ ...scope, id: id(2) })).rejects.toThrow('MEMORY_STORAGE_CLOSED');
+    const [result, sourceState] = await Promise.all([first, second, closing, late]);
     expect(current.client.end).toHaveBeenCalledTimes(1);
     expect(result).toBeNull();
+    expect(sourceState).toBeNull();
   });
 
   it('rejects a blank tenant on the first forget before reading tag entries', async () => {
