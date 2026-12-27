@@ -52,7 +52,7 @@ function scheduleAfterFrame(run: () => void): void {
  * An abort of `signal` cancels a wait before the query is sent again, and
  * `onWait` is called when such a wait starts. `preparedQuery`, the query an
  * earlier try reported, is run as it is, without the plugins' hooks.
- * `onLocalDates` is called before dates are read from storage.
+ * `onDatesRead` tells before dates are read whether storage alone gives them.
  */
 export type ObservedQueryRunner = (
   query: unknown,
@@ -60,7 +60,7 @@ export type ObservedQueryRunner = (
   signal?: AbortSignal,
   onWait?: () => void,
   preparedQuery?: unknown,
-  onLocalDates?: () => void,
+  onDatesRead?: (fromStorage: boolean) => void,
 ) => Promise<unknown>;
 
 /** What a signal's read returns when its rate-limit wait was cancelled. */
@@ -75,10 +75,11 @@ export const TIMEZONE_CHANGED = "timezone-changed";
 /** The timezones the dates of a signal's query are read in. */
 export type SignalTimezones = {
   /**
-   * Names them for one or more queries; undefined while they are not known.
-   * With `alsoUnfinished`, those of a read from storage meanwhile count too.
+   * Names them for one or more queries, read from storage or by the server;
+   * undefined while they are not known. With `alsoUnfinished`, those known
+   * while the recorded timezone changes still load count too.
    */
-  keyOf(queries: readonly unknown[], alsoUnfinished?: boolean): string | undefined;
+  keyOf(queries: readonly unknown[], fromStorage: boolean, alsoUnfinished: boolean): string | undefined;
   /** Whether a query waits for the recorded timezone changes before it is sent to the server. */
   waitsForChanges(query: unknown): boolean;
   /** Lets the client find the signals whose timezones have changed. */
@@ -660,15 +661,17 @@ function createQuerySignal<T>(
   // One key for each of them: the plugins' query may name its timezone while
   // that of the caller's is not known.
   let timezoneKeys: Array<string | undefined> = [];
-  // Whether this signal has read dates from storage, maybe with timezone
-  // changes that were still loading. Such a read does not settle its timezones.
+  // Whether storage gives the dates, maybe while the timezone changes still
+  // load. Such a read does not settle the timezones.
   let hasLocalDates = false;
   let areTimezonesSettled = false;
-  // A query sent without waiting for the changes follows what is known of them from the start.
-  const readTimezoneKeys = () => datedQueries.map((query) =>
-    timezones?.keyOf([query], hasLocalDates || !timezones.waitsForChanges(query)));
+  // A query sent without waiting for the changes follows those in storage from the start.
+  const readTimezoneKeys = () => datedQueries.map((query) => {
+    const waits = !hasLocalDates && !!timezones?.waitsForChanges(query);
+    return timezones?.keyOf([query], !waits, !waits);
+  });
   const readTimezonesSettled = () =>
-    datedQueries.length > 0 && timezones?.keyOf([datedQueries[datedQueries.length - 1]]) !== undefined;
+    datedQueries.length > 0 && timezones?.keyOf([datedQueries[datedQueries.length - 1]], hasLocalDates, false) !== undefined;
   let outdated = false;
   // One controller per running read; aborting it cancels a rate-limit wait.
   // The value is the query the plugins produced, once they have.
@@ -713,8 +716,11 @@ function createQuerySignal<T>(
             waitedSinceSettled = true;
           },
           preparedQuery,
-          () => {
-            hasLocalDates = true;
+          (fromStorage) => {
+            if (hasLocalDates === fromStorage) return;
+            hasLocalDates = fromStorage;
+            // The rows to come are of the other history, so there is nothing to compare yet.
+            timezoneKeys = [];
           },
         );
       } catch (error: any) {

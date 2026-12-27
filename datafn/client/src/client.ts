@@ -73,7 +73,7 @@ import {
 } from "./export.js";
 import { CrossTabRelay } from "./crossTab.js";
 import { combineSignals, emptySignal, mapSignal } from "./signals/derived.js";
-import { createTemporalApi, STORAGE_CLEARED, type DatafnTemporalApi } from "./temporal.js";
+import { createTemporalApi, type DatafnTemporalApi } from "./temporal.js";
 import {
   createClientTemporalConfig,
   queryTimezoneKey,
@@ -602,12 +602,6 @@ type ClientLifecycle = {
   /** Called when there were any, or a signal now knows its timezones, for the live signals to follow. */
   onTimezonesChanged?: () => void;
 };
-
-/** Whether a sync event tells that offline edits of timezone changes were repaired. */
-function isTimezoneRepair(context: unknown): boolean {
-  const { phase, resources } = (context ?? {}) as { phase?: unknown; resources?: unknown };
-  return phase === "reconcile" && Array.isArray(resources) && resources.includes(TIMEZONE_CHANGE_RESOURCE_NAME);
-}
 
 /** Builds a one-shot client used by the context-switching facade. */
 /** How many live clients use each storage adapter, so only the last one closes it. */
@@ -1657,18 +1651,11 @@ function _buildRawClient<S extends DatafnSchema>(
     // Subscribe to mutation_applied events and relay them to other tabs
     // Exclude: silent mutations (they don't emit events) and fromRemoteTab events (prevent echo)
     eventBus.subscribe((event) => {
-      if ((event as any).fromRemoteTab) return; // Don't relay events from other tabs
-      if (event.type === "mutation_applied") {
-        crossTabRelay!.broadcast(event);
-      } else if (
-        event.type === "sync_applied" && event.action === "delete" &&
-        event.resource === TIMEZONE_CHANGE_RESOURCE_NAME
+      if (
+        event.type === "mutation_applied" &&
+        !(event as any).fromRemoteTab // Don't relay events from other tabs
       ) {
-        // Every date is read in these. Other tabs follow it as a delete of the row.
-        crossTabRelay!.broadcast({ ...event, type: "mutation_applied" });
-      } else if (event.type === "sync_applied" && isTimezoneRepair(event.context)) {
-        // The server's row may be back after such a delete.
-        crossTabRelay!.broadcast({ ...event, type: "mutation_applied", resource: TIMEZONE_CHANGE_RESOURCE_NAME });
+        crossTabRelay!.broadcast(event);
       }
     });
   }
@@ -1687,7 +1674,7 @@ function _buildRawClient<S extends DatafnSchema>(
    * plugins transformed it. An abort of `signal` cancels a rate-limit wait;
    * `onWait` is called when one starts. `preparedQuery` is the query an earlier
    * try of this read observed; it runs without the plugins' hooks.
-   * `onLocalDates` is called before dates are read from storage.
+   * `onDatesRead` tells before dates are read whether storage alone gives them.
    */
   const runQuery = async (
     q: unknown | unknown[],
@@ -1695,13 +1682,14 @@ function _buildRawClient<S extends DatafnSchema>(
     signal?: AbortSignal,
     onWait?: () => void,
     preparedQuery?: unknown,
-    onLocalDates?: () => void,
+    onDatesRead?: (fromStorage: boolean) => void,
   ) => {
     guardDestroyed();
     await awaitNativeBridgeReady();
     await searchProviderInitPromise;
     await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
     await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
+    let isSent = false;
     return executeQuery(
       remote,
       q,
@@ -1716,8 +1704,10 @@ function _buildRawClient<S extends DatafnSchema>(
       (send, signals) => retryQuery(send, [...signals, signal, lifetime.signal], onWait),
       preparedQuery,
       (forRemote) => {
+        // Stored rows may be added to an answer of the server.
+        isSent ||= forRemote;
+        onDatesRead?.(!isSent);
         if (forRemote) return timezoneChangesForRemoteRead(signal);
-        onLocalDates?.();
         return temporalApi.timezoneChangesForLocalRead();
       },
     );
@@ -1921,12 +1911,6 @@ function _buildRawClient<S extends DatafnSchema>(
         debouncerMap.discard();
         if (syncEngine) await syncEngine.clearLocalStorage();
         else await resolvedStorage.clearAll();
-        temporalApi.forgetWrites();
-        // Tabs on the same storage may still count a timezone change that is gone now.
-        crossTabRelay?.broadcast({
-          type: "mutation_applied", resource: TIMEZONE_CHANGE_RESOURCE_NAME,
-          action: STORAGE_CLEARED, timestampMs: getTimestamp(),
-        });
 
         // 2. Reset hydration states
         // clearAll() already cleared the hydration state metadata, so all resources
@@ -2556,8 +2540,8 @@ function _buildRawClient<S extends DatafnSchema>(
     lifetime.signal,
     (query) => canQueryRunLocally(query, schema, resolvedStorage, nativeSyncConfig?.remoteMode),
     {
-      keyOf: (queries, alsoUnfinished) =>
-        queryTimezoneKey(queries, config.temporal, temporalApi.knownTimezoneChanges(alsoUnfinished)),
+      keyOf: (queries, fromStorage, alsoUnfinished) =>
+        queryTimezoneKey(queries, config.temporal, temporalApi.knownTimezoneChanges(fromStorage, alsoUnfinished)),
       waitsForChanges: (query) => waitsForTimezoneChanges(query, config.temporal),
       follow: followTimezones,
     },

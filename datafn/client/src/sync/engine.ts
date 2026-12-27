@@ -16,9 +16,7 @@ import type { ChangelogUpdate, DatafnChangelogEntry, DatafnStorageAdapter } from
 import type { DatafnRemoteAdapter, DatafnSyncConfig } from "../client.js";
 import type { EventBus } from "../events/bus.js";
 import type { DatafnFieldSchema, DatafnSchema, DatafnPlugin, SearchProvider } from "@datafn/core";
-import {
-  enumerateJoinStoreKeys, getJoinStoreKey, getRelationKeyName, TIMEZONE_CHANGE_RESOURCE_NAME,
-} from "@datafn/core";
+import { enumerateJoinStoreKeys, getJoinStoreKey, getRelationKeyName } from "@datafn/core";
 import {
   applyCloneResult,
   applyPullResult,
@@ -27,7 +25,6 @@ import {
   type CloneResult,
   type PullResult,
 } from "./apply.js";
-import { emitTimezoneDeletes } from "./timezoneDeletes.js";
 import { computeBackoffDelay, retryRateLimitedClone } from "../remote/rate-limit-retry.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
 import { CLEAR_EPOCH_CURSOR, REPAIR_EPOCH_CURSOR } from "../storage.js";
@@ -61,9 +58,6 @@ const LEGACY_RECEIPT_CUTOFF = "(legacy-receipt-cutoff)";
 
 const OUTBOX_CONTEXT_CHANGED = Symbol("outbox-context-changed");
 const MAX_REPAIR_TIMER_RETRIES = 6;
-
-/** The fields without which a timezone change cannot count. */
-const TIMEZONE_CHANGE_FIELDS = ["timezone", "effectiveFrom", "recordedAt"];
 
 /** A repair finished while a snapshot was being read, so the snapshot is stale. */
 class RepairEpochChanged extends Error {
@@ -1655,7 +1649,6 @@ export class SyncEngine {
             }, busy ? 1_000 : 0);
             break;
           }
-          emitTimezoneDeletes(this.eventBus, lastResult, "pull", this.getTimestamp);
           if (this.searchProvider && !isNativeBackedSearchProvider(this.searchProvider) && lastResult) {
             if (lastResult.records) {
               for (const [resource, records] of Object.entries(lastResult.records as Record<string, unknown[]>)) {
@@ -2293,9 +2286,6 @@ export class SyncEngine {
           for (const id of deletes) if (errors.get(id)?.retryable !== false) ambiguousDeletes.add(id);
         }
         const updates: ChangelogUpdate[] = [];
-        const refusedTimezones: DatafnChangelogEntry[] = [];
-        const laterEdits = async (entry: DatafnChangelogEntry) => (await this.readOutbox()).filter((later) =>
-          later.seq > entry.seq && targetKey(later) === targetKey(entry) && !later.settled && !later.repairPending);
         for (const entry of await liveBatch()) {
           const id = getChangelogMutationId(entry);
           if (!id || settled.has(id) || refused.has(id)) continue;
@@ -2303,11 +2293,6 @@ export class SyncEngine {
           const deletes = compacted.replacingDeleteIdsByMutationId.get(id) ?? [];
           const successors = compacted.supersedingWriteIdsByMutationId.get(id) ?? [];
           const superseded = [...deletes, ...successors].some((successor) => applied.has(successor));
-          const isRefusedTimezone = error?.retryable === false && !applied.has(id) && !superseded &&
-            entry.mutation.resource === TIMEZONE_CHANGE_RESOURCE_NAME;
-          if (isRefusedTimezone && ["insert", "merge", "replace"].includes(entry.mutation.operation as string)) {
-            refusedTimezones.push(entry);
-          }
           const cutoffIds = (candidate: string) => errors.get(candidate)?.retryable === false &&
             errors.get(candidate)?.message?.endsWith(LEGACY_RECEIPT_CUTOFF);
           if (applied.has(id) || superseded) {
@@ -2317,11 +2302,7 @@ export class SyncEngine {
               [...deletes].some((candidate) => cutoffIds(candidate) || ambiguousDeletes.has(candidate)) ||
               (entry.mutation.operation === "delete" && error?.retryable !== false &&
                 batchPending.some((later) => later.seq > entry.seq && targetKey(later) === targetKey(entry) &&
-                  applied.has(getChangelogMutationId(later)))) ||
-              // Only the server can tell which timezone change it has after a conflict or a refused edit,
-              // and a later edit may hold just some fields: it waits until the server's row is back.
-              (isRefusedTimezone && (error.code === "CONFLICT" || entry.mutation.operation !== "insert" ||
-                (await laterEdits(entry)).length > 0))) {
+                  applied.has(getChangelogMutationId(later))))) {
             // Preserve ambiguous compacted writes for repair. Replaying them
             // could resurrect a deleted record or delete a confirmed recreate.
             refused.add(id);
@@ -2332,20 +2313,8 @@ export class SyncEngine {
             updates.push({ seq: entry.seq, settled: true, retryAfter: undefined });
           }
         }
-        // Every date is read in the stored timezone changes, so a refused one may not stay, not even
-        // until a repair has read the server's. First, as a settled entry is not looked at again
-        // after a restart.
-        const refusedIds = refusedTimezones.map(({ mutation }) => mutation.id as string);
-        for (const entry of refusedTimezones) {
-          await this.storage.deleteRecord(TIMEZONE_CHANGE_RESOURCE_NAME, entry.mutation.id as string);
-          // Later edits of it, made while the request was under way, are still to be sent.
-          for (const later of await laterEdits(entry)) if (!later.staging) await this.reapplyEdit(later);
-        }
         await this.updateOutbox(updates);
         await this.clearSettledPrefix();
-        emitTimezoneDeletes(this.eventBus, {
-          ok: true, records: {}, deleted: { [TIMEZONE_CHANGE_RESOURCE_NAME]: refusedIds }, cursors: {},
-        }, "reconcile", this.getTimestamp);
       });
       let pushResult = await this.pushWithRetries(mutations, batchClientId, retryUntil, beforeSend, persistResult, markSent);
       if (pushResult === PUSH_AGE_LIMIT_REACHED) {
@@ -2571,7 +2540,6 @@ export class SyncEngine {
       try {
         await includeMissingSnapshotRows(this.storage, snapshot);
         await applyPullResult(this.storage, snapshot.changes);
-        emitTimezoneDeletes(this.eventBus, snapshot.changes, "reconcile", this.getTimestamp);
         for (const entry of outbox) {
           if (entry.settled || entry.repairPending || entry.staging) continue;
           const target = changelogTarget(entry);
@@ -2582,8 +2550,20 @@ export class SyncEngine {
             rejected.push(entry);
             continue;
           }
+          try {
+            await validateOfflineMutation(this.storage, this.schema, entry.mutation);
+          } catch (error) {
+            const code = (error as { code?: unknown } | null)?.code;
+            if (code !== "NOT_FOUND" && code !== "RELATION_RESTRICTED" &&
+                code !== "DFQL_UNKNOWN_RELATION" && code !== "DFQL_UNSUPPORTED" && code !== "DFQL_INVALID") throw error;
+            // Keep the younger write queued. A discarded predecessor may have
+            // created the relation it depended on, so it cannot be shown locally.
+            continue;
+          }
           // A storage failure ends this attempt: the repair entries stay pending and it runs again.
-          await this.reapplyEdit(entry);
+          await applyOptimisticMutationToStorage(
+            this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
+          );
         }
         assertCurrent();
       } catch (error) {
@@ -2611,30 +2591,6 @@ export class SyncEngine {
         ...(snapshot.changes.deleted[resource] ?? []),
       ], indexWasCurrent.has(resource)]);
     }));
-  }
-
-  /** Shows a queued edit in storage again after the row it changes was put back or removed. */
-  private async reapplyEdit(entry: DatafnChangelogEntry): Promise<void> {
-    const { resource, id, operation, record } = entry.mutation as { [key: string]: any };
-    if (resource === TIMEZONE_CHANGE_RESOURCE_NAME && operation === "merge" &&
-        TIMEZONE_CHANGE_FIELDS.some((field) => record?.[field] == null) &&
-        !(await this.storage.getRecord(resource, id))) {
-      // Without its row, some of the fields would make a broken one. The edit stays queued.
-      return;
-    }
-    try {
-      await validateOfflineMutation(this.storage, this.schema, entry.mutation);
-    } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      if (code !== "NOT_FOUND" && code !== "RELATION_RESTRICTED" &&
-          code !== "DFQL_UNKNOWN_RELATION" && code !== "DFQL_UNSUPPORTED" && code !== "DFQL_INVALID") throw error;
-      // Keep the younger write queued. A discarded predecessor may have
-      // created the relation it depended on, so it cannot be shown locally.
-      return;
-    }
-    await applyOptimisticMutationToStorage(
-      this.storage, this.schema, entry.mutation, entry.timestampMs, entry.actorId ?? getChangelogClientId(entry),
-    );
   }
 
   private async readForRepair<T>(read: (signal: AbortSignal) => Promise<T>, stopped: AbortSignal): Promise<T> {

@@ -11,7 +11,6 @@ import type { DatafnStorageAdapter } from "./storage.js";
 import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import { createClientError } from "./errors.js";
 import { applyCloneResult, applyPullResult } from "./sync/apply.js";
-import { emitTimezoneDeletes } from "./sync/timezoneDeletes.js";
 import type { CloneResult, PullResult } from "./sync/apply.js";
 import { cloneUp as executeCloneUp } from "./sync/cloneUp.js";
 import type { CloneUpOptions, CloneUpResult, CloneUpDeps } from "./sync/cloneUp.js";
@@ -247,7 +246,6 @@ export function createSyncFacade(
       return wrapSyncMethod("pull", "pull", payload, async (result) => {
         if (storage) {
           await withLocalWrite(() => applyUnlessRepaired(epoch, () => applyPullResult(storage, result as PullResult)));
-          emitTimezoneDeletes(eventBus, result as PullResult, "pull", timestamp);
         }
       });
     },

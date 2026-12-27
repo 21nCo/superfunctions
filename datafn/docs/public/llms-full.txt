@@ -6263,7 +6263,7 @@ A client with a `temporal` setting names an IANA timezone on each `period` it se
 
 A week, also of a `groupBy`, is sent with `weekStartsOn` from the setting unless the clause names its own.
 
-A live query follows the timezone. When a change of timezone is recorded, synced or refused, or a view opens after the device has moved, a live query whose dates now count in another timezone lets go of its rows and reads again. Its subscribers stay, and get `undefined` until the new rows are there. Other live queries keep their rows and send nothing.
+A live query follows the timezone. When a change of timezone is recorded or synced, or a view opens after the device has moved, a live query whose dates now count in another timezone lets go of its rows and reads again. Its subscribers stay, and get `undefined` until the new rows are there. Other live queries keep their rows and send nothing.
 
 In a [search](/docs/dfql/search#temporal-filtering), the client sends the limits of the period as a filter instead.
 
