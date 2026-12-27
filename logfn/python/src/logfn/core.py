@@ -111,6 +111,22 @@ def _merge_correlation(*layers: LogCorrelation | LogCorrelationOverrides | None)
     return cast(LogCorrelation, {field: _id_text(value) for field, value in merged.items() if value is not None})
 
 
+def _copy_containers(value: Any) -> Any:
+    # sanitize_event built every dict and list of an event itself, so the exact
+    # type finds them all; any other value, whatever class it reports, is shared.
+    if type(value) is list:
+        return list(map(_copy_containers, value))
+    if type(value) is not dict:
+        return value
+    # dict.copy() keeps every key as it is, also one equal to a text it does not
+    # read as. Only the entries that hold a container are then set again.
+    copied = value.copy()
+    for key, item in value.items():
+        if type(item) is dict or type(item) is list:
+            copied[key] = _copy_containers(item)
+    return copied
+
+
 class Logger:
     """Structured logger. Logging calls and ``flush()`` never raise: pipeline
     and sink failures go to ``on_error``."""
@@ -214,7 +230,8 @@ class Logger:
 
         for sink in self.sinks:
             try:
-                result = sink([final])
+                # A copy for each sink, so one that changes its event changes no other sink's.
+                result = sink([_copy_containers(final)])
                 if inspect.isawaitable(result):
                     self._schedule(result, sink)
             except _FAILURE as error:

@@ -1,6 +1,6 @@
 # @uifn/svelte
 
-Catalog-complete, permanently headless Svelte 5 compounds for uifn. The package exposes all 69 stable primitives and all 466 catalog anatomy parts as concrete typed Svelte components.
+Catalog-complete, permanently headless Svelte 5 compounds for uifn. The package exposes all 69 primitives and all 466 catalog anatomy parts as concrete typed Svelte components.
 
 This package never ships visual CSS, tokens, themes, or component styling. Use
 it to build a design system; use `@uifn/components-svelte` plus

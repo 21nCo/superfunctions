@@ -21,7 +21,9 @@ import { findUserById } from '../core/users.js';
 import { assertAuthRequestBodyLimit, getOAuthBodyPolicy } from './body-limit.js';
 import { jsonError, jsonSuccess } from './envelopes.js';
 
-const ROOT_KEY_OPERATIONS = new Set(['verifyApiKey', 'getManagedApiKeyRateLimit', 'setManagedApiKeyRateLimit']);
+const ROOT_KEY_OPERATIONS = new Set([
+  'verifyApiKey', 'getManagedApiKeyRateLimit', 'setManagedApiKeyRateLimit', 'getManagedApiKeyRateLimitStatus'
+]);
 
 export function createAuthFnRouter(
   config: AuthFnRuntimeConfig,
