@@ -18,7 +18,8 @@
     "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap",
     "dev": "tsup src/index.ts --format esm,cjs --dts --sourcemap --watch",
     "test": "vitest run",
-    "test:browser": "node browser/run.mjs",
+    "test:browser": "playwright test --config playwright.config.ts",
+    "test:browser:mobile-navigation": "playwright test --config playwright.config.ts navigation-primitives",
     "lint": "tsc --noEmit -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "prepack": "npm run build"
