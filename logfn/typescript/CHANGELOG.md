@@ -10,7 +10,7 @@ Entry points and options
 
 - On Node.js, the package needs 18.17 or later.
 - The entry points `@logfn/core/http/express`, `/http/fastify`, `/http/hono` and `/http/watch` are gone, and so are the optional peer dependencies they used. If you import one of them, stay on 0.1.1 or replace it:
-  - For the three request loggers, write your own middleware: a `logger.child({ correlation })` per request. `parseW3CTraceContext` gives the trace and span ids; make the request id yourself.
+  - For the three request loggers, write your own middleware: a `logger.child({ correlation })` per request. `parseW3CTraceContext` gives the trace and span ids; make the request id yourself. These ids are then top-level event fields, not in `ctx` as before, so update queries on `ctx.requestId`. Log the start and the end of a request yourself too, with the status and duration if you use them.
   - For `watchLogsHandler` from `/http/watch`, write your own POST handler. Check the caller's credentials and the batch size, and check each event with `isValidLogEvent`.
 - `offlineBuffer: "indexeddb"` in `sinkHttp` and `header` in `withRequestIds` are no longer accepted by the types. Neither had an effect. Remove them.
 - `createLogger` throws for an unknown `level`. `sinkHttp` throws for a URL that is relative, not http(s) or contains credentials, and for a batch, queue, retry or timeout value out of range. Use an absolute URL, and `auth` for credentials.
@@ -46,10 +46,10 @@ Events, stages and sinks
 - A context that is not a record is kept under a key: an `Error` as `ctx.error`, a string, array or date as `ctx.value`.
 - Numbers and booleans in tags become text. An event without tags has no `tags` field, and a child without context adds no empty `ctx`.
 - `NaN` and `Infinity` become text instead of `null`, and binary data becomes `"[unserializable]"`.
-- The built-in sinks and `validateAndSerialize` keep the whole event within 64 KB of UTF-8 JSON. A larger event loses its whole context, which is replaced by a marker with `_truncated`, `_reason` and `_originalSize`. If it is still too large, long metadata is cut, tags are removed and the message is shortened. 0.1.1 kept the message whole.
-- Values nested deeper than 32 levels become `"[max-depth]"`, and one event field holds at most about 256,000 values and characters; the rest becomes `"[max-size]"`.
+- The built-in sinks and `validateAndSerialize` keep the whole event within 64 KB of UTF-8 JSON. A larger event loses its whole context, which is replaced by a marker with `_truncated`, `_reason` and `_originalSize`. If the event without its message is then still over 32 KB, long metadata is cut, and tags are removed if that is not enough. Last, the message is shortened if needed. 0.1.1 kept the message whole.
+- Values nested deeper than 32 levels become `"[max-depth]"`, and one walk over a field such as `ctx` copies at most about 256,000 values and characters. Past that, a value becomes `"[max-size]"` and later entries can be left out. The message is not subject to this limit.
 - `captureBrowserErrors` writes the error as `ctx.error` (`name`, `message`, `stack`) instead of `ctx.stack`.
-- `logger.flush()` no longer rejects when a sink fails to flush. The failure goes to `onError`.
+- `logger.flush()` no longer rejects when a sink fails to flush. The failure goes to `onError`. It also waits for async sink calls, so don't await it inside a sink of the same logger: the two would wait for each other.
 - `parseW3CTraceContext` returns `null` for ids that are not lowercase hex or are all zeros, and for flags that are not two lowercase hex digits. `isValidLogEvent` accepts an empty message and refuses an unknown level and wrong types in the optional fields.
 
 ### Added
