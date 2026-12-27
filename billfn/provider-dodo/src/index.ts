@@ -115,7 +115,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
   const prepareRefundBody = async (input: BillFnRefundChargeInput, paymentId: string): Promise<Record<string, unknown>> => {
     if ((input.mode === 'custom' || input.mode === 'prorated_remaining_period') && input.amount !== undefined) {
       assertDodoRefundAmount(input.amount);
-      // BillFn records the amount in the currency of the subscription's current catalog price; Dodo refunds it in
+      // BillFn records the amount in the currency of the charge's catalog price; Dodo refunds it in
       // the currency the customer paid, so the two must be shown to be the same before any money moves.
       const payment = await getPayment(paymentId);
       const markers = await readDodoRefundMarkers(payment, (subscriptionId) => get('subscriptions', subscriptionId));
@@ -204,6 +204,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
         subscriptionStatus: 'canceled',
         checkoutStatus: 'succeeded',
         providerChargeId: paymentId,
+        ...(isDodoPaymentPaid(payment) ? { paymentConfirmed: true } : {}),
         autoRenew: false,
         raw: data
       },
@@ -406,6 +407,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       let sessionCheckoutId: string | undefined;
       // A charge BillFn links to the subscription must be server-recorded or read from Dodo, never only client-sent.
       let chargeVerified = Boolean(recordedChargeId);
+      let startingPayment: Record<string, unknown> | undefined;
 
       /** The payment the checkout session names now: after a declined payment, the customer's retry. */
       const readSessionPaymentId = async (): Promise<string> => {
@@ -467,6 +469,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
           assertDodoPaymentOwnership(input, chargeId, sessionCheckoutId, payment);
         }
         chargeVerified = true;
+        startingPayment = payment;
         subscriptionId = readDodoPaymentSubscriptionId(payment);
         if (!subscriptionId) {
           if (normalizeDodoPaymentStatus(readString(payment, ['status'])) === 'failed') {
@@ -504,7 +507,15 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       }
       // A Dodo subscription does not name its payment; the payment that started it is BillFn's refundable charge.
       const state = mapDodoSubscriptionState(response);
-      return chargeVerified && chargeId ? { ...state, providerChargeId: chargeId } : state;
+      return chargeVerified && chargeId
+        ? {
+            ...state,
+            providerChargeId: chargeId,
+            ...(startingPayment && provesDodoSubscriptionPayment(startingPayment, response, providerCheckoutId)
+              ? { paymentConfirmed: true }
+              : {})
+          }
+        : state;
     },
     fetchLinkedSubscription: readSubscription,
     fetchSubscription: readSubscription,
@@ -1297,6 +1308,34 @@ function readDodoChargeAmount(payment: Record<string, unknown>): number | undefi
   return readDodoPositiveAmount(payment.total_amount);
 }
 
+/** Whether Dodo names the payment succeeded with an amount above zero; a trial's or a free payment proves no purchase. */
+function isDodoPaymentPaid(payment: Record<string, unknown>): boolean {
+  return readString(payment, ['status']) === 'succeeded' && readDodoChargeAmount(payment) !== undefined;
+}
+
+/**
+ * Whether the payment a checkout started its subscription with, whose BillFn ownership is already checked, proves
+ * that this subscription was paid: a paid one of the same customer, through this checkout session (a payment link of
+ * 0.7.0 has none), that charges this subscription and no other.
+ */
+function provesDodoSubscriptionPayment(
+  payment: Record<string, unknown>,
+  subscription: Record<string, unknown>,
+  sessionCheckoutId: string | undefined
+): boolean {
+  const subscriptionId = readString(subscription, ['subscription_id']);
+  const customerOf = (record: Record<string, unknown>) => readString(asPlainRecord(record.customer) ?? {}, ['customer_id']);
+  const charged = Array.isArray(payment.subscription_ids) ? payment.subscription_ids : [];
+  return (
+    isDodoPaymentPaid(payment) &&
+    readDodoPaymentSubscriptionId(payment) === subscriptionId &&
+    charged.every((id) => id === subscriptionId) &&
+    payment.is_multi_subscription !== true &&
+    customerOf(payment) === customerOf(subscription) &&
+    (!sessionCheckoutId || readString(payment, ['checkout_session_id']) === sessionCheckoutId)
+  );
+}
+
 function readDodoPositiveAmount(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
@@ -1489,6 +1528,7 @@ function mapDodoPaymentState(
     checkoutStatus: paid === 'active' ? 'succeeded' : paid,
     providerSubscriptionId: readDodoPaymentSubscriptionId(payload),
     providerChargeId: readString(payload, ['payment_id']),
+    ...(isDodoPaymentPaid(payload) ? { paymentConfirmed: true } : {}),
     autoRenew: false,
     raw: payload
   };
