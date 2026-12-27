@@ -168,7 +168,7 @@ The answer is a reading, not a promise: other callers can use the room before yo
 - A plan that changes and changes back: `used` and `reserved` can be from the moment in between.
 - A hold that expires: it can still be in `reserved`. The next read leaves it out.
 
-The call never creates a billing account and never starts a refill: after a month ends, it shows the new period and only what was already counted in it, and use of the earlier month no longer counts. Like every meter read, it releases expired holds and completes a write that was interrupted. When that write is a reservation, completing it can store its refill.
+The call never creates a billing account and never starts a refill. For a limit that refills, it shows the new period after a month ends, with only what was already counted in it. Like every meter read, it releases expired holds and completes a write that was interrupted. When that write is a reservation, completing it can store its refill.
 
 Reservation and recording methods are server APIs. Apply [schema version 10](/docs/reference/schema#schema-9-to-10-limits-that-refill) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
 
