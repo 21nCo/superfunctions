@@ -137,8 +137,8 @@ export class IndexedDbQueue {
     });
   }
 
-  /** The oldest stored events with an id above `after` and up to `upTo`, at most `limit` */
-  batch(limit: number, after = 0, upTo = Infinity): Promise<StoredEvent[]> {
+  /** The oldest stored events with an id above `after` and up to `upTo` that `only` accepts, at most `limit` */
+  batch(limit: number, after = 0, upTo = Infinity, only: (id: number) => boolean = () => true): Promise<StoredEvent[]> {
     return this.run("readonly", (store, decide) => {
       const rows: StoredEvent[] = [];
       decide(rows);
@@ -151,7 +151,7 @@ export class IndexedDbQueue {
           cursor.continuePrimaryKey(this.name, after + 1);
           return;
         }
-        rows.push(cursor.value as StoredEvent);
+        if (only(id)) rows.push(cursor.value as StoredEvent);
         if (rows.length < limit) cursor.continue();
       };
     });

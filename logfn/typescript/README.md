@@ -424,6 +424,9 @@ const http = sinkHttp({
 - `flush()` and `close()` reject when events could not be stored, sent or
   removed after sending. After a failed `close()` the sink accepts no new
   events, but `close()` can be called again.
+- While `flush()` cannot read the store, `onError` is called for the first
+  failure only, so it may call `flush()` itself. The others go to
+  `console.error`, and each `flush()` still rejects.
 - A collector that answers 400, 413 or 422 may refuse the content of an event.
   The batch is split until the refused events are alone, and the others are
   delivered. A refused event stays stored and is tried again like after a

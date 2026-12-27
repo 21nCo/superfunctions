@@ -42,6 +42,18 @@ function offlineSink(options: Partial<HttpSinkOptions> = {}) {
   return { sink, errors };
 }
 
+/** Makes the redaction of an event fail when it contains "unreadable" */
+const unreadable = () => ({
+  patterns: [
+    Object.assign(/unreadable/g, {
+      exec: (text: string) => {
+        if (text.includes("unreadable")) throw new Error("redaction failed");
+        return null;
+      },
+    }),
+  ],
+});
+
 const queues: IndexedDbQueue[] = [];
 function openQueue(name: string, limit = 5000): IndexedDbQueue {
   const queue = new IndexedDbQueue(name, limit);
@@ -460,13 +472,7 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
 
   it("does not blame a call for a write it added nothing to", async () => {
     vi.spyOn(IndexedDbQueue.prototype, "add").mockRejectedValueOnce(new Error("quota exceeded"));
-    const pattern = Object.assign(/unreadable/g, {
-      exec: (text: string) => {
-        if (text.includes("unreadable")) throw new Error("redaction failed");
-        return null;
-      },
-    });
-    const { sink } = offlineSink({ fetch: collector().fetch, redact: { patterns: [pattern] } });
+    const { sink } = offlineSink({ fetch: collector().fetch, redact: unreadable() });
     const write = sink([event("lost")]);
     expect(sink([event("unreadable")])).toBeUndefined();
     expect(sink.stats().droppedByReason.redaction_failed).toBe(1);
@@ -551,6 +557,84 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     answers.get("B")!(503);
     await vi.waitFor(() => expect(errors).toEqual(["HTTP 503"]));
     expect(requests).toEqual([["first"], ["A"], ["B"]]);
+  });
+
+  it.each([
+    [422, 1, [["backlog"], ["B"], ["A"]]], // a full batch is also sent without the flush
+    [503, 1, [["backlog"], ["B"], ["A"]]],
+    [422, 50, [["backlog", "A"]]],
+    [503, 50, [["backlog", "A"]]],
+  ])("flush ignores HTTP %s for a later event that another tab stored before its own (batch %s)", async (status, batch, expected) => {
+    const other = sinkQueue();
+    const { fetch, requests } = collector((sent) => (sent.includes("B") ? status : 202));
+    const { sink } = offlineSink({ fetch, batch });
+    await other.add([event("backlog")]);
+    const tail = vi.spyOn(IndexedDbQueue.prototype, "tail");
+    const add = IndexedDbQueue.prototype.add;
+    vi.spyOn(IndexedDbQueue.prototype, "add").mockImplementationOnce(async function (this: IndexedDbQueue, ...args) {
+      await tail.mock.results[0].value; // the flush has seen what was stored before it
+      await other.add([event("B")]);
+      return add.apply(this, args);
+    });
+    sink([event("A")]);
+    await sink.flush();
+    expect(requests).toEqual(expected);
+    expect(messages(await other.batch(10))).toEqual(["B"]);
+    // The interval timer or a later flush sends it.
+    await expect(sink.flush()).rejects.toThrow(`HTTP ${status}`);
+  });
+
+  it.each(["flush", "close"] as const)("%s called while a batch is prepared waits for the events accepted from it", async (method) => {
+    const { fetch, requests } = collector();
+    const calls: Array<Promise<void>> = [];
+    const onError = () => void calls.push(sink[method]());
+    const { sink } = offlineSink({ fetch, redact: unreadable(), onError });
+    sink([event("accepted"), event("unreadable")]);
+    expect(calls).toHaveLength(1);
+    await calls[0];
+    expect(requests).toEqual([["accepted"]]);
+    expect(await sinkQueue().batch(10)).toEqual([]);
+  });
+
+  it("close called while a batch is prepared rejects when the events accepted from it cannot be stored", async () => {
+    vi.spyOn(IndexedDbQueue.prototype, "add").mockRejectedValueOnce(new Error("quota exceeded"));
+    const calls: Array<Promise<void>> = [];
+    const onError = () => void calls.push(sink.close());
+    const { sink } = offlineSink({ fetch: collector().fetch, redact: unreadable(), onError });
+    void sink([event("accepted"), event("unreadable")]);
+    await expect(calls[0]).rejects.toThrow("quota exceeded");
+  });
+
+  it.each<[string, Partial<HttpSinkOptions>, boolean, boolean]>([
+    ["a flush", {}, true, false],
+    ["a flush, with an onError that waits first,", {}, true, true],
+    ["the interval timer", { flushIntervalMs: 1 }, false, false],
+  ])("calls onError once when %s finds the store unreadable and onError flushes again", async (_name, options, flushes, waits) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const open = vi.spyOn(indexedDB, "open").mockImplementation(() => {
+      throw new Error("open failed");
+    });
+    const nested: Array<Promise<unknown>> = [];
+    const onError = vi.fn(async () => {
+      if (onError.mock.calls.length > 5) return; // ends the loop this guards against
+      if (waits) await new Promise((resolve) => setTimeout(resolve, 1));
+      nested.push(sink.flush().catch((error: Error) => error.message));
+    });
+    const { sink } = offlineSink({ fetch: collector().fetch, ...options, onError });
+    if (flushes) await expect(sink.flush()).rejects.toThrow("open failed");
+    await vi.waitFor(() => expect(nested).toHaveLength(1));
+    expect(await nested[0]).toBe("open failed");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // A new failure, after the store could be read again, is reported again.
+    open.mockRestore();
+    await sink.flush();
+    vi.spyOn(IndexedDbQueue.prototype, "tail").mockRejectedValue(new Error("read failed"));
+    await expect(sink.flush()).rejects.toThrow("read failed");
+    expect(onError).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(nested).toHaveLength(2));
+    await nested[1];
   });
 
   it("flush tries its own events after a delivery that failed on later ones", async () => {
