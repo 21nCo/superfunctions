@@ -25,10 +25,20 @@ interface IssueRow extends BugIssueStatus {
 
 type Reader = Pick<Adapter, "findOne">;
 
+const MYSQL_TEXT_BYTES = 65_535;
 const RELEASED = { leaseToken: null, leaseExpiresAt: 0n };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const text = (value: unknown, max: number): value is string => typeof value === "string" && !!value.trim() && value.length <= max;
 const byId = (id: string): WhereClause[] => [{ field: "id", operator: "eq", value: id }];
+
+function envelopeColumns(payload: string): { payload: string; payloadOverflow: string | null } {
+  if (Buffer.byteLength(payload) <= MYSQL_TEXT_BYTES) return { payload, payloadOverflow: null };
+  const encoded = Buffer.from(payload);
+  let split = MYSQL_TEXT_BYTES;
+  // Both generated MySQL TEXT columns must hold complete UTF-8 characters.
+  while ((encoded[split] & 0xc0) === 0x80) split -= 1;
+  return { payload: encoded.toString("utf8", 0, split), payloadOverflow: encoded.toString("utf8", split) };
+}
 
 /** Durable bug report intake and delivery state. The host owns the database's durability and migration. */
 export class BotFnBugIssues {
@@ -98,8 +108,8 @@ export class BotFnBugIssues {
   }
 
   private async envelope(row: IssueRow, database: Reader = this.database): Promise<BugReport | undefined> {
-    const stored = await database.findOne<{ payload: string }>({ model: BUG_REPORTS_TABLE, where: byId(row.eventId) });
-    return stored ? (JSON.parse(stored.payload) as BugReport) : undefined;
+    const stored = await database.findOne<{ payload: string; payloadOverflow?: string | null }>({ model: BUG_REPORTS_TABLE, where: byId(row.eventId) });
+    return stored ? (JSON.parse(stored.payload + (stored.payloadOverflow ?? "")) as BugReport) : undefined;
   }
 
   private routeFor(event: BugReport): BotFnIssueRoute {
@@ -138,20 +148,20 @@ export class BotFnBugIssues {
       const fingerprint = hash(canonicalJson(event));
       if ((seen.get(id) ?? fingerprint) !== fingerprint) throw conflict();
       seen.set(id, fingerprint);
-      return { payload: serializeReportJson(event), ref, id, fingerprint, route };
+      return { columns: envelopeColumns(serializeReportJson(event)), ref, id, fingerprint, route };
     });
     const write = () =>
       this.database.transaction(async (tx) => {
         const now = BigInt(Date.now());
         const written = new Set<string>();
-        for (const { payload, ref, id, fingerprint, route } of items) {
+        for (const { columns, ref, id, fingerprint, route } of items) {
           if (written.has(id)) continue;
           const existing = await this.read(id, tx);
           if (existing) {
             if (existing.fingerprint !== fingerprint) throw conflict();
             continue;
           }
-          await tx.create({ model: BUG_REPORTS_TABLE, data: { id: `bug_${id}`, payload, receivedAt: now } });
+          await tx.create({ model: BUG_REPORTS_TABLE, data: { id: `bug_${id}`, ...columns, receivedAt: now } });
           await tx.create({
             model: BUG_ISSUES_TABLE,
             data: {
@@ -240,7 +250,7 @@ export class BotFnBugIssues {
       const event = await this.envelope(current, tx);
       if (!event) throw new Error("Bug report envelope is unavailable");
       const payload = serializeReportJson({ ...event, integration: { target: current.target, project: current.project, ...result } });
-      const updated = await tx.updateMany({ model: BUG_REPORTS_TABLE, where: byId(current.eventId), data: { payload } });
+      const updated = await tx.updateMany({ model: BUG_REPORTS_TABLE, where: byId(current.eventId), data: envelopeColumns(payload) });
       if (updated !== 1) throw new Error("Bug report envelope update failed");
       return true;
     });

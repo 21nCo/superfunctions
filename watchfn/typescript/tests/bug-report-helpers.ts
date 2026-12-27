@@ -83,7 +83,8 @@ export async function setupDelivery(options: Partial<BugReportDelivery> = {}) {
 /** Reads the delivery tables directly. */
 export function stored(database: Adapter) {
   return {
-    envelopes: async () => (await database.findMany<{ payload: string }>({ model: BUG_REPORTS_TABLE, where: [] })).map((row) => JSON.parse(row.payload)),
+    envelopes: async () => (await database.findMany<{ payload: string; payloadOverflow?: string | null }>({ model: BUG_REPORTS_TABLE, where: [] }))
+      .map((row) => JSON.parse(row.payload + (row.payloadOverflow ?? ""))),
     issues: () => database.findMany<any>({ model: BUG_ISSUES_TABLE, where: [] }),
   };
 }

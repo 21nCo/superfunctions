@@ -30,6 +30,7 @@ export interface BugIssueLink {
   issueId: string;
   issueUrl: string;
 }
+export const MAX_ISSUE_URL_LENGTH = 4096;
 export type BugIssueState = "pending" | "processing" | "reconciliation" | "linked";
 export interface BugIssueStatus extends BugReportReference {
   state: BugIssueState;

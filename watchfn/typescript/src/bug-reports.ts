@@ -9,6 +9,7 @@ import { BotFnBugIssues } from "./integrations/botfn/store.js";
 import {
   BugIssueConflictError,
   BugIssueValidationError,
+  MAX_ISSUE_URL_LENGTH,
   type BotFnIssueConfig,
   type BugIssueStatus,
   type BugReportReference,
@@ -146,7 +147,7 @@ function publicStatus(ref: BugReportReference, status: BugIssueStatus): Omit<Bug
     throw new Error("Invalid issue status");
   }
   if (state === "linked") {
-    if (typeof issueId !== "string" || !issueId || issueId.length > 128 || typeof issueUrl !== "string" || issueUrl.length > 4096) throw new Error("Invalid issue link");
+    if (typeof issueId !== "string" || !issueId || issueId.length > 128 || typeof issueUrl !== "string" || issueUrl.length > MAX_ISSUE_URL_LENGTH) throw new Error("Invalid issue link");
     const url = new URL(issueUrl);
     if (url.origin !== (target === "github" ? "https://github.com" : "https://linear.app") || url.username || url.password || url.search || url.hash) {
       throw new Error("Invalid issue link");

@@ -283,6 +283,11 @@ describe("provider receipts", () => {
     await expect(createLinear({ success: true, issue })).resolves.toEqual({ issueId: "one", issueUrl: issue.url });
   });
 
+  it("rejects a Linear link that exceeds the public URL limit after normalization", async () => {
+    const url = `${issue.url}/${"é".repeat(700)}`;
+    await expect(createLinear({ success: true, issue: { ...issue, url } })).rejects.toThrow("Invalid issue URL");
+  });
+
   it.each([
     { success: false },
     { success: true, issue: { ...issue, team: { id: "other-team" } } },

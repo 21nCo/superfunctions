@@ -1,5 +1,5 @@
 import type { BugReport } from "../../core/bug-report.js";
-import type { BotFnIssueRoute, BugIssueLink } from "./types.js";
+import { MAX_ISSUE_URL_LENGTH, type BotFnIssueRoute, type BugIssueLink } from "./types.js";
 
 export const issueMarker = (id: string) => `<!-- watchfn-bug:${id} -->`;
 
@@ -50,6 +50,7 @@ const githubPath = (route: BotFnIssueRoute) => `/repos/${route.project.split("/"
 function issueUrl(value: unknown, origin: string): URL {
   const url = new URL(String(value));
   if (url.origin !== origin || url.username || url.password || url.search || url.hash) throw new Error("Invalid issue URL");
+  if (url.href.length > MAX_ISSUE_URL_LENGTH) throw new Error("Invalid issue URL");
   return url;
 }
 

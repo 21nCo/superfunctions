@@ -19,6 +19,7 @@ export function getSchema(): { version: number; schemas: TableSchema[] } {
         fields: {
           id: { type: "string", required: true, unique: true, maxLength: 80 },
           payload: { type: "string", required: true },
+          payloadOverflow: { type: "string" },
           receivedAt: time,
         },
       },

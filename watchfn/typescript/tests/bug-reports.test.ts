@@ -2,12 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import { kyselyAdapter } from "@superfunctions/db/adapters";
+import { Kysely, SqliteDialect } from "kysely";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserClient } from "../../agents/browser/src/index";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
-import { createBugReports, getSchema } from "../src/bug-reports";
+import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, createBugReports, getSchema } from "../src/bug-reports";
 import { createWatchRouter } from "../src/http";
 import { createMemoryStorage, createWatch, type StorageAdapter } from "../src/index";
 import { createSqliteStorage } from "../src/sqlite";
@@ -23,6 +25,15 @@ afterEach(async () => {
 const browser = async (setup: Setup) =>
   new BrowserClient({ endpoint: `${await serveWatch(setup)}/ingest`, projectId: "ignored", headers: AUTH, autoTrack: false, sampleRate: 0, retries: 0 });
 const queryReports = async (setup: Setup) => (await (await setup.handle(post("/query", { type: "bug_report" }))).json()).events;
+
+async function deliveryMigration(dialect: "postgres" | "mysql"): Promise<string[]> {
+  // The repository's own migration generator. Loaded by path, because it is no dependency of this package.
+  const load = (file: string) => import(new URL(`../../../packages/cli/src/utils/${file}`, import.meta.url).href);
+  const { generateMigrationStatements } = await load("generators.ts");
+  const { createMigrationPlan, diffTables } = await load("schema-diff.ts");
+  const { schemas } = getSchema();
+  return generateMigrationStatements(createMigrationPlan("watchfn", 0, 1, diffTables(schemas, [], "watchfn")), schemas, dialect);
+}
 
 describe("without delivery", () => {
   it("stores the browser client's report as an event and answers 503 for its issue", async () => {
@@ -166,14 +177,35 @@ describe("with delivery", () => {
   });
 
   it.each(["postgres", "mysql"])("publishes a schema whose %s migration can hold and index every value", async (dialect) => {
-    // The repository's own migration generator. Loaded by path, because it is no dependency of this package.
-    const load = (file: string) => import(new URL(`../../../packages/cli/src/utils/${file}`, import.meta.url).href);
-    const { generateMigrationStatements } = await load("generators.ts");
-    const { createMigrationPlan, diffTables } = await load("schema-diff.ts");
-    const { schemas } = getSchema();
-    const sql = generateMigrationStatements(createMigrationPlan("watchfn", 0, 1, diffTables(schemas, [], "watchfn")), schemas, dialect).join("\n");
+    const sql = (await deliveryMigration(dialect)).join("\n");
     for (const column of ["receivedAt", "leaseExpiresAt", "createdAt", "updatedAt"]) expect(sql).toMatch(new RegExp(`\\b${column}["\`]? BIGINT`));
     if (dialect === "mysql") for (const column of ["id", "namespace", "state"]) expect(sql).toMatch(new RegExp(`\\b${column}["\`]? VARCHAR`));
+  });
+
+  it.each([65_535, 65_536])("preserves a %i-byte report through intake and linking under MySQL TEXT limits", async (size) => {
+    const native = new Database(":memory:");
+    const db = new Kysely<any>({ dialect: new SqliteDialect({ database: native }) });
+    cleanup(() => db.destroy());
+    // Execute the generated MySQL DDL on SQLite, adding the byte limit SQLite does not enforce.
+    const statements = await deliveryMigration("mysql");
+    native.exec(statements.join("\n").replace(/^([ \t]+)(`?\w+`?) TEXT([^,\n]*)/gm, "$1$2 TEXT$3 CHECK (length(CAST($2 AS BLOB)) <= 65535)"));
+    const database = kyselyAdapter({ db, dialect: "sqlite", schema: { [BUG_REPORTS_TABLE]: BUG_REPORTS_TABLE, [BUG_ISSUES_TABLE]: BUG_ISSUES_TABLE } });
+    const setup = await setupDelivery({ database });
+    const integration = { target: "github", project: "acme/bugs", ...linkedIssue };
+    const report = { integration: { target: "github" }, ...bug(), context: { text: "" } };
+    const remaining = size - Buffer.byteLength(JSON.stringify(report));
+    const linkGrowth = Buffer.byteLength(JSON.stringify(integration)) - Buffer.byteLength(JSON.stringify(report.integration));
+    // In the linked envelope a four-byte character crosses the first TEXT column's byte boundary.
+    const suffixBytes = linkGrowth + size - 65_535;
+    const prefixBytes = remaining - suffixBytes;
+    const prefix = "é".repeat(Math.floor(prefixBytes / 2)) + "x".repeat(prefixBytes % 2);
+    report.context.text = prefix + "🎉" + "x".repeat(suffixBytes - 4);
+    expect(Buffer.byteLength(JSON.stringify(report))).toBe(size);
+    expect((await setup.ingest(report)).status).toBe(202);
+    expect(await setup.envelopes()).toEqual([report]);
+    expect(await setup.bugReports.processBugIssues()).toEqual({ processed: 1 });
+    expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked", ...linkedIssue });
+    expect(await setup.envelopes()).toEqual([{ ...report, integration }]);
   });
 
   it("works with a driver that returns 64-bit integers as text", async () => {
