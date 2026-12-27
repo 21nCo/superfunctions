@@ -1,9 +1,12 @@
 # Changelog
 
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+
 ## 0.0.44
 
 - Release alongside `@uifn/registry` 0.0.44 so the `uifn` front door matches both; no code changes.
-- Update exact UIfn pins for the React context menu viewport update.
 
 ## 0.0.43
 

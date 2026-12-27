@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+
 ## 0.0.44
 
 - When a project write fails part-way, rollback now touches only paths it can still verify inside the project. It skips a target, or a parent directory, that has become a symlink, and restores files by renaming the original back into place instead of writing through the target.
@@ -9,7 +13,6 @@
 - A write that succeeded is final: when only the staging directory cannot be removed afterwards, the result stays `ok: true` and names that directory in `stagingLeft`.
 - Rollback keeps directories that were already there, even when they are empty.
 - Refresh the catalog pins for `@uifn/core` 0.0.44.
-- Update exact UIfn pins for the React context menu viewport update.
 
 ## 0.0.43
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.14
+
+- Update exact UIfn dependency pins for the ContextMenu viewport release.
+
 ## 0.1.0-experimental.13
 
 - Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.

@@ -1,9 +1,12 @@
 # Changelog
 
+## 0.0.46
+
+- Update exact UIfn pins for the React context menu viewport update.
+
 ## 0.0.45
 
 - Update the exact `@uifn/registry` pin for the contained rollback of failed project writes.
-- Update exact UIfn pins for the React context menu viewport update.
 
 ## 0.0.44
 
