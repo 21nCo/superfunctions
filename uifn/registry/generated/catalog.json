@@ -69,12 +69,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -168,7 +168,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -208,7 +208,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -276,12 +276,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -420,7 +420,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -460,7 +460,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -528,12 +528,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -618,7 +618,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -658,7 +658,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -726,12 +726,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -852,7 +852,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -892,7 +892,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -960,12 +960,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1032,7 +1032,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1072,7 +1072,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1140,12 +1140,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1221,7 +1221,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1261,7 +1261,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1329,12 +1329,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1446,7 +1446,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1486,7 +1486,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1554,12 +1554,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1644,7 +1644,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1684,7 +1684,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1752,12 +1752,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -1860,7 +1860,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -1900,7 +1900,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -1968,12 +1968,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2040,7 +2040,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -2080,7 +2080,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -2148,12 +2148,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2220,7 +2220,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -2260,7 +2260,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -2328,12 +2328,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2481,7 +2481,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -2521,7 +2521,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -2589,12 +2589,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2742,7 +2742,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -2782,7 +2782,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -2850,12 +2850,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -2994,7 +2994,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3034,7 +3034,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -3102,12 +3102,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -3192,7 +3192,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3232,7 +3232,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -3300,12 +3300,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -3480,7 +3480,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3520,7 +3520,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -3588,12 +3588,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -3714,7 +3714,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3754,7 +3754,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -3822,12 +3822,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -3957,7 +3957,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -3997,7 +3997,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4065,12 +4065,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -4191,7 +4191,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -4231,7 +4231,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4299,12 +4299,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -4398,7 +4398,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -4438,7 +4438,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4506,12 +4506,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -4596,7 +4596,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -4636,7 +4636,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4704,12 +4704,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -4857,7 +4857,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -4897,7 +4897,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -4965,12 +4965,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5100,7 +5100,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5140,7 +5140,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5208,12 +5208,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5280,7 +5280,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5320,7 +5320,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5388,12 +5388,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5478,7 +5478,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5518,7 +5518,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5586,12 +5586,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5694,7 +5694,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5734,7 +5734,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5802,12 +5802,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -5856,7 +5856,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -5896,7 +5896,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -5964,12 +5964,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6081,7 +6081,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6121,7 +6121,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -6189,12 +6189,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6270,7 +6270,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6310,7 +6310,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -6378,12 +6378,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6522,7 +6522,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6562,7 +6562,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -6630,12 +6630,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6738,7 +6738,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6778,7 +6778,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -6846,12 +6846,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -6936,7 +6936,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -6976,7 +6976,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -7044,12 +7044,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -7161,7 +7161,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -7201,7 +7201,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -7269,12 +7269,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -7395,7 +7395,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -7435,7 +7435,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -7503,12 +7503,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -7611,7 +7611,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -7651,7 +7651,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -7719,12 +7719,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -7818,7 +7818,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -7858,7 +7858,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -7926,12 +7926,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8025,7 +8025,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8065,7 +8065,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8133,12 +8133,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8259,7 +8259,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8299,7 +8299,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8367,12 +8367,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8466,7 +8466,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8506,7 +8506,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8574,12 +8574,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8646,7 +8646,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8686,7 +8686,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8754,12 +8754,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -8862,7 +8862,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -8902,7 +8902,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -8970,12 +8970,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9078,7 +9078,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9118,7 +9118,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -9186,12 +9186,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9285,7 +9285,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9325,7 +9325,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -9393,12 +9393,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9492,7 +9492,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9532,7 +9532,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -9600,12 +9600,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9780,7 +9780,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9820,7 +9820,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -9888,12 +9888,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -9942,7 +9942,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -9982,7 +9982,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -10050,12 +10050,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10158,7 +10158,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -10198,7 +10198,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -10266,12 +10266,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10383,7 +10383,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -10423,7 +10423,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -10491,12 +10491,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10572,7 +10572,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -10612,7 +10612,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -10680,12 +10680,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10797,7 +10797,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -10837,7 +10837,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -10905,12 +10905,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -10995,7 +10995,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11035,7 +11035,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11103,12 +11103,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -11193,7 +11193,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11233,7 +11233,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11301,12 +11301,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -11436,7 +11436,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11476,7 +11476,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11544,12 +11544,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -11643,7 +11643,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11683,7 +11683,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11751,12 +11751,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -11850,7 +11850,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -11890,7 +11890,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -11958,12 +11958,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12012,7 +12012,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12052,7 +12052,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12120,12 +12120,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12183,7 +12183,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12223,7 +12223,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12291,12 +12291,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12381,7 +12381,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12421,7 +12421,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12489,12 +12489,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12579,7 +12579,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12619,7 +12619,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12687,12 +12687,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -12849,7 +12849,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -12889,7 +12889,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -12957,12 +12957,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13074,7 +13074,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13114,7 +13114,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -13182,12 +13182,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13236,7 +13236,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13276,7 +13276,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -13344,12 +13344,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13452,7 +13452,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13492,7 +13492,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -13560,12 +13560,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13668,7 +13668,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13708,7 +13708,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -13776,12 +13776,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -13938,7 +13938,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -13978,7 +13978,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -14046,12 +14046,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -14154,7 +14154,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -14194,7 +14194,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -14262,12 +14262,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -14316,7 +14316,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -14356,7 +14356,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -14424,12 +14424,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -14550,7 +14550,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -14590,7 +14590,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -14658,12 +14658,12 @@
             },
             {
               "name": "react",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             },
             {
               "name": "react-dom",
-              "version": ">=18.2.0 <20",
+              "version": ">=18.3.0 <20",
               "relationship": "peer"
             }
           ],
@@ -14712,7 +14712,7 @@
             },
             {
               "name": "svelte",
-              "version": ">=5.0.0 <6",
+              "version": ">=5.20.0 <6",
               "relationship": "peer"
             }
           ],
@@ -14752,7 +14752,7 @@
             },
             {
               "name": "solid-js",
-              "version": ">=1.8.0 <2",
+              "version": ">=1.9.0 <2",
               "relationship": "peer"
             }
           ],
@@ -14768,5 +14768,5 @@
       }
     }
   ],
-  "catalogSha256": "74050cd3f62c9d59dc1ce014dde3f3ca3a8b543c1912ca9acfe43be7cfa30c1a"
+  "catalogSha256": "81da8f5d674cff7c52986879bab64bfd00535dac9093ad52b874e877e361eea3"
 }
