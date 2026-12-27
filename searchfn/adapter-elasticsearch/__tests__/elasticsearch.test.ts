@@ -8,21 +8,12 @@ const ES_URL = process.env.SEARCHFN_ES_URL ?? "http://localhost:9200";
 
 let testCounter = 0;
 
-async function canConnect(url: string): Promise<boolean> {
-  try {
-    const response = await fetch(url, { method: "GET" });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
 describe("ElasticsearchAdapter integration", () => {
   let available = false;
   let adapter: ElasticsearchAdapter;
 
   beforeAll(async () => {
-    available = await canConnect(ES_URL);
+    available = await engineAnswers(ES_URL);
     if (!available) {
       console.warn("Elasticsearch not available, skipping integration tests");
     }

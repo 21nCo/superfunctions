@@ -104,8 +104,9 @@ const MAX_FUZZY_PAIRS = 128;
 
 /**
  * The query of a search with filters. The score of a document comes from its own words only: the
- * boost of a field for each query word the field has, once more for a fuzzy match of the word and
- * for a prefix match of the whole query. `fields` can carry boosts (`title^2`).
+ * boost of a field for each query word the field has, once more for a fuzzy match of the word, and
+ * once more for each kind of match of the whole query (phrase, fuzzy, prefix). A field pattern
+ * counts as one field. `fields` can carry boosts (`title^2`).
  */
 function buildFilteredQuery(
   query: string,
@@ -114,26 +115,28 @@ function buildFilteredQuery(
   prefix: boolean,
   filters: Array<{ field: string; values: string[] }>,
 ): unknown {
-  const constant = (match: Record<string, unknown>, boost = 1) => ({
-    constant_score: { filter: { multi_match: match }, boost },
-  });
   const near = { fuzziness: "AUTO", fuzzy_rewrite: "constant_score" };
-  const words = Array.from(new Set(query.trim().split(/\s+/)));
+  const all = query.trim().split(/\s+/);
+  const words = Array.from(new Set(all));
   const fieldCount = fields.reduce((sum, field) => sum + (field.includes("*") ? 32 : 1), 0);
   const scored = fuzzy ? Math.max(1, Math.floor(MAX_FUZZY_PAIRS / fieldCount)) : words.length;
   const rest = words.slice(scored).join(" ");
 
-  // A keyword field holds its whole value as one term, which the single words do not match.
-  const should = words.length > 1 ? [constant({ query, fields, analyzer: "keyword" })] : [];
+  const should: unknown[] = [];
   for (const boosted of fields) {
     const [field, boost = "1"] = boosted.split("^");
-    const add = (text: string, options: Record<string, unknown> = {}) =>
-      should.push(constant({ query: text, fields: [field], ...options }, Number(boost)));
+    // Lenient: a field of numbers, dates or booleans has no match for other text.
+    const add = (text: string, options: Record<string, unknown> = {}) => should.push({
+      constant_score: { filter: { multi_match: { query: text, fields: [field], lenient: true, ...options } }, boost: Number(boost) },
+    });
     for (const word of words.slice(0, scored)) {
       add(word);
       if (fuzzy) add(word, near);
     }
+    // The whole query finds a keyword field, which holds its value as one term.
+    if (all.length > 1) add(query, { type: "phrase" });
     if (rest) add(rest, near);
+    else if (fuzzy && all.length > 1) add(query, { ...near, operator: "and" });
     if (prefix) add(query, { type: "bool_prefix", operator: "and" });
   }
 

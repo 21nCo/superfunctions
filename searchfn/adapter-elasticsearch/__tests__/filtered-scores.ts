@@ -3,10 +3,10 @@ import type { SearchAdapter, SearchAllParams, SearchDocument } from "@searchfn/a
 
 type Query = Omit<SearchAllParams, "signal">;
 
-const doc = (id: string, title: string, ns = "one", region = "eu", body = ""): SearchDocument => ({
+const doc = (id: string, title: string, ns = "one", region = "eu", body = "", more: SearchDocument["metadata"] = {}): SearchDocument => ({
   id,
   fields: { title, body },
-  metadata: { __ns: ns, __region: region },
+  metadata: { __ns: ns, __region: region, ...more },
 });
 const letters = (from: string, to: string) =>
   Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i));
@@ -77,6 +77,8 @@ export function runFilteredScoreSuite(options: {
       }
       expect(sent).toContain('"filter":[{"terms":{"__ns":["one"]}}]');
       expect(sent).toContain('"boost":2');
+      expect(matches.some(({ match }) => match.type === "bool_prefix")).toBe("prefix" in option);
+      expect(matches.some(({ match }) => "fuzziness" in match)).toBe("fuzzy" in option);
     });
   });
 
@@ -151,6 +153,37 @@ export function runFilteredScoreSuite(options: {
       expect(boosted.search).toEqual(["body-only", "one-word", "two-fields", "two-words"]);
       expect(fuzzy.search.at(-1)).toBe("close");
       expect(fuzzy.search).toHaveLength(5);
+    });
+
+    it("find a document beside another field of numbers, dates or booleans", async () => {
+      const other = doc("x", "gamma", "two", "us", "", { rank: 3, day: "2024-01-02", done: true });
+      const queries = [["*", "rank"], ["title", "rank"], ["title", "day"], ["title", "done"]].flatMap((fields) =>
+        [{}, { prefix: true }, { fuzzy: true }, { prefix: true, fuzzy: true }].map((kind) => (
+          { query: "alpha report", fields, namespaceFilter: ["one"], ...kind })));
+      const [alone, beside] = await Promise.all([results([own[0]], queries), results([own[0], other], queries)]);
+      expect(beside).toEqual(alone);
+      expect(alone.map(({ search }) => search)).toEqual(queries.map(() => ["a"]));
+    });
+
+    it("find the whole value of a keyword field, with its boost", async () => {
+      const documents = [
+        doc("status", "gamma", "one", "eu", "", { status: "in progress" }),
+        doc("title", "in progress"),
+        doc("twice", "gamma", "one", "eu", "", { status: "red red" }),
+      ];
+      const status = { fields: ["status.keyword"], namespaceFilter: ["one"] };
+      const answers = await results(documents, [
+        { ...status, query: "in progrss", fuzzy: true },
+        { ...status, query: "red red" },
+        { ...status, query: "in progress", fields: ["title", "status.keyword"], fieldBoosts: { "status.keyword": 5 } },
+      ]);
+      expect(answers.map(({ search }) => search)).toEqual([["status"], ["twice"], ["status", "title"]]);
+    });
+
+    it("find prefix matches and fuzzy matches in one search", async () => {
+      const documents = [doc("prefix", "alphabet"), doc("close", "alpx"), doc("none", "gamma")];
+      const [{ search }] = await results(documents, [{ query: "alph", prefix: true, fuzzy: true, namespaceFilter: ["one"] }]);
+      expect(search).toEqual(["close", "prefix"]);
     });
 
     it("leave out a removed document", async () => {
