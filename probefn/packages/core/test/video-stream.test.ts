@@ -14,7 +14,7 @@ async function setup(runCap: number, source: Pick<CheckpointCaptureSource, 'vide
   const capture = () => createCheckpoint({ repoRoot: root, artifactStore: store, sessionId: 'session', runId: 'run', browser: 'chromium', name: 'video', includeVideo: true,
     ...(checkpointCap === undefined ? {} : { artifactCapBytes: checkpointCap }),
     delta: { newConsoleErrors: 0, newPageErrors: 0, newNetworkFailures: 0 },
-    source: { url: () => 'about:blank', viewportSize: () => ({ width: 1, height: 1 }), screenshot: async () => Uint8Array.of(1), domSnapshot: async () => ({}), accessibilitySnapshot: async () => ({}), layoutSnapshot: async () => ({}), ...source },
+    source: { url: () => 'about:blank', viewportSize: () => ({ width: 1, height: 1 }), screenshot: async () => Uint8Array.of(1), domSnapshot: async () => '', accessibilitySnapshot: async () => '', layoutSnapshot: async () => ({}), ...source },
   });
   return { root, store, paths, capture };
 }

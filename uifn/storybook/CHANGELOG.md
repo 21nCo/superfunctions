@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.45
+
+- Update the exact `@uifn/registry` pin for the contained rollback of failed project writes.
+
 ## 0.0.44
 
 - Update dependency pins for the controlled Toast list in @uifn/core.
