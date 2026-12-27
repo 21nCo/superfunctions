@@ -111,6 +111,7 @@ describe('a refusal', () => {
     ['no time to wait', { retryAfterSeconds: 0 }, {}],
     ['a text', { retryAfterSeconds: '7', rateLimit: 'test-private-detail' }, {}],
     ['a wait longer than the window', { retryAfterSeconds: 61, rateLimit: good }, { rateLimit: good }],
+    ['a wait longer than the window of a malformed status', { retryAfterSeconds: 61, rateLimit: { ...good, resetAt: 'soon' } }, {}],
     ['a day that does not exist', { rateLimit: { ...good, resetAt: '2026-02-30T00:00:00.000Z' } }, {}],
     ['more left than the limit', { retryAfterSeconds: 7, rateLimit: { ...good, remaining: 3 } }, { retryAfterSeconds: 7 }],
     ['an end that is no time', { rateLimit: { ...good, resetAt: 'test-private-detail' } }, {}],
@@ -289,6 +290,7 @@ describe('who may read it', () => {
 describe('without an answer', () => {
   it.each<[string, (store: SqlAtomicKVStore) => Partial<SqlAtomicKVStore>]>([
     ['the store fails', () => ({ get: down })],
+    ['the store answers nothing', () => ({ get: async () => undefined as never })],
     ['the count is not usable', () => ({ get: async () => '{"count":"many"}' })],
     ['the count is no JSON', () => ({ get: async () => 'test-private-detail' })]
   ])('fails when %s', async (_name, change) => {

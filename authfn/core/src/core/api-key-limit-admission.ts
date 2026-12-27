@@ -117,7 +117,12 @@ export function createApiKeyRateLimitAdmission(
 
   // Every write ends here, so reading a status cannot change a count.
   const readOnlyStore: AtomicKVStoreAdapter = {
-    get: (key) => atomicStore.get(key),
+    get: async (key) => {
+      const value: unknown = await atomicStore.get(key);
+      // The limiter would take any other empty answer for an unused key.
+      if (value === null || typeof value === 'string') return value;
+      throw new TypeError('The store gave no count');
+    },
     set: async () => undefined,
     delete: async () => undefined,
     setIfAbsent: async () => ({ inserted: true }),

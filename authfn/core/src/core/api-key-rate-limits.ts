@@ -98,7 +98,9 @@ export function readApiKeyRateLimitRefusal(answer: ApiKeyRateLimitRefusal): ApiK
   try {
     const { retryAfterSeconds, rateLimit } = answer;
     const status = rateLimit && readApiKeyRateLimitStatus(rateLimit);
-    const isRetry = isCount(retryAfterSeconds) && retryAfterSeconds <= (status?.windowSeconds ?? MAX_COUNT);
+    // A usable window bounds the wait, also when another field of the status is malformed.
+    const { windowSeconds } = Object(rateLimit) as Partial<ApiKeyRateLimitStatus>;
+    const isRetry = isCount(retryAfterSeconds) && !(isCount(windowSeconds) && retryAfterSeconds > windowSeconds);
     return { ...(isRetry ? { retryAfterSeconds } : {}), ...(status ? { rateLimit: status } : {}) };
   } catch {
     // It stays a refusal, without the details.
