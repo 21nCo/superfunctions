@@ -181,8 +181,10 @@ function rollBack(rootDir: string, staging: Staging, steps: UndoStep[], createdP
     const undone = attempt(step.path, () => {
       staging.assertOriginalRoot();
       const target = assertContainedPath(rootDir, step.path);
-      if (step.backup) restoreOriginal(rootDir, staging.root, step.path, step.backup);
-      else if (existsSync(target)) unlinkSync(target);
+      if (step.backup) {
+        if (!isStagingInPlace(staging)) throw error('UIFN_REGISTRY_SYMLINK_ESCAPE', 'Registry staging directory was replaced.');
+        restoreOriginal(rootDir, staging.root, step.path, step.backup);
+      } else if (existsSync(target)) unlinkSync(target);
     });
     if (!undone && step.backup) unrestored.push(step);
   }

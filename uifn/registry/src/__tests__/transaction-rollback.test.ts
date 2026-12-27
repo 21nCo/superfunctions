@@ -300,6 +300,24 @@ describe('transaction rollback', () => {
     expect(readFileSync(inProject(`${stage}/mine.txt`), 'utf8')).toBe('mine\n');
   });
 
+  it('skips reading backups when staging has been replaced', () => {
+    const target = 'src/target.ts';
+    seed(target, 'old target\n');
+    const stat = vi.spyOn(fs, 'lstatSync');
+    let stage = '';
+    afterWriting(target, () => {
+      [stage] = stagingLeft();
+      renameOriginal(inProject(stage), path.join(base, 'moved-stage'));
+      mkdirSync(inProject(stage));
+      stat.mockClear();
+    });
+
+    const result = commitTransaction({ rootDir, changes: [change('update', target, 'old target\n')] }, { faultAfterWrites: 1 });
+
+    expect(result).toMatchObject({ ok: false, rolledBack: false, notRestored: [target, stage], error: INTERRUPTED });
+    expect(stat.mock.calls.some(([file]) => String(file).startsWith(`${inProject(stage)}${path.sep}`))).toBe(false);
+  });
+
   it.each(['delete', 'update'] as const)('refuses to %s a file on another filesystem before touching it', (operation) => {
     seed('src/first.ts', 'old first\n');
     seed('mounted/file.ts', 'old mounted\n');
