@@ -62,6 +62,21 @@ export const RESOURCES: OAuthProviderResource[] = [
   { resource: POINTRON, scopes: ['pointron:read', 'pointron:write'], introspectionSecret: POINTRON_SECRET }
 ];
 
+/** A fetch that serves `documents` by URL (404 otherwise) and records each call. */
+export function documentFetch(documents: Record<string, unknown | (() => Response)>) {
+  const calls: string[] = [];
+  const impl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    const document = documents[url];
+    if (typeof document === 'function') {
+      return (document as () => Response)();
+    }
+    return document === undefined ? new Response('not found', { status: 404 }) : Response.json(document);
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
 export function challengeFor(verifier: string): string {
   return createHash('sha256').update(verifier).digest('base64url');
 }

@@ -241,9 +241,13 @@ export function isAbsoluteUriWithoutFragment(value: unknown): value is string {
  */
 export const LOCALHOST_ORIGIN = /^http:\/\/localhost(?::\d{1,5})?(?=[/?]|$)/;
 
+/** The longest redirect URI a self-registered client may list or, with another port, request. */
+export const MAX_REDIRECT_URI_LENGTH = 2048;
+
 /** Whether both are `http://localhost` URIs whose text differs at most in the port. */
 function matchesLocalhostOnAnyPort(registered: string, requested: string): boolean {
   return LOCALHOST_ORIGIN.test(registered) && LOCALHOST_ORIGIN.test(requested) &&
+    requested.length <= MAX_REDIRECT_URI_LENGTH &&
     isAbsoluteUriWithoutFragment(requested) &&
     registered.replace(LOCALHOST_ORIGIN, '') === requested.replace(LOCALHOST_ORIGIN, '');
 }
@@ -251,10 +255,11 @@ function matchesLocalhostOnAnyPort(registered: string, requested: string): boole
 /**
  * Exact redirect URI matching (OAuth 2.1), except that an `http` loopback IP
  * redirect URI matches on any port (RFC 8252 7.3): everything but the port,
- * the path and query included, must then be byte-identical. The same holds
- * for an `http://localhost` URI of a metadata document client, which
- * `resolveClient` keeps only while `documentRedirectPolicy` allows it; a
- * dynamically registered one matches exactly.
+ * the path and query included, must then be byte-identical. An
+ * `http://localhost` URI of a metadata document client matches the same way,
+ * an extension of that rule, which covers IP literals; `resolveClient` keeps
+ * such a URI only while `documentRedirectPolicy` allows it. A dynamically
+ * registered one matches exactly.
  */
 export function matchesRedirectUri(client: OAuthProviderClient, redirectUri: string): boolean {
   // The URL parser drops tabs and newlines, so check the raw value first.

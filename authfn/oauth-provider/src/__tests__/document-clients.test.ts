@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/adapters';
-import { OAUTH_DEVICE_CODE_GRANT_TYPE, type OAuthClientRegistrationConfig, type OAuthProviderClient } from '../index.js';
+import { OAUTH_DEVICE_CODE_GRANT_TYPE, type OAuthClientRegistrationConfig, type OAuthDynamicRedirectPolicy, type OAuthProviderClient } from '../index.js';
 // The metadata documents these clients publish, as served on 2026-12-27.
 import CLAUDE from './fixtures/client-documents/claude.json' with { type: 'json' };
 import CLAUDE_CODE from './fixtures/client-documents/claude-code.json' with { type: 'json' };
@@ -8,7 +8,7 @@ import CODEX from './fixtures/client-documents/codex.json' with { type: 'json' }
 // Codex also has a document per callback ID, served only for a real one: its recorded shape with a made-up ID.
 import CODEX_CALLBACK from './fixtures/client-documents/codex-callback.json' with { type: 'json' };
 import VSCODE from './fixtures/client-documents/vscode.json' with { type: 'json' };
-import { createProviderApp, MEMOTRON, RESOURCES, RFC7636_VERIFIER, setupProvider } from './harness.js';
+import { createProviderApp, documentFetch, MEMOTRON, RESOURCES, RFC7636_VERIFIER, setupProvider } from './harness.js';
 
 type Provider = Awaited<ReturnType<typeof setupProvider>>;
 type Handle = (path: string, init?: RequestInit) => Promise<Response>;
@@ -35,12 +35,8 @@ function documentRegistration(
   policy: Partial<OAuthClientRegistrationConfig>,
   ...extra: { client_id: string }[]
 ): OAuthClientRegistrationConfig {
-  const served = new Map<string, unknown>([...PUBLISHED, ...extra].map((document) => [document.client_id, document]));
-  const fetchDocument = async (input: RequestInfo | URL) => {
-    const document = served.get(String(input));
-    return document ? Response.json(document) : new Response(null, { status: 404 });
-  };
-  return { metadataDocuments: true, fetch: fetchDocument as typeof fetch, ...policy };
+  const documents = Object.fromEntries([...PUBLISHED, ...extra].map((document) => [document.client_id, document]));
+  return { metadataDocuments: true, fetch: documentFetch(documents).impl, ...policy };
 }
 
 const setup = (policy: Partial<OAuthClientRegistrationConfig>, ...extra: { client_id: string }[]) =>
@@ -329,6 +325,29 @@ describe('http://localhost in a metadata document (AUTH-201)', () => {
     documentRedirectPolicy.allowLocalhostLoopback = false;
     expect(await authorizeStatus(provider, clientId, redirectUri)).toBe(400);
     await expectError(await provider.token(codeForm(clientId, code, redirectUri)), 'invalid_grant');
+  });
+
+  it('takes only the localhost switch from a policy replaced on a running server, never native schemes', async () => {
+    const documentRedirectPolicy: OAuthDynamicRedirectPolicy = { allowLocalhostLoopback: true };
+    const native = 'exampleapp:/callback';
+    const provider = await setup({ documentRedirectPolicy }, hostDocument({ redirect_uris: [native, 'http://localhost/callback'] }));
+    documentRedirectPolicy.allowedNativeSchemes = ['exampleapp'];
+    for (const redirectUri of [native, 'http://localhost/callback']) {
+      expect(await authorizeStatus(provider, HOST_URL, redirectUri), redirectUri).toBe(400);
+    }
+    expect(await storedDocuments(provider)).toEqual([]);
+  });
+
+  it('issues no code for a localhost URI that its port makes longer than 2048 characters', async () => {
+    const registered = `http://localhost/${'x'.repeat(2048 - 'http://localhost/'.length)}`;
+    const withPort = (uri: string) => uri.replace('localhost', 'localhost:54321');
+    const provider = await setup(LOCALHOST_ON, hostDocument({ redirect_uris: [registered, registered.slice(0, -6)] }));
+    expect(await authorizeStatus(provider, HOST_URL, withPort(registered))).toBe(400);
+    // The longest one admitted is also redeemed.
+    const longest = withPort(registered.slice(0, -6));
+    expect(longest).toHaveLength(2048);
+    const code = await authorizeCode(provider, HOST_URL, longest);
+    expect((await provider.token(codeForm(HOST_URL, code, longest))).status).toBe(200);
   });
 
   it('a changed document that drops its localhost URI no longer authorizes there', async () => {

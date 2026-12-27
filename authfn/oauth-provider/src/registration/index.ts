@@ -145,7 +145,7 @@ function readDocumentMetadata(runtime: OAuthProviderRuntime, clientId: string, d
     return undefined;
   }
   try {
-    return readPublicClientMetadata(document, 'document', runtime.config.registration?.documentRedirectPolicy);
+    return readPublicClientMetadata(document, 'document', redirectPolicyOf(runtime.config.registration, clientId));
   } catch {
     return undefined;
   }

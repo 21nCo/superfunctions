@@ -1,11 +1,10 @@
 import { OAuthError } from '../http.js';
-import { hasRedirectUriShape, isAllowedRedirectUri, LOCALHOST_ORIGIN } from '../runtime.js';
+import { hasRedirectUriShape, isAllowedRedirectUri, LOCALHOST_ORIGIN, MAX_REDIRECT_URI_LENGTH } from '../runtime.js';
 import type { OAuthClientRegistrationConfig, OAuthDynamicRedirectPolicy } from '../types.js';
 import { REGISTERED_CLIENT_ID_PREFIX } from './store.js';
 
 /** The most redirect URIs one registered client may list. */
 export const MAX_REGISTERED_REDIRECT_URIS = 10;
-const MAX_REDIRECT_URI_LENGTH = 2048;
 const MAX_CLIENT_NAME_LENGTH = 100;
 
 export const SUPPORTED_GRANT_TYPES = ['authorization_code', 'refresh_token'];
@@ -158,7 +157,9 @@ export function isOptInRedirectForm(value: string): boolean {
 /**
  * The redirect policy of a self-registered (not configured) client:
  * `redirectPolicy` for a dynamically registered one, otherwise
- * `documentRedirectPolicy` for the metadata document its `client_id` names.
+ * `documentRedirectPolicy` for the metadata document its `client_id` names,
+ * of which only `allowLocalhostLoopback` counts: a host can replace the policy
+ * after startup validated it, and native schemes are never for documents.
  */
 export function redirectPolicyOf(
   registration: OAuthClientRegistrationConfig | undefined,
@@ -166,7 +167,7 @@ export function redirectPolicyOf(
 ): OAuthDynamicRedirectPolicy | undefined {
   return clientId.startsWith(`${REGISTERED_CLIENT_ID_PREFIX}_`)
     ? registration?.redirectPolicy
-    : registration?.documentRedirectPolicy;
+    : { allowLocalhostLoopback: registration?.documentRedirectPolicy?.allowLocalhostLoopback };
 }
 
 /**

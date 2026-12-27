@@ -145,9 +145,10 @@ export interface OAuthDocumentRedirectPolicy {
   /**
    * Accept `http://localhost[:port]` followed by a path or query, written
    * exactly so: lowercase, no trailing dot, userinfo or backslash. Such a URI
-   * matches on any port at authorization (RFC 8252 7.3), and in everything
-   * else only byte for byte. A document that lists one is refused as a whole
-   * while this is off.
+   * matches on any port at authorization, like a loopback IP (RFC 8252 7.3),
+   * and in everything else only byte for byte. A document that lists one is
+   * refused as a whole while this is off. Applies to every metadata document
+   * client of the server.
    */
   allowLocalhostLoopback?: boolean;
 }
