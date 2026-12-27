@@ -249,9 +249,13 @@ function isUtf8(text: string): boolean {
   }
 }
 
-/** Valid non-ASCII text as a backend that folds case or normalizes reads it: the Kelvin sign is `k`. */
+/**
+ * Valid non-ASCII text as a backend that folds case or normalizes reads it: the Kelvin sign is `k`.
+ * Lower case comes first for the capital sharp S (`ss`), and the dot goes for the dotted capital I (`i`).
+ */
 function foldUnicode(text: string): string {
-  return text.replace(NON_ASCII_BYTES, (bytes) => decodeURIComponent(bytes).normalize('NFKC').toUpperCase().toLowerCase());
+  return text.replace(NON_ASCII_BYTES, (bytes) => decodeURIComponent(bytes)
+    .normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().replace(/\u0307/g, ''));
 }
 
 function matches({ open, fixed }: CompiledRoute, names: readonly string[]): boolean {

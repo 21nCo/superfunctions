@@ -107,6 +107,13 @@ afterEach(async () => {
 });
 
 describe('AuthFn gateway protected routes', () => {
+  it('refuses a capital sharp S that stands for ss in a declared path', async () => {
+    const gateway = createGateway({ routes: [{ path: '/v1/access', backend: 'notes' }] });
+    for (const letter of ['%E1%BA%9E', '%C3%9F']) {
+      await expectRefusal(await send(gateway, `/v1/acce${letter}`), 400, 'AUTHFN_VALIDATION_ERROR');
+    }
+  });
+
   it('sends each backend only its own routes, with the path as it came', async () => {
     const gateway = createGateway({});
     const paths = ['/v1/notes', '/v1/notes/', '/v1/notes/a%20b/c?x=1&x=%2F', '/V1/Notes/7', '/v1/notes/stra%C3%9Fe%EF%BC%9A1', '/v1/%6eotes/7', '/v1/notes;v=1/7'];
@@ -149,7 +156,7 @@ describe('AuthFn gateway protected routes', () => {
     '/v1/notes/%252e%252e/billing/1', '/v1/notes/..;/billing/1', '/v1//notes/1', '//v1/notes/1',
     '/v1/notes//1', '/v1%2fnotes/1', '/v1/%256eotes/1', '/public/..%2fv1/notes/1', '/v1/notes/a%00',
     '/v1/x//..%2f..%2fnotes/1', '/v1;%2Fx/notes/1', '/v1/notes%3Fx', '/v1/notes%23x', '/v1/billing/1%3F/x',
-    '/v1/note%C5%BF/1', '/v1/%25E2%2584%25AAx%2f..%2fnotes/1', '/v1%EF%BC%8Fnotes/1', '/v1;a%EF%BC%8Fb/notes/1', '/v1%C0%AFnotes/1', '/files/%FF', '/files/%25C1%2581', '/v1/billing/1;a=b%2Fc', '/v1/notes;%5Cx/1', '/v1/%252525256eotes/1'
+    '/v1/note%C5%BF/1', '/v1/%25E2%2584%25AAx%2f..%2fnotes/1', '/v1%EF%BC%8Fnotes/1', '/v1;a%EF%BC%8Fb/notes/1', '/v1%C0%AFnotes/1', '/v1/b%C4%B0lling/1', '/v1/bI%CC%87lling/1', '/files/%FF', '/files/%25C1%2581', '/v1/billing/1;a=b%2Fc', '/v1/notes;%5Cx/1', '/v1/%252525256eotes/1'
   ])('refuses %s, which backends read in different ways', async (path) => {
     await expectRefusal(await send(createGateway({}), path), 400, 'AUTHFN_VALIDATION_ERROR');
   });
