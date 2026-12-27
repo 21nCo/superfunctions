@@ -111,18 +111,23 @@ describe('importObject with a key the adapter rewrites', () => {
     await expect(importKey(build(), 'External/A.txt')).rejects.toMatchObject({ details: { storageKey: KEY } });
   });
 
-  it('does not register an import when the object disappears before spelling confirmation', async () => {
+  it.each([
+    { outcome: 'disappears', recreate: false, error: { status: 404, details: { storageKey: 'external//a.txt' } } },
+    { outcome: 'is replaced', recreate: true, error: { code: 'FILEFN_INVALID_REQUEST', details: { storageKey: KEY } } },
+  ])('does not register a second spelling when the object $outcome during confirmation', async ({ recreate, error }) => {
     const storage = createLocalStorageAdapter({ rootDir });
     const stat = storage.statObject.bind(storage);
     const spelling = 'external//a.txt';
-    vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
-      if (input.key === KEY) await rm(join(rootDir, KEY));
-      return stat(input);
+    vi.spyOn(storage, 'statObject').mockImplementationOnce(stat).mockImplementationOnce(async (input) => {
+      expect(input.key).toBe(KEY);
+      await rm(join(rootDir, KEY));
+      try {
+        return await stat(input);
+      } finally {
+        if (recreate) await store(KEY);
+      }
     });
-    await expect(importKey(build(storage), spelling)).rejects.toMatchObject({
-      status: 404,
-      details: { storageKey: spelling },
-    });
+    await expect(importKey(build(storage), spelling)).rejects.toMatchObject(error);
     expect(await database.findMany({ model: 'files', where: [], namespace: NAMESPACE })).toHaveLength(0);
     expect(await database.findMany({ model: 'fileVersions', where: [], namespace: NAMESPACE })).toHaveLength(0);
   });
@@ -182,7 +187,7 @@ describe('an adapter that rewrites keys in its own way', () => {
     expect(created).toBe(true);
     expect(version.storageKey).toBe('a.txt');
     const expectedKeys = ['a.txt', 'root/a.txt'];
-    if (recheck) expectedKeys.push('a.txt');
+    if (recheck) expectedKeys.push('a.txt', 'root/a.txt', 'a.txt');
     expect(statObject.mock.calls.map(([input]) => input.key)).toEqual(expectedKeys);
     expect(await read(app, file.fileId)).toBe(TEXT);
   });

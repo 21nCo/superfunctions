@@ -556,10 +556,22 @@ export function createImportObject(deps: ImportObjectDeps) {
 
     let stat = await statImported(request, target);
     // A new row under a second spelling would register the same object twice.
-    const respelled = refusal ? undefined : await respelledKey(storage, target, request.storageKey, stat.key);
+    let respelled = refusal ? undefined : await respelledKey(storage, target, request.storageKey, stat.key);
     if (respelled === null) {
       stat = await statImported(request, target);
-    } else if (respelled !== undefined) {
+      // The object may have been recreated since the probe missed it.
+      const recheckedKey = stat.key;
+      respelled = await respelledKey(storage, target, request.storageKey, recheckedKey);
+      if (respelled === null) {
+        // A private key can miss twice. Check that the public key still opens
+        // and that it does not report another untested spelling.
+        stat = await statImported(request, target);
+        if (stat.key && stat.key !== request.storageKey && stat.key !== recheckedKey) {
+          throw errors.invalidRequest('Storage key spelling changed while checking the object. Retry the import.', { field: 'storageKey' });
+        }
+      }
+    }
+    if (typeof respelled === 'string') {
       refusal = respelledStorageKey(respelled);
       if (!isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
     }
