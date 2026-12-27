@@ -356,6 +356,31 @@ test("the owners command prints the path whose owner it looked up for the next-*
   assert.deepEqual(cli(["--root", dir, ".depot\\workflows\\next-ci.yml"]).out, [".depot/workflows/next-ci.yml: next"]);
 });
 
+test("the owners command rejects a path whose literal-backslash reading is not inside the repository (SFNS-522)", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(pub));
+  // With the backslash as a separator each of these is .depot/workflows/next-ci.yml.
+  for (const file of ["x\\y/../../.depot/workflows/next-ci.yml", "x\\..\\.depot\\workflows\\next-ci.yml\\y/.."]) {
+    const { status, out, err } = cli(["--root", dir, "--repo", "next", file]);
+    assert.deepEqual({ status, out }, { status: 1, out: [] }, file);
+    assert.match(err, /^error \(invalid-path\): .* does not name an entry inside the repository$/);
+  }
+});
+
+test("the owners command answers for a next workflow that no manifest lists (SFNS-522)", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(publicData()));
+  const lookup = (file) => cli(["--root", dir, "--repo", "next", file]);
+  assert.deepEqual(lookup(".depot/workflows/next-ci.yml"), { status: 0, out: [".depot/workflows/next-ci.yml: next"], err: "" });
+  const { status, err } = lookup(".depot/workflows/ci.yml");
+  assert.equal(status, 1);
+  assert.match(err, /next-manifest-needed/);
+});
+
 test("the owners command prints each path's owner and fails on an unlisted path (SFNS-128)", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

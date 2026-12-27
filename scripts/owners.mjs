@@ -331,7 +331,11 @@ export function normalizePath(target) {
   if (slashed.startsWith("/") || /^[A-Za-z]:\//.test(slashed)) {
     throw new OwnersError("invalid-path", `path ${JSON.stringify(target)} must be relative to the repository root`, { path: target });
   }
-  const normalized = trimTrailingSlashes(path.posix.normalize(slashed));
+  return requireInside(trimTrailingSlashes(path.posix.normalize(slashed)), target);
+}
+
+/** Returns `normalized`, a reading of `target`, unless it is the repository root or leaves the repository. */
+function requireInside(normalized, target) {
   if (normalized === "." || normalized === ".." || normalized.startsWith("../")) {
     throw new OwnersError("invalid-path", `path ${JSON.stringify(target)} does not name an entry inside the repository`, { path: target });
   }
@@ -355,13 +359,14 @@ function namesNextWorkflow(target) {
 
 /**
  * The path to print for a lookup under next semantics: where only one reading of a backslash gives a next workflow,
- * the printed path must be the one the rule judged, not a different path with another owner.
+ * the printed path must be the one the rule judged, not a different path with another owner. Throws when that path
+ * does not name an entry inside the repository.
  */
 function nextLookupPath(target) {
   const judged = workflowRulePath(target);
   if (isNextWorkflow(judged)) return judged;
   const normalized = normalizePath(target);
-  return isNextWorkflow(normalized) ? judged : normalized;
+  return isNextWorkflow(normalized) ? requireInside(judged, target) : normalized;
 }
 
 function trimTrailingSlashes(value) {
@@ -412,7 +417,8 @@ const CLI_USAGE = "usage: node scripts/owners.mjs [--repo public|next] [--root <
  * Command line lookup (SFNS-128): prints `<path>: <owner>` for each repository-relative path, where the owner is
  * "public", "next" or "generated". Returns the exit status: 0 when every path has an owner, 1 when a manifest or
  * a path is rejected (an unlisted path on public, or a `--repo next` lookup of a path the public manifest does not
- * list in a checkout without the next manifest), 2 for a usage error.
+ * list in a checkout without the next manifest), 2 for a usage error. A `.depot/workflows/next-*.yml` file is the
+ * exception to that `--repo next` case: it is next-owned by rule, so its lookup needs neither manifest to list it.
  * @param {string[]} argv
  * @param {{ stdout?: (line: string) => void, stderr?: (line: string) => void }} [io]
  */
