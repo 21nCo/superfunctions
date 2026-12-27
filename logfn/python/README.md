@@ -268,6 +268,9 @@ routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[re
   `<U+000A>`), after the logger's own stages, so use a logger with the `redact()`
   stage. `SinkHttp` gets them unescaped, because it redacts by itself and sends
   JSON. Without `logger`, redacted JSON lines go to the console.
+- Route parameter values in the path are logged as `[redacted]` (the whole path,
+  if a value cannot be found in it), and so are `referer` and headers whose names
+  end in the word `path`, `uri` or `url`, which can repeat it.
 - Log through a JSON or HTTP sink to see the ids: the pretty console format
   prints only `ctx`, not `traceId`, `spanId` and `requestId`.
 - `capture_user(request)` may return `userId` and `tenantId`. Both are logged as

@@ -30,15 +30,37 @@ _LATER_TRACEPARENT = re.compile(r"(?!00|ff)[0-9a-f]{2}(-[0-9a-f]{32}-[0-9a-f]{16
 _SECRET_WORDS = frozenset(
     {"assertion", "auth", "csrf", "dpop", "hmac", "jwt", "oidc", "signature", "ticket", "token", "verifier", "xsrf"}
 )
-# DataFn sends its route ticket as a WebSocket subprotocol.
-_SECRET_HEADERS = frozenset({"sec-websocket-protocol"})
+# DataFn sends its route ticket as a WebSocket subprotocol. A referer repeats a request target, as do the proxy
+# headers whose names end in one of _TARGET_WORDS (X-Original-URL, X-Forwarded-Uri, X-Envoy-Original-Path).
+_SECRET_HEADERS = frozenset({"referer", "sec-websocket-protocol"})
+_TARGET_WORDS = frozenset({"path", "uri", "url"})
 # Not the tab: it starts no new record, and redact() accepts it before a bearer token.
 _CONTROL = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def _is_secret_header(name: str) -> bool:
     words = re.split(r"[^a-z0-9]+", name)
-    return words[-1] == "key" or not _SECRET_WORDS.isdisjoint(words) or is_sensitive_key(name)
+    return words[-1] == "key" or words[-1] in _TARGET_WORDS or not _SECRET_WORDS.isdisjoint(words) or is_sensitive_key(name)
+
+
+def _shown_path(path: str, params: dict[str, str]) -> str:
+    """The path without its route parameter values, which can be credentials (/share-links/{token}).
+    Every occurrence is hidden, since the values do not say where they stood. The whole path is hidden when a
+    value is not in it: a decoded "?" cuts the FastAPI path short."""
+    spans: list[tuple[int, int]] = []
+    for value in filter(None, params.values()):
+        if value not in path:
+            return REDACTED
+        start = path.find(value)
+        while start >= 0:
+            spans.append((start, start + len(value)))
+            start = path.find(value, start + 1)
+    shown, end = "", 0
+    for start, stop in sorted(spans):
+        if start > end or not shown:  # Values that overlap or touch become one marker.
+            shown += path[end:start] + REDACTED
+        end = max(end, stop)
+    return shown + path[end:]
 
 
 def get_request_logger() -> Logger | None:
@@ -139,7 +161,7 @@ def request_logger(
         request_log = root.child(correlation=correlation)
         automatic_log = request_log.child()
         automatic_log.sinks = [_one_line_sink(sink) for sink in automatic_log.sinks]
-        metadata = {"method": request.method, "path": request.path}
+        metadata = {"method": request.method, "path": _shown_path(request.path, context.params)}
 
         def log(message: str, **details: object) -> None:
             if sampled:

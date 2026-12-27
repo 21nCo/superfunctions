@@ -55,7 +55,7 @@ async def log_and_ok(request: Request, context: RouteContext) -> Response:
     return Response()
 
 
-def send(framework: str, route: Route, **request: Any) -> tuple[Any, list[str]]:
+def send(framework: str, route: Route, url: str = "/", prefix: str = "", **request: Any) -> tuple[Any, list[str]]:
     """The response of the real framework adapter, and its Set-Cookie headers."""
     app: Any
     client: Any
@@ -65,19 +65,19 @@ def send(framework: str, route: Route, **request: Any) -> tuple[Any, list[str]]:
         from fastapi.testclient import TestClient
 
         app = FastAPI()
-        app.include_router(adapter.create_router([route]))
+        app.include_router(adapter.create_router([route], prefix=prefix))
         with TestClient(app) as client:
-            response = client.request(route.method.value, "/", **request)
+            response = client.request(route.method.value, url, **request)
             return response, response.headers.get_list("set-cookie")
     adapter = pytest.importorskip("superfunctions_flask")
     from flask import Flask
 
     app = Flask(__name__)
-    app.register_blueprint(adapter.create_blueprint([route]))
+    app.register_blueprint(adapter.create_blueprint([route], url_prefix=prefix))
     if "content" in request:
         request["data"] = request.pop("content")
     with app.test_client(use_cookies=False) as client:  # Keeps an explicit cookie header.
-        response = client.open("/", method=route.method.value, **request)
+        response = client.open(url, method=route.method.value, **request)
         return response, response.headers.getlist("set-cookie")
 
 
@@ -436,3 +436,76 @@ def test_a_failing_sink_is_reported_by_its_own_name() -> None:
     response = asyncio.run(request_logger(logger=root)(FakeRequest(), CONTEXT, ok))
     assert response.status == 200
     assert reports == [("sink failed", {"sink": "broken_sink"})] * 2
+
+
+PATH_TOKEN = "test-share-token"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize(
+    ("framework", "prefix", "route_path", "url", "shown"),
+    [
+        ("fastapi", "", "/links/:token/download", f"/links/{PATH_TOKEN}/download", "/links/[redacted]/download"),
+        ("flask", "", "/links/:token/download", f"/links/{PATH_TOKEN}/download", "/links/[redacted]/download"),
+        ("fastapi", "/t/{tenant}", "/links/:token", f"/t/acme/links/{PATH_TOKEN}", "/t/[redacted]/links/[redacted]"),
+        ("flask", "/t/<tenant>", "/links/:token", f"/t/acme/links/{PATH_TOKEN}", "/t/[redacted]/links/[redacted]"),
+        ("fastapi", "/files/{rest:path}", "/raw", f"/files/a/{PATH_TOKEN}/raw", "/files/[redacted]/raw"),
+        ("flask", "/files/<path:rest>", "/raw", f"/files/a/{PATH_TOKEN}/raw", "/files/[redacted]/raw"),
+        # Decoded, the value has a "?", where the FastAPI path ends; Flask keeps the path whole.
+        ("fastapi", "", "/links/:token/download", f"/links/{PATH_TOKEN}%3Fx/download", "[redacted]"),
+        ("flask", "", "/links/:token/download", f"/links/{PATH_TOKEN}%3Fx/download", "/links/[redacted]/download"),
+        ("fastapi", "", "/links/:token", "/links/%74est-share-token", "/links/[redacted]"),
+        ("flask", "", "/links/:token", "/links/%74est-share-token", "/links/[redacted]"),
+        ("fastapi", "", "/links/static", "/links/static", "/links/static"),
+        ("flask", "", "/links/static", "/links/static", "/links/static"),
+    ],
+)
+def test_route_parameters_are_not_logged(
+    framework: str, prefix: str, route_path: str, url: str, shown: str, fails: bool
+) -> None:
+    events: list[LogEvent] = []
+
+    async def handler(request: Request, context: RouteContext) -> Response:
+        if fails:
+            raise RuntimeError("failed")
+        return Response()
+
+    # No redact() stage: the path is masked before any logger sees it.
+    middleware = request_logger(logger=Logger("http", [events.extend]))
+    route = Route(method=HttpMethod.GET, path=route_path, handler=handler, middleware=[middleware])
+    response, _ = send(framework, route, url, prefix, headers={"referer": f"http://local{url}"})
+
+    assert response.status_code == (500 if fails else 200)
+    assert [event["msg"] for event in events] == ["Request started", "Request failed" if fails else "Request completed"]
+    assert [event["ctx"]["path"] for event in events] == [shown, shown]
+    assert "share-token" not in repr(events)
+
+
+@pytest.mark.parametrize(
+    ("path", "params", "shown"),
+    [
+        ("/a/abcd/x", {"one": "abc", "two": "bcd"}, "/a/[redacted]/x"),  # Overlapping values leave no rest.
+        ("/x/aaa", {"one": "aa"}, "/x/[redacted]"),
+        ("/token/token", {"one": "token"}, "/[redacted]/[redacted]"),
+        ("/links/one.json", {"name": "one", "empty": ""}, "/links/[redacted].json"),
+        ("/links/ABC", {"id": "abc"}, "[redacted]"),
+    ],
+)
+def test_every_parameter_value_leaves_the_path(path: str, params: dict[str, Any], shown: str) -> None:
+    events: list[LogEvent] = []
+    request = FakeRequest()
+    request.path = path
+    context = RouteContext(url="http://local/", method="GET", params=params)
+    asyncio.run(request_logger(logger=Logger("http", [events.extend]))(request, context, ok))
+    assert [event["ctx"]["path"] for event in events] == [shown, shown]
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["Referer", "X-Original-URL", "X-Original-URI", "X-Forwarded-Uri", "X-Rewrite-Url", "X-Envoy-Original-Path"],
+)
+def test_headers_that_repeat_the_request_target_are_masked(header: str) -> None:
+    events: list[LogEvent] = []
+    request = FakeRequest(**{header: f"/links/{PATH_TOKEN}"})
+    asyncio.run(request_logger(logger=Logger("http", [events.extend]))(request, CONTEXT, ok))
+    assert events[0]["ctx"]["headers"][header.lower()] == "[redacted]"
