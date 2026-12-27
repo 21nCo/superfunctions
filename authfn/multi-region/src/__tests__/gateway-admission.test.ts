@@ -466,8 +466,11 @@ describe('AuthFn gateway key admission', () => {
 
   describe('with a shared cache in front', () => {
     /** Serves the notes route with these headers instead. */
-    async function answerWith(headers: Record<string, string>) {
-      const backend = createServer((_request, response) => { response.writeHead(200, headers).end('private note'); });
+    async function answerWith(headers: Record<string, string | string[]>) {
+      const lines = Object.entries(headers).flatMap(([name, values]) => [values].flat().map((value) => `${name}: ${value}`));
+      // Written as text, since Node refuses to send some of the values.
+      const text = ['HTTP/1.1 200 OK', ...lines, 'content-length: 12', 'connection: close', '', 'private note'].join('\r\n');
+      const backend = createServer((_request, response) => { response.socket!.end(text, 'latin1'); });
       servers.push(backend);
       await new Promise<void>((resolve) => { backend.listen(0, '127.0.0.1', resolve); });
       origins.notes = `http://127.0.0.1:${(backend.address() as AddressInfo).port}`;
@@ -475,14 +478,19 @@ describe('AuthFn gateway key admission', () => {
 
     const allOf = (headers: Headers) => Object.fromEntries(Array.from(headers as never) as [string, string][]);
 
-    /** Stores what RFC 9111 lets a shared cache store, heuristic freshness included, and answers any later request with it. */
+    /**
+     * Stores what RFC 9111 lets a shared cache store, heuristic freshness included, and answers any later request with it.
+     * It drops a `Cache-Control` that is malformed or has a wrong number, as a strict cache may.
+     */
     function behindCache(send: ReturnType<typeof createGateway>) {
       const stored = new Map<string, Response>();
       return async (path: string, headers: Record<string, string> = {}) => {
         const hit = stored.get(path);
         if (hit) return hit.clone();
         const response = await send(path, headers);
-        const directives = (response.headers.get('cache-control') ?? '').split(',').map((one) => one.trim().toLowerCase());
+        const field = response.headers.get('cache-control') ?? '';
+        const strict = /^[\w-]+(?:=(?:[\w-]+|"[ !#-~]*?"))?(?:, [\w-]+(?:=(?:[\w-]+|"[ !#-~]*?"))?)*$/.test(field) && !/(?:age|date|error)=(?!"?\d+"?(?:,|$))/.test(field);
+        const directives = (strict ? field : '').split(',').map((one) => one.trim().toLowerCase());
         const has = (...names: string[]) => names.some((name) => directives.some((one) => one === name || one.startsWith(`${name}=`)));
         if (response.ok && !directives.includes('private') && (!has('no-store') || has('must-understand'))
           && (!('authorization' in headers) || has('public', 's-maxage', 'must-revalidate'))) stored.set(path, response.clone());
@@ -499,10 +507,18 @@ describe('AuthFn gateway key admission', () => {
       ['no-store', 'private, no-store'],
       ['no-store, must-understand, public', 'private, no-store, must-understand'],
       ['private="x-note, x-owner", max-age=60', 'private, max-age=60'],
-      ['PUBLIC , S-MaxAge="60",, proxy-revalidate, must-revalidate, no-cache="x-a, public"', 'private, must-revalidate, no-cache="x-a, public"'],
-      ['public, note="open, public', 'private, note="open, public']
-    ])('keeps an answer with cache-control %j for the client that sent the key', async (sent, expected) => {
-      await answerWith(sent === undefined ? {} : { 'cache-control': sent });
+      ['PUBLIC \t,S-MaxAge="60",proxy-revalidate , Must-Revalidate, no-cache="X-A, public"', 'private, must-revalidate, no-cache="X-A, public"'],
+      ['public, note="a = b", Max-Age="60"', 'private, note="a = b", max-age="60"'],
+      [['public', 'max-age=60'], 'private, max-age=60'],
+      [['public, note="a', 'b", max-age=60'], 'private, note="a, b", max-age=60'],
+      // Malformed, or a known directive with a wrong value.
+      ...[
+        'public, note="open, public', 'public, note="a"b', 'public,, max-age=60', 'public, max-age=60,', 'public; max-age=60', 'public max-age=60',
+        'public, max-age = 60', 'public, =60', 'public, note=', 'public, note="\xe9"', 'public, note="a\\"', 'public, note="a \\" b"', '',
+        'public, max-age=soon', 'public, max-age', 'public, stale-if-error=-1', 'public, must-revalidate=1', 'no-store="x-note"', ['public, note="a', 'max-age=60']
+      ].map((sent): [string | string[], string] => [sent, 'private, no-store'])
+    ] as [string | string[] | undefined, string][])('keeps an answer with cache-control %j for the client that sent the key', async (sent, expected) => {
+      await answerWith({ expires: 'Fri, 01 Jan 2100 00:00:00 GMT', pragma: 'public', ...(sent === undefined ? {} : { 'cache-control': sent }) });
       const { secret } = await issue();
       for (const header of ['x-api-key', 'authorization']) {
         const send = behindCache(createGateway({}, { headers: [header] }));
@@ -558,13 +574,16 @@ describe('AuthFn gateway key admission', () => {
     it('sends every other refusal with private, no-store', async () => {
       const { secret } = await issue();
       origins.billing = 'http://127.0.0.1:1';
+      // `fetch` refuses the control character.
+      await answerWith({ 'cache-control': 'public, note="\x01"' });
       const send = createGateway();
       const answers = [
         await send('/v1//notes/1'), await send('/v1/billing/1', {}, { method: 'DELETE' }),
-        await send('/v1/notes/1', bearer(secret), { method: 'POST', body: 'x'.repeat(65_537) }), await send('/v1/billing/1', bearer(secret))
+        await send('/v1/notes/1', bearer(secret), { method: 'POST', body: 'x'.repeat(65_537) }), await send('/v1/billing/1', bearer(secret)),
+        await send('/v1/notes/1', bearer(secret))
       ];
       expect(answers.map(({ status, headers }) => [status, headers.get('cache-control')]))
-        .toEqual([400, 405, 413, 502].map((status) => [status, 'private, no-store']));
+        .toEqual([400, 405, 413, 502, 502].map((status) => [status, 'private, no-store']));
     });
   });
 });

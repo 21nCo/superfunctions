@@ -241,7 +241,7 @@ When a backend cannot be reached, closes the connection early or sends something
 
 **Caches in front of the gateway.** A shared cache, such as a CDN, that follows the HTTP caching rules ([RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html)) does not store an answer or a refusal of a protected route. Otherwise it could give them to clients that `admit` has not seen, and a backend cannot prevent that, because it is not told that the request was checked. Whatever the backend says, the gateway:
 
-- adds `private` to `Cache-Control` and takes out `public`, `s-maxage` and `proxy-revalidate`. Other directives stay, so `public, max-age=60` becomes `private, max-age=60`, which the client's own cache may still use. An answer without `Cache-Control` gets `private`;
+- adds `private` to `Cache-Control` and takes out `public`, `s-maxage` and `proxy-revalidate`. Other directives stay, so `public, max-age=60` becomes `private, max-age=60`, which the client's own cache may still use. An answer without `Cache-Control` gets `private`, and one whose `Cache-Control` is malformed gets `private, no-store` instead;
 - removes the headers that well-known caches obey ahead of `Cache-Control`: `CDN-Cache-Control` and every other name that ends in `-Cache-Control`, `Surrogate-Control`, `Edge-Control` and `X-Accel-Expires`. `Expires` stays, because `private` comes before it;
 - sends its own refusals and errors on these routes, those of `admit` included, with `private, no-store`.
 
@@ -250,7 +250,7 @@ Not covered is a cache that its operator has configured to ignore or override th
 Two things follow for a backend of a protected route:
 
 - Edge includes (ESI or SSI) are not available. The gateway removes `Surrogate-Capability`, `X-LSCACHE` and `X-LITEMAGE` from the request, so a backend that looks for them assembles the page itself. One that writes include tags without looking must not do so here.
-- A backend that signs its responses should leave `Cache-Control` out of the signature, because the gateway rewrites it.
+- A backend that signs its responses should leave `Cache-Control` and the removed headers above out of the signature, because the gateway changes them.
 
 No setting turns this off for a route. Answers on public paths are not changed.
 

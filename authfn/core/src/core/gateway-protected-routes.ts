@@ -26,7 +26,13 @@ const WRITTEN_REQUEST_HEADERS = ['accept-encoding', 'cache-control', 'x-request-
 /** Response headers that some shared caches obey before `Cache-Control`. */
 const SHARED_CACHE_HEADER = /^(?:.+-cache-control|surrogate-control|edge-control|x-accel-expires)$/;
 /** What `private` replaces or contradicts. `private="a-header"` covers that header only. */
-const SHARED_CACHE_DIRECTIVE = /^(?:private|public|s-maxage|proxy-revalidate)\s*(?:=|$)/i;
+const SHARED_CACHE_DIRECTIVE = /^(?:private|public|s-maxage|proxy-revalidate)(?:=|$)/;
+/** A directive as HTTP writes it: a name, and after `=` a word or a quoted text. Leaves out `\` escapes, which not every cache reads. */
+const WORD = "[!#$%&'*+.^_`|~0-9a-z-]+";
+const DIRECTIVE = `${WORD}(?:=(?:${WORD}|"[\\t !#-[\\]-~]*"))?`;
+const CACHE_CONTROL = new RegExp(`^${DIRECTIVE}(?:[\\t ]*,[\\t ]*${DIRECTIVE})*$`, 'i');
+/** Known directives with a missing, wrong or needless value. */
+const MISUSED_DIRECTIVE = /^(?:(?:max-age|stale-while-revalidate|stale-if-error)(?!="?\d+"?$)|(?:no-store|no-transform|must-revalidate|must-understand|immutable)=)/;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
 export interface AuthFnGatewayProtectedRoute {
@@ -346,9 +352,13 @@ function forThisClientOnly(headers: Headers): Headers {
   new Headers(headers).forEach((_value, name) => {
     if (SHARED_CACHE_HEADER.test(plainHeader(name))) headers.delete(name);
   });
-  // Split at the commas outside quotes. `private` also stands beside `no-store`, which `must-understand` can switch off.
-  const directives = headers.get('cache-control')?.match(/(?:"(?:\\.|[^"\\])*"?|[^",])+/g) ?? [];
-  const kept = directives.map((directive) => directive.trim()).filter((directive) => directive && !SHARED_CACHE_DIRECTIVE.test(directive));
+  const sent = headers.get('cache-control');
+  const directives = (sent?.match(new RegExp(DIRECTIVE, 'gi')) ?? [])
+    .map((directive) => directive.replace(/^[^=]+/, (name) => name.toLowerCase()));
+  // A cache may drop a header that it cannot read, and `private` with it, so nothing of such a header is passed on.
+  const readable = sent === null || (CACHE_CONTROL.test(sent) && !directives.some((directive) => MISUSED_DIRECTIVE.test(directive)));
+  const kept = readable ? directives.filter((directive) => !SHARED_CACHE_DIRECTIVE.test(directive)) : ['no-store'];
+  // Also beside `no-store`, which `must-understand` can switch off.
   headers.set('cache-control', ['private', ...kept].join(', '));
   return headers;
 }
