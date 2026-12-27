@@ -388,9 +388,14 @@ class UploadSessionService:
                 if not legacy:
                     raise errors.idempotency_conflict()
                 continue
-            # A completed legacy key remains replayable until the sweep clears it,
-            # as on the TypeScript server. A late retry must not create a second upload.
-            if legacy and row.get("status") != "completed" and self._is_expired(row["expiresAt"]):
+            # Only the transitional scoped lookup skips expired, unfinished rows.
+            # Raw keys and completed legacy keys still belong to their rows until the sweep.
+            if (
+                legacy
+                and key != request_key
+                and row.get("status") != "completed"
+                and self._is_expired(row["expiresAt"])
+            ):
                 continue
             if row.get("admission") == "pending":
                 if legacy and key == request_key:
@@ -572,10 +577,12 @@ class UploadSessionService:
                 ):
                     raise errors.idempotency_conflict()
                 # An exact integer on either side can round to the same JavaScript number.
+                # Compare JSON values since an adapter can read tuples back as lists.
                 if (
                     existing.idempotencyPayloadHash == expected_hash
                     and input.metadata != existing.metadata
                     and (_has_large_whole_number(input.metadata) or _has_large_whole_number(existing.metadata))
+                    and json.loads(json.dumps(input.metadata)) != json.loads(json.dumps(existing.metadata))
                 ):
                     raise errors.idempotency_conflict()
                 # An ended session can't take parts: a restart needs a new key.

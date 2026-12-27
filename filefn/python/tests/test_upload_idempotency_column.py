@@ -211,6 +211,30 @@ async def test_expired_completed_legacy_key_is_cleared_and_publication_is_kept(u
 
 
 @pytest.mark.asyncio
+async def test_expired_unfinished_raw_key_still_replays_until_sweep(uploads):
+    db, service = uploads
+    case = CASES[-1]
+    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+    created = await service.create_session(request, ctx)
+    row, = db.tables["uploadSessions"]
+    _use_legacy_column(row, request.idempotencyKey)
+    row["expiresAt"] = EXPIRED_AT
+
+    with pytest.raises(errors.FileFnError) as conflict:
+        await service.create_session(request.model_copy(update={"size": request.size + 1}), ctx)
+    assert (conflict.value.status_code, conflict.value.code) == (409, "FILEFN_IDEMPOTENCY_CONFLICT")
+    replay = await service.create_session(request, ctx)
+    assert replay["uploadSessionId"] == created["uploadSessionId"]
+    assert replay["expiresAt"] == EXPIRED_AT
+    assert db.tables["uploadSessions"] == [row]
+
+    assert (await service.garbage_collect_expired_sessions())["deletedSessions"] == 1
+    fresh = await service.create_session(request, ctx)
+    assert fresh["uploadSessionId"] != created["uploadSessionId"]
+
+
+@pytest.mark.asyncio
 async def test_legacy_python_fingerprint_is_still_read(uploads):
     db, service = uploads
     request = _request("test-earlier-python-key").model_copy(
@@ -334,6 +358,24 @@ async def test_replay_checks_exact_stored_integers_when_the_shared_fingerprint_r
     assert await service.create_session(request, ctx) == created
     row, = db.tables["uploadSessions"]
     assert row["metadata"] == metadata
+
+
+@pytest.mark.asyncio
+async def test_large_metadata_integer_replays_after_json_array_round_trip(uploads):
+    db, service = uploads
+    ctx = _ctx()
+    request = _request("test-json-arrays").model_copy(
+        update={"metadata": {"entries": ({"number": 2**53 + 1},)}}
+    )
+    created = await service.create_session(request, ctx)
+    row, = db.tables["uploadSessions"]
+    row["metadata"] = json.loads(json.dumps(row["metadata"]))
+
+    assert await service.create_session(request, ctx) == created
+    different = request.model_copy(update={"metadata": {"entries": ({"number": 2**53},)}})
+    with pytest.raises(errors.FileFnError) as conflict:
+        await service.create_session(different, ctx)
+    assert (conflict.value.status_code, conflict.value.code) == (409, "FILEFN_IDEMPOTENCY_CONFLICT")
 
 
 @pytest.mark.asyncio
