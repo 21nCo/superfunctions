@@ -261,33 +261,23 @@ describe("with delivery", () => {
     const database = memoryAdapter();
     const { opened, release } = gate();
     const started = gate();
-    const queued = gate();
-    await (await setupDelivery({ database })).ingest(bug());
-    const other = await setupDelivery({ database: {
-      ...database,
-      transaction: (callback) => {
-        queued.release();
-        return database.transaction(callback);
-      },
-    } });
-    // Only this request's view is held open. A spy on the shared adapter would bypass its queue.
+    const other = await setupDelivery({ database });
+    // Let the competing writer commit after preflight and before the held request opens its transaction.
     const held = {
       ...database,
-      transaction: (callback: any) =>
-        database.transaction(async (tx) => {
-          started.release();
-          await opened;
-          return callback(tx);
-        }),
+      async transaction(callback) {
+        started.release();
+        await opened;
+        return database.transaction(callback);
+      },
     } as typeof database;
     const setup = await setupDelivery({ database: held });
     cleanup(release);
     const refused = setup.ingest([bug("refused"), { ...bug(), context: {} }]);
     await started.opened;
-    const accepted = other.ingest(bug("accepted"));
-    await queued.opened;
+    const accepted = await other.ingest([bug("accepted"), bug()]);
     release();
-    expect([(await refused).status, (await accepted).status]).toEqual([409, 202]);
+    expect([(await refused).status, accepted.status]).toEqual([409, 202]);
     expect((await other.envelopes()).map((envelope) => envelope.id).sort()).toEqual(["accepted", "report-1"]);
     expect(await other.issues()).toHaveLength(2);
   });
