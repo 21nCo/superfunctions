@@ -32,6 +32,10 @@ export function limitRefill(plan: BillFnPlanDefinition | undefined, resource: st
   return name !== undefined && Object.hasOwn(rules, name) ? rules[name] : undefined;
 }
 
+/** Whether any plan refills a meter's stored resource name. */
+export const catalogRefills = (catalog: BillFnCatalog, resource: string) =>
+  catalog.plans.some((plan) => limitRefill(plan, resource) !== undefined);
+
 function calendarMonthStart(at: Date) {
   return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth())).toISOString();
 }
@@ -51,4 +55,13 @@ export function countInPeriod(
   return periodStart && (!meter?.periodStart || periodStart > meter.periodStart)
     ? { current: 0, periodStart }
     : { current: meter?.current ?? 0 };
+}
+
+/**
+ * Whether one attempt to write a meter stayed within one period. `since` is
+ * read before the rule. When the period ended meanwhile, the rule can belong to
+ * the old one, so the attempt starts over and reads the rule again.
+ */
+export function samePeriod(refill: BillFnLimitRefill | undefined, since: Date, at: Date) {
+  return !refill || calendarMonthStart(since) === calendarMonthStart(at);
 }

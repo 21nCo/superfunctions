@@ -7,7 +7,7 @@ import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
 import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
 import type { ReadLimitRefill, ReadUsageLimit, StoredUsageMeter } from './usage.js';
-import { assertLimitRefills, countInPeriod, limitRefill } from './usage-period.js';
+import { assertLimitRefills, catalogRefills, countInPeriod, limitRefill, samePeriod } from './usage-period.js';
 import {
   applyGrants,
   insertGrant,
@@ -74,6 +74,7 @@ import type {
   BillFnReconciliationJob,
   BillFnReconciliationJobKind,
   BillFnReconciliationJobResponse,
+  BillFnLimitRefill,
   BillFnRecordUsageInput,
   BillFnReserveUsageInput,
   BillFnParsedRefundSettlement,
@@ -546,7 +547,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     return countInPeriod(meter, meter ? entitledRefill(entitlements, meter.resource) : undefined, now()).current;
   }
   async function readLimitRefill(billingAccountId: string, resource: string) {
-    return deps.catalog.plans.some((plan) => limitRefill(plan, resource))
+    return catalogRefills(deps.catalog, resource)
       ? entitledRefill(await findEffectiveEntitlements(billingAccountId), resource)
       : undefined;
   }
@@ -6796,22 +6797,14 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
       // outside the transaction so a PostgreSQL statement error can't abort it.
       const meter = await storage.readSettled({ billingAccountId, resource });
       // Read outside the transaction too: it can hold the only connection.
-      const storedResource = meter?.resource ?? resource;
-      const refill = await deps.readLimitRefill(billingAccountId, storedResource);
+      const since = deps.now();
+      const refill = await deps.readLimitRefill(billingAccountId, meter?.resource ?? resource);
       try {
         await deps.db.transaction(async (transaction) => {
-          const tx: ServiceDeps = {
-            ...deps,
-            db: transaction as unknown as Adapter,
-            async readLimitRefill(_account, stored) {
-              // Another writer created the meter in another spelling, which can have another rule.
-              if (stored !== storedResource) {
-                throw RETRY_USAGE_TRANSACTION;
-              }
-              return refill;
-            }
-          };
-          const { appliedAmount, timestamp } = await updateUsageMeter(tx, billingAccountId, resource, amount, { inTransaction: true });
+          const tx = { ...deps, db: transaction as unknown as Adapter };
+          const { appliedAmount, timestamp } = await updateUsageMeter(
+            tx, billingAccountId, resource, amount, { transactionRead: { meter, since, refill } }
+          );
           if (appliedAmount !== 0) {
             await appendUsageLedgerEntry(tx, billingAccountId, resource, appliedAmount, timestamp);
           }
@@ -6849,18 +6842,28 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
   }
 }
 
+const sameMeterState = (left: StoredUsageMeter | null, right: StoredUsageMeter | null) =>
+  left?.id === right?.id && left?.current === right?.current &&
+  (left?.usageRevision ?? null) === (right?.usageRevision ?? null);
+
 async function updateUsageMeter(
   deps: ServiceDeps,
   billingAccountId: string,
   resource: string,
   amount: number,
+  // `transactionRead` is what the attempt read before its transaction. The write
+  // only stands for that row and period. Otherwise the transaction starts over.
   // `undoPeriodStart` takes back a write of that period and never refills. Once
   // the meter has moved on, the write no longer counts and nothing is taken back.
-  { inTransaction = false, undoPeriodStart }: { inTransaction?: boolean; undoPeriodStart?: string | null } = {}
+  { transactionRead, undoPeriodStart }: {
+    transactionRead?: { meter: StoredUsageMeter | null; since: Date; refill?: BillFnLimitRefill };
+    undoPeriodStart?: string | null;
+  } = {}
 ): Promise<{ appliedAmount: number; periodStart?: string | null; timestamp?: string }> {
   const scope = { billingAccountId, resource };
   const meterId = usageMeterId(scope);
   const usageStorage = createUsageStorage({ ...deps, isDuplicateRecordError });
+  const inTransaction = transactionRead !== undefined;
   let updated = false;
   let appliedAmount = amount;
   let periodStart: string | null | undefined;
@@ -6876,8 +6879,21 @@ async function updateUsageMeter(
     if (undo && (existing?.periodStart ?? null) !== undoPeriodStart) {
       return { appliedAmount: 0 };
     }
-    const refill = undo ? undefined : await deps.readLimitRefill(billingAccountId, existing?.resource ?? resource);
+    // For a resource that no plan refills, the row read here is enough.
+    const refills = [existing, transactionRead?.meter].some((meter) => catalogRefills(deps.catalog, meter?.resource ?? resource));
+    if (transactionRead && refills && !sameMeterState(transactionRead.meter, existing)) {
+      throw RETRY_USAGE_TRANSACTION;
+    }
+    const since = transactionRead?.since ?? deps.now();
+    const refill = transactionRead || undo ? transactionRead?.refill
+      : await deps.readLimitRefill(billingAccountId, existing?.resource ?? resource);
     const at = deps.now();
+    if (!samePeriod(refill, since, at)) {
+      if (inTransaction) {
+        throw RETRY_USAGE_TRANSACTION;
+      }
+      continue;
+    }
     timestamp = toIsoString(at);
     const counted = countInPeriod(existing, refill, at);
     periodStart = counted.periodStart ?? existing?.periodStart;
@@ -6939,6 +6955,9 @@ async function updateUsageMeter(
       appliedAmount = nextAppliedAmount;
       updated = true;
       break;
+    }
+    if (inTransaction && refills) {
+      throw RETRY_USAGE_TRANSACTION;
     }
     await Promise.resolve();
   }

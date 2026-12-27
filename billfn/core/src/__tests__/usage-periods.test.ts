@@ -16,7 +16,7 @@ const plan = (planKey: string, limit: number, refills = true): BillFnPlanDefinit
   limits: { api_requests: limit, storage: 100 },
   ...(refills ? { limitRefills: { api_requests: 'calendar_month' as const } } : {})
 });
-const plans = [plan('ten', 10), plan('twenty', 20), plan('running', 10, false)];
+const plans = [plan('ten', 10), plan('twenty', 20), plan('running', 10, false), plan('five', 5)];
 
 async function setup({ db = memoryAdapter() as Adapter, planKey = 'ten', start = '2026-11-15T12:00:00.000Z' } = {}) {
   let clock = Date.parse(start);
@@ -64,25 +64,32 @@ async function setup({ db = memoryAdapter() as Adapter, planKey = 'ten', start =
 const withoutTransactions = (db: Adapter): Adapter =>
   ({ ...db, capabilities: { ...db.capabilities, transactions: { ...db.capabilities.transactions, supported: false } } });
 
+/** Changes the account's plan and leaves every meter alone. */
+const switchPlan = (db: Adapter, planKey: string) =>
+  db.updateMany({ model: 'entitlementGrants', namespace, where: [], data: { planKey } });
+
 /** Runs hooks around the calls for a model. */
 function hookCalls(base: Adapter, hooks: {
   beforeFindMany?: (model: string, params: Parameters<Adapter['findMany']>[0]) => void | Promise<void>;
+  afterFindMany?: (model: string) => void | Promise<void>;
   beforeCreate?: (model: string) => void | Promise<void>;
-  beforeUpdate?: (model: string) => void | Promise<void>;
+  beforeUpdate?: (model: string, data: Record<string, any>) => void | Promise<void>;
   afterUpdate?: (model: string, data: Record<string, any>) => void | Promise<void>;
 }): Adapter {
   return {
     ...base,
     async findMany<T>(params: Parameters<Adapter['findMany']>[0]): Promise<T[]> {
       await hooks.beforeFindMany?.(params.model, params);
-      return base.findMany<T>(params);
+      const rows = await base.findMany<T>(params);
+      await hooks.afterFindMany?.(params.model);
+      return rows;
     },
     async create<T>(params: Parameters<Adapter['create']>[0]): Promise<T> {
       await hooks.beforeCreate?.(params.model);
       return base.create<T>(params);
     },
     async updateMany(params: Parameters<Adapter['updateMany']>[0]) {
-      await hooks.beforeUpdate?.(params.model);
+      await hooks.beforeUpdate?.(params.model, params.data);
       const affected = await base.updateMany(params);
       await hooks.afterUpdate?.(params.model, params.data);
       return affected;
@@ -275,74 +282,59 @@ describe('limits that refill each calendar month', () => {
     await expect(env.ledger()).resolves.toHaveLength(0);
   });
 
-  it.each([
-    ['expired holds are looked up', 'lte', 'ten', 10],
-    ['open holds are summed behind the marker', 'gt', 'twenty', 8]
-  ])('admits in the new month when the old one ends while %s', async (_name, operator, planKey, used) => {
+  /** Runs `event` once while a reservation looks up holds, after `arm`. */
+  async function setupHoldLookup(operator: string, planKey: string, event: (env: Awaited<ReturnType<typeof setup>>) => void | Promise<unknown>) {
     let armed = false;
-    let fenced: (() => Promise<void>) | undefined;
-    const env = await setup({ planKey, start: LAST_OF_NOVEMBER, db: hookCalls(memoryAdapter() as Adapter, {
-      beforeFindMany(model, { where }) {
+    let fenced: (() => Promise<unknown>) | undefined;
+    const env = await setup({ planKey, start: '2026-11-30T23:59:00.000Z', db: hookCalls(memoryAdapter() as Adapter, {
+      async beforeFindMany(model, { where }) {
         if (armed && model === 'usageReservations' && where?.some((clause) => clause.field === 'expiresAt' && clause.operator === operator)) {
           armed = false;
-          env.to(DECEMBER);
+          await event(env);
         }
       },
       async afterUpdate(model, data) {
         if (model === 'usageMeters' && data.pendingUsage?.kind === 'admit') await fenced?.();
       }
     }) });
-    await env.record(used);
-    armed = true;
-    // The smaller limit has no room for the request in November.
-    fenced = planKey === 'twenty' ? () => env.changePlan('ten') : undefined;
-    await expect(env.reserve('test-query-midnight', 3)).resolves.toMatchObject({ granted: true });
-    expect(armed).toBe(false);
-    await expect(env.meter()).resolves.toMatchObject({ current: 0, reserved: 3, periodStart: DECEMBER });
-  });
+    return {
+      ...env,
+      arm() {
+        env.to(LAST_OF_NOVEMBER);
+        armed = true;
+        // The smaller limit has no room for the request in November.
+        fenced = planKey === 'twenty' ? () => switchPlan(env.db, 'ten') : undefined;
+      },
+      fired: () => !armed
+    };
+  }
 
   it.each([
-    ['expired holds are looked up', 'lte', 'ten'],
-    ['open holds are summed behind the marker', 'gt', 'twenty']
-  ])('frees a hold that expires with the month while %s', async (_name, operator, planKey) => {
-    let armed = false;
-    let fenced: (() => Promise<void>) | undefined;
-    const env = await setup({ planKey, start: '2026-11-30T23:59:00.000Z', db: hookCalls(memoryAdapter() as Adapter, {
-      beforeFindMany(model, { where }) {
-        if (armed && model === 'usageReservations' && where?.some((clause) => clause.field === 'expiresAt' && clause.operator === operator)) {
-          armed = false;
-          env.to(DECEMBER);
-        }
-      },
-      async afterUpdate(model, data) {
-        if (model === 'usageMeters' && data.pendingUsage?.kind === 'admit') await fenced?.();
-      }
-    }) });
-    await env.record(4);
-    await env.reserve('test-expiring-hold', 6, 60);
-    env.to(LAST_OF_NOVEMBER);
-    armed = true;
-    fenced = planKey === 'twenty' ? () => env.changePlan('ten') : undefined;
-    await expect(env.reserve('test-expiry-midnight', 5)).resolves.toMatchObject({ granted: true });
-    expect(armed).toBe(false);
+    ['expired holds are looked up', 'lte', 'ten', 10, 0],
+    ['open holds are summed behind the marker', 'gt', 'twenty', 8, 0],
+    ['a hold that expires with it is looked up', 'lte', 'ten', 4, 6],
+    ['a hold that expires with it is summed behind the marker', 'gt', 'twenty', 4, 6]
+  ])('admits in the new month when the old one ends while %s', async (_name, operator, planKey, used, held) => {
+    const env = await setupHoldLookup(operator, planKey, ({ to }) => to(DECEMBER));
+    await env.record(used);
+    if (held) await env.reserve('test-expiring-hold', held, 60);
+    env.arm();
+    await expect(env.reserve('test-query-midnight', 5)).resolves.toMatchObject({ granted: true });
+    expect(env.fired()).toBe(true);
     await env.billfn.services.events.dispatch();
     await expect(env.meter()).resolves.toMatchObject({ current: 0, reserved: 5, periodStart: DECEMBER });
   });
 
-  it('grants no hold above the storage range when the plan stops refilling behind the marker', async () => {
-    const catalog = { plans: [...plans, plan('huge', 2 ** 32, false)] };
-    let fenced: (() => Promise<void>) | undefined;
-    const env = await setup({ db: hookCalls(memoryAdapter() as Adapter, {
-      async afterUpdate(model, data) {
-        if (model === 'usageMeters' && data.pendingUsage?.kind === 'admit') await fenced?.();
-      }
-    }) });
-    await env.record(2 ** 31 - 1);
-    env.to(DECEMBER);
-    fenced = async () => {
-      await env.db.updateMany({ model: 'entitlementGrants', namespace, where: [], data: { planKey: 'huge' } });
-    };
-    await expect(env.server({ catalog }).reserve('test-storage-range')).resolves.toMatchObject({ granted: false });
+  it('keeps the count when the plan stops refilling and the month then ends during the second check', async () => {
+    const env = await setupHoldLookup('gt', 'twenty', async ({ db, to }) => {
+      await switchPlan(db, 'running');
+      to(DECEMBER);
+    });
+    await env.record(8);
+    env.arm();
+    await expect(env.reserve('test-stop-midnight', 3)).resolves.toMatchObject({ granted: false });
+    expect(env.fired()).toBe(true);
+    await expect(env.meter()).resolves.toMatchObject({ current: 8, reserved: 0, periodStart: NOVEMBER });
   });
 
   it('follows the stored spelling when a meter appears before the legacy transaction', async () => {
@@ -471,6 +463,153 @@ describe('limits that refill each calendar month', () => {
   });
 });
 
+// Every attempt to write a meter reads the row, then the limit and its rule, and
+// writes only against that row. Six units are used in November. The writer adds
+// three. When `other` is set, another server also records two.
+describe('a change between the read and the write of one attempt', () => {
+  type Outcome = [current: number, periodStart: string | null];
+  type Case = {
+    from: string; to?: string; at: string; monthEnds?: boolean; other?: boolean;
+    counts: Outcome; first: [boolean, ...Outcome]; second: [boolean, ...Outcome];
+  };
+  const LAST = LAST_OF_NOVEMBER;
+  const either: [string, Case][] = [
+    ['the plan stops refilling and the meter changes', { from: 'ten', to: 'running', at: DECEMBER, other: true,
+      counts: [11, NOVEMBER], first: [false, 8, NOVEMBER], second: [true, 8, NOVEMBER] }],
+    ['the plan stops refilling', { from: 'ten', to: 'running', at: DECEMBER,
+      counts: [3, DECEMBER], first: [true, 6, NOVEMBER], second: [true, 0, DECEMBER] }],
+    ['the plan starts refilling and the meter changes', { from: 'running', to: 'ten', at: DECEMBER, other: true,
+      counts: [5, DECEMBER], first: [true, 2, DECEMBER], second: [true, 2, DECEMBER] }],
+    ['the plan starts refilling', { from: 'running', to: 'ten', at: DECEMBER,
+      counts: [9, null], first: [true, 0, DECEMBER], second: [true, 6, null] }],
+    ['the limit is cut and the meter changes', { from: 'ten', to: 'five', at: LAST, other: true,
+      counts: [11, NOVEMBER], first: [false, 8, NOVEMBER], second: [false, 8, NOVEMBER] }],
+    ['the limit is cut', { from: 'ten', to: 'five', at: LAST,
+      counts: [9, NOVEMBER], first: [false, 6, NOVEMBER], second: [true, 6, NOVEMBER] }],
+    ['the plan stops refilling and the month ends', { from: 'ten', to: 'running', at: LAST, monthEnds: true,
+      counts: [9, NOVEMBER], first: [true, 6, NOVEMBER], second: [true, 6, NOVEMBER] }]
+  ];
+  const monthEnds = { from: 'ten', at: LAST, monthEnds: true, first: [true, 0, DECEMBER] } satisfies Partial<Case>;
+  const cases: ['after its rule is read' | 'right before its write', string, Case][] = [
+    ...either.flatMap(([name, values]) => [
+      ['after its rule is read', name, values] as const, ['right before its write', name, values] as const
+    ]).map(([point, name, values]): [typeof point, string, Case] => [point, name, values]),
+    ['after its rule is read', 'the month ends', { ...monthEnds, counts: [3, DECEMBER], second: [true, 0, DECEMBER] }],
+    // The write still belongs to the month it was decided and dated in.
+    ['right before its write', 'the month ends', { ...monthEnds, counts: [9, NOVEMBER], second: [true, 6, NOVEMBER] }]
+  ];
+  // The kind of the meter write that ends the attempt. Legacy writes have none.
+  const kinds = {
+    'reserve, first check': 'admit', 'reserve, second check': 'reserve', commit: 'finish', record: 'record',
+    'legacy with transactions': undefined, 'legacy without transactions': undefined
+  };
+
+  describe.each(cases)('%s: %s', (point, _name, values) => {
+    // A write inside a transaction cannot be interrupted here. See the next test.
+    const writers = (Object.keys(kinds) as (keyof typeof kinds)[])
+      .filter((writer) => point === 'after its rule is read' || writer !== 'legacy with transactions');
+    it.each(writers)('%s', async (writer) => {
+      const base = memoryAdapter() as Adapter;
+      const env = await setup({ db: base, planKey: values.from, start: '2026-11-30T23:55:00.000Z' });
+      await env.record(6);
+      const hold = writer === 'commit' ? await env.reserve('test-hold', 3) : undefined;
+      env.to(values.at);
+
+      let armed = false;
+      const change = async () => {
+        armed = false;
+        if (values.to) await switchPlan(base, values.to);
+        if (values.monthEnds) env.to(DECEMBER);
+        if (values.other) await env.record(2);
+      };
+      const plain = writer === 'legacy without transactions';
+      const { billfn, legacy, record, reserve } = env.server({ adapter: hookCalls(plain ? withoutTransactions(base) : base, {
+        async afterFindMany(model) {
+          // The last query of an entitlement read.
+          if (armed && point === 'after its rule is read' && model === (plain ? 'billingEvents' : 'entitlementGrants')) await change();
+        },
+        async beforeUpdate(model, data) {
+          if (armed && point === 'right before its write' && model === 'usageMeters' &&
+            data.current !== undefined && data.pendingUsage?.kind === kinds[writer]) await change();
+        },
+        afterUpdate(model, data) {
+          if (writer === 'reserve, second check' && model === 'usageMeters' && data.pendingUsage?.kind === 'admit') armed = true;
+        }
+      }) });
+      armed = writer !== 'reserve, second check';
+      const reserving = writer.startsWith('reserve');
+      let granted: boolean | undefined;
+      if (reserving) ({ granted } = await reserve('test-writer', 3));
+      else if (hold) await billfn.commitUsage(hold.reservationId);
+      else await (writer === 'record' ? record(3) : legacy(3));
+
+      expect(armed).toBe(false);
+      const [current, periodStart] = !reserving ? values.counts : (writer === 'reserve, first check' ? values.first : values.second).slice(1);
+      if (reserving) expect(granted).toBe((writer === 'reserve, first check' ? values.first : values.second)[0]);
+      const meter = await env.meter();
+      expect({ ...meter, periodStart: meter?.periodStart ?? null }).toMatchObject({ current, periodStart, reserved: granted ? 3 : 0 });
+    });
+  });
+
+  // Six used and five more do not fit a limit of ten.
+  it.each<[string, string, string, string, boolean, unknown[]]>([
+    ['the limit is raised', 'ten', 'twenty', LAST, false, [false, 6, NOVEMBER]],
+    ['the limit is raised and the meter changes', 'ten', 'twenty', LAST, true, [true, 8, NOVEMBER]],
+    ['the month ends', 'ten', 'ten', DECEMBER, false, [false, 6, NOVEMBER]],
+    ['the plan stops refilling and the meter changes', 'ten', 'running', LAST, true, [false, 8, NOVEMBER]],
+    ['the plan starts refilling', 'running', 'ten', LAST, false, [false, 6, null]],
+    ['the plan starts refilling and the meter changes', 'running', 'ten', LAST, true, [true, 2, NOVEMBER]]
+  ])('right before a refusal is stored: %s', async (_name, from, to, at, other, expected) => {
+    const base = memoryAdapter() as Adapter;
+    const env = await setup({ db: base, planKey: from });
+    await env.record(6);
+    env.to(LAST);
+    let armed = true;
+    const { reserve } = env.server({ adapter: hookCalls(base, {
+      async beforeUpdate(model, data) {
+        if (!armed || model !== 'usageMeters' || data.pendingUsage?.kind !== 'reserve') return;
+        armed = false;
+        await switchPlan(base, to);
+        env.to(at);
+        if (other) await env.record(2);
+      }
+    }) });
+    const { granted } = await reserve('test-refused', 5);
+    const meter = await env.meter();
+    expect([granted, meter?.current, meter?.periodStart ?? null]).toEqual(expected);
+    expect(armed).toBe(false);
+  });
+
+  it('starts a legacy transaction over when its write does not apply', async () => {
+    const base = memoryAdapter() as Adapter;
+    let lost = false;
+    const env = await setup({ start: '2026-11-30T23:55:00.000Z', db: { ...base, transaction: (async (run: Parameters<Adapter['transaction']>[0]) => {
+      if (!lost) return base.transaction(run);
+      lost = false;
+      try {
+        return await base.transaction((tx) => {
+          let first = true;
+          return run({ ...tx, async updateMany(params: Parameters<typeof tx.updateMany>[0]) {
+            if (!first) return tx.updateMany(params);
+            first = false;
+            return 0;
+          } });
+        });
+      } catch (error) {
+        // The writer that won, and a plan change before the next attempt.
+        await switchPlan(base, 'running');
+        await env.record(2);
+        throw error;
+      }
+    }) as Adapter['transaction'] } });
+    await env.record(6);
+    env.to(DECEMBER);
+    lost = true;
+    await env.legacy(3);
+    await expect(env.meter()).resolves.toMatchObject({ current: 11, periodStart: NOVEMBER });
+  });
+});
+
 describe('limits that never refill', () => {
   it('keeps one running total without a period', async () => {
     const env = await setup({ planKey: 'running' });
@@ -486,6 +625,15 @@ describe('limits that never refill', () => {
     for (const resource of ['api_requests', 'storage']) {
       expect((await env.meter(resource))?.periodStart ?? null).toBeNull();
     }
+  });
+
+  it('grants a reservation of zero units above the storage range', async () => {
+    const env = await setup({ planKey: 'running' });
+    const { legacy, record, reserve } = env.server({ catalog: { plans: [plan('running', 2 ** 32, false)] } });
+    await record(2 ** 31 - 2);
+    await reserve('test-hold', 1);
+    await legacy(1);
+    await expect(reserve('test-zero', 0)).resolves.toMatchObject({ granted: true });
   });
 
   // The numbers are those of the version before limits could refill.
