@@ -213,25 +213,29 @@ function checkedStore(store: AnyKVStore) {
   };
 }
 
-/** Text, a `Date` or epoch milliseconds: what a date column gives, depending on the adapter's schema. */
-function isExpiry(value: unknown): boolean {
-  return value === null || value === undefined
-    || ((typeof value === 'string' || typeof value === 'number' || Object.prototype.toString.call(value) === '[object Date]')
-      && Number.isFinite(new Date(value as string | number | Date).getTime()));
+/** Reads text, a `Date` or epoch milliseconds: what a date column gives, depending on the adapter's schema. */
+function expiryTime(value: unknown): number {
+  if (typeof value === 'string' || typeof value === 'number') return new Date(value).getTime();
+  try {
+    return Date.prototype.getTime.call(value);
+  } catch {
+    return Number.NaN;
+  }
 }
 
 function ensureKV(p: Adapter | KVStoreAdapter, now: () => number): KVStoreAdapter {
   if (isAdapter(p)) {
     return {
       async get(key: string) {
-        const res = storeAnswer<{ value: string; expiresAt?: unknown } | null>(await p.findOne({
+        const res = storeAnswer<{ value?: unknown; expiresAt?: unknown } | null>(await p.findOne({
           model: 'rate_limits',
           where: [{ field: 'key', operator: 'eq', value: key }],
         }), (row) => typeof row === 'object');
         if (!res) return null;
         const value = storeAnswer<string>(res.value, (text) => typeof text === 'string');
-        const expiresAt = storeAnswer<string | number | Date | null | undefined>(res.expiresAt, isExpiry);
-        if (expiresAt && new Date(expiresAt).getTime() < now()) {
+        const { expiresAt } = res;
+        const expiry = expiresAt == null ? Infinity : storeAnswer<number>(expiryTime(expiresAt), Number.isFinite);
+        if (expiresAt && expiry < now()) {
           await p.delete({ model: 'rate_limits', where: [{ field: 'key', operator: 'eq', value: key }] });
           return null;
         }
