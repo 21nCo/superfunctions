@@ -101,6 +101,20 @@ test("next: a literal backslash in a .depot/workflows/next-*.yml file name keeps
   }
 });
 
+test("next: a backslash in a path with slashes is never a separator for the next-*.yml rule (SFNS-522)", () => {
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  const oracle = owners(pub);
+  const climbing = ".depot/workflows/next-\\..\\..\\..\\..\\ci.yml";
+  assert.equal(oracle.ownerOfPath(climbing, { repo: "next" }), "next");
+  for (const file of [".depot/workflows\\next-ci.yml", ".depot\\workflows/next-ci.yml"]) {
+    assert.equal(oracle.ownerOfPath(file, { repo: "next" }), "public", file);
+  }
+  for (const target of [undefined, "", "../.depot/workflows/next-ci.yml", "/.depot/workflows/next-ci.yml"]) {
+    throwsCode(() => oracle.ownerOfPath(target, { repo: "next" }), "invalid-path");
+  }
+});
+
 test("an entry listed in both manifests is a duplicate-owner error", () => {
   const both = (mutate) => {
     const next = nextData();

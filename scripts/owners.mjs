@@ -279,10 +279,9 @@ export function createOwners(publicManifest, nextManifest = null) {
    */
   function ownerOfPath(target, { repo } = {}) {
     repo = resolveRepo(repo);
+    if (repo === "next" && namesNextWorkflow(target)) return "next";
     const top = topLevelName(target);
     const isRootFile = !normalizePath(target).includes("/");
-    // Git keeps a literal backslash in a file name, so the path is also matched before backslashes count as separators.
-    if (repo === "next" && (isNextWorkflow(normalizePath(target)) || isNextWorkflow(path.posix.normalize(target)))) return "next";
     if (publicManifest.paths.has(top)) return "public";
     if (isRootFile && publicManifest.rootFiles.has(top)) {
       return publicManifest.rootFiles.get(top) === "generated" ? "generated" : "public";
@@ -337,6 +336,15 @@ export function normalizePath(target) {
     throw new OwnersError("invalid-path", `path ${JSON.stringify(target)} does not name an entry inside the repository`, { path: target });
   }
   return normalized;
+}
+
+/**
+ * Whether `target` names a next workflow. Git allows a literal backslash in a file name, so in a path with a "/" a
+ * backslash is part of the name; only a path without any "/" is read as a Windows path.
+ */
+function namesNextWorkflow(target) {
+  if (typeof target !== "string") return false;
+  return isNextWorkflow(target.includes("/") ? trimTrailingSlashes(path.posix.normalize(target)) : normalizePath(target));
 }
 
 function trimTrailingSlashes(value) {
