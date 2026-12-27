@@ -281,6 +281,15 @@ describe('AuthFn gateway key admission', () => {
       expect(received).toEqual([]);
     });
 
+    it('forwards nothing when the process was blocked past the time limit', async () => {
+      const { secret } = await issue();
+      let blocked = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => blocked);
+      const send = createGateway({ apiKeyAdmission: () => { blocked = AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS; return { code: 'admitted' }; } });
+      const response = await send('/v1/notes/1', bearer(secret)).finally(() => clock.mockRestore());
+      expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
+    });
+
     it('does not read the body of a refused request', async () => {
       const pull = vi.fn((controller: ReadableStreamDefaultController) => { controller.enqueue(new Uint8Array(65_536)); });
       const cancel = vi.fn();
@@ -291,8 +300,8 @@ describe('AuthFn gateway key admission', () => {
     });
   });
 
-  it('refuses a request when the headers to drop are not a list', async () => {
-    const send = createGateway({}, undefined, () => ({ admitted: true, dropHeaders: 'authorization' as never }));
+  it.each(['authorization', ['authorization:'], [' authorization'], [undefined], null])('refuses a request when the headers to drop are %j', async (dropHeaders) => {
+    const send = createGateway({}, undefined, () => ({ admitted: true, dropHeaders: dropHeaders as never }));
     expect(await refused(await send('/v1/notes/1', bearer('test-api-token')), 500)).toMatchObject({ code: 'AUTHFN_INTERNAL_ERROR' });
   });
 
@@ -300,7 +309,7 @@ describe('AuthFn gateway key admission', () => {
     ['no database', () => createAuthFnGatewayKeyAdmission({} as never)],
     ['a step that is no function', () => createAuthFnGatewayKeyAdmission({ ...config, apiKeyAdmission: {} as never })],
     ['limits that nothing enforces', () => createAuthFnGatewayKeyAdmission({ ...config, ...limited(), apiKeyAdmission: undefined })],
-    ...[{ headers: [] }, { headers: 'authorization' }, { headers: ['x-key', 'X-Key'] }, { headers: ['x key'] }, { header: ['x-key'] },
+    ...[{ headers: [] }, { headers: 'authorization' }, { headers: ['x-key', 'X-Key'] }, { headers: ['x key'] }, { headers: ['x-request-id'] }, { headers: ['X-Authfn-Caller-Key'] }, { headers: ['proxy-authorization'] }, { header: ['x-key'] },
       { rootScope: { type: 'tenant' } }, { rootScope: { type: 'installation', userId: 'one' } }, { rootScope: null }
     ].map((options): [string, () => unknown] => [JSON.stringify(options), () => createAuthFnGatewayKeyAdmission(config, options as never)])
   ])('refuses %s at startup', (_label, create) => {

@@ -9,6 +9,7 @@ const LITERAL_SEGMENT = /^(?!\.{1,2}$)[a-z0-9._~-]+$/;
 const NON_ASCII_BYTES = /(?:%[89a-f][0-9a-f])+/gi;
 /** Fetch refuses to send the excluded three. */
 const METHOD = /^(?!(?:CONNECT|TRACE|TRACK)$)[A-Z][A-Z-]*$/;
+const RESERVED_HEADER = /^x-authfn-(routing|caller)-/;
 const HOP_BY_HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
   'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const CONDITIONAL_HEADERS = ['if-match', 'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since'];
@@ -18,6 +19,9 @@ const DROPPED_REQUEST_HEADERS = [
   'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-prefix', 'x-forwarded-proto', 'x-http-method',
   'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url'
 ];
+/** Request headers the gateway writes itself. */
+const WRITTEN_REQUEST_HEADERS = ['accept-encoding', 'cache-control', 'x-request-id'];
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
 export interface AuthFnGatewayProtectedRoute {
   /**
@@ -118,7 +122,9 @@ export function createProtectedRouteHandler(
       if (decision?.admitted !== true) throw new AuthFnUnauthenticatedError();
       const { dropHeaders = [] } = decision;
       // Anything else would send on a header the backend must not get.
-      if (!Array.isArray(dropHeaders)) throw new TypeError('dropHeaders must be a list');
+      if (!Array.isArray(dropHeaders) || !dropHeaders.every((name) => HEADER_NAME.test(name))) {
+        throw new TypeError('dropHeaders must be a list of header names');
+      }
       headers = withoutHeaders(headers, dropHeaders.map(plainHeader));
       await assertAuthRequestBodyLimit(request, { maxBytes: maxBodyBytes });
       const body = request.body ? await request.arrayBuffer() : undefined;
@@ -299,6 +305,14 @@ function couldMean({ open, fixed }: CompiledRoute, names: readonly string[], few
   return states.has(fixed.length) && (open || fixed.length >= fewest);
 }
 
+/**
+ * Whether the gateway removes, replaces or logs this request header, so that `admit` cannot rely on it.
+ * @internal
+ */
+export function isGatewayRequestHeader(name: string): boolean {
+  return [...DROPPED_REQUEST_HEADERS, ...WRITTEN_REQUEST_HEADERS].includes(name) || RESERVED_HEADER.test(name);
+}
+
 /** CGI and WSGI backends read `_` and `-` in a header name as the same character. */
 function plainHeader(name: string): string {
   return name.trim().toLowerCase().replace(/_/g, '-');
@@ -309,7 +323,7 @@ function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
   const all = [...dropped, ...(input.get('connection') ?? '').split(',').map(plainHeader)];
   const headers = new Headers(input);
   input.forEach((_value, key) => {
-    if (all.includes(plainHeader(key)) || /^x-authfn-(routing|caller)-/.test(plainHeader(key))) headers.delete(key);
+    if (all.includes(plainHeader(key)) || RESERVED_HEADER.test(plainHeader(key))) headers.delete(key);
   });
   return headers;
 }

@@ -12,7 +12,7 @@ import {
   AuthFnRateLimitedError,
   AuthFnUnauthenticatedError
 } from './errors.js';
-import type { AuthFnGatewayAdmission } from './gateway-protected-routes.js';
+import { isGatewayRequestHeader, type AuthFnGatewayAdmission } from './gateway-protected-routes.js';
 import { eventRequestId } from './observability.js';
 import type { AuthFnRuntimeConfig } from '../types.js';
 
@@ -61,6 +61,8 @@ export function createAuthFnGatewayKeyAdmission(
   if (names.length === 0 || new Set(names).size < names.length || !names.every((name) => HEADER_NAME.test(name))) {
     throw invalid('needs headers to be a list of different header names');
   }
+  // `x-request-id`, for one, is logged and sent back.
+  if (names.some(isGatewayRequestHeader)) throw invalid('cannot read a key from a header the gateway sets or removes');
   try {
     assertRootApiKeyScope(rootScope);
   } catch {
@@ -73,8 +75,14 @@ export function createAuthFnGatewayKeyAdmission(
     const key = readKey(request.headers, names);
     // The same answer as for an unknown key.
     if (key === null) throw new AuthFnUnauthenticatedError();
+    const start = performance.now();
     const verification = await askInTime(
-      () => verifyApiKey(config, verifier, key, { requestId: eventRequestId(request) }),
+      async () => {
+        const answer = await verifyApiKey(config, verifier, key, { requestId: eventRequestId(request) });
+        // Code that blocked the process also held up the timer.
+        if (performance.now() - start >= AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS) throw new Error('Too late');
+        return answer;
+      },
       'The API key could not be verified',
       AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS
     );
