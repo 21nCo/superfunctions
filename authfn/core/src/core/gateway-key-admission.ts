@@ -52,6 +52,7 @@ export function createAuthFnGatewayKeyAdmission(
   config: VerifierConfig & Pick<AuthFnRuntimeConfig, 'apiKeyRateLimit'>,
   options: AuthFnGatewayKeyAdmissionOptions = {}
 ): AuthFnGatewayAdmission {
+  const hasScope = 'rootScope' in options;
   const { headers = ['authorization'], rootScope: given, ...unknown } = options;
   if (Object.keys(unknown).length > 0) throw invalid('takes only headers and rootScope');
   if (typeof config?.database?.findOne !== 'function') throw invalid('needs the database that holds the keys');
@@ -70,7 +71,7 @@ export function createAuthFnGatewayKeyAdmission(
   // `x-request-id`, for one, is logged and sent back.
   if (names.some(isGatewayRequestHeader)) throw invalid('cannot read a key from a header the gateway sets or removes');
   // A tenant that was looked up and not found must not open the whole installation.
-  if (given === undefined && 'rootScope' in options) throw invalid('needs rootScope to be left out or set');
+  if (given === undefined && hasScope) throw invalid('needs rootScope to be left out or set');
   let rootScope: RootApiKeyScope = { type: 'installation' };
   try {
     if (given !== undefined) {
@@ -104,7 +105,7 @@ export function createAuthFnGatewayKeyAdmission(
       return verifyApiKey(timed, verifier, key, { requestId: eventRequestId(request) });
     }, 'The API key could not be verified', AUTHFN_GATEWAY_KEY_ADMISSION_TIMEOUT_MS);
     if (verification.code !== 'allowed') throw refusalOf(verification);
-    return { admitted: true, dropHeaders: names };
+    return { admitted: true, dropHeaders: [...names] };
   };
 }
 

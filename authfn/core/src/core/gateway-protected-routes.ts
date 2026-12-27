@@ -1,6 +1,6 @@
 import type { AuthFnEventInput } from '../types.js';
 import { AuthFnConfigError, AuthFnError, AuthFnUnauthenticatedError, AuthFnValidationError } from './errors.js';
-import { jsonError, resolveRequestId } from '../http/envelopes.js';
+import { errorEnvelope, jsonError, resolveRequestId } from '../http/envelopes.js';
 import { AUTHFN_MAX_BODY_BYTES, assertAuthRequestBodyLimit } from '../http/body-limit.js';
 
 /** AuthFn's public routes outside the base path; the gateway serves them before any declaration. */
@@ -93,7 +93,7 @@ export function createProtectedRouteHandler(
   function refuse(request: Request, error: unknown): Response {
     if (request.body && !request.body.locked) void request.body.cancel().catch(() => undefined);
     const response = jsonError(request, error);
-    const { code, details } = Object(error) as { code?: unknown; details?: { retryAfterSeconds?: unknown } };
+    const { code, details } = errorEnvelope(resolveRequestId(request), error).error;
     const seconds = details?.retryAfterSeconds;
     if (code === 'AUTHFN_RATE_LIMITED' && Number.isSafeInteger(seconds) && Number(seconds) >= 0) {
       response.headers.set('retry-after', String(seconds));

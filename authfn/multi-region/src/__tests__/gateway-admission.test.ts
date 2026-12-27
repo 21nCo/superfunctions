@@ -369,7 +369,7 @@ describe('AuthFn gateway key admission', () => {
         return config.database.findOne(params);
       };
       const send = createGateway({ database: Object.assign(Object.create(config.database), { findOne }),
-        ...limited({ get, compareAndSet: store.compareAndSet } as RateLimitStore) });
+        ...limited({ get, compareAndSet: store.compareAndSet } as never) });
       const response = await send('/v1/notes/1', bearer(secret)).finally(() => clock.mockRestore());
       expect(await refused(response, 500, [secret])).toEqual(UNVERIFIED);
       expect([get.mock.calls.length, write.mock.calls.length]).toEqual([1, 0]);

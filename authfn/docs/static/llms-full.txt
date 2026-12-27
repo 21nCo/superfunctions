@@ -9347,8 +9347,8 @@ The client gets the usual error envelope, without the ID, the owner or any other
 | The key | Answer |
 | --- | --- |
 | Missing, malformed, unknown, or outside `rootScope` | 401 `AUTHFN_UNAUTHENTICATED`, the same for all |
-| Disabled, or not revoked while its owner is disabled or missing | 401 `AUTHFN_API_KEY_DISABLED` |
-| Expired | 401 `AUTHFN_API_KEY_EXPIRED` |
+| Neither revoked nor expired, but disabled, or its owner is disabled or missing | 401 `AUTHFN_API_KEY_DISABLED` |
+| Expired and not revoked | 401 `AUTHFN_API_KEY_EXPIRED` |
 | Revoked | 401 `AUTHFN_API_KEY_REVOKED` |
 | Refused by the step with `rate_limited` | 429 `AUTHFN_RATE_LIMITED`. When known, `Retry-After` and `details.retryAfterSeconds` say how long to wait, and `details.rateLimit` has the key's limit |
 | Refused by a step of your own with `usage_exceeded` | 429 `AUTHFN_USAGE_EXCEEDED` |
