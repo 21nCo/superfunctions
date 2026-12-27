@@ -962,9 +962,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     check: ReferenceCheck,
   ): Promise<'deleted' | 'kept' | 'failed'> {
     if (!ownsAttemptObjects(session) || !storage.deleteObject || !isUploadKey(key)) return 'kept';
-    if (!isConfirmed(check)) return 'failed';
     const use = objectUse(check, key);
-    if (use !== 'unused') return use === 'claimed' ? 'failed' : 'kept';
+    if (use !== 'unused') return use === 'claimed' || !isConfirmed(check) ? 'failed' : 'kept';
     try {
       const now = await readSession(session.uploadSessionId);
       if (now && recordedPublication(now)?.storageKey === key) return 'kept';
