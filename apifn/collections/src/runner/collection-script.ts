@@ -1,6 +1,4 @@
 import type { AssertionResult, CookieJar } from "../types.js";
-import { decodeAssertionFrame } from "./assertion-transport.js";
-import { createMeter, encodeGraph } from "./response-transport.js";
 import { executePreRequestScript, SCRIPT_TIMEOUT_MS } from "./script-sandbox.js";
 import type { ExecutePreRequestScriptOptions, ExecuteTestScriptOptions, ScriptExecutionError } from "./script-sandbox.js";
 import {
@@ -222,16 +220,18 @@ export async function executeCollectionTestScript(
     // Read the source once, before any await, and launch that same string.
     const { code, req, res, env, timeoutMs = SCRIPT_TIMEOUT_MS } = options;
     if (typeof code !== "string") throw new TypeError("Test script source must be text");
+    const { status, responseTime } = res;
+    const { createMeter, encodeGraph } = await import("./response-transport.js");
     const source = createMeter("Test script source");
     source.reserve(code.length);
     source.spend(Buffer.byteLength(code));
 
-    const { status, responseTime } = res;
     if (typeof status !== "number" || typeof responseTime !== "number" || !Number.isFinite(timeoutMs)) {
       throw new TypeError("Invalid test script response metadata or timeout");
     }
     const workerThreads = await import("node:worker_threads").catch(() => undefined);
     if (typeof workerThreads?.Worker !== "function") throw new Error("Collection test scripts require worker threads");
+    const { decodeAssertionFrame } = await import("./assertion-transport.js");
     const entry = new URL(await getScriptWorkerUrl());
     const input = { code, tests: { status, responseTime }, timeoutMs, deadline: performance.now() + timeoutMs };
     const feed: ScriptFeed = async (send, turn) => {

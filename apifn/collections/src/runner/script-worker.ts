@@ -1,7 +1,6 @@
+import { types } from "node:util";
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
 import type { AssertionResult, CookieJar } from "../types.js";
-import { assertionFrames } from "./assertion-transport.js";
-import { applyTransportOps, resolveTransportValue } from "./response-transport.js";
 import { executePreRequestScript, executeTestScript, type ScriptRequestContext, type ScriptResponseContext } from "./script-sandbox.js";
 import {
   LATE_COOKIE_CALL,
@@ -71,7 +70,8 @@ async function run(): Promise<void> {
   finish({ kind: "result", ...encodeScriptRequest(req), env, originalHeaders, error });
 }
 
-function receiveGraph(): Promise<unknown[]> {
+async function receiveGraph(): Promise<unknown[]> {
+  const { applyTransportOps, resolveTransportValue } = await import("./response-transport.js");
   const objects: object[] = [];
   const texts: string[][] = [];
   return new Promise((resolve, reject) => {
@@ -94,12 +94,14 @@ function receiveGraph(): Promise<unknown[]> {
 }
 
 async function runTests({ code, timeoutMs, tests }: TestWorkerInput): Promise<void> {
+  const { assertionFrames } = await import("./assertion-transport.js");
   const [headers, body, req, env] = await receiveGraph();
   const assertionResults: AssertionResult[] = [];
   const res: ScriptResponseContext = { ...tests, headers: headers as ScriptResponseContext["headers"], body };
   const { error } = await executeTestScript({
     code, timeoutMs, res, req: req as ScriptRequestContext, env: env as Record<string, string>, assertionResults,
   });
+  if (testFailed) return;
   for (const assertions of assertionFrames(assertionResults)) {
     port.postMessage({ kind: "assertions", assertions } satisfies ScriptWorkerMessage);
   }
@@ -107,9 +109,27 @@ async function runTests({ code, timeoutMs, tests }: TestWorkerInput): Promise<vo
 }
 
 const input = workerData as ScriptWorkerInput;
+let testFailed = false;
+function failTestWorker(error: unknown): void {
+  if (testFailed) return;
+  testFailed = true;
+  const message: unknown = types.isNativeError(error) ? Object.getOwnPropertyDescriptor(error, "message")?.value : error;
+  finish({ kind: "error", error: boundedTestError(typeof message === "string" ? message : "Test script worker failed") });
+  port.close();
+}
+
+if (input.tests) {
+  // Send script failures on the bounded protocol instead of Node's native error channel.
+  process.on("unhandledRejection", failTestWorker);
+  process.on("uncaughtException", failTestWorker);
+}
 void run()
   .catch((error) => {
-    const message = scriptErrorMessage(error);
-    finish({ kind: "error", error: input.tests ? boundedTestError(message) : message });
+    if (input.tests) failTestWorker(error);
+    else finish({ kind: "error", error: scriptErrorMessage(error) });
   })
-  .finally(() => port.close());
+  .finally(() => {
+    // Keep the test port available for detached failures until exit without keeping the worker alive.
+    if (input.tests) port.unref();
+    else port.close();
+  });

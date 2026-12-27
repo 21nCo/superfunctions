@@ -89,10 +89,13 @@ export function scriptErrorMessage(error: unknown): string {
 }
 
 const MAX_TEST_ERROR_CHARS = 16 * 1024;
+const MAX_TEST_ERROR_SLICE_CHARS = 64 * 1024;
 
 /** Keep terminal test errors small before they cross the worker boundary. */
 export function boundedTestError(message: string): string {
   if (message.length <= MAX_TEST_ERROR_CHARS) return message;
+  // Slicing a concatenated string can flatten the entire diagnostic first.
+  if (message.length > MAX_TEST_ERROR_SLICE_CHARS) return `[text of ${message.length} characters left out]`;
   const prefix = message.slice(0, MAX_TEST_ERROR_CHARS - 1).replace(/[\uD800-\uDBFF]$/, "");
   return `${prefix}…`;
 }

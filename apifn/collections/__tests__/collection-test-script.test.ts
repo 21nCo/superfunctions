@@ -81,19 +81,37 @@ it("abbreviates an oversized assertion diagnostic", async () => {
   }]);
 });
 
-it("bounds the terminal error before posting it to the host", async () => {
+it.each([
+  [20_000, /^Test script failed: x+…$/],
+  [80_000, /^\[text of \d+ characters left out\]$/],
+])("bounds a %i-character terminal error before posting it to the host", async (length, expected) => {
   const emitted = vi.spyOn(Worker.prototype, "emit");
-  const options = scriptOptions('throw "x".repeat(80_000);');
+  const options = scriptOptions(`throw "x".repeat(${length});`);
   const { error } = await executeCollectionTestScript(options);
 
-  expect(error?.message).toMatch(/^Test script failed: x+…$/);
+  expect(error?.message).toMatch(expected);
   expect(error?.message.length).toBeLessThanOrEqual(16 * 1024);
   expect(emitted).toHaveBeenCalledWith("message", { kind: "test-result", error });
   expect(options.assertionResults).toEqual([{
     name: "script execution",
     passed: false,
-    error: expect.stringMatching(/^\[text of \d+ characters left out\]$/),
+    error: expect.stringMatching(expected),
   }]);
+});
+
+it("sends a detached rejection as a bounded protocol error and discards staged assertions", async () => {
+  const emitted = vi.spyOn(Worker.prototype, "emit");
+  const options = scriptOptions(`
+    expect(1).to.equal(1);
+    void Promise.reject(new Error("x".repeat(80_000)));
+  `);
+  const summary = "[text of 80000 characters left out]";
+  const message = `Test script failed: ${summary}`;
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({ error: { message } });
+  expect(emitted).toHaveBeenCalledWith("message", { kind: "error", error: summary });
+  expect(emitted).not.toHaveBeenCalledWith("error", expect.anything());
+  expect(options.assertionResults).toEqual([{ name: "script execution", passed: false, error: message }]);
 });
 
 it("terminates a script that keeps running after it yields", async () => {
@@ -106,4 +124,18 @@ it("terminates a script that keeps running after it yields", async () => {
   });
   expect(terminate).toHaveBeenCalledTimes(1);
   expect(terminate.mock.contexts[0]).toHaveProperty("threadId", -1);
+});
+
+it("loads collections and runs pre-request scripts without the host WebAssembly global", async () => {
+  vi.resetModules();
+  vi.stubGlobal("WebAssembly", undefined);
+  try {
+    await import("../src/index.js");
+    const { executeCollectionPreRequestScript } = await import("../src/runner/collection-script.js");
+    const { req, env } = scriptOptions("");
+    await expect(executeCollectionPreRequestScript({ code: 'env.set("sample", "edited");', req, env })).resolves.toEqual({});
+    expect(env.sample).toBe("edited");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
