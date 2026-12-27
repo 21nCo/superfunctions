@@ -4,12 +4,15 @@ import errno
 import os
 import re
 import stat
+import tempfile
 import warnings
 from pathlib import Path
 
 import pytest
+from stdlib_checks import sec43_check as checks
 
 from secfn.storage import FileStorage
+from secfn.storage.file_storage import KNOWN_COLLECTIONS
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="needs POSIX permissions")
 
@@ -76,3 +79,34 @@ def test_writable_directory_is_tightened_without_a_warning(tmp_path: Path, mode:
         FileStorage(str(base))
 
     assert mode_of(base) == 0o700
+
+
+def test_only_temporary_files_the_package_can_create_are_tightened(tmp_path: Path) -> None:
+    base = make_directory(tmp_path / "store", 0o700)
+    for name in (*checks.OWN_NAMES, *checks.UNRELATED_NAMES):
+        path = base / name
+        path.write_text("{}")
+        path.chmod(0o644)
+
+    FileStorage(str(base))
+
+    for name in checks.OWN_NAMES:
+        assert mode_of(base / name) == 0o600, name
+    for name in checks.UNRELATED_NAMES:
+        assert mode_of(base / name) == 0o644, name
+
+
+@pytest.mark.parametrize("collection", KNOWN_COLLECTIONS)
+def test_leftover_temporary_file_of_every_collection_is_tightened(
+    tmp_path: Path, collection: str
+) -> None:
+    base = make_directory(tmp_path / "store", 0o700)
+    # The same call the package makes when it saves a collection.
+    fd, name = tempfile.mkstemp(dir=base, prefix=f".{collection}.", suffix=".tmp")
+    os.close(fd)
+    leftover = Path(name)
+    leftover.chmod(0o644)
+
+    FileStorage(str(base))
+
+    assert mode_of(leftover) == 0o600
