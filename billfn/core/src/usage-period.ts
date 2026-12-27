@@ -57,11 +57,19 @@ export function countInPeriod(
     : { current: meter?.current ?? 0 };
 }
 
+/** Whether both times are in one period. */
+export const samePeriod = (left: Date, right: Date) => calendarMonthStart(left) === calendarMonthStart(right);
+
 /**
- * Whether one attempt to write a meter stayed within one period. `since` is
- * read before the rule. When the period ended meanwhile, the rule can belong to
- * the old one, so the attempt starts over and reads the rule again.
+ * Refuses `quotaProvider.recordUsage` for a resource that any plan refills. Its
+ * signed writes know no period, so they would add to the total of an earlier
+ * month. The plan of the account does not matter, because it can change.
  */
-export function samePeriod(refill: BillFnLimitRefill | undefined, since: Date, at: Date) {
-  return !refill || calendarMonthStart(since) === calendarMonthStart(at);
+export function assertLegacyUsageWrite(catalog: BillFnCatalog, resource: string) {
+  if (catalogRefills(catalog, resource)) {
+    throw createBillFnError({
+      code: 'BILLFN_VALIDATION_ERROR',
+      message: `quotaProvider.recordUsage cannot write ${resource}, because a plan refills it; use billfn.recordUsage, or reserveUsage and commitUsage`
+    });
+  }
 }

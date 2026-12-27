@@ -7,7 +7,7 @@ import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
 import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
 import type { ReadLimitRefill, ReadUsageLimit, StoredUsageMeter } from './usage.js';
-import { assertLimitRefills, catalogRefills, countInPeriod, limitRefill, samePeriod } from './usage-period.js';
+import { assertLegacyUsageWrite, assertLimitRefills, catalogRefills, countInPeriod, limitRefill } from './usage-period.js';
 import {
   applyGrants,
   insertGrant,
@@ -74,7 +74,6 @@ import type {
   BillFnReconciliationJob,
   BillFnReconciliationJobKind,
   BillFnReconciliationJobResponse,
-  BillFnLimitRefill,
   BillFnRecordUsageInput,
   BillFnReserveUsageInput,
   BillFnParsedRefundSettlement,
@@ -655,6 +654,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       bytes: number;
       resource?: string;
     }) => {
+      assertLegacyUsageWrite(deps.catalog, input.resource ?? 'storage');
       const subject = {
         principalId: input.principalId,
         tenantId: input.tenantId
@@ -6795,18 +6795,13 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
     for (let attempt = 0; attempt < 50; attempt += 1) {
       // Retrying a projection insert can hit a uniqueness constraint. Repair
       // outside the transaction so a PostgreSQL statement error can't abort it.
-      const meter = await storage.readSettled({ billingAccountId, resource });
-      // Read outside the transaction too: it can hold the only connection.
-      const since = deps.now();
-      const refill = await deps.readLimitRefill(billingAccountId, meter?.resource ?? resource);
+      await storage.readSettled({ billingAccountId, resource });
       try {
         await deps.db.transaction(async (transaction) => {
           const tx = { ...deps, db: transaction as unknown as Adapter };
-          const { appliedAmount, timestamp } = await updateUsageMeter(
-            tx, billingAccountId, resource, amount, { transactionRead: { meter, since, refill } }
-          );
+          const appliedAmount = await updateUsageMeter(tx, billingAccountId, resource, amount, true);
           if (appliedAmount !== 0) {
-            await appendUsageLedgerEntry(tx, billingAccountId, resource, appliedAmount, timestamp);
+            await appendUsageLedgerEntry(tx, billingAccountId, resource, appliedAmount);
           }
         });
         return;
@@ -6819,15 +6814,15 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
     throw createBillFnError({ code: 'BILLFN_CONFLICT', message: `Unable to update usage for ${resource} after multiple retries` });
   }
 
-  const { appliedAmount, periodStart, timestamp } = await updateUsageMeter(deps, billingAccountId, resource, amount);
+  const appliedAmount = await updateUsageMeter(deps, billingAccountId, resource, amount);
   if (appliedAmount === 0) {
     return;
   }
   try {
-    await appendUsageLedgerEntry(deps, billingAccountId, resource, appliedAmount, timestamp);
+    await appendUsageLedgerEntry(deps, billingAccountId, resource, appliedAmount);
   } catch (error) {
     try {
-      await updateUsageMeter(deps, billingAccountId, resource, -appliedAmount, { undoPeriodStart: periodStart ?? null });
+      await updateUsageMeter(deps, billingAccountId, resource, -appliedAmount);
     } catch (compensationError) {
       throw createBillFnError({
         code: 'BILLFN_INTERNAL_ERROR',
@@ -6842,65 +6837,33 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
   }
 }
 
-const sameMeterState = (left: StoredUsageMeter | null, right: StoredUsageMeter | null) =>
-  left?.id === right?.id && left?.current === right?.current &&
-  (left?.usageRevision ?? null) === (right?.usageRevision ?? null);
-
 async function updateUsageMeter(
   deps: ServiceDeps,
   billingAccountId: string,
   resource: string,
   amount: number,
-  // `transactionRead` is what the attempt read before its transaction. The write
-  // only stands for that row and period. Otherwise the transaction starts over.
-  // `undoPeriodStart` takes back a write of that period and never refills. Once
-  // the meter has moved on, the write no longer counts and nothing is taken back.
-  { transactionRead, undoPeriodStart }: {
-    transactionRead?: { meter: StoredUsageMeter | null; since: Date; refill?: BillFnLimitRefill };
-    undoPeriodStart?: string | null;
-  } = {}
-): Promise<{ appliedAmount: number; periodStart?: string | null; timestamp?: string }> {
+  inTransaction = false
+): Promise<number> {
+  const timestamp = toIsoString(deps.now());
   const scope = { billingAccountId, resource };
   const meterId = usageMeterId(scope);
   const usageStorage = createUsageStorage({ ...deps, isDuplicateRecordError });
-  const inTransaction = transactionRead !== undefined;
   let updated = false;
   let appliedAmount = amount;
-  let periodStart: string | null | undefined;
-  // The clock reading that decides the period also dates the ledger entry.
-  let timestamp: string | undefined;
 
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const existing = await (inTransaction ? usageStorage.readMeter(scope) : usageStorage.readSettled(scope));
     if (pendingWrite(existing)) {
       throw RETRY_USAGE_TRANSACTION;
     }
-    const undo = undoPeriodStart !== undefined;
-    if (undo && (existing?.periodStart ?? null) !== undoPeriodStart) {
-      return { appliedAmount: 0 };
+    if (existing) {
+      // A database that ignores case can hold the meter in a spelling that refills.
+      assertLegacyUsageWrite(deps.catalog, existing.resource);
     }
-    // For a resource that no plan refills, the row read here is enough.
-    const refills = [existing, transactionRead?.meter].some((meter) => catalogRefills(deps.catalog, meter?.resource ?? resource));
-    if (transactionRead && refills && !sameMeterState(transactionRead.meter, existing)) {
-      throw RETRY_USAGE_TRANSACTION;
-    }
-    const since = transactionRead?.since ?? deps.now();
-    const refill = transactionRead || undo ? transactionRead?.refill
-      : await deps.readLimitRefill(billingAccountId, existing?.resource ?? resource);
-    const at = deps.now();
-    if (!samePeriod(refill, since, at)) {
-      if (inTransaction) {
-        throw RETRY_USAGE_TRANSACTION;
-      }
-      continue;
-    }
-    timestamp = toIsoString(at);
-    const counted = countInPeriod(existing, refill, at);
-    periodStart = counted.periodStart ?? existing?.periodStart;
 
     if (!existing) {
       if (amount < 0) {
-        return { appliedAmount: 0 };
+        return 0;
       }
       try {
         await deps.db.create({
@@ -6909,7 +6872,6 @@ async function updateUsageMeter(
             id: meterId,
             billingAccountId,
             resource,
-            ...counted,
             current: amount,
             updatedAt: timestamp
           } satisfies BillFnUsageMeter,
@@ -6929,10 +6891,10 @@ async function updateUsageMeter(
       }
     }
 
-    const nextCurrent = Math.max(0, counted.current + amount);
-    const nextAppliedAmount = nextCurrent - counted.current;
+    const nextCurrent = Math.max(0, existing.current + amount);
+    const nextAppliedAmount = nextCurrent - existing.current;
     if (nextAppliedAmount === 0) {
-      return { appliedAmount: 0 };
+      return 0;
     }
     const affected = await deps.db.updateMany({
       model: TABLES.usageMeters,
@@ -6942,11 +6904,7 @@ async function updateUsageMeter(
         { field: 'usageRevision', operator: 'eq', value: existing.usageRevision ?? null }
       ],
       data: {
-        ...counted,
         current: nextCurrent,
-        // The new total can equal the old one. Only a new revision then stops a
-        // concurrent first write of the period from replacing this one.
-        ...(counted.periodStart ? { usageRevision: randomUUID() } : {}),
         updatedAt: timestamp
       },
       namespace: deps.namespace
@@ -6955,9 +6913,6 @@ async function updateUsageMeter(
       appliedAmount = nextAppliedAmount;
       updated = true;
       break;
-    }
-    if (inTransaction && refills) {
-      throw RETRY_USAGE_TRANSACTION;
     }
     await Promise.resolve();
   }
@@ -6969,22 +6924,21 @@ async function updateUsageMeter(
     });
   }
 
-  return { appliedAmount, periodStart, timestamp };
+  return appliedAmount;
 }
 
 async function appendUsageLedgerEntry(
   deps: ServiceDeps,
   billingAccountId: string,
   resource: string,
-  amount: number,
-  createdAt = toIsoString(deps.now())
+  amount: number
 ) {
   const ledger: BillFnUsageLedgerEntry = {
     id: deps.generateId('ulg'),
     billingAccountId,
     resource,
     amount,
-    createdAt
+    createdAt: toIsoString(deps.now())
   };
   await deps.db.create({
     model: TABLES.usageLedger,

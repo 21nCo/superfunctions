@@ -14,6 +14,9 @@
   Other limits keep their running total. Upgrade every process that runs
   BillFn on the database, including scheduled jobs, before a catalog uses
   `limitRefills`: an older version keeps using the total of an earlier month.
+  `quotaProvider.recordUsage()` refuses a resource that any plan refills, because
+  its signed adjustments belong to no month. Use `billfn.recordUsage()`, or
+  reserve and commit.
 - `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
   an action runs, so concurrent callers cannot both take the last room. A hold
   expires after 15 minutes unless you set `ttlSeconds`.

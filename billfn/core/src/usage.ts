@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Adapter, WhereClause } from '@superfunctions/db';
 import { createBillFnError } from './errors.js';
-import type { BillFnLimitRefill, BillFnUsageLedgerEntry, BillFnUsageMeter } from './types.js';
-import { countInPeriod, samePeriod } from './usage-period.js';
+import type { BillFnCatalog, BillFnLimitRefill, BillFnUsageLedgerEntry, BillFnUsageMeter } from './types.js';
+import { catalogRefills, countInPeriod, samePeriod } from './usage-period.js';
 
 type UsageScope = { billingAccountId: string; resource: string };
 /** The limit and its refill rule come from one entitlement read. */
@@ -11,6 +11,7 @@ export type ReadUsageLimit = (billingAccountId: string, resource: string, reques
 /** Makes no query for a resource that no plan refills. */
 export type ReadLimitRefill = (billingAccountId: string, resource: string) => Promise<BillFnLimitRefill | undefined>;
 type UsageDeps = {
+  catalog: BillFnCatalog;
   db: Adapter;
   namespace: string;
   now: () => Date;
@@ -123,14 +124,15 @@ function addUsage(total: number, amount: number) {
   return next;
 }
 
-export function createUsageStorage({ db, namespace, now, isDuplicateRecordError, readUsageLimit, readLimitRefill }: UsageDeps) {
+export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRecordError, readUsageLimit, readLimitRefill }: UsageDeps) {
   // Every attempt to write a meter reads the row, then the clock, then the limit
   // and its rule, and writes only against that row. Nothing is carried into the
   // next attempt. This is the last clock reading, after the last query. It returns
-  // nothing when the period ended meanwhile and the attempt has to start over.
-  function endAttempt(refill: BillFnLimitRefill | undefined, since: Date) {
+  // nothing when the period ended meanwhile and the attempt has to start over,
+  // also when the limit did not refill: the account's plan can have changed.
+  function endAttempt(resource: string, since: Date) {
     const at = now();
-    return samePeriod(refill, since, at) ? at.toISOString() : undefined;
+    return catalogRefills(catalog, resource) && !samePeriod(since, at) ? undefined : at.toISOString();
   }
 
   const findReservation = (id: string) => db.findOne<Reservation>({
@@ -184,7 +186,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       const counted = countInPeriod(meter, refill, since);
       const granted = limit != null && reservation.expiresAt > now().toISOString() &&
         await hasRoom(meter, counted.current, reserved, reservation.amount, limit);
-      if (!endAttempt(refill, since)) {
+      if (!endAttempt(meter.resource, since)) {
         // The marker is still pending, so the caller reads the meter again.
         return;
       }
@@ -425,7 +427,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         where: [...scopeWhere(scope), eq('status', 'active'), { field: 'id', operator: 'ne', value: id }],
         namespace
       });
-      const timestamp = endAttempt(refill, since);
+      const timestamp = endAttempt(scope.resource, since);
       if (!timestamp) {
         return undefined;
       }
@@ -604,7 +606,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         if (limit !== null && await blockedByExpired(storedScope, counted.current, reserved, amount, limit)) {
           return undefined;
         }
-        if (!endAttempt(refill, since)) {
+        if (!endAttempt(storedScope.resource, since)) {
           return undefined;
         }
         const granted = limit !== null && usageFits(counted.current, reserved, amount, limit);
@@ -657,7 +659,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         if (await blockedByExpired(storedScope, counted.current, reserved, amount)) {
           return undefined;
         }
-        const timestamp = endAttempt(refill, since);
+        const timestamp = endAttempt(storedScope.resource, since);
         if (!timestamp) {
           return undefined;
         }
