@@ -23,12 +23,16 @@ async function findDatabase(): Promise<IDBDatabaseInfo | undefined> {
   return (await indexedDB.databases()).find(({ name }) => name === DB_NAME);
 }
 
-/** A version 1 database, as clients before per-resource stores left it. */
+const legacyRow = { resource: "tasks", id: "task:0", title: "Old store task" };
+
+/** A version 1 database: a row in the old shared store and one in a per-resource store. */
 async function createLegacyDatabase(): Promise<void> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 1);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore("records", { keyPath: ["resource", "id"] });
+      request.result
+        .createObjectStore("records", { keyPath: ["resource", "id"] })
+        .put(legacyRow);
       request.result
         .createObjectStore("tasks", { keyPath: "id" })
         .put({ id: "task:1", title: "Legacy task" });
@@ -37,6 +41,24 @@ async function createLegacyDatabase(): Promise<void> {
     request.onerror = () => reject(request.error);
   });
   db.close();
+}
+
+/** Reads the old shared store directly: the adapter does not use it. */
+async function readLegacyRows(): Promise<unknown[]> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = db.transaction("records").objectStore("records").getAll();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
 }
 
 afterEach(async () => {
@@ -77,6 +99,7 @@ describe("IndexedDbStorageAdapter.probeNamespace", () => {
 
     await expect(IndexedDbStorageAdapter.probeNamespace(BASE, NAMESPACE)).resolves.toBe("present");
     expect((await findDatabase())?.version).toBe(1);
+    await expect(readLegacyRows()).resolves.toEqual([legacyRow]);
 
     const storage = IndexedDbStorageAdapter.createForNamespace(BASE, NAMESPACE, undefined, schema);
     try {
