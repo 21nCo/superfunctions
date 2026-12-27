@@ -1,10 +1,18 @@
 import type { StorageAdapter } from '../storage/adapter';
+import type { MemoryDatabase } from '../storage/pg/database';
 import { AddMemoryInput, AddMemoryResult, ForgetSourceInput, ForgetSourceResult, SearchMemoryInput, SearchMemoryResult, UpsertDocumentInput, UpsertDocumentResult } from './types';
 
 export interface MemoryFnConfig {
   storage: {
     kind: 'pg' | 'qdrant' | 'sqlite' | 'memory' | 'adapter';
     adapter?: StorageAdapter;
+    /**
+     * For `kind: 'pg'`, instead of `url`: a `@superfunctions/db` database on Postgres
+     * (its Drizzle or Kysely adapter). The caller owns the connection, so
+     * `memory.close()` leaves it open. Row namespaces of `@superfunctions/db` do not
+     * apply; MemoryFn separates tenants by `tenant_id`.
+     */
+    database?: MemoryDatabase;
     url?: string;
     path?: string; // for sqlite
     dbAdapter?: 'drizzle' | 'prisma' | 'kysely';

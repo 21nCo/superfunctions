@@ -20,4 +20,4 @@ buttonRecipe({ surfaceDepth: 2 });
 
 Hover effects are explicit. `tint` is the default; `stripe` is available as an opt-in recipe effect.
 
-Status: `ga-candidate`.
+Status: `beta`.

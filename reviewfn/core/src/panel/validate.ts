@@ -3,7 +3,7 @@ import { verifyChangeDetail, type ChangeDetailVerification } from "../change.js"
 import { globGrammarIssue } from "../context/glob.js";
 import { ReviewFnError } from "../errors.js";
 import { harnessOutputSchema } from "../schema.js";
-import type { ArtifactStore, CodeAnchor, ContextManifest, Evidence, ReviewPolicy, ReviewReport, SourceControlAdapter, SourceReference, Verdict } from "../types.js";
+import type { ArtifactStore, CodeAnchor, ContextManifest, Evidence, ReviewPolicy, ReviewReport, SourceControlAdapter, SourceReference, TestReceipt, Verdict } from "../types.js";
 import { anchorCommitChecker, deriveVerdict, reproductionVerified, sinceAncestryError, sourceReferenceChecker, validateReport, verifiedDeltaOf, waiverReferenceValid } from "../validator.js";
 import { duplicatePanelGateIssues, panelGateStructureIssues } from "./gate-policy.js";
 import { PANEL_CREDENTIAL_FINGERPRINT_PATTERN, PANEL_DIGEST_PATTERN, PANEL_ENV_NAME_PATTERN, PANEL_MODEL_REPORT_PATTERN, PANEL_NONBLANK_PATTERN, PANEL_PROFILE_NAME_PATTERN, PANEL_SLOT_ID_PATTERN, PANEL_TIMESTAMP_PATTERN, panelSchemaDefs } from "./schema.js";
@@ -73,15 +73,27 @@ function record(keyPattern: string, item: Check): Check {
 function nullable(check: Check): Check {
   return (value, path, issues) => { if (value !== null) check(value, path, issues); };
 }
+/** `forEach`, `map` and every other member that an own property of an array can hide. */
+const arrayMembers = Reflect.ownKeys(Array.prototype).filter(key => key !== "length");
 function array(item: Check, options: { min?: number; max?: number; unique?: boolean } = {}): Check {
   return (value, path, issues) => {
     if (!Array.isArray(value)) return add(issues, "REVIEWFN_PANEL_SCHEMA", path, "must be an array.");
+    // The checks after this one call these methods, so a list that hides one is reported here instead of throwing there.
+    if (arrayMembers.some(key => Object.hasOwn(value, key))) return add(issues, "REVIEWFN_PANEL_SCHEMA", path, "must not replace array methods.");
     if (options.min !== undefined && value.length < options.min) add(issues, "REVIEWFN_PANEL_SCHEMA", path, `must have at least ${options.min} item(s).`);
     if (options.max !== undefined && value.length > options.max) add(issues, "REVIEWFN_PANEL_SCHEMA", path, `must have at most ${options.max} item(s).`);
     // Items are checked first: only valid items are canonicalized, so invalid input yields issues, never a throw.
+    // Read by index, without calling a method of the untrusted array.
     const before = issues.length;
-    value.forEach((entry, index) => item(entry, pointer(path, index), issues));
-    if (options.unique && issues.length === before && new Set(value.map(entry => stableStringify(entry))).size !== value.length) add(issues, "REVIEWFN_PANEL_SCHEMA", path, "must not contain duplicate items.");
+    const entries: unknown[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      // One issue for the first empty position, not one per position: a sparse array can have billions of them.
+      if (!Object.hasOwn(value, index)) return add(issues, "REVIEWFN_PANEL_SCHEMA", pointer(path, index), "must not be an empty position.");
+      const entry: unknown = value[index];
+      item(entry, pointer(path, index), issues);
+      if (options.unique) entries.push(entry);
+    }
+    if (options.unique && issues.length === before && new Set(entries.map(entry => stableStringify(entry))).size !== entries.length) add(issues, "REVIEWFN_PANEL_SCHEMA", path, "must not contain duplicate items.");
   };
 }
 function object(properties: Record<string, Check>, required: readonly string[], rule?: (value: Record<string, unknown>, path: string, issues: Issues) => void): Check {
@@ -523,14 +535,43 @@ function slotRunIssues(report: PanelReport, slots: Map<string, PanelSlot>, issue
   });
 }
 
+/**
+ * The receipts evidence may rest on. Copies that share an ID, in the panel or in its requirements report, must agree in
+ * every field; when they conflict, none of them is eligible in either report. Panel evidence also needs the only gate
+ * receipt with its ID, at the reviewed head.
+ */
+function eligibleReceipts(report: PanelReport, issues: Issues): { gateReceipts: TestReceipt[]; requirementsTests: TestReceipt[] } {
+  const tests = report.requirementsReport?.tests ?? [];
+  const contents = new Map<string, Set<string>>();
+  for (const receipt of [...report.gateReceipts, ...tests]) {
+    const copies = contents.get(receipt.id) ?? new Set<string>();
+    contents.set(receipt.id, copies.add(stableStringify(receipt)));
+  }
+  const conflicting = (receipt: TestReceipt) => contents.get(receipt.id)!.size > 1;
+  const gateIds = new Set(report.gateReceipts.map(receipt => receipt.id));
+  report.gateReceipts.forEach((receipt, index) => {
+    if (conflicting(receipt)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `/gateReceipts/${index}/id`, `Gate receipt ${receipt.id} has conflicting copies.`);
+  });
+  // A conflict with a gate receipt is reported there.
+  tests.forEach((receipt, index) => {
+    if (conflicting(receipt) && !gateIds.has(receipt.id)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `/requirementsReport/tests/${index}/id`, `Test receipt ${receipt.id} has conflicting copies.`);
+  });
+  const repeated = new Set(duplicates(report.gateReceipts, receipt => receipt.id).map(({ key }) => key));
+  return {
+    gateReceipts: report.gateReceipts.filter(receipt => !conflicting(receipt) && !repeated.has(receipt.id) && receipt.commit === report.change.headCommit),
+    requirementsTests: tests.filter(receipt => !conflicting(receipt)),
+  };
+}
+
 interface EvidenceContext {
   report: PanelReport;
+  gateReceipts: readonly TestReceipt[];
   options: PanelReportValidationOptions;
   referenceValid: (ref: SourceReference) => boolean;
   detail: ChangeDetailVerification;
 }
 
-async function evidenceIssues({ report, options, referenceValid, detail }: EvidenceContext, issues: Issues): Promise<Map<string, Evidence>> {
+async function evidenceIssues({ report, gateReceipts, options, referenceValid, detail }: EvidenceContext, issues: Issues): Promise<Map<string, Evidence>> {
   const { artifacts } = options;
   const verifiedDelta = verifiedDeltaOf(report as unknown as ReviewReport, detail);
   const changedPaths = new Set([...report.change.changedPaths, ...(verifiedDelta?.files.map(file => file.path) ?? [])]);
@@ -541,7 +582,7 @@ async function evidenceIssues({ report, options, referenceValid, detail }: Evide
     if (item.kind === "source" && (!item.source || !referenceValid(item.source))) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/source`, `Evidence ${item.id} has no source verifiable against the frozen context.`);
     if ((item.kind === "code" || item.kind === "diff") && !item.code) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/code`, `Evidence ${item.id} has no code anchor.`);
     if (item.kind === "diff" && item.code && !changedPaths.has(item.code.path)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/code`, `Diff evidence ${item.id} is outside the changed paths.`);
-    if (item.kind === "test" && report.gateReceipts.filter(receipt => receipt.id === item.receiptId && receipt.commit === report.change.headCommit).length !== 1) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/receiptId`, `Evidence ${item.id} references no single gate receipt at the reviewed head.`);
+    if (item.kind === "test" && !gateReceipts.some(receipt => receipt.id === item.receiptId)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/receiptId`, `Evidence ${item.id} references no single gate receipt at the reviewed head.`);
     if (item.kind === "artifact") {
       // Panel artifact evidence cites a retained slot output by digest.
       const run = report.slotRuns.find(candidate => candidate.outputArtifact !== undefined && candidate.outputDigest !== undefined && candidate.outputDigest === item.artifactDigest);
@@ -566,7 +607,7 @@ function originProblem(origin: PanelFindingOrigin, slot: PanelSlot | undefined, 
 }
 
 async function findingIssues(context: EvidenceContext, policy: ReviewPolicy, slots: Map<string, PanelSlot>, evidence: Map<string, Evidence>, issues: Issues): Promise<void> {
-  const { report, options, referenceValid } = context;
+  const { report, gateReceipts, options, referenceValid } = context;
   const runs = new Map(report.slotRuns.map(run => [run.slotId, run]));
   const requirementIds = new Set(report.requirementsReport?.requirements.map(requirement => requirement.id) ?? []);
   // The 0.1 bound applies to every recorded finding: dropped and suppressed findings stay in the report.
@@ -579,7 +620,7 @@ async function findingIssues(context: EvidenceContext, policy: ReviewPolicy, slo
     if (!finding.evidenceIds.length) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/evidenceIds`, "A finding requires evidence.");
     for (const id of finding.evidenceIds) if (!evidence.has(id)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/evidenceIds`, `Finding references unknown evidence ${id}.`);
     if (finding.evidenceIds.length && !finding.evidenceIds.some(id => ["code", "diff", "test"].includes(evidence.get(id)?.kind ?? ""))) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/evidenceIds`, "A finding requires code, diff or test evidence.");
-    if (finding.basis === "reproduced" && !(await reproductionVerified(finding.evidenceIds, evidence, report.gateReceipts, report.change.headCommit, options.artifacts))) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/basis`, "A reproduced finding requires a completed gate receipt at the reviewed head with verified retained logs.");
+    if (finding.basis === "reproduced" && !(await reproductionVerified(finding.evidenceIds, evidence, gateReceipts, report.change.headCommit, options.artifacts))) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/basis`, "A reproduced finding requires a completed gate receipt at the reviewed head with verified retained logs.");
     for (const id of finding.requirementIds) if (!requirementIds.has(id)) add(issues, "REVIEWFN_PANEL_FINDING_INVALID", `${path}/requirementIds`, `Finding references unknown requirement ${id}.`);
     finding.origins.forEach((origin, position) => {
       const reason = originProblem(origin, slots.get(origin.slotId), runs);
@@ -663,7 +704,8 @@ export async function validatePanelReport(value: unknown, policy: ReviewPolicy, 
   // Source references are verifiable only against the frozen context the report records.
   const contextDigest = report.contextManifestDigest ?? requirements?.contextManifestDigest;
   const context = options.context && contextDigest !== undefined && options.context.digest === contextDigest ? options.context : undefined;
-  const evidenceContext: EvidenceContext = { report, options, referenceValid: sourceReferenceChecker(context, policy), detail: await verifyChangeDetail(report as unknown as ReviewReport, options.artifacts) };
+  const { gateReceipts, requirementsTests } = eligibleReceipts(report, issues);
+  const evidenceContext: EvidenceContext = { report, gateReceipts, options, referenceValid: sourceReferenceChecker(context, policy), detail: await verifyChangeDetail(report as unknown as ReviewReport, options.artifacts) };
 
   const bound = boundPanelPolicy(report, options.panelPolicy, issues);
   slotRunIssues(report, slots, issues, bound?.profiles);
@@ -675,7 +717,7 @@ export async function validatePanelReport(value: unknown, policy: ReviewPolicy, 
   if (requirements) {
     if (stableStringify(requirements.change) !== stableStringify(report.change)) add(issues, "REVIEWFN_REPORT_INVALID", "/requirementsReport/change", "The requirements report reviewed a different change than the panel.");
     if (stableStringify(requirements.changeDetail ?? null) !== stableStringify(report.changeDetail ?? null)) add(issues, "REVIEWFN_REPORT_INVALID", "/requirementsReport/changeDetail", "The requirements report records different change detail than the panel.");
-    const validation = await validateReport(requirements, policy, options.sourceControl, options.root, options.context, options.artifacts);
+    const validation = await validateReport({ ...requirements, tests: requirementsTests }, policy, options.sourceControl, options.root, options.context, options.artifacts);
     issues.push(...validation.errors.map(error => reportIssue(error, "/requirementsReport")));
   } else {
     // The same change-detail and incremental-range checks 0.1 applies, on the panel's own change detail.

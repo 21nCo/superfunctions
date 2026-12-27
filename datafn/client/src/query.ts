@@ -54,6 +54,9 @@ import {
   type DatafnE2eeConfig,
 } from "./e2ee.js";
 
+/** Gives the recorded timezone changes; for a remote read, loads them when they are not known. */
+type GetTimezoneChanges = (forRemote: boolean) => Promise<readonly DatafnTimezoneChangeRecord[]>;
+
 type QueryMetadata = {
   includeTrashed?: boolean;
   includeArchived?: boolean;
@@ -1388,6 +1391,7 @@ async function overlayLocalQueryResult(
   remoteResult: unknown,
   schemaIndex?: SchemaIndex,
   temporal?: DatafnTemporalConfig,
+  getTimezoneChanges?: GetTimezoneChanges,
 ): Promise<unknown> {
   const cursor = query.cursor;
   const hasActiveCursor =
@@ -1422,6 +1426,7 @@ async function overlayLocalQueryResult(
         localQuery,
         schemaIndex,
         temporal,
+        getTimezoneChanges,
       ),
       listOutboxChanges(storage, query.resource),
     ]);
@@ -1439,6 +1444,7 @@ async function executeLocalBatchQuery(
   queries: unknown[],
   schemaIndex?: SchemaIndex,
   temporal?: DatafnTemporalConfig,
+  getTimezoneChanges?: GetTimezoneChanges,
 ): Promise<unknown[] | undefined> {
   const localQueries: Array<{
     query: Record<string, unknown>;
@@ -1481,6 +1487,7 @@ async function executeLocalBatchQuery(
         localQuery,
         schemaIndex,
         temporal,
+        getTimezoneChanges,
       );
       return parseQueryResultDates(schema, resource, result);
     }),
@@ -1522,7 +1529,7 @@ export async function canQueryRunLocally(
  * @param sendRead - Optional sender that retries a rate-limited remote read
  * @param preparedQuery - What an earlier try of `q` gave `observeQuery`; it is
  *   run as it is, without the beforeQuery hooks
- * @param getTimezoneChanges - Gives the recorded timezone changes for a remote read
+ * @param getTimezoneChanges - Gives the recorded timezone changes for a read
  * @returns Query result(s)
  */
 export async function executeQuery<T = unknown>(
@@ -1538,7 +1545,7 @@ export async function executeQuery<T = unknown>(
   observeQuery?: (query: unknown) => void,
   sendRead?: RemoteReadSender,
   preparedQuery?: unknown,
-  getTimezoneChanges?: () => Promise<readonly DatafnTimezoneChangeRecord[]>,
+  getTimezoneChanges?: GetTimezoneChanges,
 ): Promise<T | T[]> {
   // One signal per query of a batch, so the wait ends once all are aborted.
   const signalsOf = (query: unknown): unknown =>
@@ -1571,7 +1578,7 @@ export async function executeQuery<T = unknown>(
   const nameRemoteTimezones = async (): Promise<unknown> => {
     if (!temporal) return normalizedQuery;
     const changes = readsUserTimezone(normalizedQuery, temporal)
-      ? await getTimezoneChanges?.()
+      ? await getTimezoneChanges?.(true)
       : undefined;
     return nameQueryTimezones(normalizedQuery, createClientTemporalConfig(temporal, changes));
   };
@@ -1665,6 +1672,7 @@ export async function executeQuery<T = unknown>(
         normalizedQuery,
         schemaIndex,
         temporal,
+        getTimezoneChanges,
       );
 
       if (localResult) {
@@ -1745,6 +1753,7 @@ export async function executeQuery<T = unknown>(
         localQuery,
         schemaIndex,
         temporal,
+        getTimezoneChanges,
       )) as T;
       
       // Apply inbound date codec for local query results (CODEC-001)
@@ -1773,6 +1782,7 @@ export async function executeQuery<T = unknown>(
           result,
           schemaIndex,
           temporal,
+          getTimezoneChanges,
         )) as T;
       }
       

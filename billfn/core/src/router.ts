@@ -580,9 +580,51 @@ export function createBillFnRouter(config: BillFnConfig) {
     }
   ];
 
-  return createRouter({
+  // Responses are tracked, not requests, so that a request handled twice is judged anew each time.
+  const handlerResponses = new WeakSet<Response>();
+  const uriErrorResponses = new WeakSet<Response>();
+  const router = createRouter({
     basePath: normalizeBasePath(config.basePath, '/billfn'),
     routes,
-    onError: async (error) => errorResponse(error)
+    middleware: [
+      async (_request, _context, next) => {
+        // Runs only after route matching; an error thrown further down arrives here as onError's response.
+        const response = await next();
+        handlerResponses.add(response);
+        return response;
+      }
+    ],
+    onError: async (error) => {
+      const response = errorResponse(error);
+      if (error instanceof URIError) {
+        uriErrorResponses.add(response);
+      }
+      return response;
+    }
   });
+  const routeRequest = router.handle;
+  const handle = async (request: Request): Promise<Response> => {
+    const response = await routeRequest(request);
+    // Some versions of the shared router pass a decoding failure to onError, others answer it with a plain 400.
+    const mayBeMalformedPath = response.status === 400 || uriErrorResponses.has(response);
+    return mayBeMalformedPath && !handlerResponses.has(response) && !hasDecodablePath(request)
+      ? errorResponse(malformedPath())
+      : response;
+  };
+  router.handle = handle;
+  router.handler = handle;
+  return router;
+}
+
+function hasDecodablePath(request: Request): boolean {
+  try {
+    decodeURIComponent(new URL(request.url).pathname);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function malformedPath() {
+  return createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'The request path is not correctly encoded' });
 }

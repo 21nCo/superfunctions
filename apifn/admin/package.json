@@ -29,6 +29,9 @@
   ],
   "author": "21n",
   "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/21nCo/superfunctions.git",
@@ -38,7 +41,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@apifn/core": "0.4.0"
+    "@apifn/core": "0.4.1"
   },
   "peerDependencies": {
     "@superfunctions/admin": "^0.1.4"

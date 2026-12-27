@@ -24,6 +24,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     fields: {
       fileId: { type: 'string', required: true, unique: true },
       currentVersionId: { type: 'string', required: true },
+      generationId: { type: 'string', required: false },
       originVersionId: { type: 'string', required: false },
       ownerId: { type: 'string', required: true },
       tenantId: { type: 'string', required: false },
@@ -58,6 +59,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     fields: {
       versionId: { type: 'string', required: true, unique: true },
       fileId: { type: 'string', required: true },
+      generationId: { type: 'string', required: false },
       storageKey: { type: 'string', required: true },
       mimeType: { type: 'string', required: true },
       size: { type: 'number', required: true },
@@ -89,12 +91,16 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       ownerId: { type: 'string', required: true },
       tenantId: { type: 'string', required: false },
       metadata: { type: 'json', required: false },
-      // Unique twice over, because schema generators read different forms:
-      // the field flag gives Prisma its @unique; the named index below is what
-      // Kysely creates and what every migration diff reconciles on an existing
-      // table. FileFn rereads a keyed init's key in any case. Bounded, so
-      // MySQL can index it: a scoped key, pending or admitted, is under 80
-      // characters, and a legacy raw key at most 255 (input validation).
+      // Both key columns are unique twice over, because schema generators read
+      // different forms: the field flag gives Prisma its @unique; the named
+      // index below is what Kysely creates and what every migration diff
+      // reconciles on an existing table. FileFn rereads a keyed init's key in
+      // any case. Bounded, so MySQL can index them: a scoped key, pending or
+      // admitted, is under 80 characters, and a legacy raw key at most 255
+      // (input validation).
+      scopedIdempotencyKey: { type: 'string', required: false, unique: true, maxLength: 80 },
+      // Read, never given a value: raw keys stored by 0.6 and earlier, and
+      // scoped keys stored by 0.7 and 0.8.
       idempotencyKey: { type: 'string', required: false, unique: true, maxLength: 255 },
       idempotencyPayloadHash: { type: 'string', required: false },
       // Lowercase: the CLI adds a column to an existing table unquoted, and
@@ -110,6 +116,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     },
     indexes: [
       { name: `${ns}_sessions_idem_idx`, fields: ['idempotencyKey'], unique: true },
+      { name: `${ns}_sessions_scoped_idem_idx`, fields: ['scopedIdempotencyKey'], unique: true },
       { name: `${ns}_sessions_expires_idx`, fields: ['expiresAt'] },
     ],
   };
@@ -189,6 +196,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       artifactId: { type: 'string', required: true, unique: true },
       fileId: { type: 'string', required: true },
       versionId: { type: 'string', required: true },
+      generationId: { type: 'string', required: false },
       kind: { type: 'string', required: true },
       storageKey: { type: 'string', required: true },
       mimeType: { type: 'string', required: true },
@@ -205,7 +213,9 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
   return {
     // 2: uploadSessions.admission, the bounded unique idempotencyKey (FILE-92),
     // and the files list indexes (FILE-99).
-    version: 2,
+    // 3: uploadSessions.scopedIdempotencyKey and its unique index (FILE-44),
+    // and the nullable generationId on files, fileVersions and fileArtifacts (FILE-197).
+    version: 3,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };
 }
