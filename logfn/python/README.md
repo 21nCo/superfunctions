@@ -1,7 +1,8 @@
 # logfn (Python)
 
 Structured logging for Python with redaction, enrichment, sampling and bounded
-transports. Python 3.10+, no runtime dependencies.
+transports. Python 3.10+, no runtime dependencies (the optional `logfn[http]`
+extra adds the shared HTTP package).
 
 This is the Python half of the reusable LogFn event pipeline on `dev`, ported
 from `21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`
@@ -216,6 +217,51 @@ has any id unchanged.
   - Redaction runs on the caller's thread over the whole, untruncated event
     (linear in its size; about 1.5-2.5 s for a 10 MiB message), so keep
     very large payloads out of log calls.
+
+## Request logging on the shared HTTP layer
+
+Install `logfn[http]` and the adapter you use (`superfunctions-fastapi` or
+`superfunctions-flask`). `import logfn` never imports this module.
+
+```python
+from logfn import server_logger
+from logfn.http import get_request_logger, request_logger
+from superfunctions.http import HttpMethod, Response, Route
+
+logger = server_logger("api")  # Redacted JSON lines, with the ids of each request.
+
+async def handler(request, context):
+    get_request_logger().info("application event")
+    return Response(body={"ok": True})
+
+routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[request_logger(logger=logger)])]
+# FastAPI: app.include_router(create_router(routes))
+# Flask: app.register_blueprint(create_blueprint(routes))
+```
+
+- `get_request_logger()` returns the current request's logger, or `None` outside
+  a request. Its events carry `traceId`, `spanId` and `requestId`. Tasks started
+  in a request inherit it.
+- A valid W3C `traceparent` (or the header named by `header`) supplies the trace
+  and span ids; otherwise they are generated. The request id is always generated.
+- Returned responses get `x-request-id`, `x-trace-id` and `x-span-id`, replacing
+  earlier values. Exceptions propagate unchanged, so a response the adapter makes
+  from one has no ids.
+- `Request started` and then `Request completed` or `Request failed` are logged at
+  `info`. `sample` (0 to 1) is the share of requests that get these logs; it never
+  affects the request's logger or the response ids.
+- Bodies are never read. The values of `authorization`, `cookie`,
+  `proxy-authorization`, `x-api-key`, `x-auth-token` and the names in
+  `redact_headers` are logged as `[redacted]`. Other headers and the path are
+  logged with only control characters escaped (a line break as `<U+000A>`), so
+  use a logger with the `redact()` stage. Without `logger`, redacted JSON lines
+  go to the console.
+- Log through a JSON or HTTP sink to see the ids: the pretty console format
+  prints only `ctx`, not `traceId`, `spanId` and `requestId`.
+- `capture_user(request)` may return `userId` and `tenantId`; any other id it
+  returns is ignored. If it raises, the request fails with that error.
+- Flushing the logger stays with your application. Flask runs each request on its
+  own event loop, so use synchronous sinks there.
 
 ## Differences from the `next` package
 
