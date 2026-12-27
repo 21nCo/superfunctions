@@ -110,6 +110,8 @@ describe('a refusal', () => {
     ['no whole second', { retryAfterSeconds: 0.5, rateLimit: good }, { rateLimit: good }],
     ['no time to wait', { retryAfterSeconds: 0 }, {}],
     ['a text', { retryAfterSeconds: '7', rateLimit: 'test-private-detail' }, {}],
+    ['a wait longer than the window', { retryAfterSeconds: 61, rateLimit: good }, { rateLimit: good }],
+    ['a day that does not exist', { rateLimit: { ...good, resetAt: '2026-02-30T00:00:00.000Z' } }, {}],
     ['more left than the limit', { retryAfterSeconds: 7, rateLimit: { ...good, remaining: 3 } }, { retryAfterSeconds: 7 }],
     ['an end that is no time', { rateLimit: { ...good, resetAt: 'test-private-detail' } }, {}],
     ['a field that throws', { get rateLimit() { throw new Error('test-private-detail'); } }, {}]
@@ -304,6 +306,37 @@ describe('without an answer', () => {
     const step = createApiKeyRateLimitAdmission(broken, { atomicStore: sqlStore() });
     await expect(status({ ...config, apiKeyAdmission: step })).rejects.toMatchObject(UNREADABLE);
   });
+
+  it('passes on only the four fields of a step of the host, and fails for anything else', async () => {
+    const { config, status } = await startKey();
+    const good = { limit: 2, windowSeconds: 60, remaining: 1, resetAt: at(60) };
+    const through = (answer: unknown) => status({
+      ...config, apiKeyAdmission: Object.assign(() => ({ code: 'admitted' as const }), { readStatus: async () => answer as typeof good })
+    });
+    expect(await through({ ...good, note: 'test-private-detail' })).toEqual(good);
+    for (const answer of [undefined, null, {}, 'test-private-detail', { ...good, remaining: -1 }, { ...good, resetAt: undefined }]) {
+      await expect(through(answer)).rejects.toMatchObject(UNREADABLE);
+    }
+  });
+
+  it.each([{ userId: 'user_test-other' }, { externalIdentity: 'org_other' }])(
+    'tells nothing of a key that gets %o between the access check and the read of its limit', async (moved) => {
+      const { ada, ask, config, keyId } = await startKey();
+      const findOne = config.database.findOne.bind(config.database);
+      let reads = 0;
+      const database = { ...config.database, findOne: async (query: { select?: string[] }) => {
+        const row = await findOne<object>(query as never);
+        if (!query.select?.includes('rateLimit')) return row;
+        reads += 1;
+        return reads === 1 ? row : { ...row, ...moved, rateLimit: 77, rateLimitWindowSeconds: 77 };
+      } } as AuthFnRuntimeConfig['database'];
+      const changed = { ...config, database };
+      changed.apiKeyAdmission = createApiKeyRateLimitAdmission(changed, { atomicStore: sqlStore() });
+      await expect(getApiKeyRateLimitStatus(changed, { userId: ada.id }, keyId)).rejects.toMatchObject(UNREADABLE);
+      // A check reads the limit once, so this is its moved row.
+      await expect(ask(changed)).rejects.toMatchObject(failure('The API key could not be admitted'));
+    }
+  );
 
   it('gives up on a store that never answers, and holds up no check meanwhile', async () => {
     const store = sqlStore();

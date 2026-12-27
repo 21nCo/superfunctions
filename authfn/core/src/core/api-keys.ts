@@ -11,6 +11,7 @@ import {
   assertValidApiKeyRateLimit,
   assertValidApiKeyRateLimitConfig,
   readApiKeyRateLimitRefusal,
+  readApiKeyRateLimitStatus,
   readStoredApiKeyRateLimit,
   resolveApiKeyRateLimit,
   type ApiKeyRateLimit,
@@ -611,10 +612,14 @@ export async function getApiKeyRateLimitStatus(
       option: 'apiKeyAdmission'
     });
   }
-  return askInTime(
-    () => apiKeyAdmission.readStatus!({ keyId: id, userId: userId ?? null, externalIdentity: externalIdentity ?? null }),
-    'The API key rate limit status could not be read'
-  );
+  return askInTime(async () => {
+    // It can be the host's own, so only the known fields are passed on.
+    const status = readApiKeyRateLimitStatus(await apiKeyAdmission.readStatus!({
+      keyId: id, userId: userId ?? null, externalIdentity: externalIdentity ?? null
+    }));
+    if (!status) throw new TypeError('Unknown rate limit status');
+    return status;
+  }, 'The API key rate limit status could not be read');
 }
 
 /**
@@ -655,14 +660,19 @@ export async function setApiKeyRateLimit(
 /**
  * The limit in force for the key that `apiKeyAdmission` is asked about. It reads
  * the key, so a changed setting counts at once, and fails for a key deleted
- * meanwhile. Null, without a read, when the host set no `apiKeyRateLimit`.
+ * meanwhile, or one that now has another owner or external identity than `key` names. Null, without a read, when the host set no `apiKeyRateLimit`.
  */
 export async function getEffectiveApiKeyRateLimit(
   config: ApiKeyRateLimitReadConfig,
   { key }: { key: Pick<VerifiedApiKey, 'keyId'> & Partial<VerifiedApiKey> }
 ): Promise<ApiKeyRateLimit | null> {
   if (!config.apiKeyRateLimit) return null;
-  return (await getApiKeyRateLimit(config, { operator: true }, key.keyId)).effective;
+  const record = await findRateLimitedApiKey(config, { operator: true }, key.keyId);
+  const { userId = record.userId, externalIdentity = record.externalIdentity } = key;
+  if ((record.userId ?? null) !== (userId ?? null) || (record.externalIdentity ?? null) !== (externalIdentity ?? null)) {
+    throw new AuthFnNotFoundError('API key not found', { keyId: key.keyId });
+  }
+  return (await describeApiKeyRateLimit(config, record)).effective;
 }
 
 type ApiKeyRateLimitReadConfig = Pick<

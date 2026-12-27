@@ -352,7 +352,7 @@ To combine it with a check of your own, call both. The first refusal wins, and w
 const rateLimit = createApiKeyRateLimitAdmission({ database, apiKeyRateLimit }, { atomicStore });
 
 apiKeyAdmission: Object.assign(
-  async (check) => {
+  async (check: Parameters<ApiKeyAdmission>[0]) => { // the type is in authfn/core/api-keys
     const limited = await rateLimit(check);
     return limited.code === 'admitted' ? checkQuota(check) : limited;
   },
@@ -410,7 +410,7 @@ Both answer `{ "rateLimit": { limit, windowSeconds, remaining, resetAt } }`. `re
 - **It is a snapshot.** Requests made at the same moment can use up what it reports, so let the verification decide.
 - **Without `apiKeyRateLimit`** the answer is null: no key has a limit.
 - **It needs the step.** With `apiKeyRateLimit` but no `apiKeyAdmission` that has `readStatus`, it fails with `AUTHFN_CONFIG_INVALID`. The step that `createApiKeyRateLimitAdmission` makes has it; a step of your own that calls that one needs a copy, as shown [above](#enforcing-it).
-- **It never guesses.** When the limit or the count cannot be read within 3 seconds, it fails with `AUTHFN_INTERNAL_ERROR`.
+- **It never guesses.** When the limit or the count cannot be read, or that takes longer than 3 seconds, it fails with `AUTHFN_INTERNAL_ERROR`. The time starts after AuthFn has found the key and checked who asks.
 
 ## Rotating a key
 
@@ -556,7 +556,7 @@ const auth = authApp.createServer({
 });
 ```
 
-Return `{ code }` with `admitted`, `rate_limited` or `usage_exceeded`. A refusal becomes the `code` of the answer, with the `key` and without scopes. With `rate_limited` you can also return [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry); a malformed one is left out.
+Return `{ code }` with `admitted`, `rate_limited` or `usage_exceeded`. A refusal becomes the `code` of the answer, with the `key` and without scopes. With `rate_limited` you can also return [`retryAfterSeconds` and `rateLimit`](#telling-the-client-when-to-retry), with `resetAt` as `toISOString()` writes it. A malformed one is left out, and so is a `retryAfterSeconds` longer than the window.
 
 - **It runs on every allowed check, once**, also on one that the [verification cache](#verification-cache) answers. It is not called for a key that is `invalid`, `disabled`, `expired` or `revoked` when AuthFn reads it.
 - **It runs before the key is marked as used.** A refused request changes nothing on the key, `lastUsedAt` included. The key's expiry is checked again after the step, so a key that expires while it runs is `expired`.

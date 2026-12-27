@@ -94,16 +94,25 @@ describe('buckets', () => {
   });
 
   it('keeps owners, tenants and installations with the same key ID apart, and no root key', async () => {
-    const { config, atomicStore, issue, server } = await start();
+    const { config, atomicStore, issue } = await start();
     const { keyId } = await issue();
+    // The key's row, with the owner and identity that are asked about.
+    const row = await findApiKeyById(config, keyId);
+    const asked = { userId: null as string | null, externalIdentity: null as string | null };
+    const database = { ...config.database, findOne: async () => ({ ...row, ...asked }) } as AuthFnRuntimeConfig['database'];
+    const step = (namespace?: string) => createApiKeyRateLimitAdmission(
+      { ...config, database, namespace }, { atomicStore: atomicStore as SqlAtomicKVStore }
+    );
     const root: Parameters<ApiKeyAdmission>[0]['root'] = { keyId: 'key_test-root', rootScope: { type: 'installation' } };
-    const ask = (admission: ApiKeyAdmission, userId: string | null, externalIdentity: string | null, asking = root) =>
-      admission({ key: { keyId, userId, externalIdentity, expiresAt: null }, root: asking });
+    const ask = (admission: ApiKeyAdmission, userId: string | null, externalIdentity: string | null, asking = root) => {
+      Object.assign(asked, { userId, externalIdentity });
+      return admission({ key: { keyId, userId, externalIdentity, expiresAt: null }, root: asking });
+    };
     const owners: Array<[string | null, string | null]> = [
       ['user_a', 'org_one'], ['user_a', 'org_two'], ['user_b', 'org_one'], ['user_a', null], [null, 'user_a'], [null, null],
       ['null', null], ['user_a","org_one', null], ['USER_A', 'org_one'], ['user_a', 'org one \u00e9 \u{1f511}'], ['user_a', 'x'.repeat(255)]
     ];
-    const admission = config.apiKeyAdmission!;
+    const admission = step(config.namespace);
     for (const owner of owners) {
       expect(await ask(admission, ...owner)).toEqual({ code: 'admitted' });
       expect(await ask(admission, ...owner, { ...root, keyId: 'key_test-other-root' })).toEqual({ code: 'admitted' });
@@ -111,10 +120,7 @@ describe('buckets', () => {
     for (const owner of owners) expect(await ask(admission, ...owner)).toMatchObject({ code: 'rate_limited' });
 
     // The same database row read by an installation of another name on the same store.
-    const row = await findApiKeyById(config, keyId);
-    const other = { ...server().database, findOne: async () => row } as AuthFnRuntimeConfig['database'];
-    const elsewhere = createApiKeyRateLimitAdmission({ ...config, database: other, namespace: 'test-other' }, { atomicStore: atomicStore as SqlAtomicKVStore });
-    expect(await ask(elsewhere, 'user_a', 'org_one')).toEqual({ code: 'admitted' });
+    expect(await ask(step('test-other'), 'user_a', 'org_one')).toEqual({ code: 'admitted' });
   });
 
   it('never admits more than the limit through several servers at once', async () => {

@@ -10,7 +10,7 @@ export interface ApiKeyRateLimit {
 export interface ApiKeyRateLimitStatus extends ApiKeyRateLimit {
   /** What is left of `limit` in the running window. */
   remaining: number;
-  /** When the running window ends, as an ISO 8601 time; null when none runs, so that the next request starts one. */
+  /** When the running window ends, as `toISOString` writes it; null when none runs, so that the next request starts one. */
   resetAt: string | null;
 }
 
@@ -98,19 +98,28 @@ export function readApiKeyRateLimitRefusal(answer: ApiKeyRateLimitRefusal): ApiK
   try {
     const { retryAfterSeconds, rateLimit } = answer;
     const status = rateLimit && readApiKeyRateLimitStatus(rateLimit);
-    return { ...(isCount(retryAfterSeconds) ? { retryAfterSeconds } : {}), ...(status ? { rateLimit: status } : {}) };
+    const isRetry = isCount(retryAfterSeconds) && retryAfterSeconds <= (status?.windowSeconds ?? MAX_COUNT);
+    return { ...(isRetry ? { retryAfterSeconds } : {}), ...(status ? { rateLimit: status } : {}) };
   } catch {
     // It stays a refusal, without the details.
     return {};
   }
 }
 
-function readApiKeyRateLimitStatus({ limit, windowSeconds, remaining, resetAt }: ApiKeyRateLimitStatus): ApiKeyRateLimitStatus | null {
-  const end = typeof resetAt === 'string' ? new Date(resetAt) : null;
+/** Copies the four fields of a status; null when one is malformed. */
+export function readApiKeyRateLimitStatus(status: ApiKeyRateLimitStatus): ApiKeyRateLimitStatus | null {
+  const { limit, windowSeconds, remaining, resetAt } = Object(status) as ApiKeyRateLimitStatus;
   const isValid = isCount(limit) && isCount(windowSeconds)
     && Number.isInteger(remaining) && remaining >= 0 && remaining <= limit
-    && (resetAt === null || (end !== null && Number.isFinite(end.getTime())));
-  return isValid ? { limit, windowSeconds, remaining, resetAt: end && end.toISOString() } : null;
+    && (resetAt === null || isIsoTime(resetAt));
+  return isValid ? { limit, windowSeconds, remaining, resetAt } : null;
+}
+
+/** As `toISOString` writes it, so that a day that does not exist is not taken for the next one. */
+function isIsoTime(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const time = new Date(value);
+  return Number.isFinite(time.getTime()) && time.toISOString() === value;
 }
 
 function isCount(value: unknown): value is number {
