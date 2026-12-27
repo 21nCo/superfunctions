@@ -14,8 +14,6 @@ export interface StoredEvent {
   write: string;
   queue: string;
   event: LogEvent;
-  /** When the transaction that stored it ran, in milliseconds since the epoch */
-  storedAt: number;
   /** Logged by a callback of the sink; a loss of it is not reported to that callback */
   diagnostic?: true;
 }
@@ -111,18 +109,15 @@ export class IndexedDbQueue {
     return this.run("readwrite", (store, decide) => {
       const write = crypto.getRandomValues(new Uint32Array(4)).join("-");
       const ids: number[] = [];
+      for (const event of events) {
+        const added = store.add({ queue: this.name, write, event, ...(diagnostics?.has(event) ? { diagnostic: true } : {}) });
+        added.onsuccess = () => ids.push(Number(added.result));
+      }
       const index = store.index(INDEX);
       const count = index.count(this.name);
       count.onsuccess = () => {
-        // Taken here and not before: the transaction can wait for those of other tabs.
-        const storedAt = Date.now();
-        for (const event of events) {
-          const added = store.add({ queue: this.name, write, event, storedAt, ...(diagnostics?.has(event) ? { diagnostic: true } : {}) });
-          added.onsuccess = () => ids.push(Number(added.result));
-        }
-        const total = count.result + events.length;
-        const evicted = Math.max(0, total - this.limit);
-        decide({ evicted, size: total - evicted, ids });
+        const evicted = Math.max(0, count.result - this.limit);
+        decide({ evicted, size: count.result - evicted, ids });
         if (evicted === 0) return;
         const oldest = index.getAllKeys(this.name, evicted);
         oldest.onsuccess = () => {
@@ -143,7 +138,7 @@ export class IndexedDbQueue {
   }
 
   /** The oldest stored events with an id above `after` and up to `upTo` that `only` accepts, at most `limit` */
-  batch(limit: number, after = 0, upTo = Infinity, only: (row: StoredEvent) => boolean = () => true): Promise<StoredEvent[]> {
+  batch(limit: number, after = 0, upTo = Infinity, only: (id: number) => boolean = () => true): Promise<StoredEvent[]> {
     return this.run("readonly", (store, decide) => {
       const rows: StoredEvent[] = [];
       decide(rows);
@@ -156,8 +151,7 @@ export class IndexedDbQueue {
           cursor.continuePrimaryKey(this.name, after + 1);
           return;
         }
-        const row = cursor.value as StoredEvent;
-        if (only(row)) rows.push(row);
+        if (only(id)) rows.push(cursor.value as StoredEvent);
         if (rows.length < limit) cursor.continue();
       };
     });

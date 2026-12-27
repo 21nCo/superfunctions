@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `sinkHttp({ offlineBuffer: "indexeddb" })` keeps undelivered events in the browser's IndexedDB across page loads and removes only those the collector accepted. In 0.2.0 the types did not accept this value; in 0.1.1 it had no effect. If your configuration still has it, it now takes effect: `sinkHttp` throws where IndexedDB is not available, as in server-side rendering, and requests are made without the browser's cookies.
+- `offlineKey` names the stored queue, for example by an account id, never a secret. It is required in this mode when the sink has `auth`, `headers` or a URL with a query or fragment.
+- `permanentRejections` lists the statuses (400, 413 or 422) by which your collector says that it will never accept an event. In this mode an event refused alone with such a status is dropped; without the option it stays stored.
+
 ## 0.2.0
 
 `@logfn/core` 0.2.0, compared with 0.1.1.

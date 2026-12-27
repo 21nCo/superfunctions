@@ -94,6 +94,9 @@ const http = sinkHttp({
 - `flush()` and `close()` reject when events could not be stored, sent or
   removed after sending. After a failed `close()` the sink accepts no new
   events, but `close()` can be called again.
+- `flush()` and `close()` cover every event stored before the call and the
+  events the sink itself accepted before it. When tabs share a queue, they may
+  also cover, and reject for, an event that another tab stores around the call.
 - While `flush()` cannot read the store, `onError` is called for the first
   failure only, so it may call `flush()` itself. The others go to
   `console.error`, and each `flush()` still rejects.
