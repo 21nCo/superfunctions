@@ -103,7 +103,7 @@ The first-party SDKs throw a typed `AuthFnError` so you can `try`/`catch` and br
 `retryable: true` is set on:
 
 - `AUTHFN_DELIVERY_FAILED` — the mail provider returned a transient error.
-- `AUTHFN_RATE_LIMITED` — wait and retry; the response should carry `details.retryAfterMs` if known.
+- `AUTHFN_RATE_LIMITED` — wait and retry; `details.resetAt` says when, if known. On the gateway's protected routes it is `Retry-After` and `details.retryAfterSeconds`.
 - `AUTHFN_INTERNAL_ERROR` — kernel-side glitch; safe to retry once with backoff.
 - `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` — retry after the canonical placement coordinator recovers.
 - `AUTHFN_REGION_LOOKUP_UNAVAILABLE` — retry the sign-up. AuthFn tries to roll back its writes, and `authfn.password.signup.rollback_failed` reports what it could not undo.
@@ -121,7 +121,7 @@ Everything else is `retryable: false` — retrying without changing the input wi
 - `AUTHFN_REGION_MISMATCH` → `{ identifier, regionId, authority, redirectTo }`
 - `AUTHFN_2FA_REQUIRED` → `{ challengeId, expiresAt, primaryMethod }`
 - `AUTHFN_OAUTH_*` → sanitized provider details with secrets redacted
-- `AUTHFN_RATE_LIMITED` → `{ retryAfterMs? }`
+- `AUTHFN_RATE_LIMITED` → `{ resetAt? }`; from the gateway's API key check `{ retryAfterSeconds?, rateLimit? }`
 - `AUTHFN_CONFLICT` → `{ field?, reason? }`
 - `AUTHFN_PLACEMENT_MOVING` → `{ executionStarted: false }` when a cell rejected the request before side effects.
 - `AUTHFN_ROUTING_*` → sanitized epoch, region, or rejection context; never cell targets, identity keys, assertions, or secrets.

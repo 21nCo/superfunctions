@@ -13,9 +13,11 @@ const RESERVED_HEADER = /^x-authfn-(routing|caller)-/;
 const HOP_BY_HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
   'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const CONDITIONAL_HEADERS = ['if-match', 'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since'];
+/** With these an edge says that it assembles pages. The gateway removes the headers that make it do so from the answer. */
+const EDGE_ASSEMBLY_HEADERS = ['surrogate-capability', 'x-lscache', 'x-litemage'];
 /** Also what the runtime writes itself, and headers some backends route by instead of the URL. */
 const DROPPED_REQUEST_HEADERS = [
-  ...HOP_BY_HOP_HEADERS, 'content-length', 'expect', 'host', 'sec-fetch-mode',
+  ...HOP_BY_HOP_HEADERS, ...EDGE_ASSEMBLY_HEADERS, 'content-length', 'expect', 'host', 'sec-fetch-mode',
   'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-prefix', 'x-forwarded-proto', 'x-http-method',
   'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url'
 ];
@@ -97,7 +99,8 @@ export function createProtectedRouteHandler(
   function refuse(request: Request, error: unknown): Response {
     if (request.body && !request.body.locked) void request.body.cancel().catch(() => undefined);
     const response = jsonError(request, error);
-    response.headers.set('cache-control', 'no-store');
+    // `private` too: some shared caches ignore `no-store`.
+    response.headers.set('cache-control', 'private, no-store');
     const { code, details } = errorEnvelope(resolveRequestId(request), error).error;
     const seconds = details?.retryAfterSeconds;
     if (code === 'AUTHFN_RATE_LIMITED' && Number.isSafeInteger(seconds) && Number(seconds) >= 0) {

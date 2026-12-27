@@ -2,7 +2,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthFnConfigError, AuthFnRateLimitedError, type AuthFnRuntimeConfig } from 'authfn';
+import { AuthFnConfigError, AuthFnError, AuthFnRateLimitedError, type AuthFnRuntimeConfig } from 'authfn';
 import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
 import {
   createApiKey,
@@ -107,7 +107,7 @@ async function refused(response: Response, status: number, secrets: readonly str
   const text = await response.text();
   expect(response.status, text).toBe(status);
   expect(received).toEqual([]);
-  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
   const seen = JSON.stringify([text, Array.from(response.headers as never), events]);
   for (const secret of secrets) expect(seen).not.toContain(secret);
   return JSON.parse(text).error;
@@ -521,6 +521,30 @@ describe('AuthFn gateway key admission', () => {
       expect(allOf(headers)).toMatchObject({ ...kept, 'cache-control': 'private' });
     });
 
+    it('keeps a refusal of the host from a cache that ignores no-store', async () => {
+      const { secret } = await issue();
+      const check = createAuthFnGatewayKeyAdmission(config);
+      const send = createGateway({}, undefined, (input) => {
+        if (!input.request.headers.has('authorization')) throw new AuthFnError('AUTHFN_NOT_FOUND', 'Not found', { status: 404 });
+        return check(input);
+      });
+      let stored: Response | undefined;
+      const cached = async (headers: HeadersInit = {}) => {
+        const response = stored ?? await send('/v1/notes/1', headers);
+        if (!/private/.test(response.headers.get('cache-control') ?? '')) stored = response;
+        return response.status;
+      };
+      expect([await cached(), await cached(bearer(secret))]).toEqual([404, 200]);
+    });
+
+    it('does not let the backend leave its page for an edge to assemble', async () => {
+      const { secret } = await issue();
+      const offers = { 'surrogate-capability': 'edge="ESI/1.0 SSI/1.0"', 'x-lscache': 'on,esi', x_litemage: 'on' };
+      expect((await createGateway()('/v1/notes/1', { ...bearer(secret), ...offers, 'x-kept': 'kept' })).status).toBe(200);
+      expect(received[0]!.headers['x-kept']).toBe('kept');
+      expect(Object.keys(offers).filter((name) => name in received[0]!.headers)).toEqual([]);
+    });
+
     it('leaves a public path as it is, which the cache then stores', async () => {
       const gateway = createGateway();
       const send = vi.fn(gateway);
@@ -531,7 +555,7 @@ describe('AuthFn gateway key admission', () => {
       expect(send).toHaveBeenCalledTimes(1);
     });
 
-    it('sends every other refusal with no-store', async () => {
+    it('sends every other refusal with private, no-store', async () => {
       const { secret } = await issue();
       origins.billing = 'http://127.0.0.1:1';
       const send = createGateway();
@@ -540,7 +564,7 @@ describe('AuthFn gateway key admission', () => {
         await send('/v1/notes/1', bearer(secret), { method: 'POST', body: 'x'.repeat(65_537) }), await send('/v1/billing/1', bearer(secret))
       ];
       expect(answers.map(({ status, headers }) => [status, headers.get('cache-control')]))
-        .toEqual([400, 405, 413, 502].map((status) => [status, 'no-store']));
+        .toEqual([400, 405, 413, 502].map((status) => [status, 'private, no-store']));
     });
   });
 });
