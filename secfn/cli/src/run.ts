@@ -284,6 +284,11 @@ async function assertReplaceable(path: string): Promise<void> {
   if (path.endsWith("/") || (existing && !existing.isFile())) {
     throw new Error(`Refusing to write secrets to ${path}: it is not a regular file`);
   }
+  // On Windows the new file gets the access rules of its folder, so replacing a
+  // file with stricter rules would let more users read the secrets.
+  if (existing && process.platform === "win32") {
+    throw new Error(`Refusing to replace ${path}: on Windows its own access rules would be lost. Delete it or choose a new file`);
+  }
 }
 
 /**

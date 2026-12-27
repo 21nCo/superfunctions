@@ -278,6 +278,25 @@ describe("env pull --output", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
+  it.each(["before the pull", "during the write"])("keeps a file on Windows that exists %s", async (when) => {
+    vi.mocked(resolve).mockReturnValueOnce(output);
+    if (when === "before the pull") await writeFile(output, "OLD=1");
+
+    await onPlatform("win32", async () => {
+      if (when === "before the pull") {
+        await expect(pull("--output", output)).rejects.toThrow(/access rules would be lost/);
+        return;
+      }
+      const { finish, result } = await pullPausedMidWrite();
+      await writeFile(output, "OLD=1");
+      finish();
+      expect(await result).toMatchObject({ message: expect.stringContaining("access rules would be lost") });
+    });
+
+    expect(await readFile(output, "utf8")).toBe("OLD=1");
+    expect(await readdir(dir)).toEqual([".env"]);
+  });
+
   describe("with a relative path, when the host program changes the working directory", () => {
     const start = process.cwd();
     let elsewhere: string;
@@ -530,6 +549,7 @@ describe("env pull --output", () => {
     const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
 
     expect(readme).toMatch(/On Windows the mode `0600` does not limit who can read the file/);
+    expect(readme).toMatch(/refuses to replace an existing file there/);
   });
 
   it("names the signals that remove the temporary file in the README", async () => {
