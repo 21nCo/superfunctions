@@ -370,7 +370,8 @@ export class MemoryAdapter implements SearchAdapter {
       const fieldBoost = params.fieldBoosts?.[token.field] ?? 1.0;
 
       const postingsArray: TermPosting[] = Array.from(docMap.entries())
-        .filter(([docKey]) => !scope || scope.has(docKey))
+        // A pipeline stage can write, so the filters are checked on the current metadata.
+        .filter(([docKey]) => !scope || (scope.has(docKey) && this.matchesMetadataFilters(engine, docKey, params)))
         .map(([docId, info]) => ({
           docId,
           termFrequency: info.frequency * token.boost * fieldBoost,

@@ -95,6 +95,24 @@ describe("scores of a search with a namespace or region filter", () => {
       const others = [...other(20, "alpha"), doc("y", { title: "alpine alphi" }, "two", "us")];
       expect(await hits([...others, ...own], params)).toEqual(await hits(own, params));
     });
+
+    it.each([
+      ["word", {}],
+      ["prefix", { prefix: true }],
+      ["fuzzy", { fuzzy: 1 }]
+    ])("apply the filter as of the last write when a stage writes in a %s search", async (_name, option) => {
+      let write: (() => Promise<void>) | undefined;
+      const stage = { name: "write", execute: <T>(tokens: T) => (void write?.(), tokens) };
+      const adapter = new MemoryAdapter({ pipeline: { customStages: [stage] } });
+      await adapter.index({ resource: "notes", documents: [doc("c", { title: "gamma" }), ...own] });
+      write = () => {
+        write = undefined;
+        return adapter.index({ resource: "notes", documents: [doc("c", { title: "beta" }, "two", "us")] });
+      };
+      const params = { resource: "notes", query: "beta", ...option, ...filter };
+      expect(await adapter.search(params)).toEqual(["b"]);
+      expect(write).toBeUndefined();
+    });
   });
 
   it.each([
