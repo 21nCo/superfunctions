@@ -566,9 +566,11 @@ if (!decoded.ok) throw decoded.error; // apply nothing
 
 - A record of `kind: "full"` is the complete row and has no `removed`.
 - `id`, `resource` and `rev` are envelope properties. `id` and `$rev` are refused as field names, so a resource that declares its own `$rev` field cannot use this version.
-- Field values are JSON values. `undefined`, `NaN`, `Infinity`, `-0`, a `Date`, a getter, a `toJSON` method or a cycle, also inside an object or array, returns `DFQL_INVALID` instead of arriving as another value: convert it before you encode. Values nested deeper than 1,000 levels are refused too.
+- Field values are JSON values. `undefined`, `NaN`, `Infinity`, `-0`, a `Date`, a getter, a `toJSON` method or a cycle, also inside an object or array, returns `DFQL_INVALID` instead of arriving as another value: convert it before you encode. Values nested deeper than 1,000 levels are refused too, and so is a record whose shared objects would repeat more than 1,000,000 values.
 - The keys `__proto__`, `constructor` and `prototype` are refused at any depth, as they are on writes.
-- `rev` is `null` when the revision is unknown. On a partial record it only orders updates: do not store it as the row's `$rev`, which certifies a complete row.
+- `rev` is the revision the values were read at, or `null` when it is unknown. It does not order changes of what the caller may see: a grant and a later revocation leave the row unwritten, so both can carry the same `rev`.
+- The sync stream orders envelopes. Apply them in cursor order, store the new cursors together with the rows, and drop a response to a request that started from older cursors than the stored ones: that keeps a replayed grant from undoing a revocation. Never skip an envelope because its `rev` is equal, lower or `null`. A lower `rev` only means that its values may be older than the local ones; the fields in `removed` are cleared all the same.
+- A partial record does not certify a complete row. Do not store its `rev` as the row's `$rev`, and clear any `$rev` the row already has, also when the two are equal. Keep a revision you need for comparing apart from `$rev`.
 - Decoding fails closed. Another version returns `DATAFN_UNSUPPORTED_PROTOCOL_VERSION`; a missing version, an unknown property or a plain row returns `DFQL_INVALID`. Decode every envelope of a response before you apply the first one.
 
 ### negotiatePartialRecordVersion

@@ -31,9 +31,10 @@ export function unwrapEnvelope<T>(env: DatafnEnvelope<T>): T {
  */
 export const DATAFN_PARTIAL_RECORD_VERSION = "1" as const;
 
-export const DATAFN_PARTIAL_RECORD_VERSIONS = [
+/** Frozen: the decoder trusts this list, so no caller may add a version to it. */
+export const DATAFN_PARTIAL_RECORD_VERSIONS = Object.freeze([
   DATAFN_PARTIAL_RECORD_VERSION,
-] as const;
+] as const);
 
 export type DatafnPartialRecordVersion =
   (typeof DATAFN_PARTIAL_RECORD_VERSIONS)[number];
@@ -43,8 +44,10 @@ interface DatafnSyncRecordBase {
   id: string;
   /**
    * The record's revision the values were read at, or null when it is unknown.
-   * On a partial record it orders updates; it does not certify a complete row,
-   * so never store it as the row's `$rev`.
+   * It dates the values, not what the caller may see: a grant and a later
+   * revocation can carry the same `rev`. The sync stream orders envelopes, so
+   * apply them in cursor order and never skip one because its `rev` is equal,
+   * lower or null.
    */
   rev: number | null;
   /**
@@ -60,7 +63,11 @@ export interface DatafnFullRecord extends DatafnSyncRecordBase {
   kind: "full";
 }
 
-/** Some of the record's fields. A field in neither list is unchanged. */
+/**
+ * Some of the record's fields. A field in neither list is unchanged. Its `rev`
+ * does not certify a complete row: whoever applies it must not store it as the
+ * row's `$rev`, and must clear a `$rev` the row already has, even an equal one.
+ */
 export interface DatafnPartialRecord extends DatafnSyncRecordBase {
   kind: "partial";
   /** Fields the caller could see before and no longer may: clear them. */
@@ -118,16 +125,31 @@ function isFieldName(value: unknown): value is string {
 const MAX_VALUE_DEPTH = 1000;
 
 /**
+ * How many values may be copied again because an object is used more than once.
+ * Nested sharing doubles the copy at each level. Parsed JSON shares nothing, so
+ * this never limits a received record.
+ */
+const MAX_REPEATED_VALUES = 1_000_000;
+
+interface CopyState {
+  ancestors: Set<object>;
+  seen: Set<object>;
+  repeated: number;
+}
+
+/**
  * A plain copy of `value`, or an error at the first part that JSON would drop,
  * change or refuse: undefined, NaN, Infinity, -0, a Date, an array hole, a
  * cycle, a getter, a toJSON method. Each property is read once, so the copy
  * holds exactly the values that were checked. Keys that could reach a prototype
  * when a receiver merges the value are refused at any depth, as on writes.
+ * An object used more than once is copied each time, as JSON would write it, up
+ * to MAX_REPEATED_VALUES.
  */
 function copyJson(
   value: unknown,
   path: string,
-  ancestors: Set<object> = new Set(),
+  state: CopyState = { ancestors: new Set(), seen: new Set(), repeated: 0 },
 ): DatafnEnvelope<unknown> {
   const refuse = (at: string) => invalidRecord("only JSON values are allowed", at);
   if (value === null || typeof value === "string" || typeof value === "boolean") return ok(value);
@@ -136,11 +158,19 @@ function copyJson(
   }
   const isArray = Array.isArray(value);
   if (!isArray && !isPlainObject(value)) return refuse(path);
+  const { ancestors, seen } = state;
   if (ancestors.has(value) || ancestors.size >= MAX_VALUE_DEPTH) return refuse(path);
 
   // ownKeys also lists what JSON skips: symbols and non-enumerable properties.
   const keys = Reflect.ownKeys(value).filter((key) => !(isArray && key === "length"));
   if (isArray && keys.length !== value.length) return refuse(path);
+  if (seen.has(value)) {
+    state.repeated += keys.length + 1;
+    if (state.repeated > MAX_REPEATED_VALUES) {
+      return invalidRecord("too many repeated values", path);
+    }
+  }
+  seen.add(value);
   const entries: [string, unknown][] = [];
   ancestors.add(value);
   for (const [position, key] of keys.entries()) {
@@ -150,7 +180,7 @@ function copyJson(
     const keyPath = isArray ? `${path}[${key}]` : `${path}.${key}`;
     if (DISALLOWED_KEYS.has(key)) return invalidRecord("field name is not allowed", keyPath);
     if (property.get !== undefined) return refuse(keyPath);
-    const copied = copyJson(property.value, keyPath, ancestors);
+    const copied = copyJson(property.value, keyPath, state);
     if (!copied.ok) return copied;
     entries.push([key, copied.result]);
   }
@@ -220,9 +250,11 @@ export function decodeRecordEnvelope(value: unknown): DatafnEnvelope<DatafnSyncR
   if (kind !== "full" && kind !== "partial") {
     return invalidRecord("kind must be full or partial", "kind");
   }
-  for (const key of Object.keys(input)) {
-    if (!ENVELOPE_KEYS.includes(key) && !(kind === "partial" && key === "removed")) {
-      return invalidRecord("unknown property", key);
+  // ownKeys on the value itself: the copy lacks its non-enumerable properties.
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key === "symbol" ||
+      (!ENVELOPE_KEYS.includes(key) && !(kind === "partial" && key === "removed"))) {
+      return invalidRecord("unknown property", String(key));
     }
   }
   if (!isNonBlank(resource)) return invalidRecord("resource must be a non-empty string", "resource");
@@ -250,7 +282,11 @@ export function encodeRecordEnvelope(
   record: DatafnSyncRecord,
   version: DatafnPartialRecordVersion = DATAFN_PARTIAL_RECORD_VERSION,
 ): DatafnEnvelope<DatafnRecordEnvelope> {
-  const checked = decodeRecordEnvelope({ ...record, partialRecordVersion: version });
+  // Descriptors keep the hidden properties a spread would drop, so they are refused.
+  const checked = decodeRecordEnvelope(Object.defineProperties({}, {
+    ...Object.getOwnPropertyDescriptors(Object(record)),
+    partialRecordVersion: { value: version, enumerable: true },
+  }));
   if (!checked.ok) return checked;
   return ok({ partialRecordVersion: version, ...checked.result });
 }

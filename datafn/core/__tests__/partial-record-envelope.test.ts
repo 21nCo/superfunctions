@@ -112,6 +112,11 @@ describe("partial-record envelope versions", () => {
     });
   });
 
+  it("does not let a caller add a supported version", () => {
+    expect(() => (DATAFN_PARTIAL_RECORD_VERSIONS as unknown as string[]).push("2")).toThrow(TypeError);
+    expect(decodeRecordEnvelope({ ...partial, partialRecordVersion: "2" }).ok).toBe(false);
+  });
+
   it("does not encode a version it does not know", () => {
     expect(encodeRecordEnvelope(partial, "2" as never)).toMatchObject({
       ok: false,
@@ -227,8 +232,34 @@ describe("partial-record envelope validation", () => {
     }
   });
 
+  it("refuses nested sharing that would multiply the copy", () => {
+    let value: unknown = ["a"];
+    for (let level = 0; level < 24; level++) value = [value, value];
+    expect(encodeRecordEnvelope({ ...full, fields: { value } })).toMatchObject({
+      ok: false,
+      error: { code: "DFQL_INVALID", message: "Invalid record envelope: too many repeated values" },
+    });
+  });
+
+  it("does not count a large value without sharing as repeated", () => {
+    const list = Array.from({ length: 1_000_001 }, () => 0);
+    expect(decodeRecordEnvelope({ partialRecordVersion: "1", ...full, fields: { list } }).ok).toBe(true);
+  });
+
+  it.each<[string, PropertyKey, string]>([
+    ["non-enumerable", "cleared", "cleared"],
+    ["symbol", Symbol("test"), "Symbol(test)"],
+  ])("refuses an unknown %s property, sent or received", (_name, key, path) => {
+    const refused = { ok: false, error: { code: "DFQL_INVALID", details: { path } } };
+    const hide = <T extends object>(target: T): T =>
+      Object.defineProperty(target, key, { value: 1, enumerable: typeof key === "symbol" });
+    expect(decodeRecordEnvelope(hide({ partialRecordVersion: "1", ...partial }))).toMatchObject(refused);
+    expect(encodeRecordEnvelope(hide({ ...partial }))).toMatchObject(refused);
+  });
+
   it.each([null, undefined, "1", [], new Date(0)])("refuses %j", (value) => {
     expect(decodeRecordEnvelope(value)).toMatchObject({ ok: false, error: { code: "DFQL_INVALID" } });
+    expect(encodeRecordEnvelope(value as never)).toMatchObject({ ok: false, error: { code: "DFQL_INVALID" } });
   });
 
   it("ignores envelope properties that are inherited", () => {
