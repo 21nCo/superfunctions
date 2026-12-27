@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { createBillFn } from '@billfn/core';
 import { describe, expect, it } from 'vitest';
@@ -8,6 +9,7 @@ const session = recorded.getCheckoutSession.response;
 const subscriptionId = recorded.getSubscription.response.subscription_id;
 const firstVerifiedAt = '2026-12-20T00:00:00.000Z';
 const subject = { principalId: 'user_123' };
+const webhookSecret = Buffer.from('test-webhook-secret');
 
 type Patch = Record<string, unknown>;
 
@@ -25,6 +27,7 @@ function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch
   };
   const dodo = createDodoProvider({
     apiKey: 'test-key',
+    webhookSecret: `whsec_${webhookSecret.toString('base64')}`,
     fetch: async (url, init) => {
       if (init?.method === 'POST') {
         metadata = (JSON.parse(String(init.body)) as { metadata: Patch }).metadata;
@@ -48,16 +51,34 @@ function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch
       }]
     }
   });
+  const list = () => billfn.services.subscriptions.list({ subject });
+  async function checkout(interval: 'month' | 'lifetime' = 'month') {
+    const created = await billfn.createCheckout({ subject, planKey: 'nucleus', provider: 'dodo', interval });
+    if (!created.ok) throw new Error('checkout failed');
+    return created.data.checkoutSession.checkoutSessionId;
+  }
   return {
+    checkout,
+    list,
     /** Verifies a new checkout for the first time and returns the account's purchases. */
-    async verify(interval: 'month' | 'lifetime' = 'month', payload?: Patch) {
-      const created = await billfn.createCheckout({ subject, planKey: 'nucleus', provider: 'dodo', interval });
-      if (!created.ok) throw new Error('checkout failed');
-      const { checkoutSessionId } = created.data.checkoutSession;
+    async verify(interval?: 'month' | 'lifetime', payload?: Patch) {
+      const checkoutSessionId = await checkout(interval);
       await billfn.verifyCheckout({ subject, checkoutSessionId, ...(payload ? { payload } : {}) });
-      return billfn.services.subscriptions.list({ subject });
+      return list();
     },
-    list: () => billfn.services.subscriptions.list({ subject })
+    /** Delivers a signed event about the purchase and returns the account's purchases. */
+    async webhook(type: 'subscription.active' | 'payment.succeeded', patch: Patch = {}, occurredAt = firstVerifiedAt) {
+      const record = type === 'payment.succeeded'
+        ? recorded.webhooks.paymentSucceededForSubscription.data
+        : { ...recorded.getSubscription.response, payload_type: 'Subscription' };
+      const rawBody = JSON.stringify({ type, timestamp: occurredAt, data: { ...record, metadata, ...patch } });
+      const id = `event-${type}`;
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const signature = createHmac('sha256', webhookSecret).update(`${id}.${timestamp}.${rawBody}`).digest('base64');
+      const headers = new Headers({ 'webhook-id': id, 'webhook-timestamp': timestamp, 'webhook-signature': `v1,${signature}` });
+      expect(await billfn.handleWebhook({ provider: 'dodo', rawBody, headers })).toMatchObject({ ok: true });
+      return list();
+    }
   };
 }
 
@@ -113,5 +134,43 @@ describe('Dodo payment proof', () => {
     const [purchase] = await store({ subscription: canceled }).verify('month', { subscription_id: subscriptionId });
     expect(purchase).toMatchObject({ status: 'canceled' });
     expect(purchase).not.toHaveProperty('purchasedAt');
+  });
+
+  describe('an active subscription', () => {
+    const trial = { trial_period_days: 14 };
+    const free = { total_amount: 0 };
+
+    it('has no paid time while its trial runs, read at checkout', async () => {
+      const purchases = await store({ subscription: trial, payment: free }).verify();
+      expect(purchases).toMatchObject([{ status: 'active', autoRenew: true }]);
+      expect(purchases[0]).not.toHaveProperty('purchasedAt');
+    });
+
+    it.each([
+      ['subscription.active', trial, 'payment.succeeded', {}],
+      ['payment.succeeded', free, 'subscription.active', trial]
+    ] as const)('has no paid time when its trial starts with %s, nor after a later event', async (type, patch, laterType, laterPatch) => {
+      const { checkout, webhook } = store({});
+      await checkout();
+      const started = await webhook(type, patch);
+      expect(started).toMatchObject([{ status: 'active', autoRenew: true }]);
+      expect(started[0]).not.toHaveProperty('purchasedAt');
+      const [purchase] = await webhook(laterType, laterPatch, '2026-12-21T00:00:00.000Z');
+      expect(purchase).toMatchObject({ status: 'active' });
+      expect(purchase).not.toHaveProperty('purchasedAt');
+    });
+
+    it.each(['subscription.active', 'payment.succeeded'] as const)('without a trial is dated at once by %s', async (type) => {
+      const { checkout, webhook } = store({});
+      await checkout();
+      expect(await webhook(type)).toMatchObject([{ status: 'active', purchasedAt: firstVerifiedAt }]);
+    });
+
+    it.each([
+      ['without a trial is dated at once at checkout', {}, free],
+      ['with a trial is dated by its proven payment', trial, {}]
+    ])('%s', async (_name, subscription, payment) => {
+      expect(await store({ subscription, payment }).verify()).toMatchObject([{ status: 'active', purchasedAt: firstVerifiedAt }]);
+    });
   });
 });

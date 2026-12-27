@@ -1428,6 +1428,8 @@ function mapDodoWebhookState(kind: DodoRecordKind, data: Record<string, unknown>
     checkoutStatus: 'succeeded',
     providerSubscriptionId: subscriptionId,
     providerChargeId: readString(data, ['payment_id']),
+    // A trial starts with a payment of zero.
+    ...(isDodoPaymentPaid(data) ? {} : { paymentConfirmed: false }),
     autoRenew: true,
     raw: data
   };
@@ -1440,6 +1442,8 @@ function mapDodoSubscriptionState(payload: Record<string, unknown>): BillFnVerif
     checkoutStatus: normalized === 'failed' ? 'failed' : normalized === 'pending' ? 'pending' : 'succeeded',
     providerSubscriptionId: readString(payload, ['subscription_id']),
     providerChargeId: readString(payload, ['payment_id']),
+    // Dodo reports a running trial as active and keeps its length on the subscription afterwards.
+    ...(Number(payload.trial_period_days) > 0 ? { paymentConfirmed: false } : {}),
     currentPeriodStart: readString(payload, ['previous_billing_date', 'current_period_start']),
     currentPeriodEnd: readString(payload, ['next_billing_date', 'current_period_end']),
     // The renewal intent: a live, held (on_hold, paused) or past-due subscription renews unless canceled at the

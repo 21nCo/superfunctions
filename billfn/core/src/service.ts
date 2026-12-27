@@ -4880,10 +4880,14 @@ async function chargePriceForWrite(
 
 type PaymentState = Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId' | 'subscriptionStatus' | 'paymentConfirmed'>;
 
-/** An active purchase counts as paid. A later state needs the adapter's proof: a charge id says nothing about its outcome. */
+/**
+ * An active purchase counts as paid unless the adapter says it is not, as in a trial. A later state needs the
+ * adapter's proof: a charge id says nothing about its outcome.
+ */
 function provesPayment({ subscriptionStatus, providerChargeId, paymentConfirmed }: PaymentState) {
   if (subscriptionStatus === 'pending' || subscriptionStatus === 'failed' || subscriptionStatus === 'trialing') return false;
-  return subscriptionStatus === 'active' || Boolean(providerChargeId && paymentConfirmed === true);
+  if (subscriptionStatus === 'active') return paymentConfirmed !== false;
+  return Boolean(providerChargeId && paymentConfirmed === true);
 }
 
 function purchaseTimeForWrite(

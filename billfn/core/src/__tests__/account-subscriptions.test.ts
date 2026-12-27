@@ -368,6 +368,21 @@ describe('account subscriptions', () => {
     }
   });
 
+  it('leaves an active purchase undated while the provider package says it is not paid, and dates one it says nothing about', async () => {
+    const { checkout, verify, event, list, setTime, changeStatus } = setup();
+    changeStatus.mockResolvedValueOnce({
+      subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true, providerSubscriptionId: 'sub-trial', paymentConfirmed: false
+    });
+    const trial = await verify(await checkout());
+    expect(await list()).toMatchObject([{ id: trial.id, status: 'active', autoRenew: true }]);
+    setTime(second);
+    await event(trial, 'event-after-trial', second, { providerChargeId: 'charge-after-trial' });
+    expect((await list())[0]).toMatchObject({ id: trial.id, status: 'active' });
+    expect((await list())[0]).not.toHaveProperty('purchasedAt');
+    const paid = await verify(await checkout('year'));
+    expect((await list()).find(({ id }) => id === paid.id)).toMatchObject({ status: 'active', purchasedAt: second });
+  });
+
   it('keeps the winning paid time when two instances race to record the same payment', async () => {
     const { db, config, billfn, checkout, verify, list, setTime, changeStatus } = setup();
     const input = await checkout();
