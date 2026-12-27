@@ -111,6 +111,22 @@ describe('importObject with a key the adapter rewrites', () => {
     await expect(importKey(build(), 'External/A.txt')).rejects.toMatchObject({ details: { storageKey: KEY } });
   });
 
+  it('does not register an import when the object disappears before spelling confirmation', async () => {
+    const storage = createLocalStorageAdapter({ rootDir });
+    const stat = storage.statObject.bind(storage);
+    const spelling = 'external//a.txt';
+    vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
+      if (input.key === KEY) await rm(join(rootDir, KEY));
+      return stat(input);
+    });
+    await expect(importKey(build(storage), spelling)).rejects.toMatchObject({
+      status: 404,
+      details: { storageKey: spelling },
+    });
+    expect(await database.findMany({ model: 'files', where: [], namespace: NAMESPACE })).toHaveLength(0);
+    expect(await database.findMany({ model: 'fileVersions', where: [], namespace: NAMESPACE })).toHaveLength(0);
+  });
+
   it('still returns or resumes an import registered under such a key, for its owner and tenant only', async () => {
     const app = build();
     const fileId = await unfinishedImport('external//a.txt');
@@ -150,19 +166,24 @@ describe('an adapter that rewrites keys in its own way', () => {
     await expect(importKey(build(storage), ENCODED)).rejects.toMatchObject({ details: { storageKey: PLAIN } });
   });
 
-  it.each([false, true])('imports a logical key when its physical key is unusable (validation error: %s)', async (rejectPhysicalKey) => {
-    const { storage } = literalStorage(['root/a.txt'], (key) => {
-      if (rejectPhysicalKey && key === 'root/a.txt') {
-        throw Object.assign(new Error('Cannot use the physical key'), { code: 'STORAGE_INVALID_KEY' });
-      }
-      return `root/${key}`;
+  it.each([
+    { code: 'STORAGE_NOT_FOUND', key: 'root/root/a.txt', recheck: true },
+    { code: 'STORAGE_NOT_FOUND', key: 'root/a.txt', recheck: true },
+    { code: 'STORAGE_INVALID_KEY', key: 'root/a.txt', recheck: false },
+  ])('imports a logical key when its physical key returns $code with key $key', async ({ code, key, recheck }) => {
+    const { storage } = literalStorage(['root/a.txt'], (input) => `root/${input}`);
+    const stat = storage.statObject.bind(storage);
+    const statObject = vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
+      if (input.key === 'root/a.txt') throw Object.assign(new Error('Cannot use the physical key'), { code, key });
+      return stat(input);
     });
-    const statObject = vi.spyOn(storage, 'statObject');
     const app = build(storage);
     const { file, version, created } = await importKey(app, 'a.txt');
     expect(created).toBe(true);
     expect(version.storageKey).toBe('a.txt');
-    expect(statObject.mock.calls.map(([input]) => input.key)).toEqual(['a.txt', 'root/a.txt']);
+    const expectedKeys = ['a.txt', 'root/a.txt'];
+    if (recheck) expectedKeys.push('a.txt');
+    expect(statObject.mock.calls.map(([input]) => input.key)).toEqual(expectedKeys);
     expect(await read(app, file.fileId)).toBe(TEXT);
   });
 

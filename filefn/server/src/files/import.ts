@@ -554,10 +554,12 @@ export function createImportObject(deps: ImportObjectDeps) {
       throw refusal;
     }
 
-    const stat = await statImported(request, target);
+    let stat = await statImported(request, target);
     // A new row under a second spelling would register the same object twice.
     const respelled = refusal ? undefined : await respelledKey(storage, target, request.storageKey, stat.key);
-    if (respelled !== undefined) {
+    if (respelled === null) {
+      stat = await statImported(request, target);
+    } else if (respelled !== undefined) {
       refusal = respelledStorageKey(respelled);
       if (!isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
     }

@@ -24,27 +24,17 @@ export function parseStorageRef(ref: string): { target: string; key: string } {
 
 type ObjectStat = Pick<StorageAdapter, 'statObject'>;
 
-/** The key storage answers with, including a key on an object-specific not-found error. */
-async function answeredKey(storage: ObjectStat, target: string, key: string): Promise<string | undefined> {
-  try {
-    return (await storage.statObject({ key, target })).key;
-  } catch (error) {
-    if (!isObjectAlreadyDeleted(error)) throw error;
-    const named = (error as { key?: unknown }).key;
-    return typeof named === 'string' ? named : undefined;
-  }
-}
-
 /**
- * Returns another spelling only when storage also accepts it as written.
- * An adapter may return a prefixed key that callers cannot use directly.
+ * Returns a confirmed spelling, or undefined when there is none to check or
+ * the adapter cannot use it directly. A missing object (null) requires a new
+ * stat of the requested key, since the original object may have disappeared.
  */
-export async function respelledKey(storage: ObjectStat, target: string, key: string, answered?: string): Promise<string | undefined> {
-  const kept = answered ?? (await answeredKey(storage, target, key));
+export async function respelledKey(storage: ObjectStat, target: string, key: string, kept: string): Promise<string | null | undefined> {
   if (!kept || kept === key) return undefined;
   try {
-    return (await answeredKey(storage, target, kept)) === kept ? kept : undefined;
+    return (await storage.statObject({ key: kept, target })).key === kept ? kept : undefined;
   } catch (error) {
+    if (isObjectAlreadyDeleted(error)) return null;
     // The candidate came from storage and may be private to the adapter.
     if ((error as { code?: unknown } | null)?.code === 'STORAGE_INVALID_KEY') return undefined;
     throw error;

@@ -112,8 +112,10 @@ describe('a Linux mount that ignores letter case', () => {
   it('keeps names apart that are files of their own', async () => {
     mount.same = () => false;
     const adapter = createLocalStorageAdapter({ rootDir });
-    for (const key of ['123', '123.', '123..', 'a.txt', 'A.txt.']) await writeFile(join(rootDir, 'external', key), 'content');
-    for (const key of ['123', '123.', '123..', 'a.txt', 'A.txt.']) {
+    // Win32 strips trailing periods when creating fixtures on the host volume.
+    const keys = platform === 'win32' ? ['123', '124', 'a.txt', 'A.txtx'] : ['123', '123.', '123..', 'a.txt', 'A.txt.'];
+    for (const key of keys) await writeFile(join(rootDir, 'external', key), 'content');
+    for (const key of keys) {
       expect(await adapter.statObject({ key: `external/${key}` })).toMatchObject({ key: `external/${key}` });
     }
   });
@@ -123,13 +125,14 @@ describe('a Linux mount that ignores letter case', () => {
     const adapter = createLocalStorageAdapter({ rootDir });
     const key = 'external/A.txt';
     const file = join(rootDir, 'external', 'a.txt');
+    const lookupPath = join(rootDir, key);
     let sawStat = false;
     let gone = false;
     mount.fail = (call, path) => {
       // Linux reads the directory after stat; Darwin asks realpath again.
       const lookingUpSpelling = platform === 'linux'
         ? call === 'readdir' && basename(path) === 'external'
-        : call === 'realpath' && path.endsWith(sep + key);
+        : call === 'realpath' && path === lookupPath;
       if (sawStat && lookingUpSpelling && !gone) {
         gone = true;
         rmSync(file, { force: true });
