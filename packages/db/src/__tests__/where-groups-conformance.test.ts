@@ -3,7 +3,8 @@ import Database from 'better-sqlite3';
 import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { int, mysqlTable, unique as mysqlUnique, varchar } from 'drizzle-orm/mysql-core';
-import { drizzle as drizzleMysql } from 'drizzle-orm/mysql-proxy';
+import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
+import { drizzle as drizzleMysql2 } from 'drizzle-orm/mysql2';
 import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, text as pgText, uniqueIndex as pgUniqueIndex } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
@@ -299,6 +300,64 @@ describe('which row a single write changes', () => {
     }
   });
 
+  it('does not take a SQLite column for the row ID when the Drizzle schema leaves that column out', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      const columns = () => ({ id: text('id').primaryKey(), __ns: text('__ns'), v: integer('v') });
+      const schema = {
+        partly: sqliteTable('partly', columns()),
+        fully: sqliteTable('fully', columns()),
+        keyless: sqliteTable('keyless', { __ns: text('__ns'), v: integer('v') }),
+      };
+      const hidden = '_rowid_ INTEGER DEFAULT 5, rowid INTEGER DEFAULT 5, oid INTEGER DEFAULT 5';
+      sqlite.exec(`CREATE TABLE partly (id TEXT PRIMARY KEY, __ns TEXT, v INTEGER, _rowid_ INTEGER DEFAULT 5);
+        CREATE TABLE fully (id TEXT PRIMARY KEY, __ns TEXT, v INTEGER, ${hidden});
+        CREATE TABLE keyless (__ns TEXT, v INTEGER, ${hidden})`);
+      const scoped = wrapWithRowLevelNamespace(drizzleAdapter({ db: drizzleSqlite(sqlite, { schema }), dialect: 'sqlite' }), { enabled: true });
+      const where = [or(eq('v', 0), eq('v', 1))];
+      for (const table of ['partly', 'fully']) {
+        sqlite.exec(`INSERT INTO ${table} (id, __ns, v) VALUES ('a', 'tenant-a', 0), ('b', 'tenant-a', 0), ('c', 'tenant-b', 0)`);
+        const stored = (condition: string) => sqlite.prepare(`SELECT __ns FROM ${table} WHERE ${condition}`).pluck().all();
+        expect(await scoped.update({ model: table, where, data: { v: 1 }, namespace: 'tenant-a' }), table).toMatchObject({ v: 1 });
+        expect(stored('v = 1'), table).toEqual(['tenant-a']);
+        await scoped.delete({ model: table, where, namespace: 'tenant-b' });
+        expect(stored('1 = 1'), table).toEqual(['tenant-a', 'tenant-a']);
+      }
+      // Nothing identifies these rows, so the write is refused instead of reaching several.
+      sqlite.exec("INSERT INTO keyless (__ns, v) VALUES ('tenant-a', 0), ('tenant-b', 0)");
+      for (const run of [
+        () => scoped.update({ model: 'keyless', where, data: { v: 1 }, namespace: 'tenant-a' }),
+        () => scoped.delete({ model: 'keyless', where, namespace: 'tenant-a' }),
+      ]) await expect(run()).rejects.toMatchObject({ name: 'OperationNotSupportedError' });
+      expect(sqlite.prepare('SELECT v FROM keyless').pluck().all()).toEqual([0, 0]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('changes one row when a PostgreSQL child table does not enforce the key of its parent', async () => {
+    const client = new PGlite();
+    try {
+      await client.exec(`CREATE TABLE parent (id TEXT PRIMARY KEY, __ns TEXT, a INTEGER); CREATE TABLE child () INHERITS (parent);
+        INSERT INTO child VALUES ('same', 'tenant-a', 1), ('same', 'tenant-b', 1), ('twice', 'tenant-a', 1), ('twice', 'tenant-a', 1)`);
+      const parent = pgTable('parent', { id: pgText('id').primaryKey(), __ns: pgText('__ns'), a: pgInteger('a') });
+      const scoped = wrapWithRowLevelNamespace(
+        drizzleAdapter({ db: drizzlePglite(client, { schema: { parent } }), dialect: 'postgres' }), { enabled: true });
+      const stored = async (id: string) => (await client.query<{ row: string }>(
+        `SELECT __ns || ' ' || a AS row FROM parent WHERE id = '${id}' ORDER BY 1`)).rows.map(({ row }) => row);
+      for (const id of ['same', 'twice']) {
+        await scoped.update({ model: 'parent', where: [or(eq('id', id))], data: { a: 2 }, namespace: 'tenant-a' });
+      }
+      expect(await stored('same')).toEqual(['tenant-a 2', 'tenant-b 1']);
+      expect(await stored('twice')).toEqual(['tenant-a 1', 'tenant-a 2']);
+      for (const id of ['same', 'twice']) await scoped.delete({ model: 'parent', where: [or(eq('id', id))], namespace: 'tenant-a' });
+      expect(await stored('same')).toEqual(['tenant-b 1']);
+      expect(await stored('twice')).toHaveLength(1);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
+
   it('keeps to one physical table when PostgreSQL tables inherit and repeat a key', async () => {
     const client = new PGlite();
     try {
@@ -348,9 +407,21 @@ it('runs long groups on D1, which limits how deep a condition can be', async () 
     expect(await findIds(db, [or(...values.map((value) => eq('a', value)))])).toEqual(['r1']);
     expect(await findIds(db, [and(...values.map((value) => clause('a', 'ne', value)))])).toEqual(['r2']);
     expect(await findIds(db, [or(...Array.from({ length: 256 }, () => eq('a', null)))])).toEqual(['r3']);
-    // The deepest tree allowed, with the clauses spread over its levels.
-    const deep = (level: number): WhereGroup => or(...Array.from({ length: 32 }, () => eq('a', null)), ...(level > 1 ? [deep(level - 1)] : []));
-    expect(await findIds(db, [deep(8)])).toEqual(['r3']);
+    // The deepest trees allowed, with the clauses spread over the levels and the nested group last, first or in the middle.
+    for (const position of [32, 0, 16]) {
+      for (const [join, field, ids] of [[or, 'a', ['r3']], [and, 'a', ['r3']], [not, 'id', all.slice(0, 3)]] as const) {
+        const deep = (level: number, width = 32): WhereGroup => {
+          const members: WhereNode[] = Array.from({ length: width }, () => eq(field, null));
+          if (level > 1) members.splice(position, 0, deep(level - 1, width));
+          return (level % 2 ? join : join === not ? not : or)(...members);
+        };
+        expect(await findIds(db, [deep(8)]), `${field} at ${position}`).toEqual(ids);
+        // A single write puts the filter into a subquery, whose depth SQLite counts twice.
+        expect(await db.update({ model, where: [deep(8, 31), eq('id', 'r3')], data: { a: null } }), `${field} at ${position}`)
+          .toEqual({ id: 'r3', a: null });
+        await db.delete({ model, where: [deep(8, 31), eq('id', 'none')] });
+      }
+    }
     await db.update({ model, where: [or(eq('a', 99), eq('a', 100))], data: { a: 5 } });
     await db.delete({ model, where: [or(eq('a', 99), eq('a', 100))] });
     expect(await db.count({ model, where: [or(eq('a', 5))] })).toBe(1);
@@ -391,7 +462,10 @@ it('refuses a grouped statement that binds more values than D1 allows, before it
       });
       expect(bound, name).toEqual([]);
       await run(filter(100 - extra));
-      expect(bound.splice(0).map(({ length }) => length), name).toEqual([100]);
+      // The fake database finds no row, so a single write looks once more for a row that matches.
+      const [{ length: written }, ...checks] = bound.splice(0);
+      expect(written, name).toBe(100);
+      expect(checks.every(({ length }) => length <= 100), name).toBe(true);
     }
   }
   // A flat list has no limit of its own.
@@ -414,7 +488,7 @@ it('evaluates groups inside a Drizzle PostgreSQL transaction', async () => {
 it('compiles groups to parenthesised SQL on MySQL', async () => {
   const queries: Array<{ sql: string; params: unknown[] }> = [];
   const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b'), c: int('c') });
-  const db = drizzleMysql(async (sql, params) => { queries.push({ sql, params }); return { rows: [] }; }, { schema: { items }, mode: 'default' });
+  const db = drizzleMysqlProxy(async (sql, params) => { queries.push({ sql, params }); return { rows: [] }; }, { schema: { items }, mode: 'default' });
   const adapter = drizzleAdapter({ db, dialect: 'mysql' });
   expect(adapter.capabilities.operations.whereGroups).toBe(true);
   const compiled = async (where: WhereNode[]) => {
@@ -431,13 +505,17 @@ it('compiles groups to parenthesised SQL on MySQL', async () => {
 });
 
 describe('single writes with groups on MySQL', () => {
-  const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b'), c: int('c') });
+  const items = mysqlTable(model, {
+    id: varchar('id', { length: 20 }).primaryKey(), __ns: varchar('__ns', { length: 20 }), a: int('a'), b: int('b'), c: int('c'),
+  });
   const coded = mysqlTable('coded', { code: int('code').notNull(), a: int('a') }, (t) => ({ code: mysqlUnique().on(t.code) }));
   const loose = mysqlTable('loose', { code: int('code').unique(), a: int('a') });
   let sqlite: InstanceType<typeof Database>;
   let statements: string[];
   let countAffected: (changes: number) => number;
+  let beforeUpdate: (params: unknown[]) => void;
   let adapter: Adapter;
+  let proxyAdapter: Adapter;
 
   // SQLite runs the statements that MySQL would get, without the row locks; no MySQL server takes part.
   beforeEach(async () => {
@@ -445,20 +523,24 @@ describe('single writes with groups on MySQL', () => {
     sqlite.exec(createTable);
     statements = [];
     countAffected = (changes) => changes;
-    const db = drizzleMysql(async (query, params, method) => {
+    beforeUpdate = () => {};
+    const run = (query: string, bound: unknown[] = []) => {
       statements.push(query);
-      if (method === 'all') return { rows: sqlite.prepare(query.replace(/ for update$/, '')).raw().all(...params) };
-      if (query.startsWith('delete')) return { rows: [{ affectedRows: 0 }] };
-      return { rows: [{ affectedRows: countAffected(sqlite.prepare(query).run(...params).changes) }] };
-    }, { schema: { items, coded, loose }, mode: 'default' });
-    // The proxy driver has no transactions of its own.
-    const transaction = async (run: (trx: unknown) => Promise<unknown>) => {
-      statements.push('begin');
-      const result = await run(db);
-      statements.push('commit');
-      return result;
+      const params = [...bound];
+      if (query.startsWith('select')) return sqlite.prepare(query.replace(/ for update$/, '')).raw().all(...params);
+      if (query.startsWith('delete')) return { affectedRows: 0 };
+      if (query.startsWith('update')) beforeUpdate(params);
+      return { affectedRows: countAffected(sqlite.prepare(query).run(...params).changes) };
     };
-    adapter = drizzleAdapter({ db: Object.assign(db, { transaction }), dialect: 'mysql' });
+    const schema = { items, coded, loose };
+    const client = { query: async ({ sql }: { sql: string }, params: unknown[]) => [run(sql, params)] };
+    adapter = drizzleAdapter({
+      db: drizzleMysql2(client as unknown as Parameters<typeof drizzleMysql2>[0], { schema, mode: 'default' }), dialect: 'mysql',
+    });
+    // This driver has no transactions.
+    proxyAdapter = drizzleAdapter({
+      db: drizzleMysqlProxy(async (query, params) => ({ rows: [run(query, params)].flat() }), { schema, mode: 'default' }), dialect: 'mysql',
+    });
     const insert = sqlite.prepare('INSERT INTO items (id, a, b, c) VALUES (@id, @a, @b, @c)');
     for (const row of rows) insert.run(row);
   });
@@ -467,7 +549,7 @@ describe('single writes with groups on MySQL', () => {
   const statusChange = { model, where: [eq('id', 'r1'), or(eq('a', 1), eq('a', 3))], data: { a: 4 } };
 
   it('returns the changed row when it no longer matches, also after a key change', async () => {
-    expect(await adapter.update(statusChange)).toEqual({ id: 'r1', a: 4, b: 1, c: 0 });
+    expect(await adapter.update(statusChange)).toEqual({ id: 'r1', __ns: null, a: 4, b: 1, c: 0 });
     expect(await adapter.update({ model, where: [or(eq('a', 4))], data: { id: 'r9' }, select: ['id'] })).toEqual({ id: 'r9' });
   });
 
@@ -490,7 +572,7 @@ describe('single writes with groups on MySQL', () => {
       'begin',
       'select `id` from `items` where (`items`.`id` = ? and (`items`.`a` = ? or `items`.`a` = ?)) limit ? for update',
       'update `items` set `a` = ? where `items`.`id` = ?',
-      'select `id`, `a`, `b`, `c` from `items` where `items`.`id` = ? limit ? for update',
+      'select `id`, `__ns`, `a`, `b`, `c` from `items` where `items`.`id` = ? limit ? for update',
       'commit',
     ]);
   });
@@ -506,6 +588,51 @@ describe('single writes with groups on MySQL', () => {
     expect(sqlite.prepare('SELECT code FROM coded WHERE a = 2').all()).toEqual([{ code: updated.code }]);
     await expect(adapter.update({ model: 'loose', where: [or(eq('a', 1))], data: { a: 2 } })).rejects.toMatchObject({
       name: 'OperationNotSupportedError', message: expect.stringContaining('unique key of non-null columns'),
+    });
+  });
+
+  it('updates one row on the proxy driver, which has no transactions', async () => {
+    expect(await proxyAdapter.update(statusChange)).toEqual({ id: 'r1', __ns: null, a: 4, b: 1, c: 0 });
+    const updated = await proxyAdapter.update<{ id: string }>({ model, where: [or(eq('a', 1), eq('b', 1))], data: { c: 9 } });
+    expect(sqlite.prepare('SELECT id FROM items WHERE c = 9').all()).toEqual([{ id: updated.id }]);
+    expect(await proxyAdapter.update({ model, where: [or(eq('a', 4))], data: { id: 'r9' }, select: ['id'] })).toEqual({ id: 'r9' });
+    await expect(proxyAdapter.update(statusChange)).rejects.toMatchObject({ name: 'NotFoundError' });
+    expect(statements).not.toContain('begin');
+  });
+
+  it('does not report another writer\'s change as its own on the proxy driver', async () => {
+    beforeUpdate = () => { sqlite.exec("UPDATE items SET a = 4, c = 7 WHERE id = 'r1'"); };
+    await expect(proxyAdapter.update(statusChange)).rejects.toMatchObject({ name: 'NotFoundError' });
+    expect(sqlite.prepare("SELECT a, c FROM items WHERE id = 'r1'").get()).toEqual({ a: 4, c: 7 });
+    // An update that keeps every value is no such miss, also when the driver does not count the row.
+    beforeUpdate = () => {};
+    countAffected = () => 0;
+    expect(await proxyAdapter.update({ ...statusChange, where: [or(eq('id', 'r2'))], data: { a: 1 } })).toMatchObject({ id: 'r2', a: 1 });
+  });
+
+  describe.each([['a driver with transactions', () => adapter], ['the proxy driver', () => proxyAdapter]])('on %s', (name, driver) => {
+    const rekey = { model, where: [or(eq('id', 'r1'))], data: { id: 'r2' }, namespace: 'tenant-a' };
+
+    it.each(['tenant-a', 'tenant-b'])('never returns a row of %s when a trigger rewrites the new key', async (other) => {
+      sqlite.exec(`UPDATE items SET __ns = CASE id WHEN 'r1' THEN 'tenant-a' ELSE '${other}' END`);
+      // Stands in for a BEFORE UPDATE trigger that turns the requested key r2 into r8.
+      beforeUpdate = (params) => { params[0] = 'r8'; };
+      const scoped = wrapWithRowLevelNamespace(driver(), { enabled: true });
+      await expect(scoped.update(rekey)).rejects.toMatchObject({ name: 'QueryFailedError', message: expect.stringContaining('changed the key') });
+      // A transaction takes the write back.
+      expect(sqlite.prepare("SELECT count(*) FROM items WHERE id = 'r1'").pluck().get()).toBe(name === 'the proxy driver' ? 0 : 1);
+    });
+
+    it('keeps the namespace when it reads the row back', async () => {
+      sqlite.exec("UPDATE items SET __ns = 'tenant-a'");
+      const scoped = wrapWithRowLevelNamespace(driver(), { enabled: true });
+      expect(await scoped.update({ ...rekey, data: { a: 4 } })).toMatchObject({ id: 'r1', a: 4 });
+      expect(statements.filter((statement) => statement.startsWith('select')).at(-1))
+        .toBe('select `id`, `__ns`, `a`, `b`, `c` from `items` where (`items`.`id` = ? and `items`.`__ns` = ?) limit ? for update');
+    });
+
+    it('still reports a key that is taken', async () => {
+      await expect(driver().update({ model, where: rekey.where, data: rekey.data })).rejects.toThrow('UNIQUE constraint failed');
     });
   });
 });

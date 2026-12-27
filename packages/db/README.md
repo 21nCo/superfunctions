@@ -337,17 +337,27 @@ const tasks = await adapter.findMany({
   it runs. Every compared value counts, each item of an `in` list too, and so do
   written values, the namespace, `limit` and `offset`. `findOne`, `update` and
   `delete` bind one more value for their own limit.
+- D1 also limits how deep a condition can be. Every tree within the limits above
+  fits, but the top-level list nests once per clause. Put a long list into a group
+  instead of beside one.
 - `update` and `delete` refuse a tree without clauses that selects every row, as
   they refuse an empty list. When a tree with groups matches several rows, they
   change one of them.
 - With Drizzle on PostgreSQL, such an `update` or `delete` finds its row by the
   table's primary key or a unique key of non-null columns, so declare one in the
-  Drizzle schema. Without one, and for `delete`, it looks up to three times when
-  other writers keep changing the row it chose. After that, `update` throws
-  `NotFoundError` and `delete` removes nothing. Both need a real table, not a view.
+  Drizzle schema. Without one, or when the database does not enforce it, it uses the
+  row's physical place. It looks up to three times when other writers keep changing
+  the row it chose. After that, `update` throws `NotFoundError` and `delete` removes
+  nothing. Both need a real table, not a view.
+- With Drizzle on SQLite and D1, they find the row by its row ID, or by such a key.
+  They throw `OperationNotSupportedError` when a row matches but neither tells it
+  apart from the other rows.
 - With Drizzle on MySQL, an `update` with groups needs such a key too, and throws
   `OperationNotSupportedError` without one. It locks the row and runs in a
-  transaction, so it does not work with the MySQL proxy driver, which has none.
+  transaction. The MySQL proxy driver has none, so there it throws `NotFoundError`
+  when another writer takes the chosen row out of the filter first, also when other
+  rows still match. If a trigger gives the row another key than the one you set, the
+  row cannot be read back and the `update` throws; only a transaction undoes the write.
 - In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
   around it leaves out that row. The memory adapter decides it as true or false:
   `NOT (b = 1)` returns a row whose `b` is `NULL`, and `NOT (b <> 1)` leaves it out.
