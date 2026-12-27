@@ -286,6 +286,11 @@ async function bootstrap() {
     )
   `);
 
+  // Schema version 3 also applies when the example starts on an existing database.
+  await db.execute(sql`ALTER TABLE filefn_files ADD COLUMN IF NOT EXISTS generation_id TEXT`);
+  await db.execute(sql`ALTER TABLE filefn_file_versions ADD COLUMN IF NOT EXISTS generation_id TEXT`);
+  await db.execute(sql`ALTER TABLE filefn_file_artifacts ADD COLUMN IF NOT EXISTS generation_id TEXT`);
+
   // Create indexes (IF NOT EXISTS supported in Postgres 9.5+)
   await db.execute(
     sql`CREATE INDEX IF NOT EXISTS filefn_files_owner_idx ON filefn_files(owner_id)`,

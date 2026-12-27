@@ -95,6 +95,62 @@ function getBulkFailureMessage(response: ElasticBulkResponse | undefined): strin
   return `Bulk operation failed for ${failure._index ?? "unknown-index"}/${failure._id ?? "unknown-id"}: ${JSON.stringify(failure.error)}`;
 }
 
+/**
+ * Pairs of a query word and a field that a fuzzy search with filters scores one by one; a field
+ * pattern (`*`) counts as 32 fields. The words after them count together as one word, which keeps a
+ * long query under the engine's limit of clauses (1024 by default in OpenSearch).
+ */
+const MAX_FUZZY_PAIRS = 128;
+
+/**
+ * The query of a search with filters. The score of a document comes from its own words only: the
+ * boost of a field for each query word the field has, once more for a fuzzy match of the word, and
+ * once more for each kind of match of the whole query (phrase, fuzzy, prefix). A field pattern
+ * counts as one field. `fields` can carry boosts (`title^2`).
+ */
+function buildFilteredQuery(
+  query: string,
+  fields: string[],
+  fuzzy: boolean,
+  prefix: boolean,
+  filters: Array<{ field: string; values: string[] }>,
+): unknown {
+  const near = { fuzziness: "AUTO", fuzzy_rewrite: "constant_score" };
+  const all = query.trim().split(/\s+/);
+  const words = Array.from(new Set(all));
+  // One word without spaces around it is the whole query already.
+  const hasWhole = all.length > 1 || query !== all[0];
+  const fieldCount = fields.reduce((sum, field) => sum + (field.includes("*") ? 32 : 1), 0);
+  const scored = fuzzy ? Math.max(1, Math.floor(MAX_FUZZY_PAIRS / fieldCount)) : words.length;
+  const rest = words.slice(scored).join(" ");
+
+  const should: unknown[] = [];
+  for (const boosted of fields) {
+    const [field, boost = "1"] = boosted.split("^");
+    // Lenient: a field of numbers, dates or booleans has no match for other text.
+    const add = (text: string, options: Record<string, unknown> = {}) => should.push({
+      constant_score: { filter: { multi_match: { query: text, fields: [field], lenient: true, ...options } }, boost: Number(boost) },
+    });
+    for (const word of words.slice(0, scored)) {
+      add(word);
+      if (fuzzy) add(word, near);
+    }
+    // The whole query finds a keyword field, which holds its value as one term.
+    if (hasWhole) add(query, { type: "phrase" });
+    if (rest) add(rest, near);
+    else if (fuzzy && hasWhole) add(query, { ...near, operator: "and" });
+    if (prefix) add(query, { type: "bool_prefix", operator: "and" });
+  }
+
+  return {
+    bool: {
+      should,
+      minimum_should_match: 1,
+      filter: filters.map((filter) => ({ terms: { [filter.field]: filter.values } })),
+    },
+  };
+}
+
 /** Delete-by-query passes a versioned clear makes while documents keep changing under it. */
 const CLEAR_ATTEMPTS = 3;
 
@@ -215,6 +271,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
    * - Fuzzy only           → single multi_match with fuzziness: "AUTO"
    * - Prefix only          → bool.should [multi_match, phrase_prefix]
    * - Both                 → bool.should [multi_match, phrase_prefix, fuzzy multi_match]
+   * - With filters         → see `buildFilteredQuery`
    */
   private buildElasticQuery(
     query: string,
@@ -225,24 +282,14 @@ export class ElasticsearchAdapter implements SearchAdapter {
   ): unknown {
     const useFuzzy = !!fuzzy;
     const usePrefix = !!prefix;
-    const wrapFilters = (inner: unknown): unknown => {
-      if (!filters?.length) return inner;
-      return {
-        bool: {
-          must: [inner],
-          filter: filters.map((filter) => ({
-            terms: { [filter.field]: filter.values },
-          })),
-        },
-      };
-    };
+    if (filters?.length) return buildFilteredQuery(query, fields, useFuzzy, usePrefix, filters);
 
     if (!usePrefix && !useFuzzy) {
-      return wrapFilters({ multi_match: { query, fields } });
+      return { multi_match: { query, fields } };
     }
 
     if (useFuzzy && !usePrefix) {
-      return wrapFilters({ multi_match: { query, fields, fuzziness: "AUTO" } });
+      return { multi_match: { query, fields, fuzziness: "AUTO" } };
     }
 
     const should: unknown[] = [
@@ -254,7 +301,7 @@ export class ElasticsearchAdapter implements SearchAdapter {
       should.push({ multi_match: { query, fields, fuzziness: "AUTO" } });
     }
 
-    return wrapFilters({ bool: { should, minimum_should_match: 1 } });
+    return { bool: { should, minimum_should_match: 1 } };
   }
 
   async initialize(params: InitializeParams): Promise<void> {
