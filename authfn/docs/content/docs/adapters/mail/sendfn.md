@@ -1,0 +1,70 @@
+---
+title: SendFn
+description: The recommended mail adapter. Send authfn codes through SendFn, with Cloudflare Email first and Resend as the fallback.
+---
+
+# SendFn
+
+SendFn is the recommended way to send authfn's mail. `createSendFnDeliveryProvider` turns a SendFn email client into the `delivery` provider that authfn needs, and SendFn handles the vendors, including the fallback from one to the next.
+
+```bash
+npm install sendfn
+```
+
+## Cloudflare Email first, Resend as the fallback
+
+This setup runs in a Cloudflare Worker. `env.EMAIL` is a `send_email` binding, and `env.RESEND_API_KEY` is a secret.
+
+```ts
+import type { AuthFnDeliveryProvider } from 'authfn';
+import {
+  cloudflareEmailAdapter,
+  createSendFn,
+  createSendFnDeliveryProvider,
+  resendAdapter,
+  type CloudflareSendEmailBinding,
+} from 'sendfn/edge';
+
+interface MailEnv {
+  EMAIL: CloudflareSendEmailBinding;
+  RESEND_API_KEY: string;
+}
+
+export function createDelivery(env: MailEnv): AuthFnDeliveryProvider {
+  const client = createSendFn({
+    emailProviders: [
+      cloudflareEmailAdapter({ binding: env.EMAIL }),
+      resendAdapter({ apiKey: env.RESEND_API_KEY }),
+    ],
+    email: { from: 'AcmeApp <auth@acme.example>' },
+  });
+  return createSendFnDeliveryProvider(client);
+}
+```
+
+Pass it to the server as runtime config. With the password plugin, set the same `delivery` in `pluginRuntime.password.otp` too:
+
+```ts
+authApp.createServer({
+  database,
+  pluginRuntime: { emailOtp: { delivery: createDelivery(env) } },
+});
+```
+
+`emailProviders` needs a `sendfn` release after 0.0.8, or a build from source. With 0.0.8, set one provider instead: `emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL })`.
+
+## When the fallback is used
+
+- SendFn tries Resend only when the Cloudflare failure shows that the message was not sent, such as a rate limit.
+- When Cloudflare may already have accepted the message, SendFn stops, so nobody gets the same code twice. `failoverOnUncertain: true` tries Resend then too, and a user can get two emails.
+- When no provider sends the message, authfn answers with `AUTHFN_DELIVERY_FAILED`.
+
+The challenge's `deliveryMetadata` records the `provider` that sent the message, and SendFn's `transactionId`.
+
+## Store what was sent
+
+`sendfn/edge` stores nothing. To keep transactions and events in your database, import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn` and add `database` to the config. The provider list works the same way.
+
+## Change the message
+
+authfn supplies a subject, text and HTML for each purpose, and SendFn sends them as they are. To use your own words, set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver).

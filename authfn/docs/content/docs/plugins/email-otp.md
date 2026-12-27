@@ -48,6 +48,7 @@ authApp.createServer({
 | Option | Stage | Default | Notes |
 | --- | --- | --- | --- |
 | `delivery` | `pluginRuntime.emailOtp` | required | The mail provider — see below. |
+| `message` | `pluginRuntime.emailOtp` | authfn's own text | Function that changes the message before delivery — see [Message resolver](#message-resolver). |
 | `codeGenerator` | `pluginRuntime.emailOtp` | 6-digit numeric | Function that returns the OTP. Override for vanity codes / longer alphabets. |
 | `now` | `pluginRuntime.emailOtp` | `() => new Date()` | Clock injection (for tests). |
 | `challengeTtlSeconds` | `pluginRuntime.emailOtp` | `600` | OTP lifetime. |
@@ -58,19 +59,30 @@ authApp.createServer({
 
 ### Delivery provider
 
+The recommended provider is [SendFn](../adapters/mail/sendfn). To write your own, implement this contract. The `AuthFn*` types are exported from `authfn`, and `EmailDeliveryRequest` from `@superfunctions/delivery`.
+
 ```ts
 interface AuthFnDeliveryProvider {
   send(input: AuthFnDeliveryRequest): Promise<AuthFnDeliveryResult> | AuthFnDeliveryResult;
   emit?(event: AuthFnOtpChallengeLifecycleEvent): Promise<void> | void;
 }
 
-interface AuthFnDeliveryRequest {
+interface AuthFnDeliveryRequest extends EmailDeliveryRequest {
   channel: 'email';
+  kind: 'authfn.otp';
   challengeId: string;
   purpose: 'verify-email' | 'sign-in' | 'sign-up' | 'reset-password';
   email: string;
   code: string;
+
+  // Inherited from EmailDeliveryRequest
+  to: string | string[]; // the same address as `email`
+  userId?: string; // the challenge ID, not the ID of a user record
+  subject?: string; // authfn's default, or yours
+  text?: string;
+  html?: string;
   metadata?: Record<string, unknown>;
+  // Also cc, bcc, attachments and tags: set only when your message resolver returns them
 }
 
 interface AuthFnDeliveryResult {
@@ -82,6 +94,32 @@ interface AuthFnDeliveryResult {
 If `send` throws, the kernel surfaces `AUTHFN_DELIVERY_FAILED` (HTTP 503, retryable).
 
 The optional `emit` is a per-provider observability hook — it fires when the kernel records `authfn.otp.sent` and `authfn.otp.verified`. Useful for vendor-specific instrumentation without adding a global observability sink.
+
+### Message resolver
+
+authfn fills in `subject`, `text` and `html` for each purpose. To change them, set `pluginRuntime.emailOtp.message`. It gets the full delivery request and runs before `delivery.send`, so it works with every provider:
+
+```ts
+import type { AuthFnDeliveryMessageResolver } from 'authfn';
+
+const message: AuthFnDeliveryMessageResolver = ({ purpose, code }) => {
+  if (purpose !== 'sign-in') return undefined; // keep authfn's default
+  return {
+    subject: 'Sign in to AcmeApp',
+    text: `Your AcmeApp code is ${code}.`,
+    html: `<p>Your AcmeApp code is <strong>${code}</strong>.</p>`,
+  };
+};
+
+authApp.createServer({
+  database,
+  pluginRuntime: { emailOtp: { delivery, message } },
+});
+```
+
+It can return `subject`, `text`, `html`, `cc`, `bcc`, `attachments`, `tags` and `metadata`. Fields you leave out keep authfn's value, so replace `text` and `html` together. `metadata` is merged with the request's own.
+
+The password plugin has its own setting: pass the same `message` in `pluginRuntime.password.otp` to change the mail its routes send.
 
 ## Routes
 
@@ -200,5 +238,5 @@ The OTP is single-use and short-lived, so this gives you the magic-link UX with 
 - [Core concepts → Account linking](../core-concepts/account-linking)
 - [Recipes → Magic link sign-in](../recipes/magic-link)
 - [Recipes → Email verification](../recipes/email-verification)
-- [Adapters → Mail](../adapters/mail) — Resend / Postmark / SendGrid / SES drop-ins.
+- [Adapters → Mail](../adapters/mail) — SendFn (recommended), and Resend / Postmark / SendGrid / SES drop-ins.
 - [Examples → otp-recovery](../examples/otp-recovery)
