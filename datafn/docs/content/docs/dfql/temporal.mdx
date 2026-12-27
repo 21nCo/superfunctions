@@ -171,6 +171,13 @@ A week, also of a `groupBy`, is sent with `weekStartsOn` from the setting unless
 
 A live query follows the timezone. When a change of timezone is recorded or synced, or a view opens after the device has moved, a live query whose dates now count in another timezone lets go of its rows and reads again. Its subscribers stay, and get `undefined` until the new rows are there. Other live queries keep their rows and send nothing.
 
+Four cases are not covered yet. In each of them the right rows or groups follow with the next answer of the server:
+
+- **A grouping that only the server answers, after a synced change of timezone.** When the client has not read the timezone changes before, an open grouping in the user's timezone keeps its old groups after the sync, until it next reads from the server.
+- **A second live query, while a switch is announced.** After a `switchContext()` that keeps the namespace, a subscriber is called with `undefined`. If it calls `get()` on another live query at that moment, it can still get the old rows of that one.
+- **A grouping that only the server answers, when the timezone changes cannot be loaded.** After a `switchContext()` that keeps the namespace, its subscribers get `undefined`, then the old groups once more, and then the new groups.
+- **A grouping that only the server answers, when the timezone stays the same.** After a `switchContext()` that keeps the namespace, while storage does not have the timezone changes yet, the grouping gives `undefined` until the new groups arrive, although it could keep the old ones.
+
 In a [search](/docs/dfql/search#temporal-filtering), the client sends the limits of the period as a filter instead.
 
 ## Timezone-Change Registry
