@@ -229,6 +229,18 @@ describe('changePassword answers that repeat a password', () => {
       .toBe('AUTHFN_INVALID_CREDENTIALS');
   });
 
+  it.each([
+    ['newPassword', { ...input, currentPassword: 'newPassword' }, { status: 409 }],
+    ['AUTHFN_SESSION_EXPIRED', { ...input, newPassword: 'AUTHFN_SESSION_EXPIRED' }, { status: 409 }],
+    ['aws:eu-west-1', input, { status: 409, regionId: 'aws:eu-west-1' }]
+  ])('keeps region %s only when it shares no text with a password', async (regionId, credentials, details) => {
+    const client = answering(refusal({ code: 'AUTHFN_REGION_MISMATCH', details: { regionId } }, 409));
+
+    const error = errorOf(await client.changePassword(credentials));
+    expect(error.code).toBe('AUTHFN_REGION_MISMATCH');
+    expect(error.details).toEqual(details);
+  });
+
   it('says when the new password may already be active', async () => {
     const client = answering(refusal({ code: 'AUTHFN_INTERNAL_ERROR', details: { passwordMayHaveChanged: true } }, 500));
 

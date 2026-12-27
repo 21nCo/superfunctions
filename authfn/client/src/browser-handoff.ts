@@ -1,7 +1,7 @@
 import { createAuthFnClient } from './client.js';
 import { createIndexedDbRunner } from './indexed-db.js';
 import { isRegionId } from './region-id.js';
-import { repeatsSecret, safeLabel, safeText } from './secret-text.js';
+import { ERROR_CODE_PATTERN, repeatsSecret, safeErrorCode, safeText } from './secret-text.js';
 import type {
   AuthFnClientOptions,
   AuthFnErrorEnvelope,
@@ -261,7 +261,6 @@ const CODE_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
 const CHALLENGE_ID_PATTERN = /^[a-z0-9_-]{1,255}$/;
 /** The social sign-in methods the social callback names (`SOCIAL_PROVIDER_METHODS`). */
 const SOCIAL_METHODS = new Set(['oauth-google', 'oauth-apple', 'oauth-github']);
-const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const USED_RECORD_KEYS: ReadonlySet<string> = new Set(['expiresAt', 'id', 'issuedAt', 'state', 'v']);
 const DEFAULT_TTL_MS = 10 * 60 * 1000;
@@ -689,7 +688,7 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       }
       const requestId = safeText((envelope as { requestId?: unknown }).requestId, REQUEST_ID_PATTERN, secrets);
       if (envelope.ok !== true) {
-        const errorCode = safeLabel((envelope as AuthFnErrorEnvelope).error?.code, ERROR_CODE_PATTERN, secrets)
+        const errorCode = safeErrorCode((envelope as AuthFnErrorEnvelope).error?.code, secrets)
           ?? INTERNAL_ERROR_CODE;
         const reason: AuthFnBrowserHandoffFailureReason = errorCode === REPLAYED_CODE
           ? 'already-used'

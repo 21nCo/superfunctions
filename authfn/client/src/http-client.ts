@@ -1,6 +1,6 @@
 import { defaultCookieAccessor, readCsrfToken } from './cookies.js';
 import { isRegionId } from './region-id.js';
-import { collectBodyStrings, repeatsSecret, safeLabel, safeText, sharesText, type TextCheck } from './secret-text.js';
+import { collectBodyStrings, repeatsSecret, safeErrorCode, safeText, sharesText, type TextCheck } from './secret-text.js';
 import type { AuthFnClientOptions, AuthFnClientRequestMetric, AuthFnErrorEnvelope } from './types.js';
 
 interface RequestOptions {
@@ -29,7 +29,6 @@ interface RequestOptions {
 
 const TRANSPORT_FAILURE_MESSAGE = 'AuthFn request failed before a response was received';
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
-const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 const DURATION_PATTERN = /^\d{1,9}(\.\d{1,6})?$/;
 const COUNT_PATTERN = /^\d{1,9}$/;
 const NETWORK_ERROR_CODE = 'AUTHFN_NETWORK_ERROR';
@@ -45,11 +44,13 @@ const SENSITIVE_VALIDATION_FIELDS: ReadonlySet<string> = new Set([
   'code', 'verifier', 'userId',
   'currentPassword', 'newPassword', 'password'
 ]);
+const isValidationField = (value: string): boolean => SENSITIVE_VALIDATION_FIELDS.has(value);
 /** What a kept detail must be: text that passes a check, a boolean or a whole number. */
 type DetailRule = TextCheck | 'boolean' | 'count';
 /**
  * The error details current hosts act on, per code, each kept only when it
- * has its shape and shares no text with the body; all others are dropped.
+ * has its shape and shares no text with the body. Fixed validation field
+ * names may share text with the body.
  */
 const KEPT_ERROR_DETAILS: Readonly<Record<string, Readonly<Record<string, DetailRule>>>> = {
   AUTHFN_REGION_MISMATCH: {
@@ -61,7 +62,7 @@ const KEPT_ERROR_DETAILS: Readonly<Record<string, Readonly<Record<string, Detail
   AUTHFN_RATE_LIMITED: { resetAt: isIsoTimestamp },
   AUTHFN_REDIRECT_REQUIRES_NAVIGATION: { redirectTo: isNavigationTarget },
   AUTHFN_VALIDATION_ERROR: {
-    field: (value) => SENSITIVE_VALIDATION_FIELDS.has(value),
+    field: isValidationField,
     minLength: 'count',
     maxBytes: 'count',
     exposureCount: 'count'
@@ -363,8 +364,8 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
  * any other result becomes an error envelope with a code that matches the
  * error code pattern, a fixed message, `details: { status }` and a safe
  * request id, plus the few details `KEPT_ERROR_DETAILS` lists for its code.
- * An error code or detail equal to one of the client's fixed public labels
- * (`safeLabel`) is that label, not a reflection of the body.
+ * Known error codes and fixed validation field names can share text with
+ * the body. Response-supplied text such as region IDs still gets checked.
  * A success the request names a flag for (`confirmedBy`) is that flag alone.
  * Any other success envelope with any string (other than its request id) that
  * repeats the body is not passed on: it becomes that error envelope too.
@@ -424,7 +425,7 @@ const redactSensitive = {
     const error = candidate.ok !== true && typeof candidate.error === 'object' && candidate.error !== null
       ? candidate.error
       : {};
-    const code = safeLabel(error.code, ERROR_CODE_PATTERN, secrets) ?? 'AUTHFN_INTERNAL_ERROR';
+    const code = safeErrorCode(error.code, secrets) ?? 'AUTHFN_INTERNAL_ERROR';
     return {
       ok: false,
       error: {
@@ -442,8 +443,8 @@ const redactSensitive = {
 };
 
 /**
- * The details of `KEPT_ERROR_DETAILS[code]` that have their shape and share
- * no text with `secrets`. A navigation target is judged against `requestUrl`,
+ * The details of `KEPT_ERROR_DETAILS[code]` that pass their rules. A
+ * navigation target is judged against `requestUrl`,
  * the URL the request was sent to.
  */
 function keptDetails(
@@ -465,7 +466,7 @@ function keptDetails(
       ? typeof value === 'boolean'
       : check === 'count'
         ? Number.isSafeInteger(value) && safeText(String(value), COUNT_PATTERN, secrets) !== undefined
-        : safeLabel(value, check, secrets) !== undefined
+        : safeText(value, check, rule === isValidationField ? [] : secrets) !== undefined
           && !((rule === isAbsoluteHttpUrl || rule === isNavigationTarget) && parsedUrlSharesText(value as string, secrets));
     if (keep) {
       kept[field] = value;

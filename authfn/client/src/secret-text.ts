@@ -1,6 +1,6 @@
 /**
- * The one check for whether text repeats a one-time secret (a handoff code or
- * verifier), shared by the sensitive request path and the browser handoff.
+ * Checks for text that repeats a secret, shared by the sensitive request
+ * path and the browser handoff.
  */
 
 /** A reported value may not repeat this many consecutive characters of a secret. */
@@ -17,13 +17,10 @@ export function safeText(value: unknown, check: TextCheck, secrets: readonly str
   return secrets.some((secret) => sharesText(value, secret)) ? undefined : value;
 }
 
-/**
- * The client's own fixed public labels: the error codes it builds itself,
- * the codes the social handoff exchange and the password change document and
- * the request fields those two name in a validation error. A value equal to
- * one of them is that label, not a reflection of a secret.
- */
-const PUBLIC_LABELS: ReadonlySet<string> = new Set([
+export const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/** Fixed error codes used by the client, social handoff, and password change. */
+const PUBLIC_ERROR_CODES: ReadonlySet<string> = new Set([
   'AUTHFN_NETWORK_ERROR',
   'AUTHFN_INTERNAL_ERROR',
   'AUTHFN_REDIRECT_REQUIRES_NAVIGATION',
@@ -40,20 +37,14 @@ const PUBLIC_LABELS: ReadonlySet<string> = new Set([
   'AUTHFN_SESSION_EXPIRED',
   'AUTHFN_SESSION_REVOKED',
   'AUTHFN_CSRF_INVALID',
-  'AUTHFN_NOT_IMPLEMENTED',
-  'code',
-  'verifier',
-  'userId',
-  'currentPassword',
-  'newPassword',
-  'password'
+  'AUTHFN_NOT_IMPLEMENTED'
 ]);
 
-/** `safeText`, except that a value equal to one of `PUBLIC_LABELS` passes `check` alone. */
-export function safeLabel(value: unknown, check: TextCheck, secrets: readonly string[]): string | undefined {
-  return typeof value === 'string' && PUBLIC_LABELS.has(value)
-    ? safeText(value, check, [])
-    : safeText(value, check, secrets);
+/** Check an error code, preserving known protocol codes even if they share text with a secret. */
+export function safeErrorCode(value: unknown, secrets: readonly string[]): string | undefined {
+  return typeof value === 'string' && PUBLIC_ERROR_CODES.has(value)
+    ? value
+    : safeText(value, ERROR_CODE_PATTERN, secrets);
 }
 
 /**
