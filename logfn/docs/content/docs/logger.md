@@ -136,5 +136,7 @@ detach();
   sink only if it is still configured or attached. Flush a buffering sink
   before detaching it.
 - When logging continues during `flush()`, an attached sink can flush in up
-  to 16 rounds, each after pending calls settle.
+  to 16 rounds, each after pending calls settle. With every sink, attached or configured,
+  only events logged before the last `flush()` starts are sure to be delivered:
+  an event logged while it runs can stay behind when a sink is slow.
 - `stats()` lists the attached sinks after the configured ones.
