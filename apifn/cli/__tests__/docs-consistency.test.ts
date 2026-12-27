@@ -14,8 +14,19 @@ const WORKFLOW_USE_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(\.github\/workflo
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 const WORKFLOW_INSTALL_MANIFEST = ".github/apifn-cli-install/package.json";
 const WORKFLOW_INSTALL_LOCK = ".github/apifn-cli-install/package-lock.json";
-const WORKFLOW_LOCK_LINK_RE = /\]\(([^)\s]*\.github\/apifn-cli-install\/package-lock\.json)\)/g;
+// Any address that leads to the lockfile, whatever Markdown is around it. The bare path in a link text has no prefix.
+const WORKFLOW_LOCK_LINK_RE = /[^\s()<>[\]"'`]+\.github\/apifn-cli-install\/package-lock\.json/g;
 const WORKFLOW_DOCS = ["apifn/README.md", "apifn/docs/content/docs/reference/overview.md"];
+
+// A byte-exact copy of the workflow files at the commit the documentation pins, so these tests need no Git history.
+// To pin another commit, write it to commit.txt and save each file again with `git show <commit>:<path>`.
+const STORED_WORKFLOW_DIR = path.join(import.meta.dirname, "fixtures/pinned-workflow");
+const STORED_COMMIT = readUtf8(STORED_WORKFLOW_DIR, "commit.txt").trim();
+const STORED_WORKFLOW_FILES = new Map(
+  [".github/workflows/apifn-api-check.yml", WORKFLOW_INSTALL_MANIFEST, WORKFLOW_INSTALL_LOCK].map(
+    (rel): [string, string] => [rel, path.join(STORED_WORKFLOW_DIR, `${path.basename(rel)}.txt`)],
+  ),
+);
 
 type ReadWorkflowFile = (ref: string, relativePath: string) => string | null;
 
@@ -242,8 +253,16 @@ function checkReleaseStatus(releaseText: string, manifests: Map<string, PackageM
     errors.push("release notes must distinguish prepared (unreleased) workspace versions from published npm availability");
   }
   const status = /latest versions published on npm were (.*?)\.\s(?:(.*?) (?:is|are) already published)?/.exec(releaseText);
-  const latest = new Map(readPackageVersions(status?.[1] ?? ""));
-  const alreadyPublished = new Map(readPackageVersions(status?.[2] ?? ""));
+  const readList = (label: string, text = ""): Map<string, string> => {
+    const versions = new Map<string, string>();
+    for (const [name, version] of readPackageVersions(text)) {
+      if (versions.has(name)) errors.push(`release notes name ${name} twice in the ${label} versions`);
+      versions.set(name, version);
+    }
+    return versions;
+  };
+  const latest = readList("latest published", status?.[1]);
+  const alreadyPublished = readList("already published", status?.[2]);
   for (const [name, { version }] of manifests) {
     if (latest.get(name) === version) {
       errors.push(`release notes list prepared ${name} **${version}** as the latest published version`);
@@ -356,7 +375,7 @@ function checkDocsConsistency(
     if (example.ref) {
       const lockUrl = `${CANONICAL_HTTP_URL}/blob/${example.ref}/${WORKFLOW_INSTALL_LOCK}`;
       const docText = readUtf8(rootDir, docPath);
-      for (const [, link] of docText.matchAll(WORKFLOW_LOCK_LINK_RE)) {
+      for (const [link] of docText.matchAll(WORKFLOW_LOCK_LINK_RE)) {
         if (link !== lockUrl) errors.push(`${docPath} links to CLI lockfile ${link} (expected ${lockUrl})`);
       }
       if (!docText.split("\n").some((line) => line.startsWith("- `cli_version`") && line.includes(`](${lockUrl})`))) {
@@ -383,16 +402,18 @@ function checkDocsConsistency(
   if (!releaseSection) {
     errors.push(`${readmeRel} is missing "### npm release dependency order" section`);
   } else {
-    // The first sentence of a numbered item names the packages it releases. Later sentences name dependencies.
-    const releaseItem = /^\d+\.[ \t]+([\s\S]*?)\.(?=\s|$)/gm;
+    // A numbered item runs up to the next item or the blank line that ends the list.
+    const releaseItem = /^\d+\.[ \t]+([\s\S]*?)(?=\n\d+\.[ \t]|\n[ \t]*\n|(?![\s\S]))/gm;
     const releaseVersions = new Map<string, string>();
     const releaseText = releaseSection.replace(/\s+/g, " ");
-    for (const [, released] of releaseSection.matchAll(releaseItem)) {
+    for (const [, item] of releaseSection.matchAll(releaseItem)) {
       // Only a package from outside ApiFn may be called published here.
-      if (/published(?!\s+`@(?!apifn\/))/i.test(released!)) {
-        errors.push(`${readmeRel} release list calls a prepared entry published: ${released!.replace(/\s+/g, " ")}`);
+      if (/published(?!\s+`@(?!apifn\/))/i.test(item!)) {
+        errors.push(`${readmeRel} release list calls a prepared entry published: ${item!.replace(/\s+/g, " ")}`);
       }
-      for (const [pkgName, version] of readPackageVersions(released!)) {
+      // The first sentence names the packages the item releases. Later sentences name dependencies.
+      const released = item!.split(/\.(?=\s|$)/, 1)[0]!;
+      for (const [pkgName, version] of readPackageVersions(released)) {
         if (releaseVersions.has(pkgName)) {
           errors.push(`${readmeRel} release notes have multiple entries for ${pkgName}`);
         }
@@ -467,33 +488,33 @@ function loadFixtureFiles(): Map<string, string> {
     ...discoverPublishablePackages(REPO_ROOT).map((dir) => `apifn/${dir}/package.json`),
   ];
   const contents = new Map(files.map((rel) => [rel, readUtf8(REPO_ROOT, rel)]));
-  const { ref, workflowPath, errors } = checkCanonicalExample(REPO_ROOT, readWorkflowFileAtRevision);
-  if (!ref || !workflowPath) {
+  const { ref, errors } = checkCanonicalExample(REPO_ROOT, readStoredWorkflowFile);
+  if (ref !== STORED_COMMIT) {
     throw new Error(
-      "These tests read the workflow revision pinned by the CI example from local Git history. " +
-        `In a shallow clone, run "git fetch --unshallow" first.\n${errors.join("\n")}`,
+      `The CI example must pin the commit of the stored workflow copy, ${STORED_COMMIT}. ` +
+        `After moving the pin, renew ${path.relative(REPO_ROOT, STORED_WORKFLOW_DIR)}.\n${errors.join("\n")}`,
     );
   }
-  for (const rel of [workflowPath, WORKFLOW_INSTALL_MANIFEST, WORKFLOW_INSTALL_LOCK]) {
-    const content = readWorkflowFileAtRevision(ref, rel);
-    if (content === null) throw new Error(`Missing fixture source ${rel} at @${ref}`);
-    contents.set(rel, content);
-  }
+  for (const [rel, storedPath] of STORED_WORKFLOW_FILES) contents.set(rel, readFileSync(storedPath, "utf8"));
   return contents;
 }
 
-// A file at a full commit SHA never changes, so Git is asked for each one only once.
-const revisionFiles = new Map<string, string | null>();
+/** Reads a workflow file from the stored copy, which only has the files of its own commit. */
+function readStoredWorkflowFile(ref: string, relativePath: string): string | null {
+  const storedPath = STORED_WORKFLOW_FILES.get(relativePath);
+  return ref === STORED_COMMIT && storedPath ? readFileSync(storedPath, "utf8") : null;
+}
 
-function readWorkflowFileAtRevision(ref: string, relativePath: string): string | null {
-  const object = `${ref}:${relativePath}`;
-  const known = revisionFiles.get(object);
-  if (known !== undefined) return known;
-  const result = spawnSync("git", ["show", object], { cwd: REPO_ROOT, encoding: "utf8" });
-  if (result.error) throw result.error;
-  const content = result.status === 0 ? result.stdout : null;
-  revisionFiles.set(object, content);
-  return content;
+function git(...args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync("git", args, { cwd: REPO_ROOT, encoding: "utf8" });
+  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? String(result.error) };
+}
+
+/** True in a full checkout. False in an exported tree, a shallow clone or a copy that has a single commit. */
+function hasGitHistory(): boolean {
+  return existsSync(path.join(REPO_ROOT, ".git"))
+    && git("rev-parse", "--is-shallow-repository").stdout.trim() === "false"
+    && git("rev-parse", "--verify", "--quiet", "HEAD^").status === 0;
 }
 
 describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-07 / N-08)", () => {
@@ -510,7 +531,16 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
   }
 
   it("repository example, metadata, workflow pins, and README release notes are consistent", () => {
-    expect(checkDocsConsistency(REPO_ROOT, readWorkflowFileAtRevision)).toEqual([]);
+    expect(checkDocsConsistency(REPO_ROOT, readStoredWorkflowFile)).toEqual([]);
+  });
+
+  it("stored workflow copy is identical to the files at the pinned commit in Git", (ctx) => {
+    const pinned = git("rev-parse", ...[...STORED_WORKFLOW_FILES.keys()].map((rel) => `${STORED_COMMIT}:${rel}`));
+    if (pinned.status !== 0 && !hasGitHistory()) ctx.skip(`this copy of the repository has no history with ${STORED_COMMIT}`);
+    expect(pinned.status, pinned.stderr).toBe(0);
+    // Equal blob IDs mean equal bytes.
+    const stored = git("hash-object", "--no-filters", ...STORED_WORKFLOW_FILES.values());
+    expect(stored.stdout, stored.stderr).toBe(pinned.stdout);
   });
 
   it("rejects a nonexistent workflow revision even when all examples agree", async () => {
@@ -520,7 +550,7 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       const text = readUtf8(fixtureRoot, rel).replace(/@[0-9a-f]{40}/g, `@${"0".repeat(40)}`);
       writeFixtureFile(fixtureRoot, rel, text);
     }
-    expect(checkDocsConsistency(fixtureRoot, readWorkflowFileAtRevision).join("\n"))
+    expect(checkDocsConsistency(fixtureRoot, readStoredWorkflowFile).join("\n"))
       .toMatch(/names missing workflow .* at @0{40}/);
   });
 
@@ -562,6 +592,14 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
       },
       expected: /cli_version input does not link to the pinned CLI lockfile/,
     })),
+    {
+      name: "rejects a link to a moving lockfile that is not an inline Markdown link",
+      mutate: (rootDir) => {
+        const rel = "apifn/README.md";
+        writeFixtureFile(rootDir, rel, `${readUtf8(rootDir, rel)}\n<${CANONICAL_HTTP_URL}/blob/dev/${WORKFLOW_INSTALL_LOCK}>\n`);
+      },
+      expected: /README\.md links to CLI lockfile \S+\/blob\/dev\//,
+    },
     {
       name: "rejects missing workflow path in CI example",
       mutate: (rootDir) => {
@@ -709,6 +747,23 @@ describe("ApiFn canonical URLs, workflow pins, and release notes consistency (N-
         writeFixtureFile(rootDir, rel, withPublishedVersions(readUtf8(rootDir, rel), status));
       },
       expected: /call @apifn\/sdk already published but list another latest version/,
+    },
+    {
+      name: "rejects a package named twice in the published versions",
+      mutate: (rootDir) => {
+        const rel = "apifn/README.md";
+        const status = "`@apifn/sdk` **0.0.0-test**, and `@apifn/sdk` **0.0.1-test**.";
+        writeFixtureFile(rootDir, rel, withPublishedVersions(readUtf8(rootDir, rel), status));
+      },
+      expected: /name @apifn\/sdk twice in the latest published versions/,
+    },
+    {
+      name: "rejects a later sentence of a release list item that calls it published",
+      mutate: (rootDir) => {
+        const rel = "apifn/README.md";
+        writeFixtureFile(rootDir, rel, readUtf8(rootDir, rel).replace(/^4\. /m, "   Both are published.\n4. "));
+      },
+      expected: /release list calls a prepared entry published: `@apifn\/sdk`.* Both are published\./,
     },
     {
       name: "rejects a release list entry described as published",
