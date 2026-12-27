@@ -146,8 +146,8 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
     }
   }
 
-  async function hasRoom(scope: UsageScope, current: () => number, reserved: number, amount: number, limit: number) {
-    if (usageFits(current(), reserved, amount, limit)) {
+  async function hasRoom(scope: UsageScope, current: number, reserved: number, amount: number, limit: number) {
+    if (usageFits(current, reserved, amount, limit)) {
       return true;
     }
     // A hold can expire while entitlements are read. It no longer takes up room.
@@ -156,7 +156,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       where: [...scopeWhere(scope), eq('status', 'active'), { field: 'expiresAt', operator: 'gt', value: now().toISOString() }],
       namespace
     });
-    return usageFits(current(), holdTotal(holds), amount, limit);
+    return usageFits(current, holdTotal(holds), amount, limit);
   }
 
   // D1 has no interactive transaction. The meter CAS publishes the new totals
@@ -177,10 +177,16 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       const { limit, refill } = reservation.expiresAt <= now().toISOString() ? { limit: null } :
         await readUsageLimit(reservation.billingAccountId, reservation.resource, write.requestedResource);
       const reserved = meter.reserved ?? 0;
-      const granted = limit != null && reservation.expiresAt > now().toISOString() &&
-        await hasRoom(meter, () => countNow(meter, refill).counted.current, reserved, reservation.amount, limit);
-      // The write that decides the admission also refills.
-      const { counted } = countNow(meter, refill);
+      // The write that decides the admission also refills. Decide again when the
+      // period ended meanwhile: holds can expire with it.
+      let counted: ReturnType<typeof countInPeriod>;
+      let granted: boolean;
+      do {
+        ({ counted } = countNow(meter, refill));
+        granted = limit != null && reservation.expiresAt > now().toISOString() &&
+          counted.current + reserved + reservation.amount <= MAX_USAGE_UNITS &&
+          await hasRoom(meter, counted.current, reserved, reservation.amount, limit);
+      } while (countNow(meter, refill).counted.periodStart !== counted.periodStart);
       const next: StoredUsageMeter = {
         ...meter,
         ...counted,
@@ -592,11 +598,14 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         if (expiresAt <= now().toISOString()) {
           throw reservationConflict('Usage reservation expired before it could be admitted');
         }
-        if (limit !== null &&
-          await blockedByExpired(storedScope, countNow(meter, refill).counted.current, reserved, amount, limit)) {
+        const { counted } = countNow(meter, refill);
+        if (limit !== null && await blockedByExpired(storedScope, counted.current, reserved, amount, limit)) {
           return undefined;
         }
-        const { counted } = countNow(meter, refill);
+        if (countNow(meter, refill).counted.periodStart !== counted.periodStart) {
+          // The period ended during the lookup, and holds can expire with it.
+          return undefined;
+        }
         const granted = limit !== null && usageFits(counted.current, reserved, amount, limit);
         if (granted) {
           addUsage(counted.current + reserved, amount);

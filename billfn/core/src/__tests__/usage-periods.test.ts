@@ -301,6 +301,50 @@ describe('limits that refill each calendar month', () => {
     await expect(env.meter()).resolves.toMatchObject({ current: 0, reserved: 3, periodStart: DECEMBER });
   });
 
+  it.each([
+    ['expired holds are looked up', 'lte', 'ten'],
+    ['open holds are summed behind the marker', 'gt', 'twenty']
+  ])('frees a hold that expires with the month while %s', async (_name, operator, planKey) => {
+    let armed = false;
+    let fenced: (() => Promise<void>) | undefined;
+    const env = await setup({ planKey, start: '2026-11-30T23:59:00.000Z', db: hookCalls(memoryAdapter() as Adapter, {
+      beforeFindMany(model, { where }) {
+        if (armed && model === 'usageReservations' && where?.some((clause) => clause.field === 'expiresAt' && clause.operator === operator)) {
+          armed = false;
+          env.to(DECEMBER);
+        }
+      },
+      async afterUpdate(model, data) {
+        if (model === 'usageMeters' && data.pendingUsage?.kind === 'admit') await fenced?.();
+      }
+    }) });
+    await env.record(4);
+    await env.reserve('test-expiring-hold', 6, 60);
+    env.to(LAST_OF_NOVEMBER);
+    armed = true;
+    fenced = planKey === 'twenty' ? () => env.changePlan('ten') : undefined;
+    await expect(env.reserve('test-expiry-midnight', 5)).resolves.toMatchObject({ granted: true });
+    expect(armed).toBe(false);
+    await env.billfn.services.events.dispatch();
+    await expect(env.meter()).resolves.toMatchObject({ current: 0, reserved: 5, periodStart: DECEMBER });
+  });
+
+  it('grants no hold above the storage range when the plan stops refilling behind the marker', async () => {
+    const catalog = { plans: [...plans, plan('huge', 2 ** 32, false)] };
+    let fenced: (() => Promise<void>) | undefined;
+    const env = await setup({ db: hookCalls(memoryAdapter() as Adapter, {
+      async afterUpdate(model, data) {
+        if (model === 'usageMeters' && data.pendingUsage?.kind === 'admit') await fenced?.();
+      }
+    }) });
+    await env.record(2 ** 31 - 1);
+    env.to(DECEMBER);
+    fenced = async () => {
+      await env.db.updateMany({ model: 'entitlementGrants', namespace, where: [], data: { planKey: 'huge' } });
+    };
+    await expect(env.server({ catalog }).reserve('test-storage-range')).resolves.toMatchObject({ granted: false });
+  });
+
   it('follows the stored spelling when a meter appears before the legacy transaction', async () => {
     const base = memoryAdapter() as Adapter;
     // Compares resources without case, as some databases do.
