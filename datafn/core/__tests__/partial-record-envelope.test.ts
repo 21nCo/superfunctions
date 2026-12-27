@@ -1,0 +1,182 @@
+import { describe, expect, it } from "vitest";
+import {
+  DATAFN_PARTIAL_RECORD_VERSION,
+  DATAFN_PARTIAL_RECORD_VERSIONS,
+  decodeRecordEnvelope,
+  encodeRecordEnvelope,
+  negotiatePartialRecordVersion,
+  ok,
+  readRowRevision,
+  unwrapEnvelope,
+  type DatafnFullRecord,
+  type DatafnPartialRecord,
+  type DatafnServerCapabilities,
+  type DatafnSyncRecord,
+} from "../src/index.js";
+
+const full: DatafnFullRecord = {
+  kind: "full",
+  resource: "user",
+  id: "user:1",
+  rev: 4,
+  fields: { name: "Example User", nickname: null, tags: ["a"], address: { city: null } },
+};
+const partial: DatafnPartialRecord = {
+  kind: "partial",
+  resource: "user",
+  id: "user:1",
+  rev: 5,
+  fields: { name: "Example User", nickname: null },
+  removed: ["salary"],
+};
+
+/** Encodes, sends as JSON and decodes. */
+function roundTrip(record: DatafnSyncRecord): DatafnSyncRecord {
+  const wire = JSON.stringify(unwrapEnvelope(encodeRecordEnvelope(record)));
+  return unwrapEnvelope(decodeRecordEnvelope(JSON.parse(wire)));
+}
+
+describe("partial-record envelope round trip", () => {
+  it.each<[string, DatafnSyncRecord]>([
+    ["a full row", full],
+    ["a partial row", partial],
+    ["a full row without fields", { ...full, fields: {} }],
+    ["a partial row with nothing to remove", { ...partial, removed: [] }],
+    ["a partial row that only removes", { ...partial, fields: {} }],
+    ["revision 0", { ...partial, rev: 0 }],
+    ["an unknown revision", { ...partial, rev: null }],
+    ["an id with surrounding whitespace", { ...partial, id: "user:1 " }],
+    ["field names that exist on every object", { ...partial, fields: { toString: "a" }, removed: ["valueOf"] }],
+  ])("keeps %s", (_name, record) => {
+    expect(roundTrip(record)).toStrictEqual(record);
+  });
+
+  it("tells null, removed and omitted fields apart", () => {
+    const decoded = roundTrip(partial) as DatafnPartialRecord;
+    expect(decoded.fields.nickname).toBeNull();
+    expect(decoded.removed).toEqual(["salary"]);
+    expect("salary" in decoded.fields).toBe(false);
+    expect("email" in decoded.fields).toBe(false);
+    expect(decoded.removed).not.toContain("email");
+  });
+
+  it("keeps the revision out of the fields, so a partial row certifies nothing", () => {
+    expect(roundTrip(partial).rev).toBe(5);
+    expect(readRowRevision(roundTrip(partial).fields)).toBeUndefined();
+  });
+
+  it("does not share its containers with the input", () => {
+    const encoded = unwrapEnvelope(encodeRecordEnvelope(partial));
+    expect(encoded).toStrictEqual({ partialRecordVersion: "1", ...partial });
+    expect(encoded.fields).not.toBe(partial.fields);
+  });
+});
+
+describe("partial-record envelope versions", () => {
+  it.each(["2", "0", "", " 1", "1.0"])("refuses version %j and returns no data", (version) => {
+    const decoded = decodeRecordEnvelope({ ...partial, partialRecordVersion: version });
+    expect(decoded).toStrictEqual({
+      ok: false,
+      error: {
+        code: "DATAFN_UNSUPPORTED_PROTOCOL_VERSION",
+        message: `Unsupported DataFn partial-record version: ${version}`,
+        details: { path: "partialRecordVersion" },
+      },
+    });
+  });
+
+  it("reports the version of a newer envelope whose shape it does not know", () => {
+    expect(decodeRecordEnvelope({ partialRecordVersion: "2", rows: [] })).toMatchObject({
+      ok: false,
+      error: { code: "DATAFN_UNSUPPORTED_PROTOCOL_VERSION" },
+    });
+  });
+
+  it.each([undefined, null, 1, ["1"]])("refuses the non-string version %j", (version) => {
+    expect(decodeRecordEnvelope({ ...partial, partialRecordVersion: version })).toMatchObject({
+      ok: false,
+      error: { code: "DFQL_INVALID", details: { path: "partialRecordVersion" } },
+    });
+  });
+
+  it("does not encode a version it does not know", () => {
+    expect(encodeRecordEnvelope(partial, "2" as never)).toMatchObject({
+      ok: false,
+      error: { code: "DATAFN_UNSUPPORTED_PROTOCOL_VERSION" },
+    });
+  });
+});
+
+describe("partial-record envelope validation", () => {
+  it.each<[string, Record<string, unknown>, string]>([
+    ["an unknown kind", { kind: "delta" }, "kind"],
+    ["an unknown property", { cleared: ["salary"] }, "cleared"],
+    ["a full row with removals", { kind: "full" }, "removed"],
+    ["a blank resource", { resource: " " }, "resource"],
+    ["a missing id", { id: undefined }, "id"],
+    ["a numeric id", { id: 1 }, "id"],
+    ["a missing revision", { rev: undefined }, "rev"],
+    ["a negative revision", { rev: -1 }, "rev"],
+    ["a fractional revision", { rev: 1.5 }, "rev"],
+    ["a text revision", { rev: "5" }, "rev"],
+    ["missing fields", { fields: undefined }, "fields"],
+    ["a list of fields", { fields: [] }, "fields"],
+    ["an id field", { fields: { id: "user:2" } }, "fields.id"],
+    ["a revision field", { fields: { $rev: 9 } }, "fields.$rev"],
+    ["a prototype field", { fields: JSON.parse('{"__proto__":{"admin":true}}') }, "fields.__proto__"],
+    ["an undefined value", { fields: { name: undefined } }, "fields.name"],
+    ["missing removals", { removed: undefined }, "removed"],
+    ["a removed id", { removed: ["id"] }, "removed[0]"],
+    ["a removed revision", { removed: ["$rev"] }, "removed[0]"],
+    ["a non-string removal", { removed: ["salary", null] }, "removed[1]"],
+    ["a repeated removal", { removed: ["salary", "salary"] }, "removed[1]"],
+    ["a field both set and removed", { removed: ["nickname"] }, "removed[0]"],
+  ])("refuses %s, sent or received", (_name, change, path) => {
+    const refused = { ok: false, error: { code: "DFQL_INVALID", details: { path } } };
+    const record = { ...partial, ...change };
+    expect(decodeRecordEnvelope({ partialRecordVersion: "1", ...record })).toMatchObject(refused);
+    expect(encodeRecordEnvelope(record as DatafnSyncRecord)).toMatchObject(refused);
+  });
+
+  it.each([null, undefined, "1", [], new Date(0)])("refuses %j", (value) => {
+    expect(decodeRecordEnvelope(value)).toMatchObject({ ok: false, error: { code: "DFQL_INVALID" } });
+  });
+
+  it("ignores envelope properties that are inherited", () => {
+    const inherited = Object.create({ partialRecordVersion: "1", ...partial });
+    expect(decodeRecordEnvelope(inherited).ok).toBe(false);
+  });
+});
+
+describe("partial-record negotiation", () => {
+  it.each<[unknown, string | undefined]>([
+    [DATAFN_PARTIAL_RECORD_VERSIONS, DATAFN_PARTIAL_RECORD_VERSION],
+    [["2", "1"], "1"],
+    [["2"], undefined],
+    [[], undefined],
+    ["1", undefined],
+    [undefined, undefined],
+  ])("answers %j with %j", (offered, expected) => {
+    expect(negotiatePartialRecordVersion(offered)).toBe(expected);
+  });
+
+  it("finds no version in the capabilities servers announce today", () => {
+    const capabilities: DatafnServerCapabilities = { revisions: true };
+    expect(negotiatePartialRecordVersion(capabilities.partialRecords)).toBeUndefined();
+  });
+});
+
+describe("full-read rows", () => {
+  const row = { id: "user:1", name: "Example User", nickname: null, $rev: 4 };
+
+  it("keep their wire shape and revision", () => {
+    expect(JSON.stringify(ok({ records: { user: [row] } }))).toBe(
+      '{"ok":true,"result":{"records":{"user":[{"id":"user:1","name":"Example User","nickname":null,"$rev":4}]}}}',
+    );
+    expect(readRowRevision(row)).toBe(4);
+  });
+
+  it("are never taken for a record envelope", () => {
+    expect(decodeRecordEnvelope(row)).toMatchObject({ ok: false, error: { code: "DFQL_INVALID" } });
+  });
+});

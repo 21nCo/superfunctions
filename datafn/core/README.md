@@ -16,6 +16,7 @@ npm install @datafn/core
 - **DFQL Types** — Query, mutation, and transaction type definitions
 - **DFQL Normalization** — Deterministic normalization for stable cache keys
 - **Envelope Pattern** — Structured `ok | error` result types with helper functions
+- **Partial-Record Envelope** — Versioned sync format for records a caller may read only in part
 - **KV Utilities** — Built-in key-value resource helpers (`ensureBuiltinKv`, `kvId`)
 - **Error Codes** — Enumerated error codes for consistent error handling
 - **Structural Resource Selectors** — Parse request envelopes and collect protocol-level resource selectors for routing and authorization
@@ -533,6 +534,50 @@ const success = ok({ data: [1, 2, 3] });
 
 const failure = err("NOT_FOUND", "User not found", { path: "users" });
 // { ok: false, error: { code: "NOT_FOUND", message: "User not found", details: { path: "users" } } }
+```
+
+### encodeRecordEnvelope / decodeRecordEnvelope
+
+The versioned sync envelope for a record the caller may read only in part. It is a contract for now: no DataFn server sends it and `@datafn/client` does not read it yet. The rows of clone, pull and push responses are unchanged.
+
+```typescript
+import { decodeRecordEnvelope, encodeRecordEnvelope } from "@datafn/core";
+
+const encoded = encodeRecordEnvelope({
+  kind: "partial",
+  resource: "user",
+  id: "user:1",
+  rev: 7,
+  fields: { name: "Example User", nickname: null },
+  removed: ["salary"],
+});
+// { ok: true, result: { partialRecordVersion: "1", kind: "partial", ... } }
+
+const decoded = decodeRecordEnvelope(received);
+if (!decoded.ok) throw decoded.error; // apply nothing
+```
+
+| In a partial record | Meaning |
+| --- | --- |
+| `fields.name` has a value | Set the field |
+| `fields.nickname` is `null` | The stored value is `null` |
+| The field is in `removed` | The caller could see it before and no longer may: clear it |
+| The field is in neither | Unchanged: keep the local value |
+
+- A record of `kind: "full"` is the complete row and has no `removed`.
+- `id`, `resource` and `rev` are envelope properties. `id` and `$rev` are refused as field names, so a resource that declares its own `$rev` field cannot use this version.
+- `rev` is `null` when the revision is unknown. On a partial record it only orders updates: do not store it as the row's `$rev`, which certifies a complete row.
+- Decoding fails closed. Another version returns `DATAFN_UNSUPPORTED_PROTOCOL_VERSION`; a missing version, an unknown property or a plain row returns `DFQL_INVALID`. Decode every envelope of a response before you apply the first one.
+
+### negotiatePartialRecordVersion
+
+Returns the newest partial-record version both sides know, or `undefined`. A server lists the versions it can send in `capabilities.partialRecords` (`DatafnServerCapabilities`); no server announces any yet.
+
+```typescript
+import { negotiatePartialRecordVersion } from "@datafn/core";
+
+negotiatePartialRecordVersion(["1", "2"]); // "1"
+negotiatePartialRecordVersion(undefined); // undefined: do not send or expect envelopes
 ```
 
 ---
