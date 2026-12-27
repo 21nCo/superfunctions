@@ -175,6 +175,33 @@ describe("managed DataFn client lifecycle", () => {
     expect(resource.prepareToRetire).toHaveBeenCalledTimes(1);
     expect(resource.dispose).toHaveBeenCalledTimes(1);
   });
+
+  it.each([false, true])("retires a throwing client getter (preparation fails: %s)", async (preparationFails) => {
+    const getterError = new Error("test client getter failure");
+    const preparationError = new Error("test durability failure");
+    const resource = {
+      ...adapter("test-client"),
+      get client(): string {
+        throw getterError;
+      },
+    };
+    if (preparationFails) resource.prepareToRetire.mockRejectedValueOnce(preparationError);
+    const create = vi.fn((_context: string, _signal: AbortSignal) => resource);
+    const manager = createManagedDatafnClient({ create });
+    const observe = vi.fn();
+    manager.subscribe(observe);
+
+    await expect(manager.transition("test-client")).rejects.toBe(preparationFails ? preparationError : getterError);
+    expect(create.mock.calls[0]?.[1].aborted).toBe(true);
+    expect(manager.getCurrent()).toBeUndefined();
+    expect(observe).not.toHaveBeenCalled();
+    expect(resource.prepareToRetire).toHaveBeenCalledTimes(1);
+    expect(resource.dispose).toHaveBeenCalledTimes(preparationFails ? 0 : 1);
+
+    await manager.dispose();
+    expect(resource.prepareToRetire).toHaveBeenCalledTimes(preparationFails ? 2 : 1);
+    expect(resource.dispose).toHaveBeenCalledTimes(1);
+  });
 });
 
 const schema = {

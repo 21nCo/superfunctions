@@ -129,7 +129,14 @@ export function createManagedDatafnClient<Context, Client>(
         const adapter = await options.create(context, request.signal);
         owned = { adapter };
         if (!request.signal.aborted) {
-          const client = adapter.client;
+          let client: Client;
+          try {
+            client = adapter.client;
+          } catch (error) {
+            request.abort();
+            await retire();
+            throw error;
+          }
           // Reading the client can invoke host code and supersede this request.
           if (!request.signal.aborted) {
             const generation = Object.freeze({ client, signal: request.signal });
