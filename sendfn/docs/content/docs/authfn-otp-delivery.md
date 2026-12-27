@@ -10,6 +10,8 @@ Use a `sendfn` version that supports `emailProviders` (after 0.0.8), or build fr
 [Cloudflare Email binding](/docs/providers#email-cloudflare-email), store the Resend API key as a
 Worker secret, and verify the same sender domain with both providers. On Workers Free, Cloudflare
 Email can send only to verified destination addresses. See [when Resend is tried](/docs/channels#provider-fallback).
+Enable `nodejs_compat` for both Worker setups below. AuthFn uses Node.js APIs even when delivery
+uses `sendfn/edge`. See [AuthFn's Worker setup](https://authfn.com/docs/recipes/self-hosting-sqlite-d1#3b-cloudflare-workers-with-d1).
 
 ## Cloudflare Worker without SendFn storage
 
@@ -41,6 +43,11 @@ For SendFn transaction records, use the main `sendfn` entry with a database that
 [SendFn schema](/docs/persistence-and-events). Supply your Worker bindings as `env` and your SendFn
 database adapter as `sendDatabase`. This entry needs Node.js APIs in the Worker. See the
 [compatibility requirements](/docs/channels#provider-fallback).
+
+SendFn stores a fingerprint of the rendered email alongside the recipient in each transaction.
+That fingerprint can expose a short sign-in code. Use this setup only when access to the records
+and their backups is restricted as tightly as access to AuthFn's verification data. Use the
+storage-free setup above when mail transaction records need broader access.
 
 ```ts
 import { createSendFn, createSendFnDeliveryProvider, resendAdapter } from "sendfn";
