@@ -436,6 +436,33 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
     },
   );
 
+  it.each(cross([['number', '5', '15'], ['date', '2026-12-24', '2026-12-31']] as const, noValue))(
+    `the ${parts} input writes once when the app clears a typed %j with %j in its input handler`,
+    async ([inputType, text, typed], clearWith) => {
+      const props = { Control: roots.input, element: 'input', mode: 'bind', text, field: { type: inputType }, take: () => clearWith } as const;
+      render(TextValueHarness, { props });
+      await settle();
+      const watched = watchWrites(field());
+      await watched.type(typed);
+      expect([shown(), appText(), watched.writes]).toEqual(['', null, ['']]);
+    },
+  );
+
+  it.each([['number', '5'], ['date', '2026-12-24']] as const)(
+    `the ${parts} input explicitly clears a partly typed %s when the app takes away its value`,
+    async (inputType, text) => {
+      const props = { Control: roots.input, element: 'input', mode: 'bind', text, field: { type: inputType } } as const;
+      const app = render(TextValueHarness, { props }).component as unknown as App;
+      await settle();
+      // In a browser a partial entry can still be visible while the value getter reports an empty string.
+      field().value = '';
+      const watched = watchWrites(field());
+      app.set(undefined);
+      await settle();
+      expect([shown(), appText(), watched.writes]).toEqual(['', null, ['']]);
+    },
+  );
+
   it(`the ${parts} input that becomes a checkbox does not send the text typed before`, async () => {
     const props = { Control: roots.input, element: 'input', mode: 'none', field: { defaultValue: 'start' } } as const;
     const { rerender } = render(TextValueHarness, { props });

@@ -46,10 +46,14 @@ function holdsText(node: HTMLElement, type: unknown = (node as HTMLInputElement)
 const SHOWS_ITS_VALUE = /^(?:text|search|tel|password|textarea)$/;
 
 /** Empties a text field. One that is empty is left alone; a date field that reports '' may show a partly typed date. */
-export function emptyTextField(node: HTMLElement): void {
+export function emptyTextField(node: HTMLElement, typedText?: SvelteTypedText): void {
   if (!holdsText(node)) return;
   const field = node as HTMLInputElement;
-  if (field.value !== '' || !SHOWS_ITS_VALUE.test(field.type)) field.value = '';
+  // The input handler can apply this clear before the action updates. Only a clear on this element proves that an
+  // empty getter also means an empty editor for types such as date and number.
+  if (field.value === '' && (SHOWS_ITS_VALUE.test(field.type) || typedText?.wasClearedOn(field))) return;
+  field.value = '';
+  typedText?.noteClearApplied(field);
 }
 
 /**
@@ -272,7 +276,7 @@ export function createSveltePartAction(
           && (field.value !== '' || nextDefault !== '');
         if (nextValue === null && followsDefault) field.value = '';
         else if (nextValue === null && appliedValue != null) {
-          emptyTextField(node);
+          emptyTextField(node, typedText);
         } else if (typedText && (nextValue === null ? isNew : typedText.isOwn(nextValue))) {
           // The field's own text is not its default, so it is no attribute. An element the app swapped in gets it here.
           if (typedText.text !== undefined && !holdsValue(field, nextValue ?? typedText.text)) field.value = typedText.text;

@@ -8,7 +8,7 @@ export class SvelteTypedText {
   /** The field a person typed in. */
   #edited: unknown;
   /** The app took the text away, during or after this reset. */
-  #cleared: { reset: Event | undefined } | undefined;
+  #cleared: { reset: Event | undefined; field?: HTMLElement } | undefined;
   /** The last reset the app let through before `resetEvent`. */
   #earlierReset: Event | undefined;
   /** The value the part action applied last; it outlives an element the app swaps. */
@@ -33,6 +33,14 @@ export class SvelteTypedText {
   /** Whether the field must be empty, not on its default: the app took the text away, and no reset came after that. */
   get isCleared(): boolean {
     return this.#cleared !== undefined && [this.lastReset, this.resetEvent].includes(this.#cleared.reset);
+  }
+
+  wasClearedOn(field: HTMLElement): boolean {
+    return this.isCleared && this.#cleared?.field === field;
+  }
+
+  noteClearApplied(field: HTMLElement): void {
+    if (this.isCleared && this.#cleared) this.#cleared.field = field;
   }
 
   /** Whether a person typed in this element since the last reset, so that its text no longer follows its default. */

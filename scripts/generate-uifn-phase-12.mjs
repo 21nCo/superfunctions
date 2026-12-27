@@ -184,7 +184,7 @@ function rootComponent(primitive) {
     typedText.follow(given);
     callInputHandler(event, { ...rest, oninput });
     typedText.follow(given);
-    if (typedText.isCleared) emptyTextField(field);
+    if (typedText.isCleared) emptyTextField(field, typedText);
   };
   $effect.pre(() => typedText.follow(given));` : '';
   const runtimeEntries = [

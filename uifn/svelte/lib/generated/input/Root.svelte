@@ -17,7 +17,7 @@
     typedText.follow(given);
     callInputHandler(event, { ...rest, oninput });
     typedText.follow(given);
-    if (typedText.isCleared) emptyTextField(field);
+    if (typedText.isCleared) emptyTextField(field, typedText);
   };
   $effect.pre(() => typedText.follow(given));
   const runtimeProps = $derived({ ...rest, value: given == null ? undefined : value, oninput: handleInput });
