@@ -544,6 +544,16 @@ def unique_key(target: dict[str, Any], key: str, used: dict[str, int], reserved:
     return f"{key}#{index}"
 
 
+def _is_sensitive_without_numbers(key: Any, redactor: _Redactor) -> bool:
+    """Whether the name is sensitive without its last "#<n>", or without all of
+    them: a second "auth" is "auth#2", and a second "auth#2" is "auth#2#2"."""
+    if not issubclass(type(key), str):
+        return False
+    backwards = str.__str__(key)[::-1]  # Read from the end, so a long name costs linear time.
+    endings = (re.match(numbers, backwards) for numbers in (r"[0-9]+#", r"(?:[0-9]+#)+"))
+    return any(ending and redactor.is_sensitive(backwards[ending.end() :][::-1]) for ending in endings)
+
+
 def _redact_node(value: Any, redactor: _Redactor, path: str, ancestors: set[int], depth: int) -> Any:
     # ``value`` is a sanitized copy: JSON values only, an error already a record.
     if isinstance(value, str):
@@ -567,7 +577,11 @@ def _redact_node(value: Any, redactor: _Redactor, path: str, ancestors: set[int]
                 # Keys are text too: a map keyed by URL or email must not leak them.
                 output_key = unique_key(result, key if allowed else _redact_text(key, redactor), used)
                 # A value is replaced when the written key is sensitive too, so redacting the output again keeps it.
-                if not allowed and (redactor.is_sensitive(key) or redactor.is_sensitive(output_key)):
+                if not allowed and (
+                    redactor.is_sensitive(key)
+                    or redactor.is_sensitive(output_key)
+                    or _is_sensitive_without_numbers(key, redactor)
+                ):
                     result[output_key] = redactor.replacement
                 else:
                     result[output_key] = _redact_node(item, redactor, item_path, ancestors, depth + 1)
@@ -605,13 +619,7 @@ def _redact_with(event: LogEvent, redactor: _Redactor) -> LogEvent:
                 redacted, key if allowed else _redact_text(key, redactor), used, SCHEMA_FIELDS
             )
             sensitive = not allowed and (redactor.is_sensitive(key) or redactor.is_sensitive(name))
-            # The name without its last "#<n>", and without all of them, counts too: a second
-            # "auth" is "auth#2", and a second "auth#2" is "auth#2#2". Read from the end.
-            if not allowed and issubclass(type(key), str):
-                backwards = str.__str__(key)[::-1]
-                for numbers in (r"[0-9]+#", r"(?:[0-9]+#)+"):
-                    if ending := re.match(numbers, backwards):
-                        sensitive = sensitive or redactor.is_sensitive(backwards[ending.end() :][::-1])
+            sensitive = sensitive or (not allowed and _is_sensitive_without_numbers(key, redactor))
             redacted[name] = redactor.replacement if sensitive else _redact_node(value, redactor, key, set(), 0)
     return cast(LogEvent, redacted)
 

@@ -1,10 +1,12 @@
+import asyncio
 import copy
+import json
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
 
-from logfn import create_logger, redact
+from logfn import SinkConsole, SinkHttp, create_logger, redact
 from logfn.types import LogEvent, PipelineStage
 from logfn.validation import MAX_TRAVERSAL, json_bytes
 
@@ -248,7 +250,8 @@ def test_a_field_that_cannot_be_copied_is_marked_and_the_others_are_kept(name: s
         return {**(FILLER if spent else {}), **event, "tenantId": "t1", name: value}
 
     for event in log_through(stage, redact()):
-        assert event[name] == "[unserializable]"
+        marked = {"ctx": {"ctx": "[unserializable]"}, "tags": ["[unserializable]"]}
+        assert event[name] == marked.get(name, "[unserializable]")
         assert (event["name"], event["level"], event["tenantId"]) == ("svc", "info", "t1")
         assert b"test-private-text" not in json_bytes(event)
 
@@ -259,6 +262,17 @@ def test_an_extra_field_that_cannot_be_copied_is_marked() -> None:
 
     for event in log_through(stage):
         assert (event["extra"], event["after"], event["msg"]) == ("[unserializable]", 1, "hello")
+
+
+def test_a_field_whose_name_cannot_be_read_is_marked_with_its_value() -> None:
+    name = Unreadable(RuntimeError("test-private-text"))
+
+    def stage(event: Any) -> Any:
+        return {**event, name: "test-one", "note": "kept"}
+
+    for event in log_through(stage):
+        assert (event["msg"], event["note"], event["[unserializable]"]) == ("hello", "kept", "[unserializable]")
+        assert "test-one" not in str(event)
 
 
 def test_only_an_exception_is_replaced_by_the_marker() -> None:
@@ -301,6 +315,51 @@ def test_a_name_with_a_number_is_kept_when_it_is_allowlisted_or_not_sensitive() 
     for event in log_through(stage, redact(allowlist=["auth#2"])):
         assert {name: event[name] for name in kept} == kept
         assert event["auth#3"] == "[redacted]"
+
+
+@pytest.mark.parametrize("deeper", [False, True], ids=["root", "deeper"])
+@pytest.mark.parametrize("special", [Named, Alias, PlainAlias])
+def test_a_second_key_inside_ctx_with_the_text_of_a_sensitive_name_is_redacted_too(special: Any, deeper: bool) -> None:
+    entries = {
+        "auth": "test-one",
+        special("auth", "one"): "test-two",
+        special("auth", "two"): "test-three",
+        "auth#2#2": "test-four",
+        "pin": "test-five",
+        special("pin", "one"): "test-six",
+        "note#2": "kept",
+        "auth#x": "kept",
+        "auth#9": "kept",
+    }
+    stage = redact(keys=["pin"], allowlist=["user.auth#9" if deeper else "auth#9"])
+    for event in log_through(stage, ctx={"user": entries} if deeper else entries):
+        written = event["ctx"]["user"] if deeper else event["ctx"]
+        assert len(written) == len(entries)
+        assert {name for name, value in written.items() if value == "kept"} == {"note#2", "auth#x", "auth#9"}
+        assert {value for value in written.values() if value != "kept"} == {"[redacted]"}
+
+
+@pytest.mark.parametrize("pipeline", [[], [redact()]], ids=["plain", "redacted"])
+def test_an_event_whose_ctx_cannot_be_copied_is_printed_and_sent_with_the_others(
+    pipeline: list[PipelineStage], capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent: list[Any] = []
+
+    async def transport(url: str, body: bytes, headers: dict[str, str], timeout: float) -> int:
+        sent.extend(json.loads(body)["events"])
+        return 200
+
+    async def log() -> None:
+        http = SinkHttp("https://collector.test/ingest", transport=transport)
+        logger = create_logger("svc", sinks=[SinkConsole(color=False), http], level="info", pipeline=pipeline)
+        logger.info("first", {"id": 1})
+        logger.info("second", {Unreadable(RuntimeError("test-private-text")): 1})
+        await logger.flush()
+
+    asyncio.run(log())
+    assert [event["ctx"] for event in sent] == [{"id": 1}, {"ctx": "[unserializable]"}]
+    printed = capsys.readouterr().out
+    assert "first id=1" in printed and "second ctx=[unserializable]" in printed
 
 
 def test_a_name_with_two_numbers_is_redacted_like_the_name_without_them() -> None:
