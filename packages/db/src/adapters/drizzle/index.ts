@@ -26,6 +26,7 @@ import type {
   DeleteManyParams,
   UpsertParams,
   CountParams,
+  WhereClause,
   WhereNode,
   OrderBy,
 } from '../../adapter/types.js';
@@ -37,7 +38,7 @@ import { exactTextSql } from '../exact-text-sql.js';
 import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
-import { assertNoWhereGroups } from '../../adapter/where-groups.js';
+import { assertNoWhereGroups, isUnfilteredWhere, isWhereGroup } from '../../adapter/where-groups.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
@@ -106,10 +107,9 @@ function buildWhere(
   requireBoundValues = false,
 ) {
   const dialect = platform === 'd1' ? 'sqlite' : platform;
-  assertNoWhereGroups(where, 'drizzle');
   if (!where || where.length === 0) return undefined;
   const { and, or, not, eq, ne, gt, gte, lt, lte, inArray, isNull, isNotNull, sql } = drizzleOps;
-  const parts = where.map((clause) => {
+  const compileClause = (clause: WhereClause) => {
     const col = tbl[clause.field];
     const op = clause.operator;
     const val = clause.value as any;
@@ -175,14 +175,26 @@ function buildWhere(
       default:
         throw new Error(`Unsupported operator: ${op}`);
     }
-  });
+  };
+  // The factory has already checked group shapes and limits.
+  const compile = (node: WhereNode): drizzleOrm.SQL => {
+    if (!isWhereGroup(node)) return compileClause(node);
+    const members = node.clauses.map(compile);
+    if (node.group === 'or') return or(...members) ?? sql`1 = 0`;
+    const all = and(...members) ?? sql`1 = 1`;
+    // Drizzle's `not` adds no parentheses of its own.
+    return node.group === 'not' ? not(sql`(${all})`) : all;
+  };
+  const parts = where.map(compile);
 
   // Combine using connectors (default AND)
   if (parts.length === 0) return undefined;
   if (parts.length === 1) return parts[0];
   let combined: any = parts[0];
   for (let i = 1; i < parts.length; i++) {
-    const connector = where[i]?.connector ?? 'AND';
+    const node = where[i];
+    // A group always joins with AND.
+    const connector = isWhereGroup(node) ? 'AND' : node.connector ?? 'AND';
     combined = connector === 'OR' ? or(combined, parts[i]) : and(combined, parts[i]);
   }
   return combined;
@@ -364,7 +376,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
       async update<T = any>({ model, where, data, select }: UpdateParams): Promise<T> {
         const tbl = resolveTable(model);
-        if (!where || where.length === 0) {
+        if (isUnfilteredWhere(where)) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
         const cond = buildWhere(drizzleOps, tbl, where, platform);
@@ -394,7 +406,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
       async delete({ model, where }: DeleteParams): Promise<void> {
         const tbl = resolveTable(model);
-        if (!where || where.length === 0) {
+        if (isUnfilteredWhere(where)) {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
         }
         const cond = buildWhere(drizzleOps, tbl, where, platform);
@@ -407,6 +419,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       },
 
       async upsert<T = any>({ model, where, create, update, select, conflictTarget }: UpsertParams): Promise<T> {
+        // The conflict target comes from plain clauses, and a conflict update ignores the filter.
         assertNoWhereGroups(where, 'drizzle');
         const tbl = resolveTable(model);
         if (!where || where.length === 0) throw new Error('upsert requires a non-empty where clause targeting unique columns');
@@ -621,7 +634,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true, whereGroups: true },
         transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },
