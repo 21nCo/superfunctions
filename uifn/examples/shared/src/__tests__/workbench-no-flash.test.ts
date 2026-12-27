@@ -319,14 +319,15 @@ describe('catalog theme', () => {
         ...storage,
         set,
         get(readKey) {
+          const snapshot = storage.get(readKey);
           reads += 1;
-          if (reads === 2 || (reads > 2 && scenario === 'continual saves')) {
+          if (reads === 1 || scenario === 'continual saves') {
             if (scenario === 'newer schema') latest.schemaVersion = 2;
-            latest.profiles[0].appearance.shape = 'sharp';
+            latest.profiles[0].appearance.shape = 'square';
             latest.extraEnvelopeField = reads;
             stored.set(readKey, JSON.stringify(latest));
           }
-          return storage.get(readKey);
+          return snapshot;
         },
       });
 
