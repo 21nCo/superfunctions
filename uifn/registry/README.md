@@ -2,7 +2,7 @@
 
 The signed, offline-capable registry and transaction-safe source installer for uifn.
 
-Status: `ga-candidate`. The stable catalog contains the 69 canonical components for React, Svelte, and Solid. Vue and Angular are intentionally unsupported.
+Status: `beta`. The catalog contains the 69 canonical components for React, Svelte, and Solid. Vue and Angular are intentionally unsupported.
 
 ## One delivery pipeline
 
