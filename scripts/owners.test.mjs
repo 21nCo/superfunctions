@@ -115,6 +115,15 @@ test("next: a backslash in a path with slashes is never a separator for the next
   }
 });
 
+test("next: an absolute path is rejected before the next-*.yml rule applies (SFNS-522)", () => {
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  const oracle = owners(pub);
+  for (const root of ["C:/", "C:\\x/", "/x/", "\\x/", "\\\\host/"]) {
+    throwsCode(() => oracle.ownerOfPath(`${root}../.depot/workflows/next-ci.yml`, { repo: "next" }), "invalid-path");
+  }
+});
+
 test("an entry listed in both manifests is a duplicate-owner error", () => {
   const both = (mutate) => {
     const next = nextData();
@@ -325,6 +334,27 @@ const cli = (argv) => {
   const status = runOwnersCli(argv, { stdout: (line) => out.push(line), stderr: (line) => err.push(line) });
   return { status, out, err: err.join("\n") };
 };
+
+test("the owners command prints the path whose owner it looked up for the next-*.yml rule (SFNS-522)", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "owners-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pub = publicData();
+  pub.paths[".depot"] = "public";
+  writeFileSync(path.join(dir, PUBLIC_MANIFEST), JSON.stringify(pub));
+  const records = [
+    [".depot/workflows/next-a\\b.yml", "next"],
+    [".depot/workflows/next-\\..\\next-b.yml", "next"],
+    [".depot/workflows/next-\\..\\..\\..\\..\\ci.yml", "next"],
+    [".depot/workflows\\next-ci.yml", "public"],
+  ];
+  const expected = { status: 0, out: records.map(([file, owner]) => `${file}: ${owner}`), err: "" };
+  const argv = ["--root", dir, "--repo", "next", ...records.map(([file]) => file)];
+  assert.deepEqual(cli(argv), expected);
+  writeFileSync(path.join(dir, NEXT_MANIFEST), JSON.stringify(nextData()));
+  assert.deepEqual(cli(argv), expected);
+  // A path without any "/" is still read, and printed, as a Windows path.
+  assert.deepEqual(cli(["--root", dir, ".depot\\workflows\\next-ci.yml"]).out, [".depot/workflows/next-ci.yml: next"]);
+});
 
 test("the owners command prints each path's owner and fails on an unlisted path (SFNS-128)", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "owners-"));

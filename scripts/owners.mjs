@@ -339,12 +339,29 @@ export function normalizePath(target) {
 }
 
 /**
- * Whether `target` names a next workflow. Git allows a literal backslash in a file name, so in a path with a "/" a
- * backslash is part of the name; only a path without any "/" is read as a Windows path.
+ * Normalises `target` as the next-workflow rule reads it. Git allows a literal backslash in a file name, so in a
+ * path with a "/" a backslash is part of the name; only a path without any "/" is read as a Windows path. An absolute
+ * path is rejected as in normalizePath, before ".." parts could remove its root.
  */
+function workflowRulePath(target) {
+  if (typeof target !== "string" || !target.includes("/") || /^(?:[A-Za-z]:)?[\\/]/.test(target)) return normalizePath(target);
+  return trimTrailingSlashes(path.posix.normalize(target));
+}
+
+/** Whether `target` names a next workflow; an absolute path throws. */
 function namesNextWorkflow(target) {
-  if (typeof target !== "string") return false;
-  return isNextWorkflow(target.includes("/") ? trimTrailingSlashes(path.posix.normalize(target)) : normalizePath(target));
+  return isNextWorkflow(workflowRulePath(target));
+}
+
+/**
+ * The path to print for a lookup under next semantics: where only one reading of a backslash gives a next workflow,
+ * the printed path must be the one the rule judged, not a different path with another owner.
+ */
+function nextLookupPath(target) {
+  const judged = workflowRulePath(target);
+  if (isNextWorkflow(judged)) return judged;
+  const normalized = normalizePath(target);
+  return isNextWorkflow(normalized) ? judged : normalized;
 }
 
 function trimTrailingSlashes(value) {
@@ -447,9 +464,10 @@ export function runOwnersCli(argv, { stdout = console.log, stderr = console.erro
     report(error instanceof OwnersError ? `error (${error.code}): ${error.message}` : `error: ${error.message}`);
     return 1;
   }
+  const asNext = (options.repo ?? owners.defaultRepo) === "next";
   // Without the next manifest (a public checkout), a path the public manifest does not list cannot be classified
   // under next's rules: it may be next-owned (NEXT.md, an unpublished function), so the command refuses to guess.
-  const guessesNext = (options.repo ?? owners.defaultRepo) === "next" && !owners.nextManifest;
+  const guessesNext = asNext && !owners.nextManifest;
   let status = 0;
   for (const target of targets) {
     try {
@@ -457,7 +475,7 @@ export function runOwnersCli(argv, { stdout = console.log, stderr = console.erro
       if (target.includes("\0")) {
         throw new OwnersError("invalid-path", `path ${JSON.stringify(target)} must not contain a NUL character`, { path: target });
       }
-      if (guessesNext && !isPublicListed(owners, target)) {
+      if (guessesNext && !namesNextWorkflow(target) && !isPublicListed(owners, target)) {
         report(
           `error (next-manifest-needed): ${quoteForLine(normalizePath(target))} is not listed in ${PUBLIC_MANIFEST}, and ${NEXT_MANIFEST} ` +
             "is not in this checkout; run the command in a next checkout to see whether next owns it",
@@ -465,7 +483,8 @@ export function runOwnersCli(argv, { stdout = console.log, stderr = console.erro
         status = 1;
         continue;
       }
-      stdout(`${displayPath(normalizePath(target))}: ${owners.ownerOfPath(target, { repo: options.repo })}`);
+      const owner = owners.ownerOfPath(target, { repo: options.repo });
+      stdout(`${displayPath(asNext ? nextLookupPath(target) : normalizePath(target))}: ${owner}`);
     } catch (error) {
       if (!(error instanceof OwnersError)) throw error;
       report(`error (${error.code}): ${error.message}`);
