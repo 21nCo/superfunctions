@@ -4,7 +4,7 @@ import { test } from "node:test";
 import ts from "typescript";
 
 const docs = new URL("../content/docs/", import.meta.url);
-const read = (path) => readFileSync(new URL(path, docs), "utf8");
+const read = (path) => readFileSync(new URL(path, docs), "utf8").replaceAll("\r\n", "\n");
 const codeBlocks = (markdown) => [...markdown.matchAll(/^```ts\b[^\n]*\n([\s\S]*?)^```$/gm)].map((match) => match[1]);
 const parse = (code) => ts.createSourceFile("block.ts", code, ts.ScriptTarget.Latest, true);
 
