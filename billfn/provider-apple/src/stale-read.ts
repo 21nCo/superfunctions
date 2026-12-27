@@ -18,10 +18,25 @@
  * StoreKit catches up. A partial refund keeps the charge it names, so `refunded-charge` does not apply to it.
  */
 
+import type { SubscriptionStatus } from '@billfn/core';
+
 export type StaleReadReason = 'refunded-charge' | 'no-access' | 'earlier-charge';
 
-/** The subscription statuses that grant access; every other status grants none. */
-const ACCESS_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing', 'grace', 'past_due']);
+/**
+ * Whether each subscription status grants access, as BillFn core entitles it. The type requires every status core
+ * defines, and `stale-read.test.ts` compares each one with the entitlements core computes.
+ */
+export const STATUS_GRANTS_ACCESS: Readonly<Record<SubscriptionStatus, boolean>> = {
+  pending: false,
+  trialing: true,
+  active: true,
+  grace: true,
+  past_due: true,
+  canceled: false,
+  expired: false,
+  paused: false,
+  failed: false
+};
 
 export interface StaleReadRow {
   status: string;
@@ -46,7 +61,7 @@ export interface StaleReadNotice {
 }
 
 export function grantsAccess(status: string): boolean {
-  return ACCESS_STATUSES.has(status);
+  return STATUS_GRANTS_ACCESS[status as SubscriptionStatus] === true;
 }
 
 /** Why a read triggered by `notice` must be refused as older than the recorded `row`, or null when it may apply. */
