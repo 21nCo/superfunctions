@@ -65,9 +65,7 @@ export function queryTimezoneKey(
       // left out: it may need the record, which only the grouping itself has.
       isUserGroup && [
         changes!.map(({ effectiveFrom, timezone }) => [effectiveFrom, timezone]),
-        createTimezoneResolver(changes!, {
-          defaultTimezone: () => resolveTemporalFallbackTimezone(temporal),
-        })({ instant: Date.now(), field: "" }),
+        fallbackTimezoneKey(temporal),
       ],
     ]);
   } catch {
@@ -126,6 +124,24 @@ export function nameQueryTimezones<T>(query: T, config: DatafnTemporalConfig): T
 export function readsUserTimezone(query: unknown, config: DatafnTemporalConfig): boolean {
   if (Array.isArray(query)) return query.some((entry) => readsUserTimezone(entry, config));
   return unnamedPeriods(query).some((clause) => periodTimezone(clause, config) === "user");
+}
+
+/** Whether a query with these dates waits for the timezone changes before it is sent to the server. */
+export function waitsForTimezoneChanges(query: unknown, temporal?: DatafnClientTemporalConfig): boolean {
+  try {
+    return !!temporal && readsUserTimezone(query, temporal);
+  } catch {
+    return false;
+  }
+}
+
+/** The timezone of dates before the first change. An error here is not yet one of the query: the changes may cover all dates. */
+function fallbackTimezoneKey(temporal: DatafnClientTemporalConfig): string | undefined {
+  try {
+    return resolveTemporalFallbackTimezone(temporal);
+  } catch {
+    return "failed";
+  }
 }
 
 function unnamedPeriods(query: unknown): DatafnTemporalClause[] {

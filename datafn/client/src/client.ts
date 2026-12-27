@@ -78,6 +78,7 @@ import {
   createClientTemporalConfig,
   queryTimezoneKey,
   readsUserTimezone,
+  waitsForTimezoneChanges,
 } from "./temporalConfig.js";
 import {
   createDatafnPublicLinksApi,
@@ -2557,6 +2558,7 @@ function _buildRawClient<S extends DatafnSchema>(
     {
       keyOf: (queries, alsoUnfinished) =>
         queryTimezoneKey(queries, config.temporal, temporalApi.knownTimezoneChanges(alsoUnfinished)),
+      waitsForChanges: (query) => waitsForTimezoneChanges(query, config.temporal),
       follow: followTimezones,
     },
   );

@@ -79,6 +79,8 @@ export type SignalTimezones = {
    * With `alsoUnfinished`, those of a read from storage meanwhile count too.
    */
   keyOf(queries: readonly unknown[], alsoUnfinished?: boolean): string | undefined;
+  /** Whether a query waits for the recorded timezone changes before it is sent to the server. */
+  waitsForChanges(query: unknown): boolean;
   /** Lets the client find the signals whose timezones have changed. */
   follow(): void;
 };
@@ -662,7 +664,9 @@ function createQuerySignal<T>(
   // changes that were still loading. Such a read does not settle its timezones.
   let hasLocalDates = false;
   let areTimezonesSettled = false;
-  const readTimezoneKeys = () => datedQueries.map((query) => timezones?.keyOf([query], hasLocalDates));
+  // A query sent without waiting for the changes follows what is known of them from the start.
+  const readTimezoneKeys = () => datedQueries.map((query) =>
+    timezones?.keyOf([query], hasLocalDates || !timezones.waitsForChanges(query)));
   const readTimezonesSettled = () =>
     datedQueries.length > 0 && timezones?.keyOf([datedQueries[datedQueries.length - 1]]) !== undefined;
   let outdated = false;

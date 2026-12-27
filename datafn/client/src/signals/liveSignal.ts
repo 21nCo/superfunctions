@@ -150,12 +150,12 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 
   /** The last value, unless its dates may be of another timezone than the one that counts now. */
   private keptValue(): T | undefined {
-    return this.isTimezoneUnknown() ? undefined : this.lastValue;
+    return this.isOfOtherTimezone() ? undefined : this.lastValue;
   }
 
-  /** Whether the new raw signal cannot tell yet if it reads the dates of the last value as before. */
-  private isTimezoneUnknown(): boolean {
-    return !!this.carriedTimezones && timezoneKeyOf(this.raw) === undefined;
+  /** Whether the new raw signal reads the dates of the last value in another timezone, or cannot tell yet. */
+  private isOfOtherTimezone(): boolean {
+    return !!this.carriedTimezones && timezoneKeyOf(this.raw) !== this.carriedTimezones;
   }
 
   private isSettling(): boolean {
@@ -340,7 +340,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 
   /** See isValueDropped() in derived.ts. */
   get valueDropped(): boolean {
-    return ((this.dropped || this.isTimezoneUnknown()) && this.current() === undefined) || (this.disposed && this.disposedAt !== this.scope.changes);
+    return ((this.dropped || this.isOfOtherTimezone()) && this.current() === undefined) || (this.disposed && this.disposedAt !== this.scope.changes);
   }
 
   /** See namespaceChanges() in derived.ts. */

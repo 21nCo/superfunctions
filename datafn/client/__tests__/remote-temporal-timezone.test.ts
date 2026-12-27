@@ -838,6 +838,40 @@ describe("a mounted live query with dates", () => {
     await vi.waitFor(() => expect(days()).toContain("2026-05-16T18:30:00.000Z"));
     expect(days()).not.toContain("2026-05-16T23:00:00.000Z");
   });
+
+  it.each([
+    ["groups", inZone("Europe/London"), false],
+    ["groups still on their way", inZone("Europe/London"), true],
+    ["a day of a client without a temporal setting", undefined, false],
+  ])("asks the server again for %s after a timezone change is recorded", async (name, temporal, isHeld) => {
+    const server = fakeServer(rows);
+    if (isHeld) server.query.mockReturnValueOnce(heldAnswer().promise);
+    const client = createDatafnClient({ schema, clientId: "test-client", sync: server.sync, temporal });
+    clients.push(client);
+    const clause = name.startsWith("groups") ? time.groupByDay("due", { alias: "day" }) : { ...day, timezone: "user" };
+    const signal: any = client.table("task").signal({ temporal: clause });
+    signal.subscribe(() => {});
+    await vi.waitFor(() => expect(server.query).toHaveBeenCalledOnce());
+    if (!isHeld) await vi.waitFor(() => expect(signal.loading).toBe(false));
+
+    expect(await client.temporal.recordTimezoneChange({ timezone: "Asia/Tokyo", effectiveFrom: 0 })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(server.query).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(signal.loading).toBe(false));
+  });
+
+  it("cuts groups from before the first timezone change in the timezone the device has moved to", async () => {
+    setNow("2026-06-10T00:00:00.000Z");
+    let zone = "Europe/London";
+    const june = { ...always("Europe/London")[0]!, effectiveFrom: Date.parse("2026-06-01T00:00:00.000Z") };
+    const storage = await storageWith(rows, "ready", [june]);
+    const client = setup(fakeServer(), { timezone: "user", detectTimezone: () => zone }, { storage });
+    const groups = mount(client.table("task").signal({ temporal: time.groupByDay("due", { alias: "day" }), aggregations: { total: { count: "id" } } } as any));
+    await vi.waitFor(() => expect(JSON.stringify(groups.signal.get())).toContain("2026-05-16T23:00:00.000Z"));
+    zone = "Asia/Kolkata";
+    mount(client.table("task").signal({ temporal: day }));
+    await vi.waitFor(() => expect(JSON.stringify(groups.signal.get())).toContain("2026-05-16T18:30:00.000Z"));
+    expect(JSON.stringify(groups.signal.get())).not.toContain("2026-05-16T23:00:00.000Z");
+  });
 });
 
 describe("a recorded timezone change that storage does not show yet", () => {
@@ -1255,6 +1289,31 @@ describe("a mounted live query whose new timezone is not known yet", () => {
     await vi.waitFor(() => expect(list.get()).toEqual(mine("b").slice(0, 24)));
     await vi.waitFor(() => expect(count.get()).toEqual({ memo: 24 }));
     expect(JSON.stringify(given)).not.toContain('"a:');
+  });
+
+  it("gives a reader of restored rows no old rows of another view", async () => {
+    const client = setup(fakeServer(rows, always("Europe/London")), inZone("Europe/Berlin"));
+    const first: any = client.table("task").signal({ temporal: day });
+    const second: any = client.table("task").signal({ temporal: time.day("due", "2026-05-18T03:00:00.000Z") });
+    second.subscribe(() => {});
+    const read: any[][] = [];
+    let isSwitched = false;
+    first.subscribe((value: any) => { if (isSwitched && value) read.push([value, second.get()]); });
+    await vi.waitFor(() => expect(first.get()).toEqual(rows.slice(0, 5)));
+    await vi.waitFor(() => expect(second.get()).toHaveLength(24));
+
+    // The first day stays in London, the second one is now in Kolkata.
+    const moved = [...always("Europe/London"), { ...always("Asia/Kolkata")[0], effectiveFrom: Date.parse("2026-05-17T12:00:00.000Z") }];
+    const next = fakeServer(rows, moved);
+    const lookup = heldAnswer();
+    next.load.mockReturnValueOnce(lookup.promise);
+    next.query.mockReturnValue(heldAnswer().promise);
+    isSwitched = true;
+    await client.switchContext({ sync: next.sync });
+    await vi.waitFor(() => expect(next.load).toHaveBeenCalled());
+    lookup.resolve({ ok: true, result: { data: moved, nextCursor: null } });
+    await vi.waitFor(() => expect(next.query).toHaveBeenCalledTimes(2));
+    expect(read).toEqual([[rows.slice(0, 5), undefined]]);
   });
 
   it("lets go of groups the server cut in a timezone the client never read", async () => {
