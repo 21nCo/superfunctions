@@ -187,7 +187,7 @@ interface SendfnConfig {
 
 ### Email provider failover
 
-After 0.0.8, or built from source, `emailProviders` takes an ordered list instead of `emailProvider`. SendFn sends through the first provider that works. `sendfn` and `sendfn/edge` use the same list rules.
+After 0.0.8, or built from source, `emailProviders` takes an ordered list instead of `emailProvider`. SendFn sends through the first provider that works. `sendfn` and `sendfn/edge` use the same list rules. `sendfn` 0.0.8 does not accept `emailProviders`: with that version, use a single `emailProvider`, as in "Sending email from a Cloudflare Worker" below.
 
 In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
 
@@ -222,7 +222,7 @@ const client = createSendFn({
 ```
 
 - Set either `emailProvider` or `emailProviders`. A list also takes precedence over the legacy `email.awsSes`.
-- The next provider is tried only when the failure shows that the message was not sent, for example rejected credentials, a rate limit or a refused connection. A refused message, such as an invalid recipient, ends the send.
+- The next provider is tried only when the failure shows that the message was not sent, for example rejected credentials, a rate limit or a refused connection. A refused message, such as an invalid recipient, ends the send. So does a recipient that your Cloudflare plan does not allow (`E_RECIPIENT_PLAN_RESTRICTED`).
 - When a provider may already have accepted the message, for example after a timeout or any AWS SES server error (5xx, `ServiceUnavailable` included), the send fails and the next provider is not tried. Only a provider that supports idempotency keys can be asked again, with the same key. `failoverOnUncertain: true` tries the next provider then too, and the recipient can get the message twice.
 - A custom provider reports this in `error.failureClass`: `failover`, `never` or `uncertain`. Without one, a failure is `never`.
 - The result has `provider`, which sent the message, and `attempts`, with every provider tried. When the providers fail to send, the call throws `EmailProviderError` with the same `attempts`. A message that fails a check before the first provider is tried, such as one with an invalid address, throws an error without `attempts`.
@@ -252,7 +252,7 @@ await client.email({
 
 ### Sending email from a Cloudflare Worker
 
-From `sendfn` 0.0.8, `sendfn/edge` ships a provider for Cloudflare Email Service that sends through a Workers `send_email` binding, so a Worker needs no third-party provider or API key. Add the binding to `wrangler.jsonc` (onboard a sending domain first; see the Cloudflare Email Service docs):
+From `sendfn` 0.0.8, `sendfn/edge` ships a provider for Cloudflare Email Service that sends through a Workers `send_email` binding, so a Worker needs no third-party provider or API key. Add the binding to `wrangler.jsonc` (onboard a sending domain first; see the Cloudflare Email Service docs). On Workers Free, Cloudflare sends only to verified destination addresses in your account; any other recipient needs Workers Paid:
 
 ```jsonc
 {

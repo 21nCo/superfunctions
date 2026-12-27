@@ -7,8 +7,10 @@ Pass one provider per channel to `sendfn({ ... })` and leave out channels you do
 credentials from your secret store or environment, and check they are set before you build the
 client.
 
-On Cloudflare Workers, the recommended email setup is Cloudflare Email first with Resend as the
-fallback, in one client: see [provider fallback](/docs/channels#provider-fallback).
+On Cloudflare Workers with `sendfn` 0.0.8, use [Cloudflare Email](#email-cloudflare-email) as the only
+email provider: that version does not accept a list of providers. With a later release, or a build from
+source, the recommended setup is Cloudflare Email first with Resend as the fallback, in one client: see
+[provider fallback](/docs/channels#provider-fallback).
 
 ## Email: AWS SES
 
@@ -71,6 +73,17 @@ export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding }) {
   });
 }
 ```
+
+Who you can send to depends on your Cloudflare plan:
+
+- Workers Free sends only to
+  [verified destination addresses](https://developers.cloudflare.com/email-service/configuration/destination-addresses/)
+  in your account. Verify the address you test with.
+- Sending to any other recipient, such as your customers, needs
+  [Workers Paid](https://developers.cloudflare.com/email-service/platform/pricing/#plan-pricing).
+
+Cloudflare refuses any other recipient on Workers Free with the code `E_RECIPIENT_PLAN_RESTRICTED`. The
+send then fails, and a fallback provider is not tried.
 
 `sendfn/edge` needs no database and stores nothing. With the database-backed client, import the same
 adapter from `sendfn/adapters/cloudflare-email`.

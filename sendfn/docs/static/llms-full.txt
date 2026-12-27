@@ -85,6 +85,21 @@ After `sendfn` 0.0.8, or built from source, `emailProviders` takes an ordered li
 `emailProvider`. These clients send through Cloudflare Email, and through Resend when Cloudflare Email
 could not send.
 
+`sendfn` 0.0.8 does not accept `emailProviders`: in JavaScript, each email then fails with an error that
+no provider is configured. `npm view sendfn version` shows the version that `npm install sendfn` gives
+you. While that is 0.0.8, use one provider, as in
+[Cloudflare Email](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md#email-cloudflare-email), or build the package from source:
+
+```sh
+git clone https://github.com/21nCo/superfunctions.git
+cd superfunctions
+npm ci
+npx turbo run build --filter=sendfn
+npm pack --workspace sendfn/typescript
+```
+
+The last command writes a `.tgz` file. Install it in your app with `npm install <path to the .tgz file>`.
+
 In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
 
 ```ts
@@ -131,10 +146,12 @@ const client = createSendFn({
 
 `env.EMAIL` is the Worker's `send_email` binding (see
 [Cloudflare Email](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md#email-cloudflare-email)). Verify the sender's domain with both
-providers.
+providers. On Workers Free, also verify each recipient's address in Cloudflare; sending to any other
+recipient needs Workers Paid.
 
 - The next provider is tried only when the failure shows that the message was not sent, such as a rate
-  limit. A refused message, such as one with an invalid recipient, ends the send.
+  limit. A refused message, such as one with an invalid recipient, ends the send. So does a recipient
+  that your Cloudflare plan does not allow (`E_RECIPIENT_PLAN_RESTRICTED`): Resend is not tried.
 - After a timeout or another failure where the message may already have been sent, the send fails and
   the next provider is not tried. Set `failoverOnUncertain: true` to try it anyway; the recipient can
   then get the message twice.
@@ -398,8 +415,10 @@ Pass one provider per channel to `sendfn({ ... })` and leave out channels you do
 credentials from your secret store or environment, and check they are set before you build the
 client.
 
-On Cloudflare Workers, the recommended email setup is Cloudflare Email first with Resend as the
-fallback, in one client: see [provider fallback](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/channels.md#provider-fallback).
+On Cloudflare Workers with `sendfn` 0.0.8, use [Cloudflare Email](#email-cloudflare-email) as the only
+email provider: that version does not accept a list of providers. With a later release, or a build from
+source, the recommended setup is Cloudflare Email first with Resend as the fallback, in one client: see
+[provider fallback](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/channels.md#provider-fallback).
 
 ## Email: AWS SES
 
@@ -462,6 +481,17 @@ export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding }) {
   });
 }
 ```
+
+Who you can send to depends on your Cloudflare plan:
+
+- Workers Free sends only to
+  [verified destination addresses](https://developers.cloudflare.com/email-service/configuration/destination-addresses/)
+  in your account. Verify the address you test with.
+- Sending to any other recipient, such as your customers, needs
+  [Workers Paid](https://developers.cloudflare.com/email-service/platform/pricing/#plan-pricing).
+
+Cloudflare refuses any other recipient on Workers Free with the code `E_RECIPIENT_PLAN_RESTRICTED`. The
+send then fails, and a fallback provider is not tried.
 
 `sendfn/edge` needs no database and stores nothing. With the database-backed client, import the same
 adapter from `sendfn/adapters/cloudflare-email`.

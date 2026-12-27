@@ -75,6 +75,19 @@ describe('email provider docs', () => {
     },
   );
 
+  it.each([['docs page', fallbackSection], ['README', readmeFallback]])(
+    'says on the %s that sendfn 0.0.8 has no provider list and a plan refusal does not fall back',
+    (_name, text) => {
+      expect(text).toContain('`sendfn` 0.0.8 does not accept `emailProviders`');
+      expect(text).toContain('`E_RECIPIENT_PLAN_RESTRICTED`');
+    },
+  );
+
+  it('names the Cloudflare plan that sending to any recipient needs', () => {
+    expect(cloudflareSection).toContain('Workers Free sends only to');
+    expect(cloudflareSection).toContain('[Workers Paid]');
+  });
+
   it('shows the same fallback configs in the README and on the docs page', () => {
     const docsConfigs = configBlocks(fallbackSection);
     expect(docsConfigs).toHaveLength(2);
