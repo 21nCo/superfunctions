@@ -97,6 +97,13 @@ function hookCalls(base: Adapter, hooks: {
   };
 }
 
+/** The adapter of a process that stops between the two checks of a reservation. */
+const stopsAfterAdmit = (base: Adapter) => hookCalls(base, {
+  afterUpdate(model, data) {
+    if (model === 'usageMeters' && data.pendingUsage?.kind === 'admit') throw new Error('test process stopped');
+  }
+});
+
 describe('limits that refill each calendar month', () => {
   it('refuses until the last millisecond of a month and has room from the first of the next', async () => {
     const env = await setup();
@@ -570,6 +577,73 @@ it('does not check a refilled count against the limit of an earlier plan', async
   expect(armed).toBe(false);
 });
 
+it('does not check an old count against the limit of a newer plan', async () => {
+  const base = memoryAdapter() as Adapter;
+  const env = await setup({ db: base, planKey: 'two' });
+  await env.record(1);
+  env.to(DECEMBER);
+  let armed = true;
+  const { billfn } = env.server({ adapter: hookCalls(base, {
+    async beforeFindMany(model) {
+      if (!armed || model !== 'entitlementGrants') return;
+      armed = false;
+      await env.record(8);
+      await switchPlan(base, 'running');
+    }
+  }) });
+  // Four units fit neither the limit of two nor the two units left of ten.
+  await expect(billfn.quotaProvider.checkQuota({ ...subject, resource: 'api_requests', requestedBytes: 4 }))
+    .resolves.toMatchObject({ allowed: false, current: 8, limit: 10 });
+  expect(armed).toBe(false);
+});
+
+it('lists every resource in the same month', async () => {
+  const base = memoryAdapter() as Adapter;
+  const catalog: BillFnCatalog = { plans: [{ ...plan('ten', 10), limitRefills: { api_requests: 'calendar_month', storage: 'calendar_month' } }] };
+  const env = await setup({ db: base });
+  const { record } = env.server({ catalog });
+  for (const resource of ['api_requests', 'storage']) await record(6, undefined, resource);
+  // The month ends at each clock reading of the listing in turn.
+  let readings = 1;
+  for (let last = 0; last < readings; last += 1) {
+    readings = 0;
+    const billfn = createBillFn({ db: base, catalog, now: () => new Date((readings += 1) > last ? DECEMBER : LAST_OF_NOVEMBER) });
+    const usage = await billfn.getUsage(subject);
+    if (!usage.ok) throw new Error('expected success');
+    const [first, second] = usage.data.usage;
+    expect(second?.current).toBe(first?.current);
+  }
+  expect(readings).toBeGreaterThan(1);
+});
+
+it('completes an interrupted admission in the same cleanup when the month ends meanwhile', async () => {
+  const base = memoryAdapter() as Adapter;
+  const env = await setup({ db: base });
+  await env.record(6);
+  await expect(env.server({ adapter: stopsAfterAdmit(base) }).reserve('test-stopped', 3, 30 * 86_400)).rejects.toThrow('test process stopped');
+  env.to(LAST_OF_NOVEMBER);
+  const { billfn } = env.server({ adapter: hookCalls(base, {
+    afterFindMany(model) {
+      if (model === 'entitlementGrants') env.to(DECEMBER);
+    }
+  }) });
+  await billfn.services.events.dispatch();
+  await expect(env.meter()).resolves.toMatchObject({ current: 0, reserved: 3, periodStart: DECEMBER, pendingUsageAt: null });
+});
+
+it('keeps the count for a removed rule when a cleanup runs before the switch', async () => {
+  const base = memoryAdapter() as Adapter;
+  const env = await setup({ db: base });
+  await env.record(6);
+  await expect(env.server({ adapter: stopsAfterAdmit(base) }).reserve('test-stopped', 3, 30 * 86_400)).rejects.toThrow('test process stopped');
+  await env.billfn.services.events.dispatch();
+  env.to(DECEMBER);
+  // One process still reads with the old catalog.
+  await expect(env.shown()).resolves.toBe(0);
+  const switched = env.server({ catalog: { plans: [plan('ten', 10, false)] } });
+  await expect(switched.shown()).resolves.toBe(6);
+});
+
 describe('the legacy writer', () => {
   it.each(['ten', 'running'])('refuses a resource that any plan refills, for an account on plan %s', async (planKey) => {
     const env = await setup({ planKey });
@@ -610,6 +684,26 @@ describe('the legacy writer', () => {
     await expect(env.meter()).resolves.toMatchObject({ current: 3, periodStart: DECEMBER });
   });
 
+  it.each([true, false])('refuses a name that the database treats as the one that refills (transactions: %s)', async (transactions) => {
+    // Ignores trailing spaces, as some databases do.
+    const trimmed = (find: Adapter['findOne']): Adapter['findOne'] => (params) => find({ ...params, where: params.where.map((clause) =>
+      clause.field === 'resource' ? { ...clause, value: String(clause.value).trimEnd() } : clause) });
+    const memory = memoryAdapter() as Adapter;
+    const base = transactions ? memory : withoutTransactions(memory);
+    const env = await setup({ db: {
+      ...base,
+      findOne: trimmed(base.findOne.bind(base)),
+      transaction: ((run: Parameters<Adapter['transaction']>[0]) =>
+        base.transaction((tx) => run({ ...tx, findOne: trimmed(tx.findOne.bind(tx)) }))) as Adapter['transaction']
+    } });
+    await env.record(6);
+    env.to(DECEMBER);
+    await expect(env.billfn.quotaProvider.recordUsage({ ...subject, resource: 'api_requests ', bytes: 3 }))
+      .rejects.toMatchObject({ code: 'BILLFN_VALIDATION_ERROR' });
+    await expect(env.meter()).resolves.toMatchObject({ current: 6, periodStart: NOVEMBER });
+    await expect(env.ledger()).resolves.toHaveLength(1);
+  });
+
   it('refuses every spelling of a resource that refills', async () => {
     const env = await setup();
     await expect(env.billfn.quotaProvider.recordUsage({ ...subject, resource: 'API_REQUESTS', bytes: 0 }))
@@ -635,6 +729,23 @@ describe('limits that never refill', () => {
     for (const resource of ['api_requests', 'storage']) {
       expect((await env.meter(resource))?.periodStart ?? null).toBeNull();
     }
+  });
+
+  it('shows the limit that applied before the meter lookup', async () => {
+    const base = memoryAdapter() as Adapter;
+    const env = await setup({ db: base, planKey: 'running' });
+    await env.record(1, undefined, 'storage');
+    const { billfn } = env.server({ adapter: {
+      ...base,
+      async findOne<T>(params: Parameters<Adapter['findOne']>[0]) {
+        const row = await base.findOne<T>(params);
+        // The grant has expired by then.
+        if (params.model === 'usageMeters') env.to('2027-06-02T00:00:00.000Z');
+        return row;
+      }
+    } });
+    const usage = await billfn.getUsage(subject, 'storage');
+    expect(usage.ok && usage.data.usage[0]).toMatchObject({ current: 1, limit: 100 });
   });
 
   it('commits a hold that expires right after the clock is read', async () => {

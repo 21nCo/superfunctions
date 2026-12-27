@@ -76,7 +76,7 @@ Upgrade in this order:
 3. Move every writer of those resources from `quotaProvider.recordUsage` to `billfn.recordUsage`, or to reserve and commit.
 4. Add `limitRefills` to the catalog.
 
-Processes that run different catalogs do not agree on when a limit refills, so usage recorded meanwhile can be dropped by the first refill. Stop usage writes for the resources that refill until every process has the new catalog, both when you add a rule and when you remove one.
+Processes that run different catalogs do not agree on when a limit refills, so usage recorded meanwhile can be dropped by the first refill. Stop usage writes for the resources that refill until every process has the new catalog, both when you add a rule and when you remove one. After the writes have stopped and before the switch, run `billfn.services.events.dispatch()` once: it completes interrupted reservations, which a reader on the old catalog could otherwise complete, and refill, in a new month.
 
 An older version ignores the period. It adds to the total of an earlier month, and it can refuse an account that has room in the new month. For the same reason, remove `limitRefills` from the catalog before rolling back. A meter then continues from its stored count.
 

@@ -542,8 +542,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     return entitlements ? limitRefill(resolvePlan(deps.catalog, entitlements.planKey), resource) : undefined;
   }
   /** What the meter counts in the current period. Reading it never writes a refill. */
-  function shownUsage(entitlements: BillFnEntitlementSnapshot | null, meter: StoredUsageMeter | null) {
-    return countInPeriod(meter, meter ? entitledRefill(entitlements, meter.resource) : undefined, now()).current;
+  function shownUsage(entitlements: BillFnEntitlementSnapshot | null, meter: StoredUsageMeter | null, at = now()) {
+    return countInPeriod(meter, meter ? entitledRefill(entitlements, meter.resource) : undefined, at).current;
   }
   async function readLimitRefill(billingAccountId: string, resource: string) {
     return catalogRefills(deps.catalog, resource)
@@ -623,11 +623,22 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       // Status and limit come from one entitlements read, so a grant ending between reads cannot mix them.
       const billingAccount = await findBillingAccountForSubject(deps, requireSubject(subject));
       const readMeter = async () => billingAccount && usageStorage.get({ billingAccountId: billingAccount.id, resource });
-      // A count that a newer plan has refilled must not meet an older plan's limit, so
-      // the meter is read first. Otherwise an inactive account needs no meter read.
+      // A count and a limit of different plans must not meet: when the resource can
+      // refill, the meter has to be the same before and after the entitlements read.
       const refills = catalogRefills(deps.catalog, resource);
-      const early = refills ? await readMeter() : null;
-      const entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
+      let meter = refills ? await readMeter() : null;
+      let entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
+      for (let attempt = 1; refills; attempt += 1) {
+        const before = meter;
+        meter = await readMeter();
+        if (meter?.usageRevision === before?.usageRevision && meter?.current === before?.current) {
+          break;
+        }
+        if (attempt === 50) {
+          throw createBillFnError({ code: 'BILLFN_CONFLICT', message: `Unable to check usage for ${resource} after multiple retries` });
+        }
+        entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
+      }
       if (!billingAccount || !entitlements || entitlements.status === 'inactive') {
         return {
           allowed: false,
@@ -636,7 +647,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           reason: 'subscription_inactive'
         };
       }
-      const meter = refills ? early : await readMeter();
+      if (!refills) {
+        meter = await readMeter();
+      }
       const current = shownUsage(entitlements, meter);
       const limit = entitlements.limits[resource] ?? 0;
       if (!usageFits(current, meter?.reserved ?? 0, input.requestedBytes, limit)) {
@@ -2263,14 +2276,18 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     async getUsage(subject: BillableSubject, resource?: string): Promise<BillFnUsageResponse> {
       const resolved = await resolveBillingAccountReference(deps, requireSubject(subject));
       const billingAccount = await getBillingAccountById(deps, resolved.billingAccountId);
+      const readEntitled = async () => billingAccount ? findEffectiveEntitlements(billingAccount.id) : null;
+      // When a limit can refill, the entitlements are read after the meters.
+      const refills = deps.catalog.plans.some((plan) => resource ? limitRefill(plan, resource) : plan.limitRefills);
+      const early = refills ? null : await readEntitled();
       const meters = !billingAccount ? [] : resource
         ? [await usageStorage.get({ billingAccountId: billingAccount.id, resource })]
         : await usageStorage.list(billingAccount.id);
-      // Read after the meters, as in `checkQuota`.
-      const entitlements = billingAccount ? await findEffectiveEntitlements(billingAccount.id) : null;
+      const entitlements = refills ? await readEntitled() : early;
+      const at = now();
       const usage = meters.flatMap((meter) => meter ? [{
         resource: meter.resource,
-        current: shownUsage(entitlements, meter),
+        current: shownUsage(entitlements, meter, at),
         limit: entitlements?.limits[meter.resource] ?? 0
       }] : []);
       const response: BillFnUsageResponseData = {
@@ -6861,6 +6878,10 @@ async function updateUsageMeter(
     const existing = await (inTransaction ? usageStorage.readMeter(scope) : usageStorage.readSettled(scope));
     if (pendingWrite(existing)) {
       throw RETRY_USAGE_TRANSACTION;
+    }
+    if (existing) {
+      // The database can treat names as equal that differ here, such as in trailing spaces.
+      assertLegacyUsageWrite(deps.catalog, existing.resource);
     }
 
     if (!existing) {

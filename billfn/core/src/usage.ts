@@ -167,7 +167,8 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
   // and the exact writes needed to complete them together. Readers and writers
   // finish that marker before using the meter, even after a process restart.
   // Projection inserts use stable IDs, and a reservation can leave active only once.
-  async function settle(meter: StoredUsageMeter) {
+  // Returns true when the period ended meanwhile: the marker is then still pending.
+  async function settle(meter: StoredUsageMeter): Promise<true | void> {
     const write = pendingWrite(meter);
     if (!write) {
       return;
@@ -187,8 +188,7 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
       const granted = limit != null && reservation.expiresAt > now().toISOString() &&
         await hasRoom(meter, counted.current, reserved, reservation.amount, limit);
       if (!endAttempt(meter.resource, since)) {
-        // The marker is still pending, so the caller reads the meter again.
-        return;
+        return true;
       }
       const next: StoredUsageMeter = {
         ...meter,
@@ -683,7 +683,11 @@ export function createUsageStorage({ catalog, db, namespace, now, isDuplicateRec
         orderBy: [{ field: 'pendingUsageAt', direction: 'asc' }, { field: 'id', direction: 'asc' }],
         ...page,
         namespace
-      }), settle, beforeWrite);
+      }), async (meter) => {
+        if (await settle(meter)) {
+          await readSettled(meter);
+        }
+      }, beforeWrite);
       const unexpired = await sweep((page) => findExpired(undefined, page), expire, beforeWrite);
       const failure = unsettled ?? unexpired;
       if (failure) {
