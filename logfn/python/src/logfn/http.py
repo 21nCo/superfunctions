@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from typing import Any, cast
+from urllib.parse import unquote
 
 from superfunctions.http import Middleware, Request, RequestHandler, Response, RouteContext
 
@@ -44,23 +45,20 @@ def _is_secret_header(name: str) -> bool:
 
 
 def _shown_path(path: str, params: dict[str, str]) -> str:
-    """The path without its route parameter values, which can be credentials (/share-links/{token}).
-    Every occurrence is hidden, since the values do not say where they stood. The whole path is hidden when a
-    value is not in it: a decoded "?" cuts the FastAPI path short."""
-    spans: list[tuple[int, int]] = []
-    for value in filter(None, params.values()):
-        if value not in path:
-            return REDACTED
-        start = path.find(value)
-        while start >= 0:
-            spans.append((start, start + len(value)))
-            start = path.find(value, start + 1)
-    shown, end = "", 0
-    for start, stop in sorted(spans):
-        if start > end or not shown:  # Values that overlap or touch become one marker.
-            shown += path[end:start] + REDACTED
-        end = max(end, stop)
-    return shown + path[end:]
+    """The path without the segments that hold its route parameter values, which can be credentials
+    (/share-links/{token}). The whole path is hidden when it does not say where a value stood: a value is not
+    in it (a decoded "?" cuts the FastAPI path short), one of several segments is in it twice, or it has escapes."""
+    values = [value for value in params.values() if value]
+    if values and (unquote(path) != path or any(value not in path for value in values)):
+        return REDACTED
+    for value in values:
+        if "/" in value:
+            start = path.find(value)
+            if start < 0 or path.find(value, start + 1) >= 0:
+                return REDACTED
+            _, slash, rest = path[start + len(value) :].partition("/")
+            path = path[: path.rfind("/", 0, start) + 1] + REDACTED + slash + rest
+    return "/".join(REDACTED if any(value in part for value in values) else part for part in path.split("/"))
 
 
 def get_request_logger() -> Logger | None:
@@ -161,7 +159,7 @@ def request_logger(
         request_log = root.child(correlation=correlation)
         automatic_log = request_log.child()
         automatic_log.sinks = [_one_line_sink(sink) for sink in automatic_log.sinks]
-        metadata = {"method": request.method, "path": _shown_path(request.path, context.params)}
+        metadata = {"method": request.method, "path": _shown_path(request.path, context.params) if sampled else ""}
 
         def log(message: str, **details: object) -> None:
             if sampled:

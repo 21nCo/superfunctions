@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -18,7 +19,7 @@ from superfunctions.http import (  # noqa: E402
     SetCookie,
 )
 
-from logfn.http import get_request_logger, request_logger  # noqa: E402
+from logfn.http import _shown_path, get_request_logger, request_logger  # noqa: E402
 
 TRACE = "ab" * 16
 SPAN = "cd" * 8
@@ -487,8 +488,16 @@ def test_route_parameters_are_not_logged(
         ("/a/abcd/x", {"one": "abc", "two": "bcd"}, "/a/[redacted]/x"),  # Overlapping values leave no rest.
         ("/x/aaa", {"one": "aa"}, "/x/[redacted]"),
         ("/token/token", {"one": "token"}, "/[redacted]/[redacted]"),
-        ("/links/one.json", {"name": "one", "empty": ""}, "/links/[redacted].json"),
+        ("/links/one.json", {"name": "one", "empty": ""}, "/links/[redacted]"),
         ("/links/ABC", {"id": "abc"}, "[redacted]"),
+        ("/files/xa/b/cy/raw", {"rest": "a/b/c"}, "/files/[redacted]/raw"),
+        ("/a/b/x/c/d", {"one": "a/b", "two": "c/d"}, "/[redacted]/x/[redacted]"),
+        ("/files/a/a/a", {"rest": "a/a"}, "[redacted]"),  # It can stand in two places.
+        ("/links/a%20b", {"id": "a b"}, "[redacted]"),
+        ("/links/a%2Fb", {"id": "a/b"}, "[redacted]"),
+        ("/ab/links/%61b", {"id": "ab"}, "[redacted]"),
+        ("/a%20b/links", {}, "/a%20b/links"),  # Without a value there is nothing to hide.
+        ("/a%20b/links", {"empty": ""}, "/a%20b/links"),
     ],
 )
 def test_every_parameter_value_leaves_the_path(path: str, params: dict[str, Any], shown: str) -> None:
@@ -498,6 +507,29 @@ def test_every_parameter_value_leaves_the_path(path: str, params: dict[str, Any]
     context = RouteContext(url="http://local/", method="GET", params=params)
     asyncio.run(request_logger(logger=Logger("http", [events.extend]))(request, context, ok))
     assert [event["ctx"]["path"] for event in events] == [shown, shown]
+
+
+def test_two_repeating_parameter_values_leave_the_path() -> None:
+    def calls(size: int) -> int:
+        one, two = "a" * 3 * size, "a" * size
+        seen: list[str] = []
+        sys.setprofile(lambda frame, event, arg: seen.append(event))
+        try:
+            shown = _shown_path(f"/{one}/{two}", {"one": one, "two": two})
+        finally:
+            sys.setprofile(None)
+        assert shown == "/[redacted]/[redacted]"
+        return len(seen)
+
+    assert calls(1000) == calls(10)
+
+
+def test_the_path_of_an_unsampled_request_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(path: str, params: dict[str, str]) -> str:
+        raise AssertionError("path must not be read")
+
+    monkeypatch.setattr("logfn.http._shown_path", unexpected)
+    assert asyncio.run(request_logger(sample=0)(FakeRequest(), CONTEXT, ok)).status == 200
 
 
 @pytest.mark.parametrize(
