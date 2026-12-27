@@ -241,14 +241,24 @@ export function createManagedDatafnClient<Context, Client>(
       disposal = enqueue(async () => {
         // An abort handler can request disposal before the outer fence notifies.
         listeners.clear();
+        let removalFailure: { error: unknown } | undefined;
         try {
           if (visibilityToDetach) {
             visibilityToDetach.removeEventListener("visibilitychange", onVisibilityChange);
             visibilityToDetach = undefined;
           }
-        } finally {
-          await retire();
+        } catch (error) {
+          removalFailure = { error };
         }
+        try {
+          await retire();
+        } catch (error) {
+          if (removalFailure) {
+            throw new AggregateError([removalFailure.error, error], "Managed DataFn client disposal failed");
+          }
+          throw error;
+        }
+        if (removalFailure) throw removalFailure.error;
       }).catch((error: unknown) => {
         // Allow pending cleanup to retry. Once teardown starts its outcome is final.
         if (visibilityToDetach || !owned?.teardown) disposal = undefined;

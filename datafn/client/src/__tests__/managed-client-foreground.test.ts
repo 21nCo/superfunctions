@@ -199,6 +199,33 @@ describe("managed DataFn foreground catch-up", () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
+  it("reports both cleanup failures and retries listener removal without restarting teardown", async () => {
+    const visibilitySource = new FakeVisibility();
+    const removalError = new Error("test listener removal failure");
+    const teardownError = new Error("test adapter teardown failure");
+    const removeListener = vi.spyOn(visibilitySource, "removeEventListener").mockImplementationOnce(() => {
+      throw removalError;
+    });
+    const prepareToRetire = vi.fn();
+    const dispose = vi.fn().mockRejectedValue(teardownError);
+    const manager = createManagedDatafnClient({
+      visibilitySource,
+      create: (client: string) => ({ client, prepareToRetire, dispose }),
+    });
+    await manager.transition("test-active");
+
+    const failed = manager.dispose();
+    await expect(failed).rejects.toBeInstanceOf(AggregateError);
+    await expect(failed).rejects.toMatchObject({ errors: [removalError, teardownError] });
+
+    const retry = manager.dispose();
+    await expect(retry).rejects.toBe(teardownError);
+    expect(manager.dispose()).toBe(retry);
+    expect(removeListener).toHaveBeenCalledTimes(2);
+    expect(prepareToRetire).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("runs the client's existing reconcile transport and hooks on visibility", async () => {
     const visibilitySource = new FakeVisibility();
     const reconcileFinished = deferred();
