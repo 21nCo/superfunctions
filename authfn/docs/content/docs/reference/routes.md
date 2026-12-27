@@ -73,6 +73,8 @@ The interactive [API reference](../api) renders the same data with request / res
 | `PUT` | `/auth/api-keys/{keyId}/rate-limit` | `setApiKeyRateLimit` | Set a key's own rate limit, or remove it with `null`. |
 | `GET` | `/auth/api-keys/managed/{keyId}/rate-limit` | `getManagedApiKeyRateLimit` | The same read with a root key, from a server. No session. |
 | `PUT` | `/auth/api-keys/managed/{keyId}/rate-limit` | `setManagedApiKeyRateLimit` | The same change with a root key, from a server. No session. |
+| `GET` | `/auth/api-keys/{keyId}/rate-limit/status` | `getApiKeyRateLimitStatus` | Read what is left of a key's rate limit. |
+| `GET` | `/auth/api-keys/managed/{keyId}/rate-limit/status` | `getManagedApiKeyRateLimitStatus` | The same read with a root key, from a server. No session. |
 | `POST` | `/auth/api-keys/{keyId}/rotate` | `rotateApiKey` | Issue a key that replaces this one — secret returned once. |
 | `DELETE` | `/auth/api-keys/{keyId}` | `revokeApiKey` | Revoke an API key. |
 
