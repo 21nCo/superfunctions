@@ -164,8 +164,17 @@ export function createViewerResolver(
     shouldCache: (descriptor) => descriptor.state === 'ready' && descriptor.source.mode !== 'placeholder',
     wrapLoader: (load) => async (request) => {
       const response = await load(request);
-      checkDescriptorRequest(response.descriptor, request);
-      return response;
+      const fields = Object.getOwnPropertyDescriptors(response);
+      if (!Object.hasOwn(fields, 'descriptor')) {
+        throw new TypeError('A scoped viewer loader must return its own descriptor field');
+      }
+      const descriptor = { ...response.descriptor };
+      checkDescriptorRequest(descriptor, request);
+      // Keep the wrapper's own fields for the cache's binding and expiry checks.
+      return Object.defineProperties({}, {
+        ...fields,
+        descriptor: { value: descriptor, enumerable: fields.descriptor.enumerable },
+      }) as typeof response;
     },
   });
   let disposed = false;

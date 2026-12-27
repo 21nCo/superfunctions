@@ -237,6 +237,39 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
   });
 
+  it('stores the checked snapshot when the wrapper and descriptor getters change', async () => {
+    const { cache, resolve, resolver } = setup();
+    const valid = render(request);
+    const wrong = render({ ...request, fileId: 'file_other' });
+    const readFile = vi.fn(() => wrong.fileId).mockReturnValueOnce(valid.fileId);
+    const descriptor = { ...valid, get fileId() { return readFile(); } };
+    const readDescriptor = vi.fn(() => wrong).mockReturnValueOnce(descriptor);
+    resolve.mockResolvedValueOnce({ get descriptor() { return readDescriptor(); } });
+
+    expect(await resolver.resolve(request)).toEqual(valid);
+    expect(await resolver.resolve(request)).toEqual(valid);
+    expect(cache.size).toBe(1);
+    expect(readDescriptor).toHaveBeenCalledOnce();
+    expect(readFile).toHaveBeenCalledOnce();
+    expect(resolve).toHaveBeenCalledOnce();
+    resolver.dispose();
+  });
+
+  it('leaves the cache empty when a changing getter first returns a mismatch', async () => {
+    const { cache, resolve, resolver } = setup();
+    const valid = render(request);
+    const readDescriptor = vi.fn(() => valid)
+      .mockReturnValueOnce(render({ ...request, versionId: 'ver_second' }));
+    resolve.mockResolvedValueOnce({ get descriptor() { return readDescriptor(); } });
+
+    await expect(resolver.resolve(request)).rejects.toThrow('does not match the requested file, version or intent');
+    expect(cache.size).toBe(0);
+    expect(readDescriptor).toHaveBeenCalledOnce();
+    expect(await resolver.resolve(request)).toEqual(valid);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    resolver.dispose();
+  });
+
   it.each([
     { name: 'guest preview', input: request },
     { name: 'local-preferring preview', input: { ...request, preferLocal: true } },
