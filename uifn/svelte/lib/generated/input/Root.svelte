@@ -7,7 +7,7 @@
   import { SvelteTypedText } from '../../internal/typed-text.js';
   import { InputDefinition } from './definition.js';
 
-  type Props = SveltePrimitiveRootProps<InputProps, 'input'>;
+  type Props = SveltePrimitiveRootProps<Omit<InputProps, 'value'> & { value?: InputProps['value'] | null }, 'input'>;
   let { value = $bindable(), value: given, oninput, children, render, ref = $bindable(null), ...rest }: Props = $props();
   const typedText = new SvelteTypedText();
   const handleInput = (event: Event) => {

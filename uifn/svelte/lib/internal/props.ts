@@ -249,12 +249,16 @@ export function createSveltePartAction(
       // to the text it shows first.
       const textarea = node.localName === 'textarea' ? node as HTMLTextAreaElement : undefined;
       const nextDefault = String(defaultValue ?? '');
+      const { value: nextValue = null } = attributes;
       if (textarea && textarea.defaultValue !== nextDefault) {
-        // An untouched textarea shows its default. Setting the text it has keeps it, and the caret, where they are.
-        if (attributes.value !== undefined && textarea.value === textarea.defaultValue) textarea.value = textarea.defaultValue;
+        // A reset made the textarea pristine again. Let it follow the new default when it owns the old text.
+        const followsResetDefault = typedText?.wasReset && typedText.isOwn(nextValue);
+        // Otherwise preserve the live value and caret when the app gives a value.
+        if (nextValue !== null && !followsResetDefault && textarea.value === textarea.defaultValue) {
+          textarea.value = textarea.defaultValue;
+        }
         textarea.defaultValue = nextDefault;
       }
-      const { value: nextValue = null } = attributes;
       if (holdsText(node, attributes.type)) {
         const field = node as HTMLInputElement;
         // An untouched field follows its default, which the renderer sets after this. Once the app took the text away it

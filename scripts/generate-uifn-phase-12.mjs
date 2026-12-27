@@ -154,6 +154,7 @@ function rootComponent(primitive) {
     && primitive.controlledModel?.changeEvents?.includes('NATIVE_CHANGE')
     && (element === 'input' || element === 'textarea');
   if (name === 'Button') return buttonRootComponent();
+  const rootInputs = nativeInput ? `Omit<${input}, 'value'> & { value?: ${input}['value'] | null }` : input;
   const adapterOnlyBindings = primitive.name === 'FileUpload'
     ? ` & { files?: Parameters<NonNullable<${input}['onFilesChange']>>[0] }`
     : '';
@@ -199,7 +200,7 @@ function rootComponent(primitive) {
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
 ${earlyEdit.importLine}${nativeInput ? "  import { callInputHandler, emptyTextField } from '../../internal/props.js';\n  import { SvelteTypedText } from '../../internal/typed-text.js';\n" : ''}  import { ${name}Definition } from './definition.js';
 
-  type Props = SveltePrimitiveRootProps<${input}, '${element}'>${adapterOnlyBindings};
+  type Props = SveltePrimitiveRootProps<${rootInputs}, '${element}'>${adapterOnlyBindings};
   let { ${destructured.join(', ')} }: Props = $props();
 ${handlers}${handlers && nativeHandler ? '\n' : ''}${nativeHandler}
   const runtimeProps = $derived({ ${runtimeEntries.join(', ')} });

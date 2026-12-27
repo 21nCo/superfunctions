@@ -124,6 +124,21 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
       },
     );
 
+    it.runIf(element === 'textarea').each(['bind', 'value'] as const)(
+      'follows a new default without writing the live value after resetting its own text (%s)',
+      async (mode) => {
+        const { setField } = await show({ mode, field: { defaultValue: 'start' } });
+        await type('draft');
+        await reset();
+        expect([shown(), appText()]).toEqual(['start', 'draft']);
+
+        const watched = watchWrites(field());
+        await setField({ defaultValue: 'updated' });
+        expect([shown(), appText()]).toEqual(['updated', 'draft']);
+        expect(watched.writes).toEqual([]);
+      },
+    );
+
     it('keeps typed text when the app cancels the reset', async () => {
       const { update, swap } = await show({ mode: 'bind', field: { defaultValue: 'start' }, cancelReset: true });
       await type('typed');

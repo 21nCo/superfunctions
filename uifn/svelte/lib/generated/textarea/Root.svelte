@@ -7,7 +7,7 @@
   import { SvelteTypedText } from '../../internal/typed-text.js';
   import { TextareaDefinition } from './definition.js';
 
-  type Props = SveltePrimitiveRootProps<TextareaProps, 'textarea'>;
+  type Props = SveltePrimitiveRootProps<Omit<TextareaProps, 'value'> & { value?: TextareaProps['value'] | null }, 'textarea'>;
   let { value = $bindable(), value: given, oninput, children, render, ref = $bindable(null), ...rest }: Props = $props();
   const typedText = new SvelteTypedText();
   const handleInput = (event: Event) => {
