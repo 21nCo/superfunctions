@@ -2734,6 +2734,33 @@ describe('mutation windows, replaced references and regained references (PR #308
     expect(source.match(/provider !== 'apple' && readMutationStartedAt\(/g)).toBeNull();
   });
 
+  it.each([
+    { site: 'a skipped event', status: 'active', second: '00.500', windowOpen: true },
+    { site: 'a skipped event', status: 'active', second: '00.500', windowOpen: false },
+    { site: 'a window reconcile', status: 'active', second: '02.000', windowOpen: true },
+    { site: 'a skipped retired-price apply', status: 'canceled', second: '00.500', windowOpen: true },
+    { site: 'a skipped retired-price apply', status: 'canceled', second: '00.500', windowOpen: false }
+  ] as const)('links the charge a retired-price notice names through $site only inside a window (open: $windowOpen)', async ({ status, second, windowOpen }) => {
+    const name = 'retired_site';
+    const chargeId = `pay_${name}`;
+    const env = await committedMutation(name, {
+      chargeless: true, retirePrice: true, read: recoveringRead({ value: false }, 'throws', 'active')
+    });
+    if (!windowOpen) {
+      await deliver(env.billfn, [at(name, 'closing', 'active', '02.000')]);
+    }
+    expect(Boolean((await env.stored()).metadata?.billfnProviderMutationStartedAt)).toBe(windowOpen);
+
+    await deliver(env.billfn, [at(name, 'retained', 'canceled', '02.500', { chargeId, withSubscription: false })]);
+    await deliver(env.billfn, [at(name, 'naming', status, second, { chargeId })]);
+
+    const stored = await env.stored();
+    expect(stored).toMatchObject({ status: 'active', providerSubscriptionId: `sub_${name}` });
+    expect(stored.providerChargeId ?? null).toBe(windowOpen ? chargeId : null);
+    const retained = await env.db.findMany<BillFnUnlinkedWebhookEvent>({ model: 'unlinkedWebhookEvents', where: [], namespace: 'billfn' });
+    expect(retained.map((row) => [row.providerEventId, row.status !== 'unlinked'])).toEqual([[`evt_${name}_retained`, windowOpen]]);
+  });
+
   it('links the charge a signed window notice names on a retired chargeless subscription, so a retained revocation is replayed', async () => {
     const name = 'retired_link';
     const chargeId = `pay_${name}`;
