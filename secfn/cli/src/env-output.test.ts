@@ -82,6 +82,7 @@ async function pullPausedMidWrite() {
         await handle.write("SERVICE_");
         midWrite();
         await paused;
+        await handle.write(PULLED.slice("SERVICE_".length));
       });
       return handle;
     });
