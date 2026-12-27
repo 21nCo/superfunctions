@@ -120,11 +120,12 @@ Here `api_requests` allows 1,000 per month and `storage` never refills. `createB
 - Usage counts in the month in which it is committed or recorded. `getUsage`, `GET /usage` and `quotaProvider` show the count of the present month.
 - A hold that is open when the month ends keeps its room in the new month until it is committed, released or expired. A commit then counts in the new month.
 - A changed limit or plan applies to the count of the present month. A raise gives room at once. After a cut below the count, new reservations are refused until the next month.
+- The refill rule applies as soon as the catalog has it. A paid account's limit is stored with its entitlements: after you change a limit in the catalog, call `recomputeEntitlements` for the accounts that should get it at once.
 - When a limit starts to refill, its old total no longer counts. When it stops refilling, the count continues from where it is.
 - A repeated idempotency key still counts once in a later month.
 - A server whose clock is a few seconds behind counts in the month the meter already has.
 
-Upgrade every process that writes usage meters before the catalog uses `limitRefills`. An older version adds to the total of an earlier month. See the [upgrade order](/docs/reference/schema#schema-9-to-10-limits-that-refill).
+Upgrade every process that records, reserves or reads usage, or checks quotas, before the catalog uses `limitRefills`. An older version adds to the total of an earlier month and checks quotas against it. See the [upgrade order](/docs/reference/schema#schema-9-to-10-limits-that-refill).
 
 Reservation and recording methods are server APIs. Apply [schema version 10](/docs/reference/schema#schema-9-to-10-limits-that-refill) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
 

@@ -6796,10 +6796,21 @@ async function incrementUsage(deps: ServiceDeps, billingAccountId: string, resou
       // outside the transaction so a PostgreSQL statement error can't abort it.
       const meter = await storage.readSettled({ billingAccountId, resource });
       // Read outside the transaction too: it can hold the only connection.
-      const refill = await deps.readLimitRefill(billingAccountId, meter?.resource ?? resource);
+      const storedResource = meter?.resource ?? resource;
+      const refill = await deps.readLimitRefill(billingAccountId, storedResource);
       try {
         await deps.db.transaction(async (transaction) => {
-          const tx = { ...deps, db: transaction as unknown as Adapter, readLimitRefill: async () => refill };
+          const tx: ServiceDeps = {
+            ...deps,
+            db: transaction as unknown as Adapter,
+            async readLimitRefill(_account, stored) {
+              // Another writer created the meter in another spelling, which can have another rule.
+              if (stored !== storedResource) {
+                throw RETRY_USAGE_TRANSACTION;
+              }
+              return refill;
+            }
+          };
           const { appliedAmount, timestamp } = await updateUsageMeter(tx, billingAccountId, resource, amount, { inTransaction: true });
           if (appliedAmount !== 0) {
             await appendUsageLedgerEntry(tx, billingAccountId, resource, appliedAmount, timestamp);

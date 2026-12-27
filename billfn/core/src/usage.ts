@@ -175,7 +175,7 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
       const reservation = write.reservation;
       const { limit, refill } = reservation.expiresAt <= now().toISOString() ? { limit: null } :
         await readUsageLimit(reservation.billingAccountId, reservation.resource, write.requestedResource);
-      // The period can end after the marker was written. This write then refills.
+      // The write that decides the admission also refills.
       const { counted } = countNow(meter, refill);
       const reserved = meter.reserved ?? 0;
       const granted = limit != null && reservation.expiresAt > now().toISOString() &&
@@ -398,18 +398,13 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         }
         return { result: undefined };
       }
-      // Usage counts in the period in which it is committed. A release counts nothing.
-      const { counted, timestamp } = countNow(
-        meter, action === 'commit' ? await readLimitRefill(scope.billingAccountId, scope.resource) : undefined
-      );
-      if (action === 'commit' && reservation.expiresAt <= timestamp) {
+      if (action === 'commit' && reservation.expiresAt <= now().toISOString()) {
         throw reservationConflict('Usage reservation has expired');
       }
       const committed = action === 'commit' ? amount ?? reservation.amount : 0;
       if (committed > reservation.amount) {
         throw createBillFnError({ code: 'BILLFN_VALIDATION_ERROR', message: 'amount exceeds the reserved amount' });
       }
-      const nextCurrent = addUsage(counted.current, committed);
       // Summing the remaining holds avoids carrying rounding error forward
       // when removing a large hold from a total that includes smaller ones.
       const remaining = await db.findMany<Reservation>({
@@ -417,6 +412,11 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         where: [...scopeWhere(scope), eq('status', 'active'), { field: 'id', operator: 'ne', value: id }],
         namespace
       });
+      // Usage counts in the period in which it is committed. A release counts nothing.
+      const refill = action === 'commit' ? await readLimitRefill(scope.billingAccountId, scope.resource) : undefined;
+      // No query may follow: the period could end while it runs.
+      const { counted, timestamp } = countNow(meter, refill);
+      const nextCurrent = addUsage(counted.current, committed);
       const ledger = committed > 0 ? {
         ...scope, id: `ulg_${id}`, amount: committed, createdAt: timestamp
       } : undefined;
@@ -599,7 +599,8 @@ export function createUsageStorage({ db, namespace, now, isDuplicateRecordError,
         return {
           result: { reservationId: id, granted },
           change: {
-            counted,
+            // The count stays: only the check behind the marker may refill, by the
+            // plan that also gives the limit it decides with.
             write: granted ? { kind: 'admit', reservation, requestedResource: scope.resource } : { kind: 'reserve', reservation },
             async recover() {
               const settled = await findReservation(id);

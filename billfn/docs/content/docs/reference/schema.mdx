@@ -72,10 +72,10 @@ Add the nullable string column `periodStart` to `usageMeters` and update the ORM
 Upgrade in this order:
 
 1. Add the column.
-2. Upgrade every process that writes usage meters.
+2. Upgrade every process that records, reserves or reads usage, or checks quotas.
 3. Add `limitRefills` to the catalog.
 
-An older version ignores the period and adds to the total of an earlier month. For the same reason, remove `limitRefills` from the catalog before rolling back. A meter then continues from its stored count.
+An older version ignores the period. It adds to the total of an earlier month, and it can refuse an account that has room in the new month. For the same reason, remove `limitRefills` from the catalog before rolling back. A meter then continues from its stored count.
 
 ### Schema 8 to 9 (usage reservations)
 

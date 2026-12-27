@@ -64,14 +64,19 @@ async function setup({ db = memoryAdapter() as Adapter, planKey = 'ten', start =
 const withoutTransactions = (db: Adapter): Adapter =>
   ({ ...db, capabilities: { ...db.capabilities, transactions: { ...db.capabilities.transactions, supported: false } } });
 
-/** Runs `hook` before or after each write of a model. */
-function hookWrites(base: Adapter, hooks: {
+/** Runs hooks around the calls for a model. */
+function hookCalls(base: Adapter, hooks: {
+  beforeFindMany?: (model: string) => void | Promise<void>;
   beforeCreate?: (model: string) => void | Promise<void>;
   beforeUpdate?: (model: string) => void | Promise<void>;
   afterUpdate?: (model: string, data: Record<string, any>) => void | Promise<void>;
 }): Adapter {
   return {
     ...base,
+    async findMany<T>(params: Parameters<Adapter['findMany']>[0]): Promise<T[]> {
+      await hooks.beforeFindMany?.(params.model);
+      return base.findMany<T>(params);
+    },
     async create<T>(params: Parameters<Adapter['create']>[0]): Promise<T> {
       await hooks.beforeCreate?.(params.model);
       return base.create<T>(params);
@@ -118,7 +123,7 @@ describe('limits that refill each calendar month', () => {
     const base = memoryAdapter() as Adapter;
     let waiting: (() => void)[] | undefined;
     const env = await setup({
-      db: transactions ? base : hookWrites(withoutTransactions(base), {
+      db: transactions ? base : hookCalls(withoutTransactions(base), {
         // Both writers have read the old total before either one writes.
         async beforeUpdate(model) {
           if (model !== 'usageMeters' || !waiting) return;
@@ -169,7 +174,7 @@ describe('limits that refill each calendar month', () => {
     let failing: (() => Promise<void>) | undefined;
     const base = withoutTransactions(memoryAdapter() as Adapter);
     const env = await setup({ db: base });
-    const writer = env.server({ adapter: hookWrites(base, {
+    const writer = env.server({ adapter: hookCalls(base, {
       async beforeCreate(model) {
         if (model === 'usageLedger') await failing?.();
       }
@@ -215,7 +220,7 @@ describe('limits that refill each calendar month', () => {
 
   it('decides an admission in the new month when the old one ends before the second limit check', async () => {
     let fenced: (() => void) | undefined;
-    const env = await setup({ db: hookWrites(memoryAdapter() as Adapter, {
+    const env = await setup({ db: hookCalls(memoryAdapter() as Adapter, {
       afterUpdate(model, data) {
         if (model === 'usageMeters' && data.pendingUsage?.kind === 'admit') fenced?.();
       }
@@ -228,13 +233,68 @@ describe('limits that refill each calendar month', () => {
     await expect(env.reserve('test-new-room', 4)).resolves.toMatchObject({ granted: true });
   });
 
+  it('decides an admission by the plan that applies behind the marker, without losing the count', async () => {
+    let fenced: (() => Promise<void>) | undefined;
+    const env = await setup({ db: hookCalls(memoryAdapter() as Adapter, {
+      async afterUpdate(model, data) {
+        if (model === 'usageMeters' && data.pendingUsage?.kind === 'admit') await fenced?.();
+      }
+    }) });
+    await env.record(8);
+    env.to(DECEMBER);
+    fenced = () => env.changePlan('running');
+    await expect(env.reserve('test-plan-change', 3)).resolves.toMatchObject({ granted: false });
+    await expect(env.meter()).resolves.toMatchObject({ current: 8, periodStart: NOVEMBER });
+  });
+
+  it('counts a commit in the new month when the old one ends while its holds are read', async () => {
+    let reading: (() => void) | undefined;
+    const env = await setup({ start: LAST_OF_NOVEMBER, db: hookCalls(memoryAdapter() as Adapter, {
+      beforeFindMany(model) {
+        if (model === 'usageReservations') reading?.();
+      }
+    }) });
+    await env.record(4);
+    const { reservationId } = await env.reserve('test-commit-midnight', 3);
+    reading = () => env.to(DECEMBER);
+    await env.billfn.commitUsage(reservationId);
+    await expect(env.meter()).resolves.toMatchObject({ current: 3, reserved: 0, periodStart: DECEMBER });
+    expect((await env.ledger()).at(-1)).toMatchObject({ amount: 3, createdAt: DECEMBER });
+  });
+
+  it('follows the stored spelling when a meter appears before the legacy transaction', async () => {
+    const base = memoryAdapter() as Adapter;
+    // Compares resources without case, as some databases do.
+    const ignoringCase = (find: Adapter['findOne']): Adapter['findOne'] => async <T>(params: Parameters<Adapter['findOne']>[0]) =>
+      await find<T>(params) ?? await find<T>({ ...params, where: params.where.map((clause) =>
+        clause.field === 'resource' ? { ...clause, value: String(clause.value).toLowerCase() } : clause) });
+    let created = false;
+    const env = await setup({ db: {
+      ...base,
+      findOne: ignoringCase(base.findOne.bind(base)),
+      transaction: (async (run: Parameters<Adapter['transaction']>[0]) => {
+        if (!created) {
+          created = true;
+          await base.create({ model: 'usageMeters', namespace, data: {
+            id: 'test-other-spelling', billingAccountId, resource: 'storage', current: 7, updatedAt: NOVEMBER
+          } });
+        }
+        return base.transaction((tx) => run({ ...tx, findOne: ignoringCase(tx.findOne.bind(tx)) }));
+      }) as Adapter['transaction']
+    } });
+    const catalog = { plans: [{ ...plan('ten', 10), limits: { storage: 100, STORAGE: 10 }, limitRefills: { STORAGE: 'calendar_month' as const } }] };
+    await env.server({ catalog }).billfn.quotaProvider.recordUsage({ ...subject, resource: 'STORAGE', bytes: 3 });
+    await expect(env.meter('storage')).resolves.toMatchObject({ current: 10 });
+    expect((await env.meter('storage'))?.periodStart ?? null).toBeNull();
+  });
+
   it.each([
     ['usageLedger', 'reader'], ['usageLedger', 'writer'], ['usageReservations', 'reader'], ['usageReservations', 'writer']
   ])('completes a refill once when the process stops before its %s row (next: %s)', async (stopped, next) => {
     const env = await setup();
     await env.record(10);
     env.to(DECEMBER);
-    const stopping = env.server({ adapter: hookWrites(env.db, {
+    const stopping = env.server({ adapter: hookCalls(env.db, {
       beforeCreate(model) {
         if (model === stopped) throw new Error('test process stopped');
       }

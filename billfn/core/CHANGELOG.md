@@ -11,9 +11,9 @@
   quota provider. Existing rows need no backfill.
 - A plan limit can refill on the first of each calendar month (UTC): list it in
   the plan's `limitRefills`, for example `{ api_requests: 'calendar_month' }`.
-  Other limits keep their running total. Upgrade every process that writes usage
-  meters before a catalog uses `limitRefills`, because an older version adds to
-  the total of an earlier month.
+  Other limits keep their running total. Upgrade every process that records,
+  reserves or reads usage, or checks quotas, before a catalog uses
+  `limitRefills`: an older version keeps using the total of an earlier month.
 - `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
   an action runs, so concurrent callers cannot both take the last room. A hold
   expires after 15 minutes unless you set `ttlSeconds`.
