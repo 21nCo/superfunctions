@@ -15,6 +15,7 @@ type Step =
   | {
     kind: 'two-factor';
     challengeId: string;
+    expiresAt: number | undefined;
     restartAt: 'password' | 'email';
     complete: AuthFnSignInClient['completeTwoFactorChallenge'];
   };
@@ -102,17 +103,23 @@ export function createAuthFnSignInModel(
     if (!result.ok) {
       const { code, details } = result.error;
       const challengeId = details?.challengeId;
-      // The server includes the challenge ID when the challenge itself is invalid or expired.
-      if (step.kind === 'two-factor' && (code === 'AUTHFN_NOT_FOUND' ||
-        (code === 'AUTHFN_2FA_INVALID_CODE' && challengeId === step.challengeId))) {
-        step = { kind: step.restartAt };
-        return 'two-factor-restart-required';
+      if (step.kind === 'two-factor') {
+        // Python uses the same detail-free error for a wrong code and an expired challenge.
+        const expiredWithoutDetails = challengeId === undefined && details?.userId === undefined &&
+          step.expiresAt !== undefined && step.expiresAt <= Date.now();
+        if (code === 'AUTHFN_NOT_FOUND' ||
+          (code === 'AUTHFN_2FA_INVALID_CODE' && (challengeId === step.challengeId || expiredWithoutDetails))) {
+          step = { kind: step.restartAt };
+          return 'two-factor-restart-required';
+        }
       }
       if ((step.kind === 'password' || step.kind === 'email-code') && code === 'AUTHFN_2FA_REQUIRED' &&
         typeof challengeId === 'string' && challengeId.trim()) {
+        const expiresAt = details?.expiresAt;
         step = {
           kind: 'two-factor',
           challengeId,
+          expiresAt: typeof expiresAt === 'string' ? Date.parse(expiresAt) : undefined,
           restartAt: step.kind === 'password' ? 'password' : 'email',
           complete: bindRegionalChallengeCompletion(result, (input) => client.completeTwoFactorChallenge(input))
         };

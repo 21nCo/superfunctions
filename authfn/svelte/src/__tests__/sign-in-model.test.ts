@@ -1,6 +1,6 @@
 import { createAuthFnClient, createAuthFnRegionalClient, createAuthFnSignInModel, type AuthFnSession, type AuthFnSignInOptions, type AuthFnSignInState } from '@authfn/client';
 import { get } from 'svelte/store';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createAuthFnSignInStore } from '../index.js';
 
 const email = 'test-user@example.test';
@@ -150,6 +150,37 @@ describe('@authfn/svelte sign-in store', () => {
       await store.submitEmailCode(code);
     }
     expect(onRedirect).toHaveBeenCalledExactlyOnceWith(session);
+  });
+
+  it.each([
+    { method: 'password', primaryStep: 'password' },
+    { method: 'email-otp', primaryStep: 'email' }
+  ])('retries a live Python challenge and restarts $method at expiry', async ({ method, primaryStep }) => {
+    const now = Date.now();
+    const expiry = now + 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    onTestFinished(() => clock.mockRestore());
+    const harness = createHarness();
+    const { store, replies, requests, onRedirect } = harness;
+    if (method === 'email-otp') await openEmailCode(harness);
+    replies.push(failure('AUTHFN_2FA_REQUIRED', 401, {
+      challengeId,
+      expiresAt: new Date(expiry).toISOString().replace('Z', '+00:00')
+    }));
+    if (method === 'password') await store.submitPassword(credentials);
+    else await store.submitEmailCode(code);
+    expect(get(store)).toEqual({ step: 'two-factor', pending: false, error: null });
+
+    replies.push(failure('AUTHFN_2FA_INVALID_CODE', 400), failure('AUTHFN_2FA_INVALID_CODE', 400));
+    await store.submitTwoFactorCode(code);
+    expect(get(store)).toEqual({ step: 'two-factor', pending: false, error: 'invalid-two-factor-code' });
+
+    clock.mockReturnValue(expiry);
+    await store.submitTwoFactorCode(code);
+    expect(get(store)).toEqual({ step: primaryStep, pending: false, error: 'two-factor-restart-required' });
+    await store.submitTwoFactorCode(code);
+    expect(requests().filter(({ path }) => path === '/auth/2fa/challenge')).toHaveLength(2);
+    expect(onRedirect).not.toHaveBeenCalled();
   });
 
   it.each([
