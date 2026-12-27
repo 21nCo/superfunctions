@@ -11,6 +11,7 @@ import {
   type AdminOperationRequest,
   type AdminOperationResult,
 } from "@superfunctions/admin";
+import { safeScanHandler } from "./domain-service.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -325,7 +326,7 @@ export function createSecFnAdminAdapter(service: SecFnAdminService): AdminCapabi
     "secfn.secret-set-members.update": bind(service.updateSecretSetMember),
     "secfn.secret-set-members.remove": bind(service.removeSecretSetMember),
     "secfn.audit-events.list": bind(service.listAuditEvents),
-    "secfn.scanner.scan-content": bind(service.scanContent),
+    "secfn.scanner.scan-content": bind(safeScanHandler(service.scanContent)),
     "secfn.rate-limits.check": bind(service.checkRateLimit),
   });
 }
