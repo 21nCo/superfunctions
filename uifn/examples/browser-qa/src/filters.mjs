@@ -19,6 +19,7 @@ export function parseFilters(argv) {
     selectionOnly: false,
     dataDisplayOnly: false,
     shellOnly: false,
+    noFlashOnly: false,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -36,19 +37,21 @@ export function parseFilters(argv) {
       else if (inlineKey === "selection-only") filters.selectionOnly = true;
       else if (inlineKey === "data-display-only") filters.dataDisplayOnly = true;
       else if (inlineKey === "shell-only") filters.shellOnly = true;
+      else if (inlineKey === "no-flash-only") filters.noFlashOnly = true;
       else filters[inlineKey] = inlineValue;
       continue;
     }
     if (!arg.startsWith("--")) continue;
     const key = arg.slice(2);
-    if (key === "list-shards" || key === "shape-only" || key === "controls-only" || key === "overlays-only" || key === "selection-only" || key === "data-display-only" || key === "shell-only") {
+    if (key === "list-shards" || key === "shape-only" || key === "controls-only" || key === "overlays-only" || key === "selection-only" || key === "data-display-only" || key === "shell-only" || key === "no-flash-only") {
       if (key === "list-shards") filters.listShards = true;
       else if (key === "shape-only") filters.shapeOnly = true;
       else if (key === "controls-only") filters.controlsOnly = true;
       else if (key === "overlays-only") filters.overlaysOnly = true;
       else if (key === "selection-only") filters.selectionOnly = true;
       else if (key === "data-display-only") filters.dataDisplayOnly = true;
-      else filters.shellOnly = true;
+      else if (key === "shell-only") filters.shellOnly = true;
+      else filters.noFlashOnly = true;
       continue;
     }
     const value = argv[index + 1];

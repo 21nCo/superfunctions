@@ -407,6 +407,79 @@ Posts `{"events": [...]}` to `url` in batches.
   untruncated event (linear in its size; about 0.5-1.2 s for a 10 MiB
   message), so keep very large payloads out of log calls.
 
+#### Keep events across page loads (`offlineBuffer: "indexeddb"`)
+
+By default undelivered events wait in memory and are gone when the page closes.
+A browser app can store them in IndexedDB instead:
+
+```typescript
+const http = sinkHttp({
+  url: "https://collector.example.com/ingest",
+  auth: { token },
+  offlineBuffer: "indexeddb",
+  offlineKey: accountId, // stored as is: an id, never a secret
+});
+```
+
+- Events are stored before they are sent, already redacted, and only the exact
+  events the collector accepted are removed. A new sink for the same queue
+  sends what an earlier page left behind after `flushIntervalMs`, or on
+  `flush()`.
+- Delivery is at least once. The collector can receive an event twice: when
+  two tabs share a queue, or when the page closes between the response and the
+  removal.
+- When delivery fails after all attempts, the events stay stored, `onError` is
+  called, and the sink tries again after 30 seconds (or `flushIntervalMs` when
+  that is longer), on `flush()`, or on the next page load.
+- `flush()` and `close()` reject when events could not be stored, sent or
+  removed after sending. After a failed `close()` the sink accepts no new
+  events, but `close()` can be called again.
+- `flush()` and `close()` cover every event stored before the call and the
+  events the sink itself accepted before it. When tabs share a queue, they may
+  also cover, and reject for, an event that another tab stores around the call.
+- While `flush()` cannot read the store, `onError` is called for the first
+  failure only, so it may call `flush()` itself. The others go to
+  `console.error`, and each `flush()` still rejects.
+- A collector that answers 400, 413 or 422 may refuse the content of an event.
+  The batch is split until the refused events are alone, and the others are
+  delivered. After ten refusals that leave events stored, with no acceptance
+  between them, delivery pauses. The next delivery resumes after those rows.
+  A refused event stays stored and is retried like a failed delivery. A proxy can
+  give the same answer for a reason that passes. Until it is accepted or
+  displaced by newer events, `flush()` and `close()` reject, and new events
+  wait up to 30 seconds (or `flushIntervalMs` when that is longer) for the
+  next try.
+- When your collector uses one of these statuses only for events it will never
+  accept, list it: `permanentRejections: [422]`. An event refused alone with
+  that status is then dropped as `delivery_failed`.
+- The queue keeps the newest `maxQueue` events, counted over all tabs that share
+  it. The sink whose write exceeds the limit counts the drop (`queue_full`), and
+  `stats().queued` includes the stored events as of its last access.
+- A queue belongs to `url` plus `offlineKey`. A sink with `auth`, `headers` or
+  a url with a query or fragment must set `offlineKey`; use one per account, and
+  per destination when headers or a secret select it, so that no event is sent
+  with another account's credentials or to another project. The path is stored
+  too, so do not use this mode with a secret in the path. The query is stored
+  only as a hash, and another query is another queue.
+- `sinkHttp` throws for a url parameter named like a credential (`token`,
+  `sid`, or a name in `redact.keys`): it could be a secret or select the
+  destination. Send a secret in `auth` or `headers`. When the value is public,
+  add the parameter in a custom `fetch` and make it part of `offlineKey`.
+- Requests are made with `credentials: "omit"`: the browser's cookies can belong
+  to another account by the time stored events are sent. Authenticate with
+  `auth` or `headers`. A custom `fetch` must keep this setting.
+- `sinkHttp` throws when IndexedDB is not available, as in server-side
+  rendering. Events that cannot be stored later (for example on a full disk)
+  are lost and not sent: the storage error goes to `onError`, and the promise
+  returned by the sink call rejects. The sink's `stats()` leaves them out; a
+  logger counts them as `sink_failed`.
+- An event logged just before the page closes can be lost while its write is
+  still running.
+- Events that `onDrop`, `onError` or `fetch` log synchronously to the same sink
+  are stored too, and count towards `maxQueue`. They are sent after
+  `flushIntervalMs` or with other events, and neither callback is called when
+  only such events are lost.
+
 ## Other stages
 
 - `enrichContext(static, dynamic?)`: adds fields; event context wins.
