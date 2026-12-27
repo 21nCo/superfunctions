@@ -38,9 +38,8 @@ function resolveTarget(
 }
 
 /**
- * Moves native focus to the item part with this id and key. Ids drop every character but Latin letters and digits, so
- * items can share one; the key each item part carries in `data-value` tells them apart. An app can replace that
- * attribute; the id alone then finds the item.
+ * Moves native focus to the item part with this id and key. An app can give two items the same id; the key each item
+ * part carries in `data-value` tells them apart. An app can replace that attribute too; the id alone then finds the item.
  */
 export function focusUIFnItem(event: UIFnPartEvent | undefined, id: string, key: string): void {
   const currentTarget = event?.currentTarget as UIFnFocusableCurrentTarget | null | undefined;

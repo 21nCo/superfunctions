@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.44
+
+- Listbox: the arrow keys, Home and End move focus with the highlight, so the keyboard reaches every item and the item scrolls into view. CheckboxGroup, SegmentGroup and ToggleGroup do the same.
+- RadioGroup and SegmentGroup: an arrow key moves focus to the next enabled item and chooses it, as in a native radio group, and reports the new value once. All four arrow keys work whatever the orientation. A read-only group moves focus only. Home and End move focus without choosing.
+- These keys no longer scroll the page as well, and with Control, Alt or Meta held they are left to the browser.
+- Selection items have their own element id when their keys differ only in characters an id drops, such as two Cyrillic keys or `key` and `KEY`, so `aria-activedescendant` names the right one. The ids of other items stay as they were.
+- Typing in a Listbox moves focus only while the list is still enabled and not destroyed after the highlight moves.
+- Select and Listbox: Control+Alt with a punctuation key is a shortcut, not typed text, on browsers that report it as AltGr (Firefox on Windows), when the Alt key was pressed at the control. When it was pressed elsewhere the two cannot be told apart, and the character counts as typed.
+
 ## 0.0.43
 
 - Toast's `toasts` input stays in sync after the controller is created. A toast added to the list is shown or queued like one in the initial list, with its politeness, announcement and timer; a changed one is patched in place; a removed one is dismissed with the reason `controlled`, which `onDismiss` receives. A toast already dismissed does not return while the list still holds it, and a toast added through `actions.add` is left alone when its id was never in the list. A removed toast that was still queued is dismissed the same way, without being shown.

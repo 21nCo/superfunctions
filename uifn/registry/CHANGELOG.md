@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.44
+
+- Refresh the catalog for the arrow-key focus and item id fixes in @uifn/core.
+
 ## 0.0.43
 
 - Refresh the catalog for the controlled Toast list in @uifn/core.
