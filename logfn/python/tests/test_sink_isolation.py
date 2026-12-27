@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from logfn import SinkConsole, SinkHttp, create_logger, redact
+from logfn.redact import _Redactor
 from logfn.types import LogEvent, PipelineStage
 from logfn.validation import MAX_TRAVERSAL, json_bytes
 
@@ -389,6 +390,31 @@ def test_a_name_with_two_numbers_is_redacted_like_the_name_without_them() -> Non
     for event in log_through(stage, redact(keys=["pin#1"], allowlist=["auth#4#2"])):
         assert {name: event[name] for name in secret} == dict.fromkeys(secret, "[redacted]")
         assert {name: event[name] for name in kept} == kept
+
+
+@pytest.mark.parametrize("keys", [["pin#1"], ["pin1"], ["pin"]])
+def test_a_name_is_redacted_when_any_of_its_shorter_names_is_an_own_key(keys: list[str]) -> None:
+    secret = dict.fromkeys(["pin#1#2", "pin#1#2#2", "pin#1#2#2#2"], "test-value")
+    kept = {"note#2": "kept", "note#1#2#2": "kept", "pin#x#2#2": "kept", "pin#1#3#2": "kept"}
+    stage = redact(keys=keys, allowlist=["pin#1#3#2", "user.pin#1#3#2"])
+    for event in log_through(lambda event: {**event, **secret, **kept}, stage, ctx={**secret, "user": {**secret, **kept}}):
+        assert "test-value" not in str(event)
+        for written in (event, event["ctx"]["user"]):
+            assert {name: written[name] for name in kept} == kept
+    for event in log_through(redact(), ctx=secret):
+        assert event["ctx"] == secret
+
+
+def test_a_name_with_very_many_numbers_is_redacted_after_a_few_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    tested: list[str] = []
+    is_sensitive = _Redactor.is_sensitive
+    monkeypatch.setattr(_Redactor, "is_sensitive", lambda self, key: tested.append(key) or is_sensitive(self, key))
+    stage, name = redact(), "note" + "#1" * 20_000
+    tested.clear()
+    event: Any = {"ts": 0, "level": "info", "msg": "m", "ctx": {name: "test-value"}, name: "test-value"}
+    written: Any = stage(event)
+    assert (written[name], written["ctx"][name]) == ("[redacted]", "[redacted]")
+    assert len(tested) < 60
 
 
 def test_a_late_value_whose_class_cannot_be_hashed_is_delivered() -> None:

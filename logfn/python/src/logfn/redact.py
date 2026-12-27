@@ -529,6 +529,9 @@ def exception_message(error: BaseException) -> str:
         return repr(error)
 
 
+_MAX_NUMBERS = 8
+
+
 def unique_key(target: dict[str, Any], key: str, used: dict[str, int], reserved: frozenset[str] = frozenset()) -> str:
     # Distinct keys can become the same text: 1 and "1" when sanitized, two
     # email keys both redacted to the marker. Each later one is kept under the first free
@@ -545,13 +548,19 @@ def unique_key(target: dict[str, Any], key: str, used: dict[str, int], reserved:
 
 
 def _is_sensitive_without_numbers(key: Any, redactor: _Redactor) -> bool:
-    """Whether the name is sensitive without its last "#<n>", or without all of
-    them: a second "auth" is "auth#2", and a second "auth#2" is "auth#2#2"."""
+    """Whether the name is sensitive without one or more of its last "#<n>": a
+    second "auth" is "auth#2", and a second "auth#2" is "auth#2#2". A name with
+    more numbers than ``_MAX_NUMBERS`` counts as sensitive, so a long name costs linear time."""
     if not issubclass(type(key), str):
         return False
-    backwards = str.__str__(key)[::-1]  # Read from the end, so a long name costs linear time.
-    endings = (re.match(numbers, backwards) for numbers in (r"[0-9]+#", r"(?:[0-9]+#)+"))
-    return any(ending and redactor.is_sensitive(backwards[ending.end() :][::-1]) for ending in endings)
+    name = str.__str__(key)
+    for _ in range(_MAX_NUMBERS + 1):
+        name, mark, number = name.rpartition("#")
+        if not (mark and number.isascii() and number.isdigit()):
+            return False
+        if redactor.is_sensitive(name):
+            return True
+    return True
 
 
 def _redact_node(value: Any, redactor: _Redactor, path: str, ancestors: set[int], depth: int) -> Any:
