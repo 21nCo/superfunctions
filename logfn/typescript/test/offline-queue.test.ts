@@ -54,6 +54,12 @@ const unreadable = () => ({
   ],
 });
 
+/** Resolves once the clock shows a later millisecond than now */
+const laterMillisecond = () => {
+  const now = Date.now();
+  return vi.waitFor(() => expect(Date.now()).toBeGreaterThan(now), { interval: 1 });
+};
+
 const queues: IndexedDbQueue[] = [];
 function openQueue(name: string, limit = 5000): IndexedDbQueue {
   const queue = new IndexedDbQueue(name, limit);
@@ -74,6 +80,29 @@ afterEach(async () => {
 });
 
 describe("IndexedDbQueue", () => {
+  it("stamps events when their transaction runs, not when it is asked for", async () => {
+    const queue = openQueue("waiting");
+    await queue.add([event("first")]);
+    const database = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open("logfn-http-queue");
+      request.onsuccess = () => resolve(request.result);
+    });
+    // Another tab's transaction holds the store until `released`.
+    let released = false;
+    const store = database.transaction("events", "readwrite").objectStore("events");
+    const keepBusy = () => {
+      if (!released) store.count().onsuccess = keepBusy;
+    };
+    keepBusy();
+    const added = queue.add([event("second")]);
+    await laterMillisecond();
+    const before = Date.now();
+    released = true;
+    await added;
+    expect((await queue.batch(10))[1].storedAt).toBeGreaterThanOrEqual(before);
+    database.close();
+  });
+
   it("keeps events across a reopen and isolates queues", async () => {
     const first = openQueue("tenant-a");
     await first.add([event("persisted")]);
@@ -582,6 +611,56 @@ describe('sinkHttp with offlineBuffer "indexeddb"', () => {
     expect(messages(await other.batch(10))).toEqual(["B"]);
     // The interval timer or a later flush sends it.
     await expect(sink.flush()).rejects.toThrow(`HTTP ${status}`);
+  });
+
+  it.each([
+    ["flush", "the database is still being opened", 1],
+    ["flush", "the database is still being opened", 50],
+    ["flush", "its first read waits", 1],
+    ["flush", "its first read waits", 50],
+    ["close", "the database is still being opened", 1],
+    ["close", "its first read waits", 1],
+  ] as const)("%s ignores a later event that another tab stores while %s (batch %s)", async (method, cause, batch) => {
+    const other = sinkQueue();
+    await other.add([event("backlog")]);
+    const storeLater = async () => {
+      await laterMillisecond();
+      await other.add([event("B")]);
+    };
+    if (cause === "its first read waits") {
+      const tail = IndexedDbQueue.prototype.tail;
+      vi.spyOn(IndexedDbQueue.prototype, "tail").mockImplementationOnce(async function (this: IndexedDbQueue) {
+        await storeLater();
+        return tail.call(this);
+      });
+    } else {
+      const open = indexedDB.open.bind(indexedDB);
+      vi.spyOn(indexedDB, "open").mockImplementationOnce((name, version) => {
+        const pending = {} as { result: IDBDatabase; onsuccess(): void };
+        void storeLater().then(() => {
+          const request = open(name, version);
+          request.onsuccess = () => {
+            pending.result = request.result;
+            pending.onsuccess();
+          };
+        });
+        return pending as unknown as IDBOpenDBRequest;
+      });
+    }
+    const { fetch, requests } = collector((sent) => (sent.includes("B") ? 422 : 202));
+    const { sink } = offlineSink({ fetch, batch });
+    sink([event("A")]);
+    await sink[method]();
+    expect(requests.flat()).toEqual(expect.arrayContaining(["backlog", "A"]));
+    expect(messages(await other.batch(10))).toEqual(["B"]);
+  });
+
+  it("flush covers what was stored in the millisecond of the call", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_760_000_000_000);
+    await sinkQueue().add([event("earlier page")]);
+    const { fetch, requests } = collector();
+    await offlineSink({ fetch }).sink.flush();
+    expect(requests).toEqual([["earlier page"]]);
   });
 
   it.each(["flush", "close"] as const)("%s called while a batch is prepared waits for the events accepted from it", async (method) => {
