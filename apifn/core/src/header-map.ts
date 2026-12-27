@@ -46,8 +46,23 @@ export function ownSlots(value: object, keys: number | ReadonlyArray<string | sy
   return slots;
 }
 
-/** A container's width read again after its snapshot (an array's length, a record's own enumerable keys): a shift between reads (a Proxy) leaves the snapshot's provenance incomplete. */
-export const sameWidth = (value: object, slots: Slot[]): boolean => safeRead(() => { if (Array.isArray(value)) return value.length === slots.length; const now = Object.keys(value); return now.length === slots.length && now.every((key, i) => key === slots[i][0]); });
+/**
+ * A container's width read again after its snapshot (an array's length, a record's own enumerable keys): a shift between reads (a Proxy)
+ * leaves the snapshot's provenance incomplete. The first new enumerable key ends the comparison. With a width (the keys it was admitted with),
+ * one that lists more keys differs before any descriptor is read; without one, each added key that is not enumerable costs a descriptor read.
+ */
+export const sameWidth = (value: object, slots: Slot[], width = Infinity): boolean => safeRead(() => {
+  if (Array.isArray(value)) return value.length === slots.length;
+  const now = Reflect.ownKeys(value);
+  if (now.length > width) return false;
+  let next = 0;
+  for (const key of now) {
+    if (typeof key === "symbol" || !Reflect.getOwnPropertyDescriptor(value, key)?.enumerable) continue;
+    if (next >= slots.length || key !== slots[next][0]) return false;
+    next += 1;
+  }
+  return next === slots.length;
+});
 /** A snapshotted slot's value: a data slot's admitted value, or the admitted getter itself run once on the container (never a call member it carries; a throw propagates). */ export const slotValue = (value: object, slot: PropertyDescriptor | undefined): unknown => (slot?.get ? Reflect.apply(slot.get, value, []) : slot?.value);
 const recordSlots = (value: object, lost: () => void, keys: Array<string | symbol> = []): Slot[] => (safeRead(() => ((keys = Reflect.ownKeys(value)), true)) || lost(), ownSlots(value, keys, lost));
 

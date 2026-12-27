@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -20,14 +21,16 @@ T = TypeVar("T")
 # and leftover temporary files are made owner-only.
 KNOWN_COLLECTIONS = ("secrets", "secret_access", "events", "roles", "user_roles", "rate_limits")
 
+# The names tempfile.mkstemp gives _save_collection's files: its random part is
+# 8 characters. Anything else belongs to another program.
+_TEMPORARY_FILE = re.compile(rf"\.(?:{'|'.join(KNOWN_COLLECTIONS)})\.[a-z0-9_]{{8}}\.tmp")
+
 
 def _is_storage_file(name: str) -> bool:
     for collection in KNOWN_COLLECTIONS:
         if name in (f"{collection}.json", f"{collection}.lock"):
             return True
-        if name.startswith(f".{collection}.") and name.endswith(".tmp"):
-            return True
-    return False
+    return _TEMPORARY_FILE.fullmatch(name) is not None
 
 
 def _restrict_file(dir_fd: int, name: str, attempts: int = 3) -> None:

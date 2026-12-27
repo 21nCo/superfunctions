@@ -15,6 +15,14 @@ export interface RateLimitConfig {
   algorithm?: RateLimitAlgorithm;
   /** Use epoch-aligned counters for fixed windows. Requires an atomic store with `incr`. */
   fixedWindowAlignment?: 'first-hit' | 'epoch';
+  /** Highest `cost` a `check` may pass. An integer from 1 to 1,000,000, 1000 by default. */
+  maxCost?: number;
+  /**
+   * Reject with a `RateLimitStoreError` whenever the count cannot be read or
+   * written. Without it, `check` rejects with the store's own error, and stored
+   * state that is not readable JSON counts as an empty window.
+   */
+  strict?: boolean;
   now?: () => number;
   observability?: ObservabilityInput;
   component?: string;
@@ -22,6 +30,7 @@ export interface RateLimitConfig {
 
 export interface RateLimitResult {
   allowed: boolean;
+  /** Units left in the window. Above 0 on a denial when the request's `cost` was higher. */
   remaining: number;
   resetAt: string; // ISO8601
   total: number;
@@ -29,16 +38,31 @@ export interface RateLimitResult {
 
 export interface CheckLimitInput {
   key: string;
+  /**
+   * Counts the key apart from the same key in any other namespace, and from the
+   * key without one. 1 to 128 printable ASCII characters, no spaces.
+   */
+  namespace?: string;
   windowSeconds?: number;
   limit?: number;
+  /**
+   * Units this request takes from the limit: a positive integer up to `maxCost`,
+   * 1 by default. A cost above 1 needs a fixed window, and an `atomicStore`, if
+   * there is one, must have `incrIfAtMost`.
+   */
+  cost?: number;
 }
 
 export interface CheckManyLimitsInput {
   keys: string[];
+  /** The namespace of every key in this call. */
+  namespace?: string;
   /** Override the shared limit for each unprefixed key. */
   limitsByKey?: Record<string, number>;
   windowSeconds?: number;
   limit?: number;
+  /** Each key is charged 1. Use `check` for a higher cost. */
+  cost?: 1;
 }
 
 export interface RateLimitManyResult {
@@ -50,11 +74,60 @@ export interface RateLimitManyResult {
   total: number;
 }
 
+export interface ResetLimitInput {
+  key: string;
+  namespace?: string;
+  /** With epoch-aligned windows, the duration whose counter to clear. */
+  windowSeconds?: number;
+}
+
 export interface RateLimiter {
   check(input: CheckLimitInput): Promise<RateLimitResult>;
   checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult>;
-  reset(key: string, windowSeconds?: number): Promise<void>;
+  /** Clears one bucket. Clearing an empty bucket does nothing. */
+  reset(key: string | ResetLimitInput, windowSeconds?: number): Promise<void>;
 }
+
+/** The ways of counting that cannot charge a cost above 1. */
+export type RateLimitUnweightedPath =
+  | 'atomic-epoch'
+  | 'atomic-first-hit'
+  | 'check-many'
+  | 'sliding-window'
+  | 'token-bucket';
+
+/** Thrown before any store call when a cost above 1 is asked of a path that cannot charge it. */
+export class RateLimitCostUnsupportedError extends Error {
+  readonly code = 'RATE_LIMIT_COST_UNSUPPORTED';
+
+  constructor(readonly path: RateLimitUnweightedPath) {
+    super(`RATE_LIMIT_COST_UNSUPPORTED: ${path}`);
+    this.name = 'RateLimitCostUnsupportedError';
+  }
+}
+
+/** Thrown in `strict` mode when the store fails, or its count cannot be used or updated. */
+export class RateLimitStoreError extends Error {
+  readonly code = 'RATE_LIMIT_STORE_FAILED';
+
+  constructor(cause: unknown) {
+    super('RATE_LIMIT_STORE_FAILED', { cause });
+    this.name = 'RateLimitStoreError';
+  }
+}
+
+/** Named here because older `@superfunctions/db` releases in the peer range do not declare it. */
+interface WeightedIncrement {
+  incrIfAtMost?(input: { key: string; by: number; max: number; ttlSeconds?: number }):
+    Promise<{ applied: boolean; value: number }>;
+}
+
+const DEFAULT_MAX_COST = 1000;
+/** Keeps one request from taking a count near the point where it is no longer exact. */
+const MAX_COST_CEILING = 1_000_000;
+
+/** Starts every namespaced storage key, in front of `keyPrefix`. */
+const NAMESPACE_MARKER = '@ns:';
 
 interface KVSetInput {
   key: string;
@@ -142,15 +215,6 @@ function ensureKV(p: Adapter | KVStoreAdapter, now: () => number): KVStoreAdapte
   return p;
 }
 
-function parseState<T>(data: string | null): T | null {
-  if (!data) return null;
-  try {
-    return JSON.parse(data) as T;
-  } catch {
-    return null;
-  }
-}
-
 function validateWindow(windowMs: number): void {
   if (!Number.isFinite(windowMs) || windowMs <= 0) {
     throw new Error('RATE_LIMIT_WINDOW_INVALID');
@@ -161,6 +225,17 @@ function validateLimit(limit: number): void {
   if (!Number.isFinite(limit) || limit < 0) {
     throw new Error('RATE_LIMIT_LIMIT_INVALID');
   }
+}
+
+/** Past this a count is no longer exact, and a cost could be charged in part. */
+function validateWeightedLimit(limit: number): void {
+  if (limit > Number.MAX_SAFE_INTEGER) {
+    throw new Error('RATE_LIMIT_LIMIT_INVALID');
+  }
+}
+
+function isCost(value: unknown, max: number): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= max;
 }
 
 function parseEpochCount(value: string | null): number {
@@ -178,6 +253,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     persistence = createInMemoryKVStore(now),
     atomicStore,
     algorithm = 'fixed-window',
+    maxCost = DEFAULT_MAX_COST,
+    strict = false,
     observability: observabilityInput,
     component = 'rate-limit',
   } = config;
@@ -192,6 +269,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   } else if (atomicStore && typeof atomicStore.compareAndSet !== 'function') {
     throw new Error('RATE_LIMIT_ATOMIC_CAS_REQUIRED');
   }
+  if (!isCost(maxCost, MAX_COST_CEILING)) {
+    throw new Error('RATE_LIMIT_MAX_COST_INVALID');
+  }
+  const unweightedPath: RateLimitUnweightedPath | undefined = algorithm === 'sliding-window' || algorithm === 'token-bucket'
+    ? algorithm
+    : !atomicStore || typeof (atomicStore as WeightedIncrement).incrIfAtMost === 'function' ? undefined
+      : epochAligned ? 'atomic-epoch' : 'atomic-first-hit';
   const observability = normalizeObservability(observabilityInput)?.child({ component });
   const atomic = atomicStore
     ? instrumentKVStore(atomicStore, {
@@ -206,6 +290,56 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     component: `${component}.cache`,
   });
   const keyLocks = new Map<string, Promise<void>>();
+
+  function storeFailure(cause: unknown): unknown {
+    return strict ? new RateLimitStoreError(cause) : cause;
+  }
+
+  async function fromStore<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (error) {
+      throw storeFailure(error);
+    }
+  }
+
+  /** Only strict mode looks at `isValid`; otherwise unreadable JSON is an empty window. */
+  function parseState<T>(data: string | null, isValid: (state: T) => boolean): T | null {
+    if (strict ? data == null : !data) return null;
+    try {
+      const state = JSON.parse(data!) as T;
+      if (strict && (state === null || !isValid(state))) throw new Error('RATE_LIMIT_STATE_INVALID');
+      return state;
+    } catch (error) {
+      if (strict) throw storeFailure(error);
+      return null;
+    }
+  }
+
+  function resolveCost(cost: number | undefined, unsupported: RateLimitUnweightedPath | undefined): number {
+    if (cost === undefined) return 1;
+    if (!isCost(cost, maxCost)) throw new Error('RATE_LIMIT_COST_INVALID');
+    if (cost > 1 && unsupported) throw new RateLimitCostUnsupportedError(unsupported);
+    return cost;
+  }
+
+  /**
+   * A plain key may hold any text after `keyPrefix`, so nothing placed there can
+   * mark a namespace. The marker goes in front instead, and the length tells
+   * where the namespace ends. A capital `A` is written `^a`, because a database
+   * column may compare text without case and would merge two namespaces.
+   */
+  function bucketPrefix(namespace: string | undefined): string {
+    if (namespace === undefined) return keyPrefix;
+    if (typeof namespace !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(namespace)) {
+      throw new Error('RATE_LIMIT_NAMESPACE_INVALID');
+    }
+    if (keyPrefix === '' || keyPrefix.startsWith(NAMESPACE_MARKER[0])) {
+      throw new Error('RATE_LIMIT_NAMESPACE_PREFIX_CONFLICT');
+    }
+    const encoded = namespace.replace(/[A-Z^]/g, (character) => `^${character.toLowerCase()}`);
+    return `${NAMESPACE_MARKER}${encoded.length}:${encoded}:${keyPrefix}`;
+  }
 
   function windowDuration(windowSeconds?: number): number {
     if (windowSeconds === undefined) return windowMs;
@@ -232,6 +366,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveWindowMs: number,
     effectiveLimit: number,
     commit: boolean,
+    cost = 1,
   ): Promise<RateLimitResult> {
     const window = epochWindow(key, currentTime, effectiveWindowMs);
     validateLimit(effectiveLimit);
@@ -239,17 +374,27 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     const retainUntil = window.end + Math.max(window.duration, 1000);
     // Leave room for backends that round their current time down to whole seconds.
     const ttlSeconds = Math.ceil((retainUntil - currentTime) / 1000) + 1;
-    const store = atomic!;
-    const count = commit
-      ? (await store.incr({ key: window.key, ttlSeconds })).value
-      : parseEpochCount(await store.get(window.key));
-    if (!Number.isSafeInteger(count) || count < (commit ? 1 : 0)) {
-      throw new Error('RATE_LIMIT_ATOMIC_COUNTER_INVALID');
+    const store = atomic! as AtomicKVStoreAdapter & WeightedIncrement;
+    let applied: boolean | undefined;
+    let count: number;
+    if (cost > 1) {
+      validateWeightedLimit(effectiveLimit);
+      const max = Math.floor(effectiveLimit);
+      const charge = await fromStore(() => store.incrIfAtMost!({ key: window.key, by: cost, max, ttlSeconds }));
+      applied = charge.applied === true;
+      count = applied && (charge.value < cost || charge.value > max) ? NaN : charge.value;
+    } else {
+      count = commit
+        ? (await fromStore(() => store.incr({ key: window.key, ttlSeconds }))).value
+        : parseEpochCount(await fromStore(() => store.get(window.key)));
+    }
+    if (!Number.isSafeInteger(count) || count < (commit && cost === 1 ? 1 : 0)) {
+      throw storeFailure(new Error('RATE_LIMIT_ATOMIC_COUNTER_INVALID'));
     }
     // An unusually late increment could have recreated an expired counter.
     const withinRetention = now() < retainUntil;
     return {
-      allowed: withinRetention && (commit ? count - 1 : count) < effectiveLimit,
+      allowed: withinRetention && (applied ?? (commit ? count - 1 : count) < effectiveLimit),
       remaining: withinRetention ? Math.max(0, effectiveLimit - count) : 0,
       resetAt,
       total: effectiveLimit,
@@ -313,7 +458,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     currentTime: number,
     effectiveWindowMs: number,
     effectiveLimit: number,
-    commit: boolean
+    commit: boolean,
+    cost = 1,
   ): {
     result: RateLimitResult;
     nextState?: unknown;
@@ -321,9 +467,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   } {
     validateWindow(effectiveWindowMs);
     validateLimit(effectiveLimit);
+    // A stored start must also give a reset time that is a real date.
+    const isStart = (value: unknown) =>
+      typeof value === 'number' && Number.isFinite(new Date(value + effectiveWindowMs).getTime());
 
     if (algorithm === 'sliding-window') {
-      const state = parseState<SlidingWindowState>(rawState) ?? { timestamps: [] };
+      const state = parseState<SlidingWindowState>(rawState, ({ timestamps }) =>
+        Array.isArray(timestamps) && timestamps.every(isStart)) ?? { timestamps: [] };
       const floor = currentTime - effectiveWindowMs;
       const timestamps = state.timestamps.filter((timestamp) => timestamp > floor);
       const allowed = timestamps.length < effectiveLimit;
@@ -362,7 +512,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       }
 
       const refillRatePerMs = effectiveLimit / effectiveWindowMs;
-      const state = parseState<TokenBucketState>(rawState) ?? {
+      const state = parseState<TokenBucketState>(rawState, ({ tokens, lastRefill }) =>
+        Number.isFinite(tokens) && tokens >= 0 && Number.isFinite(lastRefill)) ?? {
         tokens: effectiveLimit,
         lastRefill: currentTime,
       };
@@ -395,7 +546,9 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       };
     }
 
-    const state = parseState<FixedWindowState>(rawState) ?? {
+    if (cost > 1) validateWeightedLimit(effectiveLimit);
+    const state = parseState<FixedWindowState>(rawState, ({ count, windowStart }) =>
+      Number.isSafeInteger(count) && count >= 0 && isStart(windowStart)) ?? {
       count: 0,
       windowStart: currentTime,
     };
@@ -404,9 +557,12 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         ? { count: 0, windowStart: currentTime }
         : { ...state };
 
-    const allowed = windowState.count < effectiveLimit;
+    // At cost 1 a fractional limit rounds up. A higher cost must fit in full.
+    const allowed = cost === 1
+      ? windowState.count < effectiveLimit
+      : cost <= effectiveLimit - windowState.count;
     if (allowed && commit) {
-      windowState.count += 1;
+      windowState.count += cost;
     }
 
     const resetAt = windowState.windowStart + effectiveWindowMs;
@@ -417,7 +573,9 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         resetAt: new Date(resetAt).toISOString(),
         total: effectiveLimit,
       },
-      ...(commit
+      // A denied cost above 1 does not write the count back, which could undo a
+      // charge that another limiter instance made since the read.
+      ...(commit && (allowed || cost === 1)
         ? {
             nextState: { ...windowState, expiresAt: resetAt },
             ttlMs: Math.max(1, resetAt - currentTime),
@@ -431,21 +589,24 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     currentTime: number,
     effectiveWindowMs: number,
     effectiveLimit: number,
-    commit: boolean
+    commit: boolean,
+    cost = 1,
   ): Promise<RateLimitResult> {
     const evaluation = evaluateState(
-      await kv.get(key),
+      await fromStore(() => kv.get(key)),
       currentTime,
       effectiveWindowMs,
       effectiveLimit,
       commit,
+      cost,
     );
     if (commit && evaluation.nextState !== undefined && evaluation.ttlMs !== undefined) {
-      await kv.set({
+      const { nextState, ttlMs } = evaluation;
+      await fromStore(() => kv.set({
         key,
-        value: JSON.stringify(evaluation.nextState),
-        ttlSeconds: Math.ceil(evaluation.ttlMs / 1000),
-      });
+        value: JSON.stringify(nextState),
+        ttlSeconds: Math.ceil(ttlMs / 1000),
+      }));
     }
     return evaluation.result;
   }
@@ -456,56 +617,64 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveWindowMs: number,
     effectiveLimit: number,
     commit: boolean,
+    cost = 1,
   ): Promise<RateLimitResult> {
     if (!atomic?.compareAndSet) {
       throw new Error('RATE_LIMIT_ATOMIC_CAS_REQUIRED');
     }
+    const store = atomic as AtomicKVStoreAdapter & Required<Pick<AtomicKVStoreAdapter, 'compareAndSet'>>;
 
     for (let attempt = 0; attempt < 16; attempt += 1) {
-      const expected = await atomic.get(key);
+      const expected = await fromStore(() => store.get(key));
       const evaluation = evaluateState(
         expected,
         currentTime,
         effectiveWindowMs,
         effectiveLimit,
         commit,
+        cost,
       );
       if (!commit || evaluation.nextState === undefined || evaluation.ttlMs === undefined) {
         return evaluation.result;
       }
-      const result = await atomic.compareAndSet({
+      const { nextState, ttlMs } = evaluation;
+      const result = await fromStore(() => store.compareAndSet({
         key,
         expected,
-        value: JSON.stringify(evaluation.nextState),
-        ttlSeconds: Math.ceil(evaluation.ttlMs / 1000),
-      });
+        value: JSON.stringify(nextState),
+        ttlSeconds: Math.ceil(ttlMs / 1000),
+      }));
       if (result.updated) {
         return evaluation.result;
       }
     }
 
-    throw new Error('RATE_LIMIT_ATOMIC_CONTENTION');
+    throw storeFailure(new Error('RATE_LIMIT_ATOMIC_CONTENTION'));
   }
 
-  const evaluateConfiguredKey = epochAligned ? evaluateEpochKey : atomic ? evaluateAtomicKey : evaluateKey;
+  // `resolveCost` has already refused a cost above 1 for the paths that cannot charge it.
+  const evaluateConfiguredKey: typeof evaluateKey = epochAligned ? evaluateEpochKey : atomic ? evaluateAtomicKey : evaluateKey;
 
   return {
     async check(input: CheckLimitInput): Promise<RateLimitResult> {
+      const cost = resolveCost(input.cost, unweightedPath);
       const receivedAt = epochAligned ? now() : undefined;
-      const key = `${keyPrefix}${input.key}`;
+      const key = `${bucketPrefix(input.namespace)}${input.key}`;
       return withKeyLock(key, async () => {
         const effectiveLimit = input.limit ?? maxRequests;
-        return evaluateConfiguredKey(key, receivedAt ?? now(), windowDuration(input.windowSeconds), effectiveLimit, true);
+        return evaluateConfiguredKey(key, receivedAt ?? now(), windowDuration(input.windowSeconds), effectiveLimit, true, cost);
       });
     },
 
     async checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult> {
+      resolveCost(input.cost, 'check-many');
+      const prefix = bucketPrefix(input.namespace);
       const receivedAt = epochAligned ? now() : undefined;
       const uniqueKeys = [...new Set(input.keys)];
       const effectiveWindowMs = windowDuration(input.windowSeconds);
       const effectiveLimit = input.limit ?? maxRequests;
       const limits = uniqueKeys.map((key) => input.limitsByKey && Object.prototype.hasOwnProperty.call(input.limitsByKey, key) ? input.limitsByKey[key] ?? effectiveLimit : effectiveLimit);
-      const namespacedKeys = uniqueKeys.map((key) => `${keyPrefix}${key}`);
+      const namespacedKeys = uniqueKeys.map((key) => `${prefix}${key}`);
 
       if (uniqueKeys.length === 0) {
         return {
@@ -592,13 +761,18 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       });
     },
 
-    async reset(key: string, windowSeconds?: number): Promise<void> {
-      const namespacedKey = `${keyPrefix}${key}`;
+    async reset(target: string | ResetLimitInput, defaultWindowSeconds?: number): Promise<void> {
+      const { key, namespace, windowSeconds = defaultWindowSeconds }: ResetLimitInput =
+        typeof target === 'object' ? target : { key: target };
+      const namespacedKey = `${bucketPrefix(namespace)}${key}`;
+      if (typeof (atomicStore ?? persistence).delete !== 'function') {
+        throw new Error('RATE_LIMIT_RESET_UNSUPPORTED');
+      }
       const storageKey = epochAligned
         ? epochWindow(namespacedKey, now(), windowDuration(windowSeconds)).key
         : namespacedKey;
       await withKeyLock(namespacedKey, async () => {
-        await (atomic ?? kv).delete(storageKey);
+        await fromStore(() => (atomic ?? kv).delete(storageKey));
       });
     },
   };
