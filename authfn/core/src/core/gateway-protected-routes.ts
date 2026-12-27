@@ -21,6 +21,10 @@ const DROPPED_REQUEST_HEADERS = [
 ];
 /** Request headers the gateway writes itself. */
 const WRITTEN_REQUEST_HEADERS = ['accept-encoding', 'cache-control', 'x-request-id'];
+/** Response headers that some shared caches obey before `Cache-Control`. */
+const SHARED_CACHE_HEADER = /^(?:.+-cache-control|surrogate-control|edge-control|x-accel-expires)$/;
+/** What `private` replaces or contradicts. `private="a-header"` covers that header only. */
+const SHARED_CACHE_DIRECTIVE = /^(?:private|public|s-maxage|proxy-revalidate)\s*(?:=|$)/i;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
 export interface AuthFnGatewayProtectedRoute {
@@ -93,6 +97,7 @@ export function createProtectedRouteHandler(
   function refuse(request: Request, error: unknown): Response {
     if (request.body && !request.body.locked) void request.body.cancel().catch(() => undefined);
     const response = jsonError(request, error);
+    response.headers.set('cache-control', 'no-store');
     const { code, details } = errorEnvelope(resolveRequestId(request), error).error;
     const seconds = details?.retryAfterSeconds;
     if (code === 'AUTHFN_RATE_LIMITED' && Number.isSafeInteger(seconds) && Number(seconds) >= 0) {
@@ -330,10 +335,25 @@ function withoutHeaders(input: Headers, dropped: readonly string[]): Headers {
   return headers;
 }
 
+/**
+ * Keeps shared caches from storing the answer to an admitted request: they would give it to clients
+ * that `admit` has not seen. The backend cannot see to it, as it is not told that a request was checked.
+ */
+function forThisClientOnly(headers: Headers): Headers {
+  new Headers(headers).forEach((_value, name) => {
+    if (SHARED_CACHE_HEADER.test(plainHeader(name))) headers.delete(name);
+  });
+  // Split at the commas outside quotes. `private` also stands beside `no-store`, which `must-understand` can switch off.
+  const directives = headers.get('cache-control')?.match(/(?:"(?:\\.|[^"\\])*"?|[^",])+/g) ?? [];
+  const kept = directives.map((directive) => directive.trim()).filter((directive) => directive && !SHARED_CACHE_DIRECTIVE.test(directive));
+  headers.set('cache-control', ['private', ...kept].join(', '));
+  return headers;
+}
+
 /** Streams the response on, or throws. A body the backend breaks off fails with the gateway's own error. */
 function passOn(response: Response, unavailable: (error: unknown) => Promise<AuthFnError>): Response {
   const { status, statusText } = response;
-  const headers = withoutHeaders(response.headers, HOP_BY_HOP_HEADERS);
+  const headers = forThisClientOnly(withoutHeaders(response.headers, HOP_BY_HOP_HEADERS));
   const encoding = response.headers.get('content-encoding');
   const reader = response.body?.getReader();
   let canceled = false;

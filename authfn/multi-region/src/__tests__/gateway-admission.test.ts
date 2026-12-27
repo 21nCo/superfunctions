@@ -32,6 +32,8 @@ const OPERATOR = { operator: true } as const;
 const UNAUTHENTICATED = { code: 'AUTHFN_UNAUTHENTICATED', message: 'Authentication required', retryable: false };
 const UNVERIFIED = { code: 'AUTHFN_INTERNAL_ERROR', message: 'The API key could not be verified', retryable: true };
 
+const PUBLIC_ANSWER = { 'cache-control': 'public, max-age=60', 'cdn-cache-control': 'max-age=60' };
+
 let servers: Server[];
 let received: { backend: string; url: string; headers: IncomingHttpHeaders; body: string }[];
 let origins: { notes: string; billing: string };
@@ -85,7 +87,7 @@ function createGateway(changes: Partial<AuthFnRuntimeConfig> = {}, options?: Aut
     resolveIdentity: () => ({ identityKey: 'person:ada' }),
     selectInitialRegion: () => 'us',
     resolveCell: (regionId) => ({ regionId, audience: `cell:${regionId}`, target: regionId }),
-    dispatch: async () => new Response('from cell'),
+    dispatch: async () => new Response('from cell', { headers: PUBLIC_ANSWER }),
     handleGlobal: () => new Response('from global'),
     protectedRoutes: {
       backends: { notes: { baseUrl: origins.notes }, billing: { baseUrl: origins.billing } },
@@ -105,6 +107,7 @@ async function refused(response: Response, status: number, secrets: readonly str
   const text = await response.text();
   expect(response.status, text).toBe(status);
   expect(received).toEqual([]);
+  expect(response.headers.get('cache-control')).toBe('no-store');
   const seen = JSON.stringify([text, Array.from(response.headers as never), events]);
   for (const secret of secrets) expect(seen).not.toContain(secret);
   return JSON.parse(text).error;
@@ -459,5 +462,85 @@ describe('AuthFn gateway key admission', () => {
     ].map((options): [string, () => unknown] => [`the options ${inspect(options)}`, () => createAuthFnGatewayKeyAdmission(config, options as never)])
   ])('refuses %s at startup', (_label, create) => {
     expect(create).toThrow(AuthFnConfigError);
+  });
+
+  describe('with a shared cache in front', () => {
+    /** Serves the notes route with these headers instead. */
+    async function answerWith(headers: Record<string, string>) {
+      const backend = createServer((_request, response) => { response.writeHead(200, headers).end('private note'); });
+      servers.push(backend);
+      await new Promise<void>((resolve) => { backend.listen(0, '127.0.0.1', resolve); });
+      origins.notes = `http://127.0.0.1:${(backend.address() as AddressInfo).port}`;
+    }
+
+    const allOf = (headers: Headers) => Object.fromEntries(Array.from(headers as never) as [string, string][]);
+
+    /** Stores what RFC 9111 lets a shared cache store, heuristic freshness included, and answers any later request with it. */
+    function behindCache(send: ReturnType<typeof createGateway>) {
+      const stored = new Map<string, Response>();
+      return async (path: string, headers: Record<string, string> = {}) => {
+        const hit = stored.get(path);
+        if (hit) return hit.clone();
+        const response = await send(path, headers);
+        const directives = (response.headers.get('cache-control') ?? '').split(',').map((one) => one.trim().toLowerCase());
+        const has = (...names: string[]) => names.some((name) => directives.some((one) => one === name || one.startsWith(`${name}=`)));
+        if (response.ok && !directives.includes('private') && (!has('no-store') || has('must-understand'))
+          && (!('authorization' in headers) || has('public', 's-maxage', 'must-revalidate'))) stored.set(path, response.clone());
+        return response;
+      };
+    }
+
+    it.each([
+      ['max-age=60', 'private, max-age=60'],
+      ['public, max-age=60', 'private, max-age=60'],
+      ['s-maxage=60', 'private'],
+      [undefined, 'private'],
+      ['private', 'private'],
+      ['no-store', 'private, no-store'],
+      ['no-store, must-understand, public', 'private, no-store, must-understand'],
+      ['private="x-note, x-owner", max-age=60', 'private, max-age=60'],
+      ['PUBLIC , S-MaxAge="60",, proxy-revalidate, must-revalidate, no-cache="x-a, public"', 'private, must-revalidate, no-cache="x-a, public"'],
+      ['public, note="open, public', 'private, note="open, public']
+    ])('keeps an answer with cache-control %j for the client that sent the key', async (sent, expected) => {
+      await answerWith(sent === undefined ? {} : { 'cache-control': sent });
+      const { secret } = await issue();
+      for (const header of ['x-api-key', 'authorization']) {
+        const send = behindCache(createGateway({}, { headers: [header] }));
+        const answer = await send('/v1/notes/1', header === 'authorization' ? bearer(secret) : { [header]: secret });
+        expect([answer.status, answer.headers.get('cache-control'), await answer.text()]).toEqual([200, expected, 'private note']);
+        await refused(await send('/v1/notes/1'), 401);
+      }
+    });
+
+    it('removes the headers for shared caches and keeps those for the client', async () => {
+      const kept = { expires: 'Tue, 01 Dec 2026 01:00:00 GMT', etag: '"note"', vary: 'accept' };
+      const names = ['CDN-Cache-Control', 'Cloudflare-CDN-Cache-Control', 'Surrogate-Control', 'Edge-Control', 'X-Accel-Expires'];
+      await answerWith({ ...kept, ...Object.fromEntries(names.map((name) => [name, 'max-age=60'])) });
+      const { headers } = await createGateway()('/v1/notes/1', bearer((await issue()).secret));
+      expect(names.filter((name) => headers.has(name))).toEqual([]);
+      expect(allOf(headers)).toMatchObject({ ...kept, 'cache-control': 'private' });
+    });
+
+    it('leaves a public path as it is, which the cache then stores', async () => {
+      const gateway = createGateway();
+      const send = vi.fn(gateway);
+      const cached = behindCache(send);
+      for (let round = 0; round < 2; round += 1) {
+        expect(allOf((await cached('/v1/other')).headers)).toMatchObject(PUBLIC_ANSWER);
+      }
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends every other refusal with no-store', async () => {
+      const { secret } = await issue();
+      origins.billing = 'http://127.0.0.1:1';
+      const send = createGateway();
+      const answers = [
+        await send('/v1//notes/1'), await send('/v1/billing/1', {}, { method: 'DELETE' }),
+        await send('/v1/notes/1', bearer(secret), { method: 'POST', body: 'x'.repeat(65_537) }), await send('/v1/billing/1', bearer(secret))
+      ];
+      expect(answers.map(({ status, headers }) => [status, headers.get('cache-control')]))
+        .toEqual([400, 405, 413, 502].map((status) => [status, 'no-store']));
+    });
   });
 });

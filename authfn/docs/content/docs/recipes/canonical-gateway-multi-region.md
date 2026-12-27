@@ -239,6 +239,14 @@ With `protectedRoutes` set, a path outside AuthFn's own routes is always refused
 
 When a backend cannot be reached, closes the connection early or sends something that is not a valid response, the client gets `AUTHFN_BACKEND_UNAVAILABLE` (502) without any detail, and `onEvent` receives `authfn.routing.backend_unavailable` with the backend's ID and the runtime's error code. The backend may have executed the request, so do not repeat it blindly. If the backend breaks off after the response has started, the status is already sent: the body then fails with the same error instead of ending as if it were complete.
 
+**Caches in front of the gateway.** A CDN or another shared cache must not store the answer to an admitted request, because it would give it to clients that `admit` has not seen. A backend cannot see to that: it is not told that the request was checked. So the gateway makes every answer it passes on from a protected route private, whatever the backend says:
+
+- `Cache-Control` gets `private` and loses `public`, `s-maxage` and `proxy-revalidate`. Other directives stay, so `public, max-age=60` becomes `private, max-age=60`, which the client's own cache may still use. An answer without `Cache-Control` gets `private`.
+- Headers that some shared caches obey first are removed: `CDN-Cache-Control` and every other name that ends in `-Cache-Control`, `Surrogate-Control`, `Edge-Control` and `X-Accel-Expires`. `Expires` stays, because `private` comes before it.
+- The gateway's own refusals and errors on these routes are sent with `no-store`.
+
+No setting turns this off for a route. A cache that is configured to store answers whatever their headers say is not covered: leave protected routes out of such a rule. Answers on public paths are not changed.
+
 The gateway sets no time limit of its own on a backend. Node's `fetch` gives up when no response headers arrive for 300 seconds, which counts as a failure as above; on Cloudflare Workers the platform's limits apply.
 
 ### API keys and rate limits
