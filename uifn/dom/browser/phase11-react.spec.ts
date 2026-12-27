@@ -417,6 +417,43 @@ test('a raised ContextMenu flyout without opposing insets keeps its natural heig
     .toBeLessThanOrEqual(1);
 });
 
+for (const transform of [undefined, 'translateZ(0)']) {
+  test(`${transform ? 'a raised' : 'an'} open ContextMenu flyout stretches once a media rule adds its second inset`, async ({ page }) => {
+    const menu = await openLongContextMenu(page, 'render', { inlineSize: 200, transform }, undefined, { boxSizing: 'border-box' });
+    await page.addStyleTag({ content: '@media (max-width: 600px) { [data-uifn-part="submenuContent"] { inset-inline-end: -50%; } }' });
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowRight');
+    const flyout = menu.getByRole('menu');
+    await expect(flyout).toHaveCSS('position', 'fixed');
+    const stretch = () => flyout.evaluate((element: HTMLElement) => (
+      Math.abs(element.offsetWidth - element.parentElement!.clientWidth / 2)
+    ));
+    expect(await stretch()).toBeGreaterThan(5);
+    await page.setViewportSize({ width: 600, height: 350 });
+    await expect.poll(stretch).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 640, height: 350 });
+    await expect.poll(stretch).toBeGreaterThan(5);
+  });
+}
+
+test('an open ContextMenu flyout keeps a width the application gives it later', async ({ page }) => {
+  const menu = await openLongContextMenu(page, 'asChild', { inlineSize: 240 }, undefined, { width: '100%', boxSizing: 'border-box' });
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowRight');
+  const flyout = menu.getByRole('menu');
+  await expect(flyout).toHaveCSS('position', 'fixed');
+  await flyout.evaluate((element: HTMLElement) => { element.style.width = '150px'; });
+  const top = () => flyout.evaluate((element) => element.getBoundingClientRect().top);
+  const before = await top();
+  await page.setViewportSize({ width: 640, height: 300 });
+  await expect.poll(top).not.toBe(before);
+  await expect(flyout).toHaveCSS('width', '150px');
+  const element = (await flyout.elementHandle())!;
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(() => element.evaluate((node) => (node as HTMLElement).style.position)).not.toBe('fixed');
+  expect(await element.evaluate((node) => (node as HTMLElement).style.width)).toBe('150px');
+});
+
 test('a long React ContextMenu with its own height keeps its own scroll position', async ({ page }) => {
   const menu = await openLongContextMenu(page, 'render', { overflowY: 'auto', blockSize: 180 });
   // Typeahead moves the highlight without a key the browser scrolls with.

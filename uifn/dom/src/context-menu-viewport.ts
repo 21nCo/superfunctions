@@ -16,7 +16,6 @@ const FLYOUT_SIZES = [
   'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
 ] as const;
 const STRETCH_AXES = [['width', 'left', 'right'], ['height', 'top', 'bottom']] as const;
-type FlyoutAxis = (typeof STRETCH_AXES)[number][0];
 const STRETCH_STYLES = [
   'boxSizing', 'top', 'right', 'bottom', 'left',
   'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
@@ -49,7 +48,7 @@ export function canUIFnFlyoutLeave(scope: UIFnDomScope, floating: HTMLElement | 
 /**
  * Resolves percentages and auto sizes stretched by opposing insets in the original containing block.
  */
-function resolveRelativeSizes(scope: UIFnDomScope, flyout: HTMLElement, authoredStretch?: readonly FlyoutAxis[]) {
+function resolveRelativeSizes(scope: UIFnDomScope, flyout: HTMLElement) {
   const probe = scope.document.createElement('div');
   // Used sizes are pixels; only an element without a box reports the percentage it inherits.
   probe.style.display = 'none';
@@ -57,10 +56,8 @@ function resolveRelativeSizes(scope: UIFnDomScope, flyout: HTMLElement, authored
   flyout.append(probe);
   const inherited = scope.window.getComputedStyle(probe);
   const sizes = FLYOUT_SIZES.map((property) => [property, inherited[property]] as const);
-  // Popover user-agent insets must not turn an intrinsically sized flyout into a stretched one.
   const stretch = STRETCH_AXES.filter(([axis, start, end]) =>
-    (!authoredStretch || authoredStretch.includes(axis))
-    && inherited[axis] === 'auto' && inherited[start] && inherited[start] !== 'auto'
+    inherited[axis] === 'auto' && inherited[start] && inherited[start] !== 'auto'
     && inherited[end] && inherited[end] !== 'auto');
   const stretchStyles = STRETCH_STYLES.map((property) => [property, inherited[property]] as const);
   probe.remove();
@@ -81,7 +78,7 @@ function resolveRelativeSizes(scope: UIFnDomScope, flyout: HTMLElement, authored
     for (const [axis] of stretch) resolved.push([axis, scope.window.getComputedStyle(probe)[axis]]);
   }
   probe.remove();
-  return { resolved, containingBlock, stretchedAxes: stretch.map(([axis]) => axis) };
+  return { resolved, containingBlock };
 }
 
 export interface UIFnContextMenuViewportOptions {
@@ -227,11 +224,13 @@ export function createUIFnContextMenuViewport(
     let flyout = flyouts.get(floating);
     if (!flyout) {
       const previous = FLYOUT_STYLES.map((property) => [property, floating.style[property]] as const);
-      const previousSizes = new Map<(typeof FLYOUT_SIZES)[number], string>();
+      const previousSizes = new Map<(typeof FLYOUT_SIZES)[number], { readonly value: string; readonly written: string }>();
       let raised = false;
-      let authoredStretch: readonly FlyoutAxis[] = [];
       const restoreSizes = () => {
-        for (const [property, value] of previousSizes) floating.style[property] = value;
+        // A size the application changed in the meantime is the application's to keep.
+        for (const [property, { value, written }] of previousSizes) {
+          if (floating.style[property] === written) floating.style[property] = value;
+        }
         previousSizes.clear();
       };
       const sizeToContainingBlock = () => {
@@ -239,14 +238,21 @@ export function createUIFnContextMenuViewport(
         const placed = FLYOUT_STYLES.map((property) => [property, floating.style[property]] as const);
         restoreSizes();
         for (const [property, value] of previous) floating.style[property] = value;
-        const { resolved, containingBlock, stretchedAxes } = resolveRelativeSizes(
-          scope, floating, raised ? authoredStretch : undefined,
-        );
-        if (!raised) authoredStretch = stretchedAxes;
+        let measured = floating;
+        if (raised) {
+          // The browser gives a popover insets of its own: measure a copy that has only the authored ones.
+          measured = floating.cloneNode(false) as HTMLElement;
+          measured.removeAttribute('popover');
+          measured.removeAttribute(FLYOUT_ATTRIBUTE);
+          floating.after(measured);
+        }
+        const { resolved, containingBlock } = resolveRelativeSizes(scope, measured);
+        if (raised) measured.remove();
         for (const [property, value] of placed) floating.style[property] = value;
         for (const [property, value] of resolved) {
-          previousSizes.set(property, floating.style[property]);
+          const before = floating.style[property];
           floating.style[property] = value;
+          previousSizes.set(property, { value: before, written: floating.style[property] });
         }
         return containingBlock;
       };
