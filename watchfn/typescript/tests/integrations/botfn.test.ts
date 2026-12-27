@@ -160,6 +160,25 @@ describe("bug issue outbox", () => {
     expect(await intake.events()).toEqual([]);
   });
 
+  it("keeps stored report identity after its route is replaced", async () => {
+    const initial = await setupDelivery();
+    const report = { ...bug(), integration: { target: "github", project: "acme/bugs" } };
+    expect((await initial.ingest(report)).status).toBe(202);
+    const intake = await setupDelivery({
+      database: initial.database,
+      routes: github(initial.client.request, "acme/new-bugs"),
+    });
+    const rows = await initial.issues();
+
+    expect.soft((await intake.ingest(report)).status).toBe(202);
+    expect.soft((await intake.ingest({ ...report, context: {} })).status).toBe(409);
+    const newReport = { ...report, id: "new-report" };
+    expect((await intake.ingest([track, report, bug("routed-report"), newReport])).status).toBe(400);
+    expect(await intake.issues()).toEqual(rows);
+    expect(await intake.envelopes()).toEqual([report]);
+    expect(await intake.events()).toEqual([]);
+  });
+
   it.each([
     ["a conflicting write", { rival: true }, 409, ["b"], true],
     ["an identical write", undefined, 202, ["a", "b"], true],
@@ -216,6 +235,23 @@ describe("bug issue outbox", () => {
     expect(await other.bugReports.getBugIssueStatus(ref)).toBeNull();
     await other.ingest(bug());
     expect(await other.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "pending" });
+  });
+
+  it("leaves a pending report untouched for a worker that has its route", async () => {
+    const routed = await setupDelivery();
+    const unrouted = await setupDelivery({
+      database: routed.database,
+      routes: github(routed.client.request, "acme/new-bugs"),
+    });
+    expect((await routed.ingest(bug())).status).toBe(202);
+    const rows = await routed.issues();
+    expect(rows).toMatchObject([{ state: "pending", revision: 0, attempts: 0 }]);
+
+    expect.soft(await unrouted.bugReports.processBugIssues()).toEqual({ processed: 0 });
+    expect.soft(await routed.issues()).toEqual(rows);
+    expect.soft(await routed.bugReports.processBugIssues()).toEqual({ processed: 1 });
+    expect(routed.client.request).toHaveBeenCalledTimes(1);
+    expect(await routed.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked", ...linkedIssue });
   });
 
   it("parks unknown outcomes and verifies marker, repository and URL before reconciliation", async () => {

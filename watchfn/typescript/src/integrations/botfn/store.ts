@@ -113,14 +113,6 @@ export class BotFnBugIssues {
 
   private routeFor(event: BugReport): BotFnIssueRoute {
     const hint = event.integration;
-    if (
-      hint !== undefined &&
-      (Object.keys(hint).some((key) => !["target", "project"].includes(key)) ||
-        (hint.target !== undefined && !["github", "linear"].includes(hint.target as string)) ||
-        (hint.project !== undefined && !text(hint.project, 200)))
-    ) {
-      throw new BugIssueValidationError("Invalid integration hint");
-    }
     const routes = [...this.routes.values()].filter(
       (route) =>
         route.app === event.app.name &&
@@ -155,36 +147,51 @@ export class BotFnBugIssues {
     const seen = new Map<string, string>();
     const items = events.map((event) => {
       if (!text(event.report.title, 255)) throw new BugIssueValidationError("Bug report title is too long");
+      const hint = event.integration;
+      if (
+        hint !== undefined &&
+        (Object.keys(hint).some((key) => !["target", "project"].includes(key)) ||
+          (hint.target !== undefined && !["github", "linear"].includes(hint.target as string)) ||
+          (hint.project !== undefined && !text(hint.project, 200)))
+      ) {
+        throw new BugIssueValidationError("Invalid integration hint");
+      }
       const ref = { app: event.app.name, reportId: event.id };
       const id = this.id(ref);
+      const fingerprint = hash(canonicalJson(event));
+      if ((seen.get(id) ?? fingerprint) !== fingerprint) throw conflict();
+      seen.set(id, fingerprint);
+      return { event, columns: encodeEnvelope(event), ref, id, fingerprint };
+    });
+    // Resolve stored identities before looking up routes for new reports.
+    const newReports: typeof items = [];
+    for (const item of items) {
+      const existing = await this.read(item.id);
+      if (!existing) newReports.push(item);
+      else if (existing.fingerprint !== item.fingerprint) throw conflict();
+    }
+    const routes = new Map<string, BotFnIssueRoute>();
+    for (const { id, event } of newReports) {
       const route = this.routeFor(event);
       if (route.target === "github" && issueBody("github", event, id).length > MAX_GITHUB_BODY_LENGTH) {
         throw new BugIssueValidationError("Rendered GitHub issue body is too long");
       }
-      const fingerprint = hash(canonicalJson(event));
-      if ((seen.get(id) ?? fingerprint) !== fingerprint) throw conflict();
-      seen.set(id, fingerprint);
-      return { columns: encodeEnvelope(event), ref, id, fingerprint, route };
-    });
-    // Resolve stored conflicts before contacting a provider, and check only routes with new reports.
-    const newRoutes = new Set<BotFnIssueRoute>();
-    for (const { id, fingerprint, route } of items) {
-      const existing = await this.read(id);
-      if (!existing) newRoutes.add(route);
-      else if (existing.fingerprint !== fingerprint) throw conflict();
+      routes.set(id, route);
     }
-    for (const route of newRoutes) await this.checkRoute(route);
+    for (const route of new Set(routes.values())) await this.checkRoute(route);
     const write = () =>
       this.database.transaction(async (tx) => {
         const now = BigInt(Date.now());
         const written = new Set<string>();
-        for (const { columns, ref, id, fingerprint, route } of items) {
+        for (const { columns, ref, id, fingerprint } of items) {
           if (written.has(id)) continue;
           const existing = await this.read(id, tx);
           if (existing) {
             if (existing.fingerprint !== fingerprint) throw conflict();
             continue;
           }
+          const route = routes.get(id);
+          if (!route) throw new Error("Stored bug report disappeared before the write");
           await tx.create({ model: BUG_REPORTS_TABLE, data: { id: `bug_${id}`, ...columns, receivedAt: now } });
           await tx.create({
             model: BUG_ISSUES_TABLE,
@@ -248,7 +255,7 @@ export class BotFnBugIssues {
     return count === 1;
   }
 
-  private async claim(id: string): Promise<IssueRow | null> {
+  private async claim(id: string): Promise<{ row: IssueRow; route: BotFnIssueRoute } | null> {
     const row = await this.read(id);
     if (!row) return null;
     if (row.state === "processing") {
@@ -257,10 +264,11 @@ export class BotFnBugIssues {
     }
     if (row.state !== "pending") return null;
     const route = this.routes.get(row.routeKey);
-    // An intake process and a worker may use different credentials for the same route.
-    if (route && !(await this.checkRoute(route).then(() => true, () => false))) return null;
+    // Workers may have different routes or credentials for the same namespace.
+    if (!route || !(await this.checkRoute(route).then(() => true, () => false))) return null;
     const next = { state: "processing" as const, attempts: row.attempts + 1, leaseToken: randomUUID(), leaseExpiresAt: Date.now() + this.leaseMs };
-    return (await this.cas(row, { ...next, leaseExpiresAt: BigInt(next.leaseExpiresAt) })) ? { ...row, ...next, revision: row.revision + 1 } : null;
+    if (!(await this.cas(row, { ...next, leaseExpiresAt: BigInt(next.leaseExpiresAt) }))) return null;
+    return { row: { ...row, ...next, revision: row.revision + 1 }, route };
   }
 
   private async park(claim: IssueRow, failure: string): Promise<void> {
@@ -329,14 +337,12 @@ export class BotFnBugIssues {
       const claim = await this.claim(candidate.id);
       if (!claim) continue;
       processed += 1;
-      await this.deliver(claim);
+      await this.deliver(claim.row, claim.route);
     }
     return { processed };
   }
 
-  private async deliver(claim: IssueRow): Promise<void> {
-    const route = this.routes.get(claim.routeKey);
-    if (!route) return this.park(claim, "route_unavailable");
+  private async deliver(claim: IssueRow, route: BotFnIssueRoute): Promise<void> {
     const event = await this.envelope(claim);
     if (!event) return this.park(claim, "event_unavailable");
     const current = await this.read(claim.id);
