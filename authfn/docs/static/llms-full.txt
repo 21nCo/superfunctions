@@ -5202,7 +5202,7 @@ Client methods return the canonical success/error envelope instead of throwing f
 
 **AuthFn** is a self-hosted authentication kernel you mount on the stack you already have. Compose a server runtime from a small set of plugins, drop it into your HTTP framework, and call it from typed clients on web, mobile, and Python backends. It runs anywhere Node, Bun, or Python runs.
 
-**Status:** pre-1.0. `authfn` is on [npm](https://www.npmjs.com/package/authfn) (see the package page for the current version) and every `@authfn/*` package is 0.x, so minor releases can change the API; the HTTP envelope and error codes are kept stable across 0.x (see the [changelog](./reference/changelog)). The Python package (`authfn` 0.3.0 on PyPI) is alpha. The Swift client has no tagged release yet: you install it from the repository's `dev` branch. `@authfn/oidc-issuer` is not published yet.
+**Status:** beta, pre-1.0. `authfn` is on [npm](https://www.npmjs.com/package/authfn) (see the package page for the current version) and every `@authfn/*` package is 0.x, so minor releases can change the API; the HTTP envelope and error codes are kept stable across 0.x (see the [changelog](./reference/changelog)). The Python package (`authfn` 0.3.0 on PyPI) is alpha. The Swift client has no tagged release yet: you install it from the repository's `dev` branch. `@authfn/oidc-issuer` is not published yet.
 
 It is intentionally _unopinionated_ where it matters and _opinionated_ where it pays off:
 
@@ -5241,12 +5241,12 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Bet
 
 | SDK | Package | Server / Client | Status |
 | --- | --- | --- | --- |
-| Server kernel (Node) | `authfn` | Server | 0.11, pre-1.0 |
-| TypeScript client | `@authfn/client` | Browser, Node, Bun, Deno | 0.6, pre-1.0 |
-| Svelte bindings | `@authfn/svelte` | SvelteKit, Svelte 5 | 0.5, pre-1.0 |
+| Server kernel (Node) | `authfn` | Server | 0.11, beta |
+| TypeScript client | `@authfn/client` | Browser, Node, Bun, Deno | 0.6, beta |
+| Svelte bindings | `@authfn/svelte` | SvelteKit, Svelte 5 | 0.5, beta |
 | Python kernel | `authfn` (PyPI) | FastAPI, Flask, Starlette | 0.3, alpha |
 | Swift client | `AuthFnClient` (SwiftPM) | iOS, macOS — bearer + native handoff | No tagged release; install from `dev` |
-| Admin routes | `@authfn/admin` | Server | 0.3, pre-1.0 |
+| Admin routes | `@authfn/admin` | Server | 0.3, beta |
 
 ## How is this different from…
 
