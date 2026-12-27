@@ -176,7 +176,7 @@ describe("with delivery", () => {
     expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked" });
   });
 
-  it.each(["postgres", "mysql"])("publishes a schema whose %s migration can hold and index every value", async (dialect) => {
+  it.each(["postgres", "mysql"] as const)("publishes a schema whose %s migration can hold and index every value", async (dialect) => {
     const sql = (await deliveryMigration(dialect)).join("\n");
     for (const column of ["receivedAt", "leaseExpiresAt", "createdAt", "updatedAt"]) expect(sql).toMatch(new RegExp(`\\b${column}["\`]? BIGINT`));
     if (dialect === "mysql") for (const column of ["id", "namespace", "state"]) expect(sql).toMatch(new RegExp(`\\b${column}["\`]? VARCHAR`));
