@@ -255,8 +255,8 @@ routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[re
   `redact_headers` are logged as `[redacted]`. Other headers and the path are
   logged with only control characters except the tab escaped (a line break as
   `<U+000A>`), after the logger's own stages, so use a logger with the `redact()`
-  stage. Without `logger`, redacted JSON lines
-  go to the console.
+  stage. `SinkHttp` gets them unescaped, because it redacts by itself and sends
+  JSON. Without `logger`, redacted JSON lines go to the console.
 - Log through a JSON or HTTP sink to see the ids: the pretty console format
   prints only `ctx`, not `traceId`, `spanId` and `requestId`.
 - `capture_user(request)` may return `userId` and `tenantId`. Both are logged as

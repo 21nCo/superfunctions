@@ -13,11 +13,11 @@ from typing import Any, cast
 
 from superfunctions.http import Middleware, Request, RequestHandler, Response, RouteContext
 
-from .core import Logger
+from .core import Logger, _callable_name
 from .pipeline import parse_w3c_trace_context, redact
 from .redact import REDACTED
-from .sinks import SinkConsole
-from .types import LogCorrelation, LogEvent
+from .sinks import SinkConsole, SinkHttp
+from .types import LogCorrelation, LogEvent, Sink
 
 _request_logger: ContextVar[Logger | None] = ContextVar("logfn_request_logger", default=None)
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -43,13 +43,25 @@ def _one_line(value: Any) -> Any:
 
 
 def _one_line_metadata(event: LogEvent) -> LogEvent:
-    """Last stage of the automatic logs: a line break in a path must not start a new record in a
-    line-oriented sink. It runs after the logger's own stages, so redaction sees the original text."""
     ctx = event.get("ctx")
     if not isinstance(ctx, dict):
         return event
     escaped = {key: _one_line(ctx[key]) for key in ("method", "path", "headers") if key in ctx}
     return cast(LogEvent, {**event, "ctx": {**ctx, **escaped}})
+
+
+def _one_line_sink(sink: Sink) -> Sink:
+    """The sink for the automatic logs: a line break in a path must not start a new record in a
+    line-oriented sink. The logger's own stages have run by now, so redaction saw the original text.
+    SinkHttp gets the event as it is: it redacts by itself first, and its JSON escapes line breaks."""
+    if isinstance(sink, SinkHttp):
+        return sink
+
+    def one_line(batch: list[LogEvent]) -> Any:
+        return sink([_one_line_metadata(event) for event in batch])
+
+    one_line.__name__ = _callable_name(sink)  # on_error reports the sink by its own name.
+    return one_line
 
 
 def _request_ids(traceparent: str) -> LogCorrelation:
@@ -112,7 +124,7 @@ def request_logger(
             correlation["tenantId"] = shown(identity["tenantId"])
         request_log = root.child(correlation=correlation)
         automatic_log = request_log.child()
-        automatic_log.pipeline.append(_one_line_metadata)
+        automatic_log.sinks = [_one_line_sink(sink) for sink in automatic_log.sinks]
         metadata = {"method": request.method, "path": request.path}
 
         def log(message: str, **details: object) -> None:

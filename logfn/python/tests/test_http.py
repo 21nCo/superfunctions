@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from logfn import LogEvent, Logger, SinkConsole, redact
+from logfn import LogEvent, Logger, SinkConsole, SinkHttp, redact
 
 pytest.importorskip("superfunctions.http")
 from superfunctions.http import (  # noqa: E402
@@ -332,6 +332,47 @@ def test_redaction_sees_the_original_metadata(text: str, supplied: bool, capsys:
     assert "[redacted]" in output
     assert "example-private" not in output
     assert len(output.splitlines()) == 3
+
+
+@pytest.mark.parametrize("text", ['"api key"\n: example-private', "password\r\n= example-private", "Bearer\texample-private"])
+def test_an_http_sink_redacts_the_original_metadata(text: str, capsys: pytest.CaptureFixture[str]) -> None:
+    sent: list[bytes] = []
+
+    async def transport(url: str, body: bytes, headers: dict[str, str], timeout: float) -> int:
+        sent.append(body)
+        return 200
+
+    request = FakeRequest(**{"x-note": text, "x-lines": "a\nb"})
+    request.path = f"/{text}"
+    # No redact() stage: the HTTP sink redacts by itself, next to a console that must stay on one line.
+    root = Logger("sinks", [SinkHttp("https://collector.test/ingest", transport=transport), SinkConsole(color=False)])
+
+    async def run() -> None:
+        await request_logger(logger=root)(request, CONTEXT, ok)
+        await root.flush()
+
+    asyncio.run(run())
+    events = [event for body in sent for event in json.loads(body)["events"]]
+    assert [event["msg"] for event in events] == ["Request started", "Request completed"]
+    assert all("[redacted]" in event["ctx"]["path"] for event in events)
+    assert "[redacted]" in events[0]["ctx"]["headers"]["x-note"]
+    assert events[0]["ctx"]["headers"]["x-lines"] == "a\nb"
+    assert b"example-private" not in b"".join(sent)
+    output = capsys.readouterr().out
+    assert len(output.splitlines()) == 2
+    assert "a<U+000A>b" in output
+
+
+def test_a_failing_sink_is_reported_by_its_own_name() -> None:
+    reports: list[tuple[str, dict[str, str]]] = []
+
+    def broken_sink(batch: list[LogEvent]) -> None:
+        raise RuntimeError("sink failed")
+
+    root = Logger("broken", [broken_sink], on_error=lambda error, context: reports.append((str(error), context)))
+    response = asyncio.run(request_logger(logger=root)(FakeRequest(), CONTEXT, ok))
+    assert response.status == 200
+    assert reports == [("sink failed", {"sink": "broken_sink"})] * 2
 
 
 def test_logfn_imports_without_the_http_extra() -> None:
