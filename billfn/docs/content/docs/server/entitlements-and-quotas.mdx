@@ -161,14 +161,14 @@ Handle all three cases of `period`:
 - `end` is a time: the limit refills at that moment, which belongs to the next period. With `calendar_month` the end is always known.
 - `end` is `null`: the limit refills, but BillFn does not know when. No current rule gives this answer.
 
-The answer is `null` when there is no quota to use: no billing account, no active entitlement, or a plan without this limit. `reserveUsage` answers `granted: false` in these cases. A resource that no plan lists throws `BILLFN_VALIDATION_ERROR` (400). When the account, its entitlements or its usage cannot be read, the call throws the database error, so `null` never stands for an error. If the plan keeps changing during the call, it throws `BILLFN_CONFLICT` (409); try again.
+The answer is `null` when there is no quota to use: no billing account, no active entitlement, or a plan without this limit. `reserveUsage` answers `granted: false` in these cases. A resource that neither the account's entitlements nor any plan lists throws `BILLFN_VALIDATION_ERROR` (400). After you remove a limit from the catalog, a paid account keeps it until its entitlements are recomputed, here and in `reserveUsage`. When the account, its entitlements or its usage cannot be read, the call throws the database error, so `null` never stands for an error. If the plan keeps changing during the call, it throws `BILLFN_CONFLICT` (409); try again.
 
-The answer is a reading, not a promise: other callers can use the room before you act on it. Only `reserveUsage` admits work. When the plan changes or the month ends during the call, BillFn reads again. Two changes during the call can still go unnoticed:
+The answer is a reading, not a promise: other callers can use the room before you act on it. Only `reserveUsage` admits work. When the limit or its refill rule changes or the month ends during the call, BillFn reads again. Two changes during the call can still go unnoticed:
 
 - A plan that changes and changes back: `used` and `reserved` can be from the moment in between.
 - A hold that expires: it can still be in `reserved`. The next read leaves it out.
 
-The call never creates a billing account and never starts a refill: after a month ends, it shows zero and the new period without changing the meter. Like every meter read, it releases expired holds and completes a write that was interrupted. When that write is a reservation, completing it can store its refill.
+The call never creates a billing account and never starts a refill: after a month ends, it shows the new period and only what was already counted in it, and use of the earlier month no longer counts. Like every meter read, it releases expired holds and completes a write that was interrupted. When that write is a reservation, completing it can store its refill.
 
 Reservation and recording methods are server APIs. Apply [schema version 10](/docs/reference/schema#schema-9-to-10-limits-that-refill) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
 
