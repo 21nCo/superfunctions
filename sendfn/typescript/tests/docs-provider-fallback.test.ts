@@ -1,0 +1,83 @@
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+import { describe, expect, it } from 'vitest';
+import * as edge from '../src/edge';
+import * as cloudflareEmail from '../src/email/cloudflare-email-adapter';
+import * as connectedMailbox from '../src/email/connected-mailbox-adapter';
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+
+/** The text under a heading, up to the next heading of the same or a higher level. */
+function section(markdown: string, heading: string): string {
+  const level = heading.indexOf(' ');
+  const [, ...rest] = `\n${markdown}`.split(`\n${heading}\n`);
+  expect(rest, `one "${heading}" heading`).toHaveLength(1);
+  // Fenced code is skipped, because a comment in it can look like a heading.
+  let fenced = false;
+  const lines = rest[0]!.split('\n');
+  const end = lines.findIndex((line) => {
+    if (line.startsWith('```')) fenced = !fenced;
+    return !fenced && new RegExp(`^#{1,${level}} `).test(line);
+  });
+  return lines.slice(0, end < 0 ? undefined : end).join('\n');
+}
+
+const codeBlocks = (markdown: string) =>
+  [...markdown.matchAll(/^```(?:ts|typescript)\n([\s\S]*?)^```$/gm)].map(([, code]) => code!);
+
+const providers = read('../../docs/content/docs/providers.md');
+const cloudflareSection = section(providers, '## Email: Cloudflare Email');
+const mailboxSection = section(providers, '## Email: connected mailbox');
+const fallbackSection = section(read('../../docs/content/docs/channels.md'), '### Provider fallback');
+const readmeFallback = section(read('../README.md'), '### Email provider failover');
+
+describe('email provider docs', () => {
+  it('covers Cloudflare Email and the connected mailbox on the providers page', () => {
+    expect(codeBlocks(cloudflareSection).join()).toContain('cloudflareEmailAdapter({');
+    expect(codeBlocks(mailboxSection).join()).toContain('connectedMailboxAdapter({');
+    expect(cloudflareEmail.cloudflareEmailAdapter).toBeTypeOf('function');
+    expect(connectedMailbox.connectedMailboxAdapter).toBeTypeOf('function');
+  });
+
+  it('shows the fallback setup with Cloudflare Email before Resend', () => {
+    expect(codeBlocks(fallbackSection).join()).toMatch(
+      /emailProviders: \[\s*cloudflareEmailAdapter\([^\n]*\),\s*resendAdapter\([^\n]*\),\s*\]/,
+    );
+    for (const name of ['createSendFn', 'resendAdapter', 'cloudflareEmailAdapter'] as const) {
+      expect(edge[name]).toBeTypeOf('function');
+    }
+  });
+
+  it.each([['docs page', fallbackSection], ['README', readmeFallback]])(
+    'says on the %s that mail with attachments does not fall back',
+    (_name, text) => {
+      expect(text.replace(/\s+/g, ' ')).toContain(
+        'Mail with attachments does not fall back to the next provider, because Cloudflare Email refuses attachments',
+      );
+    },
+  );
+
+  it('shows the same fallback config in the README and on the docs page', () => {
+    const [docsConfig, ...others] = codeBlocks(fallbackSection);
+    expect(others).toEqual([]);
+    expect(docsConfig).toBeTruthy();
+    // The docs pages write double quotes, the README single ones.
+    expect(codeBlocks(readmeFallback).map((code) => code.replaceAll("'", '"'))).toEqual([docsConfig]);
+  });
+
+  it.each([
+    ['Cloudflare Email', cloudflareSection],
+    ['connected mailbox', mailboxSection],
+    ['provider fallback', fallbackSection],
+  ])('has code that parses in the %s section', (_name, text) => {
+    const blocks = codeBlocks(text);
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const code of blocks) {
+      const { diagnostics } = ts.transpileModule(code, {
+        reportDiagnostics: true,
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext },
+      });
+      expect(diagnostics?.map(({ messageText }) => messageText)).toEqual([]);
+    }
+  });
+});

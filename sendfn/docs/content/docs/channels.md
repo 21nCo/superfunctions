@@ -35,6 +35,41 @@ pending. `client.bulkEmail` sends each
 message on its own, several at a time, so one suppressed message rejects the batch while others
 may already have been sent.
 
+### Provider fallback
+
+After `sendfn` 0.0.8, or built from source, `emailProviders` takes an ordered list instead of
+`emailProvider`. This client sends through Cloudflare Email, and through Resend when Cloudflare Email
+could not send:
+
+```ts
+import { createSendFn, resendAdapter } from "sendfn"; // or "sendfn/edge", without `database`
+import { cloudflareEmailAdapter } from "sendfn/adapters/cloudflare-email";
+
+const client = createSendFn({
+  database,
+  emailProviders: [
+    cloudflareEmailAdapter({ binding: env.EMAIL }),
+    resendAdapter({ apiKey: env.RESEND_API_KEY }),
+  ],
+  email: { fromEmail: "noreply@yourdomain.com" },
+});
+```
+
+`env.EMAIL` is the Worker's `send_email` binding (see
+[Cloudflare Email](/docs/providers#email-cloudflare-email)). Verify the sender's domain with both
+providers.
+
+- The next provider is tried only when the failure shows that the message was not sent, such as a rate
+  limit. A refused message, such as one with an invalid recipient, ends the send.
+- After a timeout or another failure where the message may already have been sent, the send fails and
+  the next provider is not tried. Set `failoverOnUncertain: true` to try it anyway; the recipient can
+  then get the message twice.
+- Mail with attachments does not fall back to the next provider, because Cloudflare Email refuses
+  attachments; send it with a separate client that uses only Resend.
+- The result's `provider` names the provider that sent the message, and `attempts` lists every provider
+  tried. A failed send throws `EmailProviderError` with the same `attempts`.
+- `sendfn/edge` refuses an `idempotencyKey` when the list has more than one provider.
+
 ## SMS (development only)
 
 ```ts
