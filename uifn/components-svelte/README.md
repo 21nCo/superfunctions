@@ -85,7 +85,6 @@ When the control already has a help text, give its id to the tooltip and not to 
 
 Known gaps, shared with the compound parts:
 
-- Select and Combobox can drop a bound `value` when `items` and `value` change in the same update.
 - A form reset does not update a bound Combobox `inputValue`.
 - `required` is not checked by native form validation, because the value is submitted through a hidden input; validate the bound value before submitting.
 - The native inputs of Checkbox, RadioGroup and FileUpload are not shown. When a `required` one is empty, the browser stops the form without a visible message; show your own.

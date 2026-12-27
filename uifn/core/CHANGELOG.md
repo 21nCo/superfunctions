@@ -3,7 +3,8 @@
 ## 0.0.45
 
 - Update exact UIfn pins for the React context menu viewport update.
-- Keep Core, the UIfn front door and Registry aligned for the composed Svelte form controls. No change to its code.
+- Keep Core, the UIfn front door and Registry aligned for the composed Svelte form controls.
+- Select, Combobox and RadioGroup keep a value that the app supplies together with new `items`, also when the old choice is no longer in the list.
 
 ## 0.0.44
 
