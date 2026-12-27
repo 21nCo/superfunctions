@@ -189,7 +189,7 @@ fetchSession: ({ signal }) => client.getSession({ signal, fresh: true }),
 
 ## Listing API keys
 
-`listApiKeys()` returns the signed-in user's keys. `limit` and `cursor` need an AuthFn server newer than `authfn` 0.13.1, which returns at most 100 keys per page. An older server ignores both and returns every key at once, and `nextCursor` is then absent. End a loop over pages when `nextCursor` is `null` or absent:
+`listApiKeys()` returns the signed-in user's keys. It needs a cookie session; a bearer token gets a 401. `limit` and `cursor` need a TypeScript server with an `@authfn/api-keys` newer than 0.3.4, which returns at most 100 keys per page. Any other server ignores both and returns every key at once, and `nextCursor` is then absent. End a loop over pages when `nextCursor` is `null` or absent:
 
 ```ts
 let cursor: string | undefined;
