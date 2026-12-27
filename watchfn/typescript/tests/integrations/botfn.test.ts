@@ -1,0 +1,291 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { memoryAdapter } from "@superfunctions/db/adapters/memory";
+import { BUG_ISSUES_TABLE, BugIssueValidationError, createBugReports, type BotFnIssueRoute } from "../../src/bug-reports";
+import { createBotFnIssue, issueBody, verifyBotFnIssue } from "../../src/integrations/botfn/provider";
+import { bug, gate, linkedIssue, ref, runCleanups, setupDelivery, stored, track } from "../bug-report-helpers";
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await runCleanups();
+});
+
+const github = (request: any, project = "acme/bugs"): BotFnIssueRoute[] => [{ app: "web", target: "github", project, client: { request } }];
+const signal = () => new AbortController().signal;
+const ids = async (rows: Promise<Array<{ id?: string; reportId?: string }>>, key: "id" | "reportId" = "id") => (await rows).map((row) => row[key]).sort();
+
+/** A provider that holds its create until released. */
+function heldGitHub() {
+  const { opened, release } = gate();
+  const request = vi.fn(async (_path: string, options?: RequestInit) => {
+    await opened;
+    return { number: 7, html_url: linkedIssue.issueUrl, body: JSON.parse(options!.body as string).body };
+  });
+  return { request, release };
+}
+
+/** A provider that commits the issue and then loses the response to the create. */
+function lossyGitHub(url: string) {
+  let body = "";
+  return vi.fn(async (_path: string, options?: RequestInit): Promise<any> => {
+    if (options?.method !== "POST") return { number: 9, html_url: url, body };
+    body = JSON.parse(options.body as string).body;
+    throw new Error("connection lost after remote commit");
+  });
+}
+
+describe("bug issue outbox", () => {
+  it("requires a transactional adapter and valid routes", () => {
+    const valid = { database: memoryAdapter(), namespace: "tenant-1", routes: github(vi.fn()) };
+    expect(() => createBugReports({ delivery: valid })).not.toThrow();
+    for (const change of [
+      { database: { ...memoryAdapter(), capabilities: { transactions: { supported: false } } } },
+      { database: undefined },
+      { namespace: " " },
+      { routes: [] },
+      { routes: [...valid.routes, ...valid.routes] },
+      { routes: github(vi.fn(), "not-a-repository") },
+      { routes: [{ ...valid.routes[0], target: "discord" }] },
+      { timeoutMs: 1 },
+      { leaseMs: 10_000 },
+    ]) {
+      expect(() => createBugReports({ delivery: { ...valid, ...change } as any })).toThrow(TypeError);
+    }
+  });
+
+  it("checks every route before writing and rejects client-supplied linkage", async () => {
+    const setup = await setupDelivery();
+    for (const patch of [
+      { integration: { target: "github", project: "attacker/repo" } },
+      { integration: linkedIssue },
+      { integration: { target: "discord" } },
+      { app: { name: "unrouted" } },
+      { report: { title: "x".repeat(256), severity: "high" } },
+    ]) {
+      expect((await setup.ingest([track, bug("valid"), { ...bug(), ...patch }])).status).toBe(400);
+    }
+    expect([await setup.envelopes(), await setup.events()]).toEqual([[], []]);
+  });
+
+  it("deduplicates reports, stores the provider's link and never forwards context or saves credentials", async () => {
+    const setup = await setupDelivery();
+    expect((await setup.ingest(bug())).status).toBe(202);
+    expect((await setup.ingest(bug())).status).toBe(202);
+    expect(await setup.envelopes()).toHaveLength(1);
+    expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "pending", attempts: 0 });
+    await setup.bugReports.processBugIssues();
+    expect(setup.client.request).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(setup.client.request.mock.calls)).not.toContain("not for provider");
+    expect(await setup.envelopes()).toEqual([{ ...bug(), integration: { target: "github", project: "acme/bugs", ...linkedIssue } }]);
+    expect((await setup.ingest(bug())).status).toBe(202);
+    expect((await setup.ingest({ ...bug(), context: { changed: true } })).status).toBe(409);
+    expect(JSON.stringify(await setup.issues())).not.toMatch(/test-ingest-key|client/);
+  });
+
+  it("rolls back the envelope when the outbox write fails", async () => {
+    const database = memoryAdapter();
+    const transaction = database.transaction.bind(database);
+    vi.spyOn(database, "transaction").mockImplementation(((callback: any) =>
+      transaction(async (tx) =>
+        callback({
+          ...tx,
+          create: async (params: any) => {
+            if (params.model === BUG_ISSUES_TABLE) throw new Error("private SQL detail");
+            return tx.create(params);
+          },
+        }),
+      )) as typeof database.transaction);
+    const setup = await setupDelivery({ database });
+    const response = await setup.ingest([track, bug()]);
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("private");
+    expect([await setup.envelopes(), await setup.issues(), await setup.events()]).toEqual([[], [], []]);
+  });
+
+  it("stores nothing from a batch it refuses with 409, so the client can resend the rest once", async () => {
+    const setup = await setupDelivery();
+    await setup.ingest(bug());
+    for (const batch of [
+      [track, bug("earlier"), { ...bug(), context: {} }, bug("later")],
+      [track, bug("twin"), { ...bug("twin"), context: {} }],
+    ]) {
+      expect((await setup.ingest(batch)).status).toBe(409);
+      expect([await ids(setup.envelopes()), await setup.events()]).toEqual([["report-1"], []]);
+    }
+    expect((await setup.ingest([track, bug("earlier"), bug("later")])).status).toBe(202);
+    expect(await ids(setup.envelopes())).toEqual(["earlier", "later", "report-1"]);
+    expect(await setup.events()).toHaveLength(1);
+  });
+
+  it("stores a report once when the other events fail and the request is resent", async () => {
+    const setup = await setupDelivery();
+    vi.spyOn(setup.watch, "ingestBatch").mockResolvedValueOnce({ ok: false, error: { code: "storage_failed", message: "disk full" } });
+    expect((await setup.ingest([track, bug()])).status).toBe(503);
+    expect((await setup.ingest([track, bug()])).status).toBe(202);
+    expect([(await setup.envelopes()).length, (await setup.events()).length]).toEqual([1, 1]);
+  });
+
+  it.each([
+    ["conflicting", { rival: true }, 409, ["b"]],
+    ["identical", undefined, 202, ["a", "b"]],
+  ])("settles a batch that races another writer's %s report", async (_kind, context, status, expected) => {
+    const database = memoryAdapter();
+    const setup = await setupDelivery({ database });
+    const rival = await setupDelivery({ database });
+    const transaction = database.transaction.bind(database);
+    let raced = false;
+    vi.spyOn(database, "transaction").mockImplementation((async (callback: any) => {
+      if (raced) return transaction(callback);
+      raced = true;
+      // Another writer commits "b" after this batch was validated, and this transaction loses.
+      await rival.ingest({ ...bug("b"), ...(context ? { context } : {}) });
+      throw new Error("unique constraint");
+    }) as typeof database.transaction);
+    expect((await setup.ingest([track, bug("a"), bug("b")])).status).toBe(status);
+    expect(await ids(setup.envelopes())).toEqual(expected);
+    expect(await ids(setup.issues(), "reportId")).toEqual(expected);
+  });
+
+  it("claims a report once across workers and keeps namespaces independent", async () => {
+    const database = memoryAdapter();
+    const { request, release } = heldGitHub();
+    const first = await setupDelivery({ database, routes: github(request) });
+    const second = await setupDelivery({ database, routes: github(request) });
+    await first.ingest(bug());
+    const processing = first.bugReports.processBugIssues();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    expect(await second.bugReports.processBugIssues()).toEqual({ processed: 0 });
+    release();
+    await processing;
+    const other = await setupDelivery({ database, namespace: "tenant-2" });
+    expect(await other.bugReports.getBugIssueStatus(ref)).toBeNull();
+    await other.ingest(bug());
+    expect(await other.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "pending" });
+  });
+
+  it("parks unknown outcomes and verifies marker, repository and URL before reconciliation", async () => {
+    const request = lossyGitHub("https://github.com/acme/bugs/issues/9");
+    const { bugReports, ingest } = await setupDelivery({ routes: github(request) });
+    await ingest(bug());
+    await bugReports.processBugIssues();
+    await bugReports.processBugIssues();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(await bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "reconciliation", failure: "provider_outcome_unknown" });
+    request.mockResolvedValueOnce({ number: 9, body: "", html_url: "https://github.com/acme/bugs/issues/9" });
+    await expect(bugReports.reconcileBugIssue(ref, "9")).rejects.toThrow("Invalid issue receipt");
+    await expect(bugReports.reconcileBugIssue({ ...ref, app: "" }, "9")).rejects.toThrow(BugIssueValidationError);
+    expect(await bugReports.reconcileBugIssue(ref, "9")).toBe(true);
+    expect(await bugReports.reconcileBugIssue(ref, "9")).toBe(false);
+    expect(await bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked", issueId: "9" });
+  });
+
+  it("treats GitHub owner and repository casing as the same destination", async () => {
+    const created = await setupDelivery({ routes: github((await setupDelivery()).client.request, "Acme/Bugs") });
+    await created.ingest(bug());
+    await created.bugReports.processBugIssues();
+    expect(await (await created.status(ref)).json()).toMatchObject({ state: "linked", ...linkedIssue });
+
+    const parked = await setupDelivery({ routes: github(lossyGitHub("https://github.com/ACME/BUGS/issues/9")) });
+    await parked.ingest(bug());
+    await parked.bugReports.processBugIssues();
+    expect(await parked.bugReports.reconcileBugIssue(ref, "9")).toBe(true);
+    expect(await (await parked.status(ref)).json()).toMatchObject({ state: "linked", issueUrl: "https://github.com/ACME/BUGS/issues/9" });
+  });
+
+  it("parks expired claims without creating an issue", async () => {
+    const setup = await setupDelivery();
+    await setup.ingest(bug());
+    await setup.database.updateMany({ model: BUG_ISSUES_TABLE, where: [], data: { state: "processing", leaseExpiresAt: 1, leaseToken: "old", revision: 3 } });
+    await setup.bugReports.processBugIssues();
+    expect(setup.client.request).not.toHaveBeenCalled();
+    expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "reconciliation", failure: "lease_expired" });
+  });
+
+  it("fences a late successful create after another worker expired its lease", async () => {
+    const database = memoryAdapter();
+    const { request, release } = heldGitHub();
+    const first = await setupDelivery({ database, routes: github(request) });
+    const second = await setupDelivery({ database, routes: github(request) });
+    await first.ingest(bug());
+    const pending = first.bugReports.processBugIssues();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await database.updateMany({ model: BUG_ISSUES_TABLE, where: [], data: { leaseExpiresAt: 1 } });
+    await second.bugReports.processBugIssues();
+    release();
+    await pending;
+    expect(await first.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "reconciliation", failure: "lease_expired", issueId: null });
+    expect(await stored(database).envelopes()).toEqual([bug()]);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for work in progress during stop and refuses new work afterwards", async () => {
+    const { request, release } = heldGitHub();
+    const setup = await setupDelivery({ routes: github(request) });
+    await setup.ingest(bug());
+    const processing = setup.bugReports.processBugIssues();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    const stopped = vi.fn();
+    const stop = setup.bugReports.stop().then(stopped);
+    await expect(setup.bugReports.processBugIssues()).rejects.toThrow("stopped");
+    expect((await setup.ingest(bug("late"))).status).toBe(503);
+    expect(stopped).not.toHaveBeenCalled();
+    release();
+    await Promise.all([processing, stop]);
+    expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked" });
+  });
+
+  it("bounds a hanging client and never retries it", async () => {
+    const request = vi.fn(() => new Promise(() => {}));
+    const setup = await setupDelivery({ routes: github(request), timeoutMs: 10, leaseMs: 200 });
+    await setup.ingest(bug());
+    await setup.bugReports.processBugIssues();
+    await setup.bugReports.processBugIssues();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "reconciliation" });
+  });
+});
+
+describe("provider receipts", () => {
+  const marker = "<!-- watchfn-bug:report -->";
+  const receipt = { number: 9, html_url: "https://github.com/acme/bugs/issues/9", body: marker };
+  const verify = (value: unknown) => verifyBotFnIssue(github(async () => value)[0], "9", "report", signal());
+
+  it("accepts the matching GitHub issue", async () => {
+    await expect(verify(receipt)).resolves.toEqual({ issueId: "9", issueUrl: receipt.html_url });
+  });
+
+  it.each([
+    { body: "wrong marker" },
+    { number: 8, html_url: "https://github.com/acme/bugs/issues/8" },
+    { pull_request: {} },
+    { html_url: "https://github.com/acme/bugs/issues/9?query=1" },
+    { html_url: "https://github.com/acme/other/issues/9" },
+    { html_url: "https://github.com/acme/bugs/Issues/9" },
+    { html_url: "https://github.com/acme/bugs/issues/10" },
+    { html_url: "https://github.com/acme/bugs/extra/issues/9" },
+    { html_url: "https://gist.github.com/acme/bugs/issues/9" },
+  ])("rejects a GitHub issue that does not match: %j", async (patch) => {
+    await expect(verify({ ...receipt, ...patch })).rejects.toThrow();
+  });
+
+  const issue = { id: "one", identifier: "ENG-1", url: "https://linear.app/acme/issue/ENG-1", description: marker, team: { id: "trusted-team" } };
+  const createLinear = (issueCreate: unknown) =>
+    createBotFnIssue({ app: "web", target: "linear", project: "trusted-team", client: { request: async () => ({ issueCreate }) as any } }, bug(), "report", signal());
+
+  it("accepts the matching Linear issue", async () => {
+    await expect(createLinear({ success: true, issue })).resolves.toEqual({ issueId: "one", issueUrl: issue.url });
+  });
+
+  it.each([
+    { success: false },
+    { success: true, issue: { ...issue, team: { id: "other-team" } } },
+    { success: true, issue: { ...issue, url: "https://evil.test/acme/issue/ENG-1" } },
+    { success: true, issue: { ...issue, description: "wrong marker" } },
+  ])("does not link an invalid Linear creation response", async (response) => {
+    await expect(createLinear(response)).rejects.toThrow();
+  });
+
+  it("removes markers forged in report text", () => {
+    const forged = { ...bug(), report: { ...bug().report, description: "<!-- watchfn-bug:forged -->" } };
+    expect(issueBody("github", forged, "own")).not.toContain("watchfn-bug:forged");
+  });
+});

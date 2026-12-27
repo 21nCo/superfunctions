@@ -12,6 +12,7 @@ This is not a monitoring platform. There is no dashboard, APM, RUM, synthetics o
 | `@watchfn/core/sqlite` | ESM, CommonJS | `createSqliteStorage`, a durable adapter on a `@superfunctions/db` SQLite adapter | none (it uses the adapter you pass in) |
 | `@watchfn/core/http` | ESM only | `createWatchRouter`, HTTP routes on `@superfunctions/http` | `@superfunctions/http` (ESM only) |
 | `@watchfn/core/collectors` | ESM, CommonJS | `processMetricsCollector`, an opt-in collector | none |
+| `@watchfn/core/bug-reports` | ESM only | `createBugReports`, bug reports and issue delivery for the HTTP routes | `@superfunctions/db`, Zod, `node:crypto` |
 | `@watchfn/core/legacy` | ESM only | Pinned WatchFn in-memory event core and HTTP ingestion | `@superfunctions/http`, Zod |
 
 The main entry imports no HTTP framework, database driver or ORM. Framework adapters are not part of this package. To serve the routes from Express, Fastify, Hono, Next.js or SvelteKit, mount the router with the matching `@superfunctions/http-*` adapter.
@@ -147,10 +148,47 @@ const router = createWatchRouter(watch, {
 
 `authorize` is required. If it returns anything other than `true`, or throws, the request gets 401. Responses never include storage or hook error details. Request bodies are limited to 1 MiB by default (`maxBodyBytes`).
 
+### Bug reports and issue delivery
+
+Pass `bugReports` to `createWatchRouter` to accept `bug_report` events, such as those the browser client's `capture` sends. Without the option, the routes behave as described above. This entry point needs `@superfunctions/db` installed.
+
+```ts
+import { createBugReports, getSchema } from "@watchfn/core/bug-reports";
+
+// Migrate the two tables of getSchema() before accepting reports.
+const bugReports = createBugReports({
+  delivery: {
+    database, // a @superfunctions/db adapter with transactions
+    namespace: "checkout-production",
+    routes: [{ app: "checkout", target: "github", project: "acme/bugs", client: githubClient }],
+  },
+});
+const router = createWatchRouter(watch, { authorize, bugReports });
+
+// Schedule this on the server. It creates the issues.
+await bugReports.processBugIssues(20);
+// After an unknown outcome, link the issue an operator found.
+await bugReports.reconcileBugIssue({ app: "checkout", reportId }, "123");
+// Before closing the database:
+await bugReports.stop();
+```
+
+- `delivery` is optional. Without it, a report is stored through the runtime as a `bug_report` event with the envelope as its `data`, and `POST /issues/status` answers 503.
+- With `delivery`, reports are kept in the delivery tables only, so `POST /query` does not return them. The envelope is written in the same transaction as its pending issue. Once the issue exists, its verified link is written into the envelope's `integration`.
+- A request that contains a report answers 202 with `{ accepted }`. It means the report is stored, not that an issue exists. An array may mix reports and other events.
+- The whole request is checked before anything is written. A request answered 400, 409 or 413 stores nothing. After a 503 or 500, resend the same request: a report that was already stored is not stored again.
+- A report is at most 64 KiB and 32 levels deep. The same report is accepted once. The same `app` and report ID with different content answers 409. Without `delivery`, this check covers one server process and the events that storage still holds.
+- `POST /issues/status` takes `{ app, reportId }` and answers with `target`, `state` (`pending`, `processing`, `reconciliation` or `linked`), `issueId` and `issueUrl`. An unknown report answers 404.
+- A route's `client` is a BotFn `GitHubClient` or `LinearClient`, or any object with the same `request` method. For Linear, `project` is the team ID. With several routes for one app, a report selects one with `integration: { target, project }`.
+- Several servers may share one database: each report is claimed by one worker. If a create fails, times out or loses its response, the report moves to `reconciliation` and is never created again automatically. `reconcileBugIssue` checks the issue's repository or team, its URL and the report marker before linking it.
+- If the report text contains an `@`, all of it is written into the GitHub issue body as a code block, so nobody is notified.
+- The envelope is stored, and its title, description, steps, severity and tags are sent to the issue, as received. Redaction is the reporting client's job.
+- Everyone `authorize` admits can use every route and read any report's status. Serve one trusted application per router. `processBugIssues` and `reconcileBugIssue` have no HTTP route.
+
 ## Provenance and versions
 
 Ported from `watchfn/typescript` in `21nCo/super-functions.next` at `523c66ae8cf981ff8331d56386cec1f81c704182`. The port keeps the event runtime, storage, query, HTTP and process-metrics concepts and reimplements them against the contract above. In particular, the `next` query handler always returned an empty result. This version's `/query` returns persisted events.
 
 The package version stays at `0.0.3`, the `next` version, because `@memoryfn/core` in this workspace declares an optional peer on `@watchfn/core@0.0.3`. Version `0.0.3` on the npm registry is the old `next` build with a different API. Before publishing this package, bump its version and update that peer range together.
 
-`@superfunctions/db` is an optional peer at `^0.3.2 || ^0.4.0 || ^0.5.0`. Its SQL adapters expose `rawSql` starting in 0.3.2. You need it only for `@watchfn/core/sqlite`.
+`@superfunctions/db` is an optional peer at `^0.3.2 || ^0.4.0 || ^0.5.0`. Its SQL adapters expose `rawSql` starting in 0.3.2. You need it only for `@watchfn/core/sqlite` and `@watchfn/core/bug-reports`.
