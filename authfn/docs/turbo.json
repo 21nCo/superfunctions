@@ -18,13 +18,23 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/scripts/docs-site/**"
+        "$TURBO_ROOT$/scripts/docs-site/**",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/**",
+        "$TURBO_ROOT$/searchfn/adapter-indexeddb/src/**",
+        "$TURBO_ROOT$/searchfn/adapter-memory/src/**",
+        "$TURBO_ROOT$/searchfn/client/src/**",
+        "$TURBO_ROOT$/searchfn/core/src/**"
       ]
     },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/scripts/docs-site/**"
+        "$TURBO_ROOT$/scripts/docs-site/**",
+        "$TURBO_ROOT$/searchfn/adapter-contracts/src/**",
+        "$TURBO_ROOT$/searchfn/adapter-indexeddb/src/**",
+        "$TURBO_ROOT$/searchfn/adapter-memory/src/**",
+        "$TURBO_ROOT$/searchfn/client/src/**",
+        "$TURBO_ROOT$/searchfn/core/src/**"
       ]
     }
   }
