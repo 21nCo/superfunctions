@@ -122,10 +122,10 @@ describe("ElasticsearchAdapter integration", () => {
     });
 
     const withPrefix = await adapter.search({ resource: "tasks", query: "tod", prefix: true, limit: 10 });
-    expect(withPrefix).toContain("1");
+    expect(withPrefix).toContain(1);
 
     const withoutPrefix = await adapter.search({ resource: "tasks", query: "tod", prefix: false, limit: 10 });
-    expect(withoutPrefix).not.toContain("1");
+    expect(withoutPrefix).not.toContain(1);
   });
 });
 
