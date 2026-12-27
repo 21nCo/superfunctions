@@ -109,7 +109,7 @@
     "generate:uifn-phase-17": "node scripts/generate-uifn-phase-17.mjs --write",
     "verify:uifn-phase-17": "node scripts/verify-uifn-phase-17.mjs",
     "generate:uifn-phase-18": "node scripts/generate-uifn-phase-18.mjs --write",
-    "verify:uifn-phase-18": "npm run build --workspace=@superfunctions/evidence && node scripts/verify-uifn-phase-18.mjs",
+    "verify:uifn-phase-18": "node scripts/verify-uifn-phase-18.mjs",
     "generate:uifn-phase-19": "node scripts/generate-uifn-phase-19.mjs --write",
     "verify:uifn-phase-19": "npm run build --workspace=@superfunctions/evidence && node scripts/verify-uifn-phase-19.mjs",
     "sign:uifn-phase-19": "node scripts/sign-uifn-phase-19-evidence.mjs",
