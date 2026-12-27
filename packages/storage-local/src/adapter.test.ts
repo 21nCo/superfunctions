@@ -70,6 +70,44 @@ describe('@superfunctions/storage-local', () => {
       expect(stat.lastModifiedAt).toBeDefined();
     });
 
+    it('should report one key for every spelling of it', async () => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await mkdir(join(testDir, 'external'), { recursive: true });
+      await writeFile(join(testDir, 'external', 'a.txt'), 'content');
+      for (const key of ['external/a.txt', 'external//a.txt', 'external///a.txt']) {
+        expect(await adapter.statObject({ key })).toMatchObject({ key: 'external/a.txt', size: 7 });
+      }
+      // The name on disk, where the file system ignores letter case.
+      const recased = await adapter.statObject({ key: 'External/A.txt' }).catch(() => null);
+      if (recased) expect(recased.key).toBe('external/a.txt');
+    });
+
+    it.each([['\u0130.txt', 'i\u0307.txt'], ['\u1e9e.txt', '\u00df.txt']])('should report the name on disk for letters that meet only in lower case', async (onDisk, spelling) => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await writeFile(join(testDir, onDisk), 'content');
+      const stat = await adapter.statObject({ key: spelling }).catch(() => null);
+      if (stat) expect(stat.key).toBe((await adapter.statObject({ key: onDisk })).key);
+    });
+
+    it('should name the key a missing file would be kept under', async () => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await mkdir(join(testDir, 'external'), { recursive: true });
+      await expect(adapter.statObject({ key: 'external//new//b.txt' })).rejects.toMatchObject({ code: 'STORAGE_NOT_FOUND', key: 'external/new/b.txt' });
+    });
+
+    it('should refuse a dot segment with a code of its own', async () => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await expect(adapter.statObject({ key: 'external/./a.txt' })).rejects.toMatchObject({ code: 'STORAGE_INVALID_KEY' });
+    });
+
+    it('should keep the names of a key that passes a symlink inside the root', async () => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await mkdir(join(testDir, 'real'), { recursive: true });
+      await writeFile(join(testDir, 'real', 'a.txt'), 'content');
+      await symlink(join(testDir, 'real'), join(testDir, 'link'));
+      expect(await adapter.statObject({ key: 'link/a.txt' })).toMatchObject({ key: 'link/a.txt' });
+    });
+
     it('should throw STORAGE_NOT_FOUND for missing file', async () => {
       const adapter = createLocalStorageAdapter({ rootDir: testDir });
 

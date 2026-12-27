@@ -1,4 +1,5 @@
 import type { Adapter } from '@superfunctions/db';
+import type { StorageAdapter } from '@superfunctions/storage';
 import { deriveImportId, isUploadPartKey } from './ids.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from './policies.js';
 import { DISPLACED_OBJECT_KIND, PROCESSING_RUN_KIND, UPLOAD_INTENT_KIND, recordedStorageTarget } from './processing/service.js';
@@ -19,6 +20,29 @@ export function storageRef(target: string, key: string): string {
 export function parseStorageRef(ref: string): { target: string; key: string } {
   const split = ref.indexOf('\u0000');
   return { target: ref.slice(0, split), key: ref.slice(split + 1) };
+}
+
+type ObjectStat = Pick<StorageAdapter, 'statObject'>;
+
+/** The key storage answers with, including a key on an object-specific not-found error. */
+async function answeredKey(storage: ObjectStat, target: string, key: string): Promise<string | undefined> {
+  try {
+    return (await storage.statObject({ key, target })).key;
+  } catch (error) {
+    if (!isObjectAlreadyDeleted(error)) throw error;
+    const named = (error as { key?: unknown }).key;
+    return typeof named === 'string' ? named : undefined;
+  }
+}
+
+/**
+ * Returns another spelling only when storage also accepts it as written.
+ * An adapter may return a prefixed key that callers cannot use directly.
+ */
+export async function respelledKey(storage: ObjectStat, target: string, key: string, answered?: string): Promise<string | undefined> {
+  const kept = answered ?? (await answeredKey(storage, target, key));
+  if (!kept || kept === key) return undefined;
+  return (await answeredKey(storage, target, kept)) === kept ? kept : undefined;
 }
 
 /**

@@ -189,6 +189,21 @@ follow these rules; finish the update before you retry unfinished imports.
 A new import of a key under `filefn/generated-artifacts/`, which FileFn keeps for
 generated artifacts, fails with the same error.
 
+So does a new import of a key that storage keeps under another spelling. The local
+adapter treats `external//a.txt` as `external/a.txt` and, on a case-insensitive
+file system, treats `external/A.txt` as that same file. The error's
+`details.storageKey` gives the spelling to use. A previously registered import
+still returns its file or, for the same owner and tenant, resumes. Existing rows
+that share a stored file under different spellings remain vulnerable to deletion
+or cleanup of that file.
+
+FileFn uses the key returned by `statObject` and checks a different spelling
+with a second stat. S3, R2 and GCS return the requested key, so importing from
+them takes one stat. On Linux the local adapter reads directories along the
+key's path. It needs read permission on those directories, and large directories
+can slow the lookup. Update `@filefn/server` and
+`@superfunctions/storage-local` (0.3.1 or later) together.
+
 ```ts
 const { file, version, created } = await fileFn.services.files.importObject({
   storageKey: "tenants/t1/2019/report.pdf", // object already in the policy's storage target

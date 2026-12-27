@@ -483,6 +483,7 @@ Policies pin themselves to a target via `policy.storageTarget` and `policy.artif
 
 - Proxy mode (`uploadPart`) is mandatory. Even if every storage adapter you use supports signed URLs, filefn falls back to proxy mode when `getSignedUrl` returns "not supported."
 - `getSignedUrl` should respect `responseHeaders` for `Content-Disposition` overrides where possible (S3, GCS via signed URL parameters).
+- Adapters that rewrite keys should return the key they use as `key` from `statObject` and on its not-found error, with the same answer when asked about that key directly.
 - Adapters that share buckets across tenants must enforce path prefix isolation in their bucket policy — filefn computes paths from policies, not from caller-controlled input, but defence in depth helps.
 
 ## See also
@@ -8755,6 +8756,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 ## Unreleased
 
+- **Breaking for imports from storage that rewrites keys.** New imports under a second spelling fail with `400 FILEFN_INVALID_REQUEST`. Use the key in `details.storageKey`. Previously registered imports still return their file or resume for the same owner and tenant. Update with `@superfunctions/storage-local` 0.3.1, whose stat reports the stored key. Existing rows that name the same file under different spellings remain vulnerable to deletes and cleanup, and upload admission is unchanged.
 - `@filefn/server` renders SVG images from their raster artifacts. For an `image/svg+xml` version, the `thumbnail`, `preview` and `full` render intents name its `thumbnail-small`/`thumbnail-medium`, `thumbnail-large`/`render-full` and `render-full`/`thumbnail-large` PNG artifacts when they exist. Before, `preview` looked only for `thumbnail-large` and `full` always returned the original, which is served as a download. Without artifacts the descriptors are unchanged. The `download` intent and every original download still serve the SVG as an `application/octet-stream` attachment. The SVG check ignores case and parameters. The new `fileFn.services.processing.backfillMissingRenders({ mimeTypes, limit, after })` triggers processing for current versions stored before they could be rendered, SVGs by default. It skips versions that already have a `render-full` artifact and pages with a cursor. It is safe to re-run and never changes or deletes originals. See [Processing › Backfilling existing versions](../features/processing#backfilling-existing-versions).
 - Built-in TypeScript `GET /` lists tenant-public and shared files, the caller's files in their tenant, and readable granted files in bounded keyset pages. Guests see only public files in their tenant scope. File IDs sharing an `updatedAt` follow the database collation. Built-in pages can use the optional `listCursorKey` to safely resume after a rejected store match. With `getSchemaMap({ relatedPaging: true })` declared on an adapter that serves `findRelatedPage` (`@superfunctions/db` 0.4.3 or later; the memory adapter or Drizzle on PostgreSQL), the store selects the page in one bounded read, grants included, however many grants the caller holds; other adapters use portable reads. Schema version 2 adds two list indexes, and `relatedPaging` declares the relation from `filePermissions.fileId` to `files.fileId` and adds two grant indexes, and you create a files list index by hand (see the visibility page). Run `superfunctions generate-migration filefn` and apply the migration.
 - FileFn server 0.8.0 requires the [schema version 2 upgrade](./schema) before serving traffic. Concurrent keyed inits share one session, and retries see `409 FILEFN_UPLOAD_COMPLETION_IN_PROGRESS` while admission is undecided. Marked inits verify the authenticated replay scope before allocation, and replays report the stored session state and version when available.
@@ -10471,6 +10473,21 @@ follow these rules; finish the update before you retry unfinished imports.
 
 A new import of a key under `filefn/generated-artifacts/`, which FileFn keeps for
 generated artifacts, fails with the same error.
+
+So does a new import of a key that storage keeps under another spelling. The local
+adapter treats `external//a.txt` as `external/a.txt` and, on a case-insensitive
+file system, treats `external/A.txt` as that same file. The error's
+`details.storageKey` gives the spelling to use. A previously registered import
+still returns its file or, for the same owner and tenant, resumes. Existing rows
+that share a stored file under different spellings remain vulnerable to deletion
+or cleanup of that file.
+
+FileFn uses the key returned by `statObject` and checks a different spelling
+with a second stat. S3, R2 and GCS return the requested key, so importing from
+them takes one stat. On Linux the local adapter reads directories along the
+key's path. It needs read permission on those directories, and large directories
+can slow the lookup. Update `@filefn/server` and
+`@superfunctions/storage-local` (0.3.1 or later) together.
 
 ```ts
 const { file, version, created } = await fileFn.services.files.importObject({

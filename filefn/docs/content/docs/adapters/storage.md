@@ -56,6 +56,7 @@ Policies pin themselves to a target via `policy.storageTarget` and `policy.artif
 
 - Proxy mode (`uploadPart`) is mandatory. Even if every storage adapter you use supports signed URLs, filefn falls back to proxy mode when `getSignedUrl` returns "not supported."
 - `getSignedUrl` should respect `responseHeaders` for `Content-Disposition` overrides where possible (S3, GCS via signed URL parameters).
+- Adapters that rewrite keys should return the key they use as `key` from `statObject` and on its not-found error, with the same answer when asked about that key directly.
 - Adapters that share buckets across tenants must enforce path prefix isolation in their bucket policy — filefn computes paths from policies, not from caller-controlled input, but defence in depth helps.
 
 ## See also
