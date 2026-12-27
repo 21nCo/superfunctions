@@ -5523,7 +5523,7 @@ After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API
 
 ## Rate limit per key
 
-Each customer key can have its own request limit: at most `limit` requests in `windowSeconds`. AuthFn stores the setting and tells you which limit is in force. **It does not enforce the limit yet**: your [admission step](#admit-each-request) does.
+Each customer key can have its own request limit: at most `limit` requests in `windowSeconds`. AuthFn stores the setting and works out which limit is in force. **It counts requests only when you add the [step that enforces it](#enforcing-it).**
 
 Set the bounds and defaults when you create the server:
 
@@ -5574,22 +5574,58 @@ PUT /auth/api-keys/managed/key_1/rate-limit  null
 - **[Rotation](#rotating-a-key) carries the setting over.** From then on, the two keys' settings change separately.
 - **Every change emits `authfn.api_key.rate_limit_updated`** with the key's ID, who made it (the owner, the root key, or `operator` for trusted server code), and the new and the previous setting. When two changes overlap, both can name the same previous one.
 
-### Using it in the admission step
+### Enforcing it
 
-`getEffectiveApiKeyRateLimit` takes what the [admission step](#admit-each-request) receives and returns the limit in force. It reads the key, so a changed setting counts from the next request:
+`createApiKeyRateLimitAdmission` makes an [admission step](#admit-each-request) that counts every request of a key and refuses the ones above its limit with `rate_limited`:
 
 ```ts
-import { getEffectiveApiKeyRateLimit } from 'authfn/core/api-keys';
+import { createApiKeyRateLimitAdmission } from 'authfn/core/api-key-limit-admission';
+import { createSqlAtomicKVStore } from '@superfunctions/db/adapters/sql-kv';
 
-apiKeyAdmission: async ({ key }) => {
-  const rateLimit = await getEffectiveApiKeyRateLimit(config, { key });
-  if (!rateLimit) return { code: 'admitted' }; // no apiKeyRateLimit in this config
-  const { allowed } = await limiter.check({ key: key.keyId, ...rateLimit });
-  return { code: allowed ? 'admitted' : 'rate_limited' };
+const apiKeyRateLimit = { maxLimit: 1000, minWindowSeconds: 60, default: { limit: 100, windowSeconds: 60 } };
+const atomicStore = createSqlAtomicKVStore({ dialect: 'postgres', query }); // query runs one statement with your driver
+
+const auth = authApp.createServer({
+  database,
+  apiKeyRateLimit,
+  apiKeyAdmission: createApiKeyRateLimitAdmission({ database, apiKeyRateLimit }, { atomicStore })
+});
+```
+
+Create the store's table first, with `SQL_ATOMIC_KV_DDL` from the same module. Create the step once, with the server's `database` and `apiKeyRateLimit`, and its `namespace` if you set one.
+
+- **Several servers need one shared `atomicStore`.** The counts are in the store, so servers that share it cannot pass a limit together. With a store in the memory of each server, every server admits the full limit.
+- **You pass the store, not a limiter.** The step makes its own limiter from `@superfunctions/middleware`, always in strict mode, so a missing or failing store can never admit a request.
+- **Each key has its own count**, whichever root key asks and whichever of your APIs it is for. Keys of different owners, external identities or AuthFn namespaces never share one. Installations that share a store need different namespaces.
+- **A new key starts a new count**, also one from [rotation](#rotating-a-key). An owner who creates keys gets a full limit with each, so limit the number of keys, or count per owner in a step of your own, if that matters.
+- **A changed limit applies to the next request.** The step reads the limit for each request it is asked about, and the count goes on: a lowered limit can refuse at once, and a raised one admits again at once. Refused requests are not counted.
+- **A window starts with a key's first request** and ends `windowSeconds` later; the next request starts a new one.
+- **It fails closed.** When the limit cannot be read or the store fails, or an answer takes longer than 3 seconds, the check fails with `AUTHFN_INTERNAL_ERROR`. The same happens now and then when several servers get a burst of requests for one key at the same moment and one of them cannot store its count in 16 attempts. Retry such an answer. The step is not created, with `AUTHFN_CONFIG_INVALID`, without `apiKeyRateLimit` or without an `atomicStore` that has `compareAndSet`.
+- **What it costs.** Each request reads the key once more, calls `ownerDefault` for an owned key without its own setting, and makes at least two calls to the store. The [verification cache](#verification-cache) does not change that.
+
+A request takes 1 from the limit. To charge some keys more, choose the cost on your server:
+
+```ts
+createApiKeyRateLimitAdmission({ database, apiKeyRateLimit }, {
+  atomicStore,
+  cost: ({ key }) => (key.externalIdentity === 'org_batch' ? 5 : 1)
+});
+```
+
+`cost` gets what the admission step gets, and nothing the client sent. It returns a whole number from 1 to 1,000,000; anything else fails the check. A cost above 1 needs a store with `incrIfAtMost`, such as `createSqlAtomicKVStore`. One above the limit itself is always refused.
+
+To combine it with a check of your own, call both. The first refusal wins, and what the first step counted stays counted:
+
+```ts
+const rateLimit = createApiKeyRateLimitAdmission({ database, apiKeyRateLimit }, { atomicStore });
+
+apiKeyAdmission: async (check) => {
+  const limited = await rateLimit(check);
+  return limited.code === 'admitted' ? checkQuota(check) : limited;
 }
 ```
 
-Pass a `config` with the same `apiKeyRateLimit` as the server. `limiter` is one that you create once, such as `createRateLimiter` of `@superfunctions/middleware/rate-limit` with its `atomicStore` option. When several servers check the same keys, they need one shared `atomicStore`: with only a shared `persistence`, two servers can admit more requests than the limit. The answer of `verifyApiKey` does not contain the limit.
+For a limiter of your own, `getEffectiveApiKeyRateLimit(config, check)` from `authfn/core/api-keys` returns the limit in force, or null when `config` has no `apiKeyRateLimit`. The answer of `verifyApiKey` does not contain the limit.
 
 ## Rotating a key
 
@@ -5722,7 +5758,7 @@ Each completed call emits `authfn.api_key.verified` with the code as its `outcom
 
 #### Admit each request
 
-A rate limit or a quota decides per request, so it cannot be part of the key's stored state. Give `createServer` an `apiKeyAdmission` function and it is asked about every key that `verifyApiKey` or `POST /auth/api-keys/verify` finds allowed. This is where a limiter plugs in; AuthFn brings none of its own here:
+A rate limit or a quota decides per request, so it cannot be part of the key's stored state. Give `createServer` an `apiKeyAdmission` function and it is asked about every key that `verifyApiKey` or `POST /auth/api-keys/verify` finds allowed. For limits per key, use the [step that AuthFn makes](#enforcing-it). A function of your own looks like this:
 
 ```ts
 const auth = authApp.createServer({
@@ -10665,7 +10701,8 @@ The Python kernel keeps a package changelog at `authfn/python/CHANGELOG.md`.
 - `authfn({ apiKeyVerificationCache: true })` makes repeated `verifyApiKey` calls, and `POST /auth/api-keys/verify`, cheaper: while the server remembers an allowed key as marked as used less than 60 seconds ago, a call with the same root key scope asks for the key and its owner (if it has one) at once and, if the key may still act and its stored last use is as recent, writes nothing. Any other call is a full check. The stored key decides on every call, so a disabled, revoked, expired or changed key gets its new answer on the next call, whoever stored the change. Do not turn it on with read replicas or a query cache in front of the database, such as Cloudflare Hyperdrive's default one: a revocation can arrive late there. `lastUsedAt` and `updatedAt` can be up to 60 seconds behind. Off by default. No schema change. See [Verification cache](../plugins/api-keys#verification-cache).
 - An API key's `lastUsedAt` never moves backward when several TypeScript servers write it, except to replace a time 60 seconds or more ahead of the server's clock. A key that is disabled or revoked during a check, or has expired when AuthFn looks at the clock just before the write, is no longer marked as used. With `apiKeyVerificationCache`, every check of a key, a request made with it and the root key's own check included, writes `lastUsedAt` at most about once every 60 seconds, and a failed write no longer fails the check: it emits the new event `authfn.api_key.last_used_failed`, and the next accepted check tries again. Without the option, every accepted check still writes, and a failed write still fails it. No schema change. See [When a key was last used](../plugins/api-keys#when-a-key-was-last-used).
 - `createServer({ apiKeyAdmission })` takes a function that admits or refuses each request with a key that `verifyApiKey`, or `POST /auth/api-keys/verify`, found allowed, so that your own rate limit or quota can decide. It runs on every such check, also with `apiKeyVerificationCache`, and before the key is marked as used. A refusal is the new code `rate_limited` or `usage_exceeded`; a step that throws, or whose answer is still pending after 3 seconds, fails the check with `AUTHFN_INTERNAL_ERROR`. Without the function nothing changes. See [Admit each request](../plugins/api-keys#admit-each-request).
-- An API key can have its own request limit, `{ limit, windowSeconds }`. `createServer({ apiKeyRateLimit })` sets the bounds and the defaults: a key's own setting comes before the owner's default, which comes before the host's, and the result never passes the bounds. The key's owner reads and sets it with `GET` and `PUT /auth/api-keys/:keyId/rate-limit`, and a server with a root key that covers the key with `/auth/api-keys/managed/:keyId/rate-limit`. Both change the same setting, so an owner can raise a limit that an operator lowered, up to the bounds. A setting outside the bounds is refused with `AUTHFN_VALIDATION_ERROR`. Rotating a key carries the setting over; a build from before this change that shares the table drops it when it rotates a key (no earlier release has rotation). AuthFn does not enforce the limit yet: `getEffectiveApiKeyRateLimit` gives it to your `apiKeyAdmission` function. New event: `authfn.api_key.rate_limit_updated`. The setting is stored in two new columns; see Migration. The Python kernel neither reads nor writes them. See [Rate limit per key](../plugins/api-keys#rate-limit-per-key).
+- An API key can have its own request limit, `{ limit, windowSeconds }`. `createServer({ apiKeyRateLimit })` sets the bounds and the defaults: a key's own setting comes before the owner's default, which comes before the host's, and the result never passes the bounds. The key's owner reads and sets it with `GET` and `PUT /auth/api-keys/:keyId/rate-limit`, and a server with a root key that covers the key with `/auth/api-keys/managed/:keyId/rate-limit`. Both change the same setting, so an owner can raise a limit that an operator lowered, up to the bounds. A setting outside the bounds is refused with `AUTHFN_VALIDATION_ERROR`. Rotating a key carries the setting over; a build from before this change that shares the table drops it when it rotates a key (no earlier release has rotation). `getEffectiveApiKeyRateLimit` gives the limit in force to trusted server code. New event: `authfn.api_key.rate_limit_updated`. The setting is stored in two new columns; see Migration. The Python kernel neither reads nor writes them. See [Rate limit per key](../plugins/api-keys#rate-limit-per-key).
+- `createApiKeyRateLimitAdmission` from `authfn/core/api-key-limit-admission` makes an `apiKeyAdmission` step that enforces the limit of each key. It counts in an atomic store that you pass and all your servers share, reads the limit for every request, so a change applies to the next one, and answers `rate_limited` above it. Each key has its own count, and a rotated key starts a new one. A `cost` function on the server can make a request count for more than 1. When the limit or the store cannot be read, the check fails with `AUTHFN_INTERNAL_ERROR` and is never allowed. AuthFn now needs `@superfunctions/middleware` 0.4.1; its own route limiter works as before. See [Enforcing it](../plugins/api-keys#enforcing-it).
 - When the database refuses to store an API key or a change of it, or fails while `authenticateApiKey` looks a key or its owner up, AuthFn no longer passes on the adapter's error text, which could put the hash of the key's secret in an `authfn.request.failed` event. `createApiKey` and the other key functions now throw `AUTHFN_INTERNAL_ERROR` with a fixed message, and the error's class and code as its `cause`, instead of the adapter's own error.
 - The password plugin adds `POST /password/change`: a signed-in user confirms the current password and stores a new one. The other sessions and unfinished two-factor sign-ins end in the same transaction; the current session stays. It needs a database adapter with transactions and answers `AUTHFN_NOT_IMPLEMENTED` (501) without them. Attempts count under the `password` rate limit, together with password sign-ins. With the Prisma adapter, a sign-in that runs beside a password change is not verified yet. See [Password change](../plugins/password#password-change).
 - `POST /sign-in/password` and `POST /2fa/challenge` wait for an open password change of the same user before they answer. Password sign-in can answer a retryable 503 when the database cannot confirm the stored password. A two-factor challenge that a password change or reset removed answers `AUTHFN_NOT_FOUND` (404).
@@ -10901,7 +10938,7 @@ Optional function that admits or refuses each request with a key that `verifyApi
 
 ### `apiKeyRateLimit`
 
-Optional bounds and defaults of the request limit that can be set per API key: `{ maxLimit, minWindowSeconds, default?, ownerDefault? }`. `createServer` throws `AUTHFN_CONFIG_INVALID` when it is malformed or `default` is outside the bounds. AuthFn stores and resolves the limits; your `apiKeyAdmission` function enforces them. Without it, no key has a limit and none can be set. See [Plugins → API keys → Rate limit per key](../plugins/api-keys#rate-limit-per-key).
+Optional bounds and defaults of the request limit that can be set per API key: `{ maxLimit, minWindowSeconds, default?, ownerDefault? }`. `createServer` throws `AUTHFN_CONFIG_INVALID` when it is malformed or `default` is outside the bounds. AuthFn stores and resolves the limits; the `apiKeyAdmission` step that `createApiKeyRateLimitAdmission` makes enforces them. Without it, no key has a limit and none can be set. See [Plugins → API keys → Rate limit per key](../plugins/api-keys#rate-limit-per-key).
 
 ### `environment`
 
