@@ -224,14 +224,18 @@ describe("managed DataFn foreground catch-up", () => {
             },
           },
         });
+        let catchUp: Promise<void> | undefined;
         return {
           client,
           reconcile: () => {
             const attempt = client.sync.reconcileNow();
-            void attempt.then(reconcileFinished.resolve, reconcileFinished.reject);
+            catchUp = attempt.then(reconcileFinished.resolve, reconcileFinished.reject);
             return attempt;
           },
-          prepareToRetire: () => client.flushAll(),
+          async prepareToRetire() {
+            await catchUp;
+            await client.flushAll();
+          },
           dispose: () => client.destroy(),
         };
       },
