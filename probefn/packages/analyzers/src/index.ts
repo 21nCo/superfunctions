@@ -8,7 +8,7 @@ import { analyzeClippingFallback } from './design/clipping.js';
 import { analyzeFocusStates } from './design/focus.js';
 import { analyzeOverflowAndClipping } from './design/overflow.js';
 import { analyzeResponsive } from './design/responsive.js';
-import { DESIGN_SEVERITY_POLICY, type AnalyzerResult, type DesignAuditBundle, type DesignFinding, type DesignTokenMap } from './design/shared.js';
+import { DESIGN_SEVERITY_POLICY, dedupeDesignFindings, type AnalyzerResult, type DesignAuditBundle, type DesignFinding, type DesignTokenMap } from './design/shared.js';
 import { analyzeSpacing } from './design/spacing.js';
 import { analyzeTokenDrift } from './design/token-drift.js';
 import { analyzeTouchTargets } from './design/touch-targets.js';
@@ -21,6 +21,7 @@ import {
 } from './correlation/root-cause.js';
 
 export const ANALYZERS_PACKAGE_NAME = '@probefn/analyzers';
+export { pairElementsByBounds } from './design/element-pairs.js';
 export { DESIGN_SEVERITY_POLICY };
 export type {
   AnalyzerResult,
@@ -143,7 +144,7 @@ export function auditDesignBundle(
   }
 
   return {
-    findings: dedupeFindings(findings),
+    findings: dedupeDesignFindings(findings),
     warnings: dedupeStrings(warnings),
   };
 }
@@ -167,19 +168,6 @@ export function extractDesignTokenMap(
   }
 
   return undefined;
-}
-
-function dedupeFindings(findings: DesignFinding[]): DesignFinding[] {
-  const seen = new Set<string>();
-  return findings.filter((finding) => {
-    const signature = `${finding.category}:${finding.summary}`;
-    if (seen.has(signature)) {
-      return false;
-    }
-
-    seen.add(signature);
-    return true;
-  });
 }
 
 function dedupeStrings(values: string[]): string[] {
