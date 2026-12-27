@@ -109,7 +109,7 @@
       </RadioGroup.ItemControl>
       {#if !itemSnippet}{@render entry.icon?.()}{/if}
       <span id={`${instanceId}-${index}`}>
-        {#if itemSnippet}{@render itemSnippet(entry)}{:else}{entry.label}{/if}
+        {#if itemSnippet}{@render itemSnippet(entry)}{:else}{radioItems[index]!.label}{/if}
       </span>
     </RadioGroup.Item>
   {/each}

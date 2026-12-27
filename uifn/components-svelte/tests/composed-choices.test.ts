@@ -194,6 +194,15 @@ describe('what the app gives a composed choice', () => {
     expect(onValueChange.mock.calls).toEqual([['2']]);
   });
 
+  it('shows and announces the text the item adapter gives', async () => {
+    const items = [{ value: 'eu', label: 'Europe' }, { value: 'us', label: 'United States' }];
+    const itemAdapter = { getKey: ({ value }: { value: string }) => value, getTextValue: ({ label }: { label: string }) => `${label} (region)` };
+    render(RadioGroup, { items, itemAdapter, 'aria-label': 'Region' } as never);
+    await settle();
+    expect(screen.getAllByRole('radio', { name: /\(region\)$/ })).toHaveLength(2);
+    expect(screen.getByText('Europe (region)')).toBeTruthy();
+  });
+
   it.each([['checkbox', Checkbox], ['button', FileUpload]] as const)('names and explains the %s itself', async (role, component) => {
     const { rerender } = render(component as typeof Checkbox, { label: 'Own text', 'aria-labelledby': 'page-name', 'aria-describedby': 'page-help' });
     await settle();
@@ -380,14 +389,17 @@ describe('composed Tooltip around the app\'s own control', () => {
     }
   });
 
-  it('works on a link from the server once loaded', async () => {
-    const container = serverContainer(renderSsr({}));
+  it.each([undefined, 'app"]'])('works on a link from the server once loaded (id prefix: %s)', async (idPrefix) => {
+    const container = serverContainer(renderSsr({ idPrefix }));
     expect(document.querySelectorAll('a, button')).toHaveLength(1);
     const { assertQuiet } = hydrateStrict(container, {});
     await settle();
-    await fireEvent.focus(screen.getByRole('link', { name: 'Guide' }));
+    const link = screen.getByRole('link', { name: 'Guide' });
+    const measured = vi.spyOn(link, 'getBoundingClientRect');
+    await fireEvent.focus(link);
     await settle();
     expect(open()).toBe('open');
+    await waitFor(() => expect(measured).toHaveBeenCalled());
     assertQuiet();
   });
 });

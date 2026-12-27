@@ -5,7 +5,10 @@
   export type ComposedTooltipTriggerProps = Pick<
     HTMLAttributes<HTMLElement>,
     'aria-describedby' | 'aria-label' | 'onpointerenter' | 'onpointerleave' | 'onfocus' | 'onblur' | 'onkeydown'
-  >;
+  > & {
+    /** Marks the element that the tooltip is placed against. */
+    'data-uifn-tooltip-trigger': string;
+  };
 </script>
 
 <script lang="ts">
@@ -44,7 +47,9 @@
     const owner = bridge;
     let control: HTMLElement | null = null;
     const register = () => {
-      const next = container.querySelector<HTMLElement>(`[data-uifn-tooltip-trigger="${marker}"]`);
+      // Compared as text: an app's own id prefix can hold characters that a selector cannot.
+      const next = [...container.querySelectorAll<HTMLElement>('[data-uifn-tooltip-trigger]')]
+        .find((element) => element.dataset.uifnTooltipTrigger === marker) ?? null;
       if (next === control) return;
       control = next;
       owner.registerElement('trigger', undefined, control);
