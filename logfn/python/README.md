@@ -259,8 +259,8 @@ routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[re
   `[redacted]`: names that `redact()` treats as credentials (such as
   `authorization`, `cookie` and `proxy-authorization`), names that end in the
   word `key` (such as `x-api-key`, `x-upstream-key` and `idempotency-key`), names
-  that contain the word `assertion`, `auth`, `csrf`, `dpop`, `hmac`, `jwt`,
-  `oidc`, `signature`, `ticket`, `token`, `verifier` or `xsrf` (such as
+  that contain the word `assertion`, `auth`, `confirmation`, `csrf`, `dpop`,
+  `hmac`, `jwt`, `oidc`, `signature`, `ticket`, `token`, `verifier` or `xsrf` (such as
   `x-jwt-assertion`, `x-datafn-route-ticket` and `x-hub-signature-256`),
   `sec-websocket-protocol` and the names in `redact_headers`. Add your own
   credential headers with other names there. Other headers and the path are
@@ -275,8 +275,11 @@ routes = [Route(method=HttpMethod.GET, path="/", handler=handler, middleware=[re
   prints only `ctx`, not `traceId`, `spanId` and `requestId`.
 - `capture_user(request)` may return `userId` and `tenantId`. Both are logged as
   `[redacted]` on every event of the request's logger, unless you pass
-  `log_user_ids=True`; the logger's own stages still apply then. Any other id it
-  returns is ignored. If it raises, the request fails with that error.
+  `log_user_ids=True`; the logger's own stages still apply then. The headers
+  `x-authfn-caller-identity`, `x-secfn-tenant` and `x-tenant-id` are hidden and
+  shown the same way. List an id header that your application chooses itself, such
+  as `x-user-id`, in `redact_headers`. Any other id the callback returns is
+  ignored. If it raises, the request fails with that error.
 - Flushing the logger stays with your application. Flask runs each request on its
   own event loop, so use synchronous sinks there.
 

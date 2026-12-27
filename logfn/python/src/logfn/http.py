@@ -29,12 +29,14 @@ _LATER_TRACEPARENT = re.compile(r"(?!00|ff)[0-9a-f]{2}(-[0-9a-f]{32}-[0-9a-f]{16
 # Header names say more than the shared key rules know: a name with one of these words, or one that ends in
 # "key", carries a credential (X-JWT-Assertion, X-DataFn-Route-Ticket, X-Hub-Signature-256, X-Upstream-Key).
 _SECRET_WORDS = frozenset(
-    {"assertion", "auth", "csrf", "dpop", "hmac", "jwt", "oidc", "signature", "ticket", "token", "verifier", "xsrf"}
+    {"assertion", "auth", "confirmation", "csrf", "dpop", "hmac", "jwt", "oidc", "signature", "ticket", "token", "verifier", "xsrf"}
 )
 # DataFn sends its route ticket as a WebSocket subprotocol. A referer repeats a request target, as do the proxy
 # headers whose names end in one of _TARGET_WORDS (X-Original-URL, X-Forwarded-Uri, X-Envoy-Original-Path).
 _SECRET_HEADERS = frozenset({"referer", "sec-websocket-protocol"})
 _TARGET_WORDS = frozenset({"path", "uri", "url"})
+# These carry a user or tenant id, which log_user_ids shows.
+_ID_HEADERS = frozenset({"x-authfn-caller-identity", "x-secfn-tenant", "x-tenant-id"})
 # Not the tab: it starts no new record, and redact() accepts it before a bearer token.
 _CONTROL = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
@@ -138,7 +140,8 @@ def request_logger(
     ):
         raise ValueError("redact_headers must be a sequence of valid header names")
     trace_header = header.lower()
-    secret_headers = _SECRET_HEADERS.union(name.lower() for name in extra_headers)
+    hidden_ids = () if log_user_ids is True else _ID_HEADERS
+    secret_headers = _SECRET_HEADERS.union(hidden_ids, (name.lower() for name in extra_headers))
     # JSON output: the pretty console format leaves out the correlation ids.
     default_sink = SinkConsole(json=True, color=False)
     root = logger if logger is not None else Logger("logfn.http", [default_sink], pipeline=[redact()])

@@ -322,6 +322,7 @@ def test_default_logger_shows_the_ids_and_redacts_other_credentials(capsys: pyte
                 "X-Upstream-Key",
                 "X-Hub-Signature-256",
                 "X-Upload-Session-Token",
+                "X-Admin-Confirmation",
             )
         ),
         ("X-Private", {"redact_headers": iter(["X-Private"])}),
@@ -341,6 +342,20 @@ def test_ordinary_headers_stay_visible() -> None:
     request = FakeRequest(**dict.fromkeys(names, "shown"))
     asyncio.run(request_logger(logger=Logger("visible", [events.extend]))(request, CONTEXT, ok))
     assert {events[0]["ctx"]["headers"][name] for name in names} == {"shown"}
+
+
+@pytest.mark.parametrize("header", ["X-AuthFn-Caller-Identity", "X-SecFn-Tenant", "X-Tenant-Id"])
+@pytest.mark.parametrize(
+    ("log_user_ids", "listed", "shown"),
+    [(False, False, "[redacted]"), (True, False, "example-id"), (True, True, "[redacted]")],
+)
+def test_id_headers_follow_log_user_ids(header: str, log_user_ids: bool, listed: bool, shown: str) -> None:
+    events: list[LogEvent] = []
+    middleware = request_logger(
+        logger=Logger("ids", [events.extend]), log_user_ids=log_user_ids, redact_headers=[header] if listed else []
+    )
+    asyncio.run(middleware(FakeRequest(**{header: "example-id"}), CONTEXT, ok))
+    assert events[0]["ctx"]["headers"][header.lower()] == shown
 
 
 def test_nested_middleware_of_one_request_shares_its_ids() -> None:
