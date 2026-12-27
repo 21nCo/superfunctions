@@ -2,6 +2,8 @@
 
 SendFn (`sendfn`) is a unified communications platform that provides email, SMS, WhatsApp, and push notification capabilities. It follows the Superfunctions pattern, utilizing shared database and HTTP abstractions with a modular adapter system for providers.
 
+**Status:** stable. The package is 0.x, so the API can change between versions.
+
 ## Features
 
 - **Unified API**: Send emails, SMS, WhatsApp messages, and push notifications through a single interface.
@@ -187,7 +189,25 @@ interface SendfnConfig {
 
 ### Email provider failover
 
-After 0.0.8, or built from source, `emailProviders` takes an ordered list instead of `emailProvider`. SendFn sends through the first provider that works. `sendfn` and `sendfn/edge` use the same list rules:
+After 0.0.8, or built from source, `emailProviders` takes an ordered list instead of `emailProvider`. SendFn sends through the first provider that works. `sendfn` and `sendfn/edge` use the same list rules. `sendfn` 0.0.8 does not accept `emailProviders`: with that version, use a single `emailProvider`, as in "Sending email from a Cloudflare Worker" below.
+
+In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
+
+```typescript
+import { cloudflareEmailAdapter, createSendFn, resendAdapter, type CloudflareSendEmailBinding } from 'sendfn/edge';
+
+export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding; RESEND_API_KEY: string }) {
+  return createSendFn({
+    emailProviders: [
+      cloudflareEmailAdapter({ binding: env.EMAIL }),
+      resendAdapter({ apiKey: env.RESEND_API_KEY }),
+    ],
+    email: { fromEmail: 'noreply@yourdomain.com' },
+  });
+}
+```
+
+The database-backed client needs Node.js APIs and a `database`. In a Worker with a compatibility date before 2026-08-04, turn on the [`nodejs_compat`](https://developers.cloudflare.com/workers/runtime-apis/nodejs/) compatibility flag for it; later dates include it:
 
 ```typescript
 import { createSendFn, resendAdapter } from 'sendfn'; // or 'sendfn/edge', without `database`
@@ -204,17 +224,18 @@ const client = createSendFn({
 ```
 
 - Set either `emailProvider` or `emailProviders`. A list also takes precedence over the legacy `email.awsSes`.
-- The next provider is tried only when the failure shows that the message was not sent, for example rejected credentials, a rate limit or a refused connection. A refused message, such as an invalid recipient, ends the send.
+- The next provider is tried only when the failure shows that the message was not sent, for example rejected credentials, a rate limit or a refused connection. A refused message, such as an invalid recipient, ends the send. So does a recipient that your Cloudflare plan does not allow (`E_RECIPIENT_PLAN_RESTRICTED`).
 - When a provider may already have accepted the message, for example after a timeout or any AWS SES server error (5xx, `ServiceUnavailable` included), the send fails and the next provider is not tried. Only a provider that supports idempotency keys can be asked again, with the same key. `failoverOnUncertain: true` tries the next provider then too, and the recipient can get the message twice.
 - A custom provider reports this in `error.failureClass`: `failover`, `never` or `uncertain`. Without one, a failure is `never`.
-- The result has `provider`, which sent the message, and `attempts`, with every provider tried. A failed send throws `EmailProviderError` with the same `attempts`.
+- The result has `provider`, which sent the message, and `attempts`, with every provider tried. When the providers fail to send, the call throws `EmailProviderError` with the same `attempts`. A message that fails a check before the first provider is tried, such as one with an invalid address, throws an error without `attempts`.
 - Addresses and sizes are checked once, against the limits of the first provider.
+- Mail with attachments does not fall back to the next provider, because Cloudflare Email refuses attachments; send it with a separate client that uses only Resend.
 
 With the database client (`sendfn`):
 
 - Each provider first gets its own retries (`options.retryAttempts`).
 - The transaction stores the provider that sent, or the last one tried, and its metadata keeps the attempts as `emailAttempts`. Each move to the next provider is recorded as an `email` event of type `failover`.
-- An idempotency key returns the stored result. A send that was interrupted is taken up again only when every listed provider supports keys, only the first one can have sent it, and it is less than 23 hours old, because providers forget keys (Resend after 24 hours). Otherwise it ends as failed with `SENDFN_AMBIGUOUS_PENDING`; with `failoverOnUncertain: true`, a send that another provider may have made or that is older is taken up again as well.
+- An idempotency key returns the stored result. A send that was interrupted is taken up again only when every listed provider supports keys, only the first one can have sent it, and it is less than 23 hours old, because providers forget keys (Resend after 24 hours). Otherwise it ends as failed with `SENDFN_AMBIGUOUS_PENDING` and no provider is called, so any `attempts` are the ones stored for the interrupted send. The call then either throws `EmailProviderError` with that `code` or returns a failed transaction with it in `metadata.failureCode`, so check both. With `failoverOnUncertain: true`, a send that another provider may have made or that is older is taken up again as well, but still only when every listed provider supports keys.
 
 `sendfn/edge` stores nothing: it tries each provider once and refuses an idempotency key when the list has more than one provider.
 
@@ -233,7 +254,7 @@ await client.email({
 
 ### Sending email from a Cloudflare Worker
 
-From `sendfn` 0.0.8, `sendfn/edge` ships a provider for Cloudflare Email Service that sends through a Workers `send_email` binding, so a Worker needs no third-party provider or API key. Add the binding to `wrangler.jsonc` (onboard a sending domain first; see the Cloudflare Email Service docs):
+From `sendfn` 0.0.8, `sendfn/edge` ships a provider for Cloudflare Email Service that sends through a Workers `send_email` binding, so a Worker needs no third-party provider or API key. Add the binding to `wrangler.jsonc` (onboard a sending domain first; see the Cloudflare Email Service docs). On Workers Free, Cloudflare sends only to verified destination addresses in your account; any other recipient needs Workers Paid:
 
 ```jsonc
 {
@@ -264,6 +285,8 @@ export default {
 ```
 
 The same factory is available as `sendfn/adapters/cloudflare-email`. Supported fields are `from`, `to`, `cc`, `bcc`, `replyTo`, `subject`, `html`, `text` and custom `headers`. Attachments, templates, scheduling and idempotency keys are not supported: a request with attachments fails with the non-retryable `ATTACHMENTS_UNSUPPORTED` error before the binding is called. `tags` and `metadata` are not sent to Cloudflare. The binding's documented `E_*` error codes become `SendEmailResponse.error.code` unchanged (any other failure is reported as the non-retryable `CLOUDFLARE_EMAIL_ERROR`); `E_RATE_LIMIT_EXCEEDED`, `E_INTERNAL_SERVER_ERROR` and `E_EMAIL_SENDING_NOT_READY` are retryable, and every other code is not. `isHealthy()` reports whether a binding is configured and never sends mail.
+
+To let Resend take over when Cloudflare Email could not send, pass both in `emailProviders`; see "Email provider failover" above.
 
 ### Sending SMS
 

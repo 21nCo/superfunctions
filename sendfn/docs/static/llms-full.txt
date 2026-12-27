@@ -47,6 +47,8 @@ later. Every call returns the stored transaction record.
 
 ## Email
 
+With the database-backed client:
+
 ```ts
 await client.email({
   userId: "user-123",
@@ -57,6 +59,10 @@ await client.email({
   idempotencyKey: "receipt-order-42",
 });
 ```
+
+In a Cloudflare Worker, the `sendfn/edge` client stores nothing. It has no templates, `bulkEmail` or
+suppression check, and it refuses an `idempotencyKey` unless its only provider supports keys. See
+[Provider fallback](#provider-fallback) for a send from a Worker.
 
 `to`, `cc` and `bcc` take one address or an array. You can also pass `from`, `replyTo`,
 `attachments` (`{ filename, content, contentType? }`), `headers`, `tags` and `metadata`. To send
@@ -72,6 +78,88 @@ the check; see [idempotency](https://github.com/21nCo/superfunctions/blob/dev/se
 pending. `client.bulkEmail` sends each
 message on its own, several at a time, so one suppressed message rejects the batch while others
 may already have been sent.
+
+### Provider fallback
+
+After `sendfn` 0.0.8, or built from source, `emailProviders` takes an ordered list instead of
+`emailProvider`. These clients send through Cloudflare Email, and through Resend when Cloudflare Email
+could not send.
+
+`sendfn` 0.0.8 does not accept `emailProviders`: in JavaScript, each email then fails with an error that
+no provider is configured. Until a release has the list, use one provider, as in
+[Cloudflare Email](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md#email-cloudflare-email), or build `sendfn` from the
+[source repository](https://github.com/21nCo/superfunctions).
+
+In a Cloudflare Worker, import everything from `sendfn/edge`, which needs no database:
+
+```ts
+import { cloudflareEmailAdapter, createSendFn, resendAdapter, type CloudflareSendEmailBinding } from "sendfn/edge";
+
+export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding; RESEND_API_KEY: string }) {
+  return createSendFn({
+    emailProviders: [
+      cloudflareEmailAdapter({ binding: env.EMAIL }),
+      resendAdapter({ apiKey: env.RESEND_API_KEY }),
+    ],
+    email: { fromEmail: "noreply@yourdomain.com" },
+  });
+}
+```
+
+Send with it from your Worker's handler, without an `idempotencyKey`:
+
+```ts
+await createMailClient(env).email({
+  userId: "user-123",
+  to: "user@example.com",
+  subject: "Your receipt",
+  html: "<p>Thanks for your order.</p>",
+  text: "Thanks for your order.",
+});
+```
+
+The database-backed client needs Node.js APIs and a `database`. In a Worker with a
+compatibility date before 2026-08-04, turn on the
+[`nodejs_compat`](https://developers.cloudflare.com/workers/runtime-apis/nodejs/) compatibility flag for
+it; later dates include it:
+
+```ts
+import { createSendFn, resendAdapter } from "sendfn"; // or "sendfn/edge", without `database`
+import { cloudflareEmailAdapter } from "sendfn/adapters/cloudflare-email";
+
+const client = createSendFn({
+  database,
+  emailProviders: [
+    cloudflareEmailAdapter({ binding: env.EMAIL }),
+    resendAdapter({ apiKey: env.RESEND_API_KEY }),
+  ],
+  email: { fromEmail: "noreply@yourdomain.com" },
+});
+```
+
+`env.EMAIL` is the Worker's `send_email` binding (see
+[Cloudflare Email](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/providers.md#email-cloudflare-email)). Verify the sender's domain with both
+providers. On Workers Free, also verify each recipient's address in Cloudflare; sending to any other
+recipient needs Workers Paid.
+
+- The next provider is tried only when the failure shows that the message was not sent, such as a rate
+  limit. A refused message, such as one with an invalid recipient, ends the send. So does a recipient
+  that your Cloudflare plan does not allow (`E_RECIPIENT_PLAN_RESTRICTED`): Resend is not tried.
+- After a timeout or another failure where the message may already have been sent, the send fails and
+  the next provider is not tried. Set `failoverOnUncertain: true` to try it anyway; the recipient can
+  then get the message twice.
+- Mail with attachments does not fall back to the next provider, because Cloudflare Email refuses
+  attachments; send it with a separate client that uses only Resend.
+- The result's `provider` names the provider that sent the message, and `attempts` lists every provider
+  tried. When the providers fail to send, the call throws `EmailProviderError` with the same `attempts`.
+  A message that fails a check before the first provider is tried, such as one with an invalid address,
+  throws an error without `attempts`.
+- With the database-backed client, a retry with the `idempotencyKey` of an interrupted send can end as
+  failed with `SENDFN_AMBIGUOUS_PENDING`, and no provider is called. The call then either throws
+  `EmailProviderError` with that `code` or returns a failed transaction with it in
+  `metadata.failureCode`, so check both. Any `attempts` are the ones stored for the interrupted send.
+  See [idempotency](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/idempotency.md).
+- `sendfn/edge` refuses an `idempotencyKey` when the list has more than one provider.
 
 ## SMS (development only)
 
@@ -270,8 +358,8 @@ choose (AWS SES, Resend, Meta WhatsApp, APNS and FCM). It records each send and 
 events in your database, keeps an email suppression list, and can expose an HTTP API. SMS has
 only a console adapter for development.
 
-**Status:** `sendfn` 0.0.8 on npm and `sendfn` 0.0.1 on PyPI. Both are early, pre-1.0 releases:
-the API can change between versions. The Python package is older than the TypeScript one and has
+**Status:** stable (`sendfn` 0.0.8 on npm). It is pre-1.0, so the API can change between versions.
+The Python package (`sendfn` 0.0.1 on PyPI) is alpha: it is older than the TypeScript one and has
 fewer features; see [Python SDK](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/python.md).
 
 ## Start here
@@ -318,12 +406,17 @@ const bounces = await client.queryEvents({ referenceType: "email", eventType: "b
 <!-- page:docs:providers.md path:/docs/providers -->
 # Providers
 
-> Set up AWS SES, Resend, Meta WhatsApp, APNS and FCM, and keep their credentials out of code.
+> Set up AWS SES, Resend, Cloudflare Email, a connected mailbox, Meta WhatsApp, APNS and FCM, and keep their credentials out of code.
 
 
 Pass one provider per channel to `sendfn({ ... })` and leave out channels you don't use. Read
 credentials from your secret store or environment, and check they are set before you build the
 client.
+
+On Cloudflare Workers with `sendfn` 0.0.8, use [Cloudflare Email](#email-cloudflare-email) as the only
+email provider: that version does not accept a list of providers. With a later release, or a build from
+source, the recommended setup is Cloudflare Email first with Resend as the fallback, in one client: see
+[provider fallback](https://github.com/21nCo/superfunctions/blob/dev/sendfn/docs/content/docs/channels.md#provider-fallback).
 
 ## Email: AWS SES
 
@@ -363,6 +456,88 @@ const client = sendfn({
   email: { fromEmail: "noreply@example.com" },
 });
 ```
+
+## Email: Cloudflare Email
+
+`cloudflareEmailAdapter` sends through a Workers `send_email` binding, so it needs no API key. It
+needs `sendfn` 0.0.8 or later. Onboard your sending domain in Cloudflare Email Service, then add the
+binding to `wrangler.jsonc`:
+
+```jsonc
+{
+  "send_email": [{ "name": "EMAIL" }]
+}
+```
+
+```ts
+import { cloudflareEmailAdapter, createSendFn, type CloudflareSendEmailBinding } from "sendfn/edge";
+
+export function createMailClient(env: { EMAIL: CloudflareSendEmailBinding }) {
+  return createSendFn({
+    emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL }),
+    email: { fromEmail: "noreply@example.com", fromName: "Example" },
+  });
+}
+```
+
+Who you can send to depends on your Cloudflare plan:
+
+- Workers Free sends only to
+  [verified destination addresses](https://developers.cloudflare.com/email-service/configuration/destination-addresses/)
+  in your account. Verify the address you test with.
+- Sending to any other recipient, such as your customers, needs
+  [Workers Paid](https://developers.cloudflare.com/email-service/platform/pricing/#plan-pricing).
+
+Cloudflare refuses any other recipient on Workers Free with the code `E_RECIPIENT_PLAN_RESTRICTED`. The
+send then fails, and a fallback provider is not tried.
+
+`sendfn/edge` needs no database and stores nothing. With the database-backed client, import the same
+adapter from `sendfn/adapters/cloudflare-email`.
+
+Attachments and scheduling are not supported, and Cloudflare Email has no idempotency keys. `tags` and
+`metadata` are not passed to Cloudflare.
+
+A request with attachments fails before anything is sent. When it reaches the adapter, the adapter's
+response has the error code `ATTACHMENTS_UNSUPPORTED`. The client above, with a single `emailProvider`
+on `sendfn/edge`, then throws a plain `Error` with only the message. The database-backed client, or a
+list in `emailProviders`, throws `EmailProviderError` with that `code`. A check in the client can refuse
+the request earlier with a different error: for example, the database-backed client reports attachments
+over its size limit as `SENDFN_PROVIDER_LIMIT`.
+
+## Email: connected mailbox
+
+`connectedMailboxAdapter` sends from a Gmail or Outlook mailbox that a user has connected to your app.
+Your app keeps the OAuth connection and makes the API call. The adapter checks the message and builds
+the request. In this example, `connection` is your own code for one authorized mailbox:
+
+```ts
+import { sendfn, connectedMailboxAdapter } from "sendfn";
+
+const client = sendfn({
+  database,
+  emailProvider: connectedMailboxAdapter({
+    provider: "gmail", // or "outlook"
+    address: connection.address, // the verified address of the connection
+    dispatch: (action, input) => connection.execute(action, input),
+    isConnected: () => connection.isReady(), // must not send a message
+  }),
+  email: { fromEmail: connection.address },
+});
+```
+
+`dispatch` must throw when the API call fails. What it receives and must return depends on the mailbox:
+
+- Gmail: the action `messages.send` with `{ body: { raw } }`. Return Gmail's response, with its `id`.
+- Outlook: the action `mail.messages.send` with `{ message, saveToSentItems }`. Return
+  `{ success: true }`.
+
+Limits and failures:
+
+- The sender must be the mailbox's own address. Take it from the connection, never from user input.
+- One message takes up to 50 recipients and 2 MiB of attachments. With both `html` and `text`, only
+  `html` is sent. Outlook accepts only custom headers that start with `x-`.
+- A failed send is reported as `SENDFN_MAILBOX_SEND_FAILED` and is not retried, because the mailbox may
+  already have sent the message. Check the mailbox before you send it again.
 
 ## WhatsApp: Meta Cloud API
 

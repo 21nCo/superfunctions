@@ -12,7 +12,7 @@ The Discord Worker verifies signed interactions, acknowledges slash commands, th
 Linear and can record issue-to-thread links. The Slack Worker verifies signed requests and
 acknowledges events; it doesn't act on them yet.
 
-**Status:** early. The libraries are on npm at 0.0.2 (`@superfunctions/botfn-*`), and
+**Status:** alpha. The libraries are on npm at 0.0.2 (`@superfunctions/botfn-*`), and
 `@superfunctions/botfn-admin` at 0.1.1. The Discord bot and persistence service are also on npm,
 but you deploy them as Workers from a clone of the repository. The Slack receiver is not
 published. Everything is pre-1.0 and can change between releases. There is no Python package.
