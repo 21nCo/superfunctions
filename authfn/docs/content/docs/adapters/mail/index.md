@@ -52,7 +52,7 @@ Start with SendFn. If you'd rather call one vendor directly, the other recipes b
 
 ## Templating
 
-authfn passes you a ready `subject`, `text` and `html` for each purpose, beside the OTP `code`, the `purpose`, and any `metadata` you supplied. To change the message for every provider, set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver). In your own `send` you can also ignore the defaults and give different copy per `purpose`:
+authfn passes you a ready `subject`, `text` and `html` for each purpose, beside the OTP `code`, the `purpose`, and any `metadata` you supplied. Set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver) to customize the request before delivery. To send that copy, the provider must use the request's `subject`, `text` and `html`, as the SendFn bridge does. You can also choose the copy directly in your own `send` per `purpose`:
 
 ```ts
 const subjects = {

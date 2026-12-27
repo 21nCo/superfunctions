@@ -63,7 +63,7 @@ The challenge's `deliveryMetadata` records the `provider` that sent the message,
 
 ## Store what was sent
 
-`sendfn/edge` stores nothing. To keep transactions and events in your database, import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn` and add `database` to the config. The provider list works the same way.
+`sendfn/edge` stores nothing. To keep transactions and events in your database, install the database client's peers with `npm install sendfn @superfunctions/db@0.4.3 zod@4`. Import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn`, add `database` to the config, and use `email: { fromEmail: 'auth@acme.example', fromName: 'AcmeApp' }` as the sender config. `fromName` is optional. Keep the same provider list.
 
 ## Change the message
 

@@ -97,7 +97,7 @@ The optional `emit` is a per-provider observability hook — it fires when the k
 
 ### Message resolver
 
-authfn fills in `subject`, `text` and `html` for each purpose. To change them, set `pluginRuntime.emailOtp.message`. It gets the full delivery request and runs before `delivery.send`, so it works with every provider:
+authfn fills in `subject`, `text` and `html` for each purpose. To change them, set `pluginRuntime.emailOtp.message`. It gets the full delivery request and runs before `delivery.send`, so each provider receives the resolved request. To send that copy, the provider must use the request's `subject`, `text` and `html`, as the SendFn bridge does.
 
 ```ts
 import type { AuthFnDeliveryMessageResolver } from 'authfn';
@@ -119,7 +119,7 @@ authApp.createServer({
 
 It can return `subject`, `text`, `html`, `cc`, `bcc`, `attachments`, `tags` and `metadata`. Fields you leave out keep authfn's value, so replace `text` and `html` together. `metadata` is merged with the request's own.
 
-The password plugin has its own setting: pass the same `message` in `pluginRuntime.password.otp` to change the mail its routes send.
+To customize password reset mail, set `pluginRuntime.password.otp.message` to a resolver that handles `reset-password`. The example only customizes `sign-in`.
 
 ## Routes
 

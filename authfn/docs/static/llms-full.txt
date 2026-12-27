@@ -912,7 +912,7 @@ Start with SendFn. If you'd rather call one vendor directly, the other recipes b
 
 ## Templating
 
-authfn passes you a ready `subject`, `text` and `html` for each purpose, beside the OTP `code`, the `purpose`, and any `metadata` you supplied. To change the message for every provider, set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver). In your own `send` you can also ignore the defaults and give different copy per `purpose`:
+authfn passes you a ready `subject`, `text` and `html` for each purpose, beside the OTP `code`, the `purpose`, and any `metadata` you supplied. Set [`pluginRuntime.emailOtp.message`](../../plugins/email-otp#message-resolver) to customize the request before delivery. To send that copy, the provider must use the request's `subject`, `text` and `html`, as the SendFn bridge does. You can also choose the copy directly in your own `send` per `purpose`:
 
 ```ts
 const subjects = {
@@ -1097,7 +1097,7 @@ The challenge's `deliveryMetadata` records the `provider` that sent the message,
 
 ## Store what was sent
 
-`sendfn/edge` stores nothing. To keep transactions and events in your database, import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn` and add `database` to the config. The provider list works the same way.
+`sendfn/edge` stores nothing. To keep transactions and events in your database, install the database client's peers with `npm install sendfn @superfunctions/db@0.4.3 zod@4`. Import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn`, add `database` to the config, and use `email: { fromEmail: 'auth@acme.example', fromName: 'AcmeApp' }` as the sender config. `fromName` is optional. Keep the same provider list.
 
 ## Change the message
 
@@ -6360,7 +6360,7 @@ The optional `emit` is a per-provider observability hook — it fires when the k
 
 ### Message resolver
 
-authfn fills in `subject`, `text` and `html` for each purpose. To change them, set `pluginRuntime.emailOtp.message`. It gets the full delivery request and runs before `delivery.send`, so it works with every provider:
+authfn fills in `subject`, `text` and `html` for each purpose. To change them, set `pluginRuntime.emailOtp.message`. It gets the full delivery request and runs before `delivery.send`, so each provider receives the resolved request. To send that copy, the provider must use the request's `subject`, `text` and `html`, as the SendFn bridge does.
 
 ```ts
 import type { AuthFnDeliveryMessageResolver } from 'authfn';
@@ -6382,7 +6382,7 @@ authApp.createServer({
 
 It can return `subject`, `text`, `html`, `cc`, `bcc`, `attachments`, `tags` and `metadata`. Fields you leave out keep authfn's value, so replace `text` and `html` together. `metadata` is merged with the request's own.
 
-The password plugin has its own setting: pass the same `message` in `pluginRuntime.password.otp` to change the mail its routes send.
+To customize password reset mail, set `pluginRuntime.password.otp.message` to a resolver that handles `reset-password`. The example only customizes `sign-in`.
 
 ## Routes
 

@@ -50,6 +50,27 @@ test("the message resolver and its import are documented", () => {
   assert.match(page, /import type \{ AuthFnDeliveryMessageResolver \} from 'authfn';/);
 });
 
+test("the database-backed SendFn setup includes its peers, database and sender config", () => {
+  const section = read("adapters/mail/sendfn.md").split("## Store what was sent\n")[1]?.split("\n## ")[0] ?? "";
+  assert.match(section, /npm install sendfn @superfunctions\/db@[^\s`]+ zod@[^\s`]+/);
+  assert.match(section, /add `database`/);
+  assert.match(section, /email: \{ fromEmail: 'auth@acme\.example', fromName: 'AcmeApp' \}/);
+});
+
+test("both resolver guides require delivery providers to use the resolved copy", () => {
+  const sections = [
+    read("adapters/mail/index.md").split("## Templating\n")[1]?.split("\n## ")[0],
+    read("plugins/email-otp.md").split("### Message resolver\n")[1]?.split("\n## ")[0],
+  ];
+  for (const section of sections) {
+    assert.match(section ?? "", /provider must use the request's `subject`, `text` and `html`/);
+  }
+});
+
+test("the password reset resolver documents the reset-password purpose", () => {
+  assert.match(read("plugins/email-otp.md"), /`pluginRuntime\.password\.otp\.message`[^\n]*handles? `reset-password`/);
+});
+
 for (const path of changedPages) {
   test(`every ts block on ${path} parses`, () => {
     for (const code of codeBlocks(read(path))) {
