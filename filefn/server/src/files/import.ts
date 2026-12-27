@@ -5,7 +5,7 @@ import type { Logger } from '../observability/logger.js';
 import { resolveStorageTarget, type PolicyRegistry } from '../policies.js';
 import { isValidClientFileId } from '../upload-sessions/file-id.js';
 import { createFileCommitLock, runFileFnSerialized } from './file-commit-lock.js';
-import { storageRef } from '../storage-references.js';
+import { respelledKey, storageRef } from '../storage-references.js';
 import * as errors from '../errors.js';
 import { isVersionOfFile } from './versions.js';
 import { deriveImportId, generateFileGenerationId, isUploadKey, isUploadPartKey, matchesFileGeneration, withoutFileGeneration } from '../ids.js';
@@ -78,6 +78,13 @@ function reservedUploadKey(storageKey: string) {
       ? 'storageKey belongs to a part of a FileFn upload, which cleanup can delete at any time; copy the object to a new key before anything else, then import the copy'
       : 'storageKey belongs to a FileFn upload; copy the object to a new key to import it',
     { field: 'storageKey' },
+  );
+}
+
+function respelledStorageKey(storageKey: string) {
+  return errors.invalidRequest(
+    `storageKey names an object that storage keeps under another spelling of the key; import it as ${JSON.stringify(storageKey)}`,
+    { field: 'storageKey', storageKey },
   );
 }
 
@@ -318,21 +325,21 @@ export function createImportObject(deps: ImportObjectDeps) {
   }
 
   /**
-   * Confirm the file generation after inserting a version. For an upload's
-   * own key, the file must also still point at the import version. If it moved
+   * Confirm the file generation after inserting a version. For a
+   * resume-only key, the file must also still point at the import version. If it moved
    * on, cleanup may be deleting the object (see findStorageRefUse). Remove
-   * only a version this call is known to have inserted. For an upload key,
+   * only a version this call is known to have inserted. For a resume-only key,
    * also roll it back if the file cannot be read, so a rerun can finish safely.
    */
   async function confirmClaim(
-    request: ParsedImport, fileId: string, versionId: string, generationId: string | null, resumeOnly: boolean, certain: boolean,
+    request: ParsedImport, fileId: string, versionId: string, generationId: string | null, refusal: errors.FileFnError | undefined, certain: boolean,
   ): Promise<void> {
     let failure: unknown;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         const current = await findFile(fileId);
         if (current && matchesFileGeneration(generationId, current.generationId)
-          && (!resumeOnly || isOwnClaim(current, request, versionId))) {
+          && (!refusal || isOwnClaim(current, request, versionId))) {
           return;
         }
         failure = undefined;
@@ -341,7 +348,7 @@ export function createImportObject(deps: ImportObjectDeps) {
         failure = error;
       }
     }
-    if (certain && (failure === undefined || resumeOnly)) {
+    if (certain && (failure === undefined || refusal)) {
       const removed = await db.deleteMany({
         model: 'fileVersions',
         where: [
@@ -357,13 +364,13 @@ export function createImportObject(deps: ImportObjectDeps) {
       if (removed > 0) await takeBackUsage(request, fileId);
     }
     if (failure !== undefined) throw failure;
-    if (resumeOnly) throw reservedUploadKey(request.storageKey);
+    if (refusal) throw refusal;
     throw errors.notFound('File');
   }
 
   /**
    * Claims `fileId` for this import and publishes its version; runs under the
-   * object key and the file ID's commit key. With `resumeOnly` it completes an
+   * object key and the file ID's commit key. With `refusal` it completes an
    * earlier import's file row and never creates one.
    */
   async function claimAndPublish(
@@ -372,7 +379,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     versionId: string,
     createdAt: string,
     visibility: FileRecord['visibility'],
-    resumeOnly: boolean,
+    refusal: errors.FileFnError | undefined,
     target: string,
   ): Promise<ImportObjectResult> {
     const raced = await findVersion(versionId);
@@ -394,7 +401,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     let file = await findFile(fileId);
     if (file) assertResumable(file);
     if (!file) {
-      if (resumeOnly) throw reservedUploadKey(request.storageKey);
+      if (refusal) throw refusal;
       const data: ImportedFileRow = {
         fileId,
         generationId: generateFileGenerationId(),
@@ -429,9 +436,9 @@ export function createImportObject(deps: ImportObjectDeps) {
     await recordUsage(request, request.size);
     // The file may have been deleted while usage was recorded. No version insert
     // was tried yet, so the usage is taken back whichever way this fails.
-    if (resumeOnly) {
+    if (refusal) {
       try {
-        if (!isOwnClaim(await findFile(fileId), request, versionId)) throw reservedUploadKey(request.storageKey);
+        if (!isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
       } catch (error) {
         await takeBackUsage(request, fileId);
         throw error;
@@ -453,10 +460,10 @@ export function createImportObject(deps: ImportObjectDeps) {
       created = await writeVersion({ ...version, tenantId: request.tenantId });
     } catch (err) {
       const settled = await afterFailedInsert(request, fileId, versionId, err, file, target);
-      if (settled.created) await confirmClaim(request, fileId, versionId, generationId, resumeOnly, false);
+      if (settled.created) await confirmClaim(request, fileId, versionId, generationId, refusal, false);
       return settled;
     }
-    await confirmClaim(request, fileId, versionId, generationId, resumeOnly, true);
+    await confirmClaim(request, fileId, versionId, generationId, refusal, true);
     return { file, version: created, created: true };
   }
 
@@ -542,12 +549,18 @@ export function createImportObject(deps: ImportObjectDeps) {
     // without a version ID, as sessions from before per-version keys have none.
     // An import the same owner and tenant registered before may still resume,
     // but not of a part: cleanup looks only for finished imports of those.
-    const resumeOnly = isUploadKey(request.storageKey);
-    if (resumeOnly && (isUploadPartKey(request.storageKey) || !isOwnClaim(await findFile(fileId), request, versionId))) {
-      throw reservedUploadKey(request.storageKey);
+    let refusal = isUploadKey(request.storageKey) ? reservedUploadKey(request.storageKey) : undefined;
+    if (refusal && (isUploadPartKey(request.storageKey) || !isOwnClaim(await findFile(fileId), request, versionId))) {
+      throw refusal;
     }
 
     const stat = await statImported(request, target);
+    // A new row under a second spelling would register the same object twice.
+    const respelled = refusal ? undefined : await respelledKey(storage, target, request.storageKey, stat.key);
+    if (respelled !== undefined) {
+      refusal = respelledStorageKey(respelled);
+      if (!isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
+    }
     if (stat.size !== request.size) {
       throw errors.importSizeMismatch(request.storageKey, request.size, stat.size);
     }
@@ -560,7 +573,7 @@ export function createImportObject(deps: ImportObjectDeps) {
       `import\u0000${lock.scope}\u0000${versionId}`,
       () => runFileFnSerialized(
         lock.fileKey(fileId),
-        () => claimAndPublish(request, fileId, versionId, createdAt, visibility, resumeOnly, target),
+        () => claimAndPublish(request, fileId, versionId, createdAt, visibility, refusal, target),
         lock.importOptions(evictableAt),
       ),
       { evictableAt, keepWaiting: true },
