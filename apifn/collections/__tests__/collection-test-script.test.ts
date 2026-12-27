@@ -66,6 +66,24 @@ it("checks the UTF-8 size of the source and launches the checked string", async 
   });
 });
 
+it("rejects source that would exceed the budget when cloned as two-byte text", async () => {
+  const padding = "x".repeat(MAX_TRANSPORT_BYTES / 2);
+  const options = scriptOptions(`/*${padding}Ā*/`);
+  expect(Buffer.byteLength(options.code)).toBeLessThan(MAX_TRANSPORT_BYTES);
+
+  await expect(executeCollectionTestScript(options)).resolves.toMatchObject({
+    error: { message: expect.stringMatching(/^Test script failed: Test script source exceeds /) },
+  });
+});
+
+it("preserves long Latin-1 source sliced from two-byte text", async () => {
+  const padding = "x".repeat(MAX_TRANSPORT_BYTES / 2);
+  const options = scriptOptions(`Ā/*${padding}*/ expect("é".charCodeAt(0)).to.equal(233);`.slice(1));
+
+  await expect(executeCollectionTestScript(options)).resolves.toEqual({});
+  expect(options.assertionResults).toEqual([{ name: "assertion 1", passed: true }]);
+});
+
 it("abbreviates an oversized assertion diagnostic", async () => {
   const options = scriptOptions(`
     await test("body comparison", () => expect("x".repeat(65_537)).to.equal("small"));

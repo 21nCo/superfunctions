@@ -221,10 +221,15 @@ export async function executeCollectionTestScript(
     const { code, req, res, env, timeoutMs = SCRIPT_TIMEOUT_MS } = options;
     if (typeof code !== "string") throw new TypeError("Test script source must be text");
     const { status, responseTime } = res;
-    const { createMeter, encodeGraph } = await import("./response-transport.js");
+    const { MAX_TRANSPORT_BYTES, createMeter, encodeGraph } = await import("./response-transport.js");
     const source = createMeter("Test script source");
     source.reserve(code.length);
-    source.spend(Buffer.byteLength(code));
+    const wideBytes = code.length * 2;
+    const needsOneByteClone = wideBytes > MAX_TRANSPORT_BYTES;
+    const cloneBytes = !needsOneByteClone || /[^\x00-\xff]/.test(code) ? wideBytes : code.length;
+    source.spend(Math.max(Buffer.byteLength(code), cloneBytes));
+    // A Latin-1 slice of a two-byte string can still clone as two bytes per code unit.
+    const workerCode = needsOneByteClone ? Buffer.from(code, "latin1").toString("latin1") : code;
 
     if (typeof status !== "number" || typeof responseTime !== "number" || !Number.isFinite(timeoutMs)) {
       throw new TypeError("Invalid test script response metadata or timeout");
@@ -233,7 +238,7 @@ export async function executeCollectionTestScript(
     if (typeof workerThreads?.Worker !== "function") throw new Error("Collection test scripts require worker threads");
     const { decodeAssertionFrame } = await import("./assertion-transport.js");
     const entry = new URL(await getScriptWorkerUrl());
-    const input = { code, tests: { status, responseTime }, timeoutMs, deadline: performance.now() + timeoutMs };
+    const input = { code: workerCode, tests: { status, responseTime }, timeoutMs, deadline: performance.now() + timeoutMs };
     const feed: ScriptFeed = async (send, turn) => {
       const { roots } = await encodeGraph(
         [res.headers, res.body, req, env],
