@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.45
+
+- Keep the UIfn front door, Core and Registry aligned at 0.0.45 for the Svelte text field fixes.
+
 ## 0.0.44
 
 - Keep the UIfn front door, Core and Registry aligned at 0.0.44.

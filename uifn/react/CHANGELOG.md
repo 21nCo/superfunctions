@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.46
+
+- Update exact UIfn dependency pins for the Svelte text field fixes.
+
 ## 0.0.45
 
 - Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.

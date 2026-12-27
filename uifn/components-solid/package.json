@@ -1,6 +1,6 @@
 {
   "name": "@uifn/components-solid",
-  "version": "0.0.43",
+  "version": "0.0.44",
   "description": "Framework-isolated Solid styled component boundary for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -29,7 +29,7 @@
   },
   "dependencies": {
     "@uifn/components": "0.0.30",
-    "@uifn/solid": "0.0.43",
+    "@uifn/solid": "0.0.44",
     "@uifn/recipes": "0.0.18"
   },
   "peerDependencies": {

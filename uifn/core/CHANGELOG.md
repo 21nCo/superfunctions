@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.45
+
+- Release alongside the UIfn front door and Registry at 0.0.45 for the Svelte text field fixes.
+
 ## 0.0.44
 
 - Release alongside `@uifn/registry` 0.0.44 so the `uifn` front door matches both; no code changes.
