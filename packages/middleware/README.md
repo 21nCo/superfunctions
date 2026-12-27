@@ -121,13 +121,25 @@ three such requests. Use integer limits for an exact cap.
 - With a cost above 1, a limit over `Number.MAX_SAFE_INTEGER` rejects with
   `RATE_LIMIT_LIMIT_INVALID`, because such a count is not exact.
 - `cost` must be an integer from 1 to `maxCost`, which is 1000 unless you set
-  it, and at most 1,000,000. Anything else rejects with `RATE_LIMIT_COST_INVALID` before the store is
+  it. Any other cost rejects with `RATE_LIMIT_COST_INVALID` before the store is
   read. Choose the cost on the server, never from the client's input.
+- `maxCost` must be an integer from 1 to 1,000,000. Otherwise
+  `createRateLimiter` throws `RATE_LIMIT_MAX_COST_INVALID`.
 
-A cost above 1 works with first-hit fixed windows, in memory or with
-`persistence`. Sliding windows, token buckets, any limiter with an `atomicStore`
-and `checkMany` refuse it with a `RateLimitCostUnsupportedError`, whose `path`
-names the reason, also before the store is read.
+A cost above 1 works with fixed windows: in memory, with `persistence`, or with
+an `atomicStore` that has `incrIfAtMost`, such as `createSqlAtomicKVStore` in the
+`@superfunctions/db` release that adds it. Sliding windows, token buckets,
+`checkMany` and any other `atomicStore` refuse it with a
+`RateLimitCostUnsupportedError`, whose `path` names the reason, also before the
+store is read.
+
+Use such an `atomicStore` when several limiter instances share a limit. The store
+then tests and charges the cost in one atomic step, so the instances cannot
+exceed the limit together, with either window alignment. First-hit windows retry
+when another instance changes the count, and reject with
+`RATE_LIMIT_ATOMIC_CONTENTION` after 16 attempts without charging. Epoch-aligned
+windows do not retry. In them, a denied request at cost 1 still adds to the
+count, as it always has, while a denied higher cost adds nothing.
 
 One limiter instance checks a key's requests one at a time, so concurrent
 requests through it cannot exceed the limit while it is the only writer of its
@@ -137,3 +149,30 @@ share a store can read the same count: each then allows its request, and the
 later write replaces the earlier one. The limit can be exceeded that way, with
 any cost, and a higher cost can exceed it by more. If the write fails, `check` rejects, and whether the
 cost was charged depends on the store.
+
+## Store failures
+
+When the store fails, `check`, `checkMany` and `reset` reject with the store's
+own error; a failure never allows a request. Set `strict: true` to get one typed
+error instead:
+
+```ts
+import { createRateLimiter, RateLimitStoreError } from '@superfunctions/middleware/rate-limit';
+
+const limiter = createRateLimiter({ windowMs: 60_000, maxRequests: 100, atomicStore, strict: true });
+
+try {
+  await limiter.check({ key: 'account-123' });
+} catch (error) {
+  if (error instanceof RateLimitStoreError) {
+    // error.code is 'RATE_LIMIT_STORE_FAILED'; error.cause is the original error
+  }
+  throw error;
+}
+```
+
+In strict mode the same error covers a counter that is not valid, contention
+that outlasts the retries, and stored window state that is not a JSON object.
+Without it, state that is not readable JSON counts as an empty window. Errors
+about the call itself, such as `RATE_LIMIT_COST_INVALID`, stay as they are. The
+cause can hold details of your database, so do not send it to clients.
