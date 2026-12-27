@@ -85,6 +85,9 @@ MAX_MIME_TYPE_LENGTH = 1024
 MAX_IDEMPOTENCY_KEY_LENGTH = 255
 MAX_METADATA_BYTES = 16 * 1024
 MAX_SAFE_INTEGER = 2**53 - 1
+# How long another init may hold a key before a retry takes it over
+# (SERIALIZED_WAIT_TIMEOUT_MS in the TypeScript server).
+ADMISSION_TIMEOUT = timedelta(seconds=30)
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _MIME_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 # type "/" subtype, each an HTTP token (RFC 9110), plus optional parameters.
@@ -153,8 +156,11 @@ def _js_number_text(value: float) -> str:
     return sign + text
 
 
-def _js_json(value: Any) -> str:
-    """Serialise as JavaScript's JSON.stringify does (compact, numbers in JS format)."""
+def _js_json(value: Any, *, js_integers: bool = False) -> str:
+    """Serialise as JavaScript's JSON.stringify does (compact, numbers in JS format).
+
+    Integers keep every digit unless `js_integers`, which rounds them to a double as JSON.parse does.
+    """
     if value is None:
         return "null"
     if value is True:
@@ -162,7 +168,12 @@ def _js_json(value: Any) -> str:
     if value is False:
         return "false"
     if isinstance(value, int):
-        return str(value)
+        if not js_integers:
+            return str(value)
+        try:
+            return _js_number_text(float(value))
+        except OverflowError:
+            return "null"  # JSON.parse reads it as Infinity
     if isinstance(value, float):
         if not math.isfinite(value):
             # Stored as sent, so a non-finite number (e.g. 1e400) is refused
@@ -184,9 +195,11 @@ def _js_json(value: Any) -> str:
             key=int,
         )
         order = dict.fromkeys([*index_keys, *by_name])
-        return "{" + ",".join(_js_json(key) + ":" + _js_json(by_name[key]) for key in order) + "}"
+        return "{" + ",".join(
+            _js_json(key) + ":" + _js_json(by_name[key], js_integers=js_integers) for key in order
+        ) + "}"
     if isinstance(value, (list, tuple)):
-        return "[" + ",".join(_js_json(v) for v in value) + "]"
+        return "[" + ",".join(_js_json(v, js_integers=js_integers) for v in value) + "]"
     raise TypeError(f"not JSON-serialisable: {type(value).__name__}")
 
 
@@ -331,8 +344,10 @@ class UploadSessionService:
             # Earlier Python releases used sorted keys and included absent fields.
             encoded = json.dumps(payload, sort_keys=True)
         else:
-            # Match TypeScript's fingerprint, including field order and omission of undefined fields.
-            encoded = _js_json({field: value for field, value in payload.items() if value is not None})
+            # Match TypeScript's fingerprint: field order, omission of undefined fields, rounded integers.
+            encoded = _js_json(
+                {field: value for field, value in payload.items() if value is not None}, js_integers=True
+            )
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     async def _find_idempotent_session(
@@ -342,7 +357,10 @@ class UploadSessionService:
         for field, key in (
             ("scopedIdempotencyKey", scoped_key),
             ("idempotencyKey", scoped_key),  # 0.7/0.8 stored scoped values here.
-            ("idempotencyKey", request_key),  # 0.6 stored raw keys, of any shape.
+            # 0.6 stored raw keys, of any shape. A row does not record which kind of
+            # key it holds, so excluding scoped-looking keys would lose 0.6 replays
+            # (TIDY-800). As in TypeScript, only the row's own caller can match it.
+            ("idempotencyKey", request_key),
         ):
             row = await self.db.find_one(
                 model="uploadSessions",
@@ -362,14 +380,52 @@ class UploadSessionService:
                 if legacy and key == request_key:
                     # A pending admission from TypeScript holds a scoped value, never a raw key.
                     continue
-                raise errors.FileFnError(
-                    "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS",
-                    "Another init with this idempotency key is still running; retry the init later",
-                    409,
-                    {"retryable": True},
-                )
+                row = await self._recover_admission(row, scoped_key)
             return row, legacy
         return None, False
+
+    async def _recover_admission(self, row: Dict[str, Any], scoped_key: str) -> Dict[str, Any]:
+        """Admit the session of an interrupted TypeScript init, as that server's retry does (recoverKey)."""
+        in_flight = errors.FileFnError(
+            "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS",
+            "Another init with this idempotency key is still running; retry the init later",
+            409,
+            {"retryable": True},
+        )
+        # An upload or completion already uses a touched session; an untouched one
+        # is its own init's until the timeout.
+        touched = row.get("status") != "pending" or row.get("completionClaim") is not None
+        if not touched and datetime.now(timezone.utc) - self._as_utc(row["createdAt"]) < ADMISSION_TIMEOUT:
+            raise in_flight
+        holders = {
+            holder["uploadSessionId"]
+            for field in ("scopedIdempotencyKey", "idempotencyKey")
+            for holder in await self.db.find_many(
+                model="uploadSessions",
+                where=[{"field": field, "operator": "eq", "value": scoped_key}],
+                namespace=self.namespace,
+            )
+            # Another caller's equal legacy key is a raw key, never a rival.
+            if holder.get(field) == scoped_key
+            and holder.get("ownerId") == row.get("ownerId")
+            and (holder.get("tenantId") or None) == (row.get("tenantId") or None)
+        }
+        if holders != {row["uploadSessionId"]}:
+            raise in_flight
+        await self._update_session_if(
+            where=[
+                {"field": "uploadSessionId", "operator": "eq", "value": row["uploadSessionId"]},
+                {"field": "admission", "operator": "eq", "value": "pending"},
+            ],
+            data={"admission": None},
+        )
+        # Decided by the stored row: its init may have admitted or withdrawn it meanwhile.
+        current = await self._get_session_data(row["uploadSessionId"])
+        if current.get("admission") == "pending" or scoped_key not in (
+            current.get("scopedIdempotencyKey"), current.get("idempotencyKey")
+        ):
+            raise in_flight
+        return current
 
     def _hash_session_token(self, token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -508,7 +564,7 @@ class UploadSessionService:
                         {"reason": "aborted", "field": "idempotencyKey"},
                     )
 
-                replay = {
+                replay: Dict[str, Any] = {
                     "uploadSessionId": existing.uploadSessionId,
                     "fileId": existing.fileId,
                     "uploadMode": existing.uploadMode,
@@ -1476,7 +1532,7 @@ class UploadSessionService:
                     {"field": "status", "operator": "eq", "value": "completed"},
                     {"field": "expiresAt", "operator": "eq", "value": expires_at_raw},
                     {"field": "idempotencyKey", "operator": "eq", "value": key},
-                    {"field": "scopedIdempotencyKey", "operator": "is_null"},
+                    {"field": "scopedIdempotencyKey", "operator": "is_null", "value": None},
                 ],
                 data={"idempotencyKey": None, "idempotencyPayloadHash": None},
             )

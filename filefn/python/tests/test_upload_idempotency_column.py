@@ -1,9 +1,11 @@
 import asyncio
 import hashlib
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from superfunctions.db.types import UpdateManyParams
 from test_upload_flow import FakeDB, _ctx, _make_service
 
 from filefn.server import errors
@@ -39,6 +41,10 @@ def _request(key):
     )
 
 
+def _ago(seconds):
+    return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+
+
 def _use_legacy_column(row, key):
     row.update(scopedIdempotencyKey=None, idempotencyKey=key)
 
@@ -53,6 +59,15 @@ class UniqueSessionDB(FakeDB):
                     row.get(field) != value for row in self.tables.get(model, [])
                 )
         return await super().create(model, data, namespace)
+
+    async def update_many(self, **kwargs):
+        # The shared adapters validate their parameters, so an incomplete clause fails here too.
+        params = UpdateManyParams(**kwargs)
+        where = [clause.model_dump() for clause in params.where]
+        rows = [row for row in self._table(params.model) if self._matches(row, where)]
+        for row in rows:
+            row.update(params.data)
+        return len(rows)
 
 
 @pytest.fixture
@@ -208,7 +223,7 @@ async def test_pending_typescript_admission_is_not_replayed_as_a_raw_key(uploads
     db, service = uploads
     case = CASES[1]
     row = _fixture_row(case)
-    row.update(admission="pending", status="pending")
+    row.update(admission="pending", status="pending", createdAt=_ago(0))
     await db.create("uploadSessions", row)
     ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
     request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
@@ -219,6 +234,74 @@ async def test_pending_typescript_admission_is_not_replayed_as_a_raw_key(uploads
     raw_request = request.model_copy(update={"idempotencyKey": row["idempotencyKey"]})
     created = await service.create_session(raw_request, ctx)
     assert created["uploadSessionId"] != row["uploadSessionId"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", FIXTURE_CASES[:2])
+@pytest.mark.parametrize(
+    ("age", "changes", "recovered"),
+    [
+        (5, {}, False),
+        (60, {}, True),
+        (5, {"status": "in_progress"}, True),
+        (5, {"completionClaim": "test-claim"}, True),
+    ],
+    ids=["in flight", "abandoned", "has parts", "is completing"],
+)
+async def test_retry_recovers_an_abandoned_typescript_admission(uploads, case, age, changes, recovered):
+    db, service = uploads
+    row = _fixture_row(case)
+    row.update({"admission": "pending", "status": "pending", "createdAt": _ago(age), **changes})
+    await db.create("uploadSessions", row)
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+
+    if recovered:
+        for _ in range(2):
+            assert (await service.create_session(request, ctx))["uploadSessionId"] == row["uploadSessionId"]
+    else:
+        with pytest.raises(errors.FileFnError) as pending:
+            await service.create_session(request, ctx)
+        assert pending.value.details["retryable"] is True
+    stored, = db.tables["uploadSessions"]
+    assert stored["admission"] == (None if recovered else "pending")
+
+
+@pytest.mark.asyncio
+async def test_retry_does_not_recover_an_admission_withdrawn_meanwhile(uploads):
+    db, service = uploads
+    case = CASES[0]
+    row = _fixture_row(case)
+    row.update(admission="pending", status="pending", createdAt=_ago(60))
+    await db.create("uploadSessions", row)
+    update_many = db.update_many
+
+    async def withdraw_first(**kwargs):
+        db.tables["uploadSessions"][0].update(status="aborted", scopedIdempotencyKey=None, admission=None)
+        return await update_many(**kwargs)
+
+    db.update_many = withdraw_first
+    ctx = _ctx(case["caller"]["principalId"], case["caller"]["tenantId"])
+    request = CreateSessionInput(**case["request"], idempotencyKey=case["key"])
+    with pytest.raises(errors.FileFnError) as pending:
+        await service.create_session(request, ctx)
+    assert pending.value.code == "FILEFN_UPLOAD_COMPLETION_IN_PROGRESS"
+
+
+@pytest.mark.asyncio
+async def test_large_metadata_integers_use_the_typescript_fingerprint(uploads):
+    db, service = uploads
+    metadata = {"id": 9007199254740993, "list": [10**21, 7], "over": 10**400}
+    request = _request("test-large-integers").model_copy(update={"metadata": metadata})
+    created = await service.create_session(request, _ctx())
+    row, = db.tables["uploadSessions"]
+    # JSON.stringify(JSON.parse(body)) of the same metadata.
+    assert row["idempotencyPayloadHash"] == _sha256(
+        '{"p":"user-avatar","fn":"a.png","s":3,"mt":"image/png",'
+        '"md":{"id":9007199254740992,"list":[1e+21,7],"over":null},"pr":"user_123","tn":"org_123"}'
+    )
+    assert row["metadata"] == metadata
+    assert await service.create_session(request, _ctx()) == created
 
 
 @pytest.mark.asyncio
