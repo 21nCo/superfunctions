@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
-import { BUG_ISSUES_TABLE, BugIssueValidationError, createBugReports, type BotFnIssueRoute } from "../../src/bug-reports";
+import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, BugIssueValidationError, createBugReports, type BotFnIssueRoute } from "../../src/bug-reports";
 import { createBotFnIssue, issueBody, verifyBotFnIssue } from "../../src/integrations/botfn/provider";
-import { bug, gate, linkedIssue, ref, runCleanups, setupDelivery, stored, track } from "../bug-report-helpers";
+import { bug, cleanup, gate, linkedIssue, ref, runCleanups, setupDelivery, stored, track } from "../bug-report-helpers";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -63,6 +63,14 @@ describe("bug issue outbox", () => {
     ]) {
       expect((await setup.ingest([track, bug("valid"), { ...bug(), ...patch }])).status).toBe(400);
     }
+    expect([await setup.envelopes(), await setup.events()]).toEqual([[], []]);
+  });
+
+  it("refuses an oversized rendered GitHub body before storing any member of the batch", async () => {
+    const setup = await setupDelivery();
+    const report = bug();
+    report.report.description = `@someone ${"`".repeat(23_000)}`;
+    expect((await setup.ingest([track, bug("valid"), report])).status).toBe(400);
     expect([await setup.envelopes(), await setup.events()]).toEqual([[], []]);
   });
 
@@ -153,11 +161,28 @@ describe("bug issue outbox", () => {
     expect(await ids(setup.issues(), "reportId")).toEqual(expected);
   });
 
+  it("returns 409 when a different report wins during the retry", async () => {
+    const database = memoryAdapter();
+    const rival = await setupDelivery({ database });
+    const winners = [bug("a"), { ...bug("b"), context: { rival: true } }];
+    const setup = await setupDelivery({ database: {
+      ...database,
+      async transaction() {
+        await rival.ingest(winners.shift());
+        throw new Error("unique constraint");
+      },
+    } });
+    expect((await setup.ingest([track, bug("a"), bug("b"), bug("c")])).status).toBe(409);
+    expect(await ids(rival.envelopes())).toEqual(["a", "b"]);
+    expect(await setup.events()).toEqual([]);
+  });
+
   it("claims a report once across workers and keeps namespaces independent", async () => {
     const database = memoryAdapter();
     const { request, release } = heldGitHub();
     const first = await setupDelivery({ database, routes: github(request) });
     const second = await setupDelivery({ database, routes: github(request) });
+    cleanup(release);
     await first.ingest(bug());
     const processing = first.bugReports.processBugIssues();
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
@@ -208,11 +233,50 @@ describe("bug issue outbox", () => {
     expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "reconciliation", failure: "lease_expired" });
   });
 
+  it("skips a corrupt envelope and processes the next row on the page", async () => {
+    const setup = await setupDelivery();
+    await setup.ingest([bug(), bug("next")]);
+    const [first] = await setup.database.findMany<{ id: string; eventId: string }>({
+      model: BUG_ISSUES_TABLE, where: [], orderBy: [{ field: "id", direction: "asc" }],
+    });
+    await setup.database.updateMany({
+      model: BUG_REPORTS_TABLE, where: [{ field: "id", operator: "eq", value: first.eventId }], data: { payload: "broken" },
+    });
+    expect(await setup.bugReports.processBugIssues()).toEqual({ processed: 2 });
+    expect((await setup.issues()).find((issue) => issue.id === first.id)).toMatchObject({ state: "reconciliation", failure: "event_unavailable" });
+    expect(setup.client.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not dispatch a create when another worker parks the claim during the envelope read", async () => {
+    const worker = await setupDelivery();
+    const entered = gate();
+    const resume = gate();
+    const database = { ...worker.database, findOne: (async (params: Parameters<typeof worker.database.findOne>[0]) => {
+      if (params.model === BUG_REPORTS_TABLE) {
+        entered.release();
+        await resume.opened;
+      }
+      return worker.database.findOne(params);
+    }) as typeof worker.database.findOne };
+    const setup = await setupDelivery({ database });
+    cleanup(resume.release);
+    await setup.ingest(bug());
+    const processing = setup.bugReports.processBugIssues();
+    await entered.opened;
+    await database.updateMany({ model: BUG_ISSUES_TABLE, where: [], data: { leaseExpiresAt: 1 } });
+    await worker.bugReports.processBugIssues();
+    resume.release();
+    await processing;
+    expect(setup.client.request).not.toHaveBeenCalled();
+    expect(await worker.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "reconciliation", failure: "lease_expired" });
+  });
+
   it("fences a late successful create after another worker expired its lease", async () => {
     const database = memoryAdapter();
     const { request, release } = heldGitHub();
     const first = await setupDelivery({ database, routes: github(request) });
     const second = await setupDelivery({ database, routes: github(request) });
+    cleanup(release);
     await first.ingest(bug());
     const pending = first.bugReports.processBugIssues();
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
@@ -228,6 +292,7 @@ describe("bug issue outbox", () => {
   it("waits for work in progress during stop and refuses new work afterwards", async () => {
     const { request, release } = heldGitHub();
     const setup = await setupDelivery({ routes: github(request) });
+    cleanup(release);
     await setup.ingest(bug());
     const processing = setup.bugReports.processBugIssues();
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
@@ -238,7 +303,33 @@ describe("bug issue outbox", () => {
     expect(stopped).not.toHaveBeenCalled();
     release();
     await Promise.all([processing, stop]);
-    expect(await setup.bugReports.getBugIssueStatus(ref)).toMatchObject({ state: "linked" });
+    expect(await setup.issues()).toMatchObject([{ state: "linked" }]);
+    await expect(setup.bugReports.getBugIssueStatus(ref)).rejects.toThrow("stopped");
+    expect((await setup.status(ref)).status).toBe(503);
+  });
+
+  it("waits for an admitted HTTP status read before stopping delivery", async () => {
+    const database = memoryAdapter();
+    const setup = await setupDelivery({ database });
+    await setup.ingest(bug());
+    const entered = gate();
+    const resume = gate();
+    cleanup(resume.release);
+    const read = database.findOne.bind(database);
+    vi.spyOn(database, "findOne").mockImplementationOnce(async (params) => {
+      entered.release();
+      await resume.opened;
+      return read(params);
+    });
+    const status = setup.status(ref);
+    await entered.opened;
+    const stopped = vi.fn();
+    const stopping = setup.bugReports.stop().then(stopped);
+    expect((await setup.status(ref)).status).toBe(503);
+    expect(stopped).not.toHaveBeenCalled();
+    resume.release();
+    expect((await status).status).toBe(200);
+    await stopping;
   });
 
   it("bounds a hanging client and never retries it", async () => {
@@ -292,6 +383,7 @@ describe("provider receipts", () => {
     { success: false },
     { success: true, issue: { ...issue, team: { id: "other-team" } } },
     { success: true, issue: { ...issue, url: "https://evil.test/acme/issue/ENG-1" } },
+    { success: true, issue: { ...issue, url: `${issue.url}/slug/extra` } },
     { success: true, issue: { ...issue, description: "wrong marker" } },
   ])("does not link an invalid Linear creation response", async (response) => {
     await expect(createLinear(response)).rejects.toThrow();

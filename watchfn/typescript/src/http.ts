@@ -1,6 +1,6 @@
 import { createRouteContext, createRouter, type Middleware, type Router } from "@superfunctions/http";
 import type { BugReports } from "./bug-report-types.js";
-import { identifiedIngest } from "./identified-ingest.js";
+import { identifiedEvents } from "./identified-ingest.js";
 import type { EventQuery, Watch, WatchErrorInfo } from "./types.js";
 
 export interface WatchRouterOptions {
@@ -83,7 +83,7 @@ export function createWatchRouter(watch: Watch, options: WatchRouterOptions): Ro
   if (bugReports !== undefined && typeof bugReports?.ingest !== "function") {
     throw new TypeError("createWatchRouter: options.bugReports must come from createBugReports");
   }
-  if (bugReports !== undefined && !identifiedIngest(watch)) {
+  if (bugReports !== undefined && !identifiedEvents(watch)) {
     throw new TypeError("createWatchRouter: options.bugReports needs a runtime from createWatch");
   }
   const authorize = options.authorize;

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserClient } from "../../../agents/browser/src/index";
 import { createMemoryStorage } from "../../src/index";
 import { instrument } from "../../test/helpers";
-import { AUTH, bug, gate, runCleanups, serveWatch, setupWithoutDelivery, track } from "../bug-report-helpers";
+import { AUTH, bug, cleanup, gate, runCleanups, serveWatch, setupWithoutDelivery, track } from "../bug-report-helpers";
 
 afterEach(runCleanups);
 
@@ -40,7 +40,7 @@ describe("canonical bug report ingestion", () => {
 
   it("keeps the client's report through authentication and storage failures until it is stored", async () => {
     const memory = createMemoryStorage();
-    const { storage, control } = instrument(memory);
+    const { storage, calls, control } = instrument(memory);
     const setup = await setupWithoutDelivery({ ...storage, rejectsDuplicateIds: memory.rejectsDuplicateIds });
     let key = "Bearer wrong";
     const client = new BrowserClient({ endpoint: `${await serveWatch(setup)}/ingest`, projectId: "project", headers: () => ({ authorization: key }), autoTrack: false, retries: 0 });
@@ -52,10 +52,12 @@ describe("canonical bug report ingestion", () => {
     expect(await data(setup)).toEqual([]);
     control.failWrites = undefined;
     const { opened, release } = gate();
+    cleanup(release);
     control.gate = opened;
+    const writesBeforeFlush = calls.write;
     const done = vi.fn();
     const pending = client.flush().then(done);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(calls.write).toBe(writesBeforeFlush + 1));
     expect(done).not.toHaveBeenCalled();
     release();
     await pending;

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { WatchError, describeError as describe, errorInfo, observeResult } from "./errors.js";
-import { INGEST_IDENTIFIED, type IngestIdentified } from "./identified-ingest.js";
+import { FIND_IDENTIFIED, INGEST_IDENTIFIED, type FindIdentified, type IngestIdentified } from "./identified-ingest.js";
 import type {
   BatchIngestReceipt,
   Collector,
@@ -340,7 +340,7 @@ export function createWatch(config: WatchConfig): Watch {
     };
   }
 
-  const watch: Watch & { [INGEST_IDENTIFIED]: IngestIdentified } = {
+  const watch: Watch & { [INGEST_IDENTIFIED]: IngestIdentified; [FIND_IDENTIFIED]: FindIdentified } = {
     get state() {
       return state;
     },
@@ -349,6 +349,12 @@ export function createWatch(config: WatchConfig): Watch {
     ingest,
     ingestBatch: (events) => ingestIdentified(events),
     [INGEST_IDENTIFIED]: ingestIdentified,
+    async [FIND_IDENTIFIED](id, type, attribute) {
+      if (!accepting) throw new WatchError("not_started", notStarted().message);
+      // The attribute narrows the storage query. Only the runtime-assigned ID establishes identity.
+      const matches = await track(() => storage.query({ types: [type], attributes: [attribute], limit: Number.MAX_SAFE_INTEGER, order: "desc" }));
+      return matches.find((event) => event.id === id);
+    },
     query,
     subscribe(listener) {
       if (typeof listener !== "function") throw new WatchError("invalid_config", "subscribe: listener must be a function");

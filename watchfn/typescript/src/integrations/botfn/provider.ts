@@ -2,6 +2,7 @@ import type { BugReport } from "../../core/bug-report.js";
 import { MAX_ISSUE_URL_LENGTH, type BotFnIssueRoute, type BugIssueLink } from "./types.js";
 
 export const issueMarker = (id: string) => `<!-- watchfn-bug:${id} -->`;
+export const MAX_GITHUB_BODY_LENGTH = 65_536;
 
 /** A literal `@`, or an HTML reference that GitHub would decode to one. */
 const MENTION = /@|&(?:#0*64(?!\d)|#x0*40(?![\da-f])|commat)/i;
@@ -87,7 +88,7 @@ function linearLink(route: BotFnIssueRoute, value: any, id: string, expected?: s
   }
   const url = issueUrl(value.url, "https://linear.app");
   const segments = url.pathname.split("/");
-  if (segments.length < 4 || !segments[1] || segments[2] !== "issue" || segments[3] !== value.identifier) throw new Error("Invalid issue URL");
+  if (segments.length < 4 || segments.length > 5 || !segments[1] || segments[2] !== "issue" || segments[3] !== value.identifier) throw new Error("Invalid issue URL");
   return { issueId: value.id, issueUrl: url.toString() };
 }
 

@@ -3,7 +3,7 @@ import type { Adapter } from "@superfunctions/db";
 import type { BugReportIngestResult, BugReports } from "./bug-report-types.js";
 import { bugReportSchema, bugReportTimeMs, canonicalJson, type BugReport } from "./core/bug-report.js";
 import { errorInfo } from "./errors.js";
-import { identifiedIngest } from "./identified-ingest.js";
+import { identifiedEvents } from "./identified-ingest.js";
 import { githubIssuePathMatches } from "./integrations/botfn/provider.js";
 import { BotFnBugIssues } from "./integrations/botfn/store.js";
 import {
@@ -77,10 +77,8 @@ function readItems(body: unknown, maxDepth: number): { ok: true; items: Item[] }
   return issues.length > 0 ? { ok: false, error: errorInfo("invalid_event", "the request is invalid; nothing was written", issues) } : { ok: true, items };
 }
 
-/** The content storage holds for a report key, if any. */
-async function storedContent(watch: Watch, key: string): Promise<string | undefined> {
-  const { events } = await watch.query({ type: "bug_report", attributes: { [KEY_ATTRIBUTE]: key }, limit: 1 });
-  return events.length > 0 ? canonicalJson(events[0].data) : undefined;
+function reportKey(report: BugReport): string {
+  return createHash("sha256").update(JSON.stringify([report.app.name, report.id])).digest("hex");
 }
 
 /**
@@ -90,10 +88,23 @@ async function storedContent(watch: Watch, key: string): Promise<string | undefi
  * the whole write and the request is checked again.
  */
 async function storeInRuntime(watch: Watch, items: Item[]): Promise<BugReportIngestResult> {
-  const ingest = identifiedIngest(watch);
-  if (!ingest) return unavailable();
+  const runtime = identifiedEvents(watch);
+  if (!runtime) return unavailable();
+  const { find, ingest } = runtime;
+  const keys = [...new Set(items.flatMap((item) => "report" in item ? [reportKey(item.report)] : []))];
+  const known = new Map<string, string>();
+  async function readStored(keys: string[]) {
+    const batchSize = 8;
+    for (let start = 0; start < keys.length; start += batchSize) {
+      await Promise.all(keys.slice(start, start + batchSize).map(async (key) => {
+        const event = await find(`bug_${key}`, "bug_report", [KEY_ATTRIBUTE, key]);
+        if (event) known.set(key, canonicalJson(event.data));
+      }));
+    }
+  }
+  await readStored(keys);
   for (let attempt = 1; ; attempt += 1) {
-    const known = new Map<string, string>();
+    const seen = new Map(known);
     const added: string[] = [];
     const events: unknown[] = [];
     const ids: Array<string | undefined> = [];
@@ -104,11 +115,11 @@ async function storeInRuntime(watch: Watch, items: Item[]): Promise<BugReportIng
         continue;
       }
       const { report } = item;
-      const key = createHash("sha256").update(JSON.stringify([report.app.name, report.id])).digest("hex");
+      const key = reportKey(report);
       const content = canonicalJson(report);
-      const existing = known.get(key) ?? (await storedContent(watch, key));
+      const existing = seen.get(key);
       if (existing !== undefined && existing !== content) return conflict();
-      known.set(key, content);
+      seen.set(key, content);
       if (existing !== undefined) continue;
       const timestampMs = bugReportTimeMs(report.timestamp);
       events.push({
@@ -126,8 +137,8 @@ async function storeInRuntime(watch: Watch, items: Item[]): Promise<BugReportIng
     if (receipt.ok) return { ok: true, accepted: items.length };
     // Every lost race leaves at least one report fewer to add, so this ends.
     if (receipt.error.code !== "storage_failed" || attempt > items.length) return receipt;
-    const stored = await Promise.all(added.map((key) => storedContent(watch, key)));
-    if (stored.every((content) => content === undefined)) return receipt;
+    await readStored(added);
+    if (!added.some((key) => known.has(key))) return receipt;
   }
 }
 
@@ -208,7 +219,7 @@ export function createBugReports(options: BugReportsOptions = {}): BugReports {
   return {
     processBugIssues: (limit) => admit((issues) => issues.process(limit)),
     reconcileBugIssue: (ref, issueId) => admit((issues) => issues.reconcile(ref, issueId)),
-    getBugIssueStatus: async (ref) => required().status(ref),
+    getBugIssueStatus: (ref) => admit((issues) => issues.status(ref)),
     async stop() {
       stopped = true;
       await Promise.allSettled([...active]);
@@ -226,7 +237,7 @@ export function createBugReports(options: BugReportsOptions = {}): BugReports {
       const ref = readReference(body);
       if (!ref) return error(400, "invalid_reference", "send only app and reportId");
       try {
-        const status = await required().status(ref);
+        const status = await admit((issues) => issues.status(ref));
         return status ? { status: 200, body: publicStatus(ref, status) } : error(404, "report_not_found", "no such bug report");
       } catch {
         return error(503, "issue_status_unavailable", "issue status is unavailable");

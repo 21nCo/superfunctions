@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { wrapWithSchema, type Adapter, type WhereClause } from "@superfunctions/db";
-import { canonicalJson, type BugReport } from "../../core/bug-report.js";
+import { bugReportSchema, canonicalJson, type BugReport } from "../../core/bug-report.js";
 import { decodeEnvelope, decodeIdentity, encodeEnvelope, encodeIdentity, type StoredEnvelope } from "./payload.js";
-import { createBotFnIssue, verifyBotFnIssue } from "./provider.js";
+import { createBotFnIssue, issueBody, MAX_GITHUB_BODY_LENGTH, verifyBotFnIssue } from "./provider.js";
 import { BUG_ISSUES_TABLE, BUG_REPORTS_TABLE, getSchema } from "./schema.js";
 import {
   BugIssueConflictError,
@@ -95,12 +95,19 @@ export class BotFnBugIssues {
 
   private async read(id: string, database: Reader = this.database): Promise<IssueRow | null> {
     const row = await database.findOne<IssueRow>({ model: BUG_ISSUES_TABLE, where: this.where(id) });
-    return row && { ...row, leaseExpiresAt: Number(row.leaseExpiresAt) };
+    return row && { ...row, leaseExpiresAt: Number(row.leaseExpiresAt), attempts: Number(row.attempts), revision: Number(row.revision) };
   }
 
   private async envelope(row: IssueRow, database: Reader = this.database): Promise<BugReport | undefined> {
     const stored = await database.findOne<StoredEnvelope>({ model: BUG_REPORTS_TABLE, where: byId(row.eventId) });
-    return stored ? decodeEnvelope(stored) : undefined;
+    if (!stored) return undefined;
+    try {
+      const event = decodeEnvelope(stored);
+      return bugReportSchema.safeParse(event).success ? event : undefined;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return undefined;
+    }
   }
 
   private routeFor(event: BugReport): BotFnIssueRoute {
@@ -136,6 +143,9 @@ export class BotFnBugIssues {
       const ref = { app: event.app.name, reportId: event.id };
       const id = this.id(ref);
       const route = this.routeFor(event);
+      if (route.target === "github" && issueBody("github", event, id).length > MAX_GITHUB_BODY_LENGTH) {
+        throw new BugIssueValidationError("Rendered GitHub issue body is too long");
+      }
       const fingerprint = hash(canonicalJson(event));
       if ((seen.get(id) ?? fingerprint) !== fingerprint) throw conflict();
       seen.set(id, fingerprint);
@@ -179,20 +189,21 @@ export class BotFnBugIssues {
           written.add(id);
         }
       });
-    try {
-      await write();
-    } catch (error) {
-      if (error instanceof BugIssueConflictError) throw error;
-      // The whole batch rolled back. A concurrent writer may have won a report's key:
-      // a different winner is a conflict; identical winners deduplicate on one retry.
-      let raced = false;
-      for (const { id, fingerprint } of items) {
-        const winner = await this.read(id);
-        if (winner && winner.fingerprint !== fingerprint) throw conflict();
-        raced ||= Boolean(winner);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await write();
+        return;
+      } catch (error) {
+        if (error instanceof BugIssueConflictError) throw error;
+        // Classify both attempts: a new conflict may appear while the retry is writing.
+        let raced = false;
+        for (const { id, fingerprint } of items) {
+          const winner = await this.read(id);
+          if (winner && winner.fingerprint !== fingerprint) throw conflict();
+          raced ||= Boolean(winner);
+        }
+        if (attempt > 0 || !raced) throw error;
       }
-      if (!raced) throw error;
-      await write();
     }
   }
 
@@ -302,6 +313,9 @@ export class BotFnBugIssues {
     if (!route) return this.park(claim, "route_unavailable");
     const event = await this.envelope(claim);
     if (!event) return this.park(claim, "event_unavailable");
+    const current = await this.read(claim.id);
+    if (current?.state !== "processing" || current.leaseToken !== claim.leaseToken || current.revision !== claim.revision) return;
+    if (current.leaseExpiresAt <= Date.now()) return this.park(claim, "lease_expired");
     try {
       const result = await this.timed((signal) => createBotFnIssue(route, event, claim.id, signal));
       if (!(await this.link(claim, result, "processing"))) await this.park(claim, "lease_expired");

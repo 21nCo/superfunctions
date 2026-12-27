@@ -17,8 +17,9 @@ afterEach(async () => {
   await runCleanups();
 });
 
-function connect(path: string) {
+function connect(path: string, safeIntegers = false) {
   const native = new Database(path);
+  native.defaultSafeIntegers(safeIntegers);
   native.pragma("journal_mode = WAL");
   native.pragma("busy_timeout = 2000");
   const db = new Kysely<any>({ dialect: new SqliteDialect({ database: native }) });
@@ -160,7 +161,7 @@ it("delivers through the real BotFn GitHub App and Linear clients and keeps the 
   await intake.bugReports.stop();
   await file.db.destroy();
 
-  const reopened = connect(file.path);
+  const reopened = connect(file.path, true);
   const worker = await setupDelivery({ database: reopened.adapter, routes });
   expect(await worker.bugReports.processBugIssues()).toEqual({ processed: 2 });
   expect(calls).toEqual({ tokens: 1, github: 1, linear: 1 });
@@ -180,7 +181,9 @@ it("delivers through the real BotFn GitHub App and Linear clients and keeps the 
     ]),
   );
   expect(await (await reader.status({ app: "mobile", reportId: "linear" })).json()).toMatchObject({ state: "linked", issueId: "issue-456" });
-  expect(JSON.stringify(await reader.issues())).not.toMatch(/test-linear-key|test-installation-token|PRIVATE KEY/);
+  const serializedIssues = JSON.stringify(await reader.issues());
+  expect(serializedIssues).not.toMatch(/test-linear-key|test-installation-token|PRIVATE KEY/);
+  expect(serializedIssues).not.toContain(clientKey(keys.privateKey));
   expect(await reader.bugReports.processBugIssues()).toEqual({ processed: 0 });
 });
 

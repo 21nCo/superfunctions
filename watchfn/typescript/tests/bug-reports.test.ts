@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
@@ -36,6 +37,18 @@ async function deliveryMigration(dialect: "postgres" | "mysql"): Promise<string[
 }
 
 describe("without delivery", () => {
+  it("ignores ordinary events that copy a report key when checking identity", async () => {
+    const setup = await setupWithoutDelivery();
+    const key = createHash("sha256").update(JSON.stringify([ref.app, ref.reportId])).digest("hex");
+    const ordinary = () => setup.watch.ingest({ type: "bug_report", attributes: { bugReportKey: key }, data: { ordinary: true } });
+    expect((await ordinary()).ok).toBe(true);
+    expect((await setup.ingest(bug())).status).toBe(202);
+    expect((await ordinary()).ok).toBe(true);
+    expect((await setup.ingest(bug())).status).toBe(202);
+    expect((await setup.ingest({ ...bug(), context: {} })).status).toBe(409);
+    expect(await queryReports(setup)).toHaveLength(3);
+  });
+
   it("stores the browser client's report as an event and answers 503 for its issue", async () => {
     const setup = await setupWithoutDelivery();
     const client = await browser(setup);
@@ -246,25 +259,33 @@ describe("with delivery", () => {
 
   it("keeps a report another request stored while a refused request was open", async () => {
     const database = memoryAdapter();
-    const other = await setupDelivery({ database });
-    await other.ingest(bug());
     const { opened, release } = gate();
-    const started = vi.fn();
+    const started = gate();
+    const queued = gate();
+    await (await setupDelivery({ database })).ingest(bug());
+    const other = await setupDelivery({ database: {
+      ...database,
+      transaction: (callback) => {
+        queued.release();
+        return database.transaction(callback);
+      },
+    } });
     // Only this request's view is held open. A spy on the shared adapter would bypass its queue.
     const held = {
       ...database,
       transaction: (callback: any) =>
         database.transaction(async (tx) => {
-          started();
+          started.release();
           await opened;
           return callback(tx);
         }),
     } as typeof database;
     const setup = await setupDelivery({ database: held });
+    cleanup(release);
     const refused = setup.ingest([bug("refused"), { ...bug(), context: {} }]);
-    await vi.waitFor(() => expect(started).toHaveBeenCalled());
+    await started.opened;
     const accepted = other.ingest(bug("accepted"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await queued.opened;
     release();
     expect([(await refused).status, (await accepted).status]).toEqual([409, 202]);
     expect((await other.envelopes()).map((envelope) => envelope.id).sort()).toEqual(["accepted", "report-1"]);
