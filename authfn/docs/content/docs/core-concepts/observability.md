@@ -88,6 +88,7 @@ interface AuthFnEvent {
 | `authfn.routing.assertion_rejected` | A cell rejected a routing assertion before execution. |
 | `authfn.routing.directory_unavailable` | Placement storage failed closed. |
 | `authfn.routing.cell_unavailable` | Cell resolution or internal dispatch failed. |
+| `authfn.routing.backend_unavailable` | The backend of a protected route gave no usable response. |
 | `authfn.placement_context.issued` | Trusted consumer code derived placement-bound auth context. |
 | `authfn.placement_context.rejected` | Context derivation failed closed. |
 | `authfn.placement_context.verified` | A private-service placement assertion verified. |

@@ -10,7 +10,7 @@ styled compounds.
 
 SFN-15 requires this package to expose React hooks, compound components, optional slot-style composition, headless prop getters, SSR/hydration coverage, and conformance through `@uifn/adapter-kit`.
 
-Status: `ga-candidate`.
+Status: `beta`.
 
 Layer: `adapter`.
 

@@ -165,9 +165,19 @@ A client with a `temporal` setting names an IANA timezone on each `period` it se
 - A `period` without a `timezone` gets the `timezone` from the setting, or UTC when the setting has none.
 - A `period` with `"user"`, its own or from the setting, gets the timezone at `period.at`, or now without it: from the `timezoneResolver`, then the recorded timezone changes, then the detected device timezone, then a `timezone` from the setting, then UTC. The changes are those in offline storage: a client whose storage has them never loads them and never waits. Without storage, or while storage does not have them yet, the client loads them from the server once, before its first period in the user's timezone, and adds those it records itself; a query waits for them for 3 seconds at most. When the load fails, a later query tries again; when it is slow, its answer counts for later queries.
 - A text in `period.at` is sent as the instant the device reads in it, so `"2026-05-18T23:00:00"` is 23:00 on the device.
-- A `period` with an IANA timezone, a `range` and a `groupBy` clause are sent as they are. So is every clause of a client without a `temporal` setting.
+- A `period` with an IANA timezone, a `range` and a `groupBy` clause are sent without another timezone or instant. Every clause is sent as it is by a client without a `temporal` setting.
+- The server cuts a `groupBy` without a `timezone` in UTC, whatever the setting says, and one with `"user"` by the recorded timezone changes, with UTC before the first of them.
 
-Only the timezone and that instant come from the client. `weekStartsOn` from the setting is not sent: name it on the clause when a week does not start on Monday.
+A week, also of a `groupBy`, is sent with `weekStartsOn` from the setting unless the clause names its own.
+
+A live query follows the timezone. When a change of timezone is recorded or synced, or a view opens after the device has moved, a live query whose dates now count in another timezone lets go of its rows and reads again. Its subscribers stay, and get `undefined` until the new rows are there. Other live queries keep their rows and send nothing.
+
+Four cases are not covered yet. In each of them the right rows or groups follow with the next answer of the server:
+
+- **A grouping that only the server answers, after a synced change of timezone.** When the client has not read the timezone changes before, an open grouping in the user's timezone keeps its old groups after the sync, until it next reads from the server.
+- **A second live query, while a switch is announced.** After a `switchContext()` that keeps the namespace, a subscriber is called with `undefined`. If it calls `get()` on another live query at that moment, it can still get the old rows of that one.
+- **A grouping that only the server answers, when the timezone changes cannot be loaded.** After a `switchContext()` that keeps the namespace, its subscribers get `undefined`, then the old groups once more, and then the new groups.
+- **A grouping that only the server answers, when the timezone stays the same.** After a `switchContext()` that keeps the namespace, while storage does not have the timezone changes yet, the grouping gives `undefined` until the new groups arrive, although it could keep the old ones.
 
 In a [search](/docs/dfql/search#temporal-filtering), the client sends the limits of the period as a filter instead.
 

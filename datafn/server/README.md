@@ -2,6 +2,8 @@
 
 HTTP server runtime for DataFn. Provides DFQL query execution, mutations with idempotency and optimistic concurrency, atomic transactions, full bidirectional sync (clone/pull/push/reconcile/seed), per-user/tenant isolation, REST endpoint generation, WebSocket real-time updates, plugin hooks, and configurable limits.
 
+**Status:** stable. DataFn packages are 0.x, so a minor release can include breaking changes.
+
 ## Installation
 
 ```bash

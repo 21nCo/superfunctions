@@ -1,10 +1,11 @@
 import type { DatafnSchema } from "../../core-types.js";
+import { isAbortedTransactionError, isConflictError, namesDuplicateItself } from "../conflict-error.js";
 
 export type MergeDecisionMode = "update" | "create" | "not_found";
 
 export type MergeExecutionResult =
   | { ok: true; mode: "update" | "create" | "update-retry" }
-  | { ok: false; code: "NOT_FOUND" | "DFQL_INVALID" | "INTERNAL"; message: string; path: string; error?: unknown };
+  | { ok: false; code: "NOT_FOUND" | "CONFLICT" | "DFQL_INVALID" | "INTERNAL"; message: string; path: string; error?: unknown };
 
 export class KvMergeInvalidValueError extends Error {}
 
@@ -28,21 +29,6 @@ function mergeUpdateFailure(error: unknown): MergeExecutionResult {
     return { ok: false, code: "DFQL_INVALID", message: error.message, path: "value" };
   }
   return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error };
-}
-
-function isConflictError(error: any): boolean {
-  const code = String(error?.code || "");
-  const message = String(error?.message || "").toLowerCase();
-  return (
-    code === "23505" ||
-    code === "UNIQUE_VIOLATION" ||
-    code === "ER_DUP_ENTRY" ||
-    code === "SQLITE_CONSTRAINT_UNIQUE" ||
-    message.includes("duplicate") ||
-    message.includes("already exists") ||
-    message.includes("unique") ||
-    message.includes("conflict")
-  );
 }
 
 function cloneDefaultValue(value: unknown): unknown {
@@ -146,6 +132,12 @@ export async function executeSchemaAwareMerge(params: {
     if (!isConflictError(createError)) {
       return { ok: false, code: "INTERNAL", message: "Internal error", path: "$", error: createError };
     }
+    // Another writer created the record first. Only an error that names the
+    // duplicate itself is retried as an update; one named only on `cause`
+    // answers CONFLICT, so it never overwrites the winner.
+    if (!namesDuplicateItself(createError)) {
+      return { ok: false, code: "CONFLICT", message: "Record already exists", path: "id", error: createError };
+    }
   }
 
   try {
@@ -158,6 +150,10 @@ export async function executeSchemaAwareMerge(params: {
     }
     return { ok: true, mode: "update-retry" };
   } catch (retryError) {
+    // The duplicate create aborted the transaction, so the update could not run.
+    if (isAbortedTransactionError(retryError)) {
+      return { ok: false, code: "CONFLICT", message: "Record already exists", path: "id", error: retryError };
+    }
     if (isNotFoundError(retryError)) {
       return { ok: false, code: "NOT_FOUND", message: `Record not found: ${id}`, path: "id" };
     }

@@ -2,26 +2,18 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } 
 import { ElasticsearchAdapter } from "../src/index";
 import { SearchAdapterError } from "@searchfn/adapter-contracts";
 import { redactSensitive as redactElasticSensitive } from "../src/internal/redaction";
+import { engineAnswers, runFilteredScoreSuite } from "./filtered-scores";
 
 const ES_URL = process.env.SEARCHFN_ES_URL ?? "http://localhost:9200";
 
 let testCounter = 0;
-
-async function canConnect(url: string): Promise<boolean> {
-  try {
-    const response = await fetch(url, { method: "GET" });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
 
 describe("ElasticsearchAdapter integration", () => {
   let available = false;
   let adapter: ElasticsearchAdapter;
 
   beforeAll(async () => {
-    available = await canConnect(ES_URL);
+    available = await engineAnswers(ES_URL);
     if (!available) {
       console.warn("Elasticsearch not available, skipping integration tests");
     }
@@ -121,10 +113,10 @@ describe("ElasticsearchAdapter integration", () => {
     });
 
     const withPrefix = await adapter.search({ resource: "tasks", query: "tod", prefix: true, limit: 10 });
-    expect(withPrefix).toContain("1");
+    expect(withPrefix).toContain(1);
 
     const withoutPrefix = await adapter.search({ resource: "tasks", query: "tod", prefix: false, limit: 10 });
-    expect(withoutPrefix).not.toContain("1");
+    expect(withoutPrefix).not.toContain(1);
   });
 });
 
@@ -420,6 +412,13 @@ describe("ElasticsearchAdapter query construction", () => {
     );
     expect(query).toEqual({ multi_match: { query: "tdo", fields: ["*"], fuzziness: "AUTO" } });
   });
+});
+
+runFilteredScoreSuite({
+  name: "ElasticsearchAdapter",
+  url: ES_URL,
+  available: await engineAnswers(ES_URL),
+  create: (indexPrefix) => new ElasticsearchAdapter({ node: ES_URL, indexPrefix, requestTimeoutMs: 10_000 }),
 });
 
 describe("ElasticsearchAdapter write versions", () => {
