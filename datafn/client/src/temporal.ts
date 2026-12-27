@@ -70,6 +70,9 @@ export interface TemporalApiDeps {
   onChangesRead?: () => void;
 }
 
+/** Action of the event by which another tab tells that it cleared the storage they share. */
+export const STORAGE_CLEARED = "clear";
+
 /** Longest time a query waits for the timezone changes. */
 const CHANGES_WAIT_MS = 3_000;
 
@@ -220,6 +223,10 @@ export function createTemporalApi(deps: TemporalApiDeps): DatafnTemporalApi & {
   const handleEvent = (event: DatafnEvent): void => {
     if (event.type !== "mutation_applied" && event.type !== "sync_applied") return;
     if (event.resource === TIMEZONE_CHANGE_RESOURCE_NAME) {
+      if (event.action === STORAGE_CLEARED) {
+        if (deps.storage) forgetWrites();
+        return;
+      }
       // The sync engine reports a refused change that was queued as a delete. Any
       // other failed write says nothing about a change recorded before it.
       for (const id of event.action === "delete" ? event.ids ?? [] : []) {

@@ -16,6 +16,9 @@ type SignalFactory<T> = () => DatafnSignal<T>;
 type UnsubscribeFn = () => void;
 type LiveSignalChangeHandler<T> = (signal: LiveSignal<T>) => void;
 
+/** Stands for the timezones of a value that were never known: no key equals it. */
+const UNKNOWN_TIMEZONES = "unknown";
+
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_IDLE_SIGNALS = 200;
 
@@ -195,7 +198,11 @@ export class LiveSignal<T> implements DatafnSignal<T> {
    */
   rebind(): void {
     if (this.disposed) return;
-    if (this.raw && !this.isSettling() && !this.isTimezoneUnknown()) this.carriedTimezones = timezoneKeyOf(this.raw);
+    // Already set while the last value is one of an earlier raw signal.
+    if (this.raw && !this.isSettling() && this.carriedTimezones === undefined) {
+      // A server may group by timezones this client never read.
+      this.carriedTimezones = timezoneKeyOf(this.raw) ?? (this.lastValue === undefined ? undefined : UNKNOWN_TIMEZONES);
+    }
     this.unbindRaw();
     this.currentError = null;
     this.settling = this.dropped || this.lastValue !== undefined;

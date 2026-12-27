@@ -19,10 +19,11 @@ export function isValueDropped(signal: DatafnSignal<any> | null): boolean {
 
 /**
  * Names the timezones the dates behind a signal are read in; "" without dates.
- * Undefined while one is not known, and for signals that do not tell.
+ * Undefined while one is not known. A signal that does not tell, such as one
+ * of a stored value, reads no dates.
  */
 export function timezoneKeyOf(signal: DatafnSignal<any> | null): string | undefined {
-  return (signal as { timezoneKey?: string } | null)?.timezoneKey;
+  return signal && !("timezoneKey" in signal) ? "" : (signal as { timezoneKey?: string } | null)?.timezoneKey;
 }
 
 /** Tells whether an app's function changed the namespace or a timezone while it ran. */

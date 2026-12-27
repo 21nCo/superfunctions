@@ -62,6 +62,9 @@ const LEGACY_RECEIPT_CUTOFF = "(legacy-receipt-cutoff)";
 const OUTBOX_CONTEXT_CHANGED = Symbol("outbox-context-changed");
 const MAX_REPAIR_TIMER_RETRIES = 6;
 
+/** The fields without which a timezone change cannot count. */
+const TIMEZONE_CHANGE_FIELDS = ["timezone", "effectiveFrom", "recordedAt"];
+
 /** A repair finished while a snapshot was being read, so the snapshot is stale. */
 class RepairEpochChanged extends Error {
   constructor() {
@@ -2610,8 +2613,15 @@ export class SyncEngine {
     }));
   }
 
-  /** Shows a queued edit in storage again after the row it changes was put back. */
+  /** Shows a queued edit in storage again after the row it changes was put back or removed. */
   private async reapplyEdit(entry: DatafnChangelogEntry): Promise<void> {
+    const { resource, id, operation, record } = entry.mutation as { [key: string]: any };
+    if (resource === TIMEZONE_CHANGE_RESOURCE_NAME && operation === "merge" &&
+        TIMEZONE_CHANGE_FIELDS.some((field) => record?.[field] == null) &&
+        !(await this.storage.getRecord(resource, id))) {
+      // Without its row, some of the fields would make a broken one. The edit stays queued.
+      return;
+    }
     try {
       await validateOfflineMutation(this.storage, this.schema, entry.mutation);
     } catch (error) {

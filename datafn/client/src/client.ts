@@ -73,7 +73,7 @@ import {
 } from "./export.js";
 import { CrossTabRelay } from "./crossTab.js";
 import { combineSignals, emptySignal, mapSignal } from "./signals/derived.js";
-import { createTemporalApi, type DatafnTemporalApi } from "./temporal.js";
+import { createTemporalApi, STORAGE_CLEARED, type DatafnTemporalApi } from "./temporal.js";
 import {
   createClientTemporalConfig,
   queryTimezoneKey,
@@ -1916,6 +1916,11 @@ function _buildRawClient<S extends DatafnSchema>(
         if (syncEngine) await syncEngine.clearLocalStorage();
         else await resolvedStorage.clearAll();
         temporalApi.forgetWrites();
+        // Tabs on the same storage may still count a timezone change that is gone now.
+        crossTabRelay?.broadcast({
+          type: "mutation_applied", resource: TIMEZONE_CHANGE_RESOURCE_NAME,
+          action: STORAGE_CLEARED, timestampMs: getTimestamp(),
+        });
 
         // 2. Reset hydration states
         // clearAll() already cleared the hydration state metadata, so all resources
