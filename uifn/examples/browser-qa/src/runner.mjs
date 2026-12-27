@@ -1654,13 +1654,14 @@ async function runNoFlash({ command, filters }) {
   }).save({ scheme: { mode: "dark" } });
   const canvasColor = shared.catalogThemeStyle("dark")["--uifn-color-surface-canvas"];
 
+  const serverMode = requestedServerMode();
   const failures = [];
   async function checkRoute(browser, baseUrl, route) {
     progress({ phase: "route:start", framework: "svelte", route: route.path });
     let evidence;
     try {
       const page = await browser.newPage({ viewport: viewports.desktop, colorScheme: "light", reducedMotion: "reduce" });
-      evidence = await assertNoFlash(page, `${baseUrl}${route.path}`, { slug: route.slug, stored, canvasColor });
+      evidence = await assertNoFlash(page, `${baseUrl}${route.path}`, { name: `${serverMode}-${route.slug}`, stored, canvasColor });
     } catch (error) {
       evidence = { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -1671,7 +1672,6 @@ async function runNoFlash({ command, filters }) {
   }
 
   let checks;
-  const serverMode = requestedServerMode();
   const server = await ensureWorkbenchServer("svelte");
   try {
     // A server that was already running is reused, and it may be the other kind.

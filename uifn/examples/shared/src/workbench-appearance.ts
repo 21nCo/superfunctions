@@ -41,7 +41,7 @@ export interface WorkbenchAppearanceQuery {
 export interface WorkbenchAppearanceStore {
   /** The saved choices, the defaults when the stored value is corrupted, or undefined when nothing has been saved. */
   load(): AppearanceValue | undefined;
-  /** The saved choices, or undefined when nothing has been saved or the stored value is corrupted. */
+  /** The saved choices, or undefined when nothing has been saved or the stored value, or its appearance, is corrupted. */
   active(): AppearanceValue | undefined;
   /**
    * Saves the choices as the active profile. Only the axes changed since this page's last load or save are written
@@ -119,6 +119,16 @@ function isNewerVersion(stored: string | null | undefined): boolean {
   return typeof schemaVersion === 'number' && schemaVersion > 1;
 }
 
+/** Whether the active profile's stored appearance is no object. The boot script skips it; the profile store shows defaults. */
+function isActiveAppearanceCorrupt(profiles: AppearanceProfileStore, stored: string | null | undefined): boolean {
+  return profiles.repairs.some(({ path }) => {
+    const index = /^profiles\[(\d+)\]\.appearance$/.exec(path)?.[1];
+    if (index === undefined) return false;
+    const { profiles: rows } = JSON.parse(stored ?? '{}') as { profiles: { id: string }[] };
+    return rows[Number(index)]?.id === profiles.active?.id;
+  });
+}
+
 /** Saves under the workbench name, or the first free numbered one when another profile already uses it. */
 function saveProfile(profiles: AppearanceProfileStore, appearance: AppearanceValue): AppearanceProfile {
   for (let number = 1; ; number += 1) {
@@ -153,7 +163,8 @@ export function createWorkbenchAppearanceStore(
   function readActive(profiles: AppearanceProfileStore, stored: string | null | undefined): AppearanceValue | undefined {
     // The profile store still offers the rows of a value whose version it does not know. Only a newer version is trusted.
     const unknownVersion = profiles.repairs.some((repair) => repair.path === 'schemaVersion');
-    return unknownVersion && !isNewerVersion(stored) ? undefined : profiles.active?.appearance;
+    if (unknownVersion && !isNewerVersion(stored)) return undefined;
+    return isActiveAppearanceCorrupt(profiles, stored) ? undefined : profiles.active?.appearance;
   }
 
   function readSaved(profiles: AppearanceProfileStore, stored: string | null | undefined): AppearanceValue | undefined {

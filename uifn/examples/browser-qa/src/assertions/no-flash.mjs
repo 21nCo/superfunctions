@@ -34,9 +34,9 @@ async function captureFrame(client) {
   return Buffer.from((await client.send("Page.captureScreenshot", { format: "png" })).data, "base64");
 }
 
-function saveFrame(slug, name, buffer) {
+function saveFrame(name, moment, buffer) {
   mkdirSync(evidenceDirectory, { recursive: true });
-  const file = path.join(evidenceDirectory, `${slug}-${name}.png`);
+  const file = path.join(evidenceDirectory, `${name}-${moment}.png`);
   writeFileSync(file, buffer);
   return path.relative(process.cwd(), file);
 }
@@ -44,8 +44,9 @@ function saveFrame(slug, name, buffer) {
 /**
  * Reloads a workbench page with a dark appearance saved, on a slow connection and without a cache. The app's main
  * module is held back while the first frame is taken, so that frame shows what the page paints before any app code.
+ * The saved frames start with `name`.
  */
-export async function assertNoFlash(page, url, { slug, stored, canvasColor }) {
+export async function assertNoFlash(page, url, { name, stored, canvasColor }) {
   await page.addInitScript(([key, value]) => localStorage.setItem(key, value), stored);
   await page.goto(url, { waitUntil: "load", timeout: 60_000 });
   await page.locator(loadedSelector).first().waitFor({ timeout: 60_000 });
@@ -79,7 +80,7 @@ export async function assertNoFlash(page, url, { slug, stored, canvasColor }) {
     const heldTheme = await page.evaluate(() => document.documentElement.getAttribute("data-uifn-theme"));
     const appStarted = await page.locator(loadedSelector).count() > 0;
     const heldFrame = await captureFrame(client);
-    const held = { theme: heldTheme, appStarted, ...measureFrame(heldFrame, canvas), screenshot: saveFrame(slug, "held", heldFrame) };
+    const held = { theme: heldTheme, appStarted, ...measureFrame(heldFrame, canvas), screenshot: saveFrame(name, "held", heldFrame) };
 
     releaseModule();
     let loaded = false;
@@ -96,7 +97,7 @@ export async function assertNoFlash(page, url, { slug, stored, canvasColor }) {
     const final = {
       theme: await page.evaluate(() => document.documentElement.getAttribute("data-uifn-theme")),
       bright: measureFrame(finalFrame, canvas).bright,
-      screenshot: saveFrame(slug, "loaded", finalFrame),
+      screenshot: saveFrame(name, "loaded", finalFrame),
     };
     return {
       ok: held.theme === "uifn-dark" && !held.appStarted && held.onCanvas === 1

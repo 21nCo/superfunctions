@@ -162,6 +162,23 @@ describe('catalog theme', () => {
     expect(resolveCatalogTheme('')).toBe('light');
   });
 
+  it.each(['null', '[]', '"dark"'])('keeps the older catalog value when the active appearance is %s', (appearance) => {
+    deviceDark = true;
+    stored.set(LEGACY_KEY, 'light');
+    const readable = '{"id":"other","name":"Other","appearance":{"scheme":{"mode":"dark"}},"updatedAt":"2026-01-01T00:00:00.000Z"}';
+    const corrupt = `{"id":"example","name":"Example","appearance":${appearance},"updatedAt":"2026-01-01T00:00:00.000Z"}`;
+    const storeWith = (activeId: string) => `{"schemaVersion":1,"activeId":"${activeId}","profiles":[${readable},${corrupt}]}`;
+    stored.set(APPEARANCE_PROFILE_STORAGE_KEY, storeWith('example'));
+    runBootScript();
+    expect(attributes.size).toBe(0);
+    expect(resolveCatalogTheme('')).toBe('light');
+    expect(storedAppearance()).toEqual(parseAppearance('{}', WORKBENCH_APPEARANCE_REGISTRY).appearance);
+
+    // The corrupted row does not stop another active profile from being used.
+    stored.set(APPEARANCE_PROFILE_STORAGE_KEY, storeWith('other'));
+    expect(resolveCatalogTheme('')).toBe('dark');
+  });
+
   it('follows the device while the saved scheme is the system one', () => {
     stored.set(LEGACY_KEY, 'light');
     createWorkbenchAppearanceStore().save({ scheme: { mode: 'system' } });
