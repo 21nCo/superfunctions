@@ -64,9 +64,10 @@ const STANDALONE_SCRIPTS = [
   "scripts/architecture/*",
 ];
 
-const STANDALONE_SCRIPT_PATTERNS = STANDALONE_SCRIPTS.map(
-  (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`)
-);
+// A `*` stays inside one path segment, as in Turbo's globs and npm's workspace patterns.
+const globPattern = (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`);
+
+const STANDALONE_SCRIPT_PATTERNS = STANDALONE_SCRIPTS.map(globPattern);
 
 // The function setup check and its list (SFNS-555). They select no package, so a change to one builds, and only builds,
 // the packages of the functions that follow the rule and of every changed entry; the JavaScript job then loads them.
@@ -1100,7 +1101,10 @@ const jsTestFilters = [jsSeedFilters, devfnExcludeFilters]
 // one part has none and keeps the plain names. A test part without packages is left out: without a filter, Turbo would
 // run every package.
 const runJs = fullJs || jsSelection.size > 0 || declaredDirs.length > 0;
-const jsTestDirs = testableDirs.filter((dir) => !isDevfnDir(dir)).sort(compareStrings);
+// Turbo runs only root workspaces, so a folder outside them (a template, an example) is in no part, whatever its scripts.
+const workspacePatterns = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).workspaces.map(globPattern);
+const [jsTestDirs, untestedDirs] = [true, false].map((inWorkspaces) =>
+  testableDirs.filter((dir) => !isDevfnDir(dir) && matchesAny(workspacePatterns, dir) === inWorkspaces).sort(compareStrings));
 const splitJs = fullJs && SPLIT_EVENTS.includes(process.env.GITHUB_EVENT_NAME);
 const partProducts = TEST_PARTS.flatMap((part) => part.products ?? []);
 const namedPartDirs = splitJs ? jsTestDirs.filter((dir) => partProducts.includes(dir.split("/", 1)[0])) : [];
@@ -1140,6 +1144,7 @@ const summary = {
   jsPackages: selectedJsPackages.map((manifest) => manifest.name).sort(),
   devfnTestPackages: [...devfnTestPackages].map((dir) => jsByDir.get(dir).name).sort(compareStrings),
   jsParts: Object.fromEntries(jsPartTests),
+  jsNotTestedOutsideWorkspaces: untestedDirs,
   pythonPackages: pythonMatrix,
 };
 

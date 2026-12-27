@@ -128,6 +128,7 @@ function devfnFixture(extraFiles = {}) {
   const base = git("rev-parse", "HEAD");
   // `change` is a file to append a newline to, or a function that edits the tree through `put` and `read`.
   const read = (file) => readFileSync(path.join(root, file), "utf8");
+  let printed = "";
   const plan = (change, extraEnv = {}) => {
     git("reset", "--quiet", "--hard", base);
     if (typeof change === "function") change({ put, read, remove: (file) => rmSync(path.join(root, file)) });
@@ -136,11 +137,12 @@ function devfnFixture(extraFiles = {}) {
     put(".git/event.json", JSON.stringify({ before: base }));
     const outputFile = path.join(root, ".git/outputs");
     writeFileSync(outputFile, "");
-    execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: root, env: { ...env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: path.join(root, ".git/event.json"), GITHUB_OUTPUT: outputFile, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
+    printed = execFileSync(process.execPath, ["scripts/ci-plan.mjs"], { cwd: root, env: { ...env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: path.join(root, ".git/event.json"), GITHUB_OUTPUT: outputFile, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
     const outputs = readFileSync(outputFile, "utf8");
     return Object.fromEntries([...outputs.matchAll(/^(\w+)<<__CI_EOF__\n([\s\S]*?)\n__CI_EOF__$/gm)].map(([, name, value]) => [name, value]));
   };
-  return { root, plan };
+  // What the last plan printed.
+  return { root, plan, summary: () => JSON.parse(printed) };
 }
 
 const EXCLUDE_DEVFN = "--filter=!./devfn/config --filter=!./devfn/core --filter=!./devfn/proxy";
@@ -842,7 +844,8 @@ test("CI_PLAN_MODE=full plans every job whatever changed", () => {
 
 // SFNS-602: a long run of a pull request or a queue entry is split over four machines, every other run has one part.
 const tested = (dir) => ({ [`${dir}/package.json`]: JSON.stringify({ name: `@fixture/${dir.replaceAll("/", "-")}`, scripts: { test: "vitest run" } }) });
-const partsFixture = (files = {}) => devfnFixture({ ...tested("apifn/core"), ...tested("datafn/client"), ...tested("uifn/core"), ...files });
+const rootManifest = (...workspaces) => ({ "package.json": JSON.stringify({ name: "fixture", private: true, workspaces }) });
+const partsFixture = (files = {}) => devfnFixture({ ...rootManifest("*/core", "*/config", "*/proxy", "*/cli", "datafn/client"), ...tested("apifn/core"), ...tested("datafn/client"), ...tested("uifn/core"), ...files });
 // The packages of `dirs` that Turbo runs for a part's filters.
 const testedBy = ({ tests, test_filters }, dirs) => {
   const filters = test_filters.split(" ").filter(Boolean);
@@ -854,13 +857,17 @@ test("a full selection of this repository tests every package in exactly one of 
   const repo = path.join(import.meta.dirname, "..");
   const manifests = execFileSync("git", ["ls-files", "--", "*/package.json"], { cwd: repo, encoding: "utf8" }).trim().split("\n")
     .map((file) => [file, readFileSync(path.join(repo, file), "utf8")]);
-  const { root, plan } = devfnFixture({ ...Object.fromEntries(manifests), ...tested("brandnewfn/core") });
+  const rootFile = (file) => readFileSync(path.join(repo, file), "utf8");
+  const { root, plan } = devfnFixture({ ...Object.fromEntries(manifests), "package.json": rootFile("package.json"), ...tested("brandnewfn/typescript") });
   try {
     const outputs = plan("package-lock.json", { GITHUB_EVENT_NAME: "merge_group" });
     assert.equal(outputs.full_js, "true");
     const parts = JSON.parse(outputs.js_parts);
     assert.deepEqual(parts.map((part) => part.id), ["checks", "tests-1", "tests-2", "tests-3"]);
-    const dirs = manifests.filter(([, source]) => JSON.parse(source).scripts?.test).map(([file]) => path.dirname(file)).concat("brandnewfn/core");
+    // npm's own list of the workspaces: the packages the lockfile links.
+    const linked = new Set(Object.values(JSON.parse(rootFile("package-lock.json")).packages).filter((entry) => entry.link).map((entry) => entry.resolved));
+    const withTests = manifests.filter(([, source]) => JSON.parse(source).scripts?.test).map(([file]) => path.dirname(file));
+    const dirs = withTests.filter((dir) => linked.has(dir)).concat("brandnewfn/typescript");
     assert.ok(dirs.length > 200, String(dirs.length));
     for (const dir of dirs) {
       const own = parts.filter((part) => testedBy(part, dirs).includes(dir)).map((part) => part.id);
@@ -868,7 +875,7 @@ test("a full selection of this repository tests every package in exactly one of 
       assert.deepEqual(own.length, dir.startsWith("devfn/") ? 0 : 1, `${dir}: ${own}`);
     }
     // A product no part names lands in the last one.
-    assert.ok(testedBy(parts[3], dirs).includes("brandnewfn/core"));
+    assert.ok(testedBy(parts[3], dirs).includes("brandnewfn/typescript"));
     assert.deepEqual(new Set(testedBy(parts[1], dirs).map((dir) => dir.split("/")[0])), new Set(["apifn", "datafn", "mcpfn"]));
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });
@@ -911,6 +918,19 @@ test("only a full selection of a pull request or a queue entry is split; every o
       assert.deepEqual(parts.map((part) => part.id), ["checks", "tests-2", "tests-3"]);
       assert.ok(parts.slice(1).every((part) => part.test_filters));
     } finally { rmSync(few.root, { recursive: true, force: true, maxRetries: 5 }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("Plan names a folder with a test script outside the root workspaces as not tested, in no part", () => {
+  const { root, plan, summary } = partsFixture({ ...tested("clifn/create/template"), ...tested("otherfn/examples/demo") });
+  try {
+    for (const event of ["pull_request", "push"]) {
+      const parts = JSON.parse(plan("package-lock.json", { GITHUB_EVENT_NAME: event }).js_parts);
+      const { jsParts, jsNotTestedOutsideWorkspaces } = summary();
+      assert.deepEqual(jsNotTestedOutsideWorkspaces, ["clifn/create/template", "otherfn/examples/demo"], event);
+      assert.deepEqual(Object.values(jsParts).flat().sort(), ["apifn/core", "clifn/core", "datafn/client", "filefn/core", "otherfn/cli", "uifn/core"], event);
+      assert.ok(parts.every((part) => !/template|demo/.test(part.test_filters)), event);
+    }
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 });
 

@@ -277,6 +277,14 @@ jobs:
       fail-fast: false
       matrix:
         part: ${{ fromJson(needs.plan.outputs.js_parts) }}
+    # The last step of a part writes the output named after that part, so an output that is there means the part ran to its
+    # end. Every part id Plan can write is listed here; JavaScript below is red for a part that is not.
+    outputs:
+      all: ${{ steps.part-finished.outputs.all }}
+      checks: ${{ steps.part-finished.outputs.checks }}
+      tests-1: ${{ steps.part-finished.outputs.tests-1 }}
+      tests-2: ${{ steps.part-finished.outputs.tests-2 }}
+      tests-3: ${{ steps.part-finished.outputs.tests-3 }}
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
     # enabled by the runner: a push run must run every task on its own commit.
     env:
@@ -520,6 +528,11 @@ jobs:
           path: .turbo/cache
           key: ${{ steps.turbo-cache-restore.outputs.cache-primary-key }}
 
+      # Keep this step last, without a condition: it runs only when every step before it passed.
+      - name: Report that this part ran to its end
+        id: part-finished
+        run: echo "${{ matrix.part.id }}=${{ matrix.part.id }}" >> "$GITHUB_OUTPUT"
+
   javascript-result:
     name: ${{ vars.CI_PR_CHECKS_ON_GITHUB != 'true' && vars.CI_PR_CHECKS_ON_DEPOT == 'true' && (github.event_name == 'merge_group' || (github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository)) && 'JavaScript (on Depot CI)' || 'JavaScript' }}
     needs: [plan, javascript]
@@ -530,8 +543,9 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           SELECTED: ${{ needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' }}
-          # Every part together: success only when each part succeeded. An empty or missing list of parts is never a pass.
-          CHECKS_RESULT: ${{ needs.plan.outputs.run_js == 'true' && !startsWith(needs.plan.outputs.js_parts, '[{') && 'no parts' || needs.javascript.result }}
+          # GitHub can report a matrix as success although it cancelled a machine that never got a runner. So a success
+          # counts only when the parts that ran to their end are exactly the parts Plan listed, and the list is not empty.
+          CHECKS_RESULT: ${{ needs.javascript.result == 'success' && !(startsWith(needs.plan.outputs.js_parts, '[{') && format('{0}{1}{2}{3}{4}', needs.javascript.outputs.all, needs.javascript.outputs.checks, needs.javascript.outputs.tests-1, needs.javascript.outputs.tests-2, needs.javascript.outputs.tests-3) == join(fromJson(needs.plan.outputs.js_parts).*.id, '')) && 'a part did not run to its end' || needs.javascript.result }}
         run: |
           echo "plan: ${PLAN_RESULT}, selected: ${SELECTED}, JavaScript checks: ${CHECKS_RESULT}"
           case "${PLAN_RESULT}/${SELECTED}/${CHECKS_RESULT}" in

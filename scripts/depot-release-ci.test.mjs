@@ -162,8 +162,8 @@ const stepNames = block => [...block.matchAll(/^ {6}- name: (.+)$/gm)].map(match
 /** Evaluates the subset of GitHub expressions the scope conditions use; a missing property is null, as on GitHub. */
 function evaluate(expression, { github, vars = {}, env = {}, needs = {}, steps = {}, matrix = {} }) {
   const get = dotted => dotted.split('.').reduce((value, key) => value?.[key] ?? null, { github, vars, env, needs, steps, matrix });
-  const js = expression.replace(/'[^']*'|\b(?:github|vars|env|needs|steps|matrix)(?:\.[A-Za-z_-]+)+/g, token =>
-    token.startsWith("'") ? token : `(get(${JSON.stringify(token)}) ?? '')`);
+  const js = expression.replace(/'[^']*'|\b(?:github|vars|env|needs|steps|matrix)(?:\.[A-Za-z0-9_-]+)+/g, token =>
+    token.startsWith("'") ? token : `(get(${JSON.stringify(token)}) ?? '')`).replace(/\.\*\.([\w-]+)/g, '.map(item => item["$1"])');
   const functions = {
     always: () => true,
     cancelled: () => false,
@@ -171,6 +171,8 @@ function evaluate(expression, { github, vars = {}, env = {}, needs = {}, steps =
     contains: (value, part) => value.includes(part),
     format: (template, ...values) => template.replace(/\{(\d)\}/g, (_, index) => values[index]),
     hashFiles: () => 'test-lockfile-hash',
+    join: (values, separator) => values.join(separator),
+    fromJson: value => JSON.parse(value),
   };
   return new Function('get', ...Object.keys(functions), `return ${js}`)(get, ...Object.values(functions));
 }
@@ -338,7 +340,10 @@ function plannedParts(t, event) {
 }
 const stepOf = (block, name) => block.split(/^ {6}- name: /m).find(step => step.startsWith(`${name}\n`));
 
-test('JavaScript is red unless every part succeeded, or Plan selected none and the job was skipped', () => {
+test('JavaScript is red unless every part succeeded, or Plan selected none and the job was skipped', t => {
+  const [four, one] = [plannedParts(t, 'merge_group'), plannedParts(t, 'push')];
+  assert.deepEqual([four.length, one.length], [4, 1]);
+  const finished = parts => Object.fromEntries(parts.map(({ id }) => [id, id]));
   for (const text of [source, generate(source).text, generatePullRequest(source)]) {
     const job = jobBlock(text, 'javascript');
     assert.match(job, /^ {4}name: \$\{\{ matrix\.part\.name \}\}$/m);
@@ -348,8 +353,26 @@ test('JavaScript is red unless every part succeeded, or Plan selected none and t
     const block = jobBlock(text, 'javascript-result');
     const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
     const parts = '[{"id":"checks"}]';
-    for (const [plan, run_js, js_parts, result, passes, why] of [
+    const done = { checks: 'checks' };
+    for (const [plan, run_js, js_parts, result, passes, why, outputs = done, mcpfn_only = 'false'] of [
       ['success', 'true', parts, 'success', true, 'every part passed'],
+      // GitHub can report success although it cancelled a part that never got a runner: only the outputs tell.
+      ...[
+        [four, finished(four), true, 'all four parts ran to their end'],
+        ...four.map(({ id }) => [four, { ...finished(four), [id]: undefined }, false, `${id} is missing`]),
+        [four, { ...finished(four), 'tests-2': '' }, false, 'one part is empty'],
+        [four, { ...finished(four), 'tests-2': 'tests-1' }, false, 'one part has the name of another'],
+        [four, {}, false, 'no part ran to its end'],
+        [four, { ...finished(four), all: 'all' }, false, 'a part Plan did not list'],
+        [[...four, { id: 'tests-4' }], { ...finished(four), 'tests-4': 'tests-4' }, false, 'a part the job does not declare'],
+        [four.filter(({ id }) => id !== 'tests-1'), finished(four.filter(({ id }) => id !== 'tests-1')), true, 'a part Plan left out'],
+        [one, finished(one), true, 'the only part ran to its end'],
+        [one, {}, false, 'the only part is missing'],
+        [one, { all: '' }, false, 'the only part is empty'],
+      ].map(([planned, outputs, passes, why]) => ['success', 'true', JSON.stringify(planned), 'success', passes, why, outputs]),
+      ['success', 'true', JSON.stringify(four), 'failure', false, 'a failed part, although each part has its output', finished(four)],
+      ['success', 'true', JSON.stringify(one), 'skipped', true, 'only McpFn changed: the job is skipped on purpose', {}, 'true'],
+      ['success', 'false', JSON.stringify(one), 'skipped', true, 'the push was already tested: the job is skipped on purpose', {}],
       ['success', 'false', '[]', 'skipped', true, 'nothing selected'],
       // GitHub gives a matrix one result: failure when a part failed or timed out, cancelled when one was cancelled.
       ['success', 'true', parts, 'failure', false, 'a part failed or timed out'],
@@ -362,13 +385,33 @@ test('JavaScript is red unless every part succeeded, or Plan selected none and t
       ['failure', '', '', 'skipped', false, 'Plan failed'],
       ['cancelled', '', '', 'skipped', false, 'Plan was cancelled'],
     ]) {
-      const context = { github: {}, needs: { plan: { result: plan, outputs: { run_js, js_parts, mcpfn_only: 'false' } }, javascript: { result } } };
+      const context = { github: {}, needs: { plan: { result: plan, outputs: { run_js, js_parts, mcpfn_only } }, javascript: { result, outputs } } };
       const env = Object.fromEntries(['PLAN_RESULT', 'SELECTED', 'CHECKS_RESULT'].map(key => {
         const value = evaluate(new RegExp(`^ {10}${key}: \\$\\{\\{ (.+) \\}\\}$`, 'm').exec(block)[1], context);
         return [key, String(value)];
       }));
       const { status } = spawnSync('bash', ['-e', '-c', script], { env: { ...process.env, ...env } });
       assert.equal(status === 0, passes, why);
+    }
+  }
+});
+
+test('the last step of each part writes the output named after it, and the job declares one for every part of Plan', t => {
+  const parts = [...plannedParts(t, 'merge_group'), ...plannedParts(t, 'push')];
+  for (const text of [source, generate(source).text, generatePullRequest(source)]) {
+    const job = jobBlock(text, 'javascript');
+    const declared = [.../^ {4}outputs:\n((?: {6}.*\n)+)/m.exec(job)[1].matchAll(/^ {6}([\w-]+): \$\{\{ steps\.part-finished\.outputs\.([\w-]+) \}\}$/gm)];
+    assert.deepEqual(declared.map(match => match[1]).sort(), parts.map(part => part.id).sort());
+    assert.ok(declared.every(([, name, output]) => name === output));
+    const last = job.trimEnd().split(/^ {6}- /m).at(-1);
+    // No condition and no continue-on-error: it runs only when every step before it passed.
+    const [, script] = /^name: .+\n {8}id: part-finished\n {8}run: (.+)$/.exec(last) ?? assert.fail(last);
+    for (const part of parts) {
+      const dir = mkdtempSync(path.join(tmpdir(), 'ci-part-'));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const filled = script.replace(/\$\{\{ (.+?) \}\}/g, (_, expression) => evaluate(expression, { matrix: { part } }));
+      assert.equal(spawnSync('bash', ['-e', '-c', filled], { env: { ...process.env, GITHUB_OUTPUT: path.join(dir, 'outputs') } }).status, 0);
+      assert.equal(readFileSync(path.join(dir, 'outputs'), 'utf8'), `${part.id}=${part.id}\n`);
     }
   }
 });
