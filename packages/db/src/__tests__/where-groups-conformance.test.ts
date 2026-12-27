@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import Database from 'better-sqlite3';
 import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
-import { int, mysqlTable, unique as mysqlUnique, varchar } from 'drizzle-orm/mysql-core';
+import { int, mysqlTable, timestamp, varchar } from 'drizzle-orm/mysql-core';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { integer as pgInteger, pgTable, primaryKey as pgPrimaryKey, text as pgText, uniqueIndex as pgUniqueIndex } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
@@ -390,6 +390,33 @@ describe('which row a single write changes', () => {
       await client.close();
     }
   }, 30_000);
+
+  it('runs PostgreSQL write triggers once even when they suppress the row change', async () => {
+    const client = new PGlite();
+    try {
+      await client.exec(`${createTable};
+        INSERT INTO items (id, a) VALUES ('r1', 1);
+        CREATE TABLE audit_log (operation TEXT);
+        CREATE FUNCTION log_and_skip() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO audit_log VALUES (TG_OP);
+          RETURN NULL;
+        END;
+        $$;
+        CREATE TRIGGER log_write BEFORE UPDATE OR DELETE ON items
+          FOR EACH ROW EXECUTE FUNCTION log_and_skip()`);
+      const items = pgTable(model, { id: pgText('id').primaryKey(), a: pgInteger('a') });
+      const adapter = drizzleAdapter({ db: drizzlePglite(client, { schema: { items } }), dialect: 'postgres' });
+      const where = [or(eq('a', 1))];
+      await expect(adapter.update({ model, where, data: { a: 2 } })).rejects.toMatchObject({ name: 'NotFoundError' });
+      await adapter.delete({ model, where });
+      expect((await client.query('SELECT operation FROM audit_log ORDER BY operation')).rows)
+        .toEqual([{ operation: 'DELETE' }, { operation: 'UPDATE' }]);
+      expect(await adapter.count({ model, where })).toBe(1);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
 });
 
 it('runs long groups on D1, which limits how deep a condition can be', async () => {
@@ -503,178 +530,52 @@ it('compiles groups to parenthesised SQL on MySQL', async () => {
   expect(await compiled([or(and(), or())])).toEqual(['(1 = 1 or 1 = 0)', []]);
 });
 
-describe('single writes with groups on MySQL', () => {
-  const items = mysqlTable(model, {
-    id: varchar('id', { length: 20 }).primaryKey(), __ns: varchar('__ns', { length: 20 }), a: int('a'), b: int('b'), c: int('c'),
-  });
-  const scopedItems = mysqlTable('scoped_items', {
-    id: varchar('id', { length: 20 }).primaryKey(), account: varchar('account_id', { length: 20 }),
-    a: int('a'), revision: int('revision'),
-  });
-  const coded = mysqlTable('coded', { code: int('code').notNull(), a: int('a') }, (t) => ({ code: mysqlUnique().on(t.code) }));
-  const loose = mysqlTable('loose', { code: int('code').unique(), a: int('a') });
-  let sqlite: InstanceType<typeof Database>;
+describe('writes with groups on MySQL', () => {
+  const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b') });
+  const timed = mysqlTable('timed', { id: timestamp('id', { fsp: 6 }).primaryKey(), a: int('a') });
+  const where = [or(eq('a', 1), eq('b', 1))];
   let statements: string[];
-  let countAffected: (changes: number) => number;
-  let beforeUpdate: (params: unknown[]) => void;
-  let enforcedKey: boolean;
-  let adapter: Adapter;
-  let proxyAdapter: Adapter;
+  let connection: ReturnType<typeof drizzleMysqlProxy>;
 
-  // SQLite runs the statements that MySQL would get, without the row locks; no MySQL server takes part.
-  beforeEach(async () => {
-    sqlite = new Database(':memory:');
-    sqlite.exec(createTable);
+  beforeEach(() => {
     statements = [];
-    countAffected = (changes) => changes;
-    beforeUpdate = () => {};
-    enforcedKey = true;
-    const run = (query: string, bound: unknown[] = []) => {
+    connection = drizzleMysqlProxy(async (query) => {
       statements.push(query);
-      if (query.includes('information_schema.statistics')) return enforcedKey ? [[1]] : [];
-      const params = [...bound];
-      if (query.startsWith('select')) return sqlite.prepare(query.replace(/ for update$/, '')).raw().all(...params);
-      if (query.startsWith('delete')) return { affectedRows: 0 };
-      if (query.startsWith('update')) beforeUpdate(params);
-      return { affectedRows: countAffected(sqlite.prepare(query).run(...params).changes) };
-    };
-    const schema = { items, coded, loose, scopedItems };
-    const connection = drizzleMysqlProxy(async (query, params) => ({ rows: [run(query, params)].flat() }),
-      { schema, mode: 'default' });
-    proxyAdapter = drizzleAdapter({ db: connection, dialect: 'mysql' });
-    // Use the proxy to compile SQL and run it in one SQLite transaction for the transactional-driver fixture.
-    adapter = drizzleAdapter({
-      dialect: 'mysql',
-      db: {
-        _: connection._,
-        select: connection.select.bind(connection),
-        update: connection.update.bind(connection),
-        delete: connection.delete.bind(connection),
-        async transaction<T>(callback: (trx: typeof connection) => Promise<T>): Promise<T> {
-          run('begin');
-          try {
-            const result = await callback(connection);
-            run('commit');
-            return result;
-          } catch (error) {
-            run('rollback');
-            throw error;
-          }
-        },
-      },
-    });
-    const insert = sqlite.prepare('INSERT INTO items (id, a, b, c) VALUES (@id, @a, @b, @c)');
-    for (const row of rows) insert.run(row);
-  });
-  afterEach(() => { sqlite.close(); });
-
-  const statusChange = { model, where: [eq('id', 'r1'), or(eq('a', 1), eq('a', 3))], data: { a: 4 } };
-
-  it('returns the changed row when it no longer matches, also after a key change', async () => {
-    expect(await adapter.update(statusChange)).toEqual({ id: 'r1', __ns: null, a: 4, b: 1, c: 0 });
-    expect(await adapter.update({ model, where: [or(eq('a', 4))], data: { id: 'r9' }, select: ['id'] })).toEqual({ id: 'r9' });
-  });
-
-  it('changes one row when a group matches several', async () => {
-    const updated = await adapter.update<{ id: string }>({ model, where: [or(eq('a', 1), eq('b', 1))], data: { c: 9 } });
-    expect(sqlite.prepare('SELECT id FROM items WHERE c = 9').all()).toEqual([{ id: updated.id }]);
-    await adapter.delete({ model, where: [or(eq('a', 1), eq('b', 1))] });
-    expect(statements.at(-1)).toBe('delete from `items` where (`items`.`a` = ? or `items`.`b` = ?) limit ?');
-  });
-
-  it('accepts an update without new values from a driver that counts changed rows only', async () => {
-    countAffected = () => 0;
-    expect(await adapter.update({ ...statusChange, data: { a: 1 } })).toMatchObject({ id: 'r1', a: 1 });
-    expect(statements.filter((statement) => statement.startsWith('update'))).toHaveLength(1);
-  });
-
-  it('locks the row in a transaction from finding it until reading it back', async () => {
-    await adapter.update(statusChange);
-    // Without the locks, another writer could replace the row, or a read could return an older version of it.
-    expect(statements).toEqual([
-      'begin',
-      'select `id` from `items` where (`items`.`id` = ? and (`items`.`a` = ? or `items`.`a` = ?)) limit ? for update',
-      expect.stringContaining('information_schema.statistics'),
-      'update `items` set `a` = ? where (`items`.`id` = ? and (`items`.`id` = ? and (`items`.`a` = ? or `items`.`a` = ?)))',
-      'select `id`, `__ns`, `a`, `b`, `c` from `items` where `items`.`id` = ? limit ? for update',
-      'commit',
-    ]);
-  });
-
-  it('reports a missing row without writing', async () => {
-    await expect(adapter.update({ ...statusChange, where: [or(eq('id', 'none'))] })).rejects.toMatchObject({ name: 'NotFoundError' });
-    expect(statements.filter((statement) => statement.startsWith('update'))).toEqual([]);
-  });
-
-  it('refuses a key that the database does not enforce before writing', async () => {
-    enforcedKey = false;
-    await expect(adapter.update(statusChange)).rejects.toMatchObject({
-      name: 'OperationNotSupportedError',
-      message: expect.stringContaining('requires an enforced unique key'),
-    });
-    expect(statements.filter((statement) => statement.startsWith('update'))).toEqual([]);
-  });
-
-  it('uses a unique key when there is no primary key, and refuses a nullable one', async () => {
-    sqlite.exec('CREATE TABLE coded (code INTEGER, a INTEGER); INSERT INTO coded VALUES (1, 1), (2, 1)');
-    const updated = await adapter.update<{ code: number }>({ model: 'coded', where: [or(eq('a', 1))], data: { a: 2 } });
-    expect(sqlite.prepare('SELECT code FROM coded WHERE a = 2').all()).toEqual([{ code: updated.code }]);
-    await expect(adapter.update({ model: 'loose', where: [or(eq('a', 1))], data: { a: 2 } })).rejects.toMatchObject({
-      name: 'OperationNotSupportedError', message: expect.stringContaining('unique key of non-null columns'),
-    });
+      return { rows: [] };
+    }, { schema: { items, timed }, mode: 'default' });
   });
 
   it.each([
-    ['would change the row', { a: 4 }],
-    ['would keep its values', { a: 1 }],
-  ])('refuses a grouped proxy update that %s before it reaches the database', async (_case, data) => {
-    await expect(proxyAdapter.update({ ...statusChange, data })).rejects.toMatchObject({
+    ['a proxy connection', false, model, where],
+    ['a transaction-capable connection with a declared key', true, model, where],
+    ['a transaction-capable connection with a microsecond timestamp key', true, 'timed', [or(eq('a', 1))]],
+    ['a transaction-capable connection with an oversized group', true, model, [nest(9)]],
+  ] as const)('refuses a single-row grouped update on %s before any SQL', async (_name, transactional, table, filter) => {
+    let transactions = 0;
+    const db = transactional ? {
+      _: connection._,
+      select: connection.select.bind(connection),
+      async transaction<T>(callback: (trx: typeof connection) => Promise<T>): Promise<T> {
+        transactions++;
+        return callback(connection);
+      },
+    } : connection;
+    const adapter = drizzleAdapter({ db, dialect: 'mysql' });
+    await expect(adapter.update({ model: table, where: [...filter], data: { a: 4 } })).rejects.toMatchObject({
       name: 'OperationNotSupportedError',
-      message: expect.stringContaining('requires a transaction'),
+      message: expect.stringContaining('update with where groups on MySQL'),
     });
+    expect(transactions).toBe(0);
     expect(statements).toEqual([]);
   });
 
-  describe('with transactions', () => {
-    const rekey = { model, where: [or(eq('id', 'r1'))], data: { id: 'r2' }, namespace: 'tenant-a' };
-
-    it.each(['tenant-a', 'tenant-b'])('never returns a row of %s when a trigger rewrites the new key', async (other) => {
-      sqlite.exec(`UPDATE items SET __ns = CASE id WHEN 'r1' THEN 'tenant-a' ELSE '${other}' END`);
-      // Stands in for a BEFORE UPDATE trigger that turns the requested key r2 into r8.
-      beforeUpdate = (params) => { params[0] = 'r8'; };
-      const scoped = wrapWithRowLevelNamespace(adapter, { enabled: true });
-      await expect(scoped.update(rekey)).rejects.toMatchObject({ name: 'QueryFailedError', message: expect.stringContaining('changed the key') });
-      // A transaction takes the write back.
-      expect(sqlite.prepare("SELECT count(*) FROM items WHERE id = 'r1'").pluck().get()).toBe(1);
-    });
-
-    it('keeps the namespace when it reads the row back', async () => {
-      sqlite.exec("UPDATE items SET __ns = 'tenant-a'");
-      const scoped = wrapWithRowLevelNamespace(adapter, { enabled: true });
-      expect(await scoped.update({ ...rekey, data: { a: 4 } })).toMatchObject({ id: 'r1', a: 4 });
-      expect(statements.filter((statement) => statement.startsWith('select')).at(-1))
-        .toBe('select `id`, `__ns`, `a`, `b`, `c` from `items` where (`items`.`id` = ? and `items`.`__ns` = ?) limit ? for update');
-    });
-
-    it('reads back a new revision while keeping the configured namespace', async () => {
-      sqlite.exec(`
-        CREATE TABLE scoped_items (id TEXT PRIMARY KEY, account_id TEXT, a INTEGER, revision INTEGER);
-        INSERT INTO scoped_items VALUES ('r1', 'tenant-a', 1, 0), ('r2', 'tenant-b', 1, 0);
-        CREATE TRIGGER advance_revision AFTER UPDATE OF a ON scoped_items BEGIN
-          UPDATE scoped_items SET revision = OLD.revision + 1 WHERE id = NEW.id;
-        END;
-      `);
-      const scoped = wrapWithRowLevelNamespace(adapter, { enabled: true, columnName: 'account' });
-      const where = [or(eq('a', 1)), eq('revision', 0)];
-      expect(await scoped.update({ model: 'scopedItems', where, data: { a: 4 }, namespace: 'tenant-a' }))
-        .toEqual({ id: 'r1', a: 4, revision: 1 });
-      expect(statements.find((statement) => statement.startsWith('update'))).toContain('`scoped_items`.`revision` = ?');
-      expect(statements.filter((statement) => statement.startsWith('select')).at(-1))
-        .toBe('select `id`, `account_id`, `a`, `revision` from `scoped_items` where (`scoped_items`.`id` = ? and `scoped_items`.`account_id` = ?) limit ? for update');
-    });
-
-    it('still reports a key that is taken', async () => {
-      await expect(adapter.update({ model, where: rekey.where, data: rekey.data })).rejects.toThrow('UNIQUE constraint failed');
-    });
+  it('compiles a bulk update and limits a single delete to one matching row', async () => {
+    const adapter = drizzleAdapter({ db: connection, dialect: 'mysql' });
+    await adapter.updateMany({ model, where, data: { a: 4 } });
+    await adapter.delete({ model, where });
+    expect(statements).toEqual([
+      'update `items` set `a` = ? where (`items`.`a` = ? or `items`.`b` = ?)',
+      'delete from `items` where (`items`.`a` = ? or `items`.`b` = ?) limit ?',
+    ]);
   });
 });

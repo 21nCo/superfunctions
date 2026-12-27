@@ -35,11 +35,6 @@ export function markScopeClause(clause: WhereClause): WhereClause {
   return clause;
 }
 
-/** Identify a clause added by a wrapper to enforce its scope. */
-export function isScopeClause(node: WhereNode): node is WhereClause {
-  return !isWhereGroup(node) && scopeClauses.has(node);
-}
-
 /** List every clause in the tree. Checks group shapes and limits; a flat list has no limit. */
 export function listWhereClauses(where: readonly WhereNode[] | undefined): WhereClause[] {
   const clauses: WhereClause[] = [];

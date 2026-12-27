@@ -341,25 +341,19 @@ const tasks = await adapter.findMany({
   fits, but the top-level list nests once per clause. Put a long list into a group
   instead of beside one.
 - `update` and `delete` refuse a tree without clauses that selects every row, as
-  they refuse an empty list. When a tree with groups matches several rows, they
-  change one of them.
-- With Drizzle on PostgreSQL, such an `update` or `delete` finds its row by the
-  table's primary key or a unique key of non-null columns, so declare one in the
-  Drizzle schema. Without one, or when the database does not enforce it, it uses the
-  row's physical place. It looks up to three times when other writers keep changing
-  the row it chose. After that, `update` throws `NotFoundError` and `delete` removes
-  nothing. Both need a real table, not a view.
-- With Drizzle on SQLite and D1, they find the row by its row ID, or by such a key.
-  They throw `OperationNotSupportedError` when a row matches but neither tells it
-  apart from the other rows.
-- With Drizzle on MySQL, an `update` with groups needs a transaction-capable
-  driver and a declared key enforced by a unique index on the InnoDB table.
-  The MySQL proxy driver and tables without an enforced key are unsupported.
-  The adapter locks the row through the update and read-back. It reads the row
-  by its updated key and keeps the built-in row-level namespace filter.
-  Ordinary filters, including filters supplied by custom wrappers, apply only
-  to row selection and the write. If the adapter cannot read the updated row
-  back, it throws and rolls back the update.
+  they refuse an empty list. Where supported, a grouped `update` or `delete`
+  changes at most one matching row.
+- With Drizzle on PostgreSQL, a grouped `update` or `delete` identifies the row
+  by its physical location in the table and issues one write. If the write
+  affects no row, for example because a trigger skips it, `update` throws
+  `NotFoundError` and `delete` completes without deleting a row. Both need a real
+  table.
+- With Drizzle on SQLite and D1, they find the row by its row ID, primary key or
+  a unique key of non-null columns. They throw `OperationNotSupportedError` when
+  a row matches but none of these identifies it uniquely.
+- With Drizzle on MySQL, a single-row `update` with groups throws
+  `OperationNotSupportedError` before running any SQL, on every MySQL driver.
+  Reads, counts, `updateMany` and deletes support groups.
 - In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
   around it leaves out that row. The memory adapter decides it as true or false:
   `NOT (b = 1)` returns a row whose `b` is `NULL`, and `NOT (b <> 1)` leaves it out.

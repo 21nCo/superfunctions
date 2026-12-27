@@ -8,10 +8,8 @@
 
 import * as drizzleOrm from 'drizzle-orm';
 import { DrizzleD1Database } from 'drizzle-orm/d1';
-import { getTableConfig as getMysqlTableConfig } from 'drizzle-orm/mysql-core';
-import { MySqlRemoteSession } from 'drizzle-orm/mysql-proxy';
 import { getTableConfig as getPgTableConfig, PgTable } from 'drizzle-orm/pg-core';
-import { getTableConfig as getSqliteTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { getTableConfig as getSqliteTableConfig } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
   AdapterContext,
@@ -40,8 +38,8 @@ import { exactTextSql } from '../exact-text-sql.js';
 import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
-import { assertNoWhereGroups, isScopeClause, isUnfilteredWhere, isWhereGroup } from '../../adapter/where-groups.js';
-import { NotFoundError, OperationNotSupportedError, QueryFailedError, SchemaValidationError } from '../../adapter/errors.js';
+import { assertNoWhereGroups, isUnfilteredWhere, isWhereGroup } from '../../adapter/where-groups.js';
+import { NotFoundError, OperationNotSupportedError, SchemaValidationError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
@@ -293,7 +291,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     /** Columns by field name that identify one row: the primary key, or else a unique key without nullable columns. */
     const keyColumns = (table: any): Record<string, any> | undefined => {
       const { primaryKeys, uniqueConstraints, indexes } = drizzleOps.is(table, PgTable) ? getPgTableConfig(table)
-        : drizzleOps.is(table, SQLiteTable) ? { ...getSqliteTableConfig(table), indexes: [] } : getMysqlTableConfig(table);
+        : { ...getSqliteTableConfig(table), indexes: [] };
       const columns = Object.entries(drizzleOps.getTableColumns(table) as Record<string, any>);
       const named = (names: Array<string | undefined>) => columns.filter(([, { name }]) => names.includes(name));
       const primary = columns.filter(([, column]) => column.primary);
@@ -337,24 +335,20 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         const condition = dialect === 'postgres' ? drizzleOps.and(chosen, matching)! : chosen;
         return checkBinds(write(condition), where).execute();
       };
-      const key = keyColumns(table);
-      const keyNames = key && Object.values(key).map(nameOf);
-      const isGone = async () => (await (db.$primary ?? db).select({ found: sql`1` }).from(table).where(matching).limit(1).execute()).length === 0;
-
-      if (dialect === 'postgres') {
-        // Tables that inherit from each other can repeat a key, so the physical table is part of the identity.
-        // A child table need not enforce the key either; then the row's physical place, its ctid, identifies it.
-        const hasPlace = config.relatedPageDialect !== 'cockroachdb';
-        if (!keyNames && !hasPlace) throw withoutKey(operation);
-        // Another writer can make a statement miss, above all without a key to follow a changed row: look again.
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const useKey = keyNames && (attempt === 0 || !hasPlace);
-          const rows = await run(['tableoid', ...(useKey ? keyNames : ['ctid'])], !useKey);
-          if (rows.length > 0 || await isGone()) return rows;
-        }
-        return [];
+      // PostgreSQL can identify a physical row even when inherited tables don't enforce the declared key.
+      // A trigger can suppress a mutation, so an empty result must never cause a second write.
+      if (dialect === 'postgres' && config.relatedPageDialect !== 'cockroachdb') {
+        return run(['tableoid', 'ctid'], true);
       }
 
+      const key = keyColumns(table);
+      const keyNames = key && Object.values(key).map(nameOf);
+      if (dialect === 'postgres') {
+        if (!keyNames) throw withoutKey(operation);
+        return run(['tableoid', ...keyNames]);
+      }
+
+      const isGone = async () => (await (db.$primary ?? db).select({ found: sql`1` }).from(table).where(matching).limit(1).execute()).length === 0;
       const mapped = Object.values(drizzleOps.getTableColumns(table) as Record<string, any>)
         .map((column) => nameOf(column).toLowerCase());
       // Unlike a declared primary key, the row ID is never NULL.
@@ -378,68 +372,6 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     const withoutKey = (operation: string) => new OperationNotSupportedError(
       `${operation} with where groups on a table without a primary key or a unique key of non-null columns`, 'drizzle',
     );
-
-    /** Check the physical key after the locking read has acquired the table's metadata lock. */
-    const hasMysqlUniqueKey = async (connection: any, table: any, key: Record<string, any>): Promise<boolean> => {
-      const { sql } = drizzleOps;
-      const { name, schema } = getMysqlTableConfig(table);
-      const columnNames = Object.values(key).map((column) => connection.dialect?.casing?.getColumnCasing(column) ?? column.name);
-      const schemaName = schema === undefined ? sql`database()` : sql`${schema}`;
-      const matchesTableName = (column: drizzleOrm.SQL, target: drizzleOrm.SQL) =>
-        sql`if(@@lower_case_table_names = 0, binary ${column} = binary ${target}, lower(${column}) = lower(${target}))`;
-      const indexes = await connection.select({ found: sql`1` }).from(sql`information_schema.statistics as s`)
-        .innerJoin(sql`information_schema.tables as t`, sql`binary s.table_schema = binary t.table_schema
-          and binary s.table_name = binary t.table_name`)
-        .where(sql`${matchesTableName(sql`s.table_schema`, schemaName)} and ${matchesTableName(sql`s.table_name`, sql`${name}`)}
-          and t.engine = 'InnoDB' and s.non_unique = 0`)
-        .groupBy(sql`s.index_name`)
-        .having(sql`sum(case when lower(s.column_name) in (${sql.join(columnNames.map((column) => sql`${column.toLowerCase()}`), sql`, `)})
-          then 0 else 1 end) = 0`)
-        .limit(1).execute();
-      return indexes.length > 0;
-    };
-
-    /** MySQL cannot return the changed row, so keep it locked from finding it until it is read back. */
-    const updateOneMysqlRow = async ({ model, where, data, select }: UpdateParams): Promise<any> => {
-      const primary = db.$primary ?? db;
-      if (drizzleOps.is(primary.session, MySqlRemoteSession)) {
-        throw new OperationNotSupportedError('update with where groups requires a transaction', 'drizzle');
-      }
-      const table = resolveTable(model);
-      const key = keyColumns(table);
-      if (!key || Reflect.get(table, Symbol.for('drizzle:IsAlias'))) throw withoutKey('update');
-      const written = data as Record<string, unknown>;
-      const hasKey = (values: Record<string, unknown>) =>
-        drizzleOps.and(...Object.entries(key).map(([field, column]) => drizzleOps.eq(column, values[field])))!;
-      const matching = buildWhere(drizzleOps, table, where, platform)!;
-      // Caller filters determine which row to change. Only wrapper scope also applies to the changed row.
-      const scope = buildWhere(drizzleOps, table, where.filter(isScopeClause), platform);
-
-      return primary.transaction(async (connection: any) => {
-        // Every read locks: a plain read in a transaction can return an older version than the one the update changes.
-        const find = async (condition: drizzleOrm.SQL | undefined, selection?: Record<string, any>) =>
-          (await connection.select(selection).from(table).where(condition).limit(1).for('update').execute())[0];
-        const picked = await find(matching, key);
-        if (!picked) throw new NotFoundError(model, where);
-        if (!await hasMysqlUniqueKey(connection, table, key)) {
-          throw new OperationNotSupportedError('update with where groups requires an enforced unique key on an InnoDB table', 'drizzle');
-        }
-        const isPicked = hasKey(picked);
-        const hasChangedKey = hasKey(Object.fromEntries(Object.keys(key).map((field) => [field, written[field] ?? picked[field]])));
-        const isKeyTaken = Object.keys(key).some((field) => written[field] != null)
-          && Boolean(await find(drizzleOps.and(hasChangedKey, drizzleOps.not(isPicked)), key));
-
-        await connection.update(table).set(data).where(drizzleOps.and(isPicked, matching)).execute();
-        if (isKeyTaken) {
-          // MySQL would have refused the key, so a trigger gave the row another one, and the key leads to a different row.
-          throw new QueryFailedError('The database changed the key of the updated row, so the row cannot be read back');
-        }
-        const row = await find(drizzleOps.and(hasChangedKey, scope),
-          select?.length ? Object.fromEntries(select.map((field) => [field, table[field]])) : undefined);
-        if (!row) throw new NotFoundError(model, where);
-        return row;
-      });
-    };
 
     const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
       const table = resolveTable(model, connection);
@@ -569,7 +501,6 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
         const grouped = where.some(isWhereGroup);
-        if (grouped && dialect === 'mysql') return updateOneMysqlRow({ model, where, data, select });
         const write = (condition: unknown) => db.update(tbl).set(data as any).where(condition);
         if (dialect === 'mysql') {
           await write(buildWhere(drizzleOps, tbl, where, platform)).execute();
@@ -846,10 +777,16 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
   const internalCrud = createDrizzleInternalCrud(config.db, config.dialect, drizzleOps.sql);
-  const { upsert } = adapter;
+  const { update, upsert } = adapter;
   return Object.assign(adapter, {
     internal: internalCrud,
     rawSql,
+    async update<T = any>(params: UpdateParams): Promise<T> {
+      if (config.dialect === 'mysql' && params.where?.some(isWhereGroup)) {
+        throw new OperationNotSupportedError('update with where groups on MySQL', 'drizzle');
+      }
+      return update<T>(params);
+    },
     async upsert<T = any>(params: UpsertParams): Promise<T> {
       // Before the factory checks the limits, so that every group gets the same error.
       assertNoWhereGroups(params.where, 'drizzle');
