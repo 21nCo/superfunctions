@@ -178,12 +178,12 @@ def sanitize_event(event: LogEvent) -> LogEvent:
     sanitized like ctx. None fields are removed. Fields outside the schema
     share one budget; once it is spent the walk over the keys stops, the
     rest are dropped unread and the schema fields not reached yet follow in
-    schema order."""
+    schema order. A field that raises becomes "[unserializable]"."""
     sanitized: dict[str, Any] = {}
     used: dict[str, int] = {}
     shared = _Budget()
 
-    def copy(key: str, value: Any, budget: _Budget) -> None:
+    def convert(key: str, value: Any, budget: _Budget) -> None:
         if value is None:
             return
         if key == "msg":
@@ -193,6 +193,12 @@ def sanitize_event(event: LogEvent) -> LogEvent:
             sanitized[key] = [_sanitize(_tag_text(tag), set(), 0, tags) for tag in list(value[:MAX_TAGS])]
         else:
             sanitized[key] = _sanitize(value, set(), 0, budget)
+
+    def copy(key: str, value: Any, budget: _Budget) -> None:
+        try:
+            convert(key, value, budget)
+        except Exception:
+            sanitized[key] = UNSERIALIZABLE
 
     stopped = False
     for raw_key, value in event.items():
