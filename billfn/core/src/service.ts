@@ -2308,13 +2308,16 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       // month does not end in between. Comparing the plan and not the meter lets a
       // busy meter answer at the first attempt. A plan that changes and changes back
       // in between goes unnoticed, and so does a hold that expires (see the docs).
-      let before = await readUsageLimit(billingAccountId, resource, resource);
+      // As in a reservation, the stored spelling also finds the limit and its rule. It
+      // is known after the first meter read, and both reads compared must use it.
+      let name = resource;
+      let before = await readUsageLimit(billingAccountId, name, resource);
       for (let attempt = 0; attempt < MAX_QUOTA_READ_ATTEMPTS; attempt += 1) {
         const since = now();
         const meter = await usageStorage.get({ billingAccountId, resource });
-        // As in a reservation, the stored spelling also finds the limit.
-        const after = await readUsageLimit(billingAccountId, meter?.resource ?? resource, resource);
-        if (after.limit === before.limit && after.refill === before.refill && samePeriod(since, now())) {
+        const stored = meter?.resource ?? resource;
+        const after = await readUsageLimit(billingAccountId, stored, resource);
+        if (stored === name && after.limit === before.limit && after.refill === before.refill && samePeriod(since, now())) {
           const limit = requireConfiguredLimit(after.limit);
           if (limit === null) {
             return null;
@@ -2332,6 +2335,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             period: start ? { start, end: nextCalendarMonth(start) } : null
           };
         }
+        name = stored;
         before = after;
       }
       throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'The usage limit kept changing while it was read; try again' });

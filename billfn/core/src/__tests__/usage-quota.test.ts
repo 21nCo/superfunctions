@@ -18,7 +18,8 @@ const plan = (planKey: string, limits: Record<string, number>, refills = false):
 });
 const plans = [
   plan('monthly', { api_requests: 10 }, true), plan('monthly twenty', { api_requests: 20 }, true),
-  plan('running', { api_requests: 10 }), plan('unlimited', { api_requests: -1 }, true), plan('other', { storage: 5 })
+  plan('running', { api_requests: 10 }), plan('unlimited', { api_requests: -1 }, true), plan('other', { storage: 5 }),
+  plan('accents monthly', { api_requests: 10, 'ápi_requests': 10 }, true), plan('accents running', { api_requests: 10, 'ápi_requests': 10 })
 ];
 
 type Hook = (model: string) => void | Promise<unknown>;
@@ -70,6 +71,22 @@ async function setup({ planKey = 'monthly' as string | null, start = '2026-11-15
     switchPlan: (key: string) => database.updateMany({ model: 'entitlementGrants', namespace, where: [], data: { planKey: key } }),
     rows: (model: string) => database.findMany<Record<string, unknown>>({ model, where: [], namespace })
   };
+}
+
+/** A database that compares resources without case, accents or trailing spaces. */
+function looseNames(): Adapter {
+  const base = memoryAdapter() as Adapter;
+  const loose = <P extends { where?: Array<{ field: string; value?: unknown }> }>(params: P): P => ({
+    ...params,
+    where: params.where?.map((clause) => clause.field === 'resource'
+      ? { ...clause, value: String(clause.value).normalize('NFD').replace(/\p{M}/gu, '').trimEnd().toLowerCase() } : clause)
+  });
+  return {
+    ...base,
+    findOne: (params: Parameters<Adapter['findOne']>[0]) => base.findOne(loose(params)),
+    findMany: (params: Parameters<Adapter['findMany']>[0]) => base.findMany(loose(params)),
+    updateMany: (params: Parameters<Adapter['updateMany']>[0]) => base.updateMany(loose(params))
+  } as Adapter;
 }
 
 describe('getUsageQuota', () => {
@@ -208,23 +225,26 @@ describe('getUsageQuota', () => {
 
   it.each([['other case', 'API_Requests'], ['a trailing space', 'api_requests ']])(
     'finds the limit by the stored name when the database treats %s as equal', async (_name, requested) => {
-      const base = memoryAdapter() as Adapter;
-      const loose = <P extends { where?: Array<{ field: string; value?: unknown }> }>(params: P): P => ({
-        ...params,
-        where: params.where?.map((clause) => clause.field === 'resource'
-          ? { ...clause, value: String(clause.value).trimEnd().toLowerCase() } : clause)
-      });
-      const env = await setup({ database: {
-        ...base,
-        findOne: (params: Parameters<Adapter['findOne']>[0]) => base.findOne(loose(params)),
-        findMany: (params: Parameters<Adapter['findMany']>[0]) => base.findMany(loose(params)),
-        updateMany: (params: Parameters<Adapter['updateMany']>[0]) => base.updateMany(loose(params))
-      } as Adapter });
+      const env = await setup({ database: looseNames() });
       await env.record(9);
       await expect(env.agreed(requested)).resolves.toMatchObject({ resource: requested, limit: 10, used: 9, refill: 'calendar_month' });
       await expect(env.agreed(requested)).resolves.toMatchObject({ used: 9, reserved: 1 });
     }
   );
+
+  it('does not mix two rules when the plan stops refilling the stored name', async () => {
+    const env = await setup({ planKey: 'accents monthly', database: looseNames() });
+    await env.record(9);
+    env.to(DECEMBER);
+    let reads = 0;
+    env.hooks.afterRead = async (model) => {
+      if (model === 'usageMeters' && (reads += 1) === 2) {
+        await env.unhooked.recordUsage({ subject, resource, amount: 1 });
+        await env.switchPlan('accents running');
+      }
+    };
+    await expect(env.quota('ápi_requests')).resolves.toMatchObject({ limit: 10, used: 1, refill: 'never', period: null });
+  });
 
   // The meter is read twice for one answer: before and after its holds are checked.
   it.each([1, 2])('does not mix two plans when the plan and the meter change after meter read %i', async (last) => {
