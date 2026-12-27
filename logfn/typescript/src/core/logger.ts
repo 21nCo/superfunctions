@@ -89,10 +89,11 @@ function copyPlain<T>(value: T): T {
 const invalidSink: Sink = () => {};
 const countable = (sink: Sink): Sink => (typeof sink === "function" ? sink : invalidSink);
 
-/** Loss counters: a fixed set of numbers per sink, so they hold nothing about the events. */
+/** Shared call sequence and per-sink counts, with no references to events. */
 interface Losses {
   dropped: number;
-  sinks: WeakMap<Sink, { pending: number; failed: number; failedFlushes: number }>;
+  calls: number;
+  sinks: WeakMap<Sink, { lastCall: number; pending: number; failed: number; failedFlushes: number }>;
 }
 
 interface ResolvedOptions {
@@ -117,7 +118,9 @@ export class Logger {
   // of them waits for every call made through the shared sinks.
   private pending = new Set<Promise<void>>();
   // Shared with child loggers too, so stats() on any of them covers all.
-  private losses: Losses = { dropped: 0, sinks: new WeakMap() };
+  private losses: Losses = { dropped: 0, calls: 0, sinks: new WeakMap() };
+  // One entry per addSink() call, so one sink may be there more than once. Shared with child loggers.
+  private attached = new Map<object, Sink>();
   // Kept uncut for child loggers, which apply the size limit to their own merged facts; never put into an event.
   private facts: TrustedFacts;
   private trusted?: Record<string, unknown>;
@@ -148,6 +151,65 @@ export class Logger {
     };
     this.facts = trustedFacts({}, normalizeContext(options.trustedContext));
     this.trusted = trustedField(this.facts);
+  }
+
+  /**
+   * Attach a sink to this logger's whole family: its parents and its existing
+   * and later children. A sink attached more than once, or also configured in
+   * `sinks`, receives each event once, until every attachment is detached.
+   * The returned detach may be called more than once and affects later events
+   * only: flush() still waits for calls already made. A flush already in
+   * progress can still flush the sink. Later flushes include it only if it
+   * is still configured or attached. Flush a buffering sink before detaching it.
+   */
+  addSink(sink: Sink): () => void {
+    if (typeof sink !== "function") throw new TypeError("A sink must be a function");
+    const key = {};
+    let attached: Map<object, Sink> | undefined = this.attached;
+    attached.set(key, sink);
+    return () => {
+      attached?.delete(key);
+      attached = undefined;
+    };
+  }
+
+  // The configured list iterates once, then the attachments present at the start.
+  // For ordinary arrays, an attachment failure can also append a live fallback.
+  private deliverToSinks(deliver: (sink: Sink) => boolean): void {
+    const configured = this.options.sinks;
+    const attached = new Set(this.attached.values());
+    if (attached.size === 0) {
+      for (const sink of configured) deliver(sink);
+      return;
+    }
+
+    const iterator = configured[Symbol.iterator];
+    const configuredOccurrences = iterator === Array.prototype.values ? new Map<Sink, number>() : undefined;
+    const delivered = new Set<Sink>();
+    for (const sink of { [Symbol.iterator]: () => Reflect.apply(iterator, configured, []) }) {
+      if (attached.has(sink)) {
+        if (delivered.has(sink)) continue;
+        delivered.add(sink);
+      } else if (configuredOccurrences) {
+        configuredOccurrences.set(sink, (configuredOccurrences.get(sink) ?? 0) + 1);
+      }
+      deliver(sink);
+    }
+    let attachedFailed = false;
+    for (const sink of attached) {
+      if (!delivered.has(sink) && !deliver(sink)) attachedFailed = true;
+    }
+
+    if (!attachedFailed || !configuredOccurrences) return;
+    // An attachment failure can replace entries as well as append them.
+    // Skip prior occurrences and deliver any newly configured ones.
+    for (let index = 0; index < configured.length; index++) {
+      const sink = configured[index];
+      if (attached.has(sink)) continue;
+      const remaining = configuredOccurrences.get(sink) ?? 0;
+      if (remaining > 0) configuredOccurrences.set(sink, remaining - 1);
+      else deliver(sink);
+    }
   }
 
   /**
@@ -260,10 +322,12 @@ export class Logger {
     // reported with the handlers running now, so an onError that logged this
     // event is not called for that rejection.
     const provenance = activeHandlers;
-    for (const sink of this.options.sinks) {
+    this.deliverToSinks((sink) => {
       const counts = this.countsOf(sink);
       try {
-        const result = sink([copyPlain(finalEvent)]);
+        const batch = [copyPlain(finalEvent)];
+        counts.lastCall = ++this.losses.calls;
+        const result = sink(batch);
         if (result && typeof (result as Promise<void>).then === "function") {
           // Not awaited here; flush() waits for it.
           const settled = Promise.resolve(result).then(
@@ -280,11 +344,13 @@ export class Logger {
           this.pending.add(settled);
           void settled.finally(() => this.pending.delete(settled));
         }
+        return true;
       } catch (error) {
         counts.failed += 1;
         this.report(error, { sink: callableName(sink) });
+        return false;
       }
-    }
+    });
   }
 
   /**
@@ -346,6 +412,7 @@ export class Logger {
     });
     child.pending = this.pending;
     child.losses = this.losses;
+    child.attached = this.attached;
     child.facts = trustedFacts(this.facts, normalizeContext(overrides.trustedContext));
     child.trusted = trustedField(child.facts);
     return child;
@@ -354,7 +421,7 @@ export class Logger {
   private countsOf(sink: Sink) {
     const key = countable(sink);
     let counts = this.losses.sinks.get(key);
-    if (!counts) this.losses.sinks.set(key, (counts = { pending: 0, failed: 0, failedFlushes: 0 }));
+    if (!counts) this.losses.sinks.set(key, (counts = { lastCall: 0, pending: 0, failed: 0, failedFlushes: 0 }));
     return counts;
   }
 
@@ -365,7 +432,8 @@ export class Logger {
    * A sink whose stats() fails is reported to onError.
    */
   stats(): LoggerStats {
-    return { dropped: this.losses.dropped, sinks: Array.from(new Set(Array.from(this.options.sinks, countable)), (sink) => this.sinkStats(sink)) };
+    const sinks = new Set([...Array.from(this.options.sinks, countable), ...this.attached.values()]);
+    return { dropped: this.losses.dropped, sinks: Array.from(sinks, (sink) => this.sinkStats(sink)) };
   }
 
   private sinkStats(sink: Sink): LoggerSinkStats {
@@ -396,8 +464,13 @@ export class Logger {
     // stack: a flush that onError started reports its failures to the
     // default reporter, not back into that handler.
     const provenance = activeHandlers;
+    // Also flushed: a sink detached while the pending calls settle.
+    const attached = new Set(this.attached.values());
     await this.drain();
-    const pending = this.options.sinks.map(async (sink) => {
+    for (const sink of this.attached.values()) attached.add(sink);
+    const lastFlushed = new Map<Sink, number>();
+    const flushSink = async (sink: Sink, calls: number): Promise<void> => {
+      lastFlushed.set(sink, calls);
       try {
         // Read once inside the try: a throwing flush getter is this sink's
         // failure, reported like any other, and siblings still flush.
@@ -408,8 +481,24 @@ export class Logger {
         this.countsOf(sink).failedFlushes += 1;
         this.report(error, { sink: callableName(sink) }, provenance);
       }
-    });
-    await Promise.all(pending);
+    };
+    // Capture one cutoff for all sinks before flushing the live configured list.
+    const cutoff = this.losses.calls;
+    await Promise.all(this.options.sinks.map((sink) => flushSink(sink, cutoff)));
+    for (const sink of lastFlushed.keys()) attached.delete(sink);
+
+    // A flush can cause more deliveries. Let them settle and take every sink's
+    // count before starting the round, so deliveries during it can be flushed next.
+    for (let round = 0; round < 16; round++) {
+      await this.drain();
+      for (const sink of this.attached.values()) attached.add(sink);
+      const dirty = [...attached]
+        .map((sink) => [sink, this.countsOf(sink).lastCall] as const)
+        .filter(([sink, calls]) => calls > (lastFlushed.get(sink) ?? -1));
+      attached.clear();
+      if (dirty.length === 0) return;
+      await Promise.all(dirty.map(([sink, calls]) => flushSink(sink, calls)));
+    }
     await this.drain();
   }
 
