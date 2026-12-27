@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.44
+## 0.0.45
 
 - Update exact UIfn dependency pins for the styling hooks on headless parts.
+
+## 0.0.44
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
 
 ## 0.0.43
 

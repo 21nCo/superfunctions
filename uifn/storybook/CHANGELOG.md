@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.0.45
+## 0.0.46
 
 - Update exact UIfn dependency pins for the styling hooks on headless parts.
+
+## 0.0.45
+
+- Update the exact `@uifn/registry` pin for the contained rollback of failed project writes.
 
 ## 0.0.44
 

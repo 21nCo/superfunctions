@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.1.0-experimental.7
+## 0.1.0-experimental.8
 
 - Update exact UIfn dependency pins for the styling hooks on headless parts.
+
+## 0.1.0-experimental.7
+
+- Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.
 
 ## 0.1.0-experimental.6
 

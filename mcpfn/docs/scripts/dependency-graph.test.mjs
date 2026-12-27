@@ -7,7 +7,7 @@ const { packages } = JSON.parse(readFileSync(new URL("../../../package-lock.json
 
 // Lowest patched release per major line. A newer release in the same line is fine.
 // Lines that are not listed here (such as js-yaml 4) are not checked.
-const direct = { vite: "6.4.6", "@sveltejs/kit": "2.70.4", "@sveltejs/adapter-cloudflare": "7.2.10" };
+const direct = { vite: "6.4.6", "@sveltejs/kit": "2.70.4", "@sveltejs/adapter-cloudflare": "7.2.10", vitest: "3.2.7" };
 const reachable = [
   ["devalue", "5.9.4"],
   ["js-yaml", "3.15.2"],

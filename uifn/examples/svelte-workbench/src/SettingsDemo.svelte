@@ -15,14 +15,17 @@
     definePolicy,
     parseAppearance,
     resolveAppearance,
+    type ResolvedAppearance,
     type SavedAppearance,
   } from "@uifn/theme";
   import {
     WORKBENCH_APPEARANCE_REGISTRY,
+    catalogThemeName,
     catalogThemeStyle,
     createWorkbenchAppearanceStore,
     schemeOnlyPolicy,
     seedAppearance,
+    syncRootTheme,
   } from "@uifn/examples-shared";
 
   // `scheme` shows a policy where only the colour scheme is editable; otherwise every axis is.
@@ -56,11 +59,15 @@
     const target = preview;
     if (!target) return;
     const controller = createAppearance({ ...registry, ...effective, environment: window });
-    let restore = applyAppearance(target, controller.getSnapshot());
+    const apply = (snapshot: ResolvedAppearance) => {
+      syncRootTheme(catalogThemeName(snapshot.theme.name));
+      return applyAppearance(target, snapshot);
+    };
+    let restore = apply(controller.getSnapshot());
     // The system mode follows the device's light or dark preference.
     const stop = controller.subscribe((snapshot) => {
       restore();
-      restore = applyAppearance(target, snapshot);
+      restore = apply(snapshot);
     });
     return () => {
       stop();

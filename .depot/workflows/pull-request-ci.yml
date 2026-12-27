@@ -4,7 +4,8 @@
 # The checks the dev ruleset requires: "Pull request CI / Plan", "Pull request CI / JavaScript" and "Pull request CI /
 # Python", reported by the GitHub App Depot Code Access. They run ci.yml's jobs, with its package selection, on Depot CI
 # while the variable CI_PR_CHECKS_ON_DEPOT is true, both here (depot ci vars) and in the GitHub repository, where it stops
-# ci.yml's copies. It must run nothing, and report nothing under a required name, for any other event:
+# ci.yml's copies unless CI_PR_CHECKS_ON_GITHUB is true there. It must run nothing, and report nothing under a required
+# name, for any other event:
 #
 # - A fork's pull request runs no job here; ci.yml still runs its checks on GitHub. To merge it, a maintainer opens a
 #   pull request from a branch of this repository.
@@ -171,7 +172,7 @@ jobs:
     if: github.repository == '21nCo/superfunctions' && (github.event_name == 'workflow_dispatch' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.event_name == 'merge_group' || vars.CI_PR_CHECKS_ON_DEPOT == 'true' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository) && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
     runs-on: depot-ubuntu-24.04-4
     # Leave headroom for full GitHub-hosted runs, which took 30–48 minutes before the move to Blacksmith.
-    timeout-minutes: 90
+    timeout-minutes: 120
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
     # enabled by the runner: a push run must run every task on its own commit.
     env:
