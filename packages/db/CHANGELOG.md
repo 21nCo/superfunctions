@@ -18,11 +18,13 @@ LIKE wildcard in it. `contains` is unchanged.
 The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,
 SQLite/D1 and MySQL, reported by `operations.whereGroups`. `upsert` and
 `deleteManyReturning` still throw `OperationNotSupportedError` for groups. In
-SQL, `not` around a comparison leaves out rows where the compared field is
-`NULL`. With groups, `update` and `delete` change at most one matching row.
-On MySQL, a single-row `update` with groups throws `OperationNotSupportedError`
-before any SQL runs on every driver. On D1, a statement with groups that binds
-more than 100 values throws `SchemaValidationError` before it runs.
+SQL, `not` around a comparison with a value leaves out rows where the compared
+field is `NULL`. Reads, counts, `updateMany` and `deleteMany` support groups on
+all four databases. A grouped single-row `update` throws
+`OperationNotSupportedError` before any SQL runs. A grouped single-row `delete`
+uses one statement on MySQL and throws the same error before SQL runs on
+PostgreSQL, SQLite and D1. On D1, a statement with groups that binds more than
+100 values throws `SchemaValidationError` before it runs.
 
 ## 0.4.5
 

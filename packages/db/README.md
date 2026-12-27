@@ -335,25 +335,19 @@ const tasks = await adapter.findMany({
 - Cloudflare D1 binds at most 100 values per statement. With Drizzle on D1, a
   statement that uses groups and binds more throws `SchemaValidationError` before
   it runs. Every compared value counts, each item of an `in` list too, and so do
-  written values, the namespace, `limit` and `offset`. `findOne`, `update` and
-  `delete` bind one more value for their own limit.
+  written values, the namespace, `limit` and `offset`. `findOne` binds one more
+  value for its own limit.
 - D1 also limits how deep a condition can be. Every tree within the limits above
   fits, but the top-level list nests once per clause. Put a long list into a group
   instead of beside one.
 - `update` and `delete` refuse a tree without clauses that selects every row, as
-  they refuse an empty list. When a tree with groups matches several rows, they
-  change at most one of them where the operation is supported.
-- With Drizzle on PostgreSQL, a grouped `update` or `delete` identifies the row
-  by its physical location in the table and issues one write. If the write
-  affects no row, for example because a trigger skips it, `update` throws
-  `NotFoundError` and `delete` completes without deleting a row. Both need a real
-  table.
-- With Drizzle on SQLite and D1, they find the row by its row ID or by a primary or non-null unique key.
-  They throw `OperationNotSupportedError` when a row matches but neither tells it
-  apart from the other rows.
-- With Drizzle on MySQL, a single-row `update` with groups throws
-  `OperationNotSupportedError` before running any SQL, on every MySQL driver.
-  Reads, counts, `updateMany` and deletes support groups.
+  they refuse an empty list, wherever grouped single-row writes are supported.
+- Drizzle supports groups in reads, counts, `updateMany` and `deleteMany` on
+  PostgreSQL, SQLite, D1 and MySQL. A grouped single-row `update` throws
+  `OperationNotSupportedError` before running any SQL on all four.
+- With Drizzle on MySQL, a grouped single-row `delete` removes at most one row
+  in a single statement. On PostgreSQL, SQLite and D1 it throws
+  `OperationNotSupportedError` before running any SQL.
 - In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
   around it leaves out that row. The memory adapter decides it as true or false:
   `NOT (b = 1)` returns a row whose `b` is `NULL`, and `NOT (b <> 1)` leaves it out.

@@ -8,8 +8,8 @@
 
 import * as drizzleOrm from 'drizzle-orm';
 import { DrizzleD1Database } from 'drizzle-orm/d1';
-import { getTableConfig as getPgTableConfig, PgTable } from 'drizzle-orm/pg-core';
-import { getTableConfig as getSqliteTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { PgTable } from 'drizzle-orm/pg-core';
+import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
   AdapterContext,
@@ -107,7 +107,7 @@ interface Compiled { condition: drizzleOrm.SQL; size: number }
 
 /**
  * Join conditions in halves of about the same number of clauses, in their order. SQLite nests a chain once per
- * member, and D1 allows a depth of 100, where a subquery counts twice. This keeps the largest tree of groups far below.
+ * member, and D1 allows a depth of 100. This keeps the largest tree of groups below that limit.
  */
 function joinEvenly(join: typeof drizzleOrm.and, members: Compiled[]): Compiled {
   if (members.length === 1) return members[0];
@@ -288,94 +288,6 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       return query;
     };
 
-    /** Columns by field name that identify one row: the primary key, or else a unique key without nullable columns. */
-    const keyColumns = (table: any): Record<string, any> | undefined => {
-      const { primaryKeys, uniqueConstraints, indexes } = drizzleOps.is(table, PgTable) ? getPgTableConfig(table)
-        : { ...getSqliteTableConfig(table), indexes: [] };
-      const columns = Object.entries(drizzleOps.getTableColumns(table) as Record<string, any>);
-      const named = (names: Array<string | undefined>) => columns.filter(([, { name }]) => names.includes(name));
-      const primary = columns.filter(([, column]) => column.primary);
-      if (primary.length > 0) return Object.fromEntries(primary);
-      if (primaryKeys.length > 0) return Object.fromEntries(named(primaryKeys[0].columns.map(({ name }) => name)));
-      const uniqueKeys = [
-        ...columns.filter(([, column]) => column.isUnique).map(([, { name }]) => [name]),
-        ...uniqueConstraints.map((constraint) => constraint.columns.map(({ name }) => name)),
-        // A partial index leaves rows out, and an expression has no column to compare.
-        ...indexes.filter(({ config: index }) => index.unique && !('where' in index && index.where))
-          .map(({ config: index }) => index.columns.map((column) => 'name' in column ? column.name : undefined)),
-      ];
-      const key = uniqueKeys.find((names) => {
-        const found = named(names);
-        return found.length === names.length && found.every(([, column]) => column.notNull);
-      });
-      return key && Object.fromEntries(named(key));
-    };
-
-    /** Change one row that matches a grouped filter, in one PostgreSQL or SQLite statement that returns the row. */
-    const writeOneRow = async (table: any, where: WhereNode[], operation: 'update' | 'delete',
-      write: (condition: drizzleOrm.SQL) => any): Promise<any[]> => {
-      const { sql } = drizzleOps;
-      const matching = buildWhere(drizzleOps, table, where, platform)!;
-      const nameOf = (column: any): string => db.dialect?.casing?.getColumnCasing(column) ?? column.name;
-      const tableName = sql.identifier(drizzleOps.getTableName(table));
-      const twin = sql.identifier('same_identity');
-      const primary = db.$primary ?? db;
-      const plan = (names: string[], physical = false) => {
-        const identity = names.map((name) => sql`${tableName}.${sql.identifier(name)}`);
-        // The database may not enforce a declared key, and a SQLite column can hide the row ID without being in
-        // the Drizzle schema. Skip a row whose identity another row repeats, so that the write cannot reach both.
-        const isUnique = sql`(select count(*) from ${table} as ${twin} where ${sql.join(
-          names.map((name, index) => sql`${twin}.${sql.identifier(name)} = ${identity[index]}`), sql` and `)}) = 1`;
-        const picked = primary.select(Object.fromEntries(identity.map((part, index) => [index, part])))
-          .from(table).where(physical ? matching : drizzleOps.and(matching, isUnique)).limit(1);
-        // The lock makes PostgreSQL check the filter again after a concurrent change, and pick another row if needed.
-        // It needs the UPDATE privilege, so a delete goes without.
-        if (dialect === 'postgres' && operation === 'update') picked.for('update');
-        const chosen = sql`(${sql.join(identity, sql`, `)}) = (${picked.getSQL()})`;
-        // PostgreSQL can reach a newer version of the row than the one picked, so the write checks the filter too.
-        const condition = dialect === 'postgres' ? drizzleOps.and(chosen, matching)! : chosen;
-        return { picked, mutation: checkBinds(write(condition), where) };
-      };
-      // PostgreSQL can identify a physical row even when inherited tables don't enforce the declared key.
-      if (dialect === 'postgres' && config.relatedPageDialect !== 'cockroachdb') {
-        return plan(['tableoid', 'ctid'], true).mutation.execute();
-      }
-
-      const key = keyColumns(table);
-      const keyNames = key && Object.values(key).map(nameOf);
-      if (dialect === 'postgres') {
-        if (!keyNames) throw withoutKey(operation);
-        return plan(['tableoid', ...keyNames]).mutation.execute();
-      }
-
-      const mapped = Object.values(drizzleOps.getTableColumns(table) as Record<string, any>)
-        .map((column) => nameOf(column).toLowerCase());
-      // Probe identities without writing so a trigger that skips the mutation cannot fire again.
-      for (const rowid of ['_rowid_', 'rowid', 'oid'].filter((name) => !mapped.includes(name))) {
-        const candidate = plan([rowid]);
-        try {
-          if (!(await candidate.picked.execute()).length) continue;
-        } catch (error) {
-          const { message } = (unwrapQueryError(error) ?? {}) as { message?: unknown };
-          if (!new RegExp(`no such column: \\S*${rowid}\\b`).test(String(message))) throw error;
-          // Only a WITHOUT ROWID table has no row ID, and SQLite keeps NULL out of its primary key.
-          break;
-        }
-        return candidate.mutation.execute();
-      }
-      if (keyNames) {
-        const candidate = plan(keyNames);
-        if ((await candidate.picked.execute()).length) return candidate.mutation.execute();
-      }
-      const matchingRow = primary.select({ found: sql`1` }).from(table).where(matching).limit(1);
-      if ((await checkBinds(matchingRow, where).execute()).length) throw withoutKey(operation);
-      return [];
-    };
-
-    const withoutKey = (operation: string) => new OperationNotSupportedError(
-      `${operation} with where groups on a table without a primary key or a unique key of non-null columns`, 'drizzle',
-    );
-
     const buildDeleteMany = (connection: typeof db, { model, where }: DeleteManyParams) => {
       const table = resolveTable(model, connection);
       const condition = buildWhere(drizzleOps, table, where, platform);
@@ -500,22 +412,19 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
       async update<T = any>({ model, where, data, select }: UpdateParams): Promise<T> {
         const tbl = resolveTable(model);
-        if (isUnfilteredWhere(where)) {
+        if (!where || where.length === 0) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
-        const grouped = where.some(isWhereGroup);
-        const write = (condition: unknown) => db.update(tbl).set(data as any).where(condition);
+        const cond = buildWhere(drizzleOps, tbl, where, platform);
+        const q = db.update(tbl).set(data as any).where(cond);
         if (dialect === 'mysql') {
-          await write(buildWhere(drizzleOps, tbl, where, platform)).execute();
+          await q.execute();
           const row = await this.findOne<T>({ model, where, select });
           if (!row) throw new NotFoundError(model, where);
           return row;
         } else {
           const returning = select && select.length > 0 ? Object.fromEntries(select.map((k) => [k, (tbl as any)[k]])) : undefined;
-          const writeReturning = (condition: unknown) =>
-            returning ? write(condition).returning(returning) : write(condition).returning();
-          const res = await (grouped ? writeOneRow(tbl, where, 'update', writeReturning)
-            : writeReturning(buildWhere(drizzleOps, tbl, where, platform)).execute());
+          const res = await (returning ? q.returning(returning as any) : q.returning()).execute();
           const row = Array.isArray(res) ? res[0] : (res as any);
           if (!row) throw new NotFoundError(model, where);
           return row as T;
@@ -536,12 +445,8 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         if (isUnfilteredWhere(where)) {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
         }
-        const write = (condition: unknown) => db.delete(tbl).where(condition);
-        if (where.some(isWhereGroup) && dialect !== 'mysql') {
-          await writeOneRow(tbl, where, 'delete', (condition) => write(condition).returning({ deleted: drizzleOps.sql`1` }));
-          return;
-        }
-        const query = write(buildWhere(drizzleOps, tbl, where, platform));
+        const cond = buildWhere(drizzleOps, tbl, where, platform);
+        const query = db.delete(tbl).where(cond);
         await (where.some(isWhereGroup) ? query.limit(1) : query).execute();
       },
 
@@ -780,15 +685,22 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
   const internalCrud = createDrizzleInternalCrud(config.db, config.dialect, drizzleOps.sql);
-  const { update, upsert } = adapter;
+  const { update, delete: deleteOne, upsert } = adapter;
   return Object.assign(adapter, {
     internal: internalCrud,
     rawSql,
+    // Refuse unsupported single-row writes before the factory validates group limits.
     async update<T = any>(params: UpdateParams): Promise<T> {
-      if (config.dialect === 'mysql' && params.where?.some(isWhereGroup)) {
-        throw new OperationNotSupportedError('update with where groups on MySQL', 'drizzle');
+      if (params.where?.some(isWhereGroup)) {
+        throw new OperationNotSupportedError('update with where groups', 'drizzle');
       }
       return update<T>(params);
+    },
+    async delete(params: DeleteParams): Promise<void> {
+      if (config.dialect !== 'mysql' && params.where?.some(isWhereGroup)) {
+        throw new OperationNotSupportedError('delete with where groups', 'drizzle');
+      }
+      return deleteOne(params);
     },
     async upsert<T = any>(params: UpsertParams): Promise<T> {
       // Before the factory checks the limits, so that every group gets the same error.
