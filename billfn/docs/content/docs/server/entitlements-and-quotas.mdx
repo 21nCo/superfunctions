@@ -135,6 +135,38 @@ Do not give a refill rule to a resource that FileFn charges, which is `storage` 
 
 Upgrade every process that runs BillFn on the database, including scheduled jobs, before the catalog uses `limitRefills`. An older version adds to the total of an earlier month and checks quotas against it. Stop usage writes for these resources while processes run different catalogs. See the [upgrade order](/docs/reference/schema#schema-9-to-10-limits-that-refill).
 
+### Read a Limit and Its Period
+
+`billfn.getUsageQuota` answers the limit, its use and its current period in one server call. It is not an HTTP route.
+
+```ts
+const quota = await billfn.getUsageQuota({
+  subject: { principalId: "user_123" },
+  resource: "api_requests",
+});
+// {
+//   billingAccountId: "ba_user_user_123",
+//   resource: "api_requests",
+//   limit: 1000,      // below 0: unlimited
+//   used: 240,        // committed or recorded in the current period
+//   reserved: 10,     // held by open reservations
+//   refill: "calendar_month",
+//   period: { start: "2026-12-01T00:00:00.000Z", end: "2027-01-01T00:00:00.000Z" },
+// }
+```
+
+Handle all three cases of `period`:
+
+- `null`: the limit never refills (`refill` is `"never"`), and `used` is the running total.
+- `end` is a time: the limit refills at that moment, which belongs to the next period. With `calendar_month` the end is always known.
+- `end` is `null`: the limit refills, but BillFn does not know when. No current rule gives this answer.
+
+The answer is `null` when there is no quota to use: no billing account, no active entitlement, or a plan without this limit. `reserveUsage` answers `granted: false` in these cases. A resource that no plan lists throws `BILLFN_VALIDATION_ERROR` (400), and a failed database read throws too, so `null` never stands for an error. If the plan keeps changing during the call, it throws `BILLFN_CONFLICT` (409); try again.
+
+The answer is a reading, not a promise. It describes one moment during the call, and other callers can use the room before you act on it. Only `reserveUsage` admits work.
+
+The call never creates a billing account and never refills a meter: after a month ends, it shows zero and the new period until the next use is counted. Like every meter read, it can complete an interrupted write, such as a pending reservation, and release expired holds.
+
 Reservation and recording methods are server APIs. Apply [schema version 10](/docs/reference/schema#schema-9-to-10-limits-that-refill) and update your ORM mappings before deploying this version, including if you use the legacy quota provider.
 
 ## Why This Matters
