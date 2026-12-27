@@ -118,6 +118,8 @@ function buildFilteredQuery(
   const near = { fuzziness: "AUTO", fuzzy_rewrite: "constant_score" };
   const all = query.trim().split(/\s+/);
   const words = Array.from(new Set(all));
+  // One word without spaces around it is the whole query already.
+  const hasWhole = all.length > 1 || query !== all[0];
   const fieldCount = fields.reduce((sum, field) => sum + (field.includes("*") ? 32 : 1), 0);
   const scored = fuzzy ? Math.max(1, Math.floor(MAX_FUZZY_PAIRS / fieldCount)) : words.length;
   const rest = words.slice(scored).join(" ");
@@ -134,9 +136,9 @@ function buildFilteredQuery(
       if (fuzzy) add(word, near);
     }
     // The whole query finds a keyword field, which holds its value as one term.
-    if (all.length > 1) add(query, { type: "phrase" });
+    if (hasWhole) add(query, { type: "phrase" });
     if (rest) add(rest, near);
-    else if (fuzzy && all.length > 1) add(query, { ...near, operator: "and" });
+    else if (fuzzy && hasWhole) add(query, { ...near, operator: "and" });
     if (prefix) add(query, { type: "bool_prefix", operator: "and" });
   }
 

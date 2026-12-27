@@ -180,6 +180,13 @@ export function runFilteredScoreSuite(options: {
       expect(answers.map(({ search }) => search)).toEqual([["status"], ["twice"], ["status", "title"]]);
     });
 
+    it("find a keyword value with spaces around it", async () => {
+      const documents = [doc("spaces", "gamma", "one", "eu", "", { status: " ready " }), doc("none", "gamma", "one", "eu", "", { status: "done" })];
+      const status = { fields: ["status.keyword"], namespaceFilter: ["one"] };
+      const answers = await results(documents, [{ ...status, query: " ready " }, { ...status, query: " redy ", fuzzy: true }]);
+      expect(answers.map(({ search }) => search)).toEqual([["spaces"], ["spaces"]]);
+    });
+
     it("find prefix matches and fuzzy matches in one search", async () => {
       const documents = [doc("prefix", "alphabet"), doc("close", "alpx"), doc("none", "gamma")];
       const [{ search }] = await results(documents, [{ query: "alph", prefix: true, fuzzy: true, namespaceFilter: ["one"] }]);

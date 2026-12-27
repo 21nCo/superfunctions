@@ -7,7 +7,12 @@ import type { SearchClient, SearchClientDefaults } from "./types";
 /** Applies every write in the order of the calls: `version` on a document and `versions` on a remove have no effect. */
 class CallOrderMemoryAdapter extends MemoryAdapter {
   override index(params: IndexParams): Promise<void> {
-    const documents = params.documents.map(({ id, fields, metadata }) => ({ id, fields, metadata }));
+    // Getters, so that a document is read when its turn comes and not before the first one is stored.
+    const documents = params.documents.map((document) => ({
+      get id() { return document.id; },
+      get fields() { return document.fields; },
+      get metadata() { return document.metadata; },
+    }));
     return super.index({ ...params, documents });
   }
 

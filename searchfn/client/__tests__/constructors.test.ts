@@ -29,6 +29,19 @@ describe("createMemorySearchClient", () => {
     expect(client.adapterInfo().capabilities?.versionedWrites).toBe(false);
   });
 
+  it("reads a document of a batch after the ones before it are stored", async () => {
+    const client = createMemorySearchClient();
+    const fields = { title: "alpha" };
+    await client.index({
+      resource: "tasks",
+      documents: [
+        { id: "first", fields },
+        { id: "second", get fields() { void client.remove({ resource: "tasks", ids: ["first"] }); return fields; } },
+      ],
+    });
+    expect(await client.search({ resource: "tasks", query: "alpha" })).toEqual(["second"]);
+  });
+
   it("leaves versions to an adapter the app passes to createSearchClient", async () => {
     const client = createSearchClient({ adapter: new MemoryAdapter() });
     expect(client.adapterInfo().capabilities?.versionedWrites).toBe(true);
