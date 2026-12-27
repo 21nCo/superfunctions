@@ -230,5 +230,5 @@ it("rolls back a failed intake, fences two workers and recovers an unknown outco
   repository = "acme/bugs";
   expect(await recovery.bugReports.reconcileBugIssue(reference, "8")).toBe(true);
   expect(await recovery.bugReports.getBugIssueStatus(reference)).toMatchObject({ state: "linked", issueId: "8", attempts: 1 });
-  expect((await recovery.envelopes())[0].integration.issueId).toBe("8");
+  expect((await recovery.envelopes())[0]?.integration?.issueId).toBe("8");
 });
