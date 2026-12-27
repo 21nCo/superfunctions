@@ -128,7 +128,7 @@ try {
     if (!sec.createSecFnServer || !Object.keys(file).length || !Object.keys(data).length || !Object.keys(auth).length || !send.connectedMailboxAdapter) throw new Error('Platform export missing');
     const pg = await import('@memoryfn/core/storage/pg');
     if (!pg.PostgresAdapter || !pg.memories) throw new Error('Postgres schema export missing');
-    const injectedPg = new pg.PostgresAdapter({ select() {} });
+    const injectedPg = new pg.PostgresAdapter({});
     if (injectedPg.embeddingDimensions !== 1536) throw new Error('Postgres dimension capability missing');
     let rejectedDimensions = false;
     try { memory.memoryfn({ storage: { kind: 'adapter', adapter: injectedPg }, embedder: { provider: 'openai', apiKey: 'fixture', dims: 768 } }); }

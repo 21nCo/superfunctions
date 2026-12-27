@@ -3,6 +3,7 @@ import { MemoryFn } from './core/pipeline';
 import { StorageAdapter } from './storage/adapter';
 import { MemoryStorageAdapter } from './storage/memory/adapter';
 import { PostgresAdapter } from './storage/pg/adapter';
+import { databaseHandle } from './storage/pg/database';
 import { OpenAIEmbedder } from './providers/embed/openai';
 import { OpenAILLM } from './providers/llm/openai';
 import { Embedder, LLMProvider } from './providers/types';
@@ -41,7 +42,8 @@ export function memoryfn(config: MemoryFnConfig): MemoryFn {
   if (config.storage.adapter) {
     storage = config.storage.adapter;
   } else if (database !== undefined) {
-    storage = new PostgresAdapter(database);
+    // Checked here: PostgresAdapter also takes a Drizzle database, and one that is not there yet.
+    storage = new PostgresAdapter(databaseHandle(database));
   } else if (config.storage.kind === 'pg') {
     if (config.storage.connection) {
       throw new Error('Inject a PostgresAdapter through storage.adapter; connections are caller-owned');

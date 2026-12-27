@@ -46,15 +46,16 @@ export class PostgresAdapter implements StorageAdapter {
   private declared = Object.getPrototypeOf(this) === PostgresAdapter.prototype && this.searchVectors === builtInPostgresSearch;
 
   constructor(database: PostgresJsDatabase<any> | MemoryDatabase, private readonly dispose?: () => Promise<void>) {
-    // Only a Drizzle database builds queries. The property is read, because a lazy proxy may not answer `in`.
-    const drizzle = database as PostgresJsDatabase<any>;
-    this.db = typeof drizzle?.select === 'function' ? drizzle : databaseHandle(database as MemoryDatabase);
+    // `in` reads no property, so an app's lazy proxy stays closed. Whatever is not clearly a `@superfunctions/db` database is stored as given.
+    const isMemoryDatabase = typeof database === 'object' && database !== null && 'transaction' in database && !('select' in database);
+    this.db = isMemoryDatabase ? databaseHandle(database) : database as PostgresJsDatabase<any>;
   }
 
   /**
    * Runs a write in a transaction when it takes several statements, and always on
    * a `@superfunctions/db` database: a row that its driver returns in a form
-   * Drizzle cannot read then fails the call with nothing stored.
+   * MemoryFn cannot read then fails the call with nothing stored. `operation`
+   * must therefore map its rows itself.
    */
   private write<T>(operation: (db: PostgresJsDatabase<any>) => Promise<T>, several = false): Promise<T> {
     return several || isDatabaseHandle(this.db) ? this.db.transaction(tx => operation(tx as unknown as PostgresJsDatabase<any>)) : operation(this.db);
@@ -77,13 +78,11 @@ export class PostgresAdapter implements StorageAdapter {
     const now = new Date();
     const values = memoryInputs.map(m => this.toRow(m, now));
 
-    const result = await this.write(async db => {
+    return this.write(async db => {
       const rows: Array<typeof memories.$inferSelect> = [];
       for (const slice of slices(db, values)) rows.push(...await db.insert(memories).values(slice).returning());
-      return rows;
+      return rows.map(this.mapToDomain);
     }, values.length > maxBoundRows(this.db));
-
-    return result.map(this.mapToDomain);
   }
 
   /** Maps a domain insert to schema values; source columns are never taken from the input. */
@@ -118,7 +117,7 @@ export class PostgresAdapter implements StorageAdapter {
       createdAt: r.createdAt ? new Date(r.createdAt) : now,
     }));
 
-    const result = await this.db.transaction(async tx => {
+    return this.db.transaction(async tx => {
       const ids = [...new Set(values.flatMap(value => [value.fromId, value.toId]))].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
       // The row locks order this insert with source writes, so the read must reach the connection, never a cache.
       const byId = new Map<string, typeof memories.$inferSelect>();
@@ -136,21 +135,19 @@ export class PostgresAdapter implements StorageAdapter {
       }
       const inserted: Array<typeof memoryRelationships.$inferSelect> = [];
       for (const slice of slices(tx, values)) inserted.push(...await tx.insert(memoryRelationships).values(slice).returning());
-      return inserted;
+      return inserted.map(r => ({
+        id: r.id,
+        fromId: r.fromId,
+        toId: r.toId,
+        type: r.type as any,
+        confidence: r.confidence,
+        reasoning: r.reasoning || undefined,
+        createdAt: r.createdAt.getTime(),
+      }));
     }).catch(error => {
       if (isUniqueConflict(error)) throw new Error("MEMORY_RELATION_EXISTS", { cause: error });
       throw error;
     });
-
-    return result.map(r => ({
-      id: r.id,
-      fromId: r.fromId,
-      toId: r.toId,
-      type: r.type as any,
-      confidence: r.confidence,
-      reasoning: r.reasoning || undefined,
-      createdAt: r.createdAt.getTime(),
-    }));
   }
 
   /**
@@ -234,14 +231,14 @@ export class PostgresAdapter implements StorageAdapter {
   }
 
   async updateMemory(input: MemoryUpdate): Promise<Memory> {
-    const [row] = await this.write(async db => db.update(memories).set({
+    const [memory] = await this.write(async db => (await db.update(memories).set({
       content: input.changes.content, embedding: input.changes.embedding,
       ...(input.changes.metadata === undefined ? {} : { metadata: input.changes.metadata }),
       ...(input.changes.isLatest === undefined ? {} : { isLatest: input.changes.isLatest }),
       revision: sql`${memories.revision} + 1`, updatedAt: new Date(),
-    }).where(and(this.scope(input), isNull(memories.deletedAt), eq(memories.revision, input.expectedRevision))).returning());
-    if (!row) throw new Error('MEMORY_REVISION_CONFLICT');
-    return this.mapToDomain(row);
+    }).where(and(this.scope(input), isNull(memories.deletedAt), eq(memories.revision, input.expectedRevision))).returning()).map(this.mapToDomain));
+    if (!memory) throw new Error('MEMORY_REVISION_CONFLICT');
+    return memory;
   }
 
   async deleteMemory(input: MemoryDelete): Promise<void> {

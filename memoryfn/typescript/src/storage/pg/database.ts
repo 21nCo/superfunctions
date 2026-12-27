@@ -20,6 +20,11 @@ import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
  * operation must use the storage it was given: one that opens an inner
  * transaction on the outer storage waits for itself and never ends.
  *
+ * A driver may return a row in a form that MemoryFn cannot read. The call then
+ * fails with nothing stored, but inside `transaction()` an insert of up to 50
+ * memories or an update opens no inner transaction: if you catch its error and
+ * go on, its rows are committed. Let the error end the transaction.
+ *
  * `rawSql` does not say which tables it changes, so a Drizzle cache of the
  * app's own database keeps its entries after a write by MemoryFn. Read
  * MemoryFn's tables without that cache, or clear it after a write.

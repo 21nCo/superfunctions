@@ -61,10 +61,10 @@ describe('storage.database', () => {
     const scope = { tenantId: 'a', containerTags: ['docs'] };
     const first = Array.from({ length: 1536 }, (_, index) => index % 2 ? 0.5 : -0.25);
     const second = first.map(value => value / 2);
-    /** The storage on a database whose driver has parsed each vector with `parse`. */
-    const parsing = (parse: (text: string) => unknown) => storageFor(withRawSql(setup.database, rawSql => ({
+    /** The storage on a database whose driver has parsed the text of each `column` with `parse`. */
+    const parsing = (parse: (text: string) => unknown, column = 'embedding') => storageFor(withRawSql(setup.database, rawSql => ({
       ...rawSql, query: async <Row>(sql: string, params?: Parameters<typeof rawSql.query>[1]) => (await rawSql.query<Record<string, unknown>>(sql, params))
-        .map(row => typeof row.embedding === 'string' ? { ...row, embedding: parse(row.embedding) } : row) as Row[],
+        .map(row => typeof row[column] === 'string' ? { ...row, [column]: parse(row[column]) } : row) as Row[],
     })));
 
     it.each<[string, (text: string) => unknown]>([['as text', text => text], ['as numbers', text => JSON.parse(text)]])('%s, reads and writes them alike', async (_form, parse) => {
@@ -78,32 +78,43 @@ describe('storage.database', () => {
       expect(await setup.query('SELECT count(*)::int AS count FROM memories')).toEqual([{ count: 2 }]);
     });
 
-    it('in a form that cannot be read, stores nothing', async () => {
+    it.each<[string, string, (text: string) => unknown]>([
+      ['vectors', 'embedding', text => ({ text })], ['times', 'created_at', text => Date.parse(text)],
+    ])('and %s in a form that cannot be read, stores nothing', async (_form, column, parse) => {
       const [row] = await storageFor(setup.database).insertMemories([{ ...scope, content: 'kept', embedding: first }]);
-      const storage = parsing(text => ({ text }));
+      const storage = parsing(parse, column);
       await expect(storage.insertMemories([{ ...scope, content: 'lost', embedding: first }])).rejects.toThrow();
       await expect(storage.updateMemory({ ...scope, id: row.id, expectedRevision: 1, changes: { content: 'lost', embedding: second } })).rejects.toThrow();
       await expect(storage.replaceSource({ ...scope, sourceKey: 'guide.md', contentHash: 'hash-1', chunks: [{ ...scope, content: 'lost', embedding: first }] })).rejects.toThrow();
+      await expect(storage.insertRelationships([{ ...scope, fromId: row.id, toId: row.id }])).rejects.toThrow();
       expect(await setup.query('SELECT content, revision FROM memories')).toEqual([{ content: 'kept', revision: 1 }]);
+      expect(await setup.query('SELECT id FROM memory_relationships')).toEqual([]);
     });
   });
 
-  it('uses a Drizzle database behind a lazy proxy directly', async () => {
+  it('opens a Drizzle database behind a lazy proxy at the first query, not in the constructor', async () => {
     const open = vi.fn(() => drizzle(client));
     let opened: ReturnType<typeof open> | undefined;
     const lazy = new Proxy({} as any, { get: (_, key) => Reflect.get(opened ??= open(), key) });
-    await new PostgresAdapter(lazy).insertMemories([{ tenantId: 'a', containerTags: [], content: 'lazy' }]);
+    const storage = new PostgresAdapter(lazy);
+    expect(open).not.toHaveBeenCalled();
+    await storage.insertMemories([{ tenantId: 'a', containerTags: [], content: 'lazy' }]);
     expect(open).toHaveBeenCalledTimes(1);
     expect(await setup.query('SELECT content FROM memories')).toEqual([{ content: 'lazy' }]);
   });
 
+  it('constructs a PostgresAdapter without a database, as an app does at build time', () => {
+    for (const database of [{}, null, undefined]) expect(() => new PostgresAdapter(database as any)).not.toThrow();
+  });
+
   it('refuses a database it cannot run on', () => {
     const sqlite = { ...setup.database, rawSql: { ...setup.database.rawSql!, dialect: 'sqlite' as const } };
-    for (const [database, found] of [[memoryAdapter(), 'no rawSql'], [sqlite, 'sqlite'], [null, 'no rawSql']] as Array<[MemoryDatabase, string]>) {
-      const message = new RegExp(`MEMORY_DATABASE_UNSUPPORTED: database must .*found ${found}`);
-      expect(() => memoryfn({ storage: { kind: 'pg', database } })).toThrow(message);
-      expect(() => new PostgresAdapter(database)).toThrow(message);
-    }
+    const refused = (found: string) => new RegExp(`MEMORY_DATABASE_UNSUPPORTED: database must .*found ${found}`);
+    const create = (database: unknown) => () => memoryfn({ storage: { kind: 'pg', database: database as MemoryDatabase } });
+    for (const database of [memoryAdapter(), drizzle(client), { select() {}, transaction() {}, dialect: 'sqlite' }, {}, null]) expect(create(database)).toThrow(refused('no rawSql'));
+    expect(create(sqlite)).toThrow(refused('sqlite'));
+    expect(() => new PostgresAdapter(memoryAdapter())).toThrow(refused('no rawSql'));
+    expect(() => new PostgresAdapter(sqlite)).toThrow(refused('sqlite'));
   });
 
   it('refuses a database beside another storage setting', () => {
