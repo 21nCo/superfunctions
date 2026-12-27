@@ -20,6 +20,7 @@ import {
   type MutationResult,
 } from "./idempotency.js";
 import { toEpochMs } from "@datafn/core";
+import { isConflictError } from "./conflict-error.js";
 import { ensureInternalTable } from "./internal-tables.js";
 import { isKvValueMerge, mergeKvValue } from "./mutation/kv-merge.js";
 import type { DatafnLogger } from "../logger.js";
@@ -416,13 +417,7 @@ export class DbIdempotencyStore implements IdempotencyStore {
       // once the failed statement has aborted the transaction.
       if (this.readiness.verifiedTransaction && result.ok) throw error;
       // Duplicate key errors are expected on replay — stay silent
-      const code = error?.code;
-      const msg = (error?.message || "").toLowerCase();
-      const isDuplicate =
-        code === "23505" || code === "UNIQUE_VIOLATION" || code === "ER_DUP_ENTRY" ||
-        code === "SQLITE_CONSTRAINT_UNIQUE" ||
-        msg.includes("unique") || msg.includes("duplicate") || msg.includes("conflict");
-      if (!isDuplicate) {
+      if (!isConflictError(error)) {
         this.logger?.warn("Idempotency store set failed (non-duplicate)", {
           error: String(error),
           operation: "idempotency-set",

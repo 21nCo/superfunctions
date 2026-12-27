@@ -133,6 +133,7 @@
     "iconfn-cli": "public",
     "iconfn-core": "public",
     "langfn": "public",
+    "logfn-core": "public",
     "mailfn": "public",
     "mailfn-admin": "public",
     "mailfn-cli": "public",
