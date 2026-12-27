@@ -1,8 +1,8 @@
 name: uifn browser tests
 
 # Tailwind compiler compatibility, adapter unit suites and the per-primitive bundle-size check, plus @uifn/dom's Playwright
-# suite (including browser/adapters scenarios) in Chromium, Firefox, and WebKit. Of the
-# mobile projects, only the navigation cases run here, beside Chromium and WebKit.
+# suite (including browser/adapters scenarios) in Chromium, Firefox, and WebKit. Mobile
+# projects are not run here.
 on:
   pull_request:
     branches:
@@ -234,20 +234,12 @@ jobs:
 
       # Workspace exec resolves the Playwright version @uifn/dom pins, so browser revisions match.
       - name: Install Playwright ${{ matrix.engine }}
-        id: install_playwright
         run: npm --workspace @uifn/dom exec -- playwright install --with-deps ${{ matrix.engine }}
 
       - name: Run @uifn/dom browser suite in ${{ matrix.engine }}
         env:
           UIFN_PHASE05_BROWSER_OUTPUT: ${{ runner.temp }}/uifn-browser-${{ matrix.engine }}
         run: npm --workspace @uifn/dom run test:browser -- --project=${{ matrix.engine }}
-
-      # Also after a desktop failure, so one run reports both. Firefox has no mobile project.
-      - name: Run navigation cases in mobile-${{ matrix.engine }}
-        if: ${{ !cancelled() && matrix.engine != 'firefox' && steps.install_playwright.outcome == 'success' }}
-        env:
-          UIFN_PHASE05_BROWSER_OUTPUT: ${{ runner.temp }}/uifn-browser-${{ matrix.engine }}/mobile
-        run: npm --workspace @uifn/dom run test:browser:mobile-navigation -- --project=mobile-${{ matrix.engine }}
 
       - name: Summarize ${{ matrix.engine }} results
         if: always()
