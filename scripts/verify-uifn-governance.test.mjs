@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
@@ -195,6 +199,160 @@ test('every required negative evidence fixture is caught by its intended error c
     const fixture = materializeEvidenceFixture(fixtureName);
     const codes = validateEvidence(fixture.evidence, { now: '2026-07-17T13:00:00Z' }).map((entry) => entry.code);
     assert.deepEqual(codes, fixture.expectedErrorCodes, fixtureName);
+  }
+});
+
+// The codes validateEvidence returned before it used @superfunctions/evidence (commit b0a454f6e95).
+test('every evidence fixture and class case returns the codes recorded before the shared package', () => {
+  const recorded = {
+    'fixture complete.json': [],
+    'fixture missing.json': ['UIFN_EVIDENCE_MISSING_FIELD'],
+    'fixture stale.json': ['UIFN_EVIDENCE_STALE'],
+    'fixture blocked.json': ['UIFN_EVIDENCE_BLOCKED'],
+    'fixture malformed.json': ['UIFN_EVIDENCE_MALFORMED'],
+    'fixture unsigned.json': ['UIFN_EVIDENCE_UNSIGNED'],
+    'fixture dirty.json': ['UIFN_EVIDENCE_DIRTY'],
+    'fixture skipped.json': ['UIFN_EVIDENCE_SKIPPED'],
+    'fixture not-applicable.json': ['UIFN_EVIDENCE_NOT_APPLICABLE'],
+  };
+  const actual = {};
+  const record = (name, evidence, options) => {
+    actual[name] = validateEvidence(evidence, { now: evidenceNow, ...options }).map((entry) => entry.code);
+  };
+  for (const name of Object.keys(recorded)) {
+    const fixture = materializeEvidenceFixture(name.replace('fixture ', ''));
+    record(name, fixture.evidence ?? fixture);
+  }
+  const contractPolicy = readJson(`${contracts}/defect-policy.json`);
+  for (const [evidenceClass, hours] of Object.entries(evidenceClassHours)) {
+    const cases = {
+      'one hour': [evidenceOfClass(evidenceClass), {}, []],
+      'inside the window': [evidenceOfClass(evidenceClass, hours - 1), {}, []],
+      'the whole window': [evidenceOfClass(evidenceClass, hours), {}, []],
+      'past the window': [evidenceOfClass(evidenceClass, hours + 1), {}, ['UIFN_EVIDENCE_STALE']],
+      expired: [evidenceOfClass(evidenceClass, -1), {}, ['UIFN_EVIDENCE_STALE']],
+      'completed 300 seconds ahead': [evidenceCompletedAfterNow(evidenceClass, 300), {}, []],
+      'completed 301 seconds ahead': [evidenceCompletedAfterNow(evidenceClass, 301), {}, ['UIFN_EVIDENCE_MALFORMED']],
+      'no window': [evidenceOfClass(evidenceClass), { policy: { ...contractPolicy, evidenceExpiryHours: {} } }, ['UIFN_EVIDENCE_MALFORMED']],
+      'expired and no window': [evidenceOfClass(evidenceClass, -1), { policy: { ...contractPolicy, evidenceExpiryHours: {} } }, ['UIFN_EVIDENCE_MALFORMED']],
+    };
+    for (const [name, [evidence, options, codes]] of Object.entries(cases)) {
+      recorded[`${evidenceClass} ${name}`] = codes;
+      record(`${evidenceClass} ${name}`, evidence, options);
+    }
+  }
+  for (const evidenceClass of ['browserCompatibility', 'not-a-class', 'constructor', ['governance'], null]) {
+    recorded[`unknown class ${evidenceClass}`] = ['UIFN_EVIDENCE_MALFORMED'];
+    record(`unknown class ${evidenceClass}`, evidenceOfClass(evidenceClass));
+  }
+  assert.deepEqual(actual, recorded);
+});
+
+function completeEvidence(change = () => {}) {
+  const evidence = readJson(`${contracts}/fixtures/evidence/complete.json`);
+  change(evidence);
+  return evidence;
+}
+
+const codesOf = (evidence, options) => validateEvidence(evidence, { now: evidenceNow, ...options }).map((entry) => entry.code);
+
+test('the environment a Phase 19 record writes stays valid', () => {
+  const evidence = completeEvidence((record) => {
+    delete record.source.dirtyReason;
+    record.environment = {
+      os: 'darwin',
+      arch: 'arm64',
+      runtime: 'v22.0.0',
+      verifier: 'scripts/verify-uifn-phase-19.mjs',
+      requiredAssistiveTechnologies: ['VoiceOver macOS'],
+      jaws: 'not-tested-user-deferred',
+    };
+    record.trust = null;
+    record.failures = [];
+  });
+  assert.deepEqual(codesOf(evidence), []);
+});
+
+test('every missing top-level field is reported', () => {
+  const evidence = completeEvidence((record) => { delete record.source; delete record.counts; });
+  assert.deepEqual(validateEvidence(evidence, { now: evidenceNow }), [
+    { code: 'UIFN_EVIDENCE_MISSING_FIELD', field: 'source' },
+    { code: 'UIFN_EVIDENCE_MISSING_FIELD', field: 'counts' },
+  ]);
+});
+
+test('the shared package fails members uifn did not check, with uifn codes', () => {
+  assert.deepEqual(validateEvidence(completeEvidence((record) => { delete record.source.dirty; }), { now: evidenceNow }), [
+    { code: 'UIFN_EVIDENCE_MISSING_FIELD', field: 'source.dirty' },
+  ]);
+  for (const change of [
+    (record) => { record.source.dirty = 'no'; },
+    (record) => { record.status = 'unknown'; },
+    (record) => { record.requirementIds = []; },
+    (record) => { record.timing.startedAt = '2026-07-17T13:00:02Z'; },
+    (record) => { record.expiresAt = '2026-10-15'; },
+    (record) => { record.source.artifactHashes.push(record.source.artifactHashes[0]); },
+  ]) {
+    assert.deepEqual(codesOf(completeEvidence(change)), ['UIFN_EVIDENCE_MALFORMED'], String(change));
+  }
+});
+
+test('the uifn profile stays stricter than the shared record', () => {
+  for (const change of [
+    (record) => { record.requirementIds = ['SET-25']; },
+    (record) => { record.requirementIds = 'OPS-001'; },
+    (record) => { record.vectorIds = ['OPS-001']; },
+    (record) => { record.source.commit = 'a'.repeat(64); },
+    (record) => { record.source.lockfileSha256 = null; },
+    (record) => { delete record.source.definitionSha256; },
+    (record) => { record.source.artifactHashes[0].path = 'a..b'; },
+    (record) => { record.artifacts = ['../outside.json']; },
+    (record) => { record.counts.total = 2; record.counts.blocked = 0.5; },
+  ]) {
+    assert.ok(codesOf(completeEvidence(change)).includes('UIFN_EVIDENCE_MALFORMED'), String(change));
+  }
+});
+
+test('expectedCommit binds evidence to one commit', () => {
+  const evidence = completeEvidence();
+  assert.deepEqual(codesOf(evidence, { expectedCommit: evidence.source.commit }), []);
+  const expectedCommit = 'b'.repeat(40);
+  assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, expectedCommit }), [
+    { code: 'UIFN_EVIDENCE_COMMIT_MISMATCH', commit: evidence.source.commit, expectedCommit },
+  ]);
+  for (const invalid of ['bbbbbbb', '', null]) {
+    assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, expectedCommit: invalid }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-options-invalid' },
+    ]);
+  }
+});
+
+test('artifactRoot re-hashes every artifact', (t) => {
+  const artifactRoot = mkdtempSync(path.join(tmpdir(), 'uifn-evidence-artifacts-'));
+  t.after(() => rmSync(artifactRoot, { recursive: true, force: true }));
+  mkdirSync(path.join(artifactRoot, 'reports'));
+  const names = ['reports/first.json', 'reports/second.json'];
+  for (const name of names) writeFileSync(path.join(artifactRoot, name), name);
+  const evidence = completeEvidence((record) => {
+    record.source.artifactHashes = names.map((name) => ({ path: name, sha256: createHash('sha256').update(name).digest('hex') }));
+  });
+  assert.deepEqual(codesOf(evidence, { artifactRoot }), []);
+
+  const second = path.join(artifactRoot, names[1]);
+  const mismatch = (reason) => [{ code: 'UIFN_EVIDENCE_ARTIFACT_MISMATCH', reason, artifact: names[1] }];
+  writeFileSync(second, 'changed');
+  assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot }), mismatch('EVIDENCE_ARTIFACT_HASH_MISMATCH'));
+  assert.deepEqual(codesOf(evidence), []);
+  assert.deepEqual(codesOf(evidence, { artifactRoot, expectedCommit: 'b'.repeat(40) }), ['UIFN_EVIDENCE_COMMIT_MISMATCH', 'UIFN_EVIDENCE_ARTIFACT_MISMATCH']);
+  rmSync(second);
+  assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot }), mismatch('EVIDENCE_ARTIFACT_MISSING'));
+  symlinkSync(path.join(artifactRoot, names[0]), second);
+  assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot }), mismatch('EVIDENCE_ARTIFACT_SYMLINK'));
+
+  for (const invalid of ['relative', path.join(artifactRoot, 'absent'), null]) {
+    assert.deepEqual(validateEvidence(evidence, { now: evidenceNow, artifactRoot: invalid }), [
+      { code: 'UIFN_EVIDENCE_MALFORMED', reason: 'evidence-options-invalid' },
+    ]);
   }
 });
 

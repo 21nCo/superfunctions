@@ -1,9 +1,22 @@
 #!/usr/bin/env node
 
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// Phase 19 generators and signers import this file only for the defect rules, so a package that is not built yet
+// fails when evidence is validated, not when this file loads.
+let validateEvidenceRecord;
+try {
+  ({ validateEvidenceRecord } = await import('@superfunctions/evidence'));
+} catch (error) {
+  if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+  validateEvidenceRecord = () => {
+    throw new Error('Build @superfunctions/evidence first: npm run build --workspace=@superfunctions/evidence', { cause: error });
+  };
+}
 
 const repoRoot = process.cwd();
 const contractsRoot = 'uifn/evidence/contracts';
@@ -349,73 +362,183 @@ const requiredEvidenceFields = [
   'expiresAt',
 ];
 
-export function validateEvidence(evidence, options = {}) {
-  const failures = [];
-  for (const field of requiredEvidenceFields) {
-    if (!Object.hasOwn(evidence ?? {}, field)) failures.push(issue('UIFN_EVIDENCE_MISSING_FIELD', { field }));
+const notPassedCodes = {
+  failed: 'UIFN_EVIDENCE_FAILED',
+  blocked: 'UIFN_EVIDENCE_BLOCKED',
+  skipped: 'UIFN_EVIDENCE_SKIPPED',
+  'not-applicable': 'UIFN_EVIDENCE_NOT_APPLICABLE',
+};
+
+// Members whose malformed value leaves the expiry window undecided, so no stale failure is reported next to it.
+const expiryPaths = new Set(['/evidenceClass', '/expiresAt', '/timing', '/timing/completedAt']);
+
+function isObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The generic @superfunctions/evidence record (format v1) inside a uifn record. */
+function toEvidenceRecord(evidence) {
+  let { source, environment } = evidence;
+  if (isObject(source)) {
+    source = { ...source };
+    delete source.definitionSha256;
   }
-  if (failures.length > 0) return failures;
-  if (evidence.schemaVersion !== 1 || typeof evidence.evidenceId !== 'string' || !Array.isArray(evidence.requirementIds) || !Array.isArray(evidence.vectorIds)) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  if (isObject(environment)) {
+    // Phase 19 records name their verifier here and list no tools, so only the members below are projected.
+    const { os, arch, runtime, tools = {}, framework, browser, assistiveTechnology } = environment;
+    const attributes = Object.fromEntries(Object.entries({ framework, browser, assistiveTechnology }).filter(([, value]) => value !== undefined));
+    environment = { os, arch, runtime, tools, attributes };
   }
-  if (!evidence.requirementIds.every((id) => requirementPattern.test(id)) || !evidence.vectorIds.every((id) => vectorPattern.test(id))) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  return {
+    schemaVersion: evidence.schemaVersion,
+    recordId: evidence.evidenceId,
+    evidenceClass: evidence.evidenceClass,
+    subjectIds: evidence.requirementIds,
+    status: evidence.status,
+    source,
+    environment,
+    timing: evidence.timing,
+    expiresAt: evidence.expiresAt,
+  };
+}
+
+// The package re-hashes artifacts asynchronously; a child process keeps validateEvidence synchronous for its callers.
+const verifyEvidenceSource = `
+  const { readFileSync } = await import('node:fs');
+  const { verifyEvidence } = await import(process.argv[1]);
+  const { record, options } = JSON.parse(readFileSync(0, 'utf8'));
+  process.stdout.write(JSON.stringify(await verifyEvidence(record, options)));
+`;
+
+function verifyEvidenceSync(record, options) {
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', verifyEvidenceSource, import.meta.resolve('@superfunctions/evidence/node')], {
+    input: JSON.stringify({ record, options }),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (child.error || child.status !== 0) {
+    throw new Error(`Evidence artifacts could not be verified: ${child.stderr || child.signal || 'no output'}`, { cause: child.error });
   }
-  if (!commitPattern.test(evidence.source?.commit ?? '') || !sha256Pattern.test(evidence.source?.lockfileSha256 ?? '') || !sha256Pattern.test(evidence.source?.definitionSha256 ?? '')) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
-  }
-  if (!Array.isArray(evidence.source?.artifactHashes) || evidence.source.artifactHashes.length === 0 || evidence.source.artifactHashes.some((entry) => path.isAbsolute(entry.path ?? '') || entry.path?.includes('..') || !sha256Pattern.test(entry.sha256 ?? ''))) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
-  }
-  if (!Array.isArray(evidence.artifacts) || evidence.artifacts.length === 0 || evidence.artifacts.some((entry) => path.isAbsolute(entry) || entry.includes('..'))) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
-  }
+  return JSON.parse(child.stdout);
+}
+
+/** The rules only uifn has, on members the generic record does not carry or allows more widely. */
+function hasMalformedProfile(evidence) {
+  const { requirementIds, vectorIds, source, artifacts } = evidence;
   const counts = evidence.counts ?? {};
   const countFields = ['total', 'executed', 'passed', 'failed', 'blocked', 'skipped', 'notApplicable'];
-  if (countFields.some((field) => !Number.isInteger(counts[field]) || counts[field] < 0) || counts.total !== counts.passed + counts.failed + counts.blocked + counts.skipped + counts.notApplicable) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
+  return !Array.isArray(requirementIds) || !requirementIds.every((id) => requirementPattern.test(id))
+    || !Array.isArray(vectorIds) || !vectorIds.every((id) => vectorPattern.test(id))
+    || !commitPattern.test(source?.commit ?? '') || !sha256Pattern.test(source?.lockfileSha256 ?? '') || !sha256Pattern.test(source?.definitionSha256 ?? '')
+    || !Array.isArray(source?.artifactHashes) || source.artifactHashes.some((entry) => String(entry?.path).includes('..'))
+    || !Array.isArray(artifacts) || artifacts.length === 0 || artifacts.some((entry) => typeof entry !== 'string' || path.isAbsolute(entry) || entry.includes('..'))
+    || countFields.some((field) => !Number.isInteger(counts[field]) || counts[field] < 0)
+    || counts.total !== counts.passed + counts.failed + counts.blocked + counts.skipped + counts.notApplicable;
+}
+
+function staleByClassPolicy(evidence, maximumExpiresAt) {
+  return issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt, reason: 'evidence-class-expiry-policy', ...(maximumExpiresAt && { maximumExpiresAt }) });
+}
+
+/** Maps the package's failures to uifn codes, grouped so validateEvidence can report them in uifn's order. */
+function toUifnFailures(shared, evidence, options) {
+  const mapped = { missingMembers: [], malformed: false, expiryMalformed: false, optionsInvalid: false, stale: [], unmet: [], mismatches: [] };
+  for (const { code, path: member, detail } of shared) {
+    if (code.startsWith('EVIDENCE_ARTIFACT_')) {
+      mapped.mismatches.push(issue('UIFN_EVIDENCE_ARTIFACT_MISMATCH', { reason: code, artifact: detail.artifact }));
+      continue;
+    }
+    switch (code) {
+      case 'EVIDENCE_EXPIRED':
+        mapped.stale.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
+        break;
+      case 'EVIDENCE_EXPIRY_EXCEEDS_POLICY':
+        mapped.stale.push(staleByClassPolicy(evidence, detail.maximumExpiresAt));
+        break;
+      case 'EVIDENCE_DIRTY':
+        mapped.unmet.push(issue('UIFN_EVIDENCE_DIRTY'));
+        break;
+      case 'EVIDENCE_NOT_PASSED':
+        mapped.unmet.push(issue(notPassedCodes[detail.status]));
+        break;
+      case 'EVIDENCE_COMMIT_MISMATCH':
+        if (options.expectedCommit !== undefined) {
+          mapped.mismatches.push(issue('UIFN_EVIDENCE_COMMIT_MISMATCH', { commit: evidence.source.commit, expectedCommit: options.expectedCommit }));
+        }
+        break;
+      // validateEvidence decides these two: uifn allows for clock differences and names why a class has no window.
+      case 'EVIDENCE_COMPLETED_IN_FUTURE':
+      case 'EVIDENCE_CLASS_NOT_IN_POLICY':
+        break;
+      case 'EVIDENCE_MISSING_FIELD':
+        mapped.missingMembers.push(issue('UIFN_EVIDENCE_MISSING_FIELD', { field: member.slice(1).replaceAll('/', '.') }));
+        if (expiryPaths.has(member)) mapped.expiryMalformed = true;
+        break;
+      default:
+        if (code === 'EVIDENCE_OPTIONS_INVALID') mapped.optionsInvalid = true;
+        if (expiryPaths.has(member)) mapped.expiryMalformed = true;
+        else mapped.malformed = true;
+    }
   }
-  if (!Array.isArray(evidence.signatures) || evidence.signatures.length === 0) failures.push(issue('UIFN_EVIDENCE_UNSIGNED'));
-  const expiresAt = new Date(evidence.expiresAt).getTime();
-  const completedAt = new Date(evidence.timing?.completedAt).getTime();
+  return mapped;
+}
+
+/**
+ * Validates a uifn evidence record: the uifn profile of @superfunctions/evidence.
+ *
+ * options.now and options.policy replace the clock and defect-policy.json. options.expectedCommit also requires the
+ * record to come from that commit, and options.artifactRoot (an absolute directory) re-hashes its artifacts there.
+ */
+export function validateEvidence(evidence, options = {}) {
+  const missingFields = requiredEvidenceFields.filter((field) => !Object.hasOwn(evidence ?? {}, field));
+  if (missingFields.length > 0) return missingFields.map((field) => issue('UIFN_EVIDENCE_MISSING_FIELD', { field }));
+
   const now = new Date(options.now ?? Date.now()).getTime();
   const policy = options.policy ?? readJson(contractPath('defect-policy.json'));
   const policyKeys = evidenceClassPolicyKeys.get(evidence.evidenceClass);
   const classExpiryHours = policyKeys?.map((key) => policy.evidenceExpiryHours?.[key]) ?? [];
   const hasClassWindow = policyKeys !== undefined && classExpiryHours.every(Number.isFinite);
+  const windowHours = hasClassWindow ? Math.min(...classExpiryHours) : undefined;
+
+  const ownCommit = commitPattern.test(evidence.source?.commit ?? '') ? String(evidence.source.commit) : '0'.repeat(40);
+  const sharedOptions = {
+    // Without the option the record's own commit is expected; a malformed one is reported below, whatever is expected.
+    expectedCommit: options.expectedCommit === undefined ? ownCommit : options.expectedCommit,
+    now,
+    // The package takes only positive windows; the others are handled below.
+    expiryPolicy: windowHours > 0 ? { [evidence.evidenceClass]: windowHours } : {},
+  };
+  const record = toEvidenceRecord(evidence);
+  const shared = (options.artifactRoot === undefined
+    ? validateEvidenceRecord(record, sharedOptions)
+    : verifyEvidenceSync(record, { ...sharedOptions, artifactRoot: options.artifactRoot })).failures;
+
+  const { missingMembers, malformed, expiryMalformed, optionsInvalid, stale, unmet, mismatches } = toUifnFailures(shared, evidence, options);
+
+  const completedAt = new Date(evidence.timing?.completedAt).getTime();
+  const expiresAt = new Date(evidence.expiresAt).getTime();
+  if (windowHours <= 0 && expiresAt > completedAt + windowHours * 60 * 60 * 1000) {
+    const maximumExpiry = new Date(completedAt + windowHours * 60 * 60 * 1000);
+    stale.push(staleByClassPolicy(evidence, Number.isFinite(maximumExpiry.getTime()) ? maximumExpiry.toISOString() : undefined));
+  }
   let malformedReason;
   if (!policyKeys) malformedReason = 'evidence-class-unknown';
   else if (!hasClassWindow) malformedReason = 'evidence-class-expiry-policy-missing';
   else if (completedAt > now + completedAtClockAllowanceMs) malformedReason = 'evidence-completed-in-future';
-  if (malformedReason) {
-    const malformed = failures.find((entry) => entry.code === 'UIFN_EVIDENCE_MALFORMED');
-    if (malformed) malformed.reason = malformedReason;
-    else failures.push(issue('UIFN_EVIDENCE_MALFORMED', { reason: malformedReason }));
-  }
-  if (!hasClassWindow || !Number.isFinite(expiresAt) || !Number.isFinite(completedAt)) {
-    failures.push(issue('UIFN_EVIDENCE_MALFORMED'));
-  } else if (expiresAt <= now) {
-    failures.push(issue('UIFN_EVIDENCE_STALE', { expiresAt: evidence.expiresAt }));
-  } else {
-    const maximumExpiry = completedAt + Math.min(...classExpiryHours) * 60 * 60 * 1000;
-    if (expiresAt > maximumExpiry) {
-      const maximumExpiryDate = new Date(maximumExpiry);
-      const failure = issue('UIFN_EVIDENCE_STALE', {
-        expiresAt: evidence.expiresAt,
-        reason: 'evidence-class-expiry-policy',
-      });
-      if (Number.isFinite(maximumExpiryDate.getTime())) failure.maximumExpiresAt = maximumExpiryDate.toISOString();
-      failures.push(failure);
-    }
-  }
-  if (evidence.source?.dirty === true) failures.push(issue('UIFN_EVIDENCE_DIRTY'));
-  if (evidence.status === 'blocked') failures.push(issue('UIFN_EVIDENCE_BLOCKED'));
-  if (evidence.status === 'skipped') failures.push(issue('UIFN_EVIDENCE_SKIPPED'));
-  if (evidence.status === 'not-applicable') failures.push(issue('UIFN_EVIDENCE_NOT_APPLICABLE'));
-  if (evidence.status === 'failed') failures.push(issue('UIFN_EVIDENCE_FAILED'));
+  else if (optionsInvalid) malformedReason = 'evidence-options-invalid';
+  const malformedFailure = issue('UIFN_EVIDENCE_MALFORMED', malformedReason && { reason: malformedReason });
+
+  const failures = [...missingMembers];
+  if (malformed || hasMalformedProfile(evidence)) failures.push(malformedFailure);
+  if (!Array.isArray(evidence.signatures) || evidence.signatures.length === 0) failures.push(issue('UIFN_EVIDENCE_UNSIGNED'));
+  if (malformedReason || expiryMalformed) failures.push(malformedFailure);
+  if (hasClassWindow && !expiryMalformed) failures.push(...stale);
+  failures.push(...unmet);
+  const counts = evidence.counts ?? {};
   if (evidence.status === 'passed' && (counts.failed > 0 || counts.blocked > 0 || counts.skipped > 0 || counts.notApplicable > 0 || counts.passed !== counts.total)) {
     failures.push(issue('UIFN_EVIDENCE_STATUS_COUNT_MISMATCH'));
   }
+  failures.push(...mismatches);
   return unique(failures.map((entry) => entry.code)).map((code) => failures.find((entry) => entry.code === code));
 }
 
